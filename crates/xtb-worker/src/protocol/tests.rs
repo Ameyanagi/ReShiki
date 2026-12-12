@@ -167,6 +167,7 @@ fn computed() -> Computed {
         hessian_method: None,
         vibrations: None,
         thermo: None,
+        stress_gpa: None,
         arrays: vec![],
         seconds: 0.0,
         hessian: vec![],
@@ -713,4 +714,75 @@ fn orbital_output_wire_forms_and_compute_defaults() {
         serde_json::to_value(compute.hessian.unwrap().thermo).unwrap(),
         serde_json::json!({})
     );
+}
+
+#[test]
+fn open_and_compute_cells_are_mlip_only_finite_and_non_degenerate() {
+    let cubic = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]];
+    let compute = Compute {
+        cell_ang: Some(cubic),
+        ..Compute::default()
+    };
+    let wire = serde_json::to_value(&compute).unwrap();
+    assert_eq!(wire["cell_ang"][1][1], 5.0);
+    assert!(
+        serde_json::to_value(Compute::default())
+            .unwrap()
+            .get("cell_ang")
+            .is_none()
+    );
+
+    let error = open(Method::Gfn2, 2)
+        .admit(Some(&compute), None, MAX_ATOMS)
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Input);
+
+    let mut mlip = open(Method::Mlip, 2);
+    mlip.positions = vec![[0.0; 3], [1.5, 0.0, 0.0]];
+    mlip.mlip = Some(MlipOpen {
+        weights_path: "orb.safetensors".into(),
+        model_id: "orb-v3-conservative-20-omat".into(),
+        model_name: "Orb-v3 OMat".into(),
+        weights_sha256: None,
+        device: MlipDevice::Cpu,
+        low_memory: false,
+        electronic_properties: None,
+        cell_ang: None,
+    });
+    mlip.admit(Some(&compute), None, MAX_ATOMS).unwrap();
+    let mut hybrid = mlip.clone();
+    hybrid.mlip.as_mut().unwrap().electronic_properties = Some(reshiki_qcdata::XtbMethod::Gfn2Xtb);
+    assert_eq!(
+        hybrid
+            .admit(Some(&compute), None, MAX_ATOMS)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    hybrid.mlip.as_mut().unwrap().cell_ang = Some(cubic);
+    assert_eq!(
+        hybrid.admit(None, None, MAX_ATOMS).unwrap_err().kind,
+        ErrorKind::Unsupported
+    );
+    for bad in [
+        [[5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 5.0]],
+        [[f64::NAN, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+    ] {
+        let mut invalid_open = mlip.clone();
+        invalid_open.mlip.as_mut().unwrap().cell_ang = Some(bad);
+        assert_eq!(
+            invalid_open.admit(None, None, MAX_ATOMS).unwrap_err().kind,
+            ErrorKind::Input
+        );
+        let compute = Compute {
+            cell_ang: Some(bad),
+            ..Compute::default()
+        };
+        assert_eq!(
+            mlip.admit(Some(&compute), None, MAX_ATOMS)
+                .unwrap_err()
+                .kind,
+            ErrorKind::Input
+        );
+    }
 }

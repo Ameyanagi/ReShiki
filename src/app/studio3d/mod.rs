@@ -1,0 +1,4131 @@
+//! ReShiki 3D Studio (POC v2): first-class independent 3D tabs inside ReShiki's
+//! unified tab strip, supporting standalone 3D editing (Gaussian/ORCA/VASP/QE/MLIP)
+//! AND live linked round-trips with 2D drawing tabs.
+mod compute;
+pub(crate) mod icons;
+mod input;
+mod structure;
+mod transfer;
+mod view;
+mod viewport;
+
+use super::document_tab::TabId;
+use super::{App, Message};
+use compute::{
+    BackendFamily, CleanOutcome, ComputeConfig, ComputeResult, ComputeTask, Device, ForceFieldKind,
+    InternalConstraint, MlipModel, XtbMethod,
+};
+use iced::{Element, Size, Subscription, Task, time::Instant};
+use input::{InputConfig, InputFormat, generate_files};
+use reshiki::models3d::{self, Look};
+use reshiki::qc_input::Job as QcJob;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use structure::{
+    AdsorbateKind, AdsorbateSite, CoordMoveMode, ElementGeometry, ElementPlacement,
+    FragmentCategory, FragmentKind, Lattice, Preset, SmartSelectKind, SolventKind, Structure, add3,
+};
+use viewport::{Camera3d, LabelMode, RenderStyle, Tool, ViewportEvent};
+
+static NEXT_STUDIO_IMAGE_OWNER: AtomicU64 = AtomicU64::new(0x5354_3344_0000_0001);
+
+pub(super) const INSPECTOR_SCROLL_ID: &str = "studio3d-inspector-scroll";
+
+fn plural(n: usize, singular: &str, plural: &str) -> String {
+    if n == 1 {
+        format!("{n} {singular}")
+    } else {
+        format!("{n} {plural}")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorPage {
+    Build,
+    Cell,
+    Compute,
+    Input,
+}
+
+impl InspectorPage {
+    pub(super) const ALL: [Self; 4] = [Self::Build, Self::Cell, Self::Compute, Self::Input];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Build => "Build",
+            Self::Cell => "Cell",
+            Self::Compute => "Compute",
+            Self::Input => "Input",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellField {
+    A,
+    B,
+    C,
+    Alpha,
+    Beta,
+    Gamma,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputField {
+    Method,
+    Basis,
+    Charge,
+    Multiplicity,
+    Encut,
+    Kspacing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildPalette {
+    Element,
+    FunctionalGroup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewDirection {
+    A,
+    B,
+    C,
+    AStar,
+    Iso,
+}
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    /// Open a brand-new standalone 3D tab (independent of any 2D drawing).
+    OpenNewTab,
+    /// Open the active 2D tab's selected molecule/3D model in a linked 3D tab.
+    OpenLinkedFromSelection,
+    /// Send or apply this 3D tab's structure to the linked 2D tab (or a 2D tab).
+    SendTo2d,
+    OpenHelp,
+    Undo,
+    Redo,
+    SelectPage(InspectorPage),
+    SetTool(Tool),
+    SetActiveElement(String),
+    SetElementGeometry(ElementGeometry),
+    TogglePeriodicPicker,
+    PickPeriodicElement(String),
+    SetBuildPalette(BuildPalette),
+    SelectFragmentCategory(FragmentCategory),
+    SelectFragmentKind(FragmentKind),
+    AttachActiveFragmentToSelected,
+    QuickCleanGeometry,
+    CancelClean,
+    CleanFinished(TabId, u64, u64, bool, Result<CleanOutcome, String>),
+    ToggleRelaxAfterEdit,
+    RelaxNow,
+    SmartSelect(SmartSelectKind),
+    ReverseSelection,
+    DuplicateSelected,
+    RotateSelected([f64; 3], f64),
+    InvertStereocenter,
+    SymmetrizeStructure,
+    SetAtomCharge(i8),
+    SetAtomMagmomInput(String),
+    SetAtomIsotopeInput(String),
+    ApplyAtomProperties,
+    ToggleInternalFreeze,
+    SetScanStepsInput(String),
+    SetScanStepSizeInput(String),
+    AddInternalScan,
+    RemoveInternalConstraint(usize),
+    SelectClashPair(usize, usize),
+    SetRenderStyle(RenderStyle),
+    CycleLabelMode,
+    ToggleHydrogens,
+    TogglePolyhedra,
+    ToggleLook,
+    ToggleShowCell,
+    ToggleCanvasTheme,
+    SetColorTheme(reshiki::canvas_theme::ColorTheme),
+    TogglePerspective,
+    LookAlong(ViewDirection),
+    FitCamera,
+    ViewportSize(Size),
+    Viewport(ViewportEvent),
+    SelectAtomFromList(usize),
+    SetAtomFilter(String),
+    SetAtomTableFractional(bool),
+    ToggleShowAllAtoms,
+    SetAtomCoord(usize, String),
+    ApplyAtomCoords,
+    SetNudgeStep(f64),
+    ClearSelection,
+    SelectAllAtoms,
+    CloseContextMenu,
+    CopySelectedXyz,
+    ContextAddValence,
+    ResetView,
+    SubstituteSelected(String),
+    ToggleFreezeSelected,
+    NudgeSelected([f64; 3]),
+    BondLengthInput(String),
+    ApplyBondLength,
+    BondAngleInput(String),
+    ApplyBondAngle,
+    DihedralInput(String),
+    ApplyDihedral,
+    SetCoordEnd1Mode(CoordMoveMode),
+    SetCoordEnd2Mode(CoordMoveMode),
+    SlideBondLength(f32),
+    SlideBondAngle(f32),
+    SlideDihedral(f32),
+    EndSliderDrag,
+    SetSelectedBond(u8),
+    RemoveSelectedBond,
+    DeleteSelected,
+    AddHydrogens,
+    RemoveHydrogens,
+    DetectBonds,
+    CenterStructure,
+    LoadPreset(Preset),
+    ImportFile,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ImportedFile(TabId, Result<Option<(PathBuf, String, String)>, String>),
+    SetPeriodic(bool),
+    CellField(CellField, String),
+    ApplyCellParameters,
+    SetRepeat(usize, u8),
+    ResetRepeat,
+    SetCopyOpacity(f32),
+    BakeSupercell,
+    SetMiller(usize, String),
+    SetMillerPreset(i32, i32, i32),
+    SetSlabLayers(String),
+    CleaveMillerSlab,
+    ToggleMillerPreview,
+    SetAdsorbateSite(AdsorbateSite),
+    SetAdsorbateKind(AdsorbateKind),
+    SetAdsorbateHeight(String),
+    SetAdsorbateTilt(String),
+    PlaceAdsorbate,
+    ToggleAdsorptionSites,
+    ReduceCellMinkowski,
+    SetInterfaceTopPreset(Preset),
+    SetInterfaceGap(String),
+    BuildInterfaceSlab,
+    AlignFrameToStart,
+    SetDopeFrom(String),
+    SetDopeTo(String),
+    SetDopeCount(String),
+    ApplyDoping,
+    CreateVacancy,
+    SetInterstitialElement(String),
+    InsertInterstitial,
+    SetSolventKind(SolventKind),
+    SetSolventCount(String),
+    PackSolvent,
+    SetVacuumInput(String),
+    AddVacuumSlab,
+    WrapToCell,
+    SetBackendFamily(BackendFamily),
+    SetMlipModel(MlipModel),
+    SetForceField(ForceFieldKind),
+    SetXtbMethod(XtbMethod),
+    SetComputeTask(ComputeTask),
+    SetDevice(Device),
+    SetNativeTight(bool),
+    SetFmaxInput(String),
+    SetStepsInput(String),
+    SetTempInput(String),
+    SetWorkerCmd(String),
+    TestMlipWorker,
+    CopyWorkerCmd,
+    ToggleProtocolPreview,
+    ToggleForceVectors,
+    ScrubTrajectory(usize),
+    ApplyTrajectoryFrame,
+    RevertTrajectory,
+    RunCompute,
+    #[cfg(not(target_arch = "wasm32"))]
+    RunScan(usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    DownloadMlip(String),
+    SelectMode(usize),
+    ToggleModeAnimation,
+    SetModeAmplitude(f32),
+    ModeTick(TabId, Instant),
+    RunLocalPreview,
+    CancelCompute,
+    ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
+    SetInputFormat(InputFormat),
+    SetQcJob(QcJob),
+    InputField(InputField, String),
+    SetDirectCoords(bool),
+    SelectInputFile(usize),
+    CopyActiveInput,
+    SaveActiveInput,
+    SaveInputBundle,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    SavedInput(TabId, Result<Option<PathBuf>, String>),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    SavedStudioDoc(TabId, u64, Result<Option<PathBuf>, String>),
+}
+
+/// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct StudioDocument {
+    format: String,
+    structure: Structure,
+    repeat: [u8; 3],
+    copy_opacity: f32,
+    show_cell: bool,
+    show_polyhedra: bool,
+}
+
+impl StudioDocument {
+    const FORMAT_ID: &'static str = "reshiki.studio3d.v1";
+
+    fn from_studio(studio: &Studio) -> Self {
+        Self {
+            format: Self::FORMAT_ID.into(),
+            structure: studio.structure.clone(),
+            repeat: studio.repeat,
+            copy_opacity: studio.copy_opacity,
+            show_cell: studio.show_cell,
+            show_polyhedra: studio.show_polyhedra,
+        }
+    }
+
+    fn to_json_pretty(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+
+    fn from_json(text: &str) -> Result<Self, String> {
+        let mut doc: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if doc.format != Self::FORMAT_ID {
+            return Err(format!(
+                "Unsupported 3D Studio document format `{}`",
+                doc.format
+            ));
+        }
+        doc.structure.normalize_bonds();
+        Ok(doc)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SliderKind {
+    BondLength,
+    BondAngle,
+    Dihedral,
+    CopyOpacity,
+}
+
+#[derive(Debug, Clone)]
+struct StudioSnapshot {
+    structure: Structure,
+    repeat: [u8; 3],
+    copy_opacity: f32,
+    show_cell: bool,
+    show_polyhedra: bool,
+    state_id: u64,
+    geometry_state_id: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ContextMenuState {
+    pub pos: iced::Point,
+}
+
+/// Tracks a linked source 2D tab + model when opened from a 2D drawing.
+#[derive(Debug, Clone)]
+struct Origin {
+    tab: TabId,
+    file_epoch: u64,
+    model: Option<usize>,
+    source_atom_ids: Vec<Option<u64>>,
+    /// Maps each `Model3d` frame atom slot `k` to its Studio atom index `model_frame_order[k]`.
+    model_frame_order: Vec<usize>,
+    original_nuclei: Vec<(String, Option<u16>)>,
+    original_bonds: Vec<structure::Bond3>,
+}
+
+impl Origin {
+    fn nuclei(structure: &Structure) -> Vec<(String, Option<u16>)> {
+        structure
+            .atoms
+            .iter()
+            .map(|a| (a.element.clone(), a.isotope))
+            .collect()
+    }
+}
+
+pub(super) struct Studio {
+    origin: Option<Origin>,
+    origin_stale: bool,
+    structure: Structure,
+    active_preset: Option<Preset>,
+    undo_stack: Vec<StudioSnapshot>,
+    redo_stack: Vec<StudioSnapshot>,
+    next_state_id: u64,
+    state_id: u64,
+    geometry_state_id: u64,
+    saved_state_id: u64,
+    active_slider: Option<SliderKind>,
+    page: InspectorPage,
+    tool: Tool,
+    active_element: String,
+    active_geometry: ElementGeometry,
+    active_fragment: FragmentKind,
+    fragment_category: FragmentCategory,
+    build_palette: BuildPalette,
+    periodic_picker_open: bool,
+    selection: Vec<usize>,
+    hover: Option<usize>,
+    bond_anchor: Option<usize>,
+    dragging_snapshot: Option<StudioSnapshot>,
+    context_menu: Option<ContextMenuState>,
+    camera: Camera3d,
+    viewport_size: Size,
+    render_style: RenderStyle,
+    look: Look,
+    label_mode: LabelMode,
+    show_hydrogens: bool,
+    show_polyhedra: bool,
+    show_cell: bool,
+    image_owner: u64,
+    repeat: [u8; 3],
+    copy_opacity: f32,
+    cell_inputs: [String; 6],
+    miller_inputs: [String; 3],
+    show_miller_preview: bool,
+    slab_layers_input: String,
+    vacuum_input: String,
+    adsorbate_site: AdsorbateSite,
+    adsorbate_kind: AdsorbateKind,
+    adsorbate_height_input: String,
+    adsorbate_tilt_input: String,
+    show_adsorption_sites: bool,
+    interface_top_preset: Preset,
+    interface_gap_input: String,
+    dope_from_input: String,
+    dope_to_input: String,
+    dope_count_input: String,
+    interstitial_element_input: String,
+    solvent_kind: SolventKind,
+    solvent_count_input: String,
+    bond_length_input: String,
+    bond_angle_input: String,
+    dihedral_input: String,
+    scan_steps_input: String,
+    scan_step_size_input: String,
+    coord_end1_mode: CoordMoveMode,
+    coord_end2_mode: CoordMoveMode,
+    relax_after_edit: bool,
+    pending_slider_constraint: Option<InternalConstraint>,
+    atom_coord_inputs: [String; 3],
+    atom_magmom_input: String,
+    atom_isotope_input: String,
+    nudge_step: f64,
+    atom_filter: String,
+    atom_table_fractional: bool,
+    show_all_atoms: bool,
+    compute: ComputeConfig,
+    compute_result: Option<ComputeResult>,
+    compute_result_rev: u64,
+    compute_running: bool,
+    compute_is_scan: bool,
+    active_mode: usize,
+    mode_animating: bool,
+    mode_amplitude: f32,
+    mode_phase: f64,
+    mode_last_tick: Option<Instant>,
+    compute_is_worker: bool,
+    compute_job_id: u64,
+    compute_source_state_id: Option<u64>,
+    compute_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    compute_xtb_cancel: Option<reshiki_xtb_worker::client::Cancel>,
+    clean_running: bool,
+    clean_job_id: u64,
+    clean_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    clean_xtb_cancel: Option<reshiki_xtb_worker::client::Cancel>,
+    pre_apply_structure: Option<Structure>,
+    saved_path: Option<PathBuf>,
+    input: InputConfig,
+    status: String,
+}
+
+impl Studio {
+    pub(super) fn title_name(&self) -> &str {
+        &self.structure.name
+    }
+
+    pub(super) fn saved_path(&self) -> Option<&PathBuf> {
+        self.saved_path.as_ref()
+    }
+
+    pub(super) fn to_recovery_json(&self) -> Option<String> {
+        StudioDocument::from_studio(self).to_json_pretty().ok()
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.state_id != self.saved_state_id
+    }
+
+    pub(super) fn mark_saved(&mut self) {
+        self.saved_state_id = self.state_id;
+    }
+
+    pub(super) fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub(super) fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    fn new(
+        origin: Option<Origin>,
+        structure: Structure,
+        active_preset: Option<Preset>,
+        rotation: Option<[f32; 4]>,
+        repeat: [u8; 3],
+    ) -> Self {
+        let viewport_size = Size::new(860.0, 660.0);
+        let mut camera = Camera3d::for_structure(&structure);
+        if let Some(rot) = rotation {
+            camera.rotation = rot;
+        }
+        camera.fit(&structure, repeat, viewport_size);
+        let mut input = InputConfig::default();
+        input.sync_from_structure(&structure);
+        let mut compute = ComputeConfig::default();
+        compute.sync_for_structure(&structure);
+        let cell_inputs = format_cell_inputs(structure.cell.as_ref());
+        let first_el = structure
+            .atoms
+            .first()
+            .map_or_else(|| "Pb".into(), |a| a.element.clone());
+        let is_periodic = structure.cell.is_some();
+        let has_poly = structure.has_polyhedra();
+        let status = if structure.atoms.is_empty() {
+            "Ready".into()
+        } else {
+            format!(
+                "Ready · {} ({})",
+                structure.name,
+                plural(structure.atoms.len(), "atom", "atoms")
+            )
+        };
+        Self {
+            origin,
+            origin_stale: false,
+            structure,
+            active_preset,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            next_state_id: 1,
+            state_id: 1,
+            geometry_state_id: 1,
+            saved_state_id: 1,
+            active_slider: None,
+            page: InspectorPage::Build,
+            tool: Tool::Select,
+            active_element: "C".into(),
+            active_geometry: ElementGeometry::default_for("C"),
+            active_fragment: FragmentKind::Methyl,
+            fragment_category: FragmentCategory::Groups,
+            build_palette: BuildPalette::Element,
+            periodic_picker_open: false,
+            selection: Vec::new(),
+            hover: None,
+            bond_anchor: None,
+            dragging_snapshot: None,
+            context_menu: None,
+            camera,
+            viewport_size,
+            render_style: RenderStyle::BallAndStick,
+            look: Look::Flat,
+            label_mode: LabelMode::None,
+            show_hydrogens: true,
+            show_polyhedra: has_poly,
+            show_cell: true,
+            image_owner: NEXT_STUDIO_IMAGE_OWNER.fetch_add(1, Ordering::Relaxed),
+            repeat,
+            copy_opacity: 0.34,
+            cell_inputs,
+            miller_inputs: ["1".into(), "1".into(), "1".into()],
+            show_miller_preview: false,
+            slab_layers_input: "3".into(),
+            vacuum_input: "12.0".into(),
+            adsorbate_site: AdsorbateSite::Top,
+            adsorbate_kind: AdsorbateKind::Co,
+            adsorbate_height_input: "1.95".into(),
+            adsorbate_tilt_input: "0".into(),
+            show_adsorption_sites: false,
+            interface_top_preset: Preset::TiO2Rutile,
+            interface_gap_input: "2.6".into(),
+            dope_from_input: first_el,
+            dope_to_input: "Sn".into(),
+            dope_count_input: "1".into(),
+            interstitial_element_input: "Li".into(),
+            solvent_kind: SolventKind::Water,
+            solvent_count_input: "6".into(),
+            bond_length_input: "1.50".into(),
+            bond_angle_input: "109.5".into(),
+            dihedral_input: "180.0".into(),
+            scan_steps_input: "10".into(),
+            scan_step_size_input: "0.05".into(),
+            coord_end1_mode: CoordMoveMode::Fixed,
+            coord_end2_mode: CoordMoveMode::Group,
+            relax_after_edit: false,
+            pending_slider_constraint: None,
+            atom_coord_inputs: ["0.000".into(), "0.000".into(), "0.000".into()],
+            atom_magmom_input: "0.0".into(),
+            atom_isotope_input: String::new(),
+            nudge_step: 0.25,
+            atom_filter: String::new(),
+            atom_table_fractional: is_periodic,
+            show_all_atoms: false,
+            compute,
+            compute_result: None,
+            compute_result_rev: 0,
+            compute_running: false,
+            compute_is_scan: false,
+            active_mode: 0,
+            mode_animating: false,
+            mode_amplitude: 0.6,
+            mode_phase: 0.0,
+            mode_last_tick: None,
+            compute_is_worker: false,
+            compute_job_id: 0,
+            compute_source_state_id: None,
+            compute_cancel: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            compute_xtb_cancel: None,
+            clean_running: false,
+            clean_job_id: 0,
+            clean_cancel: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            clean_xtb_cancel: None,
+            pre_apply_structure: None,
+            saved_path: None,
+            input,
+            status,
+        }
+    }
+
+    fn snapshot(&self) -> StudioSnapshot {
+        StudioSnapshot {
+            structure: self.structure.clone(),
+            repeat: self.repeat,
+            copy_opacity: self.copy_opacity,
+            show_cell: self.show_cell,
+            show_polyhedra: self.show_polyhedra,
+            state_id: self.state_id,
+            geometry_state_id: self.geometry_state_id,
+        }
+    }
+
+    fn restore_snapshot(&mut self, snap: StudioSnapshot) {
+        let structure_changed = self.structure != snap.structure;
+        self.structure = snap.structure;
+        self.repeat = snap.repeat;
+        self.copy_opacity = snap.copy_opacity;
+        self.show_cell = snap.show_cell;
+        self.show_polyhedra = snap.show_polyhedra;
+        self.state_id = snap.state_id;
+        self.geometry_state_id = snap.geometry_state_id;
+        self.active_slider = None;
+        if structure_changed {
+            self.invalidate_compute();
+        }
+    }
+
+    fn allocate_state_id(&mut self, structure_changed: bool) -> u64 {
+        self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
+        self.state_id = self.next_state_id;
+        if structure_changed {
+            self.geometry_state_id = self.state_id;
+        }
+        self.state_id
+    }
+
+    fn cancel_compute_if_running(&mut self, reason: &str) {
+        if self.compute_running {
+            if let Some(flag) = self.compute_cancel.take() {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(xtb_cancel) = self.compute_xtb_cancel.take() {
+                xtb_cancel.cancel();
+            }
+            self.compute_job_id = self.compute_job_id.wrapping_add(1);
+            self.compute_running = false;
+            self.compute_is_scan = false;
+            if self.compute_is_worker {
+                self.compute.worker_status = reason.into();
+            }
+            self.compute_is_worker = false;
+        }
+    }
+
+    fn cancel_clean_if_running(&mut self) {
+        if self.clean_running {
+            if let Some(flag) = self.clean_cancel.take() {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(xtb_cancel) = self.clean_xtb_cancel.take() {
+                xtb_cancel.cancel();
+            }
+            self.clean_job_id = self.clean_job_id.wrapping_add(1);
+            self.clean_running = false;
+        }
+    }
+
+    fn current_selection_constraint(&self) -> Option<InternalConstraint> {
+        match *self.selection.as_slice() {
+            [a, b] => Some(InternalConstraint::Bond { a, b }),
+            [a, b, c] => Some(InternalConstraint::Angle { a, b, c }),
+            [a, b, c, d] => Some(InternalConstraint::Dihedral { a, b, c, d }),
+            _ => None,
+        }
+    }
+
+    fn bump_compute_rev(&mut self) {
+        self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
+    }
+
+    fn reset_mode_animation(&mut self) {
+        self.active_mode = 0;
+        self.mode_animating = false;
+        self.mode_phase = 0.0;
+        self.mode_last_tick = None;
+    }
+
+    fn invalidate_compute(&mut self) {
+        self.reset_mode_animation();
+        self.cancel_compute_if_running("Canceled (structure edited)");
+        self.cancel_clean_if_running();
+        self.compute_result = None;
+        self.bump_compute_rev();
+        self.pre_apply_structure = None;
+        self.compute_source_state_id = None;
+    }
+
+    fn push_undo_inner(&mut self, structure_changed: bool, invalidate_compute: bool) {
+        self.undo_stack.push(self.snapshot());
+        if self.undo_stack.len() > 64 {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+        self.allocate_state_id(structure_changed);
+        self.active_slider = None;
+        if invalidate_compute {
+            self.invalidate_compute();
+        }
+    }
+
+    fn push_undo(&mut self) {
+        self.push_undo_inner(true, true);
+    }
+
+    fn push_undo_keeping_compute(&mut self) {
+        self.push_undo_inner(true, false);
+    }
+
+    fn push_undo_view_setting(&mut self) {
+        self.push_undo_inner(false, false);
+    }
+
+    fn rollback_last_undo(&mut self) {
+        if let Some(prev) = self.undo_stack.pop() {
+            self.state_id = prev.state_id;
+            self.geometry_state_id = prev.geometry_state_id;
+        }
+    }
+
+    fn begin_or_continue_slider(&mut self, kind: SliderKind, structure_changed: bool) {
+        if self.active_slider != Some(kind) {
+            self.push_undo_inner(structure_changed, structure_changed);
+            self.active_slider = Some(kind);
+        } else {
+            self.allocate_state_id(structure_changed);
+            if structure_changed {
+                self.invalidate_compute();
+            }
+        }
+    }
+
+    fn adsorbate_inputs(&self) -> Result<(f64, f64), &'static str> {
+        let finite = |value: &str| value.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let height =
+            finite(&self.adsorbate_height_input).ok_or("Enter a finite adsorbate height.")?;
+        let tilt = finite(&self.adsorbate_tilt_input).ok_or("Enter a finite adsorbate tilt.")?;
+        Ok((height.clamp(0.8, 5.), tilt.clamp(-75., 75.)))
+    }
+
+    fn sync_cell_inputs(&mut self) {
+        self.cell_inputs = format_cell_inputs(self.structure.cell.as_ref());
+    }
+
+    fn sync_selection_inputs(&mut self) {
+        let z0 = |v: f64| if v.abs() < 0.0005 { 0.0 } else { v };
+        if self.selection.len() == 1
+            && let Some(&idx) = self.selection.first()
+            && let Some(atom) = self.structure.atoms.get(idx)
+        {
+            self.atom_coord_inputs = [
+                format!("{:.3}", z0(atom.xyz[0])),
+                format!("{:.3}", z0(atom.xyz[1])),
+                format!("{:.3}", z0(atom.xyz[2])),
+            ];
+            self.atom_magmom_input = format!("{:.1}", atom.magmom);
+            self.atom_isotope_input = atom.isotope.map_or_else(String::new, |m| m.to_string());
+        }
+        if self.selection.len() == 2
+            && let (Some(&a), Some(&b)) = (self.selection.first(), self.selection.get(1))
+            && let Some(d) = self.structure.measure_distance(a, b)
+        {
+            self.bond_length_input = format!("{d:.3}");
+            if matches!(self.scan_step_size_input.trim(), "" | "5.0" | "15.0") {
+                self.scan_step_size_input = "0.05".into();
+            }
+        }
+        if self.selection.len() == 3
+            && let (Some(&a), Some(&b), Some(&c)) = (
+                self.selection.first(),
+                self.selection.get(1),
+                self.selection.get(2),
+            )
+            && let Some(ang) = self.structure.measure_angle_deg(a, b, c)
+        {
+            self.bond_angle_input = format!("{ang:.1}");
+            if matches!(self.scan_step_size_input.trim(), "" | "0.05" | "15.0") {
+                self.scan_step_size_input = "5.0".into();
+            }
+        }
+        if self.selection.len() >= 4
+            && let (Some(&a), Some(&b), Some(&c), Some(&d)) = (
+                self.selection.first(),
+                self.selection.get(1),
+                self.selection.get(2),
+                self.selection.get(3),
+            )
+            && let Some(dih) = self.structure.measure_dihedral_deg(a, b, c, d)
+        {
+            self.dihedral_input = format!("{dih:.1}");
+            if matches!(self.scan_step_size_input.trim(), "" | "0.05" | "5.0") {
+                self.scan_step_size_input = "15.0".into();
+            }
+        }
+    }
+
+    pub(super) fn geometry_readout(&self) -> Option<String> {
+        let z0 = |v: f64| if v.abs() < 0.0005 { 0.0 } else { v };
+        match self.selection.as_slice() {
+            [i] => {
+                let atom = self.structure.atoms.get(*i)?;
+                let mut text = format!(
+                    "{} #{} · ({:.3}, {:.3}, {:.3}) Å",
+                    atom.element,
+                    i + 1,
+                    z0(atom.xyz[0]),
+                    z0(atom.xyz[1]),
+                    z0(atom.xyz[2])
+                );
+                if let Some(cell) = &self.structure.cell
+                    && let Some(f) = cell.fractional(atom.xyz)
+                {
+                    text.push_str(&format!(
+                        " · frac ({:.3}, {:.3}, {:.3})",
+                        z0(f[0]),
+                        z0(f[1]),
+                        z0(f[2])
+                    ));
+                }
+                Some(text)
+            }
+            [i, j] => {
+                let a = self.structure.atoms.get(*i)?;
+                let b = self.structure.atoms.get(*j)?;
+                let d = self.structure.measure_distance(*i, *j)?;
+                Some(format!(
+                    "{} #{} – {} #{}: {d:.3} Å",
+                    a.element,
+                    i + 1,
+                    b.element,
+                    j + 1
+                ))
+            }
+            [i, j, k] => {
+                let d1 = self.structure.measure_distance(*i, *j)?;
+                let d2 = self.structure.measure_distance(*j, *k)?;
+                let ang = self.structure.measure_angle_deg(*i, *j, *k)?;
+                Some(format!("d12={d1:.3} Å · d23={d2:.3} Å · θ={ang:.1}°"))
+            }
+            [i, j, k, l, ..] => {
+                let ang = self.structure.measure_angle_deg(*i, *j, *k)?;
+                let dih = self.structure.measure_dihedral_deg(*i, *j, *k, *l)?;
+                Some(format!("θ={ang:.1}° · φ={dih:+.1}°"))
+            }
+            [] => None,
+        }
+    }
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        self.cancel_compute_if_running("Studio closed");
+        self.cancel_clean_if_running();
+        crate::canvas::forget_model_images(self.image_owner);
+    }
+}
+
+fn format_cell_inputs(cell: Option<&Lattice>) -> [String; 6] {
+    let params = cell.map_or([10.0, 10.0, 10.0, 90.0, 90.0, 90.0], Lattice::parameters);
+    [
+        format!("{:.3}", params[0]),
+        format!("{:.3}", params[1]),
+        format!("{:.3}", params[2]),
+        format!("{:.2}", params[3]),
+        format!("{:.2}", params[4]),
+        format!("{:.2}", params[5]),
+    ]
+}
+
+/// Returns true when `path` uses a ReShiki 3D Studio document suffix (`.rsk3d` or `.rsk3d.json`).
+pub(super) fn is_studio3d_path(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    name.ends_with(".rsk3d") || name.ends_with(".rsk3d.json")
+}
+
+/// Validates serialized `.rsk3d.json` content before opening it as a 3D Studio tab.
+pub(super) fn validate_studio3d_json(text: &str) -> Result<(), String> {
+    StudioDocument::from_json(text).map(|_| ())
+}
+
+impl App {
+    pub(super) fn active_is_studio3d(&self) -> bool {
+        self.tab.studio3d.is_some()
+    }
+
+    pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
+        let studio = self.tab.studio3d.as_ref()?;
+        Some(
+            view::view(
+                studio,
+                self.tab.doc.canvas_theme,
+                self.tab.doc.color_theme,
+                self.inspector_open,
+                &self.settings.mlip,
+            )
+            .map(Message::Studio3d),
+        )
+    }
+
+    pub(super) fn studio3d_animation_subscription(&self) -> Subscription<Message> {
+        if self
+            .tab
+            .studio3d
+            .as_ref()
+            .is_some_and(|studio| studio.mode_animating && studio.page == InspectorPage::Compute)
+        {
+            iced::time::every(std::time::Duration::from_millis(33))
+                .with(self.tab.id)
+                .map(|(tab, _)| Message::Studio3d(Action::ModeTick(tab, Instant::now())))
+        } else {
+            Subscription::none()
+        }
+    }
+
+    /// Gate 2D canvas messages while a 3D tab is active while letting the
+    /// tab strip, header buttons, Settings, Command Palette, and Undo/Redo work normally.
+    pub(super) fn studio3d_gate(&mut self, message: &Message) -> Option<Task<Message>> {
+        if matches!(message, Message::Save) {
+            self.front_pending();
+        }
+        self.tab.studio3d.as_ref()?;
+        match message {
+            Message::Undo
+            | Message::Redo
+            | Message::Shortcut(_)
+            | Message::Delete
+            | Message::SelectAll
+            | Message::Fit
+            | Message::ContextKey(_)
+                if self.modal_dialog_open() =>
+            {
+                Some(Task::none())
+            }
+            Message::Undo => Some(self.studio3d_action(Action::Undo)),
+            Message::Redo => Some(self.studio3d_action(Action::Redo)),
+            Message::Save => Some(self.save_studio3d_document(false)),
+            Message::SaveAs => Some(self.save_studio3d_document(true)),
+            Message::Escape => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    let had_overlay_or_sel = studio.context_menu.is_some()
+                        || studio.periodic_picker_open
+                        || studio.bond_anchor.is_some()
+                        || !studio.selection.is_empty();
+                    studio.selection.clear();
+                    studio.bond_anchor = None;
+                    studio.periodic_picker_open = false;
+                    studio.context_menu = None;
+                    if had_overlay_or_sel {
+                        studio.status = "Selection cleared".into();
+                    } else if studio.tool != Tool::Select {
+                        studio.tool = Tool::Select;
+                        studio.status = "Rotate / Select tool".into();
+                    }
+                }
+                Some(Task::none())
+            }
+            Message::Shortcut(super::shortcuts::Action::DeleteKey) | Message::Delete => {
+                Some(self.studio3d_action(Action::DeleteSelected))
+            }
+            Message::SelectAll => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.selection = (0..studio.structure.atoms.len()).collect();
+                    studio.context_menu = None;
+                    studio.sync_selection_inputs();
+                    studio.status = format!(
+                        "Selected {}",
+                        plural(studio.selection.len(), "atom", "atoms")
+                    );
+                }
+                Some(Task::none())
+            }
+            Message::Fit => Some(self.studio3d_action(Action::FitCamera)),
+            Message::ContextKey(k) if k.eq_ignore_ascii_case("v") => {
+                Some(self.studio3d_action(Action::SetTool(Tool::Select)))
+            }
+            Message::ContextKey(k) if k.eq_ignore_ascii_case("s") => {
+                Some(self.studio3d_action(Action::SetTool(Tool::BoxSelect)))
+            }
+            Message::ContextKey(k) if k.eq_ignore_ascii_case("l") => {
+                Some(self.studio3d_action(Action::SetTool(Tool::Lasso)))
+            }
+            // Allow app-wide and tab-strip navigation.
+            Message::Studio3d(_)
+            | Message::Tabs(_)
+            | Message::New
+            | Message::Open
+            | Message::ToggleInspector
+            | Message::Settings(_)
+            | Message::Commands(_)
+            | Message::Updates(_)
+            | Message::ToggleHelp
+            | Message::Help(_)
+            | Message::Close(_)
+            | Message::WindowSize(_)
+            | Message::ModifiersChanged(_)
+            | Message::Accessibility(_)
+            | Message::Autosaved(..)
+            | Message::Tick => None,
+            // Ignore 2D-canvas-only edits and shortcuts while viewing a 3D tab.
+            Message::Canvas(_)
+            | Message::Tool(_)
+            | Message::Element(_)
+            | Message::ContextKey(_)
+            | Message::Shortcut(_)
+            | Message::Copy(_)
+            | Message::CopyImage
+            | Message::Paste
+            | Message::Group
+            | Message::Ungroup
+            | Message::InvertSelection
+            | Message::Arrange(_)
+            | Message::Transform(_)
+            | Message::Cleanup(_)
+            | Message::Optimization(_)
+            | Message::Xtb(_)
+            | Message::Zoom(_)
+            | Message::AromaticDisplay
+            | Message::BondDepth(_)
+            | Message::KeyboardDrawing(_)
+            | Message::InlineText(_)
+            | Message::Printing(_)
+            | Message::Assistant(super::assistant::Action::Open)
+            | Message::Inspector(_) => Some(Task::none()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
+        match action {
+            Action::OpenNewTab => {
+                self.open_studio3d_tab(false);
+                Task::none()
+            }
+            Action::OpenLinkedFromSelection => {
+                self.open_studio3d_tab(true);
+                Task::none()
+            }
+            Action::SendTo2d => {
+                self.send_studio3d_to_2d();
+                Task::none()
+            }
+            Action::OpenHelp => {
+                self.help_open = !self.help_open;
+                Task::none()
+            }
+            Action::ToggleCanvasTheme => {
+                let next = self.tab.doc.canvas_theme.toggled();
+                self.set_canvas_theme(next);
+                let ct = self.tab.doc.canvas_theme;
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.status = if ct.is_dark() {
+                        "Switched 3D canvas to Dark theme".into()
+                    } else {
+                        "Switched 3D canvas to Light theme".into()
+                    };
+                }
+                Task::none()
+            }
+            Action::SetColorTheme(color_theme) => {
+                self.tab.doc.color_theme = color_theme;
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.status = format!("3D element palette: {color_theme}");
+                }
+                Task::none()
+            }
+            Action::ImportFile => self.pick_studio3d_import(),
+            Action::ImportedFile(tab_id, result) => {
+                self.handle_studio3d_import(tab_id, result);
+                Task::none()
+            }
+            Action::CopyActiveInput => self.copy_studio3d_input(),
+            Action::CopySelectedXyz => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.context_menu = None;
+                    let indices: Vec<usize> = if studio.selection.is_empty() {
+                        (0..studio.structure.atoms.len()).collect()
+                    } else {
+                        studio.selection.clone()
+                    };
+                    if indices.is_empty() {
+                        studio.status = "No atoms to copy".into();
+                        return Task::none();
+                    }
+                    let mut xyz = format!("{}\n{}\n", indices.len(), studio.structure.name);
+                    for &idx in &indices {
+                        if let Some(a) = studio.structure.atoms.get(idx) {
+                            xyz.push_str(&format!(
+                                "{:<2} {:>12.6} {:>12.6} {:>12.6}\n",
+                                a.element, a.xyz[0], a.xyz[1], a.xyz[2]
+                            ));
+                        }
+                    }
+                    studio.status =
+                        format!("Copied {} as XYZ", plural(indices.len(), "atom", "atoms"));
+                    return iced::clipboard::write(xyz);
+                }
+                Task::none()
+            }
+            Action::CopyWorkerCmd => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.status = "Copied worker command to clipboard".into();
+                    return iced::clipboard::write(studio.compute.worker_cmd.clone());
+                }
+                Task::none()
+            }
+            Action::SaveActiveInput => self.save_studio3d_input(),
+            Action::SaveInputBundle => self.save_studio3d_bundle(),
+            Action::SavedInput(tab_id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    match result {
+                        Ok(Some(path)) => {
+                            studio.status = format!("Exported {}", path.display());
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            studio.status = format!("Export failed: {err}");
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Action::SavedStudioDoc(tab_id, saved_state_id, result) => {
+                self.finish_studio3d_save(tab_id, saved_state_id, result)
+            }
+            Action::RunCompute => self.run_studio3d_compute(false, None),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::RunScan(index) => self.run_studio3d_compute(false, Some(index)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::DownloadMlip(id) => {
+                self.mlip_settings_action(super::mlip::Action::Download(id))
+            }
+            Action::ModeTick(tab, now) => {
+                if self.tab.id == tab
+                    && let Some(studio) = &mut self.tab.studio3d
+                    && studio.mode_animating
+                {
+                    let previous = studio.mode_last_tick.replace(now);
+                    if let Some(previous) = previous {
+                        let elapsed = now
+                            .saturating_duration_since(previous)
+                            .as_secs_f64()
+                            .min(0.1);
+                        studio.mode_phase = (studio.mode_phase + elapsed * std::f64::consts::TAU)
+                            .rem_euclid(std::f64::consts::TAU);
+                        studio.bump_compute_rev();
+                    }
+                }
+                Task::none()
+            }
+            Action::RunLocalPreview => self.run_studio3d_compute(true, None),
+            Action::QuickCleanGeometry => self.run_studio3d_clean(None, false),
+            Action::RelaxNow => {
+                let constraint = self
+                    .tab
+                    .studio3d
+                    .as_ref()
+                    .and_then(|s| s.current_selection_constraint());
+                self.run_studio3d_clean(constraint, false)
+            }
+            Action::CancelClean => {
+                if let Some(studio) = &mut self.tab.studio3d
+                    && studio.clean_running
+                {
+                    studio.cancel_clean_if_running();
+                    studio.status = "Clean canceled".into();
+                }
+                Task::none()
+            }
+            Action::CleanFinished(tab_id, job_id, source_geom_id, is_post_edit_relax, result) => {
+                let mut state_changed = false;
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
+                    && studio.clean_job_id == job_id
+                {
+                    studio.clean_running = false;
+                    studio.clean_cancel = None;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        studio.clean_xtb_cancel = None;
+                    }
+                    if studio.geometry_state_id != source_geom_id {
+                        return Task::none();
+                    }
+                    match result {
+                        Ok(outcome) => {
+                            if outcome.coords.len() == studio.structure.atoms.len() {
+                                if !is_post_edit_relax {
+                                    studio.push_undo();
+                                }
+                                let mut coords = outcome.coords;
+                                for (atom, xyz) in studio.structure.atoms.iter().zip(&mut coords) {
+                                    if atom.frozen {
+                                        *xyz = atom.xyz;
+                                    }
+                                }
+                                studio.structure.apply_frame(&coords, None);
+                                if is_post_edit_relax {
+                                    studio.allocate_state_id(true);
+                                    studio.compute_result = None;
+                                    studio.reset_mode_animation();
+                                    studio.bump_compute_rev();
+                                    studio.pre_apply_structure = None;
+                                    studio.compute_source_state_id = None;
+                                }
+                                studio.sync_selection_inputs();
+                                let verb = if is_post_edit_relax
+                                    || outcome.internal_constraint_count > 0
+                                {
+                                    "Relaxed"
+                                } else {
+                                    "Cleaned"
+                                };
+                                let mut details = format!(
+                                    "{verb} · {} (ΔE {:+.2} eV)",
+                                    outcome.engine_label, outcome.delta_e_ev
+                                );
+                                if outcome.internal_constraint_count > 0 {
+                                    details.push_str(&format!(
+                                        " · {} internal coordinates held by Wilson-B / SHAKE",
+                                        outcome.internal_constraint_count
+                                    ));
+                                }
+                                if outcome.held_frozen > 0 {
+                                    details.push_str(&format!(" · {} frozen", outcome.held_frozen));
+                                }
+                                if let Some(note) = outcome.fallback_note {
+                                    details.push_str(&format!(" [{note}]"));
+                                }
+                                studio.status = details;
+                                state_changed = true;
+                            }
+                        }
+                        Err(err) => {
+                            if err != "Canceled" {
+                                studio.status = err;
+                            }
+                        }
+                    }
+                }
+                if state_changed {
+                    self.in_tab(tab_id, |app| {
+                        app.tab.revision = app.tab.revision.wrapping_add(1);
+                        app.tab.forget_unsaved();
+                    });
+                }
+                Task::none()
+            }
+            Action::ApplyBondLength
+            | Action::ApplyBondAngle
+            | Action::ApplyDihedral
+            | Action::EndSliderDrag => {
+                let mut state_changed = false;
+                let mut now_clean = false;
+                let mut trigger_relax: Option<InternalConstraint> = None;
+                if let Some(studio) = &mut self.tab.studio3d {
+                    let before_state = studio.state_id;
+                    let slider_constraint = if matches!(action, Action::EndSliderDrag) {
+                        studio.pending_slider_constraint.take()
+                    } else {
+                        None
+                    };
+                    let apply_constraint = match &action {
+                        Action::ApplyBondLength => match *studio.selection.as_slice() {
+                            [a, b] => Some(InternalConstraint::Bond { a, b }),
+                            _ => None,
+                        },
+                        Action::ApplyBondAngle => match *studio.selection.as_slice() {
+                            [a, b, c] => Some(InternalConstraint::Angle { a, b, c }),
+                            _ => None,
+                        },
+                        Action::ApplyDihedral => match *studio.selection.as_slice() {
+                            [a, b, c, d] => Some(InternalConstraint::Dihedral { a, b, c, d }),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    handle_studio_local_action(studio, action);
+                    state_changed = studio.state_id != before_state;
+                    now_clean = !studio.is_dirty();
+                    if studio.relax_after_edit {
+                        if let Some(c) = slider_constraint {
+                            trigger_relax = Some(c);
+                        } else if state_changed && let Some(c) = apply_constraint {
+                            trigger_relax = Some(c);
+                        }
+                    }
+                }
+                if state_changed {
+                    self.tab.revision = self.tab.revision.wrapping_add(1);
+                    if now_clean {
+                        self.clear_recovery();
+                    }
+                }
+                self.tab.forget_unsaved();
+                if let Some(constraint) = trigger_relax {
+                    return self.run_studio3d_clean(Some(constraint), true);
+                }
+                Task::none()
+            }
+            Action::CancelCompute => {
+                if let Some(studio) = &mut self.tab.studio3d
+                    && studio.compute_running
+                {
+                    let was_worker = studio.compute_is_worker;
+                    let label = if studio.compute_is_scan {
+                        "Relaxed scan canceled"
+                    } else if was_worker {
+                        "Worker run canceled"
+                    } else if studio.compute.task == ComputeTask::Frequencies {
+                        "Frequency calculation canceled"
+                    } else {
+                        "Local preview canceled"
+                    };
+                    studio.cancel_compute_if_running(label);
+                    studio.compute_source_state_id = None;
+                    studio.status = label.into();
+                }
+                Task::none()
+            }
+            Action::ComputeFinished(tab_id, job_id, source_geom_id, is_worker, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
+                    && studio.compute_job_id == job_id
+                {
+                    studio.compute_running = false;
+                    studio.compute_is_scan = false;
+                    studio.compute_is_worker = false;
+                    studio.compute_cancel = None;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        studio.compute_xtb_cancel = None;
+                    }
+                    if studio.geometry_state_id != source_geom_id {
+                        studio.compute_source_state_id = None;
+                        if is_worker {
+                            studio.compute.worker_status = "Discarded stale worker result".into();
+                        }
+                        return Task::none();
+                    }
+                    match result {
+                        Ok(res) => {
+                            let final_idx = res.active_frame;
+                            let final_crit =
+                                res.current_frame().and_then(|f| res.frame_criterion(f));
+                            let crit_lbl = if res.uses_projected_force() {
+                                "max |Fα|"
+                            } else {
+                                "Fmax"
+                            };
+                            if is_worker {
+                                studio.compute.worker_status = "Completed via JSONL worker".into();
+                            }
+                            studio.status = if res.task == ComputeTask::Frequencies {
+                                let note = if res.non_stationary_frequencies() {
+                                    " · Thermochemistry withheld"
+                                } else {
+                                    ""
+                                };
+                                format!(
+                                    "Frequency analysis complete · {} modes{note}",
+                                    res.modes.len()
+                                )
+                            } else if res.task == ComputeTask::MolecularDynamics {
+                                match res.final_frame().and_then(|f| f.time_fs) {
+                                    Some(t) => {
+                                        format!("MD complete · {final_idx} steps ({t:.1} fs)")
+                                    }
+                                    None => format!("MD complete · {final_idx} steps"),
+                                }
+                            } else if res.task == ComputeTask::SinglePoint {
+                                match final_crit {
+                                    Some(fm) => {
+                                        format!("Single point complete ({crit_lbl} {fm:.3} eV/Å)")
+                                    }
+                                    None => "Single point complete".into(),
+                                }
+                            } else if res
+                                .frames
+                                .first()
+                                .is_some_and(|frame| frame.scan_value.is_some())
+                            {
+                                let count = res.frames.len();
+                                if res.converged {
+                                    format!("Relaxed scan complete · {count} points")
+                                } else {
+                                    format!(
+                                        "Relaxed scan complete · {count} points (some did not converge)"
+                                    )
+                                }
+                            } else {
+                                match (res.converged, final_crit) {
+                                    (true, Some(fm)) => {
+                                        if let Some(sm) =
+                                            res.final_frame().and_then(|f| f.stress_max_gpa)
+                                        {
+                                            format!(
+                                                "Converged in {final_idx} steps (Fmax {fm:.3} · σmax {sm:.2} GPa)"
+                                            )
+                                        } else {
+                                            format!(
+                                                "Converged in {final_idx} steps ({crit_lbl} {fm:.3} eV/Å)"
+                                            )
+                                        }
+                                    }
+                                    (true, None) => format!("Converged in {final_idx} steps"),
+                                    (false, Some(fm)) => {
+                                        format!(
+                                            "Stopped at step {final_idx} ({crit_lbl} {fm:.3} eV/Å)"
+                                        )
+                                    }
+                                    (false, None) => format!("Stopped at step {final_idx}"),
+                                }
+                            };
+                            studio.reset_mode_animation();
+                            studio.compute_source_state_id = Some(source_geom_id);
+                            studio.compute_result = Some(res);
+                            studio.bump_compute_rev();
+                        }
+                        Err(err) => {
+                            studio.compute_source_state_id = None;
+                            if is_worker {
+                                studio.compute.worker_status = format!("Worker error: {err}");
+                                studio.status = format!("Worker failed: {err}");
+                            } else {
+                                studio.status = err;
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Action::LoadPreset(preset) => {
+                // Protect unsaved edits by opening a new preset in a fresh 3D tab when dirty.
+                let should_open_new_tab = self.tab.studio3d.as_ref().is_some_and(|s| s.is_dirty());
+                if should_open_new_tab {
+                    let s = Structure::preset(preset);
+                    let rep = if preset.is_periodic() {
+                        [2, 2, 1]
+                    } else {
+                        [1, 1, 1]
+                    };
+                    let studio = Studio::new(None, s, Some(preset), None, rep);
+                    self.add_tab();
+                    self.tab.untitled_name = Some(studio.title_name().to_owned());
+                    self.tab.studio3d = Some(Box::new(studio));
+                    self.tab.forget_unsaved();
+                } else {
+                    let mut new_title = None;
+                    let mut now_clean = false;
+                    if let Some(studio) = &mut self.tab.studio3d {
+                        handle_studio_local_action(studio, Action::LoadPreset(preset));
+                        // Loading a preset into a clean tab starts a fresh clean document state.
+                        studio.mark_saved();
+                        now_clean = !studio.is_dirty();
+                        new_title = Some(studio.title_name().to_owned());
+                    }
+                    if let Some(title) = new_title {
+                        self.tab.untitled_name = Some(title);
+                    }
+                    self.tab.revision = self.tab.revision.wrapping_add(1);
+                    if now_clean {
+                        self.clear_recovery();
+                    }
+                    self.tab.forget_unsaved();
+                }
+                iced::widget::operation::snap_to(
+                    INSPECTOR_SCROLL_ID,
+                    iced::widget::operation::RelativeOffset::START,
+                )
+            }
+            Action::SelectPage(page) => {
+                self.inspector_open = true;
+                if let Some(studio) = &mut self.tab.studio3d {
+                    handle_studio_local_action(studio, Action::SelectPage(page));
+                }
+                iced::widget::operation::snap_to(
+                    INSPECTOR_SCROLL_ID,
+                    iced::widget::operation::RelativeOffset::START,
+                )
+            }
+            other => {
+                let mut state_changed = false;
+                let mut now_clean = false;
+                if let Some(studio) = &mut self.tab.studio3d {
+                    let before_state = studio.state_id;
+                    handle_studio_local_action(studio, other);
+                    state_changed = studio.state_id != before_state;
+                    now_clean = !studio.is_dirty();
+                }
+                if state_changed {
+                    self.tab.revision = self.tab.revision.wrapping_add(1);
+                    if now_clean {
+                        self.clear_recovery();
+                    }
+                }
+                self.tab.forget_unsaved();
+                Task::none()
+            }
+        }
+    }
+
+    /// Restore a 3D Studio tab from an autosaved recovery snapshot.
+    pub(super) fn restore_studio3d_candidate(
+        &mut self,
+        json: &str,
+        source: Option<&std::path::Path>,
+        original: reshiki::recovery::Source,
+    ) -> bool {
+        let Ok(doc) = StudioDocument::from_json(json) else {
+            return false;
+        };
+        let mut studio = Studio::new(None, doc.structure, None, None, doc.repeat);
+        studio.copy_opacity = doc.copy_opacity;
+        studio.show_cell = doc.show_cell;
+        studio.show_polyhedra = doc.show_polyhedra;
+        // Recovered unsaved work must remain dirty until explicitly saved.
+        studio.saved_state_id = 0;
+        let base_name = source
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| studio.title_name().to_owned());
+        studio.status = format!("Recovered {base_name}");
+        self.target_tab();
+        self.tab.path = None;
+        self.tab.untitled_name = Some(format!("{base_name} (recovered)"));
+        self.tab.studio3d = Some(Box::new(studio));
+        self.begin_file_epoch();
+        self.tab.revision = self.tab.revision.wrapping_add(1);
+        self.recover_candidate(original);
+        self.tab.forget_unsaved();
+        true
+    }
+
+    pub(super) fn finish_studio3d_save(
+        &mut self,
+        tab_id: TabId,
+        saved_state_id: u64,
+        result: Result<Option<PathBuf>, String>,
+    ) -> Task<Message> {
+        self.file_io.saving = false;
+        self.file_io.saving_tab = None;
+        let matches_pending_tab = matches!(
+            self.pending,
+            Some(super::Pending::CloseTab(asked) | super::Pending::CloseWindow(_, asked, _))
+                if asked == tab_id
+        );
+        let tab_is_front = self.tab.id == tab_id;
+        match result {
+            Ok(Some(path)) => {
+                let mut tab_clean = false;
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    studio.saved_path = Some(path.clone());
+                    studio.saved_state_id = saved_state_id;
+                    studio.status = format!("Saved {}", path.display());
+                    tab_clean = !studio.is_dirty();
+                }
+                self.in_tab(tab_id, |app| {
+                    app.tab.forget_unsaved();
+                    if tab_clean {
+                        app.clear_recovery();
+                    }
+                });
+                if !self.exit.frozen()
+                    && (matches_pending_tab || (tab_is_front && self.pending.is_some()))
+                {
+                    if matches_pending_tab {
+                        self.front_pending();
+                    }
+                    if !self.dirty() {
+                        if let Some(action) = self.pending.take() {
+                            return self.perform(action);
+                        }
+                    } else if self.pending.is_some() {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            self.prompt = Some(super::prompt::Prompt::Save(self.document_name()));
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        return super::files::ask_to_save(self.document_name());
+                    }
+                }
+            }
+            Ok(None) => {
+                if matches_pending_tab || tab_is_front {
+                    self.pending = None;
+                }
+            }
+            Err(err) => {
+                if matches_pending_tab || tab_is_front {
+                    self.pending = None;
+                }
+                self.cancel_close();
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    studio.status = format!("Save failed: {err}");
+                }
+                self.status = format!("Save failed: {err}");
+                self.error = true;
+            }
+        }
+        Task::none()
+    }
+
+    /// Open a saved `.rsk3d.json` document from the native File -> Open path into a 3D Studio tab.
+    pub(super) fn open_studio3d_from_file(&mut self, path: PathBuf, text: String) {
+        let Ok(doc) = StudioDocument::from_json(&text) else {
+            self.status = format!("Could not read 3D Studio document {}", path.display());
+            self.error = true;
+            return;
+        };
+        let mut studio = Studio::new(None, doc.structure, None, None, doc.repeat);
+        studio.copy_opacity = doc.copy_opacity;
+        studio.show_cell = doc.show_cell;
+        studio.show_polyhedra = doc.show_polyhedra;
+        studio.saved_path = Some(path.clone());
+        studio.mark_saved();
+        studio.status = format!("Opened {}", path.display());
+        let title = studio.title_name().to_owned();
+        self.add_tab();
+        self.tab.untitled_name = Some(title);
+        self.tab.studio3d = Some(Box::new(studio));
+        self.tab.forget_unsaved();
+        self.error = false;
+    }
+
+    fn studio3d_for_tab_mut(&mut self, tab_id: TabId) -> Option<&mut Studio> {
+        if self.tab.id == tab_id {
+            self.tab.studio3d.as_deref_mut()
+        } else {
+            self.tabs
+                .background
+                .iter_mut()
+                .find(|t| t.id == tab_id)
+                .and_then(|t| t.studio3d.as_deref_mut())
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pick_studio3d_import(&self) -> Task<Message> {
+        let tab_id = self.tab.id;
+        Task::perform(
+            async move {
+                let file = rfd::AsyncFileDialog::new()
+                    .set_title("Open 3D or Crystal Structure")
+                    .add_filter(
+                        "3D Structures",
+                        &[
+                            "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
+                            "pdb",
+                        ],
+                    )
+                    .pick_file()
+                    .await;
+                let Some(handle) = file else {
+                    return Ok(None);
+                };
+                let path = handle.path().to_path_buf();
+                let name = handle.file_name();
+                let bytes = handle.read().await;
+                let text =
+                    String::from_utf8(bytes).map_err(|e| format!("File is not UTF-8 text: {e}"))?;
+                Ok(Some((path, name, text)))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ImportedFile(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn pick_studio3d_import(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "File import dialog is desktop-only in this POC".into();
+        }
+        Task::none()
+    }
+
+    fn handle_studio3d_import(
+        &mut self,
+        tab_id: TabId,
+        result: Result<Option<(PathBuf, String, String)>, String>,
+    ) {
+        self.in_tab(tab_id, |app| {
+            let Some(studio) = &mut app.tab.studio3d else {
+                return;
+            };
+            let (path, name, text) = match result {
+                Ok(Some(triple)) => triple,
+                Ok(None) => return,
+                Err(err) => {
+                    studio.status = format!("Import failed: {err}");
+                    return;
+                }
+            };
+            if (name.ends_with(".rsk3d.json") || name.ends_with(".rsk3d"))
+                && let Ok(doc) = StudioDocument::from_json(&text)
+            {
+                studio.push_undo();
+                let is_periodic = doc.structure.cell.is_some();
+                studio.structure = doc.structure;
+                studio.active_preset = None;
+                studio.saved_path = Some(path);
+                studio.selection.clear();
+                studio.repeat = doc.repeat;
+                studio.copy_opacity = doc.copy_opacity;
+                studio.show_cell = doc.show_cell;
+                studio.show_polyhedra = doc.show_polyhedra;
+                studio.atom_table_fractional = is_periodic;
+                studio.sync_cell_inputs();
+                studio.input.sync_from_structure(&studio.structure);
+                studio.camera = Camera3d::for_structure(&studio.structure);
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.mark_saved();
+                studio.status = format!(
+                    "Opened {name} ({})",
+                    plural(studio.structure.atoms.len(), "atom", "atoms")
+                );
+                let title = studio.title_name().to_owned();
+                app.tab.untitled_name = Some(title);
+                app.tab.revision = app.tab.revision.wrapping_add(1);
+                app.clear_recovery();
+                app.tab.forget_unsaved();
+                return;
+            }
+            if name.ends_with(".xyz") || name.ends_with(".extxyz") {
+                match Structure::parse_multiframe_xyz(&name, &text) {
+                    Ok(Some((s, frames))) => {
+                        let frame_count = frames.len();
+                        studio.push_undo();
+                        let is_periodic = s.cell.is_some();
+                        studio.structure = s;
+                        studio.active_preset = None;
+                        studio.saved_path = None;
+                        studio.selection.clear();
+                        studio.repeat = [1, 1, 1];
+                        studio.show_polyhedra = studio.structure.has_polyhedra();
+                        studio.atom_table_fractional = is_periodic;
+                        studio.sync_cell_inputs();
+                        studio.input.sync_from_structure(&studio.structure);
+                        studio.compute.sync_for_structure(&studio.structure);
+                        studio.compute_result = Some(ComputeResult {
+                            executed_backend: format!("Imported trajectory ({name})"),
+                            target_engine: name.clone(),
+                            task: ComputeTask::MolecularDynamics,
+                            fmax_target: 0.05,
+                            smax_target_gpa: None,
+                            fmax_is_component: false,
+                            converged: true,
+                            frames,
+                            active_frame: 0,
+                            applied_frame: None,
+                            modes: Vec::new(),
+                            zpe_ev: None,
+                            enthalpy_correction_ev: None,
+                            gibbs_correction_ev: None,
+                        });
+                        studio.compute_source_state_id = Some(studio.geometry_state_id);
+                        studio.bump_compute_rev();
+                        studio.page = InspectorPage::Compute;
+                        studio.camera = Camera3d::for_structure(&studio.structure);
+                        studio
+                            .camera
+                            .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                        studio.status = format!("Imported {frame_count} trajectory frames");
+                        app.tab.untitled_name = Some(name);
+                        app.tab.revision = app.tab.revision.wrapping_add(1);
+                        app.tab.forget_unsaved();
+                        return;
+                    }
+                    Err(err) => {
+                        studio.status = err;
+                        return;
+                    }
+                    Ok(None) => {}
+                }
+            }
+            let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
+            match reshiki::crystal::read(format, &text) {
+                Ok((doc, warnings)) => {
+                    if let Some(mut s) = Structure::from_document_model(&doc, 0) {
+                        s.restore_imported_metal_contacts();
+                        s.name = name.clone();
+                        s.notes.extend(warnings);
+                        studio.push_undo();
+                        let is_periodic = s.cell.is_some();
+                        studio.structure = s;
+                        studio.active_preset = None;
+                        studio.saved_path = None;
+                        studio.selection.clear();
+                        studio.repeat = [1, 1, 1];
+                        studio.show_polyhedra = studio.structure.has_polyhedra();
+                        studio.atom_table_fractional = is_periodic;
+                        studio.sync_cell_inputs();
+                        studio.input.sync_from_structure(&studio.structure);
+                        studio.compute.sync_for_structure(&studio.structure);
+                        studio.camera = Camera3d::for_structure(&studio.structure);
+                        studio
+                            .camera
+                            .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                        studio.status = format!(
+                            "Imported {name} ({})",
+                            plural(studio.structure.atoms.len(), "atom", "atoms")
+                        );
+                        app.tab.untitled_name = Some(name);
+                        app.tab.revision = app.tab.revision.wrapping_add(1);
+                        app.tab.forget_unsaved();
+                    } else {
+                        studio.status = format!("Could not read 3D atoms from {name}");
+                    }
+                }
+                Err(err) => {
+                    studio.status = format!("Could not parse {name}: {err}");
+                }
+            }
+        });
+    }
+
+    fn copy_studio3d_input(&mut self) -> Task<Message> {
+        let Some(studio) = &mut self.tab.studio3d else {
+            return Task::none();
+        };
+        match generate_files(&studio.structure, &studio.input, &studio.compute) {
+            Ok(files) => {
+                let idx = studio.input.active_file.min(files.len().saturating_sub(1));
+                if let Some(file) = files.get(idx) {
+                    studio.status = format!("Copied {} to clipboard", file.name);
+                    return iced::clipboard::write(file.text.clone());
+                }
+            }
+            Err(err) => {
+                studio.status = err;
+            }
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_studio3d_input(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
+            return Task::none();
+        };
+        let idx = studio.input.active_file.min(files.len().saturating_sub(1));
+        let Some(active) = files.get(idx).cloned() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Save Calculation Input")
+                    .set_file_name(&active.name)
+                    .save_file()
+                    .await;
+                let Some(file) = handle else {
+                    return Ok(None);
+                };
+                let path = file.path().to_path_buf();
+                reshiki::storage::write_saved(&path, active.text.as_bytes())?;
+                Ok(Some(path))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::SavedInput(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn save_studio3d_input(&mut self) -> Task<Message> {
+        self.copy_studio3d_input()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_studio3d_bundle(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Choose Folder for Calculation Bundle")
+                    .pick_folder()
+                    .await;
+                let Some(dir) = handle else {
+                    return Ok(None);
+                };
+                let folder = dir.path().to_path_buf();
+                for f in &files {
+                    reshiki::storage::write_saved(&folder.join(&f.name), f.text.as_bytes())?;
+                }
+                Ok(Some(folder))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::SavedInput(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn save_studio3d_bundle(&mut self) -> Task<Message> {
+        self.copy_studio3d_input()
+    }
+
+    fn studio3d_default_filename(name: &str) -> String {
+        let stem: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let stem = stem.trim_matches('_');
+        let stem = if stem.is_empty() { "structure" } else { stem };
+        format!("{stem}.rsk3d.json")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_studio3d_document(&mut self, force_save_as: bool) -> Task<Message> {
+        if self.file_io.saving {
+            // Only this tab's own save can go on with the dialog's action.
+            if self.file_io.saving_tab != Some(self.tab.id) {
+                self.pending = None;
+            }
+            let msg = "A document save is already in progress";
+            if let Some(studio) = &mut self.tab.studio3d {
+                studio.status = msg.into();
+            }
+            self.status = msg.into();
+            return Task::none();
+        }
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let saved_state_id = studio.state_id;
+        let json = match StudioDocument::from_studio(studio).to_json_pretty() {
+            Ok(json) => json,
+            Err(err) => {
+                return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
+            }
+        };
+        let existing_path = (!force_save_as)
+            .then(|| studio.saved_path.clone())
+            .flatten();
+        let default_name = Self::studio3d_default_filename(&studio.structure.name);
+        self.file_io.saving = true;
+        self.file_io.saving_tab = Some(tab_id);
+        Task::perform(
+            async move {
+                let path = if let Some(p) = existing_path {
+                    p
+                } else {
+                    let handle = rfd::AsyncFileDialog::new()
+                        .set_title("Save 3D Studio Document")
+                        .set_file_name(&default_name)
+                        .add_filter("ReShiki 3D Studio", &["rsk3d.json", "rsk3d"])
+                        .save_file()
+                        .await;
+                    let Some(file) = handle else {
+                        return Ok(None);
+                    };
+                    file.path().to_path_buf()
+                };
+                reshiki::storage::write_saved(&path, json.as_bytes())?;
+                Ok(Some(path))
+            },
+            move |res| Message::Studio3d(Action::SavedStudioDoc(tab_id, saved_state_id, res)),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn save_studio3d_document(&mut self, _force_save_as: bool) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let saved_state_id = studio.state_id;
+        let json = match StudioDocument::from_studio(studio).to_json_pretty() {
+            Ok(json) => json,
+            Err(err) => {
+                return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
+            }
+        };
+        let path = studio.saved_path.clone().unwrap_or_else(|| {
+            PathBuf::from(Self::studio3d_default_filename(&studio.structure.name))
+        });
+        let res = super::files::write(&path, json.as_bytes()).map(|()| Some(path));
+        self.finish_studio3d_save(tab_id, saved_state_id, res)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn studio3d_job_settings(&self, mut config: ComputeConfig) -> ComputeConfig {
+        config.low_memory = self.appearance.mlip.low_memory;
+        config.threads = self.xtb.settings.threads();
+        config
+    }
+
+    fn run_studio3d_compute(
+        &mut self,
+        force_local: bool,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] scan_index: Option<usize>,
+    ) -> Task<Message> {
+        let Some(studio) = &mut self.tab.studio3d else {
+            return Task::none();
+        };
+        if let Err(err) = studio.structure.validate_elements() {
+            studio.status = err;
+            return Task::none();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let scan = if let Some(index) = scan_index {
+            let Some(scan) = studio
+                .structure
+                .constraints
+                .get(index)
+                .filter(|c| c.scan.is_some())
+            else {
+                studio.status = "Select an active scan constraint.".into();
+                return Task::none();
+            };
+            Some(scan.clone())
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let is_scan = scan.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let is_scan = false;
+        if !is_scan
+            && let Some(reason) = studio
+                .compute
+                .unavailability_for_structure(&studio.structure, force_local)
+        {
+            studio.status = reason.into();
+            return Task::none();
+        }
+        studio.pre_apply_structure = None;
+        studio.active_slider = None;
+        let source_geom_id = studio.geometry_state_id;
+
+        let is_periodic = studio.structure.cell.is_some();
+        let use_native =
+            !is_scan && !force_local && studio.compute.native_engine_ready(is_periodic);
+        let constrained_opt = use_native
+            && studio.compute.task == ComputeTask::GeometryOpt
+            && compute::has_frozen_internal(&studio.structure);
+        let use_worker =
+            !is_scan && !force_local && !use_native && studio.compute.worker_is_available();
+        let tab_id = self.tab.id;
+        studio.cancel_compute_if_running("Replaced by newer run");
+        studio.compute_job_id = studio.compute_job_id.wrapping_add(1);
+        let job_id = studio.compute_job_id;
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        studio.compute_cancel = Some(cancel_flag.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        let xtb_cancel = reshiki_xtb_worker::client::Cancel::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            studio.compute_xtb_cancel = Some(xtb_cancel.clone());
+        }
+        studio.compute_running = true;
+        studio.compute_is_scan = is_scan;
+        studio.compute_is_worker = use_worker;
+        studio.compute_source_state_id = Some(source_geom_id);
+        studio.mode_animating = false;
+        studio.mode_last_tick = None;
+        if is_scan {
+            studio.page = InspectorPage::Compute;
+            studio.status = "Running relaxed scan…".into();
+        } else if use_native {
+            studio.status = format!(
+                "Running native {}…",
+                studio.compute.target_engine_label(&studio.structure)
+            );
+        } else if use_worker {
+            studio.compute.worker_status = "Running MLIP worker…".into();
+            studio.status = format!(
+                "Running {} in background…",
+                studio.compute.target_engine_label(&studio.structure)
+            );
+        } else {
+            studio.status = format!("Running local preview ({})…", studio.compute.task.label());
+        }
+        let structure = studio.structure.clone();
+        let config = studio.compute.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let config = self.studio3d_job_settings(config);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let future = async move {
+            let (tx, rx) = iced::futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let res = if let Some(scan) = scan {
+                    compute::run_relaxed_scan_cancellable(
+                        &structure,
+                        &scan,
+                        &config,
+                        &xtb_cancel,
+                        &cancel_flag,
+                    )
+                } else if constrained_opt {
+                    compute::run_constrained_opt_cancellable(
+                        &structure,
+                        &config,
+                        &xtb_cancel,
+                        &cancel_flag,
+                    )
+                } else if use_native {
+                    match config.family {
+                        BackendFamily::ForceField => {
+                            compute::run_native_forcefield(&structure, &config)
+                        }
+                        BackendFamily::Mlip | BackendFamily::Xtb => {
+                            compute::run_native_xtb_or_mlip(&structure, &config, &xtb_cancel)
+                        }
+                    }
+                } else if use_worker {
+                    compute::try_run_stdio_worker_cancellable(&structure, &config, &cancel_flag)
+                } else {
+                    compute::run_local_calculation_cancellable(
+                        &structure,
+                        &config,
+                        Some(&cancel_flag),
+                    )
+                };
+                let _ = tx.send(res);
+            });
+            rx.await
+                .unwrap_or_else(|_| Err("Compute thread terminated".into()))
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let future = async move {
+            if constrained_opt {
+                compute::run_constrained_opt_cancellable(&structure, &config, &cancel_flag)
+            } else if use_native && config.family == BackendFamily::ForceField {
+                compute::run_native_forcefield(&structure, &config)
+            } else {
+                compute::run_local_calculation_async(&structure, &config, Some(&cancel_flag)).await
+            }
+        };
+
+        Task::perform(future, move |res| {
+            Message::Tab(
+                tab_id,
+                Box::new(Message::Studio3d(Action::ComputeFinished(
+                    tab_id,
+                    job_id,
+                    source_geom_id,
+                    use_worker,
+                    res,
+                ))),
+            )
+        })
+    }
+
+    fn run_studio3d_clean(
+        &mut self,
+        constraint: Option<InternalConstraint>,
+        is_post_edit_relax: bool,
+    ) -> Task<Message> {
+        let Some(studio) = &mut self.tab.studio3d else {
+            return Task::none();
+        };
+        if studio.structure.atoms.is_empty() {
+            studio.status = "Nothing to clean".into();
+            return Task::none();
+        }
+        if let Err(err) = studio.structure.validate_elements() {
+            studio.status = err;
+            return Task::none();
+        }
+        let source_geom_id = studio.geometry_state_id;
+        let tab_id = self.tab.id;
+        studio.cancel_clean_if_running();
+        studio.clean_job_id = studio.clean_job_id.wrapping_add(1);
+        let job_id = studio.clean_job_id;
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        studio.clean_cancel = Some(cancel_flag.clone());
+        #[cfg(not(target_arch = "wasm32"))]
+        let xtb_cancel = reshiki_xtb_worker::client::Cancel::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            studio.clean_xtb_cancel = Some(xtb_cancel.clone());
+        }
+        studio.clean_running = true;
+        studio.status = if let Some(c) = constraint {
+            format!("Relaxing around edited {}…", c.label())
+        } else if studio.structure.cell.is_some() {
+            "Cleaning periodic structure (MLIP)…".into()
+        } else {
+            "Cleaning geometry (MLIP)…".into()
+        };
+
+        let structure = studio.structure.clone();
+        let config = studio.compute.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let config = self.studio3d_job_settings(config);
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let future = async move {
+            let (tx, rx) = iced::futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let res = if let Some(c) = constraint {
+                    compute::run_relax_after_edit_cancellable(
+                        &structure,
+                        c,
+                        &config,
+                        &xtb_cancel,
+                        &cancel_flag,
+                    )
+                } else {
+                    compute::run_clean_cascade_cancellable(
+                        &structure,
+                        &config,
+                        40,
+                        3.5,
+                        &xtb_cancel,
+                        &cancel_flag,
+                    )
+                };
+                let _ = tx.send(res);
+            });
+            rx.await
+                .unwrap_or_else(|_| Err("Clean thread terminated".into()))
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let future = async move {
+            if let Some(c) = constraint {
+                compute::run_relax_after_edit_wasm(&structure, c, &config)
+            } else {
+                compute::run_clean_cascade_wasm(&structure, &config, 40, 3.5)
+            }
+        };
+
+        Task::perform(future, move |res| {
+            Message::Tab(
+                tab_id,
+                Box::new(Message::Studio3d(Action::CleanFinished(
+                    tab_id,
+                    job_id,
+                    source_geom_id,
+                    is_post_edit_relax,
+                    res,
+                ))),
+            )
+        })
+    }
+}
+
+fn handle_studio_local_action(studio: &mut Studio, action: Action) {
+    if !matches!(action, Action::Viewport(_)) {
+        studio.context_menu = None;
+    }
+    if !matches!(
+        action,
+        Action::SlideBondLength(_)
+            | Action::SlideBondAngle(_)
+            | Action::SlideDihedral(_)
+            | Action::SetCopyOpacity(_)
+            | Action::EndSliderDrag
+    ) {
+        studio.active_slider = None;
+    }
+    match action {
+        Action::Undo => {
+            if let Some(prev) = studio.undo_stack.pop() {
+                studio.redo_stack.push(studio.snapshot());
+                studio.restore_snapshot(prev);
+                studio.selection.clear();
+                studio.sync_cell_inputs();
+                studio.status = "Undone".into();
+            }
+        }
+        Action::Redo => {
+            if let Some(next) = studio.redo_stack.pop() {
+                studio.undo_stack.push(studio.snapshot());
+                studio.restore_snapshot(next);
+                studio.selection.clear();
+                studio.sync_cell_inputs();
+                studio.status = "Redone".into();
+            }
+        }
+        Action::SelectPage(page) => {
+            if page != InspectorPage::Compute {
+                studio.mode_animating = false;
+                studio.mode_last_tick = None;
+            }
+            studio.page = page;
+            studio.status = format!("{} · {}", studio.structure.name, page.label());
+        }
+        Action::SetTool(tool) => {
+            studio.tool = tool;
+            studio.bond_anchor = None;
+            if tool == Tool::Fragment {
+                studio.build_palette = BuildPalette::FunctionalGroup;
+            } else if tool == Tool::Atom {
+                studio.build_palette = BuildPalette::Element;
+            }
+            studio.status = tool.hint().into();
+        }
+        Action::SetActiveElement(el) => {
+            studio.active_element = el.clone();
+            studio.active_geometry = ElementGeometry::default_for(&el);
+            studio.build_palette = BuildPalette::Element;
+            studio.tool = Tool::Atom;
+            studio.status = format!(
+                "Element fragment: {} ({})",
+                studio.active_geometry.fragment_preview(&el, false),
+                studio.active_geometry.short_label()
+            );
+        }
+        Action::SetElementGeometry(geom) => {
+            studio.active_geometry = geom;
+            studio.build_palette = BuildPalette::Element;
+            studio.tool = Tool::Atom;
+            studio.status = format!(
+                "Element fragment: {} ({})",
+                geom.fragment_preview(&studio.active_element, false),
+                geom.short_label()
+            );
+        }
+        Action::TogglePeriodicPicker => {
+            studio.periodic_picker_open = !studio.periodic_picker_open;
+        }
+        Action::PickPeriodicElement(el) => {
+            studio.active_element = el.clone();
+            studio.active_geometry = ElementGeometry::default_for(&el);
+            studio.build_palette = BuildPalette::Element;
+            studio.tool = Tool::Atom;
+            studio.periodic_picker_open = false;
+            studio.status = format!(
+                "Element fragment: {} ({})",
+                studio.active_geometry.fragment_preview(&el, false),
+                studio.active_geometry.short_label()
+            );
+        }
+        Action::SetBuildPalette(palette) => {
+            studio.build_palette = palette;
+            match palette {
+                BuildPalette::Element => {
+                    studio.tool = Tool::Atom;
+                    studio.status = format!(
+                        "Element fragment: {} ({})",
+                        studio
+                            .active_geometry
+                            .fragment_preview(&studio.active_element, false),
+                        studio.active_geometry.short_label()
+                    );
+                }
+                BuildPalette::FunctionalGroup => {
+                    studio.tool = Tool::Fragment;
+                    studio.status = format!(
+                        "Group {}: click H, atom, or space",
+                        studio.active_fragment.full_label()
+                    );
+                }
+            }
+        }
+        Action::SelectFragmentCategory(cat) => {
+            studio.fragment_category = cat;
+            studio.build_palette = BuildPalette::FunctionalGroup;
+            if studio.active_fragment.category() != cat
+                && let Some(&first) = FragmentKind::for_category(cat).first()
+            {
+                studio.active_fragment = first;
+            }
+            studio.tool = Tool::Fragment;
+        }
+        Action::SelectFragmentKind(kind) => {
+            studio.active_fragment = kind;
+            studio.fragment_category = kind.category();
+            studio.build_palette = BuildPalette::FunctionalGroup;
+            studio.tool = Tool::Fragment;
+            studio.status = format!("Group {}: click H, atom, or space", kind.full_label());
+        }
+        Action::AttachActiveFragmentToSelected => {
+            if let Some(&anchor) = studio.selection.first() {
+                if !studio.structure.can_attach_fragment_to(anchor) {
+                    studio.status = "Selected atom has no open valence".into();
+                } else {
+                    let kind = studio.active_fragment;
+                    studio.push_undo();
+                    let new_idx = studio.structure.attach_fragment(Some(anchor), kind);
+                    studio.selection = vec![new_idx];
+                    studio.sync_selection_inputs();
+                    studio.status = format!("Attached {} fragment", kind.label());
+                }
+            }
+        }
+        Action::QuickCleanGeometry
+        | Action::CancelClean
+        | Action::CleanFinished(..)
+        | Action::RelaxNow => {}
+        Action::ToggleRelaxAfterEdit => {
+            studio.relax_after_edit = !studio.relax_after_edit;
+            studio.status = if studio.relax_after_edit {
+                "Relax after edit enabled (MLIP-first)".into()
+            } else {
+                "Relax after edit disabled".into()
+            };
+        }
+        Action::SmartSelect(kind) => match studio.structure.smart_select(&studio.selection, kind) {
+            Ok((next, msg)) => {
+                studio.selection = next;
+                studio.sync_selection_inputs();
+                studio.status = msg;
+            }
+            Err(err) => {
+                studio.status = err;
+            }
+        },
+        Action::ReverseSelection => {
+            if studio.selection.len() >= 2 {
+                studio.selection.reverse();
+                studio.sync_selection_inputs();
+                studio.status = "Reversed selection order".into();
+            }
+        }
+        Action::DuplicateSelected => {
+            if !studio.selection.is_empty() {
+                let shift = studio.camera.unrotate_vec([1.8, 0.4, 0.0]);
+                let sel = studio.selection.clone();
+                let mut next = studio.structure.clone();
+                let created = next.duplicate_atoms(&sel, shift);
+                if !created.is_empty() {
+                    studio.push_undo();
+                    studio.structure = next;
+                    let n = created.len();
+                    studio.selection = created;
+                    studio.sync_selection_inputs();
+                    studio.status = format!("Duplicated {}", plural(n, "atom", "atoms"));
+                }
+            }
+        }
+        Action::RotateSelected(axis, deg) => {
+            if !studio.selection.is_empty() {
+                studio.push_undo();
+                let sel = studio.selection.clone();
+                studio.structure.rotate_atoms(&sel, axis, deg);
+                studio.sync_selection_inputs();
+                studio.status = format!("Rotated selection by {deg:+.0}°");
+            }
+        }
+        Action::InvertStereocenter => {
+            if studio.selection.len() == 1
+                && let Some(&idx) = studio.selection.first()
+            {
+                let mut next = studio.structure.clone();
+                match next.invert_stereocenter(idx) {
+                    Ok(()) => {
+                        studio.push_undo();
+                        studio.structure = next;
+                        studio.sync_selection_inputs();
+                        studio.status = format!("Inverted stereocenter #{}", idx + 1);
+                    }
+                    Err(err) => {
+                        studio.status = err;
+                    }
+                }
+            }
+        }
+        Action::SymmetrizeStructure => {
+            if studio.structure.cell.is_none() && studio.structure.atoms.len() > 1 {
+                studio.push_undo();
+                let pg = studio.structure.symmetrize(0.18);
+                studio.sync_selection_inputs();
+                studio.status = format!("Symmetrized geometry ({pg})");
+            }
+        }
+        Action::SetAtomCharge(q) => {
+            if studio.selection.len() == 1
+                && let Some(&idx) = studio.selection.first()
+                && studio
+                    .structure
+                    .atoms
+                    .get(idx)
+                    .is_some_and(|a| a.charge != q)
+            {
+                studio.push_undo();
+                if let Some(atom) = studio.structure.atoms.get_mut(idx) {
+                    atom.charge = q.clamp(-4, 4);
+                }
+                studio.input.sync_from_structure(&studio.structure);
+                studio.status = format!("Set atom #{} charge to {q:+}", idx + 1);
+            }
+        }
+        Action::SetAtomMagmomInput(v) => studio.atom_magmom_input = v,
+        Action::SetAtomIsotopeInput(v) => studio.atom_isotope_input = v,
+        Action::ApplyAtomProperties => {
+            if studio.selection.len() == 1
+                && let Some(&idx) = studio.selection.first()
+            {
+                let mag = studio
+                    .atom_magmom_input
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(-10.0, 10.0));
+                let iso_trim = studio.atom_isotope_input.trim();
+                let iso = if iso_trim.is_empty() {
+                    Some(None)
+                } else {
+                    iso_trim
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|&m| (1..=300).contains(&m))
+                        .map(Some)
+                };
+                if let (Some(mag), Some(iso)) = (mag, iso) {
+                    studio.push_undo();
+                    if let Some(atom) = studio.structure.atoms.get_mut(idx) {
+                        atom.magmom = mag;
+                        atom.isotope = iso;
+                    }
+                    studio.status = format!("Updated spin/isotope on #{}", idx + 1);
+                } else {
+                    studio.status = "Enter finite spin (μB) and isotope mass".into();
+                }
+            }
+        }
+        Action::ToggleInternalFreeze => {
+            if (2..=4).contains(&studio.selection.len()) {
+                let sel = studio.selection.clone();
+                studio.push_undo();
+                let frozen = studio.structure.toggle_internal_freeze(&sel);
+                studio.status = if frozen {
+                    "Froze internal coordinate for relaxation and QC export".into()
+                } else {
+                    "Unfroze internal coordinate".into()
+                };
+            }
+        }
+        Action::SetScanStepsInput(v) => studio.scan_steps_input = v,
+        Action::SetScanStepSizeInput(v) => studio.scan_step_size_input = v,
+        Action::AddInternalScan => {
+            if (2..=4).contains(&studio.selection.len()) {
+                let steps = studio
+                    .scan_steps_input
+                    .trim()
+                    .parse::<u16>()
+                    .unwrap_or(10)
+                    .clamp(1, 100);
+                let default_step = match studio.selection.len() {
+                    2 => 0.05,
+                    3 => 5.0,
+                    _ => 15.0,
+                };
+                let step_sz = studio
+                    .scan_step_size_input
+                    .trim()
+                    .parse::<f64>()
+                    .unwrap_or(default_step);
+                let sel = studio.selection.clone();
+                studio.push_undo();
+                if studio.structure.set_internal_scan(&sel, steps, step_sz) {
+                    studio.status = format!("Added {steps}-step 1D PES scan ({step_sz:+.3})");
+                } else {
+                    studio.rollback_last_undo();
+                    studio.status = "Enter nonzero scan step size".into();
+                }
+            }
+        }
+        Action::RemoveInternalConstraint(idx) => {
+            if idx < studio.structure.constraints.len() {
+                studio.push_undo();
+                studio.structure.constraints.remove(idx);
+                studio.status = "Removed coordinate constraint".into();
+            }
+        }
+        Action::SelectClashPair(a, b) => {
+            if a < studio.structure.atoms.len() && b < studio.structure.atoms.len() {
+                studio.selection = vec![a, b];
+                studio.sync_selection_inputs();
+                studio.status = format!("Selected clashing pair #{}–#{}", a + 1, b + 1);
+            }
+        }
+        Action::SetRenderStyle(style) => {
+            studio.render_style = style;
+        }
+        Action::CycleLabelMode => {
+            studio.label_mode = match studio.label_mode {
+                LabelMode::None => LabelMode::Heteroatoms,
+                LabelMode::Heteroatoms => LabelMode::Elements,
+                LabelMode::Elements => LabelMode::Indices,
+                LabelMode::Indices => LabelMode::None,
+            };
+        }
+        Action::ToggleHydrogens => {
+            studio.show_hydrogens = !studio.show_hydrogens;
+        }
+        Action::TogglePolyhedra => {
+            studio.push_undo_view_setting();
+            studio.show_polyhedra = !studio.show_polyhedra;
+        }
+        Action::ToggleLook => {
+            studio.look = match studio.look {
+                Look::Flat => Look::Glossy,
+                Look::Glossy => Look::Flat,
+            };
+            studio.status = match studio.look {
+                Look::Flat => "3D look: Flat (CYLview / journal)".into(),
+                Look::Glossy => "3D look: Glossy".into(),
+            };
+        }
+        Action::ToggleShowCell => {
+            studio.push_undo_view_setting();
+            studio.show_cell = !studio.show_cell;
+        }
+        Action::TogglePerspective => {
+            studio.camera.perspective = if studio.camera.is_ortho() { 0.14 } else { 0.0 };
+            studio.status = if studio.camera.is_ortho() {
+                "Projection: Orthographic".into()
+            } else {
+                "Projection: Perspective".into()
+            };
+        }
+        Action::LookAlong(dir) => {
+            match dir {
+                ViewDirection::Iso => {
+                    studio.camera = Camera3d::for_structure(&studio.structure);
+                }
+                ViewDirection::A => {
+                    let v = studio
+                        .structure
+                        .cell
+                        .map_or([1.0, 0.0, 0.0], |c| c.vectors[0]);
+                    studio.camera.look_along_direction(v);
+                    studio.camera.perspective = 0.0;
+                }
+                ViewDirection::B => {
+                    let v = studio
+                        .structure
+                        .cell
+                        .map_or([0.0, 1.0, 0.0], |c| c.vectors[1]);
+                    studio.camera.look_along_direction(v);
+                    studio.camera.perspective = 0.0;
+                }
+                ViewDirection::C => {
+                    let v = studio
+                        .structure
+                        .cell
+                        .map_or([0.0, 0.0, 1.0], |c| c.vectors[2]);
+                    studio.camera.look_along_direction(v);
+                    studio.camera.perspective = 0.0;
+                }
+                ViewDirection::AStar => {
+                    let v = studio
+                        .structure
+                        .cell
+                        .and_then(|c| c.reciprocal())
+                        .map_or([1.0, 0.0, 0.0], |r| r[0]);
+                    studio.camera.look_along_direction(v);
+                    studio.camera.perspective = 0.0;
+                }
+            }
+            studio
+                .camera
+                .fit(&studio.structure, studio.repeat, studio.viewport_size);
+        }
+        Action::FitCamera => {
+            studio
+                .camera
+                .fit(&studio.structure, studio.repeat, studio.viewport_size);
+        }
+        Action::ViewportSize(size) => {
+            let first_measure = (studio.viewport_size.width - 860.0).abs() < 1.0
+                && (studio.viewport_size.height - 660.0).abs() < 1.0;
+            studio.viewport_size = size;
+            if first_measure && size.width > 100.0 && size.height > 100.0 {
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+            }
+        }
+        Action::Viewport(ev) => handle_viewport_event(studio, ev),
+        Action::SelectAtomFromList(idx) => {
+            if idx < studio.structure.atoms.len() {
+                studio.selection = vec![idx];
+                studio.sync_selection_inputs();
+            }
+        }
+        Action::SetAtomFilter(v) => studio.atom_filter = v,
+        Action::SetAtomTableFractional(frac) => {
+            studio.atom_table_fractional = frac;
+        }
+        Action::ToggleShowAllAtoms => {
+            studio.show_all_atoms = !studio.show_all_atoms;
+        }
+        Action::SetAtomCoord(axis, val) => {
+            if let Some(slot) = studio.atom_coord_inputs.get_mut(axis) {
+                *slot = val;
+            }
+        }
+        Action::ApplyAtomCoords => {
+            if studio.selection.len() == 1
+                && let Some(&idx) = studio.selection.first()
+                && let (Ok(x), Ok(y), Ok(z)) = (
+                    studio.atom_coord_inputs[0].trim().parse::<f64>(),
+                    studio.atom_coord_inputs[1].trim().parse::<f64>(),
+                    studio.atom_coord_inputs[2].trim().parse::<f64>(),
+                )
+                && x.is_finite()
+                && y.is_finite()
+                && z.is_finite()
+            {
+                studio.push_undo();
+                if let Some(atom) = studio.structure.atoms.get_mut(idx) {
+                    atom.xyz = [x, y, z];
+                    studio.status = format!(
+                        "Moved {} #{} to ({x:.3}, {y:.3}, {z:.3}) Å",
+                        atom.element,
+                        idx + 1
+                    );
+                }
+                studio.compute_result = None;
+                studio.sync_selection_inputs();
+            } else {
+                studio.status = "Enter valid finite X, Y, Z coordinates (Å)".into();
+            }
+        }
+        Action::SetNudgeStep(step) => {
+            studio.nudge_step = step.clamp(0.05, 2.0);
+        }
+        Action::ClearSelection => {
+            studio.selection.clear();
+            studio.bond_anchor = None;
+            studio.periodic_picker_open = false;
+        }
+        Action::SelectAllAtoms => {
+            studio.selection = (0..studio.structure.atoms.len()).collect();
+            studio.sync_selection_inputs();
+            studio.status = format!(
+                "Selected {}",
+                plural(studio.selection.len(), "atom", "atoms")
+            );
+        }
+        Action::CloseContextMenu => {
+            studio.context_menu = None;
+        }
+        Action::ResetView => {
+            studio.camera = Camera3d::for_structure(&studio.structure);
+            studio
+                .camera
+                .fit(&studio.structure, studio.repeat, studio.viewport_size);
+            studio.status = "Reset 3D view".into();
+        }
+        Action::ContextAddValence => {
+            if let Some(&index) = studio.selection.first()
+                && let Some(parent) = studio.structure.atoms.get(index).cloned()
+            {
+                let mut next = studio.structure.clone();
+                match next.add_single_valence_h(index) {
+                    Ok(h_idx) => {
+                        studio.push_undo();
+                        studio.structure = next;
+                        studio.selection = vec![index];
+                        studio.sync_selection_inputs();
+                        studio.status = format!(
+                            "Added H #{} to {} #{}",
+                            h_idx + 1,
+                            parent.element,
+                            index + 1
+                        );
+                    }
+                    Err(err) => {
+                        studio.status = err;
+                    }
+                }
+            }
+        }
+        Action::SubstituteSelected(el) => {
+            if !studio.selection.is_empty() {
+                studio.push_undo();
+                let sel = studio.selection.clone();
+                studio.structure.substitute_atoms(&sel, &el);
+                studio.compute_result = None;
+                studio.status = format!(
+                    "Substituted {} with {el}",
+                    plural(sel.len(), "atom", "atoms")
+                );
+            }
+        }
+        Action::ToggleFreezeSelected => {
+            if !studio.selection.is_empty() {
+                studio.push_undo();
+                let sel = studio.selection.clone();
+                let now_frozen = studio.structure.toggle_freeze_atoms(&sel);
+                studio.status = format!(
+                    "{} {}",
+                    if now_frozen { "Froze" } else { "Unfroze" },
+                    plural(sel.len(), "atom", "atoms")
+                );
+            }
+        }
+        Action::NudgeSelected(delta) => {
+            if !studio.selection.is_empty() {
+                studio.push_undo();
+                for &idx in &studio.selection {
+                    if let Some(atom) = studio.structure.atoms.get_mut(idx) {
+                        atom.xyz = add3(atom.xyz, delta);
+                    }
+                }
+                studio.sync_selection_inputs();
+                studio.compute_result = None;
+            }
+        }
+        Action::BondLengthInput(v) => studio.bond_length_input = v,
+        Action::ApplyBondLength => {
+            if studio.selection.len() == 2
+                && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+                && let Ok(target) = studio.bond_length_input.trim().parse::<f64>()
+            {
+                let mut next = studio.structure.clone();
+                if next.set_bond_length_with_modes(
+                    a,
+                    b,
+                    target,
+                    studio.coord_end1_mode,
+                    studio.coord_end2_mode,
+                ) {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.sync_selection_inputs();
+                    studio.status = format!("Set distance #{}–#{} to {target:.3} Å", a + 1, b + 1);
+                } else if !(0.4..=12.0).contains(&target) {
+                    studio.status = "Distance must be between 0.4 and 12.0 Å".into();
+                } else if studio.structure.cell.is_some() {
+                    studio.status = "Check frozen atoms or try a shorter periodic distance".into();
+                } else {
+                    studio.status = "Cannot move frozen atoms — unfreeze or hold that side".into();
+                }
+            }
+        }
+        Action::BondAngleInput(v) => studio.bond_angle_input = v,
+        Action::ApplyBondAngle => {
+            if studio.selection.len() == 3
+                && let (Some(&a), Some(&b), Some(&c)) = (
+                    studio.selection.first(),
+                    studio.selection.get(1),
+                    studio.selection.get(2),
+                )
+                && let Ok(target) = studio.bond_angle_input.trim().parse::<f64>()
+            {
+                let mut next = studio.structure.clone();
+                if next.set_bond_angle_deg_with_modes(
+                    a,
+                    b,
+                    c,
+                    target,
+                    studio.coord_end1_mode,
+                    studio.coord_end2_mode,
+                ) {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.sync_selection_inputs();
+                    studio.status =
+                        format!("Set angle #{}–#{}–#{} to {target:.1}°", a + 1, b + 1, c + 1);
+                } else if !(15.0..=179.5).contains(&target) {
+                    studio.status = "Angle must be between 15° and 179.5°".into();
+                } else {
+                    studio.status = "Cannot move frozen atoms — unfreeze or hold that side".into();
+                }
+            }
+        }
+        Action::DihedralInput(v) => studio.dihedral_input = v,
+        Action::ApplyDihedral => {
+            if studio.selection.len() == 4
+                && let (Some(&a), Some(&b), Some(&c), Some(&d)) = (
+                    studio.selection.first(),
+                    studio.selection.get(1),
+                    studio.selection.get(2),
+                    studio.selection.get(3),
+                )
+                && let Ok(target) = studio.dihedral_input.trim().parse::<f64>()
+            {
+                let mut next = studio.structure.clone();
+                if next.set_dihedral_deg_with_modes(
+                    [a, b, c, d],
+                    target,
+                    studio.coord_end1_mode,
+                    studio.coord_end2_mode,
+                ) {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.sync_selection_inputs();
+                    studio.status = format!("Set dihedral to {target:+.1}°");
+                } else if !target.is_finite() {
+                    studio.status = "Enter a valid dihedral angle (°)".into();
+                } else {
+                    studio.status = "Cannot move frozen atoms — unfreeze or hold that side".into();
+                }
+            }
+        }
+        Action::SetCoordEnd1Mode(mode) => {
+            studio.coord_end1_mode = mode;
+            if mode == CoordMoveMode::Fixed && studio.coord_end2_mode == CoordMoveMode::Fixed {
+                studio.coord_end2_mode = CoordMoveMode::Group;
+            }
+        }
+        Action::SetCoordEnd2Mode(mode) => {
+            studio.coord_end2_mode = mode;
+            if mode == CoordMoveMode::Fixed && studio.coord_end1_mode == CoordMoveMode::Fixed {
+                studio.coord_end1_mode = CoordMoveMode::Group;
+            }
+        }
+        Action::SlideBondLength(val) => {
+            if studio.selection.len() == 2
+                && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+            {
+                let before = studio.structure.clone();
+                if studio.structure.set_bond_length_with_modes(
+                    a,
+                    b,
+                    f64::from(val),
+                    studio.coord_end1_mode,
+                    studio.coord_end2_mode,
+                ) && studio.structure != before
+                {
+                    let updated = studio.structure.clone();
+                    studio.structure = before;
+                    studio.begin_or_continue_slider(SliderKind::BondLength, true);
+                    studio.structure = updated;
+                    studio.bond_length_input = format!("{val:.3}");
+                    studio.pending_slider_constraint = Some(InternalConstraint::Bond { a, b });
+                }
+            }
+        }
+        Action::SlideBondAngle(deg) => {
+            if studio.selection.len() == 3
+                && let (Some(&a), Some(&b), Some(&c)) = (
+                    studio.selection.first(),
+                    studio.selection.get(1),
+                    studio.selection.get(2),
+                )
+            {
+                let before = studio.structure.clone();
+                if studio.structure.set_bond_angle_deg_with_modes(
+                    a,
+                    b,
+                    c,
+                    f64::from(deg),
+                    studio.coord_end1_mode,
+                    studio.coord_end2_mode,
+                ) && studio.structure != before
+                {
+                    let updated = studio.structure.clone();
+                    studio.structure = before;
+                    studio.begin_or_continue_slider(SliderKind::BondAngle, true);
+                    studio.structure = updated;
+                    studio.bond_angle_input = format!("{deg:.1}");
+                    studio.pending_slider_constraint = Some(InternalConstraint::Angle { a, b, c });
+                }
+            }
+        }
+        Action::SlideDihedral(deg) => {
+            if studio.selection.len() == 4
+                && let (Some(&a), Some(&b), Some(&c), Some(&d)) = (
+                    studio.selection.first(),
+                    studio.selection.get(1),
+                    studio.selection.get(2),
+                    studio.selection.get(3),
+                )
+            {
+                let before = studio.structure.clone();
+                if studio.structure.set_dihedral_deg_with_modes(
+                    [a, b, c, d],
+                    f64::from(deg),
+                    studio.coord_end1_mode,
+                    studio.coord_end2_mode,
+                ) && studio.structure != before
+                {
+                    let updated = studio.structure.clone();
+                    studio.structure = before;
+                    studio.begin_or_continue_slider(SliderKind::Dihedral, true);
+                    studio.structure = updated;
+                    studio.dihedral_input = format!("{deg:.1}");
+                    studio.pending_slider_constraint =
+                        Some(InternalConstraint::Dihedral { a, b, c, d });
+                }
+            }
+        }
+        Action::EndSliderDrag => {
+            studio.active_slider = None;
+            studio.pending_slider_constraint = None;
+        }
+        Action::SetSelectedBond(order) => {
+            if studio.selection.len() == 2
+                && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+            {
+                studio.push_undo();
+                studio.structure.set_bond_order(a, b, order);
+                studio.status = format!("Set bond #{}-#{} order to {order}", a + 1, b + 1);
+            }
+        }
+        Action::RemoveSelectedBond => {
+            if studio.selection.len() == 2
+                && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+            {
+                studio.push_undo();
+                studio.structure.remove_bond(a, b);
+                studio.status = format!("Removed bond #{}-#{}", a + 1, b + 1);
+            }
+        }
+        Action::DeleteSelected => {
+            if !studio.selection.is_empty() {
+                studio.push_undo();
+                let count = studio.selection.len();
+                let sel = studio.selection.clone();
+                studio.structure.delete_atoms(&sel);
+                studio.selection.clear();
+                studio.bond_anchor = None;
+                studio.compute_result = None;
+                studio.status = format!("Deleted {}", plural(count, "atom", "atoms"));
+            }
+        }
+        Action::AddHydrogens => {
+            studio.push_undo();
+            let added = studio.structure.add_hydrogens();
+            studio.compute_result = None;
+            studio.status = format!("Added {} hydrogen", plural(added, "atom", "atoms"));
+        }
+        Action::RemoveHydrogens => {
+            studio.push_undo();
+            let removed = studio.structure.remove_hydrogens();
+            studio.selection.clear();
+            studio.compute_result = None;
+            studio.status = format!("Removed {} hydrogen", plural(removed, "atom", "atoms"));
+        }
+        Action::DetectBonds => {
+            studio.push_undo();
+            studio.structure.detect_bonds();
+            studio.status = format!(
+                "Detected {}",
+                plural(studio.structure.bonds.len(), "bond", "bonds")
+            );
+        }
+        Action::CenterStructure => {
+            studio.push_undo();
+            studio.structure.center_in_cell_or_origin();
+            studio
+                .camera
+                .fit(&studio.structure, studio.repeat, studio.viewport_size);
+            studio.status = "Centered structure".into();
+        }
+        Action::LoadPreset(preset) => {
+            studio.push_undo();
+            studio.structure = Structure::preset(preset);
+            studio.active_preset = Some(preset);
+            studio.saved_path = None;
+            studio.selection.clear();
+            studio.bond_anchor = None;
+            studio.repeat = if preset.is_periodic() {
+                [2, 2, 1]
+            } else {
+                [1, 1, 1]
+            };
+            studio.copy_opacity = if studio.structure.is_slab() {
+                0.14
+            } else {
+                0.34
+            };
+            studio.show_polyhedra = studio.structure.has_polyhedra();
+            studio.atom_table_fractional = preset.is_periodic();
+            studio.compute_result = None;
+            studio.sync_cell_inputs();
+            studio.input.sync_from_structure(&studio.structure);
+            studio.compute.sync_for_structure(&studio.structure);
+            if let Some(first) = studio.structure.atoms.first() {
+                studio.dope_from_input = first.element.clone();
+            }
+            studio.camera = Camera3d::for_structure(&studio.structure);
+            studio
+                .camera
+                .fit(&studio.structure, studio.repeat, studio.viewport_size);
+            studio.status = format!("Loaded {}", preset.label());
+        }
+        Action::SetPeriodic(enabled) => {
+            studio.push_undo();
+            if enabled {
+                studio.structure.enable_default_cell();
+                studio.show_polyhedra = studio.structure.has_polyhedra();
+                studio.camera.perspective = 0.0;
+                studio.status = "Enabled periodic unit cell".into();
+            } else {
+                studio.structure.cell = None;
+                studio.structure.slab = false;
+                studio.structure.crossings = None;
+                studio.structure.space_group = None;
+                studio.repeat = [1, 1, 1];
+                studio.show_polyhedra = false;
+                studio.atom_table_fractional = false;
+                studio.camera.perspective = 0.14;
+                studio.status = "Switched to molecular mode".into();
+            }
+            studio.sync_cell_inputs();
+            studio.input.sync_from_structure(&studio.structure);
+            studio.compute.sync_for_structure(&studio.structure);
+            studio
+                .camera
+                .fit(&studio.structure, studio.repeat, studio.viewport_size);
+        }
+        Action::CellField(field, value) => {
+            let idx = match field {
+                CellField::A => 0,
+                CellField::B => 1,
+                CellField::C => 2,
+                CellField::Alpha => 3,
+                CellField::Beta => 4,
+                CellField::Gamma => 5,
+            };
+            if let Some(slot) = studio.cell_inputs.get_mut(idx) {
+                *slot = value;
+            }
+        }
+        Action::ApplyCellParameters => {
+            let parsed: Option<Vec<f64>> = studio
+                .cell_inputs
+                .iter()
+                .map(|s| s.trim().parse::<f64>().ok())
+                .collect();
+            if let Some(vals) = parsed
+                && let [a, b, c, al, be, ga] = vals.as_slice()
+                && let Some(new_cell) = Lattice::from_parameters(*a, *b, *c, *al, *be, *ga)
+            {
+                studio.push_undo();
+                if let Some(old_cell) = studio.structure.cell {
+                    // Fractional positions and bond image indices are invariant
+                    // under a change of cell parameters.
+                    studio.structure.store_periodic_bonds();
+                    for atom in &mut studio.structure.atoms {
+                        if let Some(frac) = old_cell.fractional(atom.xyz) {
+                            atom.xyz = new_cell.cartesian(frac);
+                        }
+                    }
+                }
+                studio.structure.cell = Some(new_cell);
+                studio.structure.slab = studio.structure.slab && studio.structure.is_slab();
+                studio.structure.space_group = Some("P1 (modified)".into());
+                studio.compute_result = None;
+                studio.sync_cell_inputs();
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.status = format!("Updated cell (V = {:.2} Å³)", new_cell.volume());
+            } else {
+                studio.status = "Invalid lattice (lengths > 0.5 Å, angles 20°–160°)".into();
+            }
+        }
+        Action::SetRepeat(axis, val) => {
+            let clamped = val.clamp(1, 4);
+            if studio.repeat.get(axis).is_some_and(|&cur| cur != clamped) {
+                studio.push_undo_view_setting();
+                if let Some(slot) = studio.repeat.get_mut(axis) {
+                    *slot = clamped;
+                }
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.status = format!(
+                    "Supercell preview {}×{}×{}",
+                    studio.repeat[0], studio.repeat[1], studio.repeat[2]
+                );
+            }
+        }
+        Action::ResetRepeat => {
+            if studio.repeat != [1, 1, 1] {
+                studio.push_undo_view_setting();
+                studio.repeat = [1, 1, 1];
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.status = "Reset preview repeat to 1×1×1".into();
+            }
+        }
+        Action::SetCopyOpacity(v) => {
+            let clamped = v.clamp(0.05, 0.80);
+            if (studio.copy_opacity - clamped).abs() > 1e-4 {
+                studio.begin_or_continue_slider(SliderKind::CopyOpacity, false);
+                studio.copy_opacity = clamped;
+            }
+        }
+        Action::BakeSupercell => {
+            studio.push_undo();
+            let rep = studio.repeat;
+            match studio.structure.bake_supercell(rep) {
+                Ok(n) => {
+                    studio.repeat = [1, 1, 1];
+                    studio.selection.clear();
+                    studio.sync_cell_inputs();
+                    studio
+                        .camera
+                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                    studio.status = format!(
+                        "Baked {}×{}×{} supercell ({n} real atoms)",
+                        rep[0], rep[1], rep[2]
+                    );
+                }
+                Err(err) => {
+                    studio.rollback_last_undo();
+                    studio.status = err;
+                }
+            }
+        }
+        Action::SetMiller(idx, val) => {
+            if let Some(slot) = studio.miller_inputs.get_mut(idx) {
+                *slot = val;
+            }
+        }
+        Action::SetMillerPreset(h, k, l) => {
+            studio.miller_inputs = [h.to_string(), k.to_string(), l.to_string()];
+        }
+        Action::SetSlabLayers(v) => studio.slab_layers_input = v,
+        Action::CleaveMillerSlab => {
+            let h = studio.miller_inputs[0].trim().parse::<i32>().unwrap_or(1);
+            let k = studio.miller_inputs[1].trim().parse::<i32>().unwrap_or(1);
+            let l = studio.miller_inputs[2].trim().parse::<i32>().unwrap_or(1);
+            let layers = studio.slab_layers_input.trim().parse::<u8>().unwrap_or(3);
+            let vac = studio.vacuum_input.trim().parse::<f64>().unwrap_or(12.0);
+            studio.push_undo();
+            let had_constraints = !studio.structure.constraints.is_empty();
+            match studio.structure.cleave_miller_slab(h, k, l, layers, vac) {
+                Ok(n) => {
+                    studio.repeat = [1, 1, 1];
+                    studio.selection.clear();
+                    studio.show_polyhedra = studio.structure.has_polyhedra();
+                    studio.sync_cell_inputs();
+                    studio.camera = Camera3d::for_structure(&studio.structure);
+                    studio
+                        .camera
+                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                    studio.status = if had_constraints {
+                        "Slab cleaved. Cleared internal freezes and scans".into()
+                    } else {
+                        format!(
+                            "Cleaved ({h}{k}{l}) slab ({}, {} frozen)",
+                            plural(n, "atom", "atoms"),
+                            studio.structure.frozen_count()
+                        )
+                    };
+                }
+                Err(err) => {
+                    studio.rollback_last_undo();
+                    studio.status = err;
+                }
+            }
+        }
+        Action::ToggleMillerPreview => {
+            studio.show_miller_preview = !studio.show_miller_preview;
+        }
+        Action::SetAdsorbateSite(site) => studio.adsorbate_site = site,
+        Action::SetAdsorbateKind(kind) => studio.adsorbate_kind = kind,
+        Action::SetAdsorbateHeight(v) => studio.adsorbate_height_input = v,
+        Action::SetAdsorbateTilt(v) => studio.adsorbate_tilt_input = v,
+        Action::PlaceAdsorbate => {
+            let (h, tilt) = match studio.adsorbate_inputs() {
+                Ok(inputs) => inputs,
+                Err(reason) => {
+                    studio.status = reason.into();
+                    return;
+                }
+            };
+            let mut next = studio.structure.clone();
+            match next.place_adsorbate_on_slab(
+                studio.adsorbate_site,
+                studio.adsorbate_kind,
+                h,
+                tilt,
+            ) {
+                Ok(added) => {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.selection = added;
+                    studio.sync_selection_inputs();
+                    studio.status = format!(
+                        "Placed {} on {} site ({h:.2} Å)",
+                        studio.adsorbate_kind.label(),
+                        studio.adsorbate_site.label()
+                    );
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::ToggleAdsorptionSites => {
+            studio.show_adsorption_sites = !studio.show_adsorption_sites;
+            if studio.show_adsorption_sites {
+                let h = match studio.adsorbate_inputs() {
+                    Ok((h, _)) => h,
+                    Err(reason) => {
+                        studio.show_adsorption_sites = false;
+                        studio.status = reason.into();
+                        return;
+                    }
+                };
+                let sites = studio.structure.enumerated_adsorption_sites(h);
+                let free = sites.iter().filter(|s| !s.occupied).count();
+                studio.status = format!(
+                    "{} sites ({free} free) — click marker to place {}",
+                    sites.len(),
+                    studio.adsorbate_kind.label()
+                );
+            } else {
+                studio.status = "Hidden surface site markers".into();
+            }
+        }
+        Action::ReduceCellMinkowski => {
+            let mut next = studio.structure.clone();
+            match next.reduce_cell_minkowski() {
+                Ok(system) => {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.cell_inputs = format_cell_inputs(studio.structure.cell.as_ref());
+                    studio.sync_selection_inputs();
+                    studio.status = format!("Reduced unit cell (Minkowski) · {system}");
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::SetInterfaceTopPreset(preset) => studio.interface_top_preset = preset,
+        Action::SetInterfaceGap(v) => studio.interface_gap_input = v,
+        Action::BuildInterfaceSlab => {
+            let gap = studio
+                .interface_gap_input
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(2.6);
+            match studio
+                .structure
+                .build_interface_with(studio.interface_top_preset, gap)
+            {
+                Ok((iface, strain, bot_rep, top_rep)) => {
+                    studio.push_undo();
+                    studio.structure = iface;
+                    studio.repeat = [1, 1, 1];
+                    studio.selection.clear();
+                    studio.show_adsorption_sites = false;
+                    studio.cell_inputs = format_cell_inputs(studio.structure.cell.as_ref());
+                    studio.compute.sync_for_structure(&studio.structure);
+                    studio.input.sync_from_structure(&studio.structure);
+                    studio
+                        .camera
+                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                    studio.status = format!(
+                        "Interface ({}×{}/{}×{} · {:.2}% strain)",
+                        bot_rep[0], bot_rep[1], top_rep[0], top_rep[1], strain
+                    );
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::AlignFrameToStart => {
+            if studio.structure.atoms.iter().any(|a| a.frozen) {
+                studio.status = "Align is disabled when atoms are frozen".into();
+                return;
+            }
+            let aligned_info = if let Some(res) = &mut studio.compute_result
+                && res.frames.len() >= 2
+                && let (Some(first), Some(active)) = (
+                    res.frames.first().cloned(),
+                    res.frames.get(res.active_frame).cloned(),
+                )
+                && let Some(aligned) =
+                    reshiki::materials3d::kabsch_align(&active.coords, &first.coords)
+            {
+                let frame_idx = res.active_frame;
+                if let Some(frame_mut) = res.frames.get_mut(frame_idx) {
+                    let r = aligned.rotation;
+                    frame_mut.coords = aligned.aligned;
+                    for f in &mut frame_mut.forces {
+                        *f = [
+                            r[0][0] * f[0] + r[0][1] * f[1] + r[0][2] * f[2],
+                            r[1][0] * f[0] + r[1][1] * f[1] + r[1][2] * f[2],
+                            r[2][0] * f[0] + r[2][1] * f[1] + r[2][2] * f[2],
+                        ];
+                    }
+                }
+                Some((frame_idx, aligned.rmsd_ang, aligned.max_deviation_ang))
+            } else {
+                None
+            };
+            if let Some((frame_idx, rmsd, max_dev)) = aligned_info {
+                studio.bump_compute_rev();
+                studio.status = format!(
+                    "Aligned frame {frame_idx} to start (RMSD {rmsd:.3} Å · max {max_dev:.3} Å)"
+                );
+            }
+        }
+        Action::SetDopeFrom(v) => studio.dope_from_input = v,
+        Action::SetDopeTo(v) => studio.dope_to_input = v,
+        Action::SetDopeCount(v) => studio.dope_count_input = v,
+        Action::ApplyDoping => {
+            let count = studio
+                .dope_count_input
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(1)
+                .max(1);
+            let from = studio.dope_from_input.clone();
+            let to = studio.dope_to_input.clone();
+            let mut next = studio.structure.clone();
+            match next.substitute_doping(&from, &to, count) {
+                Ok(n) => {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.input.sync_from_structure(&studio.structure);
+                    studio.status = format!("Substituted {n} {from} → {to}");
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::CreateVacancy => {
+            let el = studio.dope_from_input.clone();
+            let mut next = studio.structure.clone();
+            match next.create_vacancy(&el) {
+                Ok(idx) => {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.selection.clear();
+                    studio.input.sync_from_structure(&studio.structure);
+                    studio.status = format!("Created {el} vacancy (removed #{})", idx + 1);
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::SetInterstitialElement(v) => studio.interstitial_element_input = v,
+        Action::InsertInterstitial => {
+            let el = studio.interstitial_element_input.clone();
+            let mut next = studio.structure.clone();
+            match next.insert_interstitial(&el) {
+                Ok(idx) => {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.selection = vec![idx];
+                    studio.sync_selection_inputs();
+                    studio.input.sync_from_structure(&studio.structure);
+                    studio.status = format!("Inserted interstitial {el} (#{})", idx + 1);
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::SetSolventKind(kind) => studio.solvent_kind = kind,
+        Action::SetSolventCount(v) => studio.solvent_count_input = v,
+        Action::PackSolvent => {
+            let count = studio
+                .solvent_count_input
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(6)
+                .clamp(1, 64);
+            let mut next = studio.structure.clone();
+            match next.pack_solvent(studio.solvent_kind, count) {
+                Ok(placed) => {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.sync_cell_inputs();
+                    studio.input.sync_from_structure(&studio.structure);
+                    studio
+                        .camera
+                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                    studio.status =
+                        format!("Packed {placed} {} molecules", studio.solvent_kind.label());
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::SetVacuumInput(v) => studio.vacuum_input = v,
+        Action::AddVacuumSlab => {
+            let vac = studio.vacuum_input.trim().parse::<f64>().unwrap_or(12.0);
+            studio.push_undo();
+            match studio.structure.add_vacuum_slab(2, vac) {
+                Ok(()) => {
+                    studio.sync_cell_inputs();
+                    studio
+                        .camera
+                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                    studio.status = format!("Added {vac:.1} Å vacuum along c");
+                }
+                Err(err) => {
+                    studio.rollback_last_undo();
+                    studio.status = err;
+                }
+            }
+        }
+        Action::WrapToCell => {
+            if let Some(cell) = studio.structure.cell {
+                studio.push_undo();
+                match studio.structure.wrap_into_cell(cell) {
+                    Ok(()) => studio.status = "Wrapped atoms into primary unit cell [0, 1)³".into(),
+                    Err(err) => {
+                        studio.rollback_last_undo();
+                        studio.status = err;
+                    }
+                }
+            }
+        }
+        Action::SetBackendFamily(fam) => studio.compute.family = fam,
+        Action::SetMlipModel(model) => {
+            let is_periodic = studio.structure.cell.is_some();
+            studio.compute.set_mlip_model_for(model, is_periodic);
+        }
+        Action::SetForceField(ff) => studio.compute.force_field = ff,
+        Action::SetXtbMethod(m) => studio.compute.xtb_method = m,
+        Action::SetComputeTask(task) => studio.compute.task = task,
+        Action::SetDevice(dev) => studio.compute.device = dev,
+        Action::SetNativeTight(tight) => studio.compute.native_tight = tight,
+        Action::SetFmaxInput(v) => studio.compute.fmax_input = v,
+        Action::SetStepsInput(v) => studio.compute.steps_input = v,
+        Action::SetTempInput(v) => studio.compute.temp_k_input = v,
+        Action::SetWorkerCmd(v) => studio.compute.worker_cmd = v,
+        Action::TestMlipWorker => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let args = compute::split_command_args(&studio.compute.worker_cmd);
+                let exe = args.first().map_or("", String::as_str);
+                if exe.is_empty() {
+                    studio.compute.worker_status = "Empty worker command".into();
+                } else if compute::resolve_worker_exe(&studio.compute.worker_cmd).is_some() {
+                    studio.compute.worker_status = format!("Ready · `{exe}` available");
+                } else {
+                    studio.compute.worker_status =
+                        format!("`{exe}` not found · Local Preview active");
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                studio.compute.worker_status = "Worker subprocesses require desktop build".into();
+            }
+            studio.status = studio.compute.worker_status.clone();
+        }
+        Action::ToggleProtocolPreview => {
+            studio.compute.show_protocol = !studio.compute.show_protocol;
+        }
+        Action::ToggleForceVectors => {
+            studio.compute.show_force_vectors = !studio.compute.show_force_vectors;
+        }
+        Action::ScrubTrajectory(frame_idx) => {
+            if let Some(res) = &mut studio.compute_result {
+                let max_idx = res.frames.len().saturating_sub(1);
+                res.active_frame = frame_idx.min(max_idx);
+                studio.status = format!(
+                    "Previewing frame {} / {} (read-only until Apply)",
+                    res.active_frame, max_idx
+                );
+                studio.bump_compute_rev();
+            }
+        }
+        Action::ApplyTrajectoryFrame => {
+            if studio.compute_source_state_id != Some(studio.geometry_state_id) {
+                studio.invalidate_compute();
+                studio.status = "Cleared stale calculation result after edits".into();
+                return;
+            }
+            let snapshot = studio.compute_result.as_ref().and_then(|res| {
+                let frame = res.current_frame()?;
+                Some((res.active_frame, frame.coords.clone(), frame.cell))
+            });
+            if let Some((idx, coords, cell)) = snapshot
+                && coords.len() == studio.structure.atoms.len()
+            {
+                studio.push_undo_keeping_compute();
+                // Always rebase from the run's original image indices when scrubbing.
+                if let Some(source) = &studio.pre_apply_structure {
+                    studio.structure.clone_from(source);
+                } else {
+                    studio.pre_apply_structure = Some(studio.structure.clone());
+                }
+                studio.structure.apply_frame(&coords, cell);
+                if let Some(res) = &mut studio.compute_result {
+                    res.applied_frame = Some(idx);
+                }
+                studio.bump_compute_rev();
+                studio.compute_source_state_id = Some(studio.geometry_state_id);
+                studio.sync_cell_inputs();
+                studio.sync_selection_inputs();
+                studio.status = format!("Applied trajectory frame {idx} to working structure");
+            }
+        }
+        Action::RevertTrajectory => {
+            if let Some(prev) = studio.pre_apply_structure.take() {
+                studio.push_undo_keeping_compute();
+                studio.structure = prev;
+                if let Some(res) = &mut studio.compute_result {
+                    res.applied_frame = None;
+                    res.active_frame = 0;
+                }
+                studio.bump_compute_rev();
+                studio.compute_source_state_id = Some(studio.geometry_state_id);
+                studio.sync_cell_inputs();
+                studio.sync_selection_inputs();
+                studio.status = "Reverted applied frame back to pre-run structure".into();
+            } else if let Some(res) = &mut studio.compute_result {
+                res.active_frame = 0;
+                studio.bump_compute_rev();
+                studio.status = "Previewing initial frame 0 (working structure unchanged)".into();
+            }
+        }
+        Action::SelectMode(index) => {
+            if let Some(mode) = studio
+                .compute_result
+                .as_ref()
+                .and_then(|r| r.modes.get(index))
+            {
+                studio.active_mode = index;
+                studio.mode_phase = 0.0;
+                studio.mode_last_tick = None;
+                if mode.displacements.is_empty() {
+                    studio.mode_animating = false;
+                }
+                studio.bump_compute_rev();
+            }
+        }
+        Action::ToggleModeAnimation => {
+            if studio
+                .compute_result
+                .as_ref()
+                .and_then(|r| r.modes.get(studio.active_mode))
+                .is_some_and(|mode| !mode.displacements.is_empty())
+            {
+                studio.mode_animating = !studio.mode_animating;
+                studio.mode_last_tick = None;
+            }
+        }
+        Action::SetModeAmplitude(amplitude) => {
+            studio.mode_amplitude = amplitude;
+            studio.bump_compute_rev();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::RunScan(_) | Action::DownloadMlip(_) => {}
+        Action::ModeTick(..)
+        | Action::RunCompute
+        | Action::RunLocalPreview
+        | Action::CancelCompute
+        | Action::ComputeFinished(..) => {}
+        Action::SetInputFormat(fmt) => {
+            studio.input.format = fmt;
+            studio.input.active_file = 0;
+        }
+        Action::SetQcJob(job) => studio.input.qc_job = job,
+        Action::InputField(field, value) => match field {
+            InputField::Method => studio.input.method = value,
+            InputField::Basis => studio.input.basis = value,
+            InputField::Charge => studio.input.charge = value,
+            InputField::Multiplicity => studio.input.multiplicity = value,
+            InputField::Encut => studio.input.encut_ev = value,
+            InputField::Kspacing => studio.input.kspacing = value,
+        },
+        Action::SetDirectCoords(direct) => studio.input.direct_coords = direct,
+        Action::SelectInputFile(idx) => studio.input.active_file = idx,
+        Action::OpenNewTab
+        | Action::OpenLinkedFromSelection
+        | Action::SendTo2d
+        | Action::OpenHelp
+        | Action::ToggleCanvasTheme
+        | Action::SetColorTheme(_)
+        | Action::ImportFile
+        | Action::ImportedFile(..)
+        | Action::CopyActiveInput
+        | Action::CopySelectedXyz
+        | Action::CopyWorkerCmd
+        | Action::SaveActiveInput
+        | Action::SaveInputBundle
+        | Action::SavedInput(..)
+        | Action::SavedStudioDoc(..) => {}
+    }
+}
+
+fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
+    if !matches!(
+        ev,
+        ViewportEvent::HoverAtom(_) | ViewportEvent::ContextMenu { .. }
+    ) {
+        studio.context_menu = None;
+    }
+    match ev {
+        ViewportEvent::Orbit(dx, dy, roll) => {
+            studio.camera.rotation = models3d::turn(studio.camera.rotation, dx, dy, roll);
+        }
+        ViewportEvent::EndOrbit => {}
+        ViewportEvent::Pan(dx, dy) => {
+            studio.camera.pan[0] += dx;
+            studio.camera.pan[1] += dy;
+        }
+        ViewportEvent::Zoom(factor) => {
+            studio.camera.zoom = (studio.camera.zoom * factor).clamp(0.25, 16.0);
+        }
+        ViewportEvent::HoverAtom(h) => {
+            studio.hover = h;
+        }
+        ViewportEvent::ContextMenu { pos, atom } => {
+            if let Some(idx) = atom
+                && idx < studio.structure.atoms.len()
+                && !studio.selection.contains(&idx)
+            {
+                studio.selection = vec![idx];
+                studio.sync_selection_inputs();
+            }
+            studio.context_menu = Some(ContextMenuState { pos });
+        }
+        ViewportEvent::SelectRegion { indices, additive } => {
+            if additive {
+                for idx in indices {
+                    if !studio.selection.contains(&idx) {
+                        studio.selection.push(idx);
+                    }
+                }
+            } else {
+                studio.selection = indices;
+            }
+            studio.sync_selection_inputs();
+            studio.status = if studio.selection.is_empty() {
+                "Selection cleared".into()
+            } else {
+                format!(
+                    "Selected {}",
+                    plural(studio.selection.len(), "atom", "atoms")
+                )
+            };
+        }
+        ViewportEvent::BeginAtomDrag { index } => {
+            studio.dragging_snapshot = Some(studio.snapshot());
+            if !studio.selection.contains(&index) {
+                studio.selection = vec![index];
+            }
+        }
+        ViewportEvent::DragAtom { index, delta_world } => {
+            let targets: Vec<usize> = if studio.selection.contains(&index) {
+                studio.selection.clone()
+            } else {
+                vec![index]
+            };
+            let mut moved = false;
+            let mut blocked_frozen = 0usize;
+            for idx in targets {
+                if let Some(atom) = studio.structure.atoms.get_mut(idx) {
+                    if atom.frozen {
+                        blocked_frozen += 1;
+                    } else {
+                        atom.xyz = add3(atom.xyz, delta_world);
+                        moved = true;
+                    }
+                }
+            }
+            if moved {
+                studio.allocate_state_id(true);
+                studio.invalidate_compute();
+                studio.sync_selection_inputs();
+            } else if blocked_frozen > 0 {
+                studio.status = "Atom is frozen — unfreeze to move".into();
+            }
+        }
+        ViewportEvent::EndAtomDrag => {
+            if let Some(before) = studio.dragging_snapshot.take() {
+                if before.structure != studio.structure {
+                    studio.undo_stack.push(before);
+                    studio.redo_stack.clear();
+                    studio.allocate_state_id(true);
+                    studio.status = format!(
+                        "Moved {} in 3D",
+                        plural(studio.selection.len().max(1), "atom", "atoms")
+                    );
+                } else {
+                    studio.state_id = before.state_id;
+                    studio.geometry_state_id = before.geometry_state_id;
+                }
+            }
+        }
+        ViewportEvent::DoubleClickAtom {
+            index,
+            additive,
+            triple,
+        } => match studio.tool {
+            Tool::Select | Tool::BoxSelect | Tool::Lasso | Tool::Move => {
+                let kind = if triple {
+                    SmartSelectKind::Molecule
+                } else if studio.structure.has_metals()
+                    && studio
+                        .structure
+                        .atoms
+                        .get(index)
+                        .is_some_and(|a| !structure::is_metal_element(&a.element))
+                {
+                    SmartSelectKind::Ligand
+                } else {
+                    SmartSelectKind::Group
+                };
+                match studio.structure.smart_select(&[index], kind) {
+                    Ok((picked, msg)) => {
+                        if additive {
+                            for idx in picked {
+                                if !studio.selection.contains(&idx) {
+                                    studio.selection.push(idx);
+                                }
+                            }
+                            studio.status = format!(
+                                "{}: selected {}",
+                                kind.label(),
+                                plural(studio.selection.len(), "atom", "atoms")
+                            );
+                        } else if !picked.is_empty() {
+                            studio.selection = picked;
+                            studio.status = msg;
+                        }
+                        studio.sync_selection_inputs();
+                    }
+                    Err(err) => {
+                        studio.status = err;
+                    }
+                }
+            }
+            _ => {}
+        },
+        ViewportEvent::ClickAtom {
+            index,
+            additive,
+            alt,
+        } => match studio.tool {
+            Tool::Select | Tool::BoxSelect | Tool::Lasso | Tool::Move => {
+                if additive {
+                    if let Some(pos) = studio.selection.iter().position(|&i| i == index) {
+                        studio.selection.remove(pos);
+                    } else {
+                        studio.selection.push(index);
+                    }
+                } else {
+                    studio.selection = vec![index];
+                }
+                studio.sync_selection_inputs();
+            }
+            Tool::Measure => {
+                if studio.selection.len() >= 4 || studio.selection.contains(&index) {
+                    studio.selection = vec![index];
+                } else {
+                    studio.selection.push(index);
+                }
+                studio.sync_selection_inputs();
+                studio.status = match studio.selection.len() {
+                    1 => format!("Picked atom #{} — pick 1–3 more", index + 1),
+                    2 => "Editing bond length".into(),
+                    3 => "Editing bond angle".into(),
+                    _ => "Editing dihedral angle".into(),
+                };
+            }
+            Tool::AddValence => {
+                if let Some(parent) = studio.structure.atoms.get(index).cloned() {
+                    let mut next = studio.structure.clone();
+                    match next.add_single_valence_h(index) {
+                        Ok(h_idx) => {
+                            studio.push_undo();
+                            studio.structure = next;
+                            studio.selection = vec![index];
+                            studio.sync_selection_inputs();
+                            studio.status = format!(
+                                "Added H #{} to {} #{}",
+                                h_idx + 1,
+                                parent.element,
+                                index + 1
+                            );
+                        }
+                        Err(err) => {
+                            studio.status = err;
+                        }
+                    }
+                }
+            }
+            Tool::Atom => {
+                if let Some(target) = studio.structure.atoms.get(index).cloned() {
+                    let el = studio.active_element.clone();
+                    let geom = studio.active_geometry;
+                    let (placement, desc) = if alt && target.element != "H" {
+                        (
+                            ElementPlacement::ReplaceAtomInPlace(index),
+                            format!("Replaced {} #{} with {el}", target.element, index + 1),
+                        )
+                    } else if target.element == "H" {
+                        (
+                            ElementPlacement::ReplaceHydrogen(index),
+                            format!(
+                                "Replaced H #{} with {}",
+                                index + 1,
+                                geom.fragment_preview(&el, true)
+                            ),
+                        )
+                    } else {
+                        (
+                            ElementPlacement::AttachToAtom(index),
+                            format!(
+                                "Attached {} to {} #{}",
+                                geom.fragment_preview(&el, true),
+                                target.element,
+                                index + 1
+                            ),
+                        )
+                    };
+                    let mut next = studio.structure.clone();
+                    match next.place_element_fragment(&el, geom, placement) {
+                        Ok(new_idx) => {
+                            studio.push_undo();
+                            studio.structure = next;
+                            studio.selection = vec![new_idx];
+                            studio.sync_selection_inputs();
+                            studio.status = desc;
+                        }
+                        Err(err) => {
+                            studio.status = err;
+                        }
+                    }
+                }
+            }
+            Tool::Fragment => {
+                studio.push_undo();
+                let kind = studio.active_fragment;
+                let new_idx = studio.structure.attach_fragment(Some(index), kind);
+                studio.selection = vec![new_idx];
+                studio.sync_selection_inputs();
+                studio.status = format!("Attached {} fragment", kind.label());
+            }
+            Tool::Bond => {
+                if let Some(anchor) = studio.bond_anchor.take() {
+                    if anchor != index {
+                        studio.push_undo();
+                        let order = studio.structure.cycle_bond_order(anchor, index);
+                        studio.status =
+                            format!("Bond #{}–#{} (order {order})", anchor + 1, index + 1);
+                    }
+                } else {
+                    studio.bond_anchor = Some(index);
+                    studio.selection = vec![index];
+                    studio.status = format!("Bond from #{} — click a second atom", index + 1);
+                }
+            }
+            Tool::Erase => {
+                studio.push_undo();
+                studio.structure.delete_atoms(&[index]);
+                studio.selection.clear();
+                studio.hover = None;
+                studio.bond_anchor = None;
+                studio.status = format!("Deleted atom #{}", index + 1);
+            }
+        },
+        ViewportEvent::ClickAdsorptionSite(site_idx) => {
+            let (h, tilt) = match studio.adsorbate_inputs() {
+                Ok(inputs) => inputs,
+                Err(reason) => {
+                    studio.status = reason.into();
+                    return;
+                }
+            };
+            let sites = studio.structure.enumerated_adsorption_sites(h);
+            if let Some(site) = sites.get(site_idx)
+                && !site.occupied
+            {
+                let mut next = studio.structure.clone();
+                match next.place_adsorbate_at_position(
+                    site.position,
+                    site.normal,
+                    studio.adsorbate_kind,
+                    tilt,
+                ) {
+                    Ok(added) => {
+                        studio.push_undo();
+                        studio.structure = next;
+                        studio.selection = added;
+                        studio.sync_selection_inputs();
+                        let kind_lbl = match site.kind {
+                            reshiki::materials3d::SurfaceSiteKind::Top => "Top",
+                            reshiki::materials3d::SurfaceSiteKind::Bridge => "Bridge",
+                            reshiki::materials3d::SurfaceSiteKind::HollowFcc => "FCC hollow",
+                            reshiki::materials3d::SurfaceSiteKind::HollowHcp => "HCP hollow",
+                            reshiki::materials3d::SurfaceSiteKind::Hollow4Fold => "4-fold hollow",
+                        };
+                        studio.status = format!(
+                            "Placed {} on {kind_lbl} site ({h:.2} Å)",
+                            studio.adsorbate_kind.label()
+                        );
+                    }
+                    Err(err) => {
+                        studio.status = err;
+                    }
+                }
+            }
+        }
+        ViewportEvent::ClickEmpty {
+            world,
+            snap_anchor,
+            additive,
+        } => match studio.tool {
+            Tool::Atom => {
+                let el = studio.active_element.clone();
+                let geom = studio.active_geometry;
+                let (placement, desc) = if let Some(anchor) = snap_anchor {
+                    if studio
+                        .structure
+                        .atoms
+                        .get(anchor)
+                        .is_some_and(|a| a.element == "H")
+                    {
+                        (
+                            ElementPlacement::ReplaceHydrogen(anchor),
+                            format!(
+                                "Replaced H #{} with {}",
+                                anchor + 1,
+                                geom.fragment_preview(&el, true)
+                            ),
+                        )
+                    } else {
+                        (
+                            ElementPlacement::AttachAtPos {
+                                parent: anchor,
+                                pos: world,
+                            },
+                            format!(
+                                "Snapped {} onto #{}",
+                                geom.fragment_preview(&el, true),
+                                anchor + 1
+                            ),
+                        )
+                    }
+                } else {
+                    (
+                        ElementPlacement::EmptySpace(world),
+                        format!(
+                            "Placed {} at ({:.1}, {:.1}, {:.1}) Å",
+                            geom.fragment_preview(&el, false),
+                            world[0],
+                            world[1],
+                            world[2]
+                        ),
+                    )
+                };
+                let mut next = studio.structure.clone();
+                match next.place_element_fragment(&el, geom, placement) {
+                    Ok(new_idx) => {
+                        studio.push_undo();
+                        studio.structure = next;
+                        studio.selection = vec![new_idx];
+                        studio.sync_selection_inputs();
+                        studio.status = desc;
+                    }
+                    Err(err) => {
+                        studio.status = err;
+                    }
+                }
+            }
+            Tool::Fragment => {
+                studio.push_undo();
+                let kind = studio.active_fragment;
+                let new_idx = studio
+                    .structure
+                    .attach_fragment_at(snap_anchor, world, kind);
+                studio.selection = vec![new_idx];
+                studio.sync_selection_inputs();
+                studio.status = format!("Placed {} fragment", kind.label());
+            }
+            _ => {
+                if !additive {
+                    studio.selection.clear();
+                }
+                studio.bond_anchor = None;
+                studio.periodic_picker_open = false;
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests;

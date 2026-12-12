@@ -1,0 +1,380 @@
+use super::super::Action;
+use super::{Lattice, Preset, Structure, StudioDocument};
+use crate::app::App;
+use reshiki::document::{Document, Point};
+
+#[test]
+fn bridging_hydrogen_keeps_both_bonds_on_new_and_linked_sends() {
+    for linked in [false, true] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab_index(app.tab.id).unwrap();
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        let left = s.add_atom("B", [-1., 0., 0.], None);
+        let bridge = s.add_atom("H", [0., 0.8, 0.], Some(left));
+        let right = s.add_atom("B", [1., 0., 0.], None);
+        s.add_atom("H", [2.2, 0., 0.], Some(right));
+        if linked {
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_eq!(app.tab.doc.models[0].hydrogens.len(), 2);
+            app.select_tab(tab);
+        }
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        s.set_bond_order(bridge, right, 1);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(doc.models.len(), if linked { 2 } else { 1 });
+        let model = doc.models.last().unwrap();
+        let ids = model.frame_sources();
+        let h = ids[bridge].unwrap();
+        assert_eq!(doc.atom(h).unwrap().element, "H");
+        for neighbor in [left, right] {
+            assert_eq!(
+                doc.bond_between(h, ids[neighbor].unwrap()).unwrap().1.order,
+                1
+            );
+        }
+        assert_eq!(model.hydrogens.len(), 1);
+        assert_eq!(ids[3], None);
+        assert_eq!(model.hydrogens[0].parent, model.atoms[right].id);
+    }
+}
+
+#[test]
+fn non_single_hydrogen_bonds_keep_their_order_on_new_and_linked_sends() {
+    for (order, linked) in [(2, false), (3, true)] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab_index(app.tab.id).unwrap();
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        let h = s.add_atom("H", [0.; 3], None);
+        let c = s.add_atom("C", [1., 0., 0.], Some(h));
+        if linked {
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_eq!(app.tab.doc.models[0].hydrogens.len(), 1);
+            app.select_tab(tab);
+        }
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        s.set_bond_order(h, c, order);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), if linked { 2 } else { 1 });
+        let model = doc.models.last().unwrap();
+        assert!(model.hydrogens.is_empty());
+        let ids = model.frame_sources();
+        let (_, bond) = doc.bond_between(ids[h].unwrap(), ids[c].unwrap()).unwrap();
+        assert_eq!(bond.order, order);
+    }
+}
+
+#[test]
+fn slab_import_preserves_the_readers_benzene_bonds_through_send_to_2d() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    slab.delete_atoms(&[12, 13]);
+    slab.bake_supercell([2, 2, 1]).unwrap();
+    let metal_sites = slab.atoms.len();
+    // The ring straddles the cell boundary. The reader unwraps it and
+    // assigns alternating double bonds before Studio restores Pt contacts.
+    for mut atom in Structure::preset(Preset::Benzene).atoms {
+        atom.xyz[2] = 10.;
+        slab.atoms.push(atom);
+    }
+    let text = super::super::input::write_extxyz(&slab);
+    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+    let reader = Structure::from_document_model(&doc, 0).unwrap();
+    let ring = |s: &Structure| {
+        let mut bonds = s
+            .bonded_images()
+            .filter_map(|(b, image)| {
+                (b.a >= metal_sites && b.b >= metal_sites).then_some((b.a, b.b, b.order, image))
+            })
+            .collect::<Vec<_>>();
+        bonds.sort_unstable();
+        bonds
+    };
+    let expected = ring(&reader);
+    assert_eq!(expected.len(), 12);
+    assert_eq!(expected.iter().filter(|b| b.2 == 2).count(), 3);
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let name = "benzene-on-pt.extxyz";
+    let _ = app.studio3d_action(Action::ImportedFile(
+        app.tab.id,
+        Ok(Some((name.into(), name.into(), text))),
+    ));
+    let imported = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    imported.store_periodic_bonds();
+    assert_eq!(ring(imported), expected);
+    assert_eq!(imported.total_bond_count(), 240 + 12);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let reopened = Structure::from_document_model(&app.tab.doc, 0).unwrap();
+    assert_eq!(ring(&reopened), expected);
+    assert_eq!(reopened.total_bond_count(), 240 + 12);
+}
+
+#[test]
+fn primitive_slab_import_restores_missing_self_images_only_once() {
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+    slab.add_atom("Pt", [0.; 3], None);
+    for with_co in [false, true] {
+        if with_co {
+            slab.add_atom("C", [0., 0., 1.86], None);
+            slab.add_atom("O", [0., 0., 3.01], None);
+        }
+        let text = super::super::input::write_extxyz(&slab);
+        let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+        let mut s = Structure::from_document_model(&doc, 0).unwrap();
+        let metal_count = |s: &Structure| {
+            s.bonded_images()
+                .filter(|(b, _)| b.a == 0 && b.b == 0)
+                .count()
+        };
+        assert_eq!(metal_count(&s), if with_co { 0 } else { 3 });
+        let mut direct = s.bonds.clone();
+        if with_co {
+            direct.iter_mut().find(|b| b.connects(1, 2)).unwrap().order = 3;
+        }
+        s.restore_imported_metal_contacts();
+        assert_eq!(metal_count(&s), 3);
+        assert_eq!(s.bonds, direct);
+        if with_co {
+            let sites = s.enumerated_adsorption_sites(1.86);
+            assert!(sites.iter().all(|site| site.anchor_atoms == [0]));
+            assert!(sites.iter().any(|site| site.occupied));
+        }
+    }
+}
+
+#[test]
+fn single_frame_slab_import_recovers_the_metal_network_under_co() {
+    use super::super::input::{InputFormat, write_extxyz};
+    use super::{ComputeConfig, InputConfig, generate_files};
+    let pt = Structure::preset(Preset::Pt111Slab);
+    let input = InputConfig {
+        format: InputFormat::Vasp,
+        ..Default::default()
+    };
+    let poscar = generate_files(&pt, &input, &ComputeConfig::default())
+        .unwrap()
+        .remove(0)
+        .text;
+    for (name, text) in [("pt.extxyz", write_extxyz(&pt)), ("POSCAR", poscar)] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::ImportedFile(
+            app.tab.id,
+            Ok(Some((name.into(), name.into(), text))),
+        ));
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        let s = &mut studio.structure;
+        assert_eq!(s.atoms.len(), 14, "{}", studio.status);
+        s.store_periodic_bonds();
+        let metal = s
+            .bonded_images()
+            .filter(|(b, _)| s.atoms[b.a].element == "Pt" && s.atoms[b.b].element == "Pt");
+        assert_eq!(metal.count(), 60, "{name}");
+        let co = s
+            .bonded_images()
+            .find(|(b, _)| {
+                matches!(
+                    (s.atoms[b.a].element.as_str(), s.atoms[b.b].element.as_str()),
+                    ("C", "O") | ("O", "C")
+                )
+            })
+            .unwrap()
+            .0;
+        assert_eq!(co.order, 2, "1.19 Å C–O follows Auto-bond in {name}");
+    }
+}
+
+#[test]
+fn thin_slab_survives_studio_and_drawing_round_trips() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::NaCl));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.structure.cleave_miller_slab(1, 1, 1, 1, 4.).unwrap();
+    let saved = StudioDocument::from_studio(studio)
+        .to_json_pretty()
+        .unwrap();
+    assert!(
+        StudioDocument::from_json(&saved)
+            .unwrap()
+            .structure
+            .is_slab()
+    );
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    let mut reopened = Structure::from_document_model(&doc, 0).unwrap();
+    assert!(reopened.is_slab());
+    assert_eq!(reopened.total_bond_count(), 12);
+    reopened.detect_bonds();
+    reopened.store_periodic_bonds();
+    assert_eq!(reopened.total_bond_count(), 12);
+    assert!(
+        reopened
+            .bonded_images()
+            .all(|(bond, _)| reopened.atoms[bond.a].element != reopened.atoms[bond.b].element)
+    );
+    reopened.add_vacuum_slab(0, 2.).unwrap();
+    assert!(reopened.is_slab());
+}
+
+#[test]
+fn crystal_sent_to_a_drawing_keeps_its_cell_after_save_and_reopen() {
+    let (mut app, _) = App::new();
+    let unrelated = app.tab.doc.add_atom("N", Point::new(100., 0.));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::NaCl));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let bytes = app.tab.doc.file_json().unwrap();
+    let mut reopened = Document::from_json(&bytes).unwrap();
+    reopened.atoms.retain(|a| a.id != unrelated);
+    reshiki::models3d::prune(&mut reopened);
+    assert_eq!(reopened.models.len(), 1);
+    let model = &reopened.models[0];
+    assert!(model.cell.is_some());
+    assert_eq!(model.atoms.len(), 8);
+    assert!(model.atoms.iter().all(|a| reopened.atom(a.id).is_some()));
+}
+
+#[test]
+fn cross_boundary_bonds_survive_new_and_linked_periodic_sends() {
+    for start_periodic in [true, false] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab_index(app.tab.id).unwrap();
+        let mut s = Structure::empty();
+        let a = s.add_atom("C", [0.7, 0., 0.], None);
+        s.add_atom("C", [9.3, 0., 0.], Some(a));
+        let cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
+        s.cell = start_periodic.then_some(cell);
+        let rotation = [0.5, 0.5, 0.5, 0.5];
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.structure = s;
+        studio.camera.rotation = rotation;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        if !start_periodic {
+            app.tab.doc.models[0].size = 250.;
+            app.select_tab(tab);
+            app.tab.studio3d.as_mut().unwrap().structure.cell = Some(cell);
+            let _ = app.studio3d_action(Action::SendTo2d);
+        }
+        assert!(!app.error, "{}", app.status);
+        let reopened = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(reopened.models.len(), 1);
+        assert!(reopened.bonds.is_empty(), "no diagonal through the cell");
+        let model = &reopened.models[0];
+        assert_eq!(model.rotation, rotation);
+        assert_eq!(model.size, if start_periodic { 190. } else { 250. });
+        let crossing = &model.cell.as_ref().unwrap().crossing;
+        assert_eq!(crossing.len(), 1);
+        assert_eq!(crossing[0].image, [-1, 0, 0]);
+        assert_eq!(crossing[0].a, model.atoms[0].id);
+        assert_eq!(crossing[0].b, model.atoms[1].id);
+    }
+}
+
+#[test]
+fn periodic_bond_edits_keep_the_original_and_send_a_new_crystal() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab_index(app.tab.id).unwrap();
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let a = s.add_atom("C", [0.; 3], None);
+    let b = s.add_atom("C", [1.4, 0., 0.], Some(a));
+    s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    app.select_tab(tab);
+    app.tab
+        .studio3d
+        .as_mut()
+        .unwrap()
+        .structure
+        .set_bond_order(a, b, 2);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let reopened = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.models.len(), 2);
+    assert!(reopened.models.iter().all(|m| m.cell.is_some()));
+    assert_eq!(
+        reopened.bonds.iter().map(|b| b.order).collect::<Vec<_>>(),
+        [1, 2]
+    );
+}
+
+#[test]
+fn large_crystal_keeps_explicit_images_across_frame_reordering_and_atom_deletion() {
+    use reshiki::models3d::{Crossing, ForceField, Model3d, Placed};
+    let (mut app, _) = App::new();
+    let placed: Vec<_> = (0..401)
+        .map(|i| {
+            let x = (i % 20) as f32 * 2.;
+            let y = (i / 20) as f32 * 2.;
+            Placed {
+                id: app.tab.doc.add_atom("C", Point::new(x, y)),
+                xyz: [x, y, 0.],
+            }
+        })
+        .collect();
+    app.tab.doc.add_bond(placed[0].id, placed[1].id, 1, "plain");
+    let edges = vec![
+        Crossing {
+            order: 1,
+            a: placed[0].id,
+            b: placed[19].id,
+            image: [-1, 0, 0],
+        },
+        Crossing {
+            order: 1,
+            a: placed[1].id,
+            b: placed[1].id,
+            image: [0, 0, 1],
+        },
+    ];
+    let lattice = Lattice::from_parameters(40., 42., 1.5, 90., 90., 90.).unwrap();
+    let mut model = Model3d::new(&app.tab.doc, placed, vec![], ForceField::Mmff94s).with_cell(
+        &app.tab.doc,
+        Some(lattice.to_cell(edges.clone())),
+        vec![],
+    );
+    model.frame_atom_order = (0..401).rev().collect();
+    app.tab.doc.models.push(model);
+    reshiki::models3d::require_version(&mut app.tab.doc);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    let saved = StudioDocument::from_studio(studio)
+        .to_json_pretty()
+        .unwrap();
+    let mut s = StudioDocument::from_json(&saved).unwrap().structure;
+    assert_eq!(s.crossings, studio.structure.crossings);
+    assert_eq!(s.total_bond_count(), 3);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(doc.models.len(), 1);
+    assert_eq!(doc.bonds.len(), 1);
+    assert_eq!(doc.models[0].cell.as_ref().unwrap().crossing, edges);
+
+    // Translate the whole crystal, then wrap just the far sites. The
+    // original boundary pair now lies together inside the primary cell.
+    let mut wrapped = s.clone();
+    for atom in &mut wrapped.atoms {
+        atom.xyz[0] += 3.;
+    }
+    wrapped.wrap_into_cell(lattice).unwrap();
+    let (direct, remaining) = wrapped.drawing_bonds(
+        wrapped.cell,
+        |_, atom| atom.xyz,
+        |i| wrapped.atoms[i].source,
+    );
+    assert_eq!(direct.len(), 2);
+    assert_eq!(remaining, edges[1..]);
+
+    s.delete_atoms(&[0, 381]);
+    let (_, remaining) = s.drawing_bonds(s.cell, |_, atom| atom.xyz, |i| s.atoms[i].source);
+    assert_eq!(remaining, edges[1..]);
+}

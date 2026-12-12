@@ -713,13 +713,27 @@ jobs:
       # `test-fixtures` compiles the app tests that present real ts_search
       # results; without it they are skipped silently.
       - name: Test the application's xTB code paths
-        env:
+        env: &xtb_app_test_env
           RESHIKI_INCHI_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
           RESHIKI_NAMING_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
           RESHIKI_REQUIRE_INCHI_HELPER: "1"
           RESHIKI_DATA_DIR: ${{ runner.temp }}/reshiki-xtb-tests
         run: |
-          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb,test-fixtures --lib --bin reshiki -- app::xtb:: app::nmr:: app::context_menu:: app::workspace:: app::command_palette:: app::models3d:: app::updates:: app::shortcuts:: app::dispatch app::shortcut_focus app::help:: app::inspector_pages:: app::document_styles:: app::theme_generator:: app::github:: app::joining:: app::graphics:: app::compound_numbers:: app::profile_animation:: calculation_model:: cli:: ts_search:: xtb_agent:: xtb_pool:: launch::mcp
+          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb,test-fixtures --lib --bin reshiki -- app::xtb:: app::studio3d:: app::nmr:: app::context_menu:: app::workspace:: app::command_palette:: app::models3d:: app::updates:: app::shortcuts:: app::dispatch app::shortcut_focus app::help:: app::inspector_pages:: app::document_styles:: app::theme_generator:: app::github:: app::joining:: app::graphics:: app::compound_numbers:: app::profile_animation:: calculation_model:: cli:: ts_search:: xtb_agent:: xtb_pool:: launch::mcp --skip cli::ts_rsk::
+      # On Windows a long-running CLI subprocess can inherit a concurrent
+      # naming worker's pipes and keep them open after the worker exits.
+      # Run these tests in their own process on every xTB target.
+      - name: Test transition-state CLI subprocesses
+        env: *xtb_app_test_env
+        run: |
+          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb,test-fixtures --lib -- cli::ts_rsk::
+      # The xTB integration step builds the target's debug application, which
+      # also serves as the Studio worker. Both methods run with and without
+      # frozen atoms and require no model weights.
+      - name: Verify Studio thermochemistry with GFN-FF and GFN2-xTB
+        env:
+          RESHIKI_XTB_EXECUTABLE: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb,test-fixtures --bin reshiki -- --ignored --exact app::studio3d::tests::native_frequencies_withhold_thermochemistry_until_frozen_atoms_can_relax
   xtb-windows-packages:
     name: Unsigned Windows xTB (${{ matrix.arch }})
     needs: scope

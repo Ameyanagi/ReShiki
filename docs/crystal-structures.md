@@ -110,11 +110,13 @@ For plain XYZ models, you can add, remove or change ordinary bonds between impor
   boundary too. In whole molecules, uncharged C, N, O and S take double or
   triple bonds until each has its usual valence, so CO₂ is O=C=O and urea has
   its C=O; a molecule where that does not work out exactly, as one whose file
-  leaves out hydrogens, keeps single bonds, and so do extended networks. In a
-  structure with oxygen, nitrogen,
-  carbon, sulfur, phosphorus or a halogen, two metal atoms are never bonded, so
-  rutile's Ti–Ti at 2.96 Å is not drawn as a bond; in metals and alloys they
-  are.
+  leaves out hydrogens, keeps single bonds, and so do extended networks.
+  When you import coordinates into a drawing, the crystal reader skips
+  metal–metal bonds in structures with oxygen, nitrogen, carbon, sulfur,
+  phosphorus or a halogen.
+  This avoids drawing a Ti–Ti bond at 2.96 Å in rutile. Importing coordinates
+  directly in 3D Studio adds a local check for metallic contacts, described
+  below.
 - **Atoms** are explicit: no hydrogens are added, and a charge in a CIF type
   symbol (`Na1+`, `O2-`) or a PDB charge column stays on the atom.
 - **Properties → Molecular properties** gives the formula and mass of the
@@ -166,6 +168,116 @@ open with 50% probability, Molecule only off and Include solvent on.
 
 ## Editing a crystal
 
+### In a 3D Studio tab
+
+Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
+**Apply cell** keeps fractional positions and bond orders. **Vacuum**
+cuts the bonds across the faces you separate. For an existing slab, it
+opens the widest gap, keeping the slab together even when it crosses a
+cell boundary. Adsorption markers, automatic placement, interface
+stacking and layer selection use the same gap to find the exposed face.
+Studio remembers which atoms you place with the adsorbate tool in
+`.rsk3d.json` files. Auto-bond and site markers use this information
+even when one adsorbate has more atoms than the surface cell. Enter a finite height
+and tilt for placement. The preview and the placed molecule use the
+same limits of 0.8 to 5 Å and −75° to 75°.
+
+**Bake supercell** copies atoms, frozen atom flags and bonds into the
+enlarged cell. Internal
+coordinate freezes and scans still refer to the original atoms only.
+Use **Update 2D model** to return the result to the drawing.
+
+For **Cell + ions**, Local Preview keeps frozen atoms at fixed fractional
+coordinates. For slabs, both Local Preview and native cell relaxation
+hold the third lattice vector fixed, even if it tilts toward the surface.
+Studio recognizes slabs created by cleaving or adding vacuum along the
+third vector while a gap of at least 3 Å remains. Reducing the gap below
+3 Å restores bulk relaxation. For other cells it looks for a gap of at
+least 5.5 Å in a cell at least 10 Å high. Both measurements include gaps
+across the boundary.
+
+For slab cell relaxation, external workers receive `slab_cell_opt: true`
+in the `reshiki.mlip.v1` request. They must keep the first two vectors
+in their original plane and the third vector fixed. Studio rejects
+frames that violate either condition.
+
+Local Preview divides the in-plane strain response by the slab area.
+This keeps its 0.05 N/m stopping threshold independent of vacuum height.
+The native optimizer's 0.1 GPa stress threshold and the **Cell pressure**
+readout use the full cell volume, including vacuum. Compare these values
+only between cells with the same vacuum thickness.
+
+**Auto-bond** checks the periodic copies of each neighboring pair and
+each atom's own copies, including in crystals larger than 400 atoms.
+Studio skips bonds between two metal sites that each have at least two
+nearby anion contacts, counting periodic copies. One contact suffices
+for an alkali metal or an oppositely charged pair. Auto-bond skips pairs
+involving potassium or caesium altogether. Local coordination lets a
+metal cluster retain its bonds on an oxide support.
+
+Studio excludes neutral atoms in molecular groups such as water or CO
+from the anion count. It identifies water by two distinct hydrogen
+neighbors on oxygen and excludes both oxygens of an O–O–H adsorbate.
+A lone O–H bond in a hydroxide such as Mg(OH)₂ or an O–O bond in a
+peroxide salt still lets oxygen count toward metal coordination.
+Carbonate, carboxylate and nitrate oxygens also count, even in files
+without charge labels. Studio reserves C≡O for short terminal CO units.
+The two C–O bonds in the CO₂ solvent template remain double bonds.
+
+Coordinate files such as POSCAR and extXYZ lack Studio's adsorbate
+labels. On neutral group 8–11 metal surfaces, Studio treats bare oxygen
+and OH as adsorbates if all the nonmolecular oxygen contacts lie above
+the exposed metal layer. Check inferred bonds on polar oxide monolayers,
+at defects and on densely covered surfaces. Coordinates alone can leave
+the distinction between lattice oxygen and an adsorbate ambiguous.
+
+When importing periodic coordinates from extXYZ or POSCAR, Studio restores
+missing metal–metal contacts even if solvent fills the vacuum gap. It
+keeps the reader's molecular bond orders, with one exception for terminal
+CO when the reader falls back to single bonds. Studio uses the Auto-bond
+distance rule for that pair, assigning a triple bond below 1.17 Å and a
+double bond from 1.17 Å to just under 1.24 Å. Reopening a Studio file or a
+drawing keeps saved bonds.
+Bridge and hollow sites can bond to several periodic copies of one atom.
+Inserting an interstitial preserves edited bonds between existing atoms.
+
+### Exporting a calculation
+
+VASP and Quantum ESPRESSO (QE) inputs keep frozen atom flags. Studio blocks
+optimizations and dynamics exports that would lose internal coordinate
+freezes or scans. For charged cells, QE input includes `tot_charge` and
+Studio warns about the compensating background. Studio blocks VASP
+export when formal charges sum to a nonzero value because it cannot
+determine the electron count without POTCAR data. Check the charges on
+imported structures before exporting.
+
+Both formats require an explicit unit cell for **Cell + ions**. For a
+relaxation, VASP uses the force limit in eV/Å. Studio converts that
+limit to Ry/bohr for QE, which checks individual force components and
+also requires energy convergence.
+
+For **Cell + ions**, align the slab with the XY plane and the vacuum
+axis with Z. Studio keeps that axis fixed using
+[VASP lattice constraints](https://vasp.at/wiki/LATTICE_CONSTRAINTS)
+or QE's `cell_dofree = '2Dxy'`. Use VASP 6.5.0 or newer to avoid a
+known problem with lattice constraints. For tilted slabs, use a fixed
+cell or reorient the structure before exporting a cell relaxation.
+
+Gaussian and ORCA molecular optimizations require each frozen or scanned
+coordinate to lie within one periodic image. Move the atoms together
+before exporting a coordinate that crosses a cell face. With frozen
+atoms, internal freezes or scans, **Opt + freq** exports an optimization
+and the preview explains why the frequency calculation was omitted.
+
+The MD inputs use the step count and temperature from **Compute** and a
+1 fs time step. The [VASP Langevin thermostat](https://www.vasp.at/wiki/LANGEVIN_GAMMA)
+uses a friction coefficient of 10 ps⁻¹ for every species. The
+[QE input](https://www.quantum-espresso.org/Doc/INPUT_PW.html) uses stochastic
+velocity rescaling with a 100 fs time constant. Review the generated input
+and supply the pseudopotentials for your system before running either code.
+
+### In the 2D drawing
+
 Changing an in-cell atom’s element or formal charge keeps the unit cell,
 repeat, ion-charge visibility and imported model. The lighter copies show the
 new element and the formula updates: replacing one Na⁺ with K⁺ in rock salt
@@ -216,6 +328,11 @@ error. Older readers can open the file but may discard these optional notes.
 Everything else in the file —
 bibliography, reflections, other data blocks, other XYZ properties or PDB
 records — is read past and not kept, so a saved drawing stays small.
+
+Studio keeps the order of a bond when its endpoints move between cells.
+Double and triple bonds that cross a unit-cell boundary require document
+version 60 so older editors cannot silently turn them into single bonds.
+Single boundary bonds still use the original file representation.
 
 Saved drawings use document version 30 or later, which retains distance-derived
 bond provenance even after the cell is removed. Atom labels on a model, and plain XYZ models

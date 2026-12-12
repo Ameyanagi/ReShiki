@@ -178,6 +178,8 @@ pub(super) struct DocumentTab {
     pub(super) autosave: autosave::State,
     pub(super) autosaved_revision: Option<u64>,
     pub(super) autosave_status: String,
+    /// When set, this tab is an independent ReShiki 3D Studio tab.
+    pub(super) studio3d: Option<Box<super::studio3d::Studio>>,
 }
 
 impl DocumentTab {
@@ -338,11 +340,15 @@ impl DocumentTab {
             autosave: autosave::State::default(),
             autosaved_revision: None,
             autosave_status: String::new(),
+            studio3d: None,
         }
     }
 
     /// The file name, or the name of an unsaved drawing.
     pub(super) fn name(&self) -> String {
+        if let Some(studio) = &self.studio3d {
+            return studio.title_name().to_owned();
+        }
         self.path
             .as_ref()
             .and_then(|p| p.file_name())
@@ -368,6 +374,9 @@ impl DocumentTab {
     }
 
     pub(super) fn dirty(&self) -> bool {
+        if let Some(studio) = &self.studio3d {
+            return studio.is_dirty();
+        }
         self.inline_changed() || !super::same_drawing(&self.doc, &self.saved)
     }
 
@@ -431,6 +440,7 @@ impl DocumentTab {
             && self.atom_text.is_none()
             && self.joining.is_none()
             && self.pictures.active.is_none()
+            && self.studio3d.is_none()
     }
 }
 

@@ -425,6 +425,8 @@ pub const ENCOUNTER_COMPLEXES: u32 = 58;
 /// A 2→2 search's separated-reactant reference and its profile's
 /// encounter-complex barrier.
 pub const SEPARATED_REACTANTS: u32 = 59;
+/// Double and triple bonds across crystal unit-cell boundaries.
+pub const CROSSING_BOND_ORDERS: u32 = 60;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -505,7 +507,8 @@ pub const SEPARATED_REACTANTS: u32 = 59;
 /// | 57 | Placed IBO-style localized orbitals of a single calculation. |
 /// | 58 | The route and level of a 2→2 search's encounter complex. |
 /// | 59 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
-pub const VERSION: u32 = SEPARATED_REACTANTS;
+/// | 60 | Double and triple bonds across crystal unit-cell boundaries. |
+pub const VERSION: u32 = CROSSING_BOND_ORDERS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -949,7 +952,9 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if self
+        let drawing_floor = if crate::models3d::crystal::needs_crossing_orders(&self.models) {
+            CROSSING_BOND_ORDERS
+        } else if self
             .models
             .iter()
             .filter_map(|model| model.volume.as_ref())

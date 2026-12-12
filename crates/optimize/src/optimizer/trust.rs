@@ -265,7 +265,9 @@ impl TrustRegion {
             } else {
                 step.length
             };
-            let trial = eval.trial(point, &step.cartesian)?;
+            let trial = eval
+                .trial(point, &step.cartesian)?
+                .ok_or(super::ProjectionError)?;
             let actual = trial.energy - point.energy;
             let ratio = actual / step.predicted;
             let allowed_rise = if backtrack_radius.is_some() { 0. } else { 1e-6 };

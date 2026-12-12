@@ -936,6 +936,7 @@ fn expansion_finishing_under_the_recovery_dialog_is_discarded_not_left_pending()
         document: app.tab.doc.clone(),
         source: Some("abandoned.rsk".into()),
         saved_at: 100,
+        studio3d_json: None,
     };
     std::fs::write(
         directory.path().join("4294967294-abandoned.rsk.json"),

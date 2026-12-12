@@ -70,7 +70,7 @@ struct Context {
         super::InspectorTab,
         crate::canvas::Tool,
         // Tuples compare up to twelve fields.
-        [bool; 13],
+        [bool; 14],
         u8,
     ),
 }
@@ -214,6 +214,7 @@ impl App {
                 self.imports.menu || self.imports.examples_menu,
                 self.style_menu.is_some() || self.tab.inspector_ui.menu_open(),
                 self.view_open,
+                self.tab.studio3d.is_some(),
             ],
             github_menu,
         );

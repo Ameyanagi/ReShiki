@@ -163,6 +163,38 @@ pub fn run(
     run_with_spin(executable, job, cancel, on_event).map(|(report, _)| report)
 }
 
+/// Measured per-atom Cartesian gradient and optimizer-projected max component (Hartree/Bohr)
+/// for one accepted optimizer step.
+#[derive(Debug, Clone)]
+pub struct StepGradient {
+    pub gradient: Vec<[f64; 3]>,
+    pub max_projected_gradient: f64,
+}
+
+/// Measured per-step gradients and optimizer convergence metrics for each accepted step.
+pub type StepGradients = Vec<StepGradient>;
+
+/// [`run`], with per-atom Cartesian gradients (Hartree/Bohr) for accepted steps.
+/// A final gradient replaces the last sample at the same geometry. The projected
+/// maximum always comes from the optimizer and is NaN for a single point.
+pub fn run_with_step_gradients(
+    executable: &Path,
+    job: Job,
+    cancel: &Cancel,
+    on_event: impl FnMut(Event),
+) -> Result<(Report, StepGradients), Failure> {
+    let result = execute(
+        executable,
+        Run {
+            job,
+            capture_gradients: true,
+        },
+        cancel,
+        on_event,
+    )?;
+    Ok((result.report, result.gradients))
+}
+
 /// [`run`], with [`crate::method::valence_spin_warning`] for the spin the worker ran at.
 ///
 /// ML Potential jobs run on a process-wide warm worker when it is free, so the
@@ -171,15 +203,50 @@ pub fn run_with_spin(
     executable: &Path,
     job: Job,
     cancel: &Cancel,
-    mut on_event: impl FnMut(Event),
+    on_event: impl FnMut(Event),
 ) -> Result<(Report, Option<String>), Failure> {
-    let job = if job.method == Method::Mlip {
-        match crate::warm::run_hosted(executable, job, cancel, &mut on_event) {
+    execute(executable, job.into(), cancel, on_event).map(Completed::with_spin)
+}
+
+pub(crate) struct Run {
+    pub job: Job,
+    pub capture_gradients: bool,
+}
+
+impl From<Job> for Run {
+    fn from(job: Job) -> Self {
+        Self {
+            job,
+            capture_gradients: false,
+        }
+    }
+}
+
+pub(crate) struct Completed {
+    report: Report,
+    spin_warning: Option<String>,
+    gradients: StepGradients,
+}
+
+impl Completed {
+    pub(crate) fn with_spin(self) -> (Report, Option<String>) {
+        (self.report, self.spin_warning)
+    }
+}
+
+fn execute(
+    executable: &Path,
+    run: Run,
+    cancel: &Cancel,
+    mut on_event: impl FnMut(Event),
+) -> Result<Completed, Failure> {
+    let run = if run.job.method == Method::Mlip {
+        match crate::warm::try_hosted(executable, run, cancel, &mut on_event) {
             Ok(outcome) => return outcome,
-            Err(job) => *job,
+            Err(run) => *run,
         }
     } else {
-        job
+        run
     };
     let limits = Limits::default();
     let (mut session, hello) =
@@ -189,7 +256,7 @@ pub fn run_with_spin(
         limits,
         &mut session,
         &hello,
-        job,
+        run,
         cancel,
         &mut on_event,
     )?;
@@ -198,26 +265,13 @@ pub fn run_with_spin(
     Ok(outcome)
 }
 
-/// Runs `job` on an started worker `session`, opening the job's molecule. The
-/// session stays open for the caller to close or reuse.
-pub(crate) fn run_on(
-    executable: &Path,
-    limits: Limits,
-    session: &mut Session,
-    hello: &Hello,
-    job: Job,
-    cancel: &Cancel,
-    on_event: &mut impl FnMut(Event),
-) -> Result<(Report, Option<String>), Failure> {
-    let engine = hello
-        .engine
-        .clone()
-        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+/// The worker `Open` request for `job`.
+pub(crate) fn job_open(job: &Job, limits: Limits) -> Open {
     let solvent = job.solvent.clone().map(|mut solvent| {
         solvent.correction = crate::method::solvent_correction(job.method.xtb_method());
         solvent
     });
-    let open = Open {
+    Open {
         numbers: job.numbers.clone(),
         positions: job.positions.clone(),
         units: Units::Angstrom,
@@ -234,8 +288,28 @@ pub(crate) fn run_on(
         mlip: job.mlip.clone(),
         threads: job.threads,
         heap_bytes: limits.heap_bytes,
-    };
-    let mut open = open;
+    }
+}
+
+/// Runs a job on a started worker `session`, opening the job's molecule. The
+/// session stays open for the caller to close or reuse.
+pub(crate) fn run_on(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    hello: &Hello,
+    Run {
+        job,
+        capture_gradients,
+    }: Run,
+    cancel: &Cancel,
+    on_event: &mut impl FnMut(Event),
+) -> Result<Completed, Failure> {
+    let engine = hello
+        .engine
+        .clone()
+        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+    let mut open = job_open(&job, limits);
     let opened =
         open_valence(executable, limits, session, &mut open, cancel).map_err(worker_failure)?;
     let spin_warning = crate::method::valence_spin_warning(
@@ -246,6 +320,7 @@ pub(crate) fn run_on(
     );
 
     let mut path = Vec::new();
+    let mut step_gradients: StepGradients = Vec::new();
     let mut evaluations = Vec::new();
     let outcome = if job.optimize {
         let xyz = open.positions.as_flattened();
@@ -263,6 +338,13 @@ pub(crate) fn run_on(
             // The Tight recheck reports the same step with a new energy.
             path.truncate(step.index * step.positions.len());
             path.extend_from_slice(positions.as_flattened());
+            if capture_gradients {
+                step_gradients.truncate(step.index);
+                step_gradients.push(StepGradient {
+                    gradient: step.gradient.as_chunks::<3>().0.to_vec(),
+                    max_projected_gradient: step.max_gradient,
+                });
+            }
             if let Some(event) = batch.push(step.index, step.energy, positions, Instant::now()) {
                 on_event(event);
             }
@@ -313,6 +395,15 @@ pub(crate) fn run_on(
         Some(last) => *last = energy,
         None => energies.push(energy),
     }
+    if capture_gradients && let Some(grad) = &computed.gradient {
+        match step_gradients.last_mut() {
+            Some(last) => last.gradient = grad.clone(),
+            None => step_gradients.push(StepGradient {
+                gradient: grad.clone(),
+                max_projected_gradient: f64::NAN,
+            }),
+        }
+    }
     let report = Report {
         engine,
         computed,
@@ -325,7 +416,11 @@ pub(crate) fn run_on(
         path,
         evaluations,
     };
-    Ok((report, spin_warning))
+    Ok(Completed {
+        report,
+        spin_warning,
+        gradients: step_gradients,
+    })
 }
 
 /// Keep optimizer provenance in the existing saved method text.
@@ -349,13 +444,20 @@ pub fn optimizer_provenance(method: &str, optimizers: &[Optimizer]) -> String {
 }
 
 fn options(job: &Job) -> Options {
+    let periodic = job.mlip.as_ref().is_some_and(|m| m.cell_ang.is_some());
     let mut options = Options {
+        method: if periodic {
+            Optimizer::AncRfo
+        } else {
+            Optimizer::default()
+        },
         level: if job.tight || job.frequencies {
             Level::Tight
         } else {
             Level::Normal
         },
         fixed_atoms: job.fixed.clone(),
+        periodic,
         tight_final: job.frequencies,
         ..Options::default()
     };
@@ -400,6 +502,7 @@ fn final_request(job: &Job, positions: Option<&[f64]>) -> Compute {
         }),
         bond_orders: properties.bond_orders,
         orbitals: properties.orbitals,
+        cell_ang: None,
     }
 }
 
@@ -530,7 +633,7 @@ fn worker_failure_reason(error: &Error) -> Failure {
     Failure::crashed(summary)
 }
 
-fn canceled() -> Failure {
+pub(crate) fn canceled() -> Failure {
     Failure::Other("Calculation canceled".into())
 }
 
@@ -607,10 +710,10 @@ pub fn example_computed(energy: f64, gap_ev: f64) -> Computed {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn job() -> Job {
+    pub(crate) fn job() -> Job {
         Job {
             optimize: true,
             frequencies: false,

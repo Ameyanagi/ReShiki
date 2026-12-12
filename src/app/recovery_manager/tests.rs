@@ -17,6 +17,7 @@ fn seeded() -> (tempfile::TempDir, Recovery, App) {
             document,
             source: Some(name.into()),
             saved_at,
+            studio3d_json: None,
         };
         std::fs::write(
             directory.path().join(format!("4294967294-{name}.json")),
@@ -229,10 +230,7 @@ async fn closing_the_recovery_receipt_keeps_newer_drafts_and_pending_discovery()
     assert_eq!(app.recovery_manager.discovery, Some(discovery));
 
     let (_incoming_directory, incoming, _app) = seeded();
-    let _ = act(
-        &mut app,
-        Action::Discovered(discovery, Ok(incoming.discover())),
-    );
+    let _ = act(&mut app, Action::Discovered(discovery, Ok(find(&incoming))));
     assert_eq!(app.recovered.len(), 2);
 }
 
@@ -674,4 +672,133 @@ async fn dismiss_keeps_a_delayed_preserved_source_receipt_from_reviving_the_bann
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert!(app.recovered.is_empty());
     assert!(!app.recovery_banner_shown());
+}
+
+fn write_draft(directory: &std::path::Path, name: &str, snapshot: &Snapshot) -> PathBuf {
+    let path = directory.join(format!("4294967294-{name}.json"));
+    std::fs::write(&path, serde_json::to_vec(snapshot).unwrap()).unwrap();
+    path
+}
+
+fn untitled(document: Document, studio3d_json: Option<&str>) -> Snapshot {
+    Snapshot {
+        document,
+        source: None,
+        saved_at: 300,
+        studio3d_json: studio3d_json.map(Into::into),
+    }
+}
+
+#[test]
+fn blank_drafts_are_only_those_with_nothing_drawn() {
+    use reshiki::document::Annotation;
+    assert!(is_blank(&untitled(Document::default(), None)));
+    assert!(is_blank(&untitled(
+        Document::default(),
+        Some(
+            r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[],"cell":null,"bonds":[],"constraints":[]}}"#
+        )
+    )));
+    assert!(
+        !is_blank(&untitled(
+            Document::default(),
+            Some(
+                r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[],"cell":{"vectors":[[5,0,0],[0,5,0],[0,0,5]]}}}"#
+            )
+        )),
+        "An atomless custom periodic lattice is authored content and must be kept"
+    );
+    assert!(
+        !is_blank(&untitled(
+            Document::default(),
+            Some(r#"{"format":"reshiki.studio3d.v2","structure":{"atoms":[]}}"#)
+        )),
+        "An unrecognized or newer Studio 3D document version must be kept"
+    );
+    let mut note = Document::default();
+    note.annotations.push(Annotation {
+        id: 1,
+        position: Point::default(),
+        text: "Yield 82%".into(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    assert!(!is_blank(&untitled(note, None)), "Text alone is content");
+    let mut atom = Document::default();
+    atom.add_atom("C", Point::default());
+    assert!(!is_blank(&untitled(atom, None)));
+    assert!(!is_blank(&untitled(
+        Document::default(),
+        Some(r#"{"structure":{"atoms":[{"element":"Fe"}]}}"#)
+    )));
+    assert!(
+        !is_blank(&untitled(Document::default(), Some("not json"))),
+        "An unreadable 3D draft is kept for review"
+    );
+}
+
+#[tokio::test]
+async fn startup_prunes_blank_untitled_drafts_and_keeps_every_drawing() {
+    use iced::futures::StreamExt;
+    let (directory, store, mut app) = seeded();
+    let empty = write_draft(
+        directory.path(),
+        "empty",
+        &untitled(Document::default(), None),
+    );
+    let empty_3d = write_draft(
+        directory.path(),
+        "empty-3d",
+        &untitled(
+            Document::default(),
+            Some(
+                r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[],"cell":null,"bonds":[],"constraints":[]}}"#,
+            ),
+        ),
+    );
+    let crystal = write_draft(
+        directory.path(),
+        "crystal",
+        &untitled(
+            Document::default(),
+            Some(r#"{"structure":{"atoms":[{"element":"Na"},{"element":"Cl"}]}}"#),
+        ),
+    );
+    let cleared_file = write_draft(
+        directory.path(),
+        "cleared",
+        &Snapshot {
+            source: Some("cleared.rsk".into()),
+            ..untitled(Document::default(), None)
+        },
+    );
+    assert_eq!(store.discover().drafts.len(), 6);
+
+    app.recovered.clear();
+    let task = app.discover_recovery(Some(store));
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    let mut prune = Task::none();
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            assert!(matches!(message, Message::Recovery(Action::Discovered(..))));
+            prune = app.update(message);
+        }
+    }
+    let offered: BTreeSet<_> = app.recovered.iter().map(|d| d.path.clone()).collect();
+    assert_eq!(
+        offered.len(),
+        4,
+        "Two drawings, a 3D crystal and a cleared file"
+    );
+    assert!(offered.contains(&crystal) && offered.contains(&cleared_file));
+    assert!(!offered.contains(&empty) && !offered.contains(&empty_3d));
+    assert!(empty.exists(), "Offers are settled before any file moves");
+    finish_test_task(&mut app, prune).await;
+    assert!(
+        !empty.exists() && !empty_3d.exists(),
+        "Blank drafts are pruned"
+    );
+    assert!(crystal.exists() && cleared_file.exists());
+    assert!(app.recovered.iter().all(|draft| draft.path.exists()));
+    assert!(!app.error, "{}", app.status);
 }

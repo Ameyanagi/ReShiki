@@ -62,6 +62,7 @@ impl App {
             Message::KeyboardDrawing(action) => return Some(self.keyboard_drawing_action(action)),
             Message::Optimization(action) => return Some(self.optimization_action(action)),
             Message::Models3d(action) => return Some(self.models3d_action(action)),
+            Message::Studio3d(action) => return Some(self.studio3d_action(action)),
             Message::DepthAppearance(action) => return Some(self.depth_appearance_action(action)),
             Message::DrawingStyle(action) => return Some(self.drawing_style_action(action)),
             Message::Imports(action) => return Some(self.import_action(action)),
@@ -353,6 +354,7 @@ impl App {
             Message::Labels(action) => return self.label_action(action),
             Message::Optimization(action) => return self.optimization_action(action),
             Message::Models3d(action) => return self.models3d_action(action),
+            Message::Studio3d(action) => return self.studio3d_action(action),
             Message::Nmr(action) => return self.nmr_action(action),
             Message::Xtb(action) => return self.xtb_action(action),
             Message::IrFigure(action) => return self.ir_figure_action(action),
@@ -394,7 +396,10 @@ impl App {
             Message::EngineFinished { key, result } => return self.engine_finished(key, *result),
             Message::Exported(result) => self.structure_exported(result),
             Message::QcExport(action) => return self.qc_export_action(action),
-            _ => {}
+            other => debug_assert!(
+                !super::tabs::document_result(&other),
+                "Missing background handler for a document completion"
+            ),
         }
         Task::none()
     }

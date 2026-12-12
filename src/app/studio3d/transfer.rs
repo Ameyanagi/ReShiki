@@ -1,0 +1,481 @@
+//! Transfers between Studio and drawing tabs, including source links and atom order.
+
+use super::{App, Origin, Structure, Studio, plural};
+use reshiki::document::Point as World;
+use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
+
+impl App {
+    /// Open a first-class independent 3D tab in ReShiki's tab strip.
+    /// When `link_selection` is true and the active 2D tab has a selected model or molecule,
+    /// link the new 3D tab to it; otherwise open a standalone 3D tab.
+    pub(super) fn open_studio3d_tab(&mut self, link_selection: bool) {
+        let mut origin = None;
+        let mut rotation = None;
+        let mut repeat = [1, 1, 1];
+        let active_preset = None;
+        let structure = if link_selection && self.tab.studio3d.is_none() {
+            let model_idx = self
+                .selected_model()
+                .and_then(|(_, idx)| idx)
+                .or_else(|| (!self.tab.doc.models.is_empty()).then_some(0));
+            if let Some(idx) = model_idx
+                && let Some(s) = Structure::from_document_model(&self.tab.doc, idx)
+            {
+                let m = self.tab.doc.models.get(idx);
+                rotation = m.map(|x| x.rotation);
+                repeat = m.map_or([1, 1, 1], |x| x.repeat.map(|r| r.clamp(1, 4)));
+                let source_atom_ids = m.map(|x| x.frame_sources()).unwrap_or_default();
+                origin = Some(Origin {
+                    tab: self.tab.id,
+                    file_epoch: self.tab.file_epoch,
+                    model: Some(idx),
+                    source_atom_ids,
+                    model_frame_order: (0..s.atoms.len()).collect(),
+                    original_nuclei: Origin::nuclei(&s),
+                    original_bonds: s.bonds.clone(),
+                });
+                s
+            } else if !self.tab.selected.is_empty()
+                && let Some(s) = Structure::from_document_2d(&self.tab.doc, &self.tab.selected)
+            {
+                origin = Some(Origin {
+                    tab: self.tab.id,
+                    file_epoch: self.tab.file_epoch,
+                    model: None,
+                    source_atom_ids: s.atoms.iter().map(|a| a.source).collect(),
+                    model_frame_order: (0..s.atoms.len()).collect(),
+                    original_nuclei: Origin::nuclei(&s),
+                    original_bonds: s.bonds.clone(),
+                });
+                s
+            } else {
+                Structure::empty()
+            }
+        } else {
+            Structure::empty()
+        };
+
+        let studio = Studio::new(origin, structure, active_preset, rotation, repeat);
+        self.add_tab();
+        self.tab.untitled_name = Some(studio.title_name().to_owned());
+        self.tab.studio3d = Some(Box::new(studio));
+    }
+
+    /// Send the active 3D tab's structure back into its linked 2D tab or an open 2D tab,
+    /// leaving the 3D tab open.
+    pub(super) fn send_studio3d_to_2d(&mut self) {
+        let studio_tab_id = self.tab.id;
+        let Some(studio) = self.tab.studio3d.as_ref() else {
+            return;
+        };
+        if studio.structure.atoms.is_empty() {
+            return;
+        }
+        let structure = studio.structure.clone();
+        let rotation = studio.camera.rotation;
+        let render_style = studio.render_style;
+        let repeat = studio.repeat;
+        let copy_opacity = studio.copy_opacity;
+        let origin = studio.origin.clone();
+
+        // Pick target 2D tab: linked tab if still open and 2D, else first open 2D tab, else create one.
+        let target_index = origin
+            .as_ref()
+            .and_then(|orig| self.tab_index(orig.tab))
+            .filter(|&idx| self.strip().nth(idx).is_some_and(|t| t.studio3d.is_none()))
+            .or_else(|| self.strip().position(|t| t.studio3d.is_none()));
+
+        if let Some(idx) = target_index {
+            self.select_tab(idx);
+        } else {
+            self.add_tab();
+        }
+
+        // A model hydrogen can represent just one single bond to a heavy atom.
+        // Any second bond rules it out, regardless of bond order or neighbor.
+        let mut implicit_parents = vec![None; structure.atoms.len()];
+        if structure.cell.is_none() {
+            let mut seen = vec![false; structure.atoms.len()];
+            for bond in &structure.bonds {
+                for (i, other) in [(bond.a, bond.b), (bond.b, bond.a)] {
+                    let (Some(atom), Some(parent), Some(bonded)) = (
+                        structure.atoms.get(i),
+                        implicit_parents.get_mut(i),
+                        seen.get_mut(i),
+                    ) else {
+                        continue;
+                    };
+                    *parent = (!*bonded
+                        && atom.element == "H"
+                        && atom.charge == 0
+                        && atom.isotope.is_none()
+                        && bond.order == 1
+                        && structure.atoms.get(other).is_some_and(|a| a.element != "H"))
+                    .then_some(other);
+                    *bonded = true;
+                }
+            }
+        }
+
+        let matched_model_idx = origin.as_ref().and_then(|orig| {
+            let basic_match = self.tab.id == orig.tab
+                && self.tab.file_epoch == orig.file_epoch
+                && orig.model.is_some()
+                && !orig.source_atom_ids.is_empty()
+                // Drawing reconciliation removes imported geometry after an
+                // isotope change. Preserve it and insert the new isotopologue.
+                && structure.atoms.iter().map(|a| (&a.element, a.isotope))
+                    .eq(orig.original_nuclei.iter().map(|(element, mass)| (element, *mass)));
+            if !basic_match {
+                return None;
+            }
+            // Preserve the original if a previously implicit hydrogen now
+            // needs its own drawing atom to store its charge or bonds.
+            if orig
+                .source_atom_ids
+                .iter()
+                .zip(&orig.model_frame_order)
+                .any(|(source, &index)| {
+                    source.is_none()
+                        && structure.atoms.get(index).is_some_and(|a| {
+                            a.charge != 0
+                                || (a.element == "H"
+                                    && implicit_parents.get(index).is_some_and(Option::is_none))
+                        })
+                })
+            {
+                return None;
+            }
+            // If another model was deleted, the linked model may have moved.
+            let models = &self.tab.doc.models;
+            let matches_source = |m: &Model3d| m.frame_sources() == orig.source_atom_ids;
+            let index = orig
+                .model
+                .filter(|&i| models.get(i).is_some_and(matches_source))
+                .or_else(|| models.iter().position(matches_source))?;
+            // Drawing edits invalidate file-derived geometry on a topology change.
+            // Keep the original and insert a separate model with the edited bonds.
+            if models.get(index)?.is_file_derived() && orig.original_bonds != structure.bonds {
+                return None;
+            }
+            Some(index)
+        });
+
+        let before = self.tab.doc.clone();
+        if let Some(model_idx) = matched_model_idx
+            && let Some(model) = self.tab.doc.models.get_mut(model_idx)
+        {
+            let frame_order = origin.as_ref().map(|o| o.model_frame_order.as_slice());
+            let positions: Vec<[f64; 3]> = if let Some(order) = frame_order
+                && order.len() == structure.atoms.len()
+            {
+                order
+                    .iter()
+                    .filter_map(|&si| structure.atoms.get(si).map(|a| a.xyz))
+                    .collect()
+            } else {
+                structure.atoms.iter().map(|a| a.xyz).collect()
+            };
+            // Orbital figures and sampled fields depend on geometry and formal
+            // charges. Keep them on camera and style edits.
+            let mut fields_stale = structure.cell.is_some()
+                || model
+                    .frame_positions()
+                    .iter()
+                    .copied()
+                    .ne(positions.iter().map(|p| p.map(|x| x as f32)));
+            let _ = model.set_frame_positions(&positions);
+            model.style = render_style.to_model3d_style();
+            model.notes.retain(|n| !n.starts_with("studio_name:"));
+            // Map charges and bonds through the recorded frame order so
+            // interleaved implicit hydrogens never shift the drawing IDs.
+            let sources = model.frame_sources();
+            if sources.len() == structure.atoms.len() {
+                let mut studio_to_doc: Vec<Option<u64>> = vec![None; structure.atoms.len()];
+                if let Some(order) = frame_order
+                    && order.len() == structure.atoms.len()
+                {
+                    for (frame_idx, &studio_idx) in order.iter().enumerate() {
+                        if let Some(slot) = studio_to_doc.get_mut(studio_idx) {
+                            *slot = sources.get(frame_idx).copied().flatten();
+                        }
+                    }
+                } else {
+                    studio_to_doc.clone_from(&sources);
+                }
+                let (direct, crossing) = structure.drawing_bonds(
+                    structure.cell,
+                    |_, atom| atom.xyz,
+                    |i| studio_to_doc.get(i).copied().flatten(),
+                );
+                if let Some(lattice) = structure.cell {
+                    let cell = Some(lattice.to_cell(crossing));
+                    if model.generated.is_some() {
+                        // Periodic models use drawing IDs, including hydrogen parents.
+                        let size = model.size;
+                        *model = model.clone().with_cell(&before, cell, Vec::new());
+                        model.size = size;
+                    } else {
+                        model.cell = cell;
+                    }
+                    model.repeat = repeat.map(|r| r.clamp(1, 4));
+                    model.copy_opacity = copy_opacity;
+                    model.display = Display::ThreeD;
+                } else {
+                    model.cell = None;
+                    model.repeat = [1, 1, 1];
+                }
+                structure.record_slab(model);
+                model.rotation = rotation;
+                let linked_charges: std::collections::HashMap<_, _> = studio_to_doc
+                    .iter()
+                    .zip(&structure.atoms)
+                    .filter_map(|(&id, atom)| Some((id?, i32::from(atom.charge))))
+                    .collect();
+                for atom in &mut self.tab.doc.atoms {
+                    if let Some(&charge) = linked_charges.get(&atom.id)
+                        && atom.charge != charge
+                    {
+                        atom.charge = charge;
+                        fields_stale = true;
+                    }
+                }
+                let mut desired_bonds: std::collections::HashSet<(u64, u64)> =
+                    std::collections::HashSet::new();
+                for bond in direct.iter() {
+                    if let (Some(&Some(id_a)), Some(&Some(id_b))) =
+                        (studio_to_doc.get(bond.a), studio_to_doc.get(bond.b))
+                    {
+                        desired_bonds.insert((id_a.min(id_b), id_a.max(id_b)));
+                        if let Some(existing) = self.tab.doc.bonds.iter_mut().find(|eb| {
+                            (eb.a == id_a && eb.b == id_b) || (eb.a == id_b && eb.b == id_a)
+                        }) {
+                            existing.order = bond.order.clamp(1, 3);
+                        } else {
+                            self.tab
+                                .doc
+                                .add_bond(id_a, id_b, bond.order.clamp(1, 3), "plain");
+                        }
+                    }
+                }
+                self.tab.doc.bonds.retain(|eb| {
+                    !(linked_charges.contains_key(&eb.a)
+                        && linked_charges.contains_key(&eb.b)
+                        && !desired_bonds.contains(&(eb.a.min(eb.b), eb.a.max(eb.b))))
+                });
+                // Reconcile implicit-hydrogen parent assignments when a model H was reparented in 3D.
+                // Generated models store local geometry indices in `atoms[slot].id` and `hydrogens[h].parent`,
+                // while ungenerated models store drawing IDs in both; reading `model.atoms[slot].id`
+                // produces the exact valid parent identifier in both representations.
+                if let Some(model) = self.tab.doc.models.get_mut(model_idx) {
+                    let heavy_count = model.atoms.len();
+                    let mut studio_to_atom_id: Vec<Option<u64>> = vec![None; structure.atoms.len()];
+                    for frame_idx in 0..sources.len() {
+                        let studio_idx = frame_order
+                            .and_then(|o| o.get(frame_idx).copied())
+                            .unwrap_or(frame_idx);
+                        let slot_idx = model
+                            .frame_atom_order
+                            .get(frame_idx)
+                            .copied()
+                            .unwrap_or(frame_idx);
+                        if let (Some(atom), Some(target)) = (
+                            model.atoms.get(slot_idx),
+                            studio_to_atom_id.get_mut(studio_idx),
+                        ) {
+                            *target = Some(atom.id);
+                        }
+                    }
+                    for frame_idx in 0..sources.len() {
+                        if sources.get(frame_idx).copied().flatten().is_some() {
+                            continue;
+                        }
+                        let studio_idx = frame_order
+                            .and_then(|o| o.get(frame_idx).copied())
+                            .unwrap_or(frame_idx);
+                        let slot_idx = model
+                            .frame_atom_order
+                            .get(frame_idx)
+                            .copied()
+                            .unwrap_or(frame_idx);
+                        let Some(h_idx) = slot_idx.checked_sub(heavy_count) else {
+                            continue;
+                        };
+                        let new_parent = implicit_parents
+                            .get(studio_idx)
+                            .copied()
+                            .flatten()
+                            .and_then(|i| studio_to_atom_id.get(i).copied().flatten());
+                        if let (Some(parent_id), Some(h_slot)) =
+                            (new_parent, model.hydrogens.get_mut(h_idx))
+                        {
+                            h_slot.parent = parent_id;
+                        }
+                    }
+                }
+            }
+            if fields_stale && let Some(model) = self.tab.doc.models.get_mut(model_idx) {
+                model.panels.clear();
+                model.surface = None;
+                model.volume = None;
+            }
+            models3d::require_version(&mut self.tab.doc);
+            self.error = false;
+            self.commit_model(before, false);
+            if !self.error {
+                if let Some(studio) = self.studio3d_for_tab_mut(studio_tab_id)
+                    && let Some(origin) = &mut studio.origin
+                {
+                    origin.original_bonds = structure.bonds;
+                }
+                self.status = format!(
+                    "Updated linked 3D model ({})",
+                    plural(structure.atoms.len(), "atom", "atoms")
+                );
+            }
+            return;
+        }
+
+        // Insert into 2D tab:
+        // - Molecules arrive as crisp, directly editable 2D skeletal structures (heavy atoms + Kekulé bonds)
+        //   with their full 3D conformer and explicit hydrogens attached in `Model3d`.
+        // - Periodic crystals arrive as rotatable 3D models with unit cell + supercell repeats preserved.
+        let was_empty_unnamed = self.tab.doc.atoms.is_empty()
+            && self.tab.path.is_none()
+            && self.tab.untitled_name.is_none();
+        let center = structure.center_of_mass();
+        let insert_origin = self.tab.camera.center;
+        let is_periodic = structure.cell.is_some();
+        let scale_2d = 32.0_f32;
+        let mut placed = Vec::with_capacity(structure.atoms.len());
+        let mut hydrogens: Vec<Hydrogen> = Vec::new();
+        let mut placed_studio_indices: Vec<usize> = Vec::with_capacity(structure.atoms.len());
+        let mut hydrogen_studio_indices: Vec<usize> = Vec::new();
+        let mut new_ids = Vec::with_capacity(structure.atoms.len());
+        let mut idx_to_doc_id: Vec<Option<u64>> = vec![None; structure.atoms.len()];
+
+        for (i, (atom, parent)) in structure.atoms.iter().zip(&implicit_parents).enumerate() {
+            if parent.is_some() {
+                continue;
+            }
+            let p2d = World::new(
+                insert_origin.x + ((atom.xyz[0] - center[0]) as f32) * scale_2d,
+                insert_origin.y - ((atom.xyz[1] - center[1]) as f32) * scale_2d,
+            );
+            let id = self.tab.doc.add_atom(&atom.element, p2d);
+            if let Some(a) = self.tab.doc.atom_mut(id) {
+                a.charge = i32::from(atom.charge);
+                a.isotope = u32::from(atom.isotope.unwrap_or(0));
+            }
+            placed.push(Placed {
+                id,
+                xyz: atom.xyz.map(|v| v as f32),
+            });
+            placed_studio_indices.push(i);
+            new_ids.push(id);
+            if let Some(slot) = idx_to_doc_id.get_mut(i) {
+                *slot = Some(id);
+            }
+        }
+        let (direct, crossing) = structure.drawing_bonds(
+            structure.cell,
+            |_, atom| atom.xyz,
+            |i| idx_to_doc_id.get(i).copied().flatten(),
+        );
+        for bond in direct.iter() {
+            let id_a = idx_to_doc_id.get(bond.a).copied().flatten();
+            let id_b = idx_to_doc_id.get(bond.b).copied().flatten();
+            let (parent, h) = match (id_a, id_b) {
+                (Some(a), Some(b)) => {
+                    self.tab.doc.add_bond(a, b, bond.order.clamp(1, 3), "plain");
+                    continue;
+                }
+                (Some(parent), None) => (parent, bond.b),
+                (None, Some(parent)) => (parent, bond.a),
+                (None, None) => continue,
+            };
+            if let Some(h_atom) = structure.atoms.get(h) {
+                hydrogens.push(Hydrogen {
+                    parent,
+                    xyz: h_atom.xyz.map(|v| v as f32),
+                });
+                hydrogen_studio_indices.push(h);
+            }
+        }
+        let mut model_frame_order = placed_studio_indices;
+        model_frame_order.extend(hydrogen_studio_indices);
+        let skeletal_count = placed.len();
+        let implicit_h_count = hydrogens.len();
+        let mut model = Model3d::new(
+            &self.tab.doc,
+            placed,
+            hydrogens,
+            models3d::ForceField::Mmff94s,
+        );
+        model.display = if is_periodic {
+            Display::ThreeD
+        } else {
+            Display::TwoD
+        };
+        if let Some(lattice) = structure.cell {
+            model = model.with_cell(&self.tab.doc, Some(lattice.to_cell(crossing)), Vec::new());
+            model.repeat = repeat.map(|r| r.clamp(1, 4));
+            model.copy_opacity = copy_opacity;
+        }
+        structure.record_slab(&mut model);
+        model.rotation = rotation;
+        model.style = render_style.to_model3d_style();
+        model.size = 190.0;
+        let source_atom_ids = model.frame_sources();
+        let inserted_model_idx = self.tab.doc.models.len();
+        self.tab.doc.models.push(model);
+        models3d::require_version(&mut self.tab.doc);
+        self.set_selection(new_ids);
+        self.error = false;
+        self.commit_model(before, false);
+        if self.error {
+            return;
+        }
+        if was_empty_unnamed && !structure.name.trim().is_empty() {
+            self.tab.untitled_name = Some(structure.name.clone());
+        }
+
+        // Link the originating 3D Studio tab to this newly inserted 2D model so subsequent
+        // "Send to 2D" actions update it in place instead of appending duplicates.
+        let dest_tab_id = self.tab.id;
+        let dest_epoch = self.tab.file_epoch;
+        if let Some(src_studio) = self.studio3d_for_tab_mut(studio_tab_id) {
+            for (atom, doc_id) in src_studio
+                .structure
+                .atoms
+                .iter_mut()
+                .zip(idx_to_doc_id.iter())
+            {
+                atom.source = *doc_id;
+            }
+            src_studio.origin = Some(Origin {
+                tab: dest_tab_id,
+                file_epoch: dest_epoch,
+                model: Some(inserted_model_idx),
+                source_atom_ids,
+                model_frame_order,
+                original_nuclei: Origin::nuclei(&structure),
+                original_bonds: structure.bonds,
+            });
+        }
+
+        self.status = if implicit_h_count > 0 {
+            format!(
+                "Sent {} ({skeletal_count} skeletal · {implicit_h_count} implicit H) to 2D",
+                structure.name
+            )
+        } else {
+            format!(
+                "Sent {} ({}) to 2D",
+                structure.name,
+                plural(structure.atoms.len(), "atom", "atoms")
+            )
+        };
+        self.error = false;
+    }
+}

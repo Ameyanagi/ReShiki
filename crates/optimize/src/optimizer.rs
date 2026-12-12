@@ -3,6 +3,7 @@
 //! Full references: docs/references/xtb.md.
 
 mod anc;
+mod constraints;
 mod coordinates;
 mod internal;
 mod lbfgs;
@@ -16,6 +17,8 @@ use crate::{
     linalg::{dot, norm},
 };
 use anc::{Anc, History};
+pub use constraints::InternalConstraint;
+use constraints::{Constraints, ProjectionError};
 use coordinates::{Coordinates, metrics, project};
 use internal::{Curvature as InternalCurvature, InternalModel};
 use lbfgs::Lbfgs;
@@ -202,6 +205,11 @@ pub struct Options {
     /// Zero-based atom indices whose input coordinates are held bit-identical.
     /// Empty by default.
     pub fixed_atoms: Vec<usize>,
+    /// Exact internal-coordinate targets. Uses Cartesian L-BFGS with SHAKE.
+    pub internal_constraints: Vec<InternalConstraint>,
+    /// Periodic fixed-cell optimization: keep global rotations in the active
+    /// subspace (only uniform translations are projected out when `fixed_atoms` is empty).
+    pub periodic: bool,
     /// Recheck convergence with [`Accuracy::Tight`]. Off by default. Turn it on
     /// when frequencies or other properties follow, so the final geometry is
     /// converged with Tight SCF.
@@ -225,6 +233,8 @@ impl Default for Options {
             convergence: Convergence::Standard,
             max_steps: 500,
             fixed_atoms: Vec::new(),
+            internal_constraints: Vec::new(),
+            periodic: false,
             tight_final: false,
         }
     }
@@ -256,6 +266,8 @@ pub struct Step<'a> {
     pub ratio: f64,
     pub accuracy: Accuracy,
     pub positions: &'a [f64],
+    /// Full Cartesian gradient before removing fixed coordinates, rigid motion and constraints.
+    pub gradient: &'a [f64],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,6 +364,7 @@ impl Point {
             ratio: diagnostics.ratio,
             accuracy,
             positions: &self.positions,
+            gradient: &self.gradient,
         }
     }
 }
@@ -390,6 +403,7 @@ impl From<EvalError> for Status {
 struct Evaluator<'a, P: ?Sized> {
     potential: &'a mut P,
     coords: Coordinates,
+    constraints: Constraints,
     accuracy: Accuracy,
     count: usize,
     hessian_count: usize,
@@ -400,6 +414,9 @@ impl<P: Potential + ?Sized> Evaluator<'_, P> {
         if !positions.iter().all(|x| x.is_finite()) {
             return Err(Status::Failed("non-finite trial position".into()));
         }
+        let mut rigid = self.coords.rigid(&positions);
+        self.constraints
+            .extend_basis(&positions, &self.coords.indices, &mut rigid)?;
         let mut gradient = vec![f64::NAN; positions.len()];
         self.count += 1;
         let energy = self
@@ -416,7 +433,6 @@ impl<P: Potential + ?Sized> Evaluator<'_, P> {
             .iter()
             .map(|&i| gradient[i])
             .collect::<Vec<_>>();
-        let rigid = self.coords.rigid(&positions);
         project(&mut active_gradient, &rigid);
         if !active_gradient.iter().all(|x| x.is_finite()) {
             return Err(Status::Failed("non-finite projected gradient".into()));
@@ -457,12 +473,15 @@ impl<P: Potential + ?Sized> Evaluator<'_, P> {
         Ok(Some(h))
     }
 
-    fn trial(&mut self, point: &Point, step: &[f64]) -> Result<Point, Status> {
+    fn trial(&mut self, point: &Point, step: &[f64]) -> Result<Option<Point>, Status> {
         let mut positions = point.positions.clone();
         for (&i, s) in self.coords.indices.iter().zip(step) {
             positions[i] += s;
         }
-        self.evaluate(positions)
+        match self.constraints.shake(&mut positions, &self.coords.indices) {
+            Ok(()) => self.evaluate(positions).map(Some),
+            Err(ProjectionError) => Ok(None),
+        }
     }
 }
 
@@ -477,6 +496,7 @@ struct Engine<'a> {
     history: History,
     lbfgs: Lbfgs,
     trust: TrustRegion,
+    periodic_seam_steps: u8,
 }
 
 impl<'a> Engine<'a> {
@@ -492,6 +512,7 @@ impl<'a> Engine<'a> {
             history: History::default(),
             lbfgs: Lbfgs::default(),
             trust: TrustRegion::new(options, free_atoms),
+            periodic_seam_steps: 0,
         }
     }
 
@@ -641,8 +662,9 @@ impl<'a> Engine<'a> {
             // A stiff mode can need a much shorter first step on this surface.
             let halvings = if accuracy_changed { 20 } else { 10 };
             for _ in 0..=halvings {
-                let trial = eval.trial(point, &d)?;
-                if trial.energy <= point.energy + 1e-4 * scale * slope {
+                if let Some(trial) = eval.trial(point, &d)?
+                    && trial.energy <= point.energy + 1e-4 * scale * slope
+                {
                     let radius = 0.3 * scale;
                     let largest = d
                         .as_chunks::<3>()
@@ -655,12 +677,45 @@ impl<'a> Engine<'a> {
                         on_boundary: largest >= radius * (1. - 32. * f64::EPSILON),
                         ratio: (trial.energy - point.energy) / (scale * slope),
                     };
+                    self.periodic_seam_steps = 0;
                     return Ok((trial, diagnostics));
                 }
                 scale *= 0.5;
                 d.iter_mut().for_each(|v| *v *= 0.5);
             }
             if !self.lbfgs.has_history() {
+                // Periodic k-NN MLIPs (such as Orb-v3 with k=20) can exhibit tiny (~meV)
+                // step discontinuities when the k-th and (k+1)-th periodic neighbors swap.
+                // Take a small capped force-guided step (ASE LBFGS style) to cross the seam.
+                if self.options.periodic && self.periodic_seam_steps < 8 {
+                    let mut step: Vec<f64> =
+                        point.active_gradient.iter().map(|&g| -0.5 * g).collect();
+                    project(&mut step, &point.rigid);
+                    let largest = step
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|atom| norm(atom))
+                        .fold(0., f64::max);
+                    let cap = 0.04;
+                    if largest > cap {
+                        let factor = cap / largest;
+                        step.iter_mut().for_each(|v| *v *= factor);
+                    }
+                    if largest > 1e-12
+                        && let Some(trial) = eval.trial(point, &step)?
+                        && trial.energy <= point.energy + 2e-3
+                    {
+                        self.periodic_seam_steps = self.periodic_seam_steps.saturating_add(1);
+                        self.lbfgs.clear();
+                        let diagnostics = Diagnostics {
+                            radius: cap,
+                            on_boundary: largest >= cap,
+                            ratio: 0.0,
+                        };
+                        return Ok((trial, diagnostics));
+                    }
+                }
                 return Err(Status::Failed("L-BFGS Armijo line search exhausted".into()));
             }
             self.lbfgs.clear();
@@ -789,6 +844,12 @@ pub fn optimize<P: Potential + ?Sized>(
     options: &Options,
     mut on_step: impl FnMut(&Step) -> ControlFlow<()>,
 ) -> Outcome {
+    let constrained = (!options.internal_constraints.is_empty() && options.method != Method::Lbfgs)
+        .then(|| Options {
+            method: Method::Lbfgs,
+            ..options.clone()
+        });
+    let options = constrained.as_ref().unwrap_or(options);
     let mut out = Outcome {
         status: Status::MaxSteps,
         positions: positions.to_vec(),
@@ -801,13 +862,15 @@ pub fn optimize<P: Potential + ?Sized>(
         methods: Vec::new(),
         energies: Vec::new(),
     };
-    let coords = match Coordinates::new(numbers, positions, &options.fixed_atoms) {
-        Ok(c) => c,
-        Err(m) => {
-            out.status = Status::Failed(m);
-            return out;
-        }
-    };
+    let coords =
+        match Coordinates::new_with_pbc(numbers, positions, &options.fixed_atoms, options.periodic)
+        {
+            Ok(c) => c,
+            Err(m) => {
+                out.status = Status::Failed(m);
+                return out;
+            }
+        };
     if let Convergence::EnergyGradient { gradient_norm } = options.convergence
         && (!gradient_norm.is_finite() || gradient_norm <= 0.)
     {
@@ -820,9 +883,22 @@ pub fn optimize<P: Potential + ?Sized>(
         out.status = Status::Failed(message.into());
         return out;
     }
+    let constraints = match Constraints::new(&options.internal_constraints, numbers.len()) {
+        Ok(constraints) => constraints,
+        Err(message) => {
+            out.status = Status::Failed(message.into());
+            return out;
+        }
+    };
+    let mut initial = positions.to_vec();
+    if let Err(error) = constraints.shake(&mut initial, &coords.indices) {
+        out.status = error.into();
+        return out;
+    }
     let mut eval = Evaluator {
         potential,
         coords,
+        constraints,
         accuracy: if options.adaptive_accuracy {
             Accuracy::Coarse
         } else {
@@ -831,7 +907,7 @@ pub fn optimize<P: Potential + ?Sized>(
         count: 0,
         hessian_count: 0,
     };
-    let mut point = match eval.evaluate(positions.to_vec()) {
+    let mut point = match eval.evaluate(initial) {
         Ok(p) => p,
         Err(status) => {
             out.status = status;

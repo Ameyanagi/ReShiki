@@ -42,8 +42,12 @@ pub(crate) fn hello_only_mlip() -> Hello {
 pub(crate) struct MlipSession {
     model: OrbModel,
     model_key: ModelKey,
+    // Protocol numerics identify the Open. Backend provenance describes actual work since then.
+    numerics: String,
+    used_backends: Vec<reshiki_mlip::Backend>,
     open: Open,
     positions_ang: Vec<[f64; 3]>,
+    cell_ang: Option<[[f64; 3]; 3]>,
     basis_functions: Option<u32>,
     settings: SessionSettings,
     uhf: u32,
@@ -209,12 +213,23 @@ impl MlipSession {
             ));
         }
 
-        // Fail fast on domain mismatch (e.g., Orb-v3 OMat with charged/open-shell input).
+        // Fail fast on domain mismatch (e.g., Orb-v3 OMat with charged/open-shell input,
+        // or a molecular-only Coulomb model like OrbMol-v2 with periodic boundary conditions).
         if !model.weights.config.has_charge_spin_cond && (open.charge != 0 || uhf != 0) {
             return Err(ResponseError::new(
                 ErrorKind::Unsupported,
                 format!(
-                    "{} only supports neutral closed-shell molecules (charge 0, unpaired 0); switch to OrbMol-v2",
+                    "{} only supports neutral closed-shell systems (charge 0, unpaired 0); switch to OrbMol-v2 for charged/open-shell molecules",
+                    mlip_cfg.model_name
+                ),
+            ));
+        }
+        let cell_ang = mlip_cfg.cell_ang;
+        if cell_ang.is_some() && model.weights.energy_head.charge_conditioned {
+            return Err(ResponseError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "{} is a molecular MLIP (non-periodic direct Coulomb) and does not support periodic boundary conditions; switch to Orb-v3 OMat",
                     mlip_cfg.model_name
                 ),
             ));
@@ -272,8 +287,11 @@ impl MlipSession {
             Self {
                 model,
                 model_key,
+                numerics: opened.numerics.clone(),
+                used_backends: Vec::new(),
                 open,
                 positions_ang,
+                cell_ang,
                 basis_functions,
                 settings,
                 uhf,
@@ -306,14 +324,42 @@ impl MlipSession {
         let mult_f32 = (self.uhf + 1) as f32;
 
         let need_grad = compute.gradient || compute.hessian.is_some();
-        let eval = if need_grad {
-            self.model
+        let active_cell = compute.cell_ang.or(self.cell_ang);
+        if active_cell.is_some() && compute.hessian.is_some() {
+            return Err(ResponseError::new(
+                ErrorKind::Unsupported,
+                "periodic Hessian / vibrational frequencies are not yet supported for periodic cells",
+            ));
+        }
+        if active_cell.is_some() && self.model.weights.energy_head.charge_conditioned {
+            return Err(ResponseError::new(
+                ErrorKind::Unsupported,
+                "this molecular MLIP (non-periodic direct Coulomb) does not support periodic boundary conditions; switch to Orb-v3 OMat",
+            ));
+        }
+        let eval = match (active_cell, need_grad) {
+            (Some(cell), true) => self
+                .model
+                .evaluate_periodic(&self.open.numbers, &pos_ang, cell, charge_f32, mult_f32)
+                .map_err(orb_error)?,
+            (Some(cell), false) => self
+                .model
+                .evaluate_periodic_energy_only(
+                    &self.open.numbers,
+                    &pos_ang,
+                    cell,
+                    charge_f32,
+                    mult_f32,
+                )
+                .map_err(orb_error)?,
+            (None, true) => self
+                .model
                 .evaluate(&self.open.numbers, &pos_ang, charge_f32, mult_f32)
-                .map_err(orb_error)?
-        } else {
-            self.model
+                .map_err(orb_error)?,
+            (None, false) => self
+                .model
                 .evaluate_energy_only(&self.open.numbers, &pos_ang, charge_f32, mult_f32)
-                .map_err(orb_error)?
+                .map_err(orb_error)?,
         };
 
         let energy = eval.energy_ev / HARTREE_TO_EV;
@@ -359,6 +405,7 @@ impl MlipSession {
         #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
         let mut extra_charges = Vec::new();
 
+        let mut hessian_backends = Vec::new();
         let mut hessian = Vec::new();
         let mut dipole_derivatives = Vec::new();
         let mut hessian_method = None;
@@ -400,6 +447,7 @@ impl MlipSession {
                     batch_size,
                 )
                 .map_err(orb_error)?;
+            hessian_backends = hess_out.backends;
             resolved_masses = Some(hess_masses);
             let scale = (ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR) / HARTREE_TO_EV;
             hessian = hess_out
@@ -672,16 +720,34 @@ impl MlipSession {
             mlip.electronic_properties = None;
         }
 
-        let numerics = self.model.device_description();
-        if let Some(mlip) = result_settings.mlip.as_mut() {
-            mlip.backend = Some(numerics.clone());
+        for backend in std::iter::once(eval.backend).chain(hessian_backends) {
+            if !self.used_backends.contains(&backend) {
+                self.used_backends.push(backend);
+            }
         }
-        self.positions_ang = pos_ang;
+        if let Some(mlip) = result_settings.mlip.as_mut() {
+            mlip.backend = Some(
+                self.used_backends
+                    .iter()
+                    .map(|backend| {
+                        if backend.is_gpu() {
+                            self.numerics.as_str()
+                        } else {
+                            backend.display_label()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+            );
+        }
+        if compute.cell_ang.is_none() {
+            self.positions_ang = pos_ang;
+        }
         Ok(Computed {
             method: Method::Mlip,
             conventions: self.open.conventions,
             engine_conventions: "orb-fp32".into(),
-            numerics,
+            numerics: self.numerics.clone(),
             settings: result_settings,
             energy,
             energy_terms,
@@ -700,6 +766,7 @@ impl MlipSession {
             hessian_method,
             vibrations,
             thermo: thermo_result,
+            stress_gpa: eval.stress_gpa(),
             arrays,
             seconds: started.elapsed().as_secs_f64(),
             hessian,
@@ -712,6 +779,124 @@ impl MlipSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{Conventions, MlipOpen};
+
+    /// One Orb-v3 OMat session evaluates a strained cell given per request,
+    /// returning the same stress as the model, without reopening.
+    #[test]
+    fn per_request_cell_overrides_the_session_cell_and_returns_stress() {
+        let id = "orb-v3-conservative-20-omat";
+        let Some(path) = reshiki_mlip::find_catalog(id)
+            .and_then(|entry| entry.installed_path())
+            .filter(|path| path.is_file())
+        else {
+            eprintln!("skipping: {id} weights are not installed");
+            return;
+        };
+        let a = 6.29;
+        let cell = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]];
+        let numbers = vec![55u8, 82, 53, 53, 53];
+        let positions = vec![
+            [0.05, 0.02, -0.03],
+            [a * 0.5 + 0.08, a * 0.5 - 0.04, a * 0.5 + 0.02],
+            [a * 0.5, a * 0.5, 0.03],
+            [a * 0.5, 0.02, a * 0.5],
+            [0.04, a * 0.5, a * 0.5],
+        ];
+        let open = Open {
+            numbers: numbers.clone(),
+            positions: positions.clone(),
+            units: Units::Angstrom,
+            charge: 0,
+            uhf: Some(0),
+            method: Method::Mlip,
+            conventions: Conventions::Axtb,
+            solvent: None,
+            scf: Default::default(),
+            gfnff: None,
+            mlip: Some(MlipOpen {
+                weights_path: path.to_string_lossy().into_owned(),
+                model_id: id.into(),
+                model_name: "Orb-v3 OMat".into(),
+                weights_sha256: None,
+                device: MlipDevice::Cpu,
+                low_memory: false,
+                electronic_properties: None,
+                cell_ang: Some(cell),
+            }),
+            threads: 2,
+            heap_bytes: 1 << 34,
+        };
+        let (mut session, _) =
+            MlipSession::open(open.clone(), 1 << 34, None).expect("open Orb-v3 OMat");
+        let gradient = Compute {
+            positions: Some(positions.clone()),
+            units: Units::Angstrom,
+            gradient: true,
+            ..Compute::default()
+        };
+        let at_open = session.compute(gradient.clone()).expect("opened cell");
+        assert!(at_open.stress_gpa.is_some());
+
+        let s = 0.97;
+        let strained_cell = cell.map(|row| row.map(|x| x * s));
+        let strained_positions: Vec<_> = positions.iter().map(|p| p.map(|x| x * s)).collect();
+        let strained = session
+            .compute(Compute {
+                positions: Some(strained_positions.clone()),
+                cell_ang: Some(strained_cell),
+                ..gradient.clone()
+            })
+            .expect("strained cell");
+        let expected = session
+            .model
+            .evaluate_periodic(&numbers, &strained_positions, strained_cell, 0.0, 1.0)
+            .unwrap();
+        assert!((strained.energy * HARTREE_TO_EV - expected.energy_ev).abs() < 1e-9);
+        let (got, want) = (strained.stress_gpa.unwrap(), expected.stress_gpa().unwrap());
+        for (g, w) in got.iter().flatten().zip(want.iter().flatten()) {
+            assert!((g - w).abs() < 1e-9);
+        }
+        // Compression raises the pressure; the opened cell still applies without an override.
+        let pressure = |s: [[f64; 3]; 3]| -(s[0][0] + s[1][1] + s[2][2]) / 3.0;
+        assert!(pressure(got) > pressure(at_open.stress_gpa.unwrap()));
+        let again = session
+            .compute(Compute {
+                positions: None,
+                ..gradient
+            })
+            .unwrap();
+        assert!((again.energy - at_open.energy).abs() < 1e-12);
+
+        // Energy-only requests carry no stress.
+        let energy_only = session.compute(Compute::default()).unwrap();
+        assert!(energy_only.stress_gpa.is_none());
+
+        // Simulate an earlier GPU dispatch before a CPU fallback. The client
+        // requires numerics to remain equal to the original Open response.
+        session.numerics = "Test GPU".into();
+        session.used_backends = vec![reshiki_mlip::Backend::WgpuFp32];
+        let mixed = session.compute(Compute::default()).unwrap();
+        assert_eq!(mixed.numerics, "Test GPU");
+        assert_eq!(
+            mixed.backend_label(),
+            format!("Test GPU + {}", at_open.backend_label())
+        );
+
+        // Reuse the checkpoint, but reset both cell and execution history.
+        let mut isolated = open;
+        isolated.mlip.as_mut().unwrap().cell_ang = None;
+        let (mut isolated, _) = MlipSession::open(isolated, 1 << 34, Some(session)).unwrap();
+        let result = isolated
+            .compute(Compute {
+                gradient: true,
+                ..Compute::default()
+            })
+            .unwrap();
+        assert!(result.stress_gpa.is_none());
+        assert_eq!(result.backend_label(), at_open.backend_label());
+        assert_ne!(result.energy, at_open.energy);
+    }
 
     #[test]
     fn hessian_batch_size_targets_cache_sized_even_chunks_on_cpu() {

@@ -204,6 +204,7 @@ fn dismissing_the_recovery_offer_restores_the_ready_message() {
         document: Document::default(),
         source: None,
         saved_at: 0,
+        studio3d_json: None,
     });
     // At launch the offer replaces the ready message.
     app.recovered = vec![candidate.clone()];

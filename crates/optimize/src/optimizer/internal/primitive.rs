@@ -17,7 +17,7 @@ use super::geometry::{Vector, cross, dot, length, point, subtract};
 const MIN_SINE: f64 = 1e-12;
 
 #[derive(Clone, Debug)]
-pub(super) enum Local {
+pub(in crate::optimizer) enum Local {
     Stretch(usize, usize),
     /// A–B–C, with B the central atom.
     Bend(usize, usize, usize),
@@ -59,7 +59,7 @@ impl SparseRow {
 }
 
 impl Local {
-    pub(super) fn value(&self, x: &[f64]) -> Option<f64> {
+    pub(in crate::optimizer) fn value(&self, x: &[f64]) -> Option<f64> {
         let value = match *self {
             Self::Stretch(a, b) => bond(x, a, b)?.1,
             Self::Bend(a, b, c) => {
@@ -100,7 +100,7 @@ impl Local {
 
     /// Write a full Cartesian row, clearing every component before evaluation.
     /// Undefined derivatives or malformed input return `None` with a zero row.
-    pub(super) fn write_row(&self, x: &[f64], row: &mut [f64]) -> Option<()> {
+    pub(in crate::optimizer) fn write_row(&self, x: &[f64], row: &mut [f64]) -> Option<()> {
         row.fill(0.0);
         if row.len() != x.len() {
             return None;
@@ -191,7 +191,7 @@ impl Local {
     }
 
     /// Difference on the local chart, wrapping proper torsions at ±π.
-    pub(super) fn difference(&self, new: f64, old: f64) -> f64 {
+    pub(in crate::optimizer) fn difference(&self, new: f64, old: f64) -> f64 {
         let difference = new - old;
         if matches!(self, Self::Torsion(..)) {
             let wrapped = difference % TAU;

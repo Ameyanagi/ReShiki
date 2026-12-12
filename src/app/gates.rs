@@ -75,6 +75,10 @@ impl App {
         let message = self.import_drag_gate(message)?;
         let message = self.atom_text_gate(message)?;
         let message = self.overlay_escape_gate(message)?;
+        // Global dialogs and overlays own Escape before Studio's local tools.
+        if let Some(task) = self.studio3d_gate(&message) {
+            return Break(task);
+        }
         self.close_transient_menus(&message);
         let message = self.panel_routing_gate(message)?;
         if self.runs_unavailable_command(&message) {
@@ -193,6 +197,14 @@ impl App {
         }
         if let Message::Saved(epoch, snapshot, result) = message {
             return Break(self.file_saved(epoch, snapshot, result));
+        }
+        if let Message::Studio3d(super::studio3d::Action::SavedStudioDoc(
+            tab_id,
+            saved_state_id,
+            result,
+        )) = message
+        {
+            return Break(self.finish_studio3d_save(tab_id, saved_state_id, result));
         }
         if let Message::Templates(template_library::Action::Finished(serial, result)) = message {
             return Break(self.template_finished(serial, result));

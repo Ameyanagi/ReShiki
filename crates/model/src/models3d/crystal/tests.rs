@@ -332,6 +332,7 @@ fn molecule_view_keeps_whole_input_components_and_unit_cell_networks() {
             a: network[1],
             b: network_tail[0],
             image: [1, 0, 0],
+            order: 1,
         }],
     );
     let before = doc.clone();

@@ -1,0 +1,559 @@
+//! Cell inspector for lattice parameters, periodic structures and surface preparation.
+use super::super::structure::{AdsorbateKind, AdsorbateSite, Preset, SolventKind};
+use super::super::{Action, CellField, Studio};
+use super::{labeled_input, notice_surface, section_card, stepper_capsule, studio_hint};
+use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
+use crate::appearance::{primary, secondary};
+use iced::widget::{Space, button, column, container, row, slider, text, tooltip};
+use iced::{Alignment, Element, Font, Length};
+
+pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
+    let mut col = column![].spacing(10);
+
+    if let Some(cell) = &studio.structure.cell {
+        let density = if studio.structure.is_slab() {
+            "— (slab)".into()
+        } else {
+            studio
+                .structure
+                .density_g_cm3()
+                .map_or_else(|| "—".into(), |d| format!("{d:.2} g/cm³"))
+        };
+        let sg = studio.structure.space_group.as_deref().unwrap_or("P1");
+        let sys = studio.structure.crystal_system().unwrap_or("Triclinic");
+        let sym_text = if sg == sys || sg.contains("slab") || sg == "Interface" {
+            format!("{sg} · {sys}")
+        } else {
+            format!("{sg} ({sys})")
+        };
+
+        let stat_strip = container(
+            row![
+                stat_cell("System", sym_text),
+                stat_cell("Volume", format!("{:.1} Å³", cell.volume())),
+                stat_cell("Density", density),
+            ]
+            .spacing(8),
+        )
+        .width(Length::Fill)
+        .padding([7, 9])
+        .style(notice_surface);
+
+        let lattice_card = column![
+            row![
+                labeled_input("a (Å)", &studio.cell_inputs[0], |v| {
+                    Action::CellField(CellField::A, v)
+                }),
+                labeled_input("b (Å)", &studio.cell_inputs[1], |v| {
+                    Action::CellField(CellField::B, v)
+                }),
+                labeled_input("c (Å)", &studio.cell_inputs[2], |v| {
+                    Action::CellField(CellField::C, v)
+                }),
+            ]
+            .spacing(6),
+            row![
+                labeled_input("α (°)", &studio.cell_inputs[3], |v| {
+                    Action::CellField(CellField::Alpha, v)
+                }),
+                labeled_input("β (°)", &studio.cell_inputs[4], |v| {
+                    Action::CellField(CellField::Beta, v)
+                }),
+                labeled_input("γ (°)", &studio.cell_inputs[5], |v| {
+                    Action::CellField(CellField::Gamma, v)
+                }),
+            ]
+            .spacing(6),
+            row![
+                button(text("Apply cell").size(12).width(Length::Fill).center(),)
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .style(secondary)
+                    .on_press(Action::ApplyCellParameters),
+                studio_hint(
+                    button(text("Reduce").size(12))
+                        .padding([6, 9])
+                        .style(secondary)
+                        .on_press(Action::ReduceCellMinkowski),
+                    "Minkowski lattice reduction (det = +1) and wrap atoms into reduced cell",
+                    tooltip::Position::Top,
+                ),
+                button(text("Cell").size(12))
+                    .padding([6, 9])
+                    .style(control(studio.show_cell))
+                    .on_press(Action::ToggleShowCell),
+            ]
+            .spacing(5),
+            stat_strip,
+        ]
+        .spacing(8);
+        col = col.push(section_card("Unit Cell Lattice", lattice_card.into()));
+
+        let rep = studio.repeat;
+        let factor = usize::from(rep[0]) * usize::from(rep[1]) * usize::from(rep[2]);
+        let baked_atoms = studio.structure.atoms.len().saturating_mul(factor);
+        let supercell_card = column![
+            row![
+                repeat_stepper("na", 0, rep[0]),
+                repeat_stepper("nb", 1, rep[1]),
+                repeat_stepper("nc", 2, rep[2]),
+            ]
+            .spacing(8),
+            row![
+                text("Ghost copy opacity").size(11).style(muted_text),
+                Space::new().width(Length::Fill),
+                text(format!("{:.0}%", studio.copy_opacity * 100.0)).size(11),
+            ],
+            slider(
+                0.05_f32..=0.80_f32,
+                studio.copy_opacity,
+                Action::SetCopyOpacity
+            )
+            .step(0.01_f32)
+            .on_release(Action::EndSliderDrag),
+            text(format!(
+                "Preview: {}×{}×{} ({baked_atoms} atoms when baked)",
+                rep[0], rep[1], rep[2]
+            ))
+            .size(11)
+            .style(muted_text),
+            row![
+                button(text("Reset 1×1×1").size(12))
+                    .padding([6, 10])
+                    .style(secondary)
+                    .on_press_maybe((rep != [1, 1, 1]).then_some(Action::ResetRepeat)),
+                button(text("Bake supercell").size(12).width(Length::Fill).center(),)
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(primary)
+                    .on_press_maybe((factor > 1).then_some(Action::BakeSupercell)),
+            ]
+            .spacing(6),
+        ]
+        .spacing(8);
+        col = col.push(section_card("Supercell Builder", supercell_card.into()));
+
+        // Distinct crystallographic Miller presets: cubic uses (211) instead of duplicate (001).
+        let is_slab = studio.structure.is_slab();
+        let cur_hkl = (
+            studio.miller_inputs[0].trim().parse::<i32>().ok(),
+            studio.miller_inputs[1].trim().parse::<i32>().ok(),
+            studio.miller_inputs[2].trim().parse::<i32>().ok(),
+        );
+        let presets_hkl = if studio.structure.is_cubic() {
+            [
+                ("(100)", 1, 0, 0),
+                ("(110)", 1, 1, 0),
+                ("(111)", 1, 1, 1),
+                ("(211)", 2, 1, 1),
+            ]
+        } else {
+            [
+                ("(100)", 1, 0, 0),
+                ("(110)", 1, 1, 0),
+                ("(111)", 1, 1, 1),
+                ("(001)", 0, 0, 1),
+            ]
+        };
+        let miller_track = container(
+            row(presets_hkl.into_iter().map(|(lbl, h, k, l)| {
+                let active = !is_slab && cur_hkl == (Some(h), Some(k), Some(l));
+                button(text(lbl).size(11).width(Length::Fill).center())
+                    .width(Length::Fill)
+                    .padding([4, 4])
+                    .style(segment(active))
+                    .on_press_maybe((!is_slab).then_some(Action::SetMillerPreset(h, k, l)))
+                    .into()
+            }))
+            .spacing(2),
+        )
+        .padding(2)
+        .style(segment_track);
+
+        let slab_subtitle = if is_slab {
+            "Already a slab — cleave from a bulk crystal".to_owned()
+        } else if let (Some(h), Some(k), Some(l)) = cur_hkl
+            && let Some(d_hkl) = studio.structure.miller_d_spacing(h, k, l)
+        {
+            let layers = studio
+                .slab_layers_input
+                .trim()
+                .parse::<u8>()
+                .unwrap_or(3)
+                .clamp(1, 12);
+            format!(
+                "Miller plane (h k l) · d = {d_hkl:.2} Å · slab {:.1} Å",
+                d_hkl * f64::from(layers)
+            )
+        } else {
+            "Miller plane (h k l)".to_owned()
+        };
+
+        let miller_inputs_row: Element<'_, Action> = if is_slab {
+            row![labeled_input(
+                "Vac Å",
+                &studio.vacuum_input,
+                Action::SetVacuumInput
+            ),]
+            .spacing(5)
+            .into()
+        } else {
+            row![
+                labeled_input("h", &studio.miller_inputs[0], |v| Action::SetMiller(0, v)),
+                labeled_input("k", &studio.miller_inputs[1], |v| Action::SetMiller(1, v)),
+                labeled_input("l", &studio.miller_inputs[2], |v| Action::SetMiller(2, v)),
+                labeled_input(
+                    "Layers (d)",
+                    &studio.slab_layers_input,
+                    Action::SetSlabLayers
+                ),
+                labeled_input("Vac Å", &studio.vacuum_input, Action::SetVacuumInput),
+            ]
+            .spacing(5)
+            .into()
+        };
+        let slab_card = column![
+            text(slab_subtitle).size(10.5).style(muted_text),
+            miller_track,
+            miller_inputs_row,
+            row![
+                button(
+                    text("Cleave (hkl) slab")
+                        .size(12)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(secondary)
+                .on_press_maybe((!is_slab).then_some(Action::CleaveMillerSlab)),
+                button(text("Plane").size(12))
+                    .padding([6, 8])
+                    .style({
+                        let plane_active = studio.show_miller_preview && !is_slab;
+                        move |theme, status| {
+                            if plane_active {
+                                control(true)(theme, status)
+                            } else {
+                                secondary(theme, status)
+                            }
+                        }
+                    })
+                    .on_press_maybe((!is_slab).then_some(Action::ToggleMillerPreview)),
+                button(text("Vacuum").size(12))
+                    .padding([6, 8])
+                    .style(secondary)
+                    .on_press(Action::AddVacuumSlab),
+                button(text("Wrap").size(12))
+                    .padding([6, 8])
+                    .style(secondary)
+                    .on_press(Action::WrapToCell),
+            ]
+            .spacing(5),
+        ]
+        .spacing(8);
+        col = col.push(section_card("Surface Slab & Wrapping", slab_card.into()));
+
+        if is_slab {
+            let site_track = container(
+                row(AdsorbateSite::ALL.into_iter().map(|s| {
+                    button(text(s.label()).size(11).width(Length::Fill).center())
+                        .width(Length::Fill)
+                        .padding([4, 4])
+                        .style(segment(studio.adsorbate_site == s))
+                        .on_press(Action::SetAdsorbateSite(s))
+                        .into()
+                }))
+                .spacing(2),
+            )
+            .width(Length::Fill)
+            .padding(2)
+            .style(segment_track);
+            let ads_card = column![
+                site_track,
+                row![
+                    column![
+                        text("Adsorbate").size(10.5).style(muted_text),
+                        crate::appearance::pick_list(
+                            AdsorbateKind::ALL.as_slice(),
+                            Some(studio.adsorbate_kind),
+                            Action::SetAdsorbateKind,
+                        )
+                        .width(Length::Fill)
+                        .text_size(11.5),
+                    ]
+                    .spacing(3)
+                    .width(Length::FillPortion(2)),
+                    labeled_input(
+                        "Height (Å)",
+                        &studio.adsorbate_height_input,
+                        Action::SetAdsorbateHeight
+                    ),
+                    labeled_input(
+                        "Tilt (°)",
+                        &studio.adsorbate_tilt_input,
+                        Action::SetAdsorbateTilt
+                    ),
+                ]
+                .spacing(5)
+                .align_y(Alignment::End),
+                row![
+                    button(
+                        text(format!(
+                            "Place {} ({})",
+                            studio.adsorbate_kind.label(),
+                            studio.adsorbate_site.label()
+                        ))
+                        .size(12)
+                        .width(Length::Fill)
+                        .center(),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .style(secondary)
+                    .on_press(Action::PlaceAdsorbate),
+                    studio_hint(
+                        button(
+                            text(if studio.show_adsorption_sites {
+                                "Sites: On"
+                            } else {
+                                "Show sites"
+                            })
+                            .size(11.5)
+                            .wrapping(text::Wrapping::None),
+                        )
+                        .padding([6, 9])
+                        .style(move |theme, status| {
+                            if studio.show_adsorption_sites {
+                                control(true)(theme, status)
+                            } else {
+                                secondary(theme, status)
+                            }
+                        })
+                        .on_press(Action::ToggleAdsorptionSites),
+                        "Enumerate Top / Bridge / Hollow sites on the 3D surface; click any free marker to place adsorbate",
+                        tooltip::Position::Top,
+                    ),
+                ]
+                .spacing(5),
+            ]
+            .spacing(7);
+            col = col.push(section_card("Surface Adsorbate Placer", ads_card.into()));
+
+            const INTERFACE_PRESETS: [Preset; 5] = [
+                Preset::TiO2Rutile,
+                Preset::Silicon,
+                Preset::NaCl,
+                Preset::CsPbI3Perovskite,
+                Preset::Pt111Slab,
+            ];
+            let iface_preview = studio
+                .structure
+                .preview_interface_with(studio.interface_top_preset);
+            let iface_match_note = match &iface_preview {
+                Some(m) => text(format!(
+                    "Match: {}×{} / {}×{} · {:.2}% strain · {} atoms (bottom substrate frozen)",
+                    m.bottom_repeat[0],
+                    m.bottom_repeat[1],
+                    m.top_repeat[0],
+                    m.top_repeat[1],
+                    m.strain_percent,
+                    m.atom_count
+                ))
+                .size(10.5)
+                .style(muted_text),
+                None => text("No supercell match within 8% strain for this pair.")
+                    .size(10.5)
+                    .style(error_text),
+            };
+            let iface_card = column![
+                row![
+                    column![
+                        text("Top layer").size(10.5).style(muted_text),
+                        crate::appearance::pick_list(
+                            INTERFACE_PRESETS.as_slice(),
+                            Some(studio.interface_top_preset),
+                            Action::SetInterfaceTopPreset,
+                        )
+                        .width(Length::Fill)
+                        .text_size(11.5),
+                    ]
+                    .spacing(3)
+                    .width(Length::FillPortion(3)),
+                    labeled_input(
+                        "Gap (Å)",
+                        &studio.interface_gap_input,
+                        Action::SetInterfaceGap,
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::End),
+                iface_match_note,
+                button(
+                    text("Stack strain-matched interface")
+                        .size(12)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(secondary)
+                .on_press_maybe(
+                    iface_preview
+                        .is_some()
+                        .then_some(Action::BuildInterfaceSlab)
+                ),
+            ]
+            .spacing(7);
+            col = col.push(section_card("Heterojunction Interface", iface_card.into()));
+        }
+
+        // Materials Studio-style Defects, Substitutional Doping & Solvation Box Packer.
+        let defects_card = column![
+            row![
+                labeled_input("From", &studio.dope_from_input, Action::SetDopeFrom),
+                labeled_input("To", &studio.dope_to_input, Action::SetDopeTo),
+                labeled_input("Count", &studio.dope_count_input, Action::SetDopeCount),
+                column![
+                    text(" ").size(10),
+                    button(text("Dope").size(11.5))
+                        .padding([5, 9])
+                        .style(secondary)
+                        .on_press(Action::ApplyDoping),
+                ]
+                .spacing(3),
+                column![
+                    text(" ").size(10),
+                    button(text("Vacancy").size(11.5))
+                        .padding([5, 8])
+                        .style(secondary)
+                        .on_press(Action::CreateVacancy),
+                ]
+                .spacing(3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+            row![
+                labeled_input(
+                    "Interstitial",
+                    &studio.interstitial_element_input,
+                    Action::SetInterstitialElement
+                ),
+                column![
+                    text(" ").size(10),
+                    button(text("Insert in void").size(11.5))
+                        .padding([5, 10])
+                        .style(secondary)
+                        .on_press(Action::InsertInterstitial),
+                ]
+                .spacing(3),
+            ]
+            .spacing(6)
+            .align_y(Alignment::End),
+            row![
+                column![
+                    text("Solvent").size(10.5).style(muted_text),
+                    crate::appearance::pick_list(
+                        SolventKind::ALL.as_slice(),
+                        Some(studio.solvent_kind),
+                        Action::SetSolventKind,
+                    )
+                    .width(Length::Fill)
+                    .text_size(11.5),
+                ]
+                .spacing(3)
+                .width(Length::FillPortion(2)),
+                labeled_input(
+                    "Molecules",
+                    &studio.solvent_count_input,
+                    Action::SetSolventCount
+                ),
+                column![
+                    text(" ").size(10),
+                    button(text("Pack box").size(11.5))
+                        .padding([5, 10])
+                        .style(secondary)
+                        .on_press(Action::PackSolvent),
+                ]
+                .spacing(3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+        ]
+        .spacing(8);
+        col = col.push(section_card(
+            "Defects, Doping & Solvation",
+            defects_card.into(),
+        ));
+    } else {
+        let empty = column![
+            text("This structure is currently non-periodic (molecular).").size(11.5),
+            text("Enable a periodic unit cell box around this molecule, or pick a crystal preset from the top bar.")
+                .size(11)
+                .style(muted_text),
+            button(
+                text("Enable periodic unit cell")
+                    .size(12)
+                    .width(Length::Fill)
+                    .center(),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(primary)
+            .on_press(Action::SetPeriodic(true)),
+        ]
+        .spacing(8);
+        col = col.push(section_card("Periodic Boundary Conditions", empty.into()));
+    }
+
+    col.into()
+}
+
+fn stat_cell(label: &'static str, value: String) -> Element<'static, Action> {
+    column![
+        text(label).size(9.5).style(muted_text),
+        text(value)
+            .size(11.5)
+            .font(Font::MONOSPACE)
+            .wrapping(text::Wrapping::None),
+    ]
+    .spacing(2)
+    .width(Length::Fill)
+    .into()
+}
+
+fn repeat_stepper(label: &'static str, axis: usize, value: u8) -> Element<'static, Action> {
+    let capsule = container(
+        row![
+            button(text("−").size(12).center())
+                .width(24)
+                .padding([4, 0])
+                .style(control(false))
+                .on_press_maybe(
+                    (value > 1).then_some(Action::SetRepeat(axis, value.saturating_sub(1))),
+                ),
+            text(value.to_string())
+                .size(12)
+                .font(Font::MONOSPACE)
+                .width(Length::Fill)
+                .center(),
+            button(text("+").size(12).center())
+                .width(24)
+                .padding([4, 0])
+                .style(control(false))
+                .on_press_maybe(
+                    (value < 4).then_some(Action::SetRepeat(axis, value.saturating_add(1))),
+                ),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([1, 2])
+    .style(stepper_capsule);
+
+    column![text(label).size(10.5).style(muted_text).center(), capsule,]
+        .spacing(3)
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+}

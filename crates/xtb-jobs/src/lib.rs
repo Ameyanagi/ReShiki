@@ -7,6 +7,8 @@ pub mod method;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod orbitals;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod periodic;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod report;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod run;

@@ -158,6 +158,20 @@ pub(crate) async fn after_paint() {
     }
 }
 
+/// Yields control back to the browser event loop for one macrotask turn so
+/// long-running chunked calculations stay responsive and cancellable.
+pub(crate) async fn yield_now() {
+    let next = js_sys::Promise::new(&mut |resolve, _| {
+        let scheduled = web_sys::window()
+            .and_then(|window| window.set_timeout_with_callback(&resolve).ok())
+            .map(drop);
+        if scheduled.is_none() {
+            let _ = resolve.call0(&JsValue::NULL);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(next).await;
+}
+
 pub(crate) fn start() {
     std::panic::set_hook(Box::new(|info| error(&info.to_string())));
 }

@@ -1,0 +1,829 @@
+//! Internal coordinates, stereochemistry and molecular symmetry.
+use super::{
+    CoordMoveMode, InternalConstraint, Structure, add3, bfs_component, cross3, dot3, element_info,
+    len3, rotate_around_axis, scale3, sub3,
+};
+
+impl Structure {
+    fn displacement(&self, p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
+        match &self.cell {
+            Some(cell) => cell.minimum_image(p, q),
+            None => sub3(q, p),
+        }
+    }
+
+    pub(in super::super) fn distance_between(&self, p: [f64; 3], q: [f64; 3]) -> f64 {
+        len3(self.displacement(p, q))
+    }
+
+    /// Cartesian optimizers and molecular inputs cannot express an image
+    /// offset along a constrained bond, angle or dihedral.
+    pub(in super::super) fn require_same_image(&self, path: &[usize]) -> Result<(), String> {
+        let Some(cell) = self.cell else {
+            return Ok(());
+        };
+        for &[i, j] in path.array_windows() {
+            let (Some(a), Some(b)) = (self.atoms.get(i), self.atoms.get(j)) else {
+                return Err("The constraint refers to a missing atom.".into());
+            };
+            let raw = sub3(b.xyz, a.xyz);
+            if len3(sub3(raw, cell.minimum_image(a.xyz, b.xyz))) > 1e-6 {
+                return Err(
+                    "Internal constraints require their atoms in the same periodic image.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn measure_distance(&self, i: usize, j: usize) -> Option<f64> {
+        let a = self.atoms.get(i)?;
+        let b = self.atoms.get(j)?;
+        Some(self.distance_between(a.xyz, b.xyz))
+    }
+
+    pub(in super::super) fn measure_angle_deg(&self, i: usize, j: usize, k: usize) -> Option<f64> {
+        let a = self.atoms.get(i)?;
+        let b = self.atoms.get(j)?;
+        let c = self.atoms.get(k)?;
+        let v1 = match &self.cell {
+            Some(cell) => cell.minimum_image(b.xyz, a.xyz),
+            None => sub3(a.xyz, b.xyz),
+        };
+        let v2 = match &self.cell {
+            Some(cell) => cell.minimum_image(b.xyz, c.xyz),
+            None => sub3(c.xyz, b.xyz),
+        };
+        let l1 = len3(v1);
+        let l2 = len3(v2);
+        if l1 < 1e-8 || l2 < 1e-8 {
+            return None;
+        }
+        Some(
+            (dot3(v1, v2) / (l1 * l2))
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees(),
+        )
+    }
+
+    pub(in super::super) fn measure_dihedral_deg(
+        &self,
+        i: usize,
+        j: usize,
+        k: usize,
+        l: usize,
+    ) -> Option<f64> {
+        let p0 = self.atoms.get(i)?.xyz;
+        let p1 = self.atoms.get(j)?.xyz;
+        let p2 = self.atoms.get(k)?.xyz;
+        let p3 = self.atoms.get(l)?.xyz;
+        let b0 = sub3(p0, p1);
+        let b1 = sub3(p2, p1);
+        let b2 = sub3(p3, p2);
+        let b1_len = len3(b1);
+        if b1_len < 1e-8 {
+            return None;
+        }
+        let b1_u = scale3(b1, 1.0 / b1_len);
+        let v = sub3(b0, scale3(b1_u, dot3(b0, b1_u)));
+        let w = sub3(b2, scale3(b1_u, dot3(b2, b1_u)));
+        let x = dot3(v, w);
+        let y = dot3(cross3(b1_u, v), w);
+        Some(y.atan2(x).to_degrees())
+    }
+
+    /// Collect all atoms in `start`'s connected substituent when the direct bond
+    /// `(start, blocked)` is cut. If another path reaches `blocked` (i.e. they share
+    /// a ring), falls back to `[start]` so ring edits never drag the rest of the molecule.
+    fn connected_fragment(&self, start: usize, blocked: usize) -> Vec<usize> {
+        let visited = bfs_component(&self.adjacency(), start, Some((start, blocked)));
+        if visited.contains(&blocked) {
+            return vec![start];
+        }
+        visited.into_iter().collect()
+    }
+
+    pub(in super::super) fn set_bond_length_with_modes(
+        &mut self,
+        a: usize,
+        b: usize,
+        target_angstrom: f64,
+        end1: CoordMoveMode,
+        end2: CoordMoveMode,
+    ) -> bool {
+        if a == b || !target_angstrom.is_finite() || !(0.4..=12.0).contains(&target_angstrom) {
+            return false;
+        }
+        let (Some(pa), Some(pb)) = (
+            self.atoms.get(a).map(|x| x.xyz),
+            self.atoms.get(b).map(|x| x.xyz),
+        ) else {
+            return false;
+        };
+        let d = self.displacement(pa, pb);
+        let cur = len3(d);
+        if !cur.is_finite() || cur < 1e-6 {
+            return false;
+        }
+        let delta = scale3(d, (target_angstrom - cur) / cur);
+        // Stretching past an image boundary would leave a different, shorter bond.
+        if self.cell.is_some()
+            && (self.distance_between(pa, add3(pb, delta)) - target_angstrom).abs() > 1e-6
+        {
+            return false;
+        }
+        let mut frag1 = match end1 {
+            CoordMoveMode::Fixed => Vec::new(),
+            CoordMoveMode::Atom => vec![a],
+            CoordMoveMode::Group => self.connected_fragment(a, b),
+        };
+        let mut frag2 = match end2 {
+            CoordMoveMode::Fixed => Vec::new(),
+            CoordMoveMode::Atom => vec![b],
+            CoordMoveMode::Group => self.connected_fragment(b, a),
+        };
+        // Honor Cartesian frozen locks: hold any side that contains a frozen atom so
+        // frozen groups stay strictly immovable during internal-coordinate edits.
+        if frag1
+            .iter()
+            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
+        {
+            frag1.clear();
+        }
+        if frag2
+            .iter()
+            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
+        {
+            frag2.clear();
+        }
+        let move1 = !frag1.is_empty();
+        let move2 = !frag2.is_empty();
+        if !move1 && !move2 {
+            return false;
+        }
+        let share = if move1 && move2 { 0.5 } else { 1.0 };
+        let d1 = scale3(delta, -share);
+        let d2 = scale3(delta, share);
+        for idx in frag1 {
+            if let Some(atom) = self.atoms.get_mut(idx) {
+                atom.xyz = add3(atom.xyz, d1);
+            }
+        }
+        for idx in frag2 {
+            if let Some(atom) = self.atoms.get_mut(idx) {
+                atom.xyz = add3(atom.xyz, d2);
+            }
+        }
+        true
+    }
+
+    pub(in super::super) fn set_bond_angle_deg_with_modes(
+        &mut self,
+        a: usize,
+        b: usize,
+        c: usize,
+        target_deg: f64,
+        end1: CoordMoveMode,
+        end2: CoordMoveMode,
+    ) -> bool {
+        if !target_deg.is_finite() || !(15.0..=179.5).contains(&target_deg) {
+            return false;
+        }
+        let Some(cur_deg) = self.measure_angle_deg(a, b, c) else {
+            return false;
+        };
+        let (Some(pa), Some(pb), Some(pc)) = (
+            self.atoms.get(a).map(|x| x.xyz),
+            self.atoms.get(b).map(|x| x.xyz),
+            self.atoms.get(c).map(|x| x.xyz),
+        ) else {
+            return false;
+        };
+        let v1 = sub3(pa, pb);
+        let v2 = sub3(pc, pb);
+        let axis = cross3(v1, v2);
+        let axis_len = len3(axis);
+        if axis_len < 1e-6 {
+            return false;
+        }
+        let axis_u = scale3(axis, 1.0 / axis_len);
+        let delta_rad = (target_deg - cur_deg).to_radians();
+        let mut frag1 = match end1 {
+            CoordMoveMode::Fixed => Vec::new(),
+            CoordMoveMode::Atom => vec![a],
+            CoordMoveMode::Group => self.connected_fragment(a, b),
+        };
+        let mut frag2 = match end2 {
+            CoordMoveMode::Fixed => Vec::new(),
+            CoordMoveMode::Atom => vec![c],
+            CoordMoveMode::Group => self.connected_fragment(c, b),
+        };
+        // If a and c are connected around a ring not through b, keep ends cleanly disjoint.
+        if frag1.contains(&c) {
+            frag1 = vec![a];
+        }
+        if frag2.contains(&a) {
+            frag2 = vec![c];
+        }
+        if frag1
+            .iter()
+            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
+        {
+            frag1.clear();
+        }
+        if frag2
+            .iter()
+            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
+        {
+            frag2.clear();
+        }
+        let move1 = !frag1.is_empty();
+        let move2 = !frag2.is_empty();
+        if !move1 && !move2 {
+            return false;
+        }
+        let share = if move1 && move2 { 0.5 } else { 1.0 };
+        for idx in frag1 {
+            if let Some(atom) = self.atoms.get_mut(idx) {
+                let rel = sub3(atom.xyz, pb);
+                atom.xyz = add3(pb, rotate_around_axis(rel, axis_u, -delta_rad * share));
+            }
+        }
+        for idx in frag2 {
+            if let Some(atom) = self.atoms.get_mut(idx) {
+                let rel = sub3(atom.xyz, pb);
+                atom.xyz = add3(pb, rotate_around_axis(rel, axis_u, delta_rad * share));
+            }
+        }
+        true
+    }
+
+    pub(in super::super) fn set_dihedral_deg_with_modes(
+        &mut self,
+        atoms: [usize; 4],
+        target_deg: f64,
+        end1: CoordMoveMode,
+        end2: CoordMoveMode,
+    ) -> bool {
+        let [a, b, c, d] = atoms;
+        if !target_deg.is_finite() {
+            return false;
+        }
+        let Some(cur_deg) = self.measure_dihedral_deg(a, b, c, d) else {
+            return false;
+        };
+        let (Some(pb), Some(pc)) = (
+            self.atoms.get(b).map(|x| x.xyz),
+            self.atoms.get(c).map(|x| x.xyz),
+        ) else {
+            return false;
+        };
+        let axis = sub3(pc, pb);
+        let axis_len = len3(axis);
+        if axis_len < 1e-6 {
+            return false;
+        }
+        let axis_u = scale3(axis, 1.0 / axis_len);
+        let delta_rad = (target_deg - cur_deg).to_radians();
+
+        // GaussView dihedral convention: Group rotates the entire substituent attached to B (end1)
+        // or C (end2) around the B–C axis. When B–C is part of a ring, preserve any exocyclic
+        // substituent attached to A or D (e.g., an entire –CH3 group) rather than detaching A / D
+        // from its hydrogens; fall back to single atom only if A / D is also in the same ring.
+        let mut frag1 = match end1 {
+            CoordMoveMode::Fixed => Vec::new(),
+            CoordMoveMode::Atom => vec![a],
+            CoordMoveMode::Group => {
+                let f = self.connected_fragment(b, c);
+                if f.contains(&a) && !f.contains(&d) {
+                    f
+                } else {
+                    let sub = self.connected_fragment(a, b);
+                    if !sub.contains(&b) && !sub.contains(&c) && !sub.contains(&d) {
+                        sub
+                    } else {
+                        vec![a]
+                    }
+                }
+            }
+        };
+        let mut frag2 = match end2 {
+            CoordMoveMode::Fixed => Vec::new(),
+            CoordMoveMode::Atom => vec![d],
+            CoordMoveMode::Group => {
+                let f = self.connected_fragment(c, b);
+                if f.contains(&d) && !f.contains(&a) {
+                    f
+                } else {
+                    let sub = self.connected_fragment(d, c);
+                    if !sub.contains(&a) && !sub.contains(&b) && !sub.contains(&c) {
+                        sub
+                    } else {
+                        vec![d]
+                    }
+                }
+            }
+        };
+        if frag1
+            .iter()
+            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
+        {
+            frag1.clear();
+        }
+        if frag2
+            .iter()
+            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
+        {
+            frag2.clear();
+        }
+        let move1 = !frag1.is_empty();
+        let move2 = !frag2.is_empty();
+        if !move1 && !move2 {
+            return false;
+        }
+        let share = if move1 && move2 { 0.5 } else { 1.0 };
+        for idx in frag1 {
+            if let Some(atom) = self.atoms.get_mut(idx) {
+                let rel = sub3(atom.xyz, pb);
+                atom.xyz = add3(pb, rotate_around_axis(rel, axis_u, -delta_rad * share));
+            }
+        }
+        for idx in frag2 {
+            if let Some(atom) = self.atoms.get_mut(idx) {
+                let rel = sub3(atom.xyz, pc);
+                atom.xyz = add3(pc, rotate_around_axis(rel, axis_u, delta_rad * share));
+            }
+        }
+        true
+    }
+
+    /// Rigidly rotate selected atoms around their geometric centroid by `angle_deg` around `axis`.
+    pub(in super::super) fn rotate_atoms(
+        &mut self,
+        indices: &[usize],
+        axis: [f64; 3],
+        angle_deg: f64,
+    ) {
+        let axis_len = len3(axis);
+        if indices.is_empty() || axis_len < 1e-8 || !angle_deg.is_finite() {
+            return;
+        }
+        let mut sum = [0.0; 3];
+        let mut count = 0_usize;
+        for &idx in indices {
+            if let Some(a) = self.atoms.get(idx) {
+                sum = add3(sum, a.xyz);
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        let center = scale3(sum, 1.0 / (count as f64));
+        let u = scale3(axis, 1.0 / axis_len);
+        let rad = angle_deg.to_radians();
+        for &idx in indices {
+            if let Some(atom) = self.atoms.get_mut(idx) {
+                let rel = sub3(atom.xyz, center);
+                atom.xyz = add3(center, rotate_around_axis(rel, u, rad));
+            }
+        }
+    }
+
+    /// Compute a depth-2 graph signature for a substituent branch starting at `start` (not crossing `blocked`),
+    /// used to verify that a 4-coordinate atom actually has four distinct substituents (a real stereocenter).
+    fn substituent_signature(&self, start: usize, blocked: usize) -> String {
+        let Some(root) = self.atoms.get(start) else {
+            return String::new();
+        };
+        let mut child_sigs: Vec<String> = self
+            .bonds
+            .iter()
+            .filter_map(|b| {
+                let nb = if b.a == start {
+                    b.b
+                } else if b.b == start {
+                    b.a
+                } else {
+                    return None;
+                };
+                if nb == blocked {
+                    return None;
+                }
+                let el = self.atoms.get(nb).map_or("?", |a| a.element.as_str());
+                let iso = self.atoms.get(nb).and_then(|a| a.isotope).unwrap_or(0);
+                let mut grand: Vec<String> = self
+                    .bonds
+                    .iter()
+                    .filter_map(|b2| {
+                        let nb2 = if b2.a == nb {
+                            b2.b
+                        } else if b2.b == nb {
+                            b2.a
+                        } else {
+                            return None;
+                        };
+                        if nb2 == start {
+                            return None;
+                        }
+                        let el2 = self.atoms.get(nb2).map_or("?", |a| a.element.as_str());
+                        Some(format!("{}:{el2}", b2.order))
+                    })
+                    .collect();
+                grand.sort();
+                Some(format!("{}:{el}:{iso}({})", b.order, grand.join(",")))
+            })
+            .collect();
+        child_sigs.sort();
+        let iso = root.isotope.unwrap_or(0);
+        format!("{}:{iso}[{}]", root.element, child_sigs.join(";"))
+    }
+
+    /// True iff `center_idx` is a genuine 4-coordinate tetrahedral stereocenter with 4 distinct substituents.
+    pub(in super::super) fn is_tetrahedral_stereocenter(&self, center_idx: usize) -> bool {
+        let neighbors: Vec<usize> = self
+            .bonds
+            .iter()
+            .filter_map(|b| {
+                if b.a == center_idx {
+                    Some(b.b)
+                } else if b.b == center_idx {
+                    Some(b.a)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if neighbors.len() != 4 {
+            return false;
+        }
+        let sigs: std::collections::BTreeSet<String> = neighbors
+            .iter()
+            .map(|&nb| self.substituent_signature(nb, center_idx))
+            .collect();
+        sigs.len() == 4
+    }
+
+    /// Invert a verified tetrahedral stereocenter (GaussView Invert Chiral Center) by reflecting two
+    /// non-ring, non-frozen substituent groups across the plane spanned by the center and its other two neighbors.
+    pub(in super::super) fn invert_stereocenter(
+        &mut self,
+        center_idx: usize,
+    ) -> Result<(), String> {
+        if !self.is_tetrahedral_stereocenter(center_idx) {
+            return Err("Selected atom is not a 4-distinct-substituent stereocenter".into());
+        }
+        let Some(center_xyz) = self.atoms.get(center_idx).map(|a| a.xyz) else {
+            return Err("Center atom not found".into());
+        };
+        let neighbors: Vec<usize> = self
+            .bonds
+            .iter()
+            .filter_map(|b| {
+                if b.a == center_idx {
+                    Some(b.b)
+                } else if b.b == center_idx {
+                    Some(b.a)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut frags: Vec<(usize, Vec<usize>)> = neighbors
+            .iter()
+            .map(|&nb| (nb, self.connected_fragment(nb, center_idx)))
+            .collect();
+        // Sort by fragment size so the two smallest (acyclic) substituents are reflected.
+        frags.sort_by_key(|(_, f)| f.len());
+        let (Some(&(n0, ref f0)), Some(&(n1, ref f1)), Some(&(n2, _)), Some(&(n3, _))) =
+            (frags.first(), frags.get(1), frags.get(2), frags.get(3))
+        else {
+            return Err("Insufficient neighbors".into());
+        };
+        // Reject ring-coupled branches (if f0 or f1 reaches n2, n3, or each other through a cycle).
+        if f0.contains(&n2)
+            || f0.contains(&n3)
+            || f1.contains(&n2)
+            || f1.contains(&n3)
+            || f0.contains(&n1)
+            || f1.contains(&n0)
+        {
+            return Err("Cannot invert ring-locked stereocenter without breaking ring".into());
+        }
+        let (Some(p2), Some(p3)) = (
+            self.atoms.get(n2).map(|a| a.xyz),
+            self.atoms.get(n3).map(|a| a.xyz),
+        ) else {
+            return Err("Neighbor coordinates missing".into());
+        };
+        let normal_raw = cross3(sub3(p2, center_xyz), sub3(p3, center_xyz));
+        let n_len = len3(normal_raw);
+        if n_len < 1e-6 {
+            return Err("Reference substituents are collinear".into());
+        }
+        let n_hat = scale3(normal_raw, 1.0 / n_len);
+        let mut to_reflect: Vec<usize> = Vec::new();
+        for &idx in f0.iter().chain(f1.iter()) {
+            if idx != center_idx && idx != n2 && idx != n3 && !to_reflect.contains(&idx) {
+                if self.atoms.get(idx).is_some_and(|a| a.frozen) {
+                    return Err(
+                        "Cannot invert stereocenter: substituent contains frozen atom".into(),
+                    );
+                }
+                to_reflect.push(idx);
+            }
+        }
+        for idx in to_reflect {
+            if let Some(atom) = self.atoms.get_mut(idx) {
+                let rel = sub3(atom.xyz, center_xyz);
+                let proj = dot3(rel, n_hat);
+                atom.xyz = add3(center_xyz, sub3(rel, scale3(n_hat, 2.0 * proj)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Compute orthonormal principal-inertia axes `(e0, e1, e2)` centered at `com`.
+    fn principal_axes(&self, com: [f64; 3]) -> [[f64; 3]; 3] {
+        // Mass-weighted covariance matrix S_ij = sum m_k r_ki r_kj (same eigenvectors as inertia tensor).
+        let (mut s00, mut s11, mut s22, mut s01, mut s02, mut s12) =
+            (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+        for a in &self.atoms {
+            let m = f64::from(element_info(&a.element).0).max(1.0);
+            let [rx, ry, rz] = sub3(a.xyz, com);
+            s00 += m * rx * rx;
+            s11 += m * ry * ry;
+            s22 += m * rz * rz;
+            s01 += m * rx * ry;
+            s02 += m * rx * rz;
+            s12 += m * ry * rz;
+        }
+        let mut e0 = [1.0, 0.0, 0.0];
+        let mut e1 = [0.0, 1.0, 0.0];
+        let mut e2 = [0.0, 0.0, 1.0];
+
+        let jacobi_step = |app: &mut f64,
+                           aqq: &mut f64,
+                           apq: &mut f64,
+                           apr: &mut f64,
+                           aqr: &mut f64,
+                           vp: &mut [f64; 3],
+                           vq: &mut [f64; 3]| {
+            if apq.abs() < 1e-12 {
+                return;
+            }
+            let tau = (*aqq - *app) / (2.0 * *apq);
+            let t = if tau >= 0.0 {
+                1.0 / (tau + (1.0 + tau * tau).sqrt())
+            } else {
+                -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+            };
+            let c = 1.0 / (1.0 + t * t).sqrt();
+            let sn = t * c;
+            let old_apq = *apq;
+            *app -= t * old_apq;
+            *aqq += t * old_apq;
+            *apq = 0.0;
+            let (rp, rq) = (*apr, *aqr);
+            *apr = c * rp - sn * rq;
+            *aqr = sn * rp + c * rq;
+            let (old_vp, old_vq) = (*vp, *vq);
+            *vp = sub3(scale3(old_vp, c), scale3(old_vq, sn));
+            *vq = add3(scale3(old_vp, sn), scale3(old_vq, c));
+        };
+
+        for _ in 0..12 {
+            jacobi_step(
+                &mut s00, &mut s11, &mut s01, &mut s02, &mut s12, &mut e0, &mut e1,
+            );
+            jacobi_step(
+                &mut s00, &mut s22, &mut s02, &mut s01, &mut s12, &mut e0, &mut e2,
+            );
+            jacobi_step(
+                &mut s11, &mut s22, &mut s12, &mut s01, &mut s02, &mut e1, &mut e2,
+            );
+        }
+
+        // Sort eigenvectors by descending eigenvalue so planar molecules always put the normal on axis 2 (z').
+        let mut cols = [(s00, e0), (s11, e1), (s22, e2)];
+        cols.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let norm = |v: [f64; 3], fallback: [f64; 3]| -> [f64; 3] {
+            let l = len3(v);
+            if l > 1e-12 {
+                scale3(v, 1.0 / l)
+            } else {
+                fallback
+            }
+        };
+        let u0 = norm(cols[0].1, [1.0, 0.0, 0.0]);
+        let u1 = norm(
+            sub3(cols[1].1, scale3(u0, dot3(cols[1].1, u0))),
+            [0.0, 1.0, 0.0],
+        );
+        let u2 = norm(cross3(u0, u1), [0.0, 0.0, 1.0]);
+        [u0, u1, u2]
+    }
+
+    /// Detect approximate molecular point group (C1, Cs, Ci, C2, C2v, C2h, C3v, D2h, D3h, D6h, Td, Oh)
+    /// around the center of mass in the principal-inertia frame within `tol` Å.
+    pub(in super::super) fn detect_point_group(&self, tol: f64) -> String {
+        if self.atoms.len() <= 1 {
+            return "Kh".into();
+        }
+        if self.cell.is_some() {
+            return self.space_group.clone().unwrap_or_else(|| "P1".into());
+        }
+        let com = self.center_of_mass();
+        let axes = self.principal_axes(com);
+        let to_local = |p: [f64; 3]| -> [f64; 3] {
+            let r = sub3(p, com);
+            [dot3(r, axes[0]), dot3(r, axes[1]), dot3(r, axes[2])]
+        };
+        let rel: Vec<(&str, [f64; 3])> = self
+            .atoms
+            .iter()
+            .map(|a| (a.element.as_str(), to_local(a.xyz)))
+            .collect();
+
+        let matches_op = |op: &dyn Fn([f64; 3]) -> [f64; 3]| -> bool {
+            rel.iter().all(|&(el, p)| {
+                let q = op(p);
+                rel.iter()
+                    .any(|&(el2, p2)| el2 == el && len3(sub3(p2, q)) <= tol)
+            })
+        };
+
+        let has_inv = matches_op(&|p| [-p[0], -p[1], -p[2]]);
+        let mirror_x = matches_op(&|p| [-p[0], p[1], p[2]]);
+        let mirror_y = matches_op(&|p| [p[0], -p[1], p[2]]);
+        let mirror_z = matches_op(&|p| [p[0], p[1], -p[2]]);
+        let c2_x = matches_op(&|p| [p[0], -p[1], -p[2]]);
+        let c2_y = matches_op(&|p| [-p[0], p[1], -p[2]]);
+        let c2_z = matches_op(&|p| [-p[0], -p[1], p[2]]);
+        let c3_z =
+            matches_op(&|p| rotate_around_axis(p, [0.0, 0.0, 1.0], std::f64::consts::TAU / 3.0));
+        let c4_z =
+            matches_op(&|p| rotate_around_axis(p, [0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2));
+        let c6_z =
+            matches_op(&|p| rotate_around_axis(p, [0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_3));
+        let c3_diag = matches_op(&|p| {
+            let u = scale3([1.0, 1.0, 1.0], 1.0 / 3.0_f64.sqrt());
+            rotate_around_axis(p, u, std::f64::consts::TAU / 3.0)
+        });
+
+        let c2_count = usize::from(c2_x) + usize::from(c2_y) + usize::from(c2_z);
+        let mirror_count = usize::from(mirror_x) + usize::from(mirror_y) + usize::from(mirror_z);
+
+        if c3_diag && c4_z && has_inv {
+            "Oh".into()
+        } else if c3_diag && c2_count == 3 {
+            "Td".into()
+        } else if c6_z && mirror_z && (c2_x || c2_y) {
+            "D6h".into()
+        } else if c3_z && mirror_z && (c2_x || c2_y) {
+            "D3h".into()
+        } else if c3_z && (mirror_x || mirror_y) {
+            "C3v".into()
+        } else if c2_count == 3 && mirror_count == 3 && has_inv {
+            "D2h".into()
+        } else if (c2_x && mirror_y && mirror_z)
+            || (c2_y && mirror_x && mirror_z)
+            || (c2_z && mirror_x && mirror_y)
+        {
+            "C2v".into()
+        } else if has_inv && c2_count >= 1 && mirror_count >= 1 {
+            "C2h".into()
+        } else if c2_count >= 1 {
+            "C2".into()
+        } else if mirror_count >= 1 {
+            "Cs".into()
+        } else if has_inv {
+            "Ci".into()
+        } else {
+            "C1".into()
+        }
+    }
+
+    /// Snap noisy molecular coordinates onto the detected symmetry operations in the principal-inertia frame.
+    pub(in super::super) fn symmetrize(&mut self, tol: f64) -> String {
+        if self.cell.is_some() || self.atoms.len() <= 1 {
+            return self.detect_point_group(tol);
+        }
+        let com = self.center_of_mass();
+        let axes = self.principal_axes(com);
+        let to_local = |p: [f64; 3]| -> [f64; 3] {
+            let r = sub3(p, com);
+            [dot3(r, axes[0]), dot3(r, axes[1]), dot3(r, axes[2])]
+        };
+        let to_world = |q: [f64; 3]| -> [f64; 3] {
+            add3(
+                com,
+                add3(
+                    scale3(axes[0], q[0]),
+                    add3(scale3(axes[1], q[1]), scale3(axes[2], q[2])),
+                ),
+            )
+        };
+        type SymOp = fn([f64; 3]) -> [f64; 3];
+        let ops: [(&str, SymOp); 7] = [
+            ("i", |p| [-p[0], -p[1], -p[2]]),
+            ("sx", |p| [-p[0], p[1], p[2]]),
+            ("sy", |p| [p[0], -p[1], p[2]]),
+            ("sz", |p| [p[0], p[1], -p[2]]),
+            ("c2x", |p| [p[0], -p[1], -p[2]]),
+            ("c2y", |p| [-p[0], p[1], -p[2]]),
+            ("c2z", |p| [-p[0], -p[1], p[2]]),
+        ];
+        for (_, op) in ops {
+            let rel: Vec<(&str, [f64; 3])> = self
+                .atoms
+                .iter()
+                .map(|a| (a.element.as_str(), to_local(a.xyz)))
+                .collect();
+            let mut pairs = Vec::with_capacity(rel.len());
+            let mut valid = true;
+            for &(el, p) in &rel {
+                let q = op(p);
+                let best = rel
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (el2, _))| *el2 == el)
+                    .min_by(|(_, (_, a)), (_, (_, b))| {
+                        len3(sub3(*a, q)).total_cmp(&len3(sub3(*b, q)))
+                    });
+                if let Some((j, (_, pj))) = best
+                    && len3(sub3(*pj, q)) <= tol
+                {
+                    pairs.push((j, q));
+                } else {
+                    valid = false;
+                    break;
+                }
+            }
+            if valid {
+                let mut updated = vec![[0.0; 3]; self.atoms.len()];
+                for (i, &(j, _)) in pairs.iter().enumerate() {
+                    if let (Some((_, pi)), Some((_, pj))) = (rel.get(i), rel.get(j)) {
+                        let avg = scale3(add3(*pi, op(*pj)), 0.5);
+                        if let Some(slot) = updated.get_mut(i) {
+                            *slot = to_world(avg);
+                        }
+                    }
+                }
+                for (atom, xyz) in self.atoms.iter_mut().zip(updated) {
+                    if !atom.frozen {
+                        atom.xyz = xyz;
+                    }
+                }
+            }
+        }
+        let pg = self.detect_point_group(tol.min(0.05));
+        self.space_group = Some(pg.clone());
+        pg
+    }
+
+    /// Toggle an internal coordinate freeze (Bond / Angle / Dihedral) for Gaussian/ORCA export.
+    pub(in super::super) fn toggle_internal_freeze(&mut self, atoms: &[usize]) -> bool {
+        if !(2..=4).contains(&atoms.len()) {
+            return false;
+        }
+        if let Some(pos) = self
+            .constraints
+            .iter()
+            .position(|c| c.atoms == atoms && c.scan.is_none())
+        {
+            self.constraints.remove(pos);
+            false
+        } else {
+            self.constraints.retain(|c| c.atoms != atoms);
+            self.constraints.push(InternalConstraint {
+                atoms: atoms.to_vec(),
+                scan: None,
+            });
+            true
+        }
+    }
+
+    /// Register or update a 1D relaxed PES scan on the selected Bond / Angle / Dihedral.
+    pub(in super::super) fn set_internal_scan(
+        &mut self,
+        atoms: &[usize],
+        steps: u16,
+        step_size: f64,
+    ) -> bool {
+        if !(2..=4).contains(&atoms.len())
+            || steps == 0
+            || !step_size.is_finite()
+            || step_size.abs() < 1e-6
+        {
+            return false;
+        }
+        self.constraints.retain(|c| c.atoms != atoms);
+        self.constraints.push(InternalConstraint {
+            atoms: atoms.to_vec(),
+            scan: Some((steps.clamp(1, 200), step_size)),
+        });
+        true
+    }
+}

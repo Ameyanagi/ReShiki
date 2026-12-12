@@ -186,6 +186,7 @@ pub struct Request {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
 pub enum RequestOp {
     Hello {},
     Open(Open),
@@ -231,7 +232,7 @@ pub enum MlipDevice {
     Cpu,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MlipOpen {
     pub weights_path: String,
@@ -245,6 +246,10 @@ pub struct MlipOpen {
     pub low_memory: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub electronic_properties: Option<XtbMethod>,
+    /// Optional 3×3 periodic lattice matrix (row vectors `a`, `b`, `c` in Å).
+    /// `None` evaluates an isolated non-periodic molecule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_ang: Option<[[f64; 3]; 3]>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,6 +410,16 @@ impl Open {
             let cfg = self.mlip.as_ref().ok_or_else(|| {
                 ResponseError::new(ErrorKind::Input, "ML Potential requires MLIP configuration")
             })?;
+            // Validate a cell when it enters the session or overrides a request.
+            if let Some(cell) = compute.map_or(cfg.cell_ang, |request| request.cell_ang) {
+                validate_cell(cell)?;
+                if cfg.electronic_properties.is_some() {
+                    return Err(ResponseError::new(
+                        ErrorKind::Unsupported,
+                        "Periodic ML Potential calculations cannot use molecular xTB electronic properties",
+                    ));
+                }
+            }
             Some(MlipSettings {
                 model_id: cfg.model_id.clone(),
                 model_name: cfg.model_name.clone(),
@@ -431,6 +446,12 @@ impl Open {
         let mut task = Task::Energy;
         let mut orbital_request = OrbitalRequest::None;
         if let Some(compute) = compute {
+            if compute.cell_ang.is_some() && self.method != Method::Mlip {
+                return Err(ResponseError::new(
+                    ErrorKind::Input,
+                    "only ML Potential accepts a periodic cell",
+                ));
+            }
             if compute.hessian.is_some() {
                 task = Task::Hessian;
             } else if compute.gradient {
@@ -551,6 +572,21 @@ fn validate_positions(positions: &[[f64; 3]], atoms: usize) -> Result<(), Respon
     Ok(())
 }
 
+/// A finite lattice (rows in Å) enclosing a non-degenerate volume.
+#[cfg(any(not(target_arch = "wasm32"), feature = "engine", test))]
+fn validate_cell(cell: [[f64; 3]; 3]) -> Result<(), ResponseError> {
+    let [a, b, c] = cell;
+    let volume = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    if cell.iter().flatten().any(|x| !x.is_finite()) || volume.abs() < 1e-6 {
+        return Err(ResponseError::new(
+            ErrorKind::Input,
+            "expected a finite periodic cell with a non-zero volume",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(any(not(target_arch = "wasm32"), feature = "engine", test))]
 fn make_frame(
     numbers: &[u8],
@@ -600,6 +636,10 @@ pub struct Compute {
     pub bond_orders: bool,
     #[serde(default)]
     pub orbitals: OrbitalOutput,
+    /// ML Potential only: lattice (rows `a`, `b`, `c` in Å) for this evaluation,
+    /// overriding the opened cell. Coordinates supplied with an override are also temporary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_ang: Option<[[f64; 3]; 3]>,
 }
 
 impl Default for Compute {
@@ -611,6 +651,7 @@ impl Default for Compute {
             hessian: None,
             bond_orders: false,
             orbitals: OrbitalOutput::None,
+            cell_ang: None,
         }
     }
 }
@@ -757,6 +798,10 @@ pub struct Computed {
     pub vibrations: Option<VibrationsReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermo: Option<Thermo>,
+    /// Periodic ML Potential with gradient only: symmetric Cauchy stress in GPa
+    /// (ASE sign convention, negative under compression).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stress_gpa: Option<[[f64; 3]; 3]>,
     pub arrays: Vec<ArrayHeader>,
     pub seconds: f64,
     #[serde(skip)]
@@ -768,6 +813,17 @@ pub struct Computed {
 }
 
 impl Computed {
+    /// MLIP devices used since the latest successful Open, including automatic
+    /// CPU routing and runtime fallback. Other methods use the session identity.
+    pub fn backend_label(&self) -> &str {
+        self.settings
+            .mlip
+            .as_ref()
+            .and_then(|m| m.backend.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.numerics)
+    }
+
     /// Values carried by the binary frames for an announced array.
     pub fn array_values(&self, name: ArrayName) -> &[f64] {
         match name {

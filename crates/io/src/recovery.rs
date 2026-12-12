@@ -14,6 +14,8 @@ pub struct Snapshot {
     pub document: Document,
     pub source: Option<PathBuf>,
     pub saved_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio3d_json: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -66,12 +68,19 @@ pub struct Discovery {
 
 impl Draft {
     fn from_candidate(candidate: Candidate) -> Self {
+        let atoms = candidate
+            .snapshot
+            .studio3d_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+            .and_then(|v| v.get("structure")?.get("atoms")?.as_array().map(Vec::len))
+            .unwrap_or(candidate.snapshot.document.atoms.len());
         Self {
             identity: candidate.identity,
             path: candidate.path,
             source: candidate.snapshot.source,
             saved_at: candidate.snapshot.saved_at,
-            atoms: candidate.snapshot.document.atoms.len(),
+            atoms,
         }
     }
 
@@ -430,6 +439,17 @@ impl Recovery {
         source: Option<PathBuf>,
         old: Option<&Source>,
     ) -> Result<Replacement, String> {
+        self.save_replacing_with_studio3d(document, source, old, None)
+    }
+
+    /// Save a recovery draft with optional serialized 3D Studio tab state.
+    pub fn save_replacing_with_studio3d(
+        &self,
+        document: &Document,
+        source: Option<PathBuf>,
+        old: Option<&Source>,
+        studio3d_json: Option<&str>,
+    ) -> Result<Replacement, String> {
         let same_path = old.is_some_and(|old| old.path == self.session);
         #[cfg(not(target_arch = "wasm32"))]
         let same_path = same_path
@@ -450,6 +470,8 @@ impl Recovery {
             document: Cow<'a, Document>,
             source: Option<PathBuf>,
             saved_at: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            studio3d_json: Option<&'a str>,
         }
         // Drafts use the required file version and current presentation, so
         // restoring never repeats a migration or requires an unused feature.
@@ -466,6 +488,7 @@ impl Recovery {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
+            studio3d_json,
         };
         let bytes = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
         #[cfg(not(target_arch = "wasm32"))]

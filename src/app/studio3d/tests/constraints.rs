@@ -1,0 +1,191 @@
+use super::super::compute::{self, BackendFamily};
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::compute::{InternalConstraint, MlipModel};
+use super::super::structure::CoordMoveMode;
+use super::{ComputeConfig, ComputeTask, Lattice, Preset, Structure};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::AtomicBool;
+
+#[test]
+fn slab_cleave_clears_bulk_freezes_and_scans_only_on_success() {
+    let mut structure = Structure::preset(Preset::CsPbI3Perovskite);
+    assert!(structure.toggle_internal_freeze(&[1, 2]));
+    assert!(structure.set_internal_scan(&[2, 1, 3], 3, 1.0));
+    let bulk = structure.clone();
+    assert!(structure.cleave_miller_slab(0, 0, 0, 2, 10.0).is_err());
+    assert_eq!(structure, bulk);
+
+    structure.cleave_miller_slab(0, 0, 1, 2, 10.0).unwrap();
+    // The original Pb index now identifies the second Cs image.
+    assert_eq!(structure.atoms[1].element, "Cs");
+    assert!(structure.constraints.is_empty());
+    assert!(
+        structure
+            .notes
+            .last()
+            .unwrap()
+            .contains("freezes and scans")
+    );
+    assert_eq!(structure.frozen_count(), bulk.atoms.len());
+}
+
+#[test]
+fn periodic_bond_edits_move_atoms_and_groups_along_the_measured_image() {
+    use CoordMoveMode::{Atom, Fixed, Group};
+
+    let mut base = Structure::preset(Preset::Ethanol);
+    base.cell = Lattice::from_parameters(10.0, 10.0, 10.0, 90.0, 90.0, 90.0);
+    base.atoms[0].xyz = [0.7, 0.0, 0.0];
+    base.atoms[1].xyz = [9.3, 0.0, 0.0];
+    assert!((base.measure_distance(0, 1).unwrap() - 1.4).abs() < 1e-9);
+
+    for (left, right, x0, x1, oxygen_shift) in [
+        (Fixed, Atom, 0.7, 9.1, 0.0),
+        (Fixed, Group, 0.7, 9.1, -0.2),
+        (Group, Group, 0.8, 9.2, -0.1),
+    ] {
+        let mut edited = base.clone();
+        assert!(edited.set_bond_length_with_modes(0, 1, 1.6, left, right));
+        assert!((edited.measure_distance(0, 1).unwrap() - 1.6).abs() < 1e-9);
+        assert!((edited.atoms[0].xyz[0] - x0).abs() < 1e-9);
+        assert!((edited.atoms[1].xyz[0] - x1).abs() < 1e-9);
+        let shift = edited.atoms[2].xyz[0] - base.atoms[2].xyz[0];
+        assert!((shift - oxygen_shift).abs() < 1e-9);
+    }
+
+    base.atoms[2].frozen = true;
+    let mut edited = base.clone();
+    assert!(!edited.set_bond_length_with_modes(0, 1, 1.6, Fixed, Group));
+    assert!(!edited.set_bond_length_with_modes(0, 1, 6.0, Fixed, Atom));
+    assert_eq!(edited, base);
+    assert!(edited.set_bond_length_with_modes(0, 1, 1.6, Group, Group));
+    assert!((edited.atoms[0].xyz[0] - 0.9).abs() < 1e-9);
+    assert_eq!(edited.atoms[1..=2], base.atoms[1..=2]);
+}
+
+fn constrained_ethanol() -> Structure {
+    let mut structure = Structure::preset(Preset::Ethanol);
+    structure.atoms[0].xyz[0] -= 0.15;
+    structure.atoms[3].frozen = true;
+    assert!(structure.toggle_internal_freeze(&[0, 1]));
+    assert!(structure.toggle_internal_freeze(&[0, 1, 2]));
+    assert!(structure.toggle_internal_freeze(&[0, 1, 2, 8]));
+    structure
+}
+
+fn assert_constraints_held(original: &Structure, coords: &[[f64; 3]]) {
+    assert_eq!(coords.len(), original.atoms.len());
+    assert_eq!(coords[3], original.atoms[3].xyz);
+    let mut frame = original.clone();
+    for (atom, &xyz) in frame.atoms.iter_mut().zip(coords) {
+        atom.xyz = xyz;
+    }
+    let measures = |s: &Structure| {
+        [
+            s.measure_distance(0, 1).unwrap(),
+            s.measure_angle_deg(0, 1, 2).unwrap(),
+            s.measure_dihedral_deg(0, 1, 2, 8).unwrap(),
+        ]
+    };
+    for (target, value) in measures(original).into_iter().zip(measures(&frame)) {
+        assert!((target - value).abs() < 1e-6, "{target} changed to {value}");
+    }
+}
+
+#[test]
+fn local_preview_holds_internal_coordinates_on_every_frame() {
+    let structure = constrained_ethanol();
+    // Local Preview must use the local potential even with another engine selected.
+    let config = ComputeConfig {
+        family: BackendFamily::ForceField,
+        ..ComputeConfig::default()
+    };
+    let result = compute::run_local_calculation_cancellable(&structure, &config, None).unwrap();
+    assert!(result.executed_backend.contains("Local Preview"));
+    assert!(result.frames.len() > 1);
+    assert!(result.final_frame().unwrap().delta_e_ev < 0.0);
+    for frame in &result.frames {
+        assert_constraints_held(&structure, &frame.coords);
+    }
+}
+
+#[test]
+fn cell_relaxation_rejects_internal_freezes() {
+    let mut structure = Structure::preset(Preset::Pt111Slab);
+    assert!(structure.toggle_internal_freeze(&[12, 13]));
+    let config = ComputeConfig {
+        task: ComputeTask::CellOpt,
+        ..ComputeConfig::default()
+    };
+    let reason = config
+        .unavailability_for_structure(&structure, true)
+        .unwrap();
+    assert_eq!(
+        compute::run_local_calculation_cancellable(&structure, &config, None).unwrap_err(),
+        reason
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn clean_and_relax_hold_each_frozen_coordinate_once() {
+    let structure = constrained_ethanol();
+    let config = ComputeConfig::default();
+    let cancel = reshiki_xtb_worker::client::Cancel::default();
+    let flag = AtomicBool::new(false);
+    let clean =
+        compute::run_clean_cascade_cancellable(&structure, &config, 20, 3.5, &cancel, &flag)
+            .unwrap();
+    let relax = compute::run_relax_after_edit_cancellable(
+        &structure,
+        InternalConstraint::Bond { a: 1, b: 0 },
+        &config,
+        &cancel,
+        &flag,
+    )
+    .unwrap();
+    for outcome in [clean, relax] {
+        assert_eq!(outcome.internal_constraint_count, 3);
+        assert_eq!(outcome.held_frozen, 1);
+        assert_constraints_held(&structure, &outcome.coords);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn worker_rejects_frozen_optimization_before_launch_but_allows_single_points() {
+    let mut structure = constrained_ethanol();
+    let mut config = ComputeConfig {
+        mlip_model: MlipModel::CustomStdio,
+        worker_cmd: format!("\"{}/Cargo.toml\"", env!("CARGO_MANIFEST_DIR")),
+        ..ComputeConfig::default()
+    };
+    let reason = config
+        .unavailability_for_structure(&structure, false)
+        .unwrap();
+    assert!(reason.contains("frozen internal coordinates"));
+    assert_eq!(
+        compute::try_run_stdio_worker_cancellable(&structure, &config, &Default::default())
+            .unwrap_err(),
+        reason
+    );
+    assert!(
+        config
+            .unavailability_for_structure(&structure, true)
+            .is_none()
+    );
+    config.task = ComputeTask::SinglePoint;
+    assert!(
+        config
+            .unavailability_for_structure(&structure, false)
+            .is_none()
+    );
+    config.task = ComputeTask::GeometryOpt;
+    structure.constraints.clear();
+    assert!(structure.set_internal_scan(&[0, 1], 2, 0.05));
+    assert!(
+        config
+            .unavailability_for_structure(&structure, false)
+            .is_none()
+    );
+}

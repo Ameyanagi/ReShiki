@@ -240,6 +240,7 @@ async fn recovering_a_light_draft_preserves_it_without_replacing_dark_preference
             document: recovered.clone(),
             source: None,
             saved_at: 1,
+            studio3d_json: None,
         });
     app.recovered.push(draft);
     let task = app.restore_recovered();

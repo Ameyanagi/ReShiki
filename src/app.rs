@@ -145,6 +145,7 @@ mod star_prompt;
 mod startup;
 mod status_style;
 mod stereo;
+mod studio3d;
 mod tabs;
 mod template_library;
 #[cfg(test)]
@@ -248,6 +249,7 @@ pub enum Message {
     KeyboardDrawing(keyboard_drawing::Action),
     Optimization(optimization::Action),
     Models3d(models3d::Action),
+    Studio3d(studio3d::Action),
     Pages(pages::Action),
     Printing(printing::Action),
     Pictures(pictures::Action),
@@ -853,6 +855,10 @@ impl App {
         (app, Task::batch([task, update_check, libraries, discovery]))
     }
     pub fn title(&self) -> String {
+        if let Some(studio) = &self.tab.studio3d {
+            let dot = if self.tab.shown_dirty() { " •" } else { "" };
+            return format!("{}{dot} — ReShiki 3D", studio.title_name());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let repo = self.github_title();
         #[cfg(target_arch = "wasm32")]
@@ -891,6 +897,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             self.gif_export_subscription(),
             self.profile_animation_subscription(),
+            self.studio3d_animation_subscription(),
             self.path_animation_subscription(),
             self.pulse_subscription(),
             #[cfg(target_arch = "wasm32")]

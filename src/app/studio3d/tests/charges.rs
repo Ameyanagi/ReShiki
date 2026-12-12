@@ -1,0 +1,167 @@
+use super::super::Action;
+use crate::app::{App, Message};
+use reshiki::document::Point;
+use reshiki::models3d::surface::{Figure, OrbitalRef, Panel};
+
+#[test]
+fn linked_charges_follow_drawing_ids_past_interleaved_hydrogens() {
+    let (mut app, _) = App::new();
+    let sodium = app.tab.doc.add_atom("Na", Point::new(100., 0.));
+    app.tab.doc.atom_mut(sodium).unwrap().charge = 1;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let studio_index = app.tab_index(app.tab.id).unwrap();
+    let structure = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let n = structure.add_atom("N", [0.; 3], None);
+    structure.add_atom("H", [-1., 0., 0.], Some(n));
+    let o = structure.add_atom("O", [1.4, 0., 0.], Some(n));
+    structure.atoms[n].charge = 1;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let sources = app.tab.doc.models[0].frame_sources();
+    let nitrogen = sources[0].unwrap();
+    let oxygen = sources[1].unwrap();
+    assert_eq!(sources[2], None);
+    assert_eq!(app.tab.doc.atom(nitrogen).unwrap().charge, 1);
+
+    app.select_tab(studio_index);
+    for (index, charge) in [(n, 0), (o, -1)] {
+        app.tab.studio3d.as_mut().unwrap().selection = vec![index];
+        let _ = app.studio3d_action(Action::SetAtomCharge(charge));
+    }
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.doc.models[0].frame_sources(), sources);
+    assert_eq!(app.tab.doc.atom(nitrogen).unwrap().charge, 0);
+    assert_eq!(app.tab.doc.atom(oxygen).unwrap().charge, -1);
+    assert_eq!(app.tab.doc.atom(sodium).unwrap().charge, 1);
+}
+
+#[test]
+fn charge_only_update_and_orbital_removal_are_one_undo_step() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let structure = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    structure.add_atom("C", [0.; 3], None);
+    structure.add_atom("O", [1.4, 0., 0.], Some(0));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    // Only file-derived models can carry an explicit frame permutation.
+    app.tab.doc.models[0] = app.tab.doc.models[0]
+        .clone()
+        .with_cell(&app.tab.doc, None, vec![]);
+    let model = &mut app.tab.doc.models[0];
+    model.frame_atom_order = vec![1, 0];
+    let oxygen = model.frame_sources()[0].unwrap();
+    let figure = Figure {
+        orbital: OrbitalRef {
+            result: "orbital".into(),
+            spin: reshiki::qcdata::Spin::Alpha,
+            index: 0,
+            localized: false,
+        },
+        iso: 0.04,
+        look: Default::default(),
+        snapshot: None,
+    };
+    model.surface = Some(figure.clone());
+    model.panels.push(Panel {
+        figure,
+        caption: "HOMO".into(),
+    });
+    let original = model.clone();
+    reshiki::models3d::require_version(&mut app.tab.doc);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().structure.atoms[0].source,
+        Some(oxygen)
+    );
+    app.tab.studio3d.as_mut().unwrap().selection = vec![0];
+    let _ = app.studio3d_action(Action::SetAtomCharge(-1));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.atom(oxygen).unwrap().charge, -1);
+    assert_eq!(
+        app.tab.doc.models[0].frame_positions(),
+        original.frame_positions()
+    );
+    assert!(app.tab.doc.models[0].surface.is_none());
+    assert!(app.tab.doc.models[0].panels.is_empty());
+
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.atom(oxygen).unwrap().charge, 0);
+    assert_eq!(app.tab.doc.models[0], original);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc.atom(oxygen).unwrap().charge, -1);
+    assert!(app.tab.doc.models[0].surface.is_none());
+    assert!(app.tab.doc.models[0].panels.is_empty());
+}
+
+#[test]
+fn a_charged_or_labelled_implicit_hydrogen_becomes_explicit_in_a_new_model() {
+    for (charge, isotope) in [(1, None), (0, Some(2))] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let studio_index = app.tab_index(app.tab.id).unwrap();
+        let structure = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        let oxygen = structure.add_atom("O", [0.; 3], None);
+        let hydrogen = structure.add_atom("H", [0.96, 0., 0.], Some(oxygen));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let original = app.tab.doc.models[0].clone();
+        assert_eq!(original.hydrogens.len(), 1);
+
+        app.select_tab(studio_index);
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.selection = vec![hydrogen];
+        studio.structure.atoms[hydrogen].isotope = isotope;
+        let _ = app.studio3d_action(Action::SetAtomCharge(charge));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert_eq!(app.tab.doc.models[0], original);
+        let charged = &app.tab.doc.models[1];
+        assert!(charged.hydrogens.is_empty());
+        let h = app
+            .tab
+            .doc
+            .atom(charged.frame_sources()[1].unwrap())
+            .unwrap();
+        assert_eq!(h.element, "H");
+        assert_eq!(h.charge, i32::from(charge));
+        assert_eq!(h.isotope, u32::from(isotope.unwrap_or(0)));
+    }
+}
+
+#[test]
+fn isotope_labels_survive_both_import_paths_and_linked_edits() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let structure = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let carbon = structure.add_atom("C", [0.; 3], None);
+    let oxygen = structure.add_atom("O", [1.2, 0., 0.], Some(carbon));
+    structure.atoms[carbon].isotope = Some(13);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let sources = app.tab.doc.models[0].frame_sources();
+    let c = sources[carbon].unwrap();
+    let o = sources[oxygen].unwrap();
+    let lifted = super::Structure::from_document_2d(&app.tab.doc, &[c, o]).unwrap();
+    assert_eq!(lifted.to_qc_frame(0, 1).unwrap().isotopes, [13, 0]);
+
+    let model = app.tab.doc.models[0]
+        .clone()
+        .with_cell(&app.tab.doc, None, vec![]);
+    app.tab.doc.models[0] = model;
+    app.tab.doc.models[0].frame_atom_order = vec![1, 0];
+    reshiki::models3d::require_version(&mut app.tab.doc);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let atoms = &mut app.tab.studio3d.as_mut().unwrap().structure.atoms;
+    assert_eq!((atoms[0].isotope, atoms[1].isotope), (None, Some(13)));
+    atoms[0].isotope = Some(18);
+    atoms[1].isotope = None;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 2);
+    assert_eq!(app.tab.doc.atom(c).unwrap().isotope, 13);
+    assert_eq!(app.tab.doc.atom(o).unwrap().isotope, 0);
+    let edited = super::Structure::from_document_model(&app.tab.doc, 1).unwrap();
+    assert_eq!(edited.to_qc_frame(0, 1).unwrap().isotopes, [18, 0]);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.doc.atom(c).unwrap().isotope, 13);
+    assert_eq!(app.tab.doc.atom(o).unwrap().isotope, 0);
+}

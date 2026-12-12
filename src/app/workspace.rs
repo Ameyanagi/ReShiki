@@ -323,6 +323,11 @@ impl App {
     }
 
     pub(super) fn workspace(&self) -> Element<'_, Message> {
+        if let Some(studio_body) = self.studio3d_body() {
+            return column![self.command_bar(), studio_body]
+                .height(Length::Fill)
+                .into();
+        }
         if self.inspector_tab == InspectorTab::ThemeGenerator && self.theme_library.editor.is_some()
         {
             return self.theme_generator_workspace();
@@ -748,6 +753,7 @@ impl App {
     fn command_bar_at(&self, width: f32, search_keys: &str) -> Element<'_, Message> {
         // The browser build updates with its page and has no local assistant.
         let browser = cfg!(target_arch = "wasm32");
+        let drawing = !self.active_is_studio3d();
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
         let bar = row![
@@ -800,17 +806,25 @@ impl App {
             icon_button(
                 Icon::Undo,
                 keyed(&self.history_command_name(false), &Message::Undo),
-                self.text_history_available(false)
-                    .unwrap_or_else(|| self.tab.history.can_undo())
-                    .then_some(Message::Undo),
+                if let Some(studio) = &self.tab.studio3d {
+                    studio.can_undo().then_some(Message::Undo)
+                } else {
+                    self.text_history_available(false)
+                        .unwrap_or_else(|| self.tab.history.can_undo())
+                        .then_some(Message::Undo)
+                },
                 false
             ),
             icon_button(
                 Icon::Redo,
                 keyed(&self.history_command_name(true), &Message::Redo),
-                self.text_history_available(true)
-                    .unwrap_or_else(|| self.tab.history.can_redo())
-                    .then_some(Message::Redo),
+                if let Some(studio) = &self.tab.studio3d {
+                    studio.can_redo().then_some(Message::Redo)
+                } else {
+                    self.text_history_available(true)
+                        .unwrap_or_else(|| self.tab.history.can_redo())
+                        .then_some(Message::Redo)
+                },
                 false
             ),
             divider(),
@@ -831,10 +845,29 @@ impl App {
                 keyed("Search commands, structures and names", &search),
                 tooltip::Position::Bottom,
             ),
-            self.check_button(),
-            self.cleanup_button(),
+            drawing.then(|| self.check_button()),
+            drawing.then(|| self.cleanup_button()),
+            hover_hint(
+                reshiki::accessibility::button(
+                    "header-studio-3d",
+                    "New 3D Studio tab",
+                    canvas(super::studio3d::icons::StudioGlyph {
+                        icon: super::studio3d::icons::StudioIcon::Cube3d,
+                        active: self.active_is_studio3d(),
+                    })
+                    .width(22)
+                    .height(22),
+                )
+                .width(36)
+                .height(36)
+                .padding(7)
+                .style(control(self.active_is_studio3d()))
+                .on_press(Message::Studio3d(super::studio3d::Action::OpenNewTab)),
+                "New 3D Studio tab (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
+                tooltip::Position::Bottom,
+            ),
             divider(),
-            (!browser).then(|| icon_button(
+            (drawing && !browser).then(|| icon_button(
                 Icon::Assistant(self.assistant.busy),
                 if self.assistant.busy {
                     "Assistant · Working"

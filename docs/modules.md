@@ -215,6 +215,29 @@ explains how the crates and modules fit together.
 - `src/app/startup.rs`
 - `src/app/status_style.rs`: Journal dimensions and color theme share one status-bar chooser.
 - `src/app/stereo.rs`: Advisory drawing checks and explicit, undoable stereobond fixes.
+- `src/app/studio3d/compute.rs`: Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
+- `src/app/studio3d/compute/chart.rs`: Energy and force charts for Studio calculation trajectories.
+- `src/app/studio3d/compute/constrained.rs`: Studio adapter for Wilson-B/SHAKE relaxations on atomic-unit potentials.
+- `src/app/studio3d/compute/local.rs`: Harmonic bonds and short-range repulsion for the Local Preview engine.
+- `src/app/studio3d/compute/worker.rs`: External MLIP worker requests, process lifetime and trajectory validation.
+- `src/app/studio3d/icons.rs`: Minimalist monochrome vector glyphs for ReShiki 3D Studio, matching ReShiki's native `src/app/icons.rs` line weight and visual grammar.
+- `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
+- `src/app/studio3d/mod.rs`: ReShiki 3D Studio (POC v2)
+- `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
+- `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.
+- `src/app/studio3d/structure/fragments.rs`: Element and fragment placement, valence and hydrogen completion.
+- `src/app/studio3d/structure/geometry.rs`: Internal coordinates, stereochemistry and molecular symmetry.
+- `src/app/studio3d/structure/images.rs`: Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
+- `src/app/studio3d/structure/materials.rs`: Periodic cell construction, Miller slabs, adsorption and crystal modifications.
+- `src/app/studio3d/structure/presets.rs`: Built-in molecular, crystal and slab structures.
+- `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
+- `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
+- `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
+- `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.
+- `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
+- `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
+- `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
+- `src/app/studio3d/viewport.rs`: Interactive 3D viewport for ReShiki 3D Studio powered directly by ReShiki's native `models3d` + `resvg` (`ModelImage`) renderer — guaranteeing visual parity with ReShiki's "Show as 3D" mode (radial-gradient shading, crisp CYLview Flat / Glossy looks, depth sorting, periodic crossing bonds via `Model3d::with_cell`, unit cell edges, and translucent supercell repeats).
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.
 - `src/app/tables.rs`: Native table creation and explicit cell editing.
 - `src/app/tabs.rs`: Document tabs
@@ -1084,6 +1107,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/ligands.rs`: Defined haptic abbreviations
 - `crates/model/src/line_icons.rs`: Line icons placed with the Icons tool.
 - `crates/model/src/linked_properties.rs`: Property captions linked to a molecule
+- `crates/model/src/materials3d.rs`: Geometry algorithms for molecules, crystals and surfaces
 - `crates/model/src/models3d.rs`: 3D models of structures (#386)
 - `crates/model/src/models3d/bridges.rs`: Readable editable projections of several hydrogens bridging a metal pair.
 - `crates/model/src/models3d/cell_occlusion.rs`: Cell ink visible past the model's space-filling balls.
@@ -1219,6 +1243,7 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/optimizer/anc/davidson.rs`: Lowest eigenvector of the symmetric RFO matrix [H g; gᵀ 0].
 - `crates/optimize/src/optimizer/anc/davidson/regression.rs`: Davidson regression on a realistic Lindh model Hessian after BFGS updates.
 - `crates/optimize/src/optimizer/anc/diis.rs`: Accepted-point histories and coordinate transforms for shared DIIS proposals.
+- `crates/optimize/src/optimizer/constraints.rs`: Cartesian Wilson rows and an iterative minimum-norm SHAKE correction.
 - `crates/optimize/src/optimizer/coordinates.rs`: Free Cartesian coordinates and the instantaneous translation and rotation subspace.
 - `crates/optimize/src/optimizer/internal.rs`: Translation-rotation-internal coordinates for molecular RFO.
 - `crates/optimize/src/optimizer/internal/back_transform.rs`: Iterative back-transformation after Pulay & Fogarasi, J.
@@ -1322,6 +1347,7 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/lib.rs`: Shared xTB calculations and conformer searches for desktop and Python clients.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
+- `crates/xtb-jobs/src/periodic.rs`: Native worker-backed periodic drivers on one persistent worker session
 - `crates/xtb-jobs/src/report.rs`: Full-precision JSON data for xTB results and their geometries.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.

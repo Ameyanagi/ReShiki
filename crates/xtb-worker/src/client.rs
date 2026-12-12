@@ -279,8 +279,10 @@ impl Session {
         if let Err(message) = remember_gfnff_topology(&mut self.gfnff, &computed) {
             return Err(self.protocol_error(message));
         }
-        // Only successful calculations advance the geometry used for admission.
-        if let Some(positions) = &compute.positions {
+        // A cell override and its coordinates apply only to this request.
+        if compute.cell_ang.is_none()
+            && let Some(positions) = &compute.positions
+        {
             self.geometry = Some((positions.clone(), compute.units));
         }
         Ok(computed)
@@ -887,6 +889,12 @@ fn validate_computed_header(
         || computed.near_degenerate != protocol::is_near_degenerate(computed.homo_lumo_gap_ev)
     {
         return Err("Worker returned an invalid HOMO-LUMO gap or near-degenerate flag".into());
+    }
+    if computed
+        .stress_gpa
+        .is_some_and(|s| s.iter().flatten().any(|v| !v.is_finite()))
+    {
+        return Err("Worker returned a non-finite stress".into());
     }
     if !computed.seconds.is_finite() || computed.seconds < 0.0 {
         return Err("Worker returned an invalid elapsed time".into());

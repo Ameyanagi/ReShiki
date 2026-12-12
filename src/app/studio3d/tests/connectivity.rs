@@ -1,0 +1,844 @@
+use super::super::structure::{CoordMoveMode, ImageBond, SmartSelectKind};
+use super::{Lattice, Preset, Structure};
+use reshiki::document::{Document, Point};
+use reshiki::models3d::{Crossing, ForceField, Model3d, Placed};
+
+fn imported_ligand() -> Structure {
+    let mut doc = Document::default();
+    let atoms = [("Fe", 7.), ("C", 9.), ("C", 0.5), ("C", 2.)].map(|(element, x)| Placed {
+        id: doc.add_atom(element, Point::new(x, 0.)),
+        xyz: [x, 0., 0.],
+    });
+    doc.add_bond(atoms[0].id, atoms[1].id, 1, "plain");
+    doc.add_bond(atoms[2].id, atoms[3].id, 1, "plain");
+    let lattice = Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
+    let cell = lattice.to_cell(vec![Crossing {
+        order: 1,
+        a: atoms[1].id,
+        b: atoms[2].id,
+        image: [1, 0, 0],
+    }]);
+    let model = Model3d::new(&doc, atoms.into(), vec![], ForceField::Mmff94s).with_cell(
+        &doc,
+        Some(cell),
+        vec![],
+    );
+    doc.models.push(model);
+    Structure::from_document_model(&doc, 0).unwrap()
+}
+
+#[test]
+fn baking_copies_benzene_orders_without_recreating_removed_bonds() {
+    let mut s = Structure::preset(Preset::Benzene);
+    s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+    s.remove_bond(0, 6);
+    let original = s.bonds.clone();
+    let n = s.atoms.len();
+    assert!(s.toggle_internal_freeze(&[0, 1]));
+    s.bake_supercell([2, 1, 1]).unwrap();
+    assert!(s.notes.last().unwrap().contains("original cell only"));
+    assert_eq!(s.constraints.len(), 1);
+    assert_eq!(s.total_bond_count(), 2 * original.len());
+    assert_eq!(s.bonds.iter().filter(|bond| bond.order == 2).count(), 6);
+    for offset in [0, n] {
+        for bond in &original {
+            assert!(s.bonds.iter().any(|b| {
+                b.connects(offset + bond.a, offset + bond.b) && b.order == bond.order
+            }));
+        }
+    }
+}
+
+#[test]
+fn baking_maps_crossings_to_the_right_copy_and_preserves_self_images() {
+    let mut s = imported_ligand();
+    let images = s.crossings.as_mut().unwrap();
+    images[0].image = [-1, 1, 0];
+    images[0].order = 2;
+    images.push(ImageBond {
+        a: 0,
+        b: 0,
+        image: [0, 0, 1],
+        order: 1,
+    });
+    let n = s.atoms.len();
+    s.bake_supercell([2, 3, 1]).unwrap();
+    assert!(!s.notes.last().unwrap().contains("constraints"));
+    assert_eq!(s.total_bond_count(), 6 * 4);
+    // Copies are ordered by x, then y, then z. From (1,0,0), the
+    // neighboring (0,1,0) copy lies inside the enlarged cell.
+    assert!(
+        s.bonds
+            .iter()
+            .any(|b| b.connects(3 * n + 1, n + 2) && b.order == 2)
+    );
+    let images = s.crossings.as_ref().unwrap();
+    // From (0,2,0), that same displacement crosses both outer faces.
+    assert!(images.contains(&ImageBond {
+        a: 2 * n + 1,
+        b: 3 * n + 2,
+        image: [-1, 1, 0],
+        order: 2,
+    }));
+    for copy in 0..6 {
+        assert!(images.contains(&ImageBond {
+            a: copy * n,
+            b: copy * n,
+            image: [0, 0, 1],
+            order: 1,
+        }));
+    }
+}
+
+#[test]
+fn redetecting_a_large_supercell_keeps_both_short_axis_neighbors() {
+    let mut s = Structure::preset(Preset::NaCl);
+    s.bake_supercell([1, 4, 4]).unwrap();
+    s.bake_supercell([1, 2, 2]).unwrap();
+    assert_eq!(s.atoms.len(), 512);
+    assert_eq!(s.total_bond_count(), 1536);
+    s.detect_bonds();
+    assert_eq!(s.total_bond_count(), 1536);
+    s.store_periodic_bonds();
+    let mut degree = vec![0; s.atoms.len()];
+    for (bond, _) in s.bonded_images() {
+        degree[bond.a] += 1;
+        degree[bond.b] += 1;
+    }
+    assert!(degree.iter().all(|&count| count == 6));
+}
+
+#[test]
+fn auto_bond_keeps_the_metal_network_beneath_co_after_doping() {
+    for count in [1, 12] {
+        let mut slab = Structure::preset(Preset::Pt111Slab);
+        slab.substitute_doping("Pt", "Ni", count).unwrap();
+        // Wrap through the substrate so the adsorbate cannot be identified
+        // by comparing raw Cartesian heights to the highest metal atom.
+        let cell = slab.cell.unwrap();
+        for atom in &mut slab.atoms {
+            atom.xyz[2] -= 4.;
+        }
+        slab.wrap_into_cell(cell).unwrap();
+        slab.detect_bonds();
+        slab.store_periodic_bonds();
+        let mut degree = [0; 12];
+        for (bond, _) in slab.bonded_images() {
+            if bond.a < 12 && bond.b < 12 {
+                degree[bond.a] += 1;
+                degree[bond.b] += 1;
+            }
+        }
+        // Six in-plane neighbors plus three in each adjacent layer.
+        assert_eq!(degree, [9, 9, 9, 9, 12, 12, 12, 12, 9, 9, 9, 9]);
+    }
+}
+
+#[test]
+fn co_below_a_step_edge_does_not_erase_the_metal_substrate() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    // Raise a neighboring terrace site to the height of the adsorbed C.
+    slab.atoms[9].xyz[2] = slab.atoms[12].xyz[2];
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    let bottom_contacts = slab.bonded_images().filter(|(b, _)| b.a == 0 || b.b == 0);
+    assert_eq!(bottom_contacts.count(), 9);
+}
+
+#[test]
+fn wrapped_slab_uses_the_exposed_terrace_for_markers_and_placement() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(2.775, 2.775, 20., 90., 90., 120.);
+    slab.add_atom("Pt", [0., 0., 19.], None);
+    slab.add_atom("Pt", [0., 0., 1.], None);
+    assert_eq!(
+        slab.smart_select(&[0], SmartSelectKind::LayersBelow)
+            .unwrap()
+            .0,
+        [0]
+    );
+    let sites = slab.enumerated_adsorption_sites(1.86);
+    assert!(!sites.is_empty());
+    for site in sites {
+        assert_eq!(site.anchor_atoms, [1]);
+        assert!((site.position[2] - 2.86).abs() < 1e-9);
+    }
+    let added = slab
+        .place_adsorbate_on_slab(AdsorbateSite::Top, AdsorbateKind::Co, 1.86, 0.)
+        .unwrap();
+    assert!((slab.atoms[added[0]].xyz[2] - 2.86).abs() < 1e-9);
+    assert_eq!(slab.atoms[0].xyz[2], 19.);
+    assert_eq!(
+        slab.smart_select(&[], SmartSelectKind::Adsorbate)
+            .unwrap()
+            .0,
+        added
+    );
+    assert!(
+        slab.place_adsorbate_on_slab(AdsorbateSite::Top, AdsorbateKind::Co, 1.86, 0.)
+            .is_err()
+    );
+}
+
+#[test]
+fn invalid_adsorption_inputs_do_not_place_atoms_or_create_undo_entries() {
+    use super::super::{Action, Studio, handle_studio_local_action, viewport::ViewportEvent};
+    let slab = Structure::preset(Preset::Pt111Slab);
+    for (height, tilt) in [("NaN", "0"), ("1.95", "inf"), ("", "0")] {
+        let mut studio = Studio::new(None, slab.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut studio, Action::SetAdsorbateHeight(height.into()));
+        handle_studio_local_action(&mut studio, Action::SetAdsorbateTilt(tilt.into()));
+        for action in [
+            Action::PlaceAdsorbate,
+            Action::Viewport(ViewportEvent::ClickAdsorptionSite(0)),
+        ] {
+            handle_studio_local_action(&mut studio, action);
+            assert!(studio.status.contains("finite"), "{}", studio.status);
+            assert_eq!(studio.structure, slab);
+            assert!(!studio.can_undo());
+        }
+    }
+}
+
+#[test]
+fn primitive_surface_markers_stay_on_platinum_for_every_template() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    for kind in AdsorbateKind::ALL {
+        let mut slab = Structure::empty();
+        slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+        slab.add_atom("Pt", [0.; 3], None);
+        slab.detect_bonds();
+        slab.place_adsorbate_on_slab(AdsorbateSite::Top, kind, 2.1, 0.)
+            .unwrap();
+        let sites = slab.enumerated_adsorption_sites(2.3);
+        assert!(sites.iter().any(|s| s.occupied), "{kind}");
+        for site in sites {
+            assert_eq!(site.anchor_atoms, [0], "{kind}");
+            assert!((site.position[2] - 2.3).abs() < 1e-9, "{kind}");
+        }
+    }
+}
+
+#[test]
+fn placed_oxygen_and_hydroxyl_stay_above_the_metal_after_auto_bond() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    use super::super::{Studio, StudioDocument};
+    for kind in [AdsorbateKind::Oh, AdsorbateKind::O] {
+        for (site, height, layers) in [
+            (AdsorbateSite::Bridge, 1.5, 1),
+            (AdsorbateSite::Hollow, 1.3, 1),
+            (AdsorbateSite::Bridge, 1.95, 2),
+        ] {
+            let mut slab = Structure::empty();
+            slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+            for layer in 0..layers {
+                slab.add_atom("Pt", [0., 0., layer as f64 * 2.27], None);
+            }
+            slab.detect_bonds();
+            slab.place_adsorbate_on_slab(site, kind, height, 0.)
+                .unwrap();
+            let studio = Studio::new(None, slab.clone(), None, None, [1; 3]);
+            let json = StudioDocument::from_studio(&studio)
+                .to_json_pretty()
+                .unwrap();
+            let reopened = StudioDocument::from_json(&json).unwrap().structure;
+            assert!(reopened.atoms[layers].adsorbate);
+            let [redetected, imported] = auto_bond_and_reimport(reopened);
+            for s in [slab, redetected, imported] {
+                let (metal, _) = s
+                    .atoms
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.element == "Pt")
+                    .max_by(|(_, a), (_, b)| a.xyz[2].total_cmp(&b.xyz[2]))
+                    .unwrap();
+                let sites = s.enumerated_adsorption_sites(height);
+                assert!(!sites.is_empty());
+                assert!(
+                    sites.iter().all(|s| s.anchor_atoms == [metal]),
+                    "{kind} {site:?}"
+                );
+                assert_eq!(
+                    s.bonded_images()
+                        .filter(|(b, _)| b.connects(metal, metal))
+                        .count(),
+                    3
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn oxygen_on_both_sides_of_a_metal_layer_is_not_a_surface_adsorbate() {
+    // Wrapped O–Pt–O layer. Both oxygen sites touch three Pt images,
+    // but the lower one lies across the periodic boundary.
+    let mut slab = Structure::empty();
+    let cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 60.).unwrap();
+    slab.cell = Some(cell);
+    slab.add_atom("Pt", [0.; 3], None);
+    for sign in [-1., 1.] {
+        let z = (sign * 1.3_f64).rem_euclid(18.);
+        slab.add_atom("O", cell.cartesian([sign / 3., sign / 3., z / 18.]), None);
+    }
+    for s in auto_bond_and_reimport(slab) {
+        assert_eq!(s.total_bond_count(), 6);
+        assert!(s.bonded_images().all(|(b, _)| b.a != b.b));
+    }
+}
+
+#[test]
+fn packed_carbon_dioxide_keeps_two_double_bonds_after_auto_bond() {
+    use super::super::structure::SolventKind;
+    let mut s = Structure::empty();
+    s.cell = Lattice::from_parameters(15., 15., 15., 90., 90., 90.);
+    assert_eq!(s.pack_solvent(SolventKind::Co2, 1).unwrap(), 1);
+    s.detect_bonds();
+    s.store_periodic_bonds();
+    assert_eq!(
+        s.bonded_images().map(|(b, _)| b.order).collect::<Vec<_>>(),
+        [2, 2]
+    );
+}
+
+#[test]
+fn stacking_a_wrapped_slab_preserves_its_thickness() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    let cell = slab.cell.unwrap();
+    let stack = |s: &Structure| s.build_interface_with(Preset::Pt111Slab, 2.).unwrap().0;
+    let reference = stack(&slab);
+    for atom in &mut slab.atoms {
+        atom.xyz[2] -= 4.;
+    }
+    slab.wrap_into_cell(cell).unwrap();
+    let wrapped = stack(&slab);
+    assert_eq!(reference.atoms.len(), wrapped.atoms.len());
+    for (before, after) in reference.atoms.iter().zip(&wrapped.atoms) {
+        assert!((before.xyz[2] - after.xyz[2]).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn adsorption_keeps_every_contact_to_periodic_copies_of_one_metal_site() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    for (site, height, expected) in [
+        (AdsorbateSite::Bridge, 1.5, 2),
+        (AdsorbateSite::Hollow, 1.3, 3),
+    ] {
+        let mut slab = Structure::empty();
+        slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+        slab.add_atom("Pt", [0.; 3], None);
+        slab.detect_bonds();
+        slab.store_periodic_bonds();
+        let original = slab.crossings.clone().unwrap();
+        let mut picked = slab.clone();
+        let (_, base, axes) = slab
+            .resolve_adsorbate_site(site, AdsorbateKind::Co, height, 0.)
+            .unwrap();
+        slab.place_adsorbate_on_slab(site, AdsorbateKind::Co, height, 0.)
+            .unwrap();
+        picked
+            .place_adsorbate_at_position(base, axes[2], AdsorbateKind::Co, 0.)
+            .unwrap();
+        for placed in [slab, picked] {
+            let contacts: std::collections::HashSet<_> = placed
+                .bonded_images()
+                .filter(|(b, _)| b.connects(0, 1))
+                .map(|(_, image)| image.unwrap())
+                .collect();
+            assert_eq!(contacts.len(), expected);
+            assert_eq!(placed.total_bond_count(), original.len() + expected + 1);
+            assert!(placed.crossings.as_ref().unwrap().starts_with(&original));
+            assert!(
+                placed
+                    .bonds
+                    .iter()
+                    .any(|b| b.connects(1, 2) && b.order == 3)
+            );
+            // Auto-bond must keep all three independent Pt self-images
+            // even when the C and O atoms outnumber the Pt sites.
+            let mut redetected = placed;
+            redetected.detect_bonds();
+            redetected.store_periodic_bonds();
+            assert_eq!(
+                redetected
+                    .bonded_images()
+                    .filter(|(b, _)| b.a == 0 && b.b == 0)
+                    .count(),
+                3
+            );
+        }
+    }
+}
+
+#[test]
+fn a_single_nickel_layer_with_co_keeps_its_in_plane_neighbors() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    slab.delete_atoms(&(0..8).collect::<Vec<_>>());
+    slab.substitute_doping("Pt", "Ni", 4).unwrap();
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    let nickel_bonds = slab.bonded_images().filter(|(b, _)| b.a < 4 && b.b < 4);
+    assert_eq!(nickel_bonds.count(), 12);
+}
+
+fn auto_bond_and_reimport(mut structure: Structure) -> [Structure; 2] {
+    let text = super::super::input::write_extxyz(&structure);
+    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+    let mut imported = Structure::from_document_model(&doc, 0).unwrap();
+    imported.restore_imported_metal_contacts();
+    structure.detect_bonds();
+    structure.store_periodic_bonds();
+    [structure, imported]
+}
+
+#[test]
+fn bridge_and_hollow_ooh_keep_the_platinum_network() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    for (site, height, expected) in [
+        (AdsorbateSite::Bridge, 1.5, 2),
+        (AdsorbateSite::Hollow, 1.3, 3),
+    ] {
+        let mut slab = Structure::empty();
+        slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+        slab.add_atom("Pt", [0.; 3], None);
+        slab.detect_bonds();
+        slab.place_adsorbate_on_slab(site, AdsorbateKind::Ooh, height, 0.)
+            .unwrap();
+        assert_eq!(
+            slab.bonded_images()
+                .filter(|(b, _)| b.connects(0, 1))
+                .count(),
+            expected
+        );
+        for s in auto_bond_and_reimport(slab) {
+            let pt = |i: usize| s.atoms[i].element == "Pt";
+            let mut molecule = s
+                .bonded_images()
+                .filter(|(b, _)| !pt(b.a) && !pt(b.b))
+                .map(|(b, _)| {
+                    let mut pair = [s.atoms[b.a].element.as_str(), s.atoms[b.b].element.as_str()];
+                    pair.sort_unstable();
+                    (pair, b.order)
+                })
+                .collect::<Vec<_>>();
+            molecule.sort_unstable();
+            assert_eq!(molecule, [(["H", "O"], 1), (["O", "O"], 1)]);
+            assert_eq!(
+                s.bonded_images()
+                    .filter(|(b, _)| pt(b.a) && pt(b.b))
+                    .count(),
+                3,
+                "{site:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn peroxide_without_hydrogen_still_coordinates_lithium() {
+    // One peroxide between two Li layers. The in-plane repeat is short
+    // enough to create Li self-image bonds if the O–O pair is ignored.
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(3., 3., 16., 90., 90., 120.);
+    for sign in [-1., 1.] {
+        slab.add_atom("Li", [0., 0., 8. + sign * 2.65], None);
+        slab.add_atom("O", [0., 0., 8. + sign * 0.75], None);
+    }
+    for s in auto_bond_and_reimport(slab) {
+        assert_eq!(s.total_bond_count(), 3);
+        assert!(s.bonded_images().all(|(b, _)| b.a != b.b));
+    }
+}
+
+#[test]
+fn solvent_does_not_remove_platinum_contacts_on_import_or_auto_bond() {
+    use super::super::structure::SolventKind;
+    let mut s = Structure::preset(Preset::Pt111Slab);
+    s.add_vacuum_slab(2, 22.).unwrap();
+    assert_eq!(s.pack_solvent(SolventKind::Water, 12).unwrap(), 12);
+    for slab in auto_bond_and_reimport(s) {
+        let pt = |i: usize| slab.atoms[i].element == "Pt";
+        assert_eq!(
+            slab.bonded_images()
+                .filter(|(b, _)| pt(b.a) && pt(b.b))
+                .count(),
+            60
+        );
+    }
+}
+
+#[test]
+fn neutral_carbonate_and_nitrate_oxygens_coordinate_the_metal() {
+    // Calcite-type cells without formal charges. Each oxygen belongs to
+    // a planar oxyanion and must still count toward cation coordination.
+    for (metal, center, a, c, radius) in [
+        ("Ca", "C", 4.99, 17.062, 1.286),
+        ("Na", "N", 4.9, 16.2, 1.23),
+    ] {
+        let mut crystal = Structure::empty();
+        let cell = Lattice::from_parameters(a, a, c, 90., 90., 120.).unwrap();
+        crystal.cell = Some(cell);
+        for [x, y, z] in [
+            [0., 0., 0.],
+            [2. / 3., 1. / 3., 1. / 3.],
+            [1. / 3., 2. / 3., 2. / 3.],
+        ] {
+            for (shift, direction) in [(0., 1.), (0.5, -1.)] {
+                crystal.add_atom(metal, cell.cartesian([x, y, z + shift]), None);
+                let layer = z + shift + 0.25;
+                crystal.add_atom(center, cell.cartesian([x, y, layer]), None);
+                let u = direction * radius / a;
+                for [dx, dy] in [[u, 0.], [0., u], [-u, -u]] {
+                    crystal.add_atom("O", cell.cartesian([x + dx, y + dy, layer]), None);
+                }
+            }
+        }
+        for s in auto_bond_and_reimport(crystal) {
+            let mut contacts = 0;
+            for (b, _) in s.bonded_images() {
+                let (left, right) = (&s.atoms[b.a].element, &s.atoms[b.b].element);
+                assert!(!(left == metal && right == metal), "{metal}–{metal}");
+                if (left == metal && right == "O") || (right == metal && left == "O") {
+                    contacts += 1;
+                }
+            }
+            assert_eq!(contacts, 36, "{metal}–O");
+        }
+    }
+}
+
+#[test]
+fn uncharged_hydroxide_keeps_oxygen_coordination_on_import_and_auto_bond() {
+    // Mg(OH)₂ with hydroxides on opposite faces of the magnesium layer.
+    // Both hollow sites touch three periodic copies of the same Mg.
+    let mut s = Structure::empty();
+    let cell = Lattice::from_parameters(3.145, 3.145, 4.77, 90., 90., 60.).unwrap();
+    s.cell = Some(cell);
+    s.add_atom("Mg", [0.; 3], None);
+    for sign in [-1., 1.] {
+        for (element, height) in [("O", 1.05), ("H", 2.02)] {
+            let xyz = cell.cartesian([sign / 3., sign / 3., sign * height / 4.77]);
+            s.add_atom(element, xyz, None);
+        }
+    }
+    for crystal in auto_bond_and_reimport(s) {
+        let mut mg_o = 0;
+        let mut o_h = 0;
+        for (b, _) in crystal.bonded_images() {
+            let pair = (
+                crystal.atoms[b.a].element.as_str(),
+                crystal.atoms[b.b].element.as_str(),
+            );
+            match pair {
+                ("Mg", "O") | ("O", "Mg") => mg_o += 1,
+                ("O", "H") | ("H", "O") => o_h += 1,
+                _ => panic!("unexpected hydroxide bond {pair:?}"),
+            }
+        }
+        assert_eq!((mg_o, o_h), (6, 2));
+    }
+}
+
+#[test]
+fn two_coordinating_waters_leave_platinum_metallic() {
+    let mut s = Structure::empty();
+    s.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+    s.add_atom("Pt", [0.; 3], None);
+    for sign in [-1., 1.] {
+        s.add_atom("O", [0., 0., sign * 2.1], None);
+        for x in [-0.76, 0.76] {
+            s.add_atom("H", [x, 0., sign * 2.68], None);
+        }
+    }
+    s.detect_bonds();
+    s.store_periodic_bonds();
+    assert_eq!(
+        s.bonded_images().filter(|(b, _)| b.connects(0, 0)).count(),
+        3
+    );
+    assert_eq!(s.total_bond_count(), 3 + 2 + 4);
+}
+
+#[test]
+fn uncharged_li2o_has_no_metal_contacts_after_import_or_auto_bond() {
+    // An O layer between two triangular Li layers in an antifluorite (111) slab.
+    let mut slab = Structure::empty();
+    let cell = Lattice::from_parameters(3.26, 3.26, 16., 90., 90., 60.).unwrap();
+    slab.cell = Some(cell);
+    slab.add_atom("O", [0., 0., 8.], None);
+    for sign in [-1., 1.] {
+        slab.add_atom(
+            "Li",
+            cell.cartesian([sign / 3., sign / 3., (8. + sign * 0.665) / 16.]),
+            None,
+        );
+    }
+    for s in auto_bond_and_reimport(slab) {
+        assert_eq!(s.total_bond_count(), 6);
+        assert!(
+            s.bonded_images()
+                .all(|(b, _)| s.atoms[b.a].element != s.atoms[b.b].element)
+        );
+    }
+}
+
+#[test]
+fn supported_metal_cluster_keeps_its_bonds_without_linking_oxide_cations() {
+    let mut slab = Structure::preset(Preset::TiO2Rutile);
+    slab.add_vacuum_slab(2, 16.).unwrap();
+    let z = slab
+        .atoms
+        .iter()
+        .map(|a| a.xyz[2])
+        .fold(f64::NEG_INFINITY, f64::max)
+        + 2.2;
+    let a = slab.add_atom("Pt", [0., 0., z], None);
+    let b = slab.add_atom("Pt", [2.775, 0., z], None);
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    assert!(slab.bonded_images().any(|(edge, _)| edge.connects(a, b)));
+    assert!(slab.bonded_images().all(|(edge, _)| {
+        slab.atoms[edge.a].element != "Ti" || slab.atoms[edge.b].element != "Ti"
+    }));
+}
+
+#[test]
+fn auto_bond_excludes_metal_pairs_inside_ionic_slabs() {
+    for preset in [Preset::NaCl, Preset::TiO2Rutile] {
+        let mut slab = Structure::preset(preset);
+        slab.add_vacuum_slab(2, 10.).unwrap();
+        slab.detect_bonds();
+        slab.store_periodic_bonds();
+        assert!(slab.total_bond_count() > 0);
+        assert!(
+            slab.bonded_images()
+                .all(|(bond, _)| slab.atoms[bond.a].element != slab.atoms[bond.b].element)
+        );
+    }
+}
+
+#[test]
+fn polar_nacl_monolayer_keeps_only_three_opposite_neighbors_per_site() {
+    for charged in [true, false] {
+        let mut slab = Structure::preset(Preset::NaCl);
+        if !charged {
+            // Imported cells need not carry oxidation states.
+            for atom in &mut slab.atoms {
+                atom.charge = 0;
+            }
+        }
+        slab.cleave_miller_slab(1, 1, 1, 1, 10.).unwrap();
+        for copies in [1, 2] {
+            if copies == 2 {
+                slab.bake_supercell([2, 1, 1]).unwrap();
+                slab.detect_bonds();
+            }
+            slab.store_periodic_bonds();
+            assert_eq!(slab.total_bond_count(), 12 * copies);
+            let mut degree = vec![0; slab.atoms.len()];
+            for (bond, _) in slab.bonded_images() {
+                assert_ne!(slab.atoms[bond.a].element, slab.atoms[bond.b].element);
+                degree[bond.a] += 1;
+                degree[bond.b] += 1;
+            }
+            assert!(degree.iter().all(|&n| n == 3));
+        }
+        slab.create_vacancy("Cl").unwrap();
+        slab.detect_bonds();
+        slab.store_periodic_bonds();
+        assert_eq!(slab.total_bond_count(), 21);
+    }
+}
+
+#[test]
+fn polar_oxide_excludes_metal_self_images_without_halides_or_charge_labels() {
+    let mut slab = Structure::empty();
+    let cell = Lattice::from_parameters(3., 3., 12., 90., 90., 60.).unwrap();
+    slab.cell = Some(cell);
+    slab.add_atom("Mg", [0.; 3], None);
+    slab.add_atom("O", cell.cartesian([1. / 3., 1. / 3., 0.1]), None);
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    // The oxygen sits over the center of a triangle of magnesium sites.
+    assert_eq!(slab.total_bond_count(), 3);
+    assert!(slab.bonded_images().all(|(b, _)| b.connects(0, 1)));
+}
+
+#[test]
+fn rutile_has_six_oxygen_neighbors_without_titanium_image_springs() {
+    let mut s = Structure::preset(Preset::TiO2Rutile);
+    for copies in [1, 2] {
+        if copies == 2 {
+            s.bake_supercell([1, 1, 2]).unwrap();
+            s.detect_bonds();
+        }
+        s.store_periodic_bonds();
+        assert_eq!(s.total_bond_count(), 12 * copies);
+        assert!(
+            s.bonded_images()
+                .all(|(b, _)| s.atoms[b.a].element != s.atoms[b.b].element)
+        );
+        assert!(s.atom_coordination_summary(0).unwrap().contains("CN = 6"));
+    }
+}
+
+#[test]
+fn interstitial_only_infers_bonds_incident_to_the_new_site() {
+    let mut s = imported_ligand();
+    s.remove_bond(2, 3);
+    s.set_bond_order(1, 2, 3);
+    let direct = s.bonds.clone();
+    let images = s.crossings.clone();
+    s.insert_interstitial("C").unwrap();
+    assert_eq!(s.bonds, direct);
+    assert_eq!(s.crossings, images);
+
+    // Existing Na sites remain ionic when a new interstitial site
+    // neighbors them. Their Cl contacts are outside the new pair list.
+    let mut salt = Structure::preset(Preset::NaCl);
+    let inserted = salt.insert_interstitial("Na").unwrap();
+    let neighbors: Vec<_> = salt
+        .bonded_images()
+        .filter(|(b, _)| b.a == inserted || b.b == inserted)
+        .collect();
+    assert!(!neighbors.is_empty());
+    assert!(
+        neighbors
+            .iter()
+            .all(|(b, _)| salt.atoms[b.a].element != salt.atoms[b.b].element)
+    );
+
+    // A short cell has several close images of the new site. Inserting
+    // into a pristine crystal should agree with full bond detection.
+    let mut short = Structure::empty();
+    short.cell = Lattice::from_parameters(2., 2., 2., 90., 90., 90.);
+    short.add_atom("C", [0.; 3], None);
+    short.insert_interstitial("C").unwrap();
+    assert!(short.total_bond_count() > 1);
+    let mut reference = short.clone();
+    reference.detect_bonds();
+    reference.store_periodic_bonds();
+    assert_eq!(short.bonds, reference.bonds);
+    assert_eq!(short.crossings, reference.crossings);
+}
+
+#[test]
+fn vacuum_expands_the_empty_gap_even_when_the_slab_straddles_the_boundary() {
+    for wrapped in [true, false] {
+        let mut slab = Structure::empty();
+        let cell = Lattice {
+            vectors: [[10., 0., 0.], [0., 10., 0.], [4., 0., 20.]],
+        };
+        slab.cell = Some(cell);
+        let (a, b) = if wrapped {
+            ([0., 0., 1.], [4., 0., 19.])
+        } else {
+            ([0., 0., 11.], [0., 0., 9.])
+        };
+        slab.add_atom("C", a, None);
+        slab.add_atom("C", b, None);
+        slab.set_bond_order(0, 1, 2);
+        slab.add_vacuum_slab(2, 10.).unwrap();
+        assert_eq!(slab.cell.unwrap().vectors[2], [4., 0., 30.]);
+        assert_eq!(slab.total_bond_count(), 1);
+        assert_eq!(slab.bonds[0].order, 2);
+        let delta = super::super::structure::sub3(slab.atoms[0].xyz, slab.atoms[1].xyz);
+        assert!(delta[0].abs() < 1e-8 && (delta[2] - 2.).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn vacuum_only_severs_bonds_across_the_opened_faces() {
+    let mut s = imported_ligand();
+    s.set_bond_order(0, 1, 2);
+    s.set_bond_order(1, 2, 3);
+    s.crossings.as_mut().unwrap().push(ImageBond {
+        a: 0,
+        b: 3,
+        image: [0, 0, 1],
+        order: 1,
+    });
+    s.add_vacuum_slab(2, 10.).unwrap();
+    assert_eq!(s.bonds[0].order, 2);
+    assert_eq!(
+        s.crossings.unwrap(),
+        [ImageBond {
+            a: 1,
+            b: 2,
+            image: [1, 0, 0],
+            order: 3,
+        }]
+    );
+}
+
+#[test]
+fn imported_image_connects_selections_and_group_edits() {
+    use SmartSelectKind::{Group, Ligand, Molecule, Ring};
+    let mut s = imported_ligand();
+    assert_eq!(s.smart_select(&[0], Molecule).unwrap().0, [0, 1, 2, 3]);
+    assert_eq!(s.smart_select(&[0, 1], Group).unwrap().0, [1, 2, 3]);
+    assert_eq!(s.smart_select(&[0], Ligand).unwrap().0, [1, 2, 3]);
+
+    assert!(s.set_bond_length_with_modes(0, 1, 2.5, CoordMoveMode::Fixed, CoordMoveMode::Group));
+    assert!((s.atoms[2].xyz[0] - 1.).abs() < 1e-9);
+    assert!((s.atoms[3].xyz[0] - 2.5).abs() < 1e-9);
+    s.atoms[3].frozen = true;
+    assert!(!s.set_bond_length_with_modes(0, 1, 2., CoordMoveMode::Fixed, CoordMoveMode::Group));
+
+    s.crossings.as_mut().unwrap().push(ImageBond {
+        order: 1,
+        a: 1,
+        b: 3,
+        image: [1, 0, 0],
+    });
+    assert_eq!(s.smart_select(&[1], Ring).unwrap().0, [1, 2, 3]);
+}
+
+#[test]
+fn duplicate_preserves_each_internal_image_in_reverse_selection_order() {
+    let mut s = imported_ligand();
+    s.crossings.as_mut().unwrap().extend([
+        ImageBond {
+            order: 1,
+            a: 1,
+            b: 2,
+            image: [1, 1, 0],
+        },
+        ImageBond {
+            order: 1,
+            a: 1,
+            b: 1,
+            image: [0, 0, 1],
+        },
+        ImageBond {
+            order: 1,
+            a: 1,
+            b: 3,
+            image: [1, 0, 0],
+        },
+    ]);
+    assert_eq!(s.duplicate_atoms(&[2, 1], [0., 2., 0.]), [4, 5]);
+    assert_eq!(s.adjacency()[5], [4]);
+    assert_eq!(
+        s.smart_select(&[4], SmartSelectKind::Molecule).unwrap().0,
+        [4, 5]
+    );
+    let (_, images) = s.drawing_bonds(s.cell, |_, atom| atom.xyz, |i| Some(i as u64 + 1));
+    assert_eq!(images.len(), 7);
+    for image in [[-1, 0, 0], [-1, -1, 0]] {
+        assert!(images.contains(&Crossing {
+            order: 1,
+            a: 5,
+            b: 6,
+            image
+        }));
+    }
+    assert!(images.contains(&Crossing {
+        order: 1,
+        a: 6,
+        b: 6,
+        image: [0, 0, 1]
+    }));
+}

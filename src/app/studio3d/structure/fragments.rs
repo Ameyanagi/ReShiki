@@ -1,0 +1,1123 @@
+//! Element and fragment placement, valence and hydrogen completion.
+use super::{
+    ElementGeometry, ElementPlacement, FragmentKind, Structure, add3, clean_element, cross3, dot3,
+    element_info, len3, pair_bond_cutoff, scale3, should_skip_ionic_pair, sub3,
+};
+
+impl Structure {
+    /// Whether a selected atom can accept a substituent (e.g., terminal carbonyl =O cannot).
+    pub(in super::super) fn can_attach_fragment_to(&self, idx: usize) -> bool {
+        let Some(atom) = self.atoms.get(idx) else {
+            return true;
+        };
+        if atom.element == "H" {
+            return true;
+        }
+        let bond_order_sum = self.bond_order_sum(idx);
+        let max_valence: i32 = match atom.element.as_str() {
+            "O" | "S" => 2,
+            "F" | "Cl" | "Br" | "I" => 1,
+            "N" => 3,
+            "C" | "Si" => 4,
+            _ => 8,
+        };
+        bond_order_sum < max_valence
+    }
+
+    /// Compute the optimal unit direction for adding a new bond/valence to atom `idx`,
+    /// following VSEPR geometry (0..3 neighbors) and spherical open-hemisphere maximization
+    /// (4+ neighbors, e.g. surface terrace atoms on slabs).
+    pub(in super::super) fn best_open_valence_dir(&self, idx: usize) -> [f64; 3] {
+        let Some(anchor) = self.atoms.get(idx) else {
+            return [1.0, 0.0, 0.0];
+        };
+        let mut dirs: Vec<[f64; 3]> = Vec::new();
+        for bond in &self.bonds {
+            let other = if bond.a == idx {
+                bond.b
+            } else if bond.b == idx {
+                bond.a
+            } else {
+                continue;
+            };
+            if let Some(nb) = self.atoms.get(other) {
+                let d = match &self.cell {
+                    Some(cell) => cell.minimum_image(anchor.xyz, nb.xyz),
+                    None => sub3(nb.xyz, anchor.xyz),
+                };
+                let l = len3(d);
+                if l > 1e-6 {
+                    dirs.push(scale3(d, 1.0 / l));
+                }
+            }
+        }
+        // For periodic slabs/crystals, also consider periodic neighbor images so surface atoms
+        // point cleanly into the vacuum hemisphere (+z).
+        if let Some(cell) = self.cell
+            && self.atoms.len() <= 400
+        {
+            for (j, nb) in self.atoms.iter().enumerate() {
+                if j == idx || should_skip_ionic_pair(&anchor.element, &nb.element) {
+                    continue;
+                }
+                let cutoff = pair_bond_cutoff(&anchor.element, &nb.element);
+                let d = cell.minimum_image(anchor.xyz, nb.xyz);
+                let l = len3(d);
+                if l > 0.4 && l <= cutoff {
+                    let u = scale3(d, 1.0 / l);
+                    if !dirs.iter().any(|e| dot3(*e, u) > 0.96) {
+                        dirs.push(u);
+                    }
+                }
+            }
+        }
+        if dirs.is_empty() {
+            return if self.is_slab() {
+                [0.0, 0.0, 1.0]
+            } else {
+                [1.0, 0.0, 0.0]
+            };
+        }
+        if dirs.len() == 1
+            && let Some(&u) = dirs.first()
+        {
+            let max_order = self
+                .bonds
+                .iter()
+                .filter(|b| b.a == idx || b.b == idx)
+                .map(|b| b.order)
+                .max()
+                .unwrap_or(1);
+            if max_order >= 3 || matches!(anchor.element.as_str(), "Be" | "Mg") {
+                return scale3(u, -1.0);
+            }
+            let ref_v = if u[2].abs() < 0.85 {
+                [0.0, 0.0, 1.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let perp_raw = cross3(u, ref_v);
+            let perp = scale3(perp_raw, 1.0 / len3(perp_raw).max(1e-6));
+            let (cos_a, sin_a) = if max_order == 2 || matches!(anchor.element.as_str(), "B" | "Al")
+            {
+                // 120° sp² trigonal angle.
+                (-0.5_f64, 3.0_f64.sqrt() * 0.5)
+            } else {
+                // 109.47° sp³ tetrahedral angle.
+                (-1.0_f64 / 3.0, (8.0_f64 / 9.0).sqrt())
+            };
+            let out = add3(scale3(u, cos_a), scale3(perp, sin_a));
+            return scale3(out, 1.0 / len3(out).max(1e-6));
+        }
+        if dirs.len() == 2
+            && let (Some(&u0), Some(&u1)) = (dirs.first(), dirs.get(1))
+        {
+            let max_order = self
+                .bonds
+                .iter()
+                .filter(|b| b.a == idx || b.b == idx)
+                .map(|b| b.order)
+                .max()
+                .unwrap_or(1);
+            let sum = add3(u0, u1);
+            let sum_len = len3(sum);
+            let bisector = if sum_len > 1e-4 {
+                scale3(sum, -1.0 / sum_len)
+            } else {
+                let ref_v = if u0[2].abs() < 0.85 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                let p = cross3(u0, ref_v);
+                scale3(p, 1.0 / len3(p).max(1e-6))
+            };
+            if max_order >= 2 || matches!(anchor.element.as_str(), "B" | "Al") {
+                return bisector;
+            }
+            // Exact sp³ tetrahedral out-of-plane tilt (half-angle 54.7356° from bisector).
+            let normal_raw = cross3(u0, u1);
+            let n_len = len3(normal_raw);
+            if n_len > 1e-4 {
+                let normal = scale3(normal_raw, 1.0 / n_len);
+                let cos_half = (1.0_f64 / 3.0).sqrt();
+                let sin_half = (2.0_f64 / 3.0).sqrt();
+                let out = add3(scale3(bisector, cos_half), scale3(normal, sin_half));
+                return scale3(out, 1.0 / len3(out).max(1e-6));
+            }
+            return bisector;
+        }
+        if dirs.len() == 3
+            && let (Some(&u0), Some(&u1), Some(&u2)) = (dirs.first(), dirs.get(1), dirs.get(2))
+        {
+            let sum = add3(u0, add3(u1, u2));
+            let sum_len = len3(sum);
+            if sum_len > 0.15 {
+                return scale3(sum, -1.0 / sum_len);
+            }
+            let normal_raw = cross3(u0, u1);
+            let n_len = len3(normal_raw);
+            if n_len > 1e-4 {
+                return scale3(normal_raw, 1.0 / n_len);
+            }
+        }
+        // Fibonacci sphere search maximizing minimum angular separation from all neighbors.
+        let samples = 64usize;
+        let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+        let mut best_dir = [0.0, 0.0, 1.0];
+        let mut best_score = f64::NEG_INFINITY;
+        for k in 0..samples {
+            let y = 1.0 - (f64::from(k as u32) + 0.5) * (2.0 / samples as f64);
+            let r = (1.0 - y * y).max(0.0).sqrt();
+            let theta = golden * f64::from(k as u32);
+            let cand = [r * theta.cos(), r * theta.sin(), y];
+            let max_dot = dirs
+                .iter()
+                .map(|d| dot3(cand, *d))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let score = -max_dot;
+            if score > best_score {
+                best_score = score;
+                best_dir = cand;
+            }
+        }
+        best_dir
+    }
+
+    /// Ideal single/double bond length (Å) between two elements for fragment placement.
+    pub(in super::super) fn ideal_attach_distance(e1: &str, e2: &str, order: u8) -> f64 {
+        let ra = f64::from(element_info(e1).1);
+        let rb = f64::from(element_info(e2).1);
+        let shrink = match order {
+            2 => 0.89,
+            3 => 0.81,
+            _ => 1.0,
+        };
+        ((ra + rb) * shrink).clamp(0.74, 2.75)
+    }
+
+    /// Standard maximum covalent valence for main-group atoms (`None` for transition metals /
+    /// heavy elements where coordination number is flexible).
+    pub(in super::super) fn max_standard_valence(symbol: &str) -> Option<i32> {
+        match symbol {
+            "H" | "F" | "Cl" | "Br" | "I" => Some(1),
+            "O" | "Be" | "Mg" => Some(2),
+            "B" | "Al" => Some(4),
+            "C" | "Si" | "Ge" | "N" => Some(4),
+            "P" | "As" => Some(5),
+            "S" | "Se" => Some(6),
+            _ => None,
+        }
+    }
+
+    /// Typical neutral valence used when trimming excess H after in-place element mutation
+    /// (e.g. mutating benzene `C` → `N` yields neutral pyridine `C₅H₅N`).
+    fn neutral_valence(symbol: &str) -> Option<i32> {
+        match symbol {
+            "H" | "F" | "Cl" | "Br" | "I" => Some(1),
+            "O" | "S" | "Se" => Some(2),
+            "N" | "P" | "As" | "B" | "Al" => Some(3),
+            "C" | "Si" | "Ge" => Some(4),
+            _ => None,
+        }
+    }
+
+    pub(in super::super) fn bond_order_sum(&self, idx: usize) -> i32 {
+        self.bonded_images()
+            .map(|(b, _)| i32::from(b.order) * (i32::from(b.a == idx) + i32::from(b.b == idx)))
+            .sum()
+    }
+
+    /// Remaining open valence on atom `idx`, or `None` when coordination is unrestricted (metals).
+    pub(in super::super) fn remaining_valence(&self, idx: usize) -> Option<i32> {
+        let atom = self.atoms.get(idx)?;
+        let max_v = Self::max_standard_valence(&atom.element)?;
+        Some(max_v - self.bond_order_sum(idx))
+    }
+
+    /// GaussView-style **Add Valence** (`+H`): adds one hydrogen atom bonded to `idx`
+    /// along the optimal open-valence direction, rejecting already-saturated main-group sites.
+    pub(in super::super) fn add_single_valence_h(&mut self, idx: usize) -> Result<usize, String> {
+        let Some(anchor) = self.atoms.get(idx).cloned() else {
+            return Err("Selected atom not found".into());
+        };
+        if let Some(rem) = self.remaining_valence(idx)
+            && rem < 1
+        {
+            return Err(format!(
+                "{} #{} is already valence-saturated",
+                anchor.element,
+                idx + 1
+            ));
+        }
+        let dir = self.best_open_valence_dir(idx);
+        let bond_len = Self::ideal_attach_distance(&anchor.element, "H", 1);
+        let pos = add3(anchor.xyz, scale3(dir, bond_len));
+        Ok(self.add_atom("H", pos, Some(idx)))
+    }
+
+    /// GaussView-style **Element Fragment** placement with valence validation:
+    /// - `EmptySpace(pos)`: places a complete saturated element fragment (`CH₄`, `NH₃`, `H₂O`, etc.) at `pos`.
+    /// - `ReplaceHydrogen(h_idx)`: substitutes a terminal H with the active element fragment in staggered conformation.
+    /// - `AttachToAtom(parent_idx)` / `AttachAtPos { parent, pos }`: attaches along VSEPR or exact snap direction.
+    /// - `ReplaceAtomInPlace(idx)`: mutates element symbol and trims excess H to match neutral valence (e.g. benzene → pyridine).
+    pub(in super::super) fn place_element_fragment(
+        &mut self,
+        element: &str,
+        geom: ElementGeometry,
+        placement: ElementPlacement,
+    ) -> Result<usize, String> {
+        let sym = clean_element(element);
+        let h_bond_len = Self::ideal_attach_distance(&sym, "H", 1);
+
+        // Helper: build an orthonormal frame `(dir, v, w)` around attachment axis `dir`,
+        // staggered relative to `stagger_ref` if available.
+        let build_frame = |dir: [f64; 3], stagger_ref: Option<[f64; 3]>| -> ([f64; 3], [f64; 3]) {
+            let mut v = stagger_ref
+                .map(|r| sub3(r, scale3(dir, dot3(r, dir))))
+                .filter(|p| len3(*p) > 1e-4)
+                .map(|p| scale3(p, -1.0 / len3(p))) // anti/staggered
+                .unwrap_or_else(|| {
+                    let ref_v = if dir[2].abs() < 0.85 {
+                        [0.0, 0.0, 1.0]
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    };
+                    let raw = cross3(dir, ref_v);
+                    scale3(raw, 1.0 / len3(raw).max(1e-6))
+                });
+            let vl = len3(v);
+            if vl > 1e-6 {
+                v = scale3(v, 1.0 / vl);
+            }
+            let w = cross3(dir, v);
+            (v, w)
+        };
+
+        match placement {
+            ElementPlacement::ReplaceAtomInPlace(idx) => {
+                if idx >= self.atoms.len() {
+                    return Err("Target atom not found".into());
+                }
+                self.display_formula = None;
+                if let Some(atom) = self.atoms.get_mut(idx) {
+                    atom.element = sym.clone();
+                }
+                // Trim excess single-bonded hydrogens when mutating to a lower-valence element
+                // (e.g. replacing a benzene C with N removes its C-H to yield pyridine).
+                if let Some(target_v) = Self::neutral_valence(&sym) {
+                    let excess = self.bond_order_sum(idx) - target_v;
+                    if excess > 0 {
+                        let mut to_remove = Vec::new();
+                        for bond in &self.bonds {
+                            if to_remove.len() >= (excess as usize) {
+                                break;
+                            }
+                            let other = if bond.a == idx {
+                                bond.b
+                            } else if bond.b == idx {
+                                bond.a
+                            } else {
+                                continue;
+                            };
+                            if bond.order == 1
+                                && self.atoms.get(other).is_some_and(|a| a.element == "H")
+                            {
+                                to_remove.push(other);
+                            }
+                        }
+                        if !to_remove.is_empty() {
+                            let shift = to_remove.iter().filter(|&&h| h < idx).count();
+                            self.delete_atoms(&to_remove);
+                            return Ok(idx.saturating_sub(shift));
+                        }
+                    }
+                }
+                Ok(idx)
+            }
+            ElementPlacement::EmptySpace(pos) => {
+                self.display_formula = None;
+                let center_idx = self.add_atom(&sym, pos, None);
+                let dirs = geom.local_ligand_dirs(false);
+                for d in dirs {
+                    let h_pos = add3(pos, scale3(d, h_bond_len));
+                    self.add_atom("H", h_pos, Some(center_idx));
+                }
+                Ok(center_idx)
+            }
+            ElementPlacement::ReplaceHydrogen(h_idx) => {
+                let parent_opt = self.bonds.iter().find_map(|b| {
+                    if b.a == h_idx {
+                        Some(b.b)
+                    } else if b.b == h_idx {
+                        Some(b.a)
+                    } else {
+                        None
+                    }
+                });
+                let Some(mut parent_idx) = parent_opt else {
+                    let pos = self.atoms.get(h_idx).map_or([0.0; 3], |a| a.xyz);
+                    self.delete_atoms(&[h_idx]);
+                    return self.place_element_fragment(
+                        &sym,
+                        geom,
+                        ElementPlacement::EmptySpace(pos),
+                    );
+                };
+                let (Some(p_atom), Some(h_atom)) = (
+                    self.atoms.get(parent_idx).cloned(),
+                    self.atoms.get(h_idx).cloned(),
+                ) else {
+                    return Err("Target hydrogen not found".into());
+                };
+                let order = geom.attach_bond_order(&sym);
+                let extra_needed = i32::from(order) - 1;
+                let mut sibling_h_to_drop = None;
+                if extra_needed > 0
+                    && let Some(rem) = self.remaining_valence(parent_idx)
+                    && rem < extra_needed
+                {
+                    // For `=O` / `=S` substitution on a saturated C–H, drop one sibling H
+                    // on the same parent (converting e.g. –CH3 → –CH=O cleanly without 5-valent C).
+                    let sib_h = self.bonds.iter().find_map(|b| {
+                        let other = if b.a == parent_idx && b.b != h_idx {
+                            b.b
+                        } else if b.b == parent_idx && b.a != h_idx {
+                            b.a
+                        } else {
+                            return None;
+                        };
+                        (b.order == 1 && self.atoms.get(other).is_some_and(|a| a.element == "H"))
+                            .then_some(other)
+                    });
+                    if let Some(sh) = sib_h {
+                        sibling_h_to_drop = Some(sh);
+                    } else {
+                        return Err(format!(
+                            "{} #{} has no open valence for double-bonded ={sym}",
+                            p_atom.element,
+                            parent_idx + 1
+                        ));
+                    }
+                }
+                self.display_formula = None;
+                let mut target_h = h_idx;
+                if let Some(sh) = sibling_h_to_drop {
+                    self.delete_atoms(&[sh]);
+                    if parent_idx > sh {
+                        parent_idx -= 1;
+                    }
+                    if target_h > sh {
+                        target_h -= 1;
+                    }
+                }
+                let raw_dir = sub3(h_atom.xyz, p_atom.xyz);
+                let dir = if len3(raw_dir) > 1e-6 {
+                    scale3(raw_dir, 1.0 / len3(raw_dir))
+                } else {
+                    [1.0, 0.0, 0.0]
+                };
+                let stagger_ref = self.bonds.iter().find_map(|b| {
+                    let other = if b.a == parent_idx && b.b != target_h {
+                        b.b
+                    } else if b.b == parent_idx && b.a != target_h {
+                        b.a
+                    } else {
+                        return None;
+                    };
+                    self.atoms
+                        .get(other)
+                        .map(|nb| sub3(nb.xyz, p_atom.xyz))
+                        .filter(|v| len3(*v) > 1e-6)
+                });
+                let bond_len = Self::ideal_attach_distance(&p_atom.element, &sym, order);
+                let new_pos = add3(p_atom.xyz, scale3(dir, bond_len));
+                if let Some(slot) = self.atoms.get_mut(target_h) {
+                    slot.element = sym.clone();
+                    slot.xyz = new_pos;
+                    slot.charge = 0;
+                    slot.frozen = false;
+                }
+                if order > 1 {
+                    self.set_bond_order(parent_idx, target_h, order);
+                }
+                let (v, w) = build_frame(dir, stagger_ref);
+                for local in geom.local_ligand_dirs(true) {
+                    let world_dir = add3(
+                        scale3(dir, local[0]),
+                        add3(scale3(v, local[1]), scale3(w, local[2])),
+                    );
+                    let h_pos = add3(new_pos, scale3(world_dir, h_bond_len));
+                    self.add_atom("H", h_pos, Some(target_h));
+                }
+                Ok(target_h)
+            }
+            ElementPlacement::AttachToAtom(parent_idx)
+            | ElementPlacement::AttachAtPos {
+                parent: parent_idx, ..
+            } => {
+                let Some(p_atom) = self.atoms.get(parent_idx).cloned() else {
+                    return self.place_element_fragment(
+                        &sym,
+                        geom,
+                        ElementPlacement::EmptySpace([0.0; 3]),
+                    );
+                };
+                let order = geom.attach_bond_order(&sym);
+                if let Some(rem) = self.remaining_valence(parent_idx)
+                    && rem < i32::from(order)
+                {
+                    return Err(format!(
+                        "{} #{} is valence-saturated (click an H to substitute, or Alt+click to replace)",
+                        p_atom.element,
+                        parent_idx + 1
+                    ));
+                }
+                self.display_formula = None;
+                let (dir, new_pos) = match placement {
+                    ElementPlacement::AttachAtPos { pos, .. } => {
+                        let d = sub3(pos, p_atom.xyz);
+                        let l = len3(d);
+                        let u = if l > 1e-6 {
+                            scale3(d, 1.0 / l)
+                        } else {
+                            self.best_open_valence_dir(parent_idx)
+                        };
+                        let bond_len = Self::ideal_attach_distance(&p_atom.element, &sym, order);
+                        (u, add3(p_atom.xyz, scale3(u, bond_len)))
+                    }
+                    _ => {
+                        let u = self.best_open_valence_dir(parent_idx);
+                        let bond_len = Self::ideal_attach_distance(&p_atom.element, &sym, order);
+                        (u, add3(p_atom.xyz, scale3(u, bond_len)))
+                    }
+                };
+                let stagger_ref = self.bonds.iter().find_map(|b| {
+                    let other = if b.a == parent_idx {
+                        b.b
+                    } else if b.b == parent_idx {
+                        b.a
+                    } else {
+                        return None;
+                    };
+                    self.atoms
+                        .get(other)
+                        .map(|nb| sub3(nb.xyz, p_atom.xyz))
+                        .filter(|v| len3(*v) > 1e-6)
+                });
+                let new_idx = self.add_atom(&sym, new_pos, Some(parent_idx));
+                if order > 1 {
+                    self.set_bond_order(parent_idx, new_idx, order);
+                }
+                let (v, w) = build_frame(dir, stagger_ref);
+                for local in geom.local_ligand_dirs(true) {
+                    let world_dir = add3(
+                        scale3(dir, local[0]),
+                        add3(scale3(v, local[1]), scale3(w, local[2])),
+                    );
+                    let h_pos = add3(new_pos, scale3(world_dir, h_bond_len));
+                    self.add_atom("H", h_pos, Some(new_idx));
+                }
+                Ok(new_idx)
+            }
+        }
+    }
+
+    pub(in super::super) fn attach_fragment(
+        &mut self,
+        anchor_idx: Option<usize>,
+        kind: FragmentKind,
+    ) -> usize {
+        self.attach_fragment_at(anchor_idx, [0.0, 0.0, 0.0], kind)
+    }
+
+    pub(in super::super) fn attach_fragment_at(
+        &mut self,
+        anchor_idx: Option<usize>,
+        free_pos: [f64; 3],
+        kind: FragmentKind,
+    ) -> usize {
+        self.display_formula = None;
+        let (parent_idx, base_pos, dir) = if let Some(idx) = anchor_idx
+            && let Some(anchor) = self.atoms.get(idx).cloned()
+        {
+            let neighbors: Vec<usize> = self
+                .bonds
+                .iter()
+                .filter_map(|b| {
+                    if b.a == idx {
+                        Some(b.b)
+                    } else if b.b == idx {
+                        Some(b.a)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if anchor.element == "H"
+                && neighbors.len() == 1
+                && let Some(&parent) = neighbors.first()
+                && let Some(p_atom) = self.atoms.get(parent).cloned()
+            {
+                let v = sub3(anchor.xyz, p_atom.xyz);
+                let l = len3(v).max(1e-6);
+                let unit = scale3(v, 1.0 / l);
+                self.delete_atoms(&[idx]);
+                let new_parent = if parent > idx { parent - 1 } else { parent };
+                (Some(new_parent), p_atom.xyz, unit)
+            } else {
+                let dir = self.best_open_valence_dir(idx);
+                (Some(idx), anchor.xyz, dir)
+            }
+        } else {
+            (None, free_pos, [1.0, 0.0, 0.0])
+        };
+
+        let ref_v = if dir[2].abs() < 0.85 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let v_raw = cross3(dir, ref_v);
+        let v = scale3(v_raw, 1.0 / len3(v_raw).max(1e-6));
+        let w = cross3(dir, v);
+        let to_world = |local: [f64; 3]| -> [f64; 3] {
+            add3(
+                base_pos,
+                add3(
+                    scale3(dir, local[0]),
+                    add3(scale3(v, local[1]), scale3(w, local[2])),
+                ),
+            )
+        };
+
+        let bond_len = if let Some(p) = parent_idx
+            && let Some(pa) = self.atoms.get(p)
+        {
+            (f64::from(element_info(&pa.element).1) + 0.74).clamp(1.35, 2.2)
+        } else {
+            0.0
+        };
+
+        type LocalAtoms<'a> = Vec<(&'a str, [f64; 3])>;
+        type LocalBonds = Vec<(usize, usize, u8)>;
+        let (local_atoms, local_bonds): (LocalAtoms<'_>, LocalBonds) = match kind {
+            FragmentKind::Methyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.36, 1.03, 0.0]),
+                    ("H", [bond_len + 0.36, -0.51, 0.89]),
+                    ("H", [bond_len + 0.36, -0.51, -0.89]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1), (0, 3, 1)],
+            ),
+            FragmentKind::Hydroxyl => (
+                vec![
+                    ("O", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.33, 0.91, 0.0]),
+                ],
+                vec![(0, 1, 1)],
+            ),
+            FragmentKind::Amino => (
+                vec![
+                    ("N", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.34, 0.82, 0.45]),
+                    ("H", [bond_len + 0.34, -0.82, 0.45]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1)],
+            ),
+            FragmentKind::Carboxyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("O", [bond_len + 0.62, 1.06, 0.0]),
+                    ("O", [bond_len + 0.68, -1.16, 0.0]),
+                    ("H", [bond_len + 1.62, -1.02, 0.0]),
+                ],
+                vec![(0, 1, 2), (0, 2, 1), (2, 3, 1)],
+            ),
+            FragmentKind::Phenyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("C", [bond_len + 0.70, 1.21, 0.0]),
+                    ("C", [bond_len + 2.09, 1.21, 0.0]),
+                    ("C", [bond_len + 2.79, 0.0, 0.0]),
+                    ("C", [bond_len + 2.09, -1.21, 0.0]),
+                    ("C", [bond_len + 0.70, -1.21, 0.0]),
+                    ("H", [bond_len + 0.16, 2.15, 0.0]),
+                    ("H", [bond_len + 2.63, 2.15, 0.0]),
+                    ("H", [bond_len + 3.87, 0.0, 0.0]),
+                    ("H", [bond_len + 2.63, -2.15, 0.0]),
+                    ("H", [bond_len + 0.16, -2.15, 0.0]),
+                ],
+                vec![
+                    (0, 1, 2),
+                    (1, 2, 1),
+                    (2, 3, 2),
+                    (3, 4, 1),
+                    (4, 5, 2),
+                    (5, 0, 1),
+                    (1, 6, 1),
+                    (2, 7, 1),
+                    (3, 8, 1),
+                    (4, 9, 1),
+                    (5, 10, 1),
+                ],
+            ),
+            FragmentKind::Trifluoromethyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("F", [bond_len + 0.45, 1.26, 0.0]),
+                    ("F", [bond_len + 0.45, -0.63, 1.09]),
+                    ("F", [bond_len + 0.45, -0.63, -1.09]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1), (0, 3, 1)],
+            ),
+            FragmentKind::Carbonyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("O", [bond_len + 1.15, 0.0, 0.0]),
+                ],
+                vec![(0, 1, 3)],
+            ),
+            FragmentKind::Water => (
+                vec![
+                    ("O", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.58, 0.76, 0.0]),
+                    ("H", [bond_len + 0.58, -0.76, 0.0]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1)],
+            ),
+            FragmentKind::Nitro => (
+                vec![
+                    ("N", [bond_len, 0.0, 0.0]),
+                    ("O", [bond_len + 0.62, 1.06, 0.0]),
+                    ("O", [bond_len + 0.62, -1.06, 0.0]),
+                ],
+                vec![(0, 1, 2), (0, 2, 1)],
+            ),
+            FragmentKind::Aldehyde => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("O", [bond_len + 0.61, 1.05, 0.0]),
+                    ("H", [bond_len + 0.55, -0.95, 0.0]),
+                ],
+                vec![(0, 1, 2), (0, 2, 1)],
+            ),
+            FragmentKind::Cyano => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("N", [bond_len + 1.16, 0.0, 0.0]),
+                ],
+                vec![(0, 1, 3)],
+            ),
+            FragmentKind::Methoxy => (
+                vec![
+                    ("O", [bond_len, 0.0, 0.0]),
+                    ("C", [bond_len + 0.55, 1.31, 0.0]),
+                    ("H", [bond_len + 1.64, 1.28, 0.0]),
+                    ("H", [bond_len + 0.21, 1.85, 0.89]),
+                    ("H", [bond_len + 0.21, 1.85, -0.89]),
+                ],
+                vec![(0, 1, 1), (1, 2, 1), (1, 3, 1), (1, 4, 1)],
+            ),
+            FragmentKind::Cyclohexyl => {
+                // Chair cyclohexane attached equatorially at C0.
+                let atoms = vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("C", [bond_len + 0.77, 1.26, 0.45]),
+                    ("C", [bond_len + 2.28, 1.26, 0.0]),
+                    ("C", [bond_len + 3.05, 0.0, 0.45]),
+                    ("C", [bond_len + 2.28, -1.26, 0.0]),
+                    ("C", [bond_len + 0.77, -1.26, 0.45]),
+                    ("H", [bond_len - 0.10, 0.0, -1.08]),
+                    ("H", [bond_len + 0.48, 2.16, -0.08]),
+                    ("H", [bond_len + 0.67, 1.32, 1.54]),
+                    ("H", [bond_len + 2.57, 2.16, 0.53]),
+                    ("H", [bond_len + 2.38, 1.32, -1.09]),
+                    ("H", [bond_len + 4.12, 0.0, 0.24]),
+                    ("H", [bond_len + 2.95, 0.0, 1.54]),
+                    ("H", [bond_len + 2.57, -2.16, 0.53]),
+                    ("H", [bond_len + 2.38, -1.32, -1.09]),
+                    ("H", [bond_len + 0.48, -2.16, -0.08]),
+                    ("H", [bond_len + 0.67, -1.32, 1.54]),
+                ];
+                let bonds = vec![
+                    (0, 1, 1),
+                    (1, 2, 1),
+                    (2, 3, 1),
+                    (3, 4, 1),
+                    (4, 5, 1),
+                    (5, 0, 1),
+                    (0, 6, 1),
+                    (1, 7, 1),
+                    (1, 8, 1),
+                    (2, 9, 1),
+                    (2, 10, 1),
+                    (3, 11, 1),
+                    (3, 12, 1),
+                    (4, 13, 1),
+                    (4, 14, 1),
+                    (5, 15, 1),
+                    (5, 16, 1),
+                ];
+                (atoms, bonds)
+            }
+            FragmentKind::Cyclopentyl => {
+                let mut atoms = Vec::with_capacity(14);
+                let mut bonds = Vec::with_capacity(14);
+                let r = 1.30;
+                for k in 0..5_usize {
+                    let th = (k as f64) * std::f64::consts::TAU / 5.0;
+                    let x = bond_len + r * (1.0 - th.cos());
+                    let y = r * th.sin();
+                    let z = if k == 2 { 0.28 } else { 0.0 };
+                    atoms.push(("C", [x, y, z]));
+                }
+                for k in 0..5_usize {
+                    bonds.push((k, (k + 1) % 5, 1));
+                }
+                for k in 0..5_usize {
+                    let th = (k as f64) * std::f64::consts::TAU / 5.0;
+                    let cx = bond_len + r * (1.0 - th.cos());
+                    let cy = r * th.sin();
+                    let cz = if k == 2 { 0.28 } else { 0.0 };
+                    let ox = -th.cos();
+                    let oy = th.sin();
+                    if k == 0 {
+                        let h = atoms.len();
+                        atoms.push(("H", [cx, cy, cz + 1.08]));
+                        bonds.push((0, h, 1));
+                    } else {
+                        let h1 = atoms.len();
+                        atoms.push(("H", [cx + 0.65 * ox, cy + 0.65 * oy, cz + 0.88]));
+                        let h2 = atoms.len();
+                        atoms.push(("H", [cx + 0.65 * ox, cy + 0.65 * oy, cz - 0.88]));
+                        bonds.push((k, h1, 1));
+                        bonds.push((k, h2, 1));
+                    }
+                }
+                (atoms, bonds)
+            }
+            FragmentKind::Pyridyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("C", [bond_len + 0.70, 1.21, 0.0]),
+                    ("C", [bond_len + 2.09, 1.19, 0.0]),
+                    ("N", [bond_len + 2.75, 0.0, 0.0]),
+                    ("C", [bond_len + 2.09, -1.19, 0.0]),
+                    ("C", [bond_len + 0.70, -1.21, 0.0]),
+                    ("H", [bond_len + 0.16, 2.15, 0.0]),
+                    ("H", [bond_len + 2.63, 2.13, 0.0]),
+                    ("H", [bond_len + 2.63, -2.13, 0.0]),
+                    ("H", [bond_len + 0.16, -2.15, 0.0]),
+                ],
+                vec![
+                    (0, 1, 2),
+                    (1, 2, 1),
+                    (2, 3, 2),
+                    (3, 4, 1),
+                    (4, 5, 2),
+                    (5, 0, 1),
+                    (1, 6, 1),
+                    (2, 7, 1),
+                    (4, 8, 1),
+                    (5, 9, 1),
+                ],
+            ),
+            FragmentKind::Naphthyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("C", [bond_len + 0.70, 1.21, 0.0]),
+                    ("C", [bond_len + 2.10, 1.21, 0.0]),
+                    ("C", [bond_len + 2.80, 0.0, 0.0]),
+                    ("C", [bond_len + 2.10, -1.21, 0.0]),
+                    ("C", [bond_len + 0.70, -1.21, 0.0]),
+                    ("C", [bond_len + 4.20, 0.0, 0.0]),
+                    ("C", [bond_len + 4.90, -1.21, 0.0]),
+                    ("C", [bond_len + 4.20, -2.42, 0.0]),
+                    ("C", [bond_len + 2.80, -2.42, 0.0]),
+                    ("H", [bond_len + 0.16, 2.15, 0.0]),
+                    ("H", [bond_len + 2.64, 2.15, 0.0]),
+                    ("H", [bond_len + 0.16, -2.15, 0.0]),
+                    ("H", [bond_len + 4.74, 0.94, 0.0]),
+                    ("H", [bond_len + 5.98, -1.21, 0.0]),
+                    ("H", [bond_len + 4.74, -3.36, 0.0]),
+                    ("H", [bond_len + 2.26, -3.36, 0.0]),
+                ],
+                vec![
+                    (0, 1, 2),
+                    (1, 2, 1),
+                    (2, 3, 2),
+                    (3, 4, 1),
+                    (4, 5, 2),
+                    (5, 0, 1),
+                    (3, 6, 1),
+                    (6, 7, 2),
+                    (7, 8, 1),
+                    (8, 9, 2),
+                    (9, 4, 1),
+                    (1, 10, 1),
+                    (2, 11, 1),
+                    (5, 12, 1),
+                    (6, 13, 1),
+                    (7, 14, 1),
+                    (8, 15, 1),
+                    (9, 16, 1),
+                ],
+            ),
+            FragmentKind::Indolyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("C", [bond_len + 0.85, 1.07, 0.0]),
+                    ("N", [bond_len + 2.16, 0.65, 0.0]),
+                    ("C", [bond_len + 2.16, -0.73, 0.0]),
+                    ("C", [bond_len + 0.85, -1.14, 0.0]),
+                    ("C", [bond_len + 3.36, -1.44, 0.0]),
+                    ("C", [bond_len + 3.36, -2.83, 0.0]),
+                    ("C", [bond_len + 2.16, -3.53, 0.0]),
+                    ("C", [bond_len + 0.96, -2.83, 0.0]),
+                    ("H", [bond_len + 0.56, 2.11, 0.0]),
+                    ("H", [bond_len + 2.98, 1.24, 0.0]),
+                    ("H", [bond_len + 4.29, -0.90, 0.0]),
+                    ("H", [bond_len + 4.29, -3.37, 0.0]),
+                    ("H", [bond_len + 2.16, -4.61, 0.0]),
+                    ("H", [bond_len + 0.02, -3.37, 0.0]),
+                ],
+                vec![
+                    (0, 1, 2),
+                    (1, 2, 1),
+                    (2, 3, 1),
+                    (3, 4, 2),
+                    (4, 0, 1),
+                    (3, 5, 1),
+                    (5, 6, 2),
+                    (6, 7, 1),
+                    (7, 8, 2),
+                    (8, 4, 1),
+                    (1, 9, 1),
+                    (2, 10, 1),
+                    (5, 11, 1),
+                    (6, 12, 1),
+                    (7, 13, 1),
+                    (8, 14, 1),
+                ],
+            ),
+            FragmentKind::Ammonia => (
+                vec![
+                    ("N", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.38, 0.94, 0.0]),
+                    ("H", [bond_len + 0.38, -0.47, 0.81]),
+                    ("H", [bond_len + 0.38, -0.47, -0.81]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1), (0, 3, 1)],
+            ),
+            FragmentKind::Cp => {
+                let mut atoms = Vec::with_capacity(10);
+                let mut bonds = Vec::with_capacity(10);
+                let r_c = 1.21;
+                let r_h = 2.28;
+                for k in 0..5 {
+                    let th = f64::from(k) * std::f64::consts::TAU / 5.0;
+                    atoms.push(("C", [bond_len, r_c * th.cos(), r_c * th.sin()]));
+                }
+                for k in 0..5 {
+                    let th = f64::from(k) * std::f64::consts::TAU / 5.0;
+                    atoms.push(("H", [bond_len, r_h * th.cos(), r_h * th.sin()]));
+                }
+                for k in 0..5 {
+                    bonds.push((k, (k + 1) % 5, if k % 2 == 0 { 2 } else { 1 }));
+                    bonds.push((k, k + 5, 1));
+                }
+                (atoms, bonds)
+            }
+            FragmentKind::PMe3 => {
+                let mut atoms = vec![("P", [bond_len, 0.0, 0.0])];
+                let mut bonds = Vec::new();
+                for k in 0..3 {
+                    let th = f64::from(k) * std::f64::consts::TAU / 3.0;
+                    let c_idx = atoms.len();
+                    let cx = bond_len + 0.82;
+                    let cy = 1.65 * th.cos();
+                    let cz = 1.65 * th.sin();
+                    atoms.push(("C", [cx, cy, cz]));
+                    bonds.push((0, c_idx, 1));
+                    for h in 0..3 {
+                        let a = th + f64::from(h) * std::f64::consts::TAU / 3.0;
+                        let h_idx = atoms.len();
+                        atoms.push(("H", [cx + 0.55, cy + 0.88 * a.cos(), cz + 0.88 * a.sin()]));
+                        bonds.push((c_idx, h_idx, 1));
+                    }
+                }
+                (atoms, bonds)
+            }
+            FragmentKind::Bipy => (
+                vec![
+                    ("N", [bond_len, 1.32, 0.0]),
+                    ("C", [bond_len + 0.67, 2.48, 0.0]),
+                    ("C", [bond_len + 2.06, 2.52, 0.0]),
+                    ("C", [bond_len + 2.78, 1.32, 0.0]),
+                    ("C", [bond_len + 2.08, 0.12, 0.0]),
+                    ("C", [bond_len + 0.70, 0.14, 0.0]),
+                    ("N", [bond_len, -1.32, 0.0]),
+                    ("C", [bond_len + 0.67, -2.48, 0.0]),
+                    ("C", [bond_len + 2.06, -2.52, 0.0]),
+                    ("C", [bond_len + 2.78, -1.32, 0.0]),
+                    ("C", [bond_len + 2.08, -0.12, 0.0]),
+                    ("C", [bond_len + 0.70, -0.14, 0.0]),
+                ],
+                vec![
+                    (0, 1, 2),
+                    (1, 2, 1),
+                    (2, 3, 2),
+                    (3, 4, 1),
+                    (4, 5, 2),
+                    (5, 0, 1),
+                    (6, 7, 2),
+                    (7, 8, 1),
+                    (8, 9, 2),
+                    (9, 10, 1),
+                    (10, 11, 2),
+                    (11, 6, 1),
+                    (5, 11, 1),
+                ],
+            ),
+        };
+
+        let base_idx = self.atoms.len();
+        for (i, (sym, loc)) in local_atoms.into_iter().enumerate() {
+            let attach_parent = if i == 0 { parent_idx } else { None };
+            self.add_atom(sym, to_world(loc), attach_parent);
+        }
+        for (a, b, order) in local_bonds {
+            self.set_bond_order(base_idx + a, base_idx + b, order);
+        }
+        // When placed freely in empty space (no parent atom), cap the attachment valence with H
+        // so the user gets a complete neutral molecule.
+        if parent_idx.is_none()
+            && !matches!(
+                kind,
+                FragmentKind::Carbonyl
+                    | FragmentKind::Water
+                    | FragmentKind::Ammonia
+                    | FragmentKind::Cp
+                    | FragmentKind::PMe3
+                    | FragmentKind::Bipy
+            )
+            && let Some(root) = self.atoms.get(base_idx).cloned()
+        {
+            let h_len = Self::ideal_attach_distance(&root.element, "H", 1);
+            let cap_pos = add3(root.xyz, scale3(dir, -h_len));
+            self.add_atom("H", cap_pos, Some(base_idx));
+        }
+        base_idx
+    }
+
+    pub(in super::super) fn add_hydrogens(&mut self) -> usize {
+        self.display_formula = None;
+        let orig_len = self.atoms.len();
+        let mut added = 0usize;
+        for i in 0..orig_len {
+            let Some(atom) = self.atoms.get(i).cloned() else {
+                continue;
+            };
+            let target_valence: i32 = match atom.element.as_str() {
+                "C" | "Si" => 4,
+                "N" | "P" => 3,
+                "O" | "S" => 2,
+                "B" => 3,
+                _ => continue,
+            };
+            let bond_order_sum = self.bond_order_sum(i);
+            let missing = (target_valence - bond_order_sum).max(0) as usize;
+            if missing == 0 {
+                continue;
+            }
+            let neighbor_dirs: Vec<[f64; 3]> = self
+                .bonds
+                .iter()
+                .filter_map(|b| {
+                    let other = if b.a == i {
+                        b.b
+                    } else if b.b == i {
+                        b.a
+                    } else {
+                        return None;
+                    };
+                    let other_pos = self.atoms.get(other)?.xyz;
+                    let d = sub3(other_pos, atom.xyz);
+                    let l = len3(d);
+                    (l > 1e-6).then(|| scale3(d, 1.0 / l))
+                })
+                .collect();
+            let bond_len = match atom.element.as_str() {
+                "O" => 0.97,
+                "N" => 1.01,
+                "S" => 1.34,
+                "Si" => 1.48,
+                _ => 1.09,
+            };
+            let dirs = open_directions(&neighbor_dirs, missing);
+            for dir in dirs {
+                let pos = add3(atom.xyz, scale3(dir, bond_len));
+                self.add_atom("H", pos, Some(i));
+                added += 1;
+            }
+        }
+        added
+    }
+
+    pub(in super::super) fn remove_hydrogens(&mut self) -> usize {
+        let h_indices: Vec<usize> = self
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| (a.element == "H").then_some(i))
+            .collect();
+        let count = h_indices.len();
+        self.delete_atoms(&h_indices);
+        count
+    }
+}
+
+fn open_directions(existing: &[[f64; 3]], count: usize) -> Vec<[f64; 3]> {
+    let mut dirs = existing.to_vec();
+    let candidates: [[f64; 3]; 14] = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+        [0.577, 0.577, 0.577],
+        [-0.577, 0.577, 0.577],
+        [0.577, -0.577, 0.577],
+        [0.577, 0.577, -0.577],
+        [-0.577, -0.577, 0.577],
+        [-0.577, 0.577, -0.577],
+        [0.577, -0.577, -0.577],
+        [-0.577, -0.577, -0.577],
+    ];
+    let mut chosen = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut best = [0.0, 0.0, 1.0];
+        let mut best_score = f64::NEG_INFINITY;
+        for cand in candidates {
+            let l = len3(cand);
+            let unit = scale3(cand, 1.0 / l);
+            let min_angle_score = if dirs.is_empty() {
+                1.0
+            } else {
+                dirs.iter()
+                    .map(|d| -dot3(unit, *d))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            if min_angle_score > best_score {
+                best_score = min_angle_score;
+                best = unit;
+            }
+        }
+        dirs.push(best);
+        chosen.push(best);
+    }
+    chosen
+}

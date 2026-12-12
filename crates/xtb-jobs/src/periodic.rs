@@ -1,0 +1,811 @@
+//! Native worker-backed periodic drivers on one persistent worker session:
+//! variable-cell "Cell + ions" relaxation from the analytical MLIP stress, and
+//! NVT Langevin (BAOAB) molecular dynamics for molecules and crystals.
+
+use crate::Failure;
+use crate::run::{Job, canceled, job_open, open_valence, worker_failure};
+use reshiki_qcdata::{ANGSTROM_PER_BOHR, HARTREE_TO_EV};
+use reshiki_xtb_worker::{
+    client::{Cancel, Error, Limits, Session},
+    protocol::{Compute, Engine, Units},
+};
+use std::path::Path;
+
+type Mat3 = [[f64; 3]; 3];
+
+/// eV/Å³ → GPa.
+const GPA_PER_EV_PER_ANG3: f64 = 160.217_663_4;
+/// 1 eV/(Å·amu) in Å/fs² (equivalently 1 eV/amu in Å²/fs²).
+const ACCEL_PER_EV_ANG_AMU: f64 = 9.648_533_212e-3;
+const BOLTZMANN_EV_PER_K: f64 = 8.617_333_262e-5;
+
+#[derive(Debug, Clone, Copy)]
+pub struct CellOptOptions {
+    /// Relax only the in-plane strain (`xx`, `yy`, `xy`) so the vacuum axis is kept.
+    pub is_slab: bool,
+    pub fmax_ev_per_ang: f64,
+    pub smax_gpa: f64,
+    pub max_steps: usize,
+}
+
+impl Default for CellOptOptions {
+    fn default() -> Self {
+        Self {
+            is_slab: false,
+            fmax_ev_per_ang: 0.05,
+            smax_gpa: 0.1,
+            max_steps: 300,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CellOptFrame {
+    pub step: usize,
+    pub energy_ev: f64,
+    pub delta_e_ev: f64,
+    /// Largest force norm on a free atom.
+    pub fmax_ev_per_ang: f64,
+    /// `-tr(σ)/3`, positive under compression.
+    pub pressure_gpa: f64,
+    /// Largest `|σ_αβ|` over the relaxed strain components.
+    pub stress_max_gpa: f64,
+    pub positions_ang: Vec<[f64; 3]>,
+    pub cell_ang: Mat3,
+    pub forces_ev_per_ang: Vec<[f64; 3]>,
+}
+
+#[derive(Debug)]
+pub struct CellOptReport {
+    pub engine: Engine,
+    pub backend_label: String,
+    pub converged: bool,
+    pub frames: Vec<CellOptFrame>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MdOptions {
+    pub temperature_k: f64,
+    pub timestep_fs: f64,
+    /// Langevin friction γ; 0 gives plain velocity-Verlet NVE.
+    pub friction_per_fs: f64,
+    pub steps: usize,
+    pub seed: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct MdFrame {
+    pub step: usize,
+    pub time_fs: f64,
+    pub potential_ev: f64,
+    pub kinetic_ev: f64,
+    pub temperature_k: f64,
+    pub fmax_ev_per_ang: f64,
+    /// Periodic systems only: virial plus kinetic pressure.
+    pub pressure_gpa: Option<f64>,
+    pub positions_ang: Vec<[f64; 3]>,
+    pub forces_ev_per_ang: Vec<[f64; 3]>,
+}
+
+#[derive(Debug)]
+pub struct MdReport {
+    pub engine: Engine,
+    pub backend_label: String,
+    pub frames: Vec<MdFrame>,
+}
+
+/// One evaluation in eV and Å.
+struct Point {
+    energy_ev: f64,
+    forces_ev_per_ang: Vec<[f64; 3]>,
+    stress_gpa: Option<Mat3>,
+}
+
+/// Relax atoms and lattice of the periodic ML Potential `job` (its `mlip.cell_ang`).
+pub fn run_cell_opt(
+    executable: &Path,
+    job: Job,
+    opts: CellOptOptions,
+    cancel: &Cancel,
+    mut on_frame: impl FnMut(&CellOptFrame),
+) -> Result<CellOptReport, Failure> {
+    let cell = job.mlip.as_ref().and_then(|m| m.cell_ang).ok_or_else(|| {
+        Failure::Other("Cell + ions relaxation needs a periodic ML Potential cell".into())
+    })?;
+    check_fixed(&job)?;
+    let (mut session, engine, mut backend_label) = start(executable, &job, cancel)?;
+    let (converged, frames) = cell_opt(
+        job.positions.clone(),
+        cell,
+        &job.fixed,
+        &opts,
+        cancel,
+        &mut on_frame,
+        |positions, cell| {
+            evaluate(
+                &mut session,
+                &mut backend_label,
+                positions,
+                Some(cell),
+                cancel,
+            )
+        },
+    )?;
+    let _ = session.close(cancel);
+    Ok(CellOptReport {
+        engine,
+        backend_label,
+        converged,
+        frames,
+    })
+}
+
+/// Langevin NVT dynamics of `job`, periodic when `job.mlip.cell_ang` is set.
+pub fn run_nvt_md(
+    executable: &Path,
+    job: Job,
+    opts: MdOptions,
+    cancel: &Cancel,
+    mut on_frame: impl FnMut(&MdFrame),
+) -> Result<MdReport, Failure> {
+    check_fixed(&job)?;
+    let masses = masses(&job)?;
+    let cell = job.mlip.as_ref().and_then(|m| m.cell_ang);
+    let (mut session, engine, mut backend_label) = start(executable, &job, cancel)?;
+    let frames = nvt_md(
+        &masses,
+        job.positions.clone(),
+        cell,
+        &job.fixed,
+        &opts,
+        cancel,
+        &mut on_frame,
+        |positions| evaluate(&mut session, &mut backend_label, positions, None, cancel),
+    )?;
+    let _ = session.close(cancel);
+    Ok(MdReport {
+        engine,
+        backend_label,
+        frames,
+    })
+}
+
+fn start(
+    executable: &Path,
+    job: &Job,
+    cancel: &Cancel,
+) -> Result<(Session, Engine, String), Failure> {
+    let limits = Limits::default();
+    let (mut session, hello) =
+        Session::start(executable, limits, cancel).map_err(worker_failure)?;
+    let engine = hello
+        .engine
+        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+    let mut open = job_open(job, limits);
+    let opened = open_valence(executable, limits, &mut session, &mut open, cancel)
+        .map_err(worker_failure)?;
+    Ok((session, engine, opened.numerics))
+}
+
+fn evaluate(
+    session: &mut Session,
+    backend_label: &mut String,
+    positions: &[[f64; 3]],
+    cell_ang: Option<Mat3>,
+    cancel: &Cancel,
+) -> Result<Point, Failure> {
+    let request = Compute {
+        positions: Some(positions.to_vec()),
+        units: Units::Angstrom,
+        gradient: true,
+        cell_ang,
+        ..Compute::default()
+    };
+    let computed = session.compute(&request, cancel).map_err(worker_failure)?;
+    computed.backend_label().clone_into(backend_label);
+    let gradient = computed
+        .gradient
+        .ok_or_else(|| Failure::Other("the worker returned no gradient".into()))?;
+    let to_force = -HARTREE_TO_EV / ANGSTROM_PER_BOHR;
+    Ok(Point {
+        energy_ev: computed.energy * HARTREE_TO_EV,
+        forces_ev_per_ang: gradient.iter().map(|g| g.map(|x| x * to_force)).collect(),
+        stress_gpa: computed.stress_gpa,
+    })
+}
+
+fn check_fixed(job: &Job) -> Result<(), Failure> {
+    if job.fixed.iter().any(|&i| i >= job.numbers.len()) {
+        return Err(Failure::Other("a fixed atom index is out of range".into()));
+    }
+    Ok(())
+}
+
+fn masses(job: &Job) -> Result<Vec<f64>, Failure> {
+    let masses = match &job.masses {
+        Some(masses) if masses.len() == job.numbers.len() => masses.clone(),
+        Some(_) => return Err(Failure::Other("expected one mass per atom".into())),
+        None => job
+            .numbers
+            .iter()
+            .map(|&z| {
+                reshiki_model::chemistry::ELEMENTS
+                    .get(usize::from(z))
+                    .map_or(0.0, |element| element.average_mass_amu())
+            })
+            .collect(),
+    };
+    if masses.iter().any(|m| !m.is_finite() || *m <= 0.0) {
+        return Err(Failure::Other(
+            "molecular dynamics needs a positive mass for every atom".into(),
+        ));
+    }
+    Ok(masses)
+}
+
+// ---------------------------------------------------------------- Cell + ions
+
+/// Largest strain component change per step.
+const MAX_STRAIN_STEP: f64 = 0.025;
+/// Largest atomic displacement per step (Å).
+const MAX_ATOM_STEP: f64 = 0.2;
+/// Consecutive rejected trial steps before giving up unconverged.
+const MAX_REJECTIONS: usize = 12;
+/// The volume stays within this factor of the input volume.
+const MAX_VOLUME_RATIO: f64 = 2.0;
+/// Strain components a slab may relax: in-plane `xx`, `yy`, `xy`.
+const SLAB_MASK: [[bool; 3]; 3] = [[true, true, false], [true, true, false], [false; 3]];
+
+/// FIRE (Bitzek et al., PRL 97, 170201) on generalized coordinates.
+struct Fire {
+    velocity: Vec<f64>,
+    dt: f64,
+    alpha: f64,
+    positive: usize,
+}
+
+impl Fire {
+    const DT_START: f64 = 0.1;
+    const DT_MAX: f64 = 1.0;
+    const ALPHA_START: f64 = 0.1;
+    const N_MIN: usize = 5;
+
+    fn new(len: usize) -> Self {
+        Self {
+            velocity: vec![0.0; len],
+            dt: Self::DT_START,
+            alpha: Self::ALPHA_START,
+            positive: 0,
+        }
+    }
+
+    /// The displacement for generalized `force`.
+    fn step(&mut self, force: &[f64]) -> Vec<f64> {
+        let power: f64 = force.iter().zip(&self.velocity).map(|(f, v)| f * v).sum();
+        if power > 0.0 {
+            let v_norm = norm(&self.velocity);
+            let f_norm = norm(force);
+            if f_norm > 0.0 {
+                for (v, f) in self.velocity.iter_mut().zip(force) {
+                    *v = (1.0 - self.alpha) * *v + self.alpha * v_norm * f / f_norm;
+                }
+            }
+            if self.positive > Self::N_MIN {
+                self.dt = (self.dt * 1.1).min(Self::DT_MAX);
+                self.alpha *= 0.99;
+            }
+            self.positive += 1;
+        } else if power < 0.0 {
+            self.reset();
+        }
+        for (v, f) in self.velocity.iter_mut().zip(force) {
+            *v += self.dt * f;
+        }
+        self.velocity.iter().map(|v| v * self.dt).collect()
+    }
+
+    /// Stop and shorten the step after an overshoot.
+    fn reset(&mut self) {
+        self.velocity.fill(0.0);
+        self.alpha = Self::ALPHA_START;
+        self.dt *= 0.5;
+        self.positive = 0;
+    }
+}
+
+/// Variable-cell FIRE: atoms move in Cartesian space while the lattice takes a
+/// homogeneous deformation `D` (`cell ← cell·(I+D)`, atoms follow affinely),
+/// driven by the generalized strain force `-V·σ` scaled by the atom count as in
+/// ASE's `UnitCellFilter`. Fixed atoms only follow the strain, so they keep their
+/// fractional coordinates. Slabs relax symmetric in-plane strain while keeping
+/// `c` and slab-normal heights fixed, even when `c` is oblique.
+fn cell_opt(
+    mut positions: Vec<[f64; 3]>,
+    mut cell: Mat3,
+    fixed: &[usize],
+    opts: &CellOptOptions,
+    cancel: &Cancel,
+    on_frame: &mut impl FnMut(&CellOptFrame),
+    mut evaluate: impl FnMut(&[[f64; 3]], Mat3) -> Result<Point, Failure>,
+) -> Result<(bool, Vec<CellOptFrame>), Failure> {
+    if !(opts.fmax_ev_per_ang > 0.0 && opts.smax_gpa > 0.0)
+        || !opts.fmax_ev_per_ang.is_finite()
+        || !opts.smax_gpa.is_finite()
+    {
+        return Err(Failure::Other(
+            "Cell + ions needs positive force and stress thresholds".into(),
+        ));
+    }
+    let n = positions.len();
+    let free: Vec<bool> = (0..n).map(|i| !fixed.contains(&i)).collect();
+    let mask = if opts.is_slab {
+        SLAB_MASK
+    } else {
+        [[true; 3]; 3]
+    };
+    let slab_basis = if opts.is_slab {
+        Some(slab_frame(cell)?)
+    } else {
+        None
+    };
+    let input_volume = volume(cell);
+    let scale = n.max(1) as f64;
+    // Uphill tolerance of a trial step; far above periodic-MLIP neighbour-list noise.
+    let uphill = (2e-3 * n as f64).max(0.02);
+
+    let mut point = evaluate(&positions, cell)?;
+    let mut stress = point_stress(&point)?;
+    let first = cell_frame(
+        0,
+        &point,
+        stress,
+        0.0,
+        &positions,
+        cell,
+        &free,
+        &mask,
+        slab_basis.as_ref(),
+    );
+    on_frame(&first);
+    let mut frames = vec![first];
+    let mut fire = Fire::new(3 * n + 9);
+    let mut rejections = 0;
+    loop {
+        let last = frames.last().expect("the input frame");
+        if last.fmax_ev_per_ang <= opts.fmax_ev_per_ang && last.stress_max_gpa <= opts.smax_gpa {
+            return Ok((true, frames));
+        }
+        if last.step >= opts.max_steps || rejections > MAX_REJECTIONS {
+            return Ok((false, frames));
+        }
+        if cancel.is_cancelled() {
+            return Err(canceled());
+        }
+
+        let cell_volume = volume(cell);
+        let stress_frame = match &slab_basis {
+            Some(frame) => slab_stress(frame, &stress),
+            None => stress,
+        };
+        let mut force: Vec<f64> = (0..n)
+            .flat_map(|i| {
+                if free[i] {
+                    point.forces_ev_per_ang[i]
+                } else {
+                    [0.0; 3]
+                }
+            })
+            .collect();
+        for a in 0..3 {
+            for b in 0..3 {
+                force.push(if mask[a][b] {
+                    -cell_volume * stress_frame[a][b] / GPA_PER_EV_PER_ANG3 / scale
+                } else {
+                    0.0
+                });
+            }
+        }
+        let step = fire.step(&force);
+        let (atoms, strain) = step.split_at(3 * n);
+        let atoms = atoms.as_chunks::<3>().0;
+        let atom_max = atoms.iter().map(|d| norm(d)).fold(0.0_f64, f64::max);
+        let strain_max = strain.iter().fold(0.0_f64, |m, d| m.max(d.abs())) / scale;
+        let shrink = 1.0_f64
+            .min(MAX_ATOM_STEP / atom_max.max(f64::MIN_POSITIVE))
+            .min(MAX_STRAIN_STEP / strain_max.max(f64::MIN_POSITIVE));
+        let local_strain: Mat3 = std::array::from_fn(|a| {
+            std::array::from_fn(|b| {
+                if mask[a][b] {
+                    shrink * strain[3 * a + b] / scale
+                } else {
+                    0.0
+                }
+            })
+        });
+        let cart_strain = match &slab_basis {
+            Some(frame) => slab_deformation(frame, local_strain),
+            None => local_strain,
+        };
+        let deformation: Mat3 = std::array::from_fn(|a| {
+            std::array::from_fn(|b| f64::from(u8::from(a == b)) + cart_strain[a][b])
+        });
+        let trial_cell = if opts.is_slab {
+            [
+                row_mul(&cell[0], &deformation),
+                row_mul(&cell[1], &deformation),
+                cell[2],
+            ]
+        } else {
+            mat_mul(&cell, &deformation)
+        };
+        let trial_positions: Vec<[f64; 3]> = positions
+            .iter()
+            .zip(atoms)
+            .map(|(r, d)| {
+                let moved = [
+                    r[0] + shrink * d[0],
+                    r[1] + shrink * d[1],
+                    r[2] + shrink * d[2],
+                ];
+                row_mul(&moved, &deformation)
+            })
+            .collect();
+        let ratio = volume(trial_cell) / input_volume;
+        let trial = if (1.0 / MAX_VOLUME_RATIO..=MAX_VOLUME_RATIO).contains(&ratio) {
+            Some(evaluate(&trial_positions, trial_cell)?)
+        } else {
+            None
+        };
+        match trial {
+            Some(trial) if trial.energy_ev <= point.energy_ev + uphill => {
+                rejections = 0;
+                stress = point_stress(&trial)?;
+                let delta = trial.energy_ev - point.energy_ev;
+                point = trial;
+                positions = trial_positions;
+                cell = trial_cell;
+                let frame = cell_frame(
+                    last.step + 1,
+                    &point,
+                    stress,
+                    delta,
+                    &positions,
+                    cell,
+                    &free,
+                    &mask,
+                    slab_basis.as_ref(),
+                );
+                on_frame(&frame);
+                frames.push(frame);
+            }
+            _ => {
+                rejections += 1;
+                fire.reset();
+            }
+        }
+    }
+}
+
+fn point_stress(point: &Point) -> Result<Mat3, Failure> {
+    let stress = point.stress_gpa.ok_or_else(|| {
+        Failure::Other(
+            "the worker returned no stress; Cell + ions needs a periodic ML Potential".into(),
+        )
+    })?;
+    if stress.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(Failure::Other(
+            "the worker returned a non-finite stress".into(),
+        ));
+    }
+    Ok(stress)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cell_frame(
+    step: usize,
+    point: &Point,
+    stress: Mat3,
+    delta_e_ev: f64,
+    positions: &[[f64; 3]],
+    cell: Mat3,
+    free: &[bool],
+    mask: &[[bool; 3]; 3],
+    slab_basis: Option<&SlabFrame>,
+) -> CellOptFrame {
+    let stress_eval = match slab_basis {
+        Some(frame) => slab_stress(frame, &stress),
+        None => stress,
+    };
+    let stress_max_gpa = (0..9)
+        .filter(|&k| mask[k / 3][k % 3])
+        .map(|k| stress_eval[k / 3][k % 3].abs())
+        .fold(0.0, f64::max);
+    CellOptFrame {
+        step,
+        energy_ev: point.energy_ev,
+        delta_e_ev,
+        fmax_ev_per_ang: fmax(&point.forces_ev_per_ang, free),
+        pressure_gpa: -(stress[0][0] + stress[1][1] + stress[2][2]) / 3.0,
+        stress_max_gpa,
+        positions_ang: positions.to_vec(),
+        cell_ang: cell,
+        forces_ev_per_ang: point.forces_ev_per_ang.clone(),
+    }
+}
+
+// ---------------------------------------------------------------- NVT MD
+
+/// Deterministic xorshift64* stream with Box–Muller normal deviates.
+struct Rng {
+    state: u64,
+    spare: Option<f64>,
+}
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        // SplitMix64 scrambles the seed into a non-zero xorshift state.
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        Self {
+            state: if z == 0 { 0x9E37_79B9_7F4A_7C15 } else { z },
+            spare: None,
+        }
+    }
+
+    /// Uniform in the open interval (0, 1).
+    fn uniform(&mut self) -> f64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        let bits = x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11;
+        (bits as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    fn gaussian(&mut self) -> f64 {
+        if let Some(spare) = self.spare.take() {
+            return spare;
+        }
+        let radius = (-2.0 * self.uniform().ln()).sqrt();
+        let angle = std::f64::consts::TAU * self.uniform();
+        self.spare = Some(radius * angle.sin());
+        radius * angle.cos()
+    }
+}
+
+/// BAOAB Langevin dynamics (Leimkuhler & Matthews 2013) with velocities in Å/fs.
+#[allow(clippy::too_many_arguments)]
+fn nvt_md(
+    masses: &[f64],
+    mut positions: Vec<[f64; 3]>,
+    cell: Option<Mat3>,
+    fixed: &[usize],
+    opts: &MdOptions,
+    cancel: &Cancel,
+    on_frame: &mut impl FnMut(&MdFrame),
+    mut evaluate: impl FnMut(&[[f64; 3]]) -> Result<Point, Failure>,
+) -> Result<Vec<MdFrame>, Failure> {
+    let valid = |x: f64| x.is_finite() && x >= 0.0;
+    if !valid(opts.temperature_k)
+        || !valid(opts.friction_per_fs)
+        || !(opts.timestep_fs.is_finite() && opts.timestep_fs > 0.0)
+    {
+        return Err(Failure::Other(
+            "molecular dynamics needs a finite temperature, friction and positive time step".into(),
+        ));
+    }
+    let n = positions.len();
+    let free: Vec<bool> = (0..n).map(|i| !fixed.contains(&i)).collect();
+    let n_free = free.iter().filter(|&&f| f).count();
+    let kt = BOLTZMANN_EV_PER_K * opts.temperature_k;
+    // Thermal velocity spread per atom (Å/fs).
+    let sigma: Vec<f64> = masses
+        .iter()
+        .map(|m| (kt * ACCEL_PER_EV_ANG_AMU / m).sqrt())
+        .collect();
+    let mut rng = Rng::new(opts.seed);
+    let mut velocities: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            if free[i] {
+                [0; 3].map(|_| sigma[i] * rng.gaussian())
+            } else {
+                [0.0; 3]
+            }
+        })
+        .collect();
+    let drift_free = fixed.is_empty() && n > 1;
+    if drift_free {
+        let total: f64 = masses.iter().sum();
+        let momentum: [f64; 3] = std::array::from_fn(|k| {
+            velocities
+                .iter()
+                .zip(masses)
+                .map(|(v, m)| v[k] * m)
+                .sum::<f64>()
+                / total
+        });
+        for v in &mut velocities {
+            for k in 0..3 {
+                v[k] -= momentum[k];
+            }
+        }
+    }
+    // Plain NVE conserves the centre-of-mass momentum; Langevin thermalizes it too.
+    let dof = 3 * n_free
+        - if drift_free && opts.friction_per_fs == 0.0 {
+            3
+        } else {
+            0
+        };
+    let dt = opts.timestep_fs;
+    let c1 = (-opts.friction_per_fs * dt).exp();
+    let c2 = (1.0 - c1 * c1).max(0.0).sqrt();
+
+    let mut point = evaluate(&positions)?;
+    let frame = |step: usize, point: &Point, positions: &[[f64; 3]], velocities: &[[f64; 3]]| {
+        let kinetic_ev = velocities
+            .iter()
+            .zip(masses)
+            .map(|(v, m)| 0.5 * m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))
+            .sum::<f64>()
+            / ACCEL_PER_EV_ANG_AMU;
+        let temperature_k = if dof == 0 {
+            0.0
+        } else {
+            2.0 * kinetic_ev / (dof as f64 * BOLTZMANN_EV_PER_K)
+        };
+        let pressure_gpa = cell.zip(point.stress_gpa).map(|(cell, s)| {
+            -(s[0][0] + s[1][1] + s[2][2]) / 3.0
+                + 2.0 * kinetic_ev / (3.0 * volume(cell)) * GPA_PER_EV_PER_ANG3
+        });
+        MdFrame {
+            step,
+            time_fs: step as f64 * dt,
+            potential_ev: point.energy_ev,
+            kinetic_ev,
+            temperature_k,
+            fmax_ev_per_ang: fmax(&point.forces_ev_per_ang, &free),
+            pressure_gpa,
+            positions_ang: positions.to_vec(),
+            forces_ev_per_ang: point.forces_ev_per_ang.clone(),
+        }
+    };
+    let first = frame(0, &point, &positions, &velocities);
+    on_frame(&first);
+    let mut frames = vec![first];
+
+    let kick = |velocities: &mut [[f64; 3]], point: &Point| {
+        for i in (0..n).filter(|&i| free[i]) {
+            let a = ACCEL_PER_EV_ANG_AMU / masses[i];
+            for (v, f) in velocities[i].iter_mut().zip(point.forces_ev_per_ang[i]) {
+                *v += 0.5 * dt * a * f;
+            }
+        }
+    };
+    let drift = |positions: &mut [[f64; 3]], velocities: &[[f64; 3]]| {
+        for i in (0..n).filter(|&i| free[i]) {
+            for k in 0..3 {
+                positions[i][k] += 0.5 * dt * velocities[i][k];
+            }
+        }
+    };
+    for step in 1..=opts.steps {
+        if cancel.is_cancelled() {
+            return Err(canceled());
+        }
+        kick(&mut velocities, &point);
+        drift(&mut positions, &velocities);
+        for i in (0..n).filter(|&i| free[i]) {
+            for v in &mut velocities[i] {
+                *v = c1 * *v + c2 * sigma[i] * rng.gaussian();
+            }
+        }
+        drift(&mut positions, &velocities);
+        point = evaluate(&positions)?;
+        kick(&mut velocities, &point);
+        let frame = frame(step, &point, &positions, &velocities);
+        on_frame(&frame);
+        frames.push(frame);
+    }
+    Ok(frames)
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn norm(v: &[f64]) -> f64 {
+    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+fn fmax(forces: &[[f64; 3]], free: &[bool]) -> f64 {
+    forces
+        .iter()
+        .zip(free)
+        .filter(|(_, free)| **free)
+        .map(|(f, _)| norm(f))
+        .fold(0.0, f64::max)
+}
+
+fn volume(cell: Mat3) -> f64 {
+    let [a, b, c] = cell;
+    (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0]))
+        .abs()
+}
+
+/// Row vector times matrix.
+fn row_mul(r: &[f64; 3], m: &Mat3) -> [f64; 3] {
+    std::array::from_fn(|b| r[0] * m[0][b] + r[1] * m[1][b] + r[2] * m[2][b])
+}
+
+fn mat_mul(a: &Mat3, b: &Mat3) -> Mat3 {
+    a.map(|row| row_mul(&row, b))
+}
+
+fn transpose(m: &Mat3) -> Mat3 {
+    std::array::from_fn(|r| std::array::from_fn(|c| m[c][r]))
+}
+
+struct SlabFrame {
+    /// Orthonormal rows `[e1; e2; n]` with normal `n ∥ a × b`.
+    basis: Mat3,
+    /// In this frame, `c = h·(tilt[0], tilt[1], 1)`.
+    tilt: [f64; 2],
+}
+
+fn slab_frame(cell: Mat3) -> Result<SlabFrame, Failure> {
+    let a = cell[0];
+    let b = cell[1];
+    let la = norm(&a);
+    let n_raw = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let ln = norm(&n_raw);
+    if la <= 1e-12 || ln <= 1e-12 {
+        return Err(Failure::Other("degenerate slab lattice vectors".into()));
+    }
+    let e1 = a.map(|x| x / la);
+    let n = n_raw.map(|x| x / ln);
+    let e2 = [
+        n[1] * e1[2] - n[2] * e1[1],
+        n[2] * e1[0] - n[0] * e1[2],
+        n[0] * e1[1] - n[1] * e1[0],
+    ];
+    let basis = [e1, e2, n];
+    let [u, v, h] = row_mul(&cell[2], &transpose(&basis));
+    if h.abs() <= 1e-12 {
+        return Err(Failure::Other("degenerate slab height".into()));
+    }
+    Ok(SlabFrame {
+        basis,
+        tilt: [u / h, v / h],
+    })
+}
+
+/// Complete the in-plane increment so that `c·D = 0`, then rotate back to Cartesian.
+fn slab_deformation(frame: &SlabFrame, mut d: Mat3) -> Mat3 {
+    let [x, y] = frame.tilt;
+    d[2] = std::array::from_fn(|j| -x * d[0][j] - y * d[1][j]);
+    let r = &frame.basis;
+    mat_mul(&mat_mul(&transpose(r), &d), r)
+}
+
+/// Contract the stress with the third row of `slab_deformation` and symmetrize
+/// the in-plane block because both off-diagonal entries share one shear strain.
+fn slab_stress(frame: &SlabFrame, stress: &Mat3) -> Mat3 {
+    let r = &frame.basis;
+    let mut s = mat_mul(&mat_mul(r, stress), &transpose(r));
+    for (i, &ti) in frame.tilt.iter().enumerate() {
+        for (j, &tj) in frame.tilt.iter().enumerate() {
+            s[i][j] -= 0.5 * (ti * s[2][j] + tj * s[2][i]);
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests;

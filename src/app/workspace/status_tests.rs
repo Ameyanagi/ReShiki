@@ -69,6 +69,7 @@ async fn long_status_keeps_its_full_message_cue_outside_the_clipped_text() {
                         document: Document::default(),
                         source: Some("A long recovered document name.rsk".into()),
                         saved_at: 1792845600,
+                        studio3d_json: None,
                     })
                     .1,
                 ]

@@ -8,7 +8,7 @@
 //! worker session must stay on the thread that started it.
 
 use crate::Failure;
-use crate::run::{self, Event, Job, Report};
+use crate::run::{self, Completed, Event, Job, Report, Run};
 use reshiki_xtb_worker::client::{Cancel, Limits, Session};
 use reshiki_xtb_worker::protocol::Hello;
 use std::path::{Path, PathBuf};
@@ -53,7 +53,17 @@ impl WarmWorker {
 
     /// [`run::run_with_spin`] on the warm worker, starting one when needed. A failed
     /// or cancelled job retires the worker, and so does nearing its CPU-time limit.
-    pub fn run(&mut self, job: Job, cancel: &Cancel, mut on_event: impl FnMut(Event)) -> Outcome {
+    pub fn run(&mut self, job: Job, cancel: &Cancel, on_event: impl FnMut(Event)) -> Outcome {
+        self.execute(job.into(), cancel, on_event)
+            .map(Completed::with_spin)
+    }
+
+    fn execute(
+        &mut self,
+        run: Run,
+        cancel: &Cancel,
+        mut on_event: impl FnMut(Event),
+    ) -> Result<Completed, Failure> {
         let (mut session, hello) = match self.session.take() {
             Some(warm) => warm,
             None => {
@@ -62,14 +72,14 @@ impl WarmWorker {
                     .map_err(run::worker_failure)?
             }
         };
-        let threads = f64::from(job.threads.max(1));
+        let threads = f64::from(run.job.threads.max(1));
         let started = Instant::now();
         let outcome = run::run_on(
             &self.executable,
             self.limits,
             &mut session,
             &hello,
-            job,
+            run,
             cancel,
             &mut on_event,
         );
@@ -89,14 +99,14 @@ impl WarmWorker {
 
 struct Request {
     executable: PathBuf,
-    job: Job,
+    run: Run,
     cancel: Cancel,
     replies: Sender<Reply>,
 }
 
 enum Reply {
     Event(Event),
-    Done(Box<Outcome>),
+    Done(Box<Result<Completed, Failure>>),
 }
 
 /// Set while the host runs a job; a second concurrent job runs on its own worker.
@@ -143,7 +153,7 @@ fn serve(requests: mpsc::Receiver<Request>) {
         }
         let worker = warm.get_or_insert_with(|| WarmWorker::new(&request.executable));
         let replies = request.replies.clone();
-        let outcome = worker.run(request.job, &request.cancel, |event| {
+        let outcome = worker.execute(request.run, &request.cancel, |event| {
             let _ = replies.send(Reply::Event(event));
         });
         drop(clear);
@@ -160,26 +170,37 @@ pub fn run_hosted(
     cancel: &Cancel,
     on_event: &mut impl FnMut(Event),
 ) -> Result<Outcome, Box<Job>> {
+    try_hosted(executable, job.into(), cancel, on_event)
+        .map(|outcome| outcome.map(Completed::with_spin))
+        .map_err(|run| Box::new(run.job))
+}
+
+pub(crate) fn try_hosted(
+    executable: &Path,
+    run: Run,
+    cancel: &Cancel,
+    on_event: &mut impl FnMut(Event),
+) -> Result<Result<Completed, Failure>, Box<Run>> {
     if BUSY
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
-        return Err(Box::new(job));
+        return Err(Box::new(run));
     }
     let Some(host) = host() else {
         BUSY.store(false, Ordering::Release);
-        return Err(Box::new(job));
+        return Err(Box::new(run));
     };
     let (replies, received) = mpsc::channel();
     let request = Request {
         executable: executable.to_owned(),
-        job,
+        run,
         cancel: cancel.clone(),
         replies,
     };
     if let Err(mpsc::SendError(request)) = host.send(request) {
         BUSY.store(false, Ordering::Release);
-        return Err(Box::new(request.job));
+        return Err(Box::new(request.run));
     }
     for reply in received {
         match reply {
@@ -190,4 +211,28 @@ pub fn run_hosted(
     Ok(Err(Failure::crashed(
         "the ML Potential worker host stopped unexpectedly",
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_host_returns_the_whole_studio_run_for_a_dedicated_worker() {
+        assert!(!BUSY.swap(true, Ordering::AcqRel));
+        let _release = ClearBusy;
+        let mut job = run::tests::job();
+        job.method = reshiki_xtb_worker::protocol::Method::Mlip;
+        let run = Run {
+            job,
+            capture_gradients: true,
+        };
+        let Err(returned) = try_hosted(Path::new("unused"), run, &Cancel::default(), &mut |_| {
+            panic!("the busy host must not emit events")
+        }) else {
+            panic!("the busy host accepted a second job");
+        };
+        assert!(returned.capture_gradients);
+        assert_eq!(returned.job.numbers, [8, 1, 1]);
+    }
 }
