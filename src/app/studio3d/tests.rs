@@ -107,6 +107,65 @@ fn mlip_worker_protocol_validates_frames_and_excludes_frozen_forces() {
     assert!(err.contains("degenerate cell_angstrom"));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mlip_worker_preserves_fixed_cells_and_molecular_boundaries() {
+    let mut s = Structure::preset(Preset::NaCl);
+    s.atoms.truncate(1);
+    let mut echoed = s.cell.unwrap().vectors;
+    echoed[0][0] += 1e-7;
+    let mut frame = serde_json::json!({
+        "energy_ev": 0, "positions_angstrom": [s.atoms[0].xyz],
+        "forces_ev_per_angstrom": [[0,0,0]], "cell_angstrom": echoed
+    });
+    let mut cfg = ComputeConfig::default();
+    let res = super::compute::parse_worker_output(&s, &cfg, &frame.to_string()).unwrap();
+    assert_eq!(res.frames[0].cell, s.cell);
+    assert!(res.converged);
+
+    frame["cell_angstrom"][1][0] = serde_json::json!(0.1);
+    for task in [
+        ComputeTask::SinglePoint,
+        ComputeTask::GeometryOpt,
+        ComputeTask::MolecularDynamics,
+    ] {
+        cfg.task = task;
+        let err = super::compute::parse_worker_output(&s, &cfg, &frame.to_string()).unwrap_err();
+        assert!(err.contains("fixed cell"), "{task:?}: {err}");
+    }
+    s.cell = None;
+    let err = super::compute::parse_worker_output(&s, &cfg, &frame.to_string()).unwrap_err();
+    assert!(err.contains("unexpected cell_angstrom"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mlip_worker_cell_relaxation_requires_each_cell_and_final_confirmation() {
+    let mut s = Structure::preset(Preset::NaCl);
+    s.atoms.truncate(1);
+    let cfg = ComputeConfig {
+        task: ComputeTask::CellOpt,
+        ..ComputeConfig::default()
+    };
+    let parse = |lines: &str| super::compute::parse_worker_output(&s, &cfg, lines);
+    let mut frame = serde_json::json!({
+        "energy_ev": 0, "positions_angstrom": [s.atoms[0].xyz], "forces_ev_per_angstrom": [[0,0,0]]
+    });
+    let missing = frame.to_string();
+    let relaxed = [[5., 0., 0.], [0., 5., 0.], [0., 0., 5.]];
+    frame["cell_angstrom"] = serde_json::json!(relaxed);
+    let unconfirmed = frame.to_string();
+    frame["converged"] = serde_json::json!(true);
+    let err = parse(&format!("{missing}\n{frame}")).unwrap_err();
+    assert!(err.contains("missing cell_angstrom"));
+    assert!(!parse(&format!("{frame}\n{unconfirmed}")).unwrap().converged);
+    let res = parse(&frame.to_string()).unwrap();
+    assert_eq!(res.frames[0].cell.unwrap().vectors, relaxed);
+    assert!(res.converged);
+    frame["forces_ev_per_angstrom"][0][0] = serde_json::json!(1.0);
+    assert!(!parse(&frame.to_string()).unwrap().converged);
+}
+
 #[cfg(unix)]
 #[test]
 fn external_worker_reads_the_request_and_can_be_canceled() {
@@ -126,11 +185,11 @@ print(json.dumps({'energy_ev': -10, 'positions_angstrom': req['positions_angstro
         worker_cmd: script.into(),
         ..ComputeConfig::default()
     };
-    let res = super::compute::try_run_stdio_worker_cancellable(&s, &cfg, None).unwrap();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let res = super::compute::try_run_stdio_worker_cancellable(&s, &cfg, &cancel).unwrap();
     assert_eq!(res.frames[0].fmax_ev_a, Some(0.));
 
     // Cooperative cancellation must terminate a sleeping worker promptly.
-    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancel_trigger = cancel.clone();
     cfg.worker_cmd = "/usr/bin/python3 -c \"import time; time.sleep(10)\"".into();
     let t0 = std::time::Instant::now();
@@ -138,7 +197,7 @@ print(json.dumps({'energy_ev': -10, 'positions_angstrom': req['positions_angstro
         std::thread::sleep(std::time::Duration::from_millis(80));
         cancel_trigger.store(true, std::sync::atomic::Ordering::Relaxed);
     });
-    let cancel_err = super::compute::try_run_stdio_worker_cancellable(&s, &cfg, Some(cancel))
+    let cancel_err = super::compute::try_run_stdio_worker_cancellable(&s, &cfg, &cancel)
         .expect_err("canceled worker must terminate");
     assert!(cancel_err.contains("canceled"));
     assert!(t0.elapsed() < std::time::Duration::from_secs(2));
@@ -888,7 +947,7 @@ fn preset_and_unnormalized_bonds_can_be_edited_and_removed() {
     assert_eq!(caff.bonds.len(), 24, "removing bond (5, 0) must delete it");
 
     // Even if a raw unnormalized bond (5, 0) is present, both methods must match it.
-    caff.bonds.push(super::Bond3 {
+    caff.bonds.push(super::structure::Bond3 {
         a: 5,
         b: 0,
         order: 1,
@@ -2679,4 +2738,23 @@ fn constrained_opt_and_scan_honor_selected_forcefield_family() {
         (held - 1.15).abs() < 1e-6,
         "Frozen O-H bond must stay at 1.15 Å, got {held:.6}"
     );
+}
+
+#[test]
+fn reloading_the_same_preset_preserves_the_dirty_tab() {
+    use super::Action;
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let edited_id = app.tab.id;
+    app.tab.studio3d.as_mut().unwrap().selection = vec![0];
+    let _ = app.studio3d_action(Action::NudgeSelected([0.2, 0., 0.]));
+    let edited = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz;
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    assert_ne!(app.tab.id, edited_id);
+    assert!(!app.tab.studio3d.as_ref().unwrap().is_dirty());
+    app.select_tab(app.tab_index(edited_id).unwrap());
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(studio.is_dirty());
+    assert_eq!(studio.structure.atoms[0].xyz, edited);
 }

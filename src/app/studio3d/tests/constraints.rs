@@ -107,7 +107,8 @@ fn worker_rejects_frozen_optimization_before_launch_but_allows_single_points() {
         .unwrap();
     assert!(reason.contains("frozen internal coordinates"));
     assert_eq!(
-        compute::try_run_stdio_worker_cancellable(&structure, &config, None).unwrap_err(),
+        compute::try_run_stdio_worker_cancellable(&structure, &config, &Default::default())
+            .unwrap_err(),
         reason
     );
     assert!(

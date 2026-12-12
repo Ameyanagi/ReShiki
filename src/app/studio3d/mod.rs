@@ -22,7 +22,7 @@ use reshiki::qc_input::Job as QcJob;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use structure::{
-    AdsorbateKind, AdsorbateSite, Bond3, CoordMoveMode, ElementGeometry, ElementPlacement,
+    AdsorbateKind, AdsorbateSite, CoordMoveMode, ElementGeometry, ElementPlacement,
     FragmentCategory, FragmentKind, Lattice, Preset, SmartSelectKind, SolventKind, Structure, add3,
 };
 use viewport::{Camera3d, LabelMode, RenderStyle, Tool, ViewportEvent};
@@ -344,9 +344,17 @@ struct Origin {
     source_atom_ids: Vec<Option<u64>>,
     /// Maps each `Model3d` frame atom slot `k` to its Studio atom index `model_frame_order[k]`.
     model_frame_order: Vec<usize>,
-    original_atom_count: usize,
-    original_elements: Vec<String>,
-    _original_bonds: Vec<Bond3>,
+    original_nuclei: Vec<(String, Option<u16>)>,
+}
+
+impl Origin {
+    fn nuclei(structure: &Structure) -> Vec<(String, Option<u16>)> {
+        structure
+            .atoms
+            .iter()
+            .map(|a| (a.element.clone(), a.isotope))
+            .collect()
+    }
 }
 
 pub(super) struct Studio {
@@ -1442,11 +1450,7 @@ impl App {
             }
             Action::LoadPreset(preset) => {
                 // Protect unsaved edits by opening a new preset in a fresh 3D tab when dirty.
-                let should_open_new_tab = self
-                    .tab
-                    .studio3d
-                    .as_ref()
-                    .is_some_and(|s| s.is_dirty() && s.active_preset != Some(preset));
+                let should_open_new_tab = self.tab.studio3d.as_ref().is_some_and(|s| s.is_dirty());
                 if should_open_new_tab {
                     let s = Structure::preset(preset);
                     let rep = if preset.is_periodic() {
@@ -1675,9 +1679,7 @@ impl App {
                     model: Some(idx),
                     source_atom_ids,
                     model_frame_order: (0..s.atoms.len()).collect(),
-                    original_atom_count: s.atoms.len(),
-                    original_elements: s.atoms.iter().map(|a| a.element.clone()).collect(),
-                    _original_bonds: s.bonds.clone(),
+                    original_nuclei: Origin::nuclei(&s),
                 });
                 s
             } else if !self.tab.selected.is_empty()
@@ -1689,9 +1691,7 @@ impl App {
                     model: None,
                     source_atom_ids: s.atoms.iter().map(|a| a.source).collect(),
                     model_frame_order: (0..s.atoms.len()).collect(),
-                    original_atom_count: s.atoms.len(),
-                    original_elements: s.atoms.iter().map(|a| a.element.clone()).collect(),
-                    _original_bonds: s.bonds.clone(),
+                    original_nuclei: Origin::nuclei(&s),
                 });
                 s
             } else {
@@ -1742,12 +1742,10 @@ impl App {
                 && self.tab.file_epoch == orig.file_epoch
                 && orig.model.is_some()
                 && !orig.source_atom_ids.is_empty()
-                && structure.atoms.len() == orig.original_atom_count
-                && structure
-                    .atoms
-                    .iter()
-                    .map(|a| a.element.as_str())
-                    .eq(orig.original_elements.iter().map(String::as_str));
+                // Drawing reconciliation removes imported geometry after an
+                // isotope change. Preserve it and insert the new isotopologue.
+                && structure.atoms.iter().map(|a| (&a.element, a.isotope))
+                    .eq(orig.original_nuclei.iter().map(|(element, mass)| (element, *mass)));
             if !basic_match {
                 return None;
             }
@@ -1971,6 +1969,7 @@ impl App {
             let is_implicit_h = !is_periodic
                 && atom.element == "H"
                 && atom.charge == 0
+                && atom.isotope.is_none()
                 && structure.bonds.iter().any(|b| {
                     let other = if b.a == i {
                         Some(b.b)
@@ -1991,6 +1990,7 @@ impl App {
             let id = self.tab.doc.add_atom(&atom.element, p2d);
             if let Some(a) = self.tab.doc.atom_mut(id) {
                 a.charge = i32::from(atom.charge);
+                a.isotope = u32::from(atom.isotope.unwrap_or(0));
             }
             placed.push(Placed {
                 id,
@@ -2089,9 +2089,7 @@ impl App {
                 model: Some(inserted_model_idx),
                 source_atom_ids,
                 model_frame_order,
-                original_atom_count: structure.atoms.len(),
-                original_elements: structure.atoms.iter().map(|a| a.element.clone()).collect(),
-                _original_bonds: structure.bonds.clone(),
+                original_nuclei: Origin::nuclei(&structure),
             });
         }
 
@@ -2609,11 +2607,7 @@ impl App {
                         }
                     }
                 } else if use_worker {
-                    compute::try_run_stdio_worker_cancellable(
-                        &structure,
-                        &config,
-                        Some(cancel_flag),
-                    )
+                    compute::try_run_stdio_worker_cancellable(&structure, &config, &cancel_flag)
                 } else {
                     compute::run_local_calculation_cancellable(
                         &structure,

@@ -786,7 +786,7 @@ pub(super) fn resolve_worker_exe(cmd: &str) -> Option<(String, Vec<String>)> {
 pub(super) fn try_run_stdio_worker_cancellable(
     original: &Structure,
     config: &ComputeConfig,
-    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<ComputeResult, String> {
     use std::io::{Read as _, Write as _};
     use std::process::{Command, Stdio};
@@ -848,7 +848,7 @@ pub(super) fn try_run_stdio_worker_cancellable(
     let started = Instant::now();
     let timeout = Duration::from_secs(120);
     let status = loop {
-        if cancel.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
+        if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
             return Err("Worker run canceled".into());
@@ -943,6 +943,9 @@ pub(super) fn parse_worker_output(
         }
 
         let cell = if let Some(vectors) = wf.cell_angstrom {
+            let input = original.cell.ok_or_else(|| {
+                format!("Frame {frame_idx}: unexpected cell_angstrom for a molecule")
+            })?;
             if !vectors.iter().all(|v| v.iter().all(|c| c.is_finite())) {
                 return Err(format!("Frame {frame_idx}: non-finite cell_angstrom"));
             }
@@ -953,7 +956,26 @@ pub(super) fn parse_worker_output(
                     lat.volume()
                 ));
             }
-            Some(lat)
+            if config.task == ComputeTask::CellOpt {
+                Some(lat)
+            } else {
+                // Allow decimal rounding of an echoed cell, but keep the exact input.
+                if vectors
+                    .iter()
+                    .flatten()
+                    .zip(input.vectors.iter().flatten())
+                    .any(|(a, b)| (a - b).abs() > 1e-6)
+                {
+                    return Err(format!(
+                        "Frame {frame_idx}: worker changed the fixed cell_angstrom"
+                    ));
+                }
+                Some(input)
+            }
+        } else if config.task == ComputeTask::CellOpt {
+            return Err(format!(
+                "Frame {frame_idx}: missing cell_angstrom for cell relaxation"
+            ));
         } else {
             original.cell
         };
@@ -1003,9 +1025,9 @@ pub(super) fn parse_worker_output(
     }
     let final_fmax = frames.last().and_then(|f| f.fmax_ev_a).unwrap_or(0.0);
     let converged = match config.task {
-        ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
-            last_converged.unwrap_or(true) && final_fmax <= fmax_target
-        }
+        // Only the worker can confirm stress convergence for a variable cell.
+        ComputeTask::CellOpt => last_converged == Some(true) && final_fmax <= fmax_target,
+        ComputeTask::GeometryOpt => last_converged.unwrap_or(true) && final_fmax <= fmax_target,
         ComputeTask::SinglePoint | ComputeTask::MolecularDynamics | ComputeTask::Frequencies => {
             last_converged.unwrap_or(true)
         }
@@ -1462,7 +1484,7 @@ pub(super) fn run_clean_cascade_cancellable(
             steps_input: max_steps.to_string(),
             ..config.clone()
         };
-        match try_run_stdio_worker_cancellable(structure, &ext_cfg, None) {
+        match try_run_stdio_worker_cancellable(structure, &ext_cfg, cancel_flag) {
             Ok(res) => match validate_clean_result(structure, &res, max_jump_ang) {
                 Ok((coords, delta_e_ev)) => {
                     return Ok(CleanOutcome {

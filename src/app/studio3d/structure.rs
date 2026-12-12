@@ -36,6 +36,10 @@ pub(super) struct Atom3 {
     pub isotope: Option<u16>,
 }
 
+fn drawing_isotope(atom: &reshiki::document::Atom) -> Option<u16> {
+    u16::try_from(atom.isotope).ok().filter(|&mass| mass != 0)
+}
+
 /// Internal coordinate freeze or 1D relaxed PES scan (Gaussian ModRedundant / ORCA Scan / ASE).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct InternalConstraint {
@@ -1056,7 +1060,7 @@ impl Structure {
                 label,
                 frozen: false,
                 magmom: 0.0,
-                isotope: None,
+                isotope: source.and_then(|id| doc.atom(id)).and_then(drawing_isotope),
             });
         }
 
@@ -1167,7 +1171,7 @@ impl Structure {
                 label: String::new(),
                 frozen: false,
                 magmom: 0.0,
-                isotope: None,
+                isotope: drawing_isotope(atom),
             });
         }
         let mut bonds = Vec::new();
