@@ -588,3 +588,121 @@ fn empty_imported_image_list_survives_save_apply_and_send_without_guessing_neigh
     assert!(restored.bonds.is_empty());
     assert_eq!(restored.crossings.unwrap().len(), 1);
 }
+
+#[test]
+fn cell_edits_refresh_the_selected_atom_before_setting_a_single_axis() {
+    let mut s = boundary_pair(0.7, 9.3);
+    s.atoms[0].xyz = [3.123456, 2., 1.000123];
+    let mut tab = super::Studio::new(None, s, None, None, [1; 3]);
+    tab.selection = vec![0];
+    tab.sync_selection_inputs();
+    tab.cell_inputs[0] = "20".into();
+    handle_studio_local_action(&mut tab, Action::ApplyCellParameters);
+    let [x, _, z] = tab.structure.atoms[0].xyz;
+    assert_eq!(tab.atom_coord_inputs[0], "6.247");
+    handle_studio_local_action(&mut tab, Action::SetAtomCoord(1, "3".into()));
+    handle_studio_local_action(&mut tab, Action::ApplyAtomCoords);
+    assert_eq!(tab.structure.atoms[0].xyz, [x, 3., z]);
+    handle_studio_local_action(&mut tab, Action::SetAtomCoord(0, "22".into()));
+    handle_studio_local_action(&mut tab, Action::ApplyAtomCoords);
+    for action in [
+        Action::WrapToCell,
+        Action::CenterStructure,
+        Action::AddVacuumSlab,
+        Action::SetPeriodic(false),
+        Action::SetPeriodic(true),
+    ] {
+        handle_studio_local_action(&mut tab, action);
+        assert_eq!(
+            tab.atom_coord_inputs,
+            tab.structure.atoms[0].xyz.map(|v| format!("{v:.3}")),
+            "{}",
+            tab.status
+        );
+    }
+}
+
+#[test]
+fn rejected_structure_edits_preserve_redo_and_calculations() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let mut tab = super::Studio::new(None, boundary_pair(0.7, 9.3), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::CenterStructure);
+    let edited = tab.structure.clone();
+    handle_studio_local_action(&mut tab, Action::Undo);
+    let initial = tab.structure.clone();
+    let rev = tab.geometry_state_id;
+    tab.compute_result = Some(run_local_calculation(&initial, &ComputeConfig::default()));
+    let canceled = Arc::new(AtomicBool::new(false));
+    tab.compute_running = true;
+    tab.compute_cancel = Some(canceled.clone());
+    tab.selection = vec![0, 1];
+    tab.miller_inputs = ["0".into(), "0".into(), "0".into()];
+    tab.vacuum_input = "12".into();
+    tab.scan_step_size_input = "0".into();
+    for action in [
+        Action::CleaveMillerSlab,
+        Action::BakeSupercell,
+        Action::AddInternalScan,
+        Action::AddVacuumSlab,
+    ] {
+        if matches!(action, Action::AddVacuumSlab) {
+            tab.vacuum_input = "-1".into();
+        }
+        handle_studio_local_action(&mut tab, action);
+        assert!(tab.can_redo(), "{}", tab.status);
+        assert!(!tab.can_undo());
+        assert_eq!(tab.geometry_state_id, rev);
+        assert_eq!(tab.structure, initial);
+        assert!(tab.compute_result.is_some() && tab.compute_running);
+        assert!(!canceled.load(Ordering::Relaxed));
+    }
+    for (steps, size) in [("", "0.5"), ("0", "1"), ("10", "bad")] {
+        tab.scan_steps_input = steps.into();
+        tab.scan_step_size_input = size.into();
+        handle_studio_local_action(&mut tab, Action::AddInternalScan);
+        assert!(tab.can_redo() && !tab.can_undo());
+        assert!(!canceled.load(Ordering::Relaxed));
+    }
+    handle_studio_local_action(&mut tab, Action::Redo);
+    assert_eq!(tab.structure, edited);
+    assert!(canceled.load(Ordering::Relaxed));
+    assert!(tab.compute_result.is_none());
+}
+
+#[test]
+fn incomplete_slab_fields_do_not_substitute_a_different_cut() {
+    let mut tab = super::Studio::new(
+        None,
+        Structure::preset(super::Preset::NaCl),
+        None,
+        None,
+        [1; 3],
+    );
+    let original = tab.structure.clone();
+    for (h, layers, vacuum) in [
+        ("", "3", "12"),
+        ("0", "", "12"),
+        ("0", "0", "12"),
+        ("0", "2", "NaN"),
+        ("0", "2", ""),
+        ("0", "2", "-1"),
+        ("0", "2", "31"),
+        ("0", "13", "12"),
+    ] {
+        tab.miller_inputs = [h.into(), "1".into(), "0".into()];
+        tab.slab_layers_input = layers.into();
+        tab.vacuum_input = vacuum.into();
+        handle_studio_local_action(&mut tab, Action::CleaveMillerSlab);
+        assert!(!tab.can_undo(), "{}", tab.status);
+        assert_eq!(tab.structure, original);
+    }
+    tab.slab_layers_input = "2".into();
+    tab.vacuum_input = "12".into();
+    handle_studio_local_action(&mut tab, Action::CleaveMillerSlab);
+    assert!(tab.structure.is_slab(), "{}", tab.status);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, original);
+}

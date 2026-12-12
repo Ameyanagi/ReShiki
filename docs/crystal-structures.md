@@ -171,8 +171,14 @@ open with 50% probability, Molecule only off and Include solvent on.
 ### In a 3D Studio tab
 
 Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
-**Apply cell** keeps fractional positions and bond orders. **Vacuum**
-cuts the bonds across the faces you separate. For an existing slab, it
+**Apply cell** keeps fractional positions and bond orders. In Build,
+editing one Cartesian coordinate preserves the full precision of the
+other two.
+
+For **Cleave (hkl) slab**, enter three integer Miller indices with at
+least one nonzero value, 1 to 12 layers and 4 to 30 Å of vacuum.
+**Vacuum** adds the positive thickness you enter and cuts the bonds
+across the faces you separate. For an existing slab, it
 opens the widest gap, keeping the slab together even when it crosses a
 cell boundary. Adsorption markers, automatic placement, interface
 stacking and layer selection use the same gap to find the exposed face.

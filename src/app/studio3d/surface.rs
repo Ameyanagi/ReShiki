@@ -148,5 +148,15 @@ mod tests {
                 .zip(undone.iter())
                 .any(|(a, b)| a.occupied && !b.occupied)
         );
+        handle_studio_local_action(&mut tab, Action::Redo);
+        let redone = tab.adsorption_markers().unwrap();
+        assert!(
+            placed
+                .iter()
+                .map(|s| s.occupied)
+                .eq(redone.iter().map(|s| s.occupied))
+        );
+        handle_studio_local_action(&mut tab, Action::SetAdsorbateTilt("15".into()));
+        assert!(!Arc::ptr_eq(&redone, &tab.adsorption_markers().unwrap()));
     }
 }

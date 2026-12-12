@@ -135,11 +135,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
 
         // Distinct crystallographic Miller presets: cubic uses (211) instead of duplicate (001).
         let is_slab = studio.structure.is_slab();
-        let cur_hkl = (
-            studio.miller_inputs[0].trim().parse::<i32>().ok(),
-            studio.miller_inputs[1].trim().parse::<i32>().ok(),
-            studio.miller_inputs[2].trim().parse::<i32>().ok(),
-        );
+        let cur_hkl = studio.miller_indices();
         let presets_hkl = if studio.structure.is_cubic() {
             [
                 ("(100)", 1, 0, 0),
@@ -157,7 +153,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
         };
         let miller_track = container(
             row(presets_hkl.into_iter().map(|(lbl, h, k, l)| {
-                let active = !is_slab && cur_hkl == (Some(h), Some(k), Some(l));
+                let active = !is_slab && cur_hkl == Some((h, k, l));
                 button(text(lbl).size(11).width(Length::Fill).center())
                     .width(Length::Fill)
                     .padding([4, 4])
@@ -172,15 +168,10 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
 
         let slab_subtitle = if is_slab {
             "Already a slab — cleave from a bulk crystal".to_owned()
-        } else if let (Some(h), Some(k), Some(l)) = cur_hkl
+        } else if let Some((h, k, l)) = cur_hkl
+            && let Some(layers) = studio.slab_layers()
             && let Some(d_hkl) = studio.structure.miller_d_spacing(h, k, l)
         {
-            let layers = studio
-                .slab_layers_input
-                .trim()
-                .parse::<u8>()
-                .unwrap_or(3)
-                .clamp(1, 12);
             format!(
                 "Miller plane (h k l) · d = {d_hkl:.2} Å · slab {:.1} Å",
                 d_hkl * f64::from(layers)
@@ -331,7 +322,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                             }
                         })
                         .on_press(Action::ToggleAdsorptionSites),
-                        "Enumerate Top / Bridge / Hollow sites on the 3D surface; click any free marker to place adsorbate",
+                        "Show top, bridge and hollow sites. Use Select to click a free marker and place the adsorbate.",
                         tooltip::Position::Top,
                     ),
                 ]

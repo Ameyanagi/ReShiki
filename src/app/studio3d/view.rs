@@ -330,13 +330,7 @@ pub(super) fn viewport(
         && studio.show_miller_preview
         && studio.structure.cell.is_some()
         && !studio.structure.is_slab())
-    .then(|| {
-        Some((
-            studio.miller_inputs[0].trim().parse::<i32>().ok()?,
-            studio.miller_inputs[1].trim().parse::<i32>().ok()?,
-            studio.miller_inputs[2].trim().parse::<i32>().ok()?,
-        ))
-    })
+    .then(|| studio.miller_indices())
     .flatten();
     let adsorbate_preview = (studio.page == InspectorPage::Cell && studio.structure.is_slab())
         .then(|| studio.adsorbate_preview())

@@ -717,8 +717,13 @@ impl Studio {
         self.compute_source_state_id = None;
     }
 
-    fn push_undo_inner(&mut self, structure_changed: bool, invalidate_compute: bool) {
-        self.undo_stack.push(self.snapshot());
+    fn record_undo(
+        &mut self,
+        before: StudioSnapshot,
+        structure_changed: bool,
+        invalidate_compute: bool,
+    ) {
+        self.undo_stack.push(before);
         if self.undo_stack.len() > 64 {
             self.undo_stack.remove(0);
         }
@@ -731,27 +736,36 @@ impl Studio {
     }
 
     fn push_undo(&mut self) {
-        self.push_undo_inner(true, true);
+        self.record_undo(self.snapshot(), true, true);
     }
 
     fn push_undo_keeping_compute(&mut self) {
-        self.push_undo_inner(true, false);
+        self.record_undo(self.snapshot(), true, false);
     }
 
     fn push_undo_view_setting(&mut self) {
-        self.push_undo_inner(false, false);
+        self.record_undo(self.snapshot(), false, false);
     }
 
-    fn rollback_last_undo(&mut self) {
-        if let Some(prev) = self.undo_stack.pop() {
-            self.state_id = prev.state_id;
-            self.geometry_state_id = prev.geometry_state_id;
+    // Only committed edits may clear Redo, invalidate results or cancel jobs.
+    fn try_edit<T>(&mut self, edit: impl FnOnce(&mut Structure) -> Result<T, String>) -> Option<T> {
+        let before = self.snapshot();
+        match edit(&mut self.structure) {
+            Ok(value) => {
+                self.record_undo(before, true, true);
+                Some(value)
+            }
+            Err(reason) => {
+                self.structure = before.structure;
+                self.status = reason;
+                None
+            }
         }
     }
 
     fn begin_or_continue_slider(&mut self, kind: SliderKind, structure_changed: bool) {
         if self.active_slider != Some(kind) {
-            self.push_undo_inner(structure_changed, structure_changed);
+            self.record_undo(self.snapshot(), structure_changed, structure_changed);
             self.active_slider = Some(kind);
         } else {
             self.allocate_state_id(structure_changed);
@@ -761,21 +775,38 @@ impl Studio {
         }
     }
 
+    fn miller_indices(&self) -> Option<(i32, i32, i32)> {
+        let [h, k, l] = self.miller_inputs.each_ref().map(|v| v.trim().parse().ok());
+        let hkl = (h?, k?, l?);
+        (hkl != (0, 0, 0)).then_some(hkl)
+    }
+
+    fn slab_layers(&self) -> Option<u8> {
+        self.slab_layers_input
+            .trim()
+            .parse()
+            .ok()
+            .filter(|n| (1..=12).contains(n))
+    }
+
+    fn vacuum_thickness(&self) -> Option<f64> {
+        self.vacuum_input
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.)
+    }
+
     fn sync_cell_inputs(&mut self) {
         self.cell_inputs = format_cell_inputs(self.structure.cell.as_ref());
     }
 
     fn sync_selection_inputs(&mut self) {
-        let z0 = |v: f64| if v.abs() < 0.0005 { 0.0 } else { v };
         if self.selection.len() == 1
             && let Some(&idx) = self.selection.first()
             && let Some(atom) = self.structure.atoms.get(idx)
         {
-            self.atom_coord_inputs = [
-                format!("{:.3}", z0(atom.xyz[0])),
-                format!("{:.3}", z0(atom.xyz[1])),
-                format!("{:.3}", z0(atom.xyz[2])),
-            ];
+            self.atom_coord_inputs = atom.xyz.map(format_atom_coord);
             self.atom_magmom_input = format!("{:.1}", atom.magmom);
             self.atom_isotope_input = atom.isotope.map_or_else(String::new, |m| m.to_string());
         }
@@ -876,6 +907,10 @@ impl Drop for Studio {
         self.cancel_clean_if_running();
         crate::canvas::forget_model_images(self.image_owner);
     }
+}
+
+fn format_atom_coord(value: f64) -> String {
+    format!("{:.3}", if value.abs() < 0.0005 { 0. } else { value })
 }
 
 fn format_cell_inputs(cell: Option<&Lattice>) -> [String; 6] {
@@ -2581,29 +2616,25 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::SetScanStepSizeInput(v) => studio.scan_step_size_input = v,
         Action::AddInternalScan => {
             if (2..=4).contains(&studio.selection.len()) {
-                let steps = studio
-                    .scan_steps_input
-                    .trim()
-                    .parse::<u16>()
-                    .unwrap_or(10)
-                    .clamp(1, 100);
-                let default_step = match studio.selection.len() {
-                    2 => 0.05,
-                    3 => 5.0,
-                    _ => 15.0,
+                let Ok(steps @ 1..=100) = studio.scan_steps_input.trim().parse::<u16>() else {
+                    studio.status = "Enter 1 to 100 scan steps".into();
+                    return;
                 };
-                let step_sz = studio
-                    .scan_step_size_input
-                    .trim()
-                    .parse::<f64>()
-                    .unwrap_or(default_step);
+                let Ok(step_sz) = studio.scan_step_size_input.trim().parse::<f64>() else {
+                    studio.status = "Enter a nonzero scan step size".into();
+                    return;
+                };
                 let sel = studio.selection.clone();
-                studio.push_undo();
-                if studio.structure.set_internal_scan(&sel, steps, step_sz) {
+                if studio
+                    .try_edit(|structure| {
+                        structure
+                            .set_internal_scan(&sel, steps, step_sz)
+                            .then_some(())
+                            .ok_or_else(|| "Enter a nonzero scan step size".into())
+                    })
+                    .is_some()
+                {
                     studio.status = format!("Added {steps}-step 1D PES scan ({step_sz:+.3})");
-                } else {
-                    studio.rollback_last_undo();
-                    studio.status = "Enter nonzero scan step size".into();
                 }
             }
         }
@@ -2750,16 +2781,31 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 && y.is_finite()
                 && z.is_finite()
             {
-                studio.push_undo();
-                if let Some(atom) = studio.structure.atoms.get_mut(idx) {
-                    atom.xyz = [x, y, z];
+                let Some(atom) = studio.structure.atoms.get(idx) else {
+                    return;
+                };
+                // Keep full precision on axes whose rounded display was untouched.
+                let mut xyz = atom.xyz;
+                for ((coord, field), value) in
+                    xyz.iter_mut().zip(&studio.atom_coord_inputs).zip([x, y, z])
+                {
+                    if *field != format_atom_coord(*coord) {
+                        *coord = value;
+                    }
+                }
+                if xyz != atom.xyz {
+                    let before = studio.snapshot();
+                    let Some(atom) = studio.structure.atoms.get_mut(idx) else {
+                        return;
+                    };
+                    atom.xyz = xyz;
                     studio.status = format!(
                         "Moved {} #{} to ({x:.3}, {y:.3}, {z:.3}) Å",
                         atom.element,
                         idx + 1
                     );
+                    studio.record_undo(before, true, true);
                 }
-                studio.compute_result = None;
                 studio.sync_selection_inputs();
             } else {
                 studio.status = "Enter valid finite X, Y, Z coordinates (Å)".into();
@@ -3084,6 +3130,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::CenterStructure => {
             studio.push_undo();
             studio.structure.center_in_cell_or_origin();
+            studio.sync_selection_inputs();
             studio
                 .camera
                 .fit(&studio.structure, studio.repeat, studio.viewport_size);
@@ -3139,6 +3186,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 studio.camera.perspective = 0.14;
                 studio.status = "Switched to molecular mode".into();
             }
+            studio.sync_selection_inputs();
             studio.sync_cell_inputs();
             studio.input.sync_from_structure(&studio.structure);
             studio.compute.sync_for_structure(&studio.structure);
@@ -3184,6 +3232,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 studio.structure.slab = studio.structure.slab && studio.structure.is_slab();
                 studio.structure.space_group = Some("P1 (modified)".into());
                 studio.compute_result = None;
+                studio.sync_selection_inputs();
                 studio.sync_cell_inputs();
                 studio
                     .camera
@@ -3227,25 +3276,18 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::BakeSupercell => {
-            studio.push_undo();
             let rep = studio.repeat;
-            match studio.structure.bake_supercell(rep) {
-                Ok(n) => {
-                    studio.repeat = [1, 1, 1];
-                    studio.selection.clear();
-                    studio.sync_cell_inputs();
-                    studio
-                        .camera
-                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
-                    studio.status = format!(
-                        "Baked {}×{}×{} supercell ({n} real atoms)",
-                        rep[0], rep[1], rep[2]
-                    );
-                }
-                Err(err) => {
-                    studio.rollback_last_undo();
-                    studio.status = err;
-                }
+            if let Some(n) = studio.try_edit(|s| s.bake_supercell(rep)) {
+                studio.repeat = [1, 1, 1];
+                studio.selection.clear();
+                studio.sync_cell_inputs();
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.status = format!(
+                    "Baked {}×{}×{} supercell ({n} real atoms)",
+                    rep[0], rep[1], rep[2]
+                );
             }
         }
         Action::SetMiller(idx, val) => {
@@ -3258,37 +3300,40 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         }
         Action::SetSlabLayers(v) => studio.slab_layers_input = v,
         Action::CleaveMillerSlab => {
-            let h = studio.miller_inputs[0].trim().parse::<i32>().unwrap_or(1);
-            let k = studio.miller_inputs[1].trim().parse::<i32>().unwrap_or(1);
-            let l = studio.miller_inputs[2].trim().parse::<i32>().unwrap_or(1);
-            let layers = studio.slab_layers_input.trim().parse::<u8>().unwrap_or(3);
-            let vac = studio.vacuum_input.trim().parse::<f64>().unwrap_or(12.0);
-            studio.push_undo();
+            let Some((h, k, l)) = studio.miller_indices() else {
+                studio.status = "Enter integer Miller indices, not all zero".into();
+                return;
+            };
+            let Some(layers) = studio.slab_layers() else {
+                studio.status = "Enter 1 to 12 slab layers".into();
+                return;
+            };
+            let Some(vac) = studio
+                .vacuum_thickness()
+                .filter(|v| (4.0..=30.0).contains(v))
+            else {
+                studio.status = "Enter 4 to 30 Å of vacuum for cleavage".into();
+                return;
+            };
             let had_constraints = !studio.structure.constraints.is_empty();
-            match studio.structure.cleave_miller_slab(h, k, l, layers, vac) {
-                Ok(n) => {
-                    studio.repeat = [1, 1, 1];
-                    studio.selection.clear();
-                    studio.show_polyhedra = studio.structure.has_polyhedra();
-                    studio.sync_cell_inputs();
-                    studio.camera = Camera3d::for_structure(&studio.structure);
-                    studio
-                        .camera
-                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
-                    studio.status = if had_constraints {
-                        "Slab cleaved. Cleared internal freezes and scans".into()
-                    } else {
-                        format!(
-                            "Cleaved ({h}{k}{l}) slab ({}, {} frozen)",
-                            plural(n, "atom", "atoms"),
-                            studio.structure.frozen_count()
-                        )
-                    };
-                }
-                Err(err) => {
-                    studio.rollback_last_undo();
-                    studio.status = err;
-                }
+            if let Some(n) = studio.try_edit(|s| s.cleave_miller_slab(h, k, l, layers, vac)) {
+                studio.repeat = [1, 1, 1];
+                studio.selection.clear();
+                studio.show_polyhedra = studio.structure.has_polyhedra();
+                studio.sync_cell_inputs();
+                studio.camera = Camera3d::for_structure(&studio.structure);
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.status = if had_constraints {
+                    "Slab cleaved. Cleared internal freezes and scans".into()
+                } else {
+                    format!(
+                        "Cleaved ({h}{k}{l}) slab ({}, {} frozen)",
+                        plural(n, "atom", "atoms"),
+                        studio.structure.frozen_count()
+                    )
+                };
             }
         }
         Action::ToggleMillerPreview => {
@@ -3315,27 +3360,17 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                     return;
                 }
             };
-            let mut next = studio.structure.clone();
-            match next.place_adsorbate_on_slab(
-                studio.adsorbate_site,
-                studio.adsorbate_kind,
-                h,
-                tilt,
-            ) {
-                Ok(added) => {
-                    studio.push_undo();
-                    studio.structure = next;
-                    studio.selection = added;
-                    studio.sync_selection_inputs();
-                    studio.status = format!(
-                        "Placed {} on {} site ({h:.2} Å)",
-                        studio.adsorbate_kind.label(),
-                        studio.adsorbate_site.label()
-                    );
-                }
-                Err(err) => {
-                    studio.status = err;
-                }
+            let site = studio.adsorbate_site;
+            let kind = studio.adsorbate_kind;
+            if let Some(added) = studio.try_edit(|s| s.place_adsorbate_on_slab(site, kind, h, tilt))
+            {
+                studio.selection = added;
+                studio.sync_selection_inputs();
+                studio.status = format!(
+                    "Placed {} on {} site ({h:.2} Å)",
+                    studio.adsorbate_kind.label(),
+                    studio.adsorbate_site.label()
+                );
             }
         }
         Action::ToggleAdsorptionSites => {
@@ -3347,18 +3382,10 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::ReduceCellMinkowski => {
-            let mut next = studio.structure.clone();
-            match next.reduce_cell_minkowski() {
-                Ok(system) => {
-                    studio.push_undo();
-                    studio.structure = next;
-                    studio.cell_inputs = format_cell_inputs(studio.structure.cell.as_ref());
-                    studio.sync_selection_inputs();
-                    studio.status = format!("Reduced unit cell (Minkowski) · {system}");
-                }
-                Err(err) => {
-                    studio.status = err;
-                }
+            if let Some(system) = studio.try_edit(Structure::reduce_cell_minkowski) {
+                studio.sync_cell_inputs();
+                studio.sync_selection_inputs();
+                studio.status = format!("Reduced unit cell (Minkowski) · {system}");
             }
         }
         Action::SetInterfaceTopPreset(preset) => studio.interface_top_preset = preset,
@@ -3379,7 +3406,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                     studio.repeat = [1, 1, 1];
                     studio.selection.clear();
                     studio.show_adsorption_sites = false;
-                    studio.cell_inputs = format_cell_inputs(studio.structure.cell.as_ref());
+                    studio.sync_cell_inputs();
                     studio.compute.sync_for_structure(&studio.structure);
                     studio.input.sync_from_structure(&studio.structure);
                     studio
@@ -3444,51 +3471,30 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 .max(1);
             let from = studio.dope_from_input.clone();
             let to = studio.dope_to_input.clone();
-            let mut next = studio.structure.clone();
-            match next.substitute_doping(&from, &to, count) {
-                Ok(n) => {
-                    studio.push_undo();
-                    studio.structure = next;
-                    studio.input.sync_from_structure(&studio.structure);
-                    studio.status = format!("Substituted {n} {from} → {to}");
-                }
-                Err(err) => {
-                    studio.status = err;
-                }
+
+            if let Some(n) = studio.try_edit(|s| s.substitute_doping(&from, &to, count)) {
+                studio.input.sync_from_structure(&studio.structure);
+                studio.status = format!("Substituted {n} {from} → {to}");
             }
         }
         Action::CreateVacancy => {
             let el = studio.dope_from_input.clone();
-            let mut next = studio.structure.clone();
-            match next.create_vacancy(&el) {
-                Ok(idx) => {
-                    studio.push_undo();
-                    studio.structure = next;
-                    studio.selection.clear();
-                    studio.input.sync_from_structure(&studio.structure);
-                    studio.status = format!("Created {el} vacancy (removed #{})", idx + 1);
-                }
-                Err(err) => {
-                    studio.status = err;
-                }
+
+            if let Some(idx) = studio.try_edit(|s| s.create_vacancy(&el)) {
+                studio.selection.clear();
+                studio.input.sync_from_structure(&studio.structure);
+                studio.status = format!("Created {el} vacancy (removed #{})", idx + 1);
             }
         }
         Action::SetInterstitialElement(v) => studio.interstitial_element_input = v,
         Action::InsertInterstitial => {
             let el = studio.interstitial_element_input.clone();
-            let mut next = studio.structure.clone();
-            match next.insert_interstitial(&el) {
-                Ok(idx) => {
-                    studio.push_undo();
-                    studio.structure = next;
-                    studio.selection = vec![idx];
-                    studio.sync_selection_inputs();
-                    studio.input.sync_from_structure(&studio.structure);
-                    studio.status = format!("Inserted interstitial {el} (#{})", idx + 1);
-                }
-                Err(err) => {
-                    studio.status = err;
-                }
+
+            if let Some(idx) = studio.try_edit(|s| s.insert_interstitial(&el)) {
+                studio.selection = vec![idx];
+                studio.sync_selection_inputs();
+                studio.input.sync_from_structure(&studio.structure);
+                studio.status = format!("Inserted interstitial {el} (#{})", idx + 1);
             }
         }
         Action::SetSolventKind(kind) => studio.solvent_kind = kind,
@@ -3500,52 +3506,39 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 .parse::<usize>()
                 .unwrap_or(6)
                 .clamp(1, 64);
-            let mut next = studio.structure.clone();
-            match next.pack_solvent(studio.solvent_kind, count) {
-                Ok(placed) => {
-                    studio.push_undo();
-                    studio.structure = next;
-                    studio.sync_cell_inputs();
-                    studio.input.sync_from_structure(&studio.structure);
-                    studio
-                        .camera
-                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
-                    studio.status =
-                        format!("Packed {placed} {} molecules", studio.solvent_kind.label());
-                }
-                Err(err) => {
-                    studio.status = err;
-                }
+            let kind = studio.solvent_kind;
+            if let Some(placed) = studio.try_edit(|s| s.pack_solvent(kind, count)) {
+                studio.sync_selection_inputs();
+                studio.sync_cell_inputs();
+                studio.input.sync_from_structure(&studio.structure);
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.status =
+                    format!("Packed {placed} {} molecules", studio.solvent_kind.label());
             }
         }
         Action::SetVacuumInput(v) => studio.vacuum_input = v,
         Action::AddVacuumSlab => {
-            let vac = studio.vacuum_input.trim().parse::<f64>().unwrap_or(12.0);
-            studio.push_undo();
-            match studio.structure.add_vacuum_slab(2, vac) {
-                Ok(()) => {
-                    studio.sync_cell_inputs();
-                    studio
-                        .camera
-                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
-                    studio.status = format!("Added {vac:.1} Å vacuum along c");
-                }
-                Err(err) => {
-                    studio.rollback_last_undo();
-                    studio.status = err;
-                }
+            let Some(vac) = studio.vacuum_thickness() else {
+                studio.status = "Enter a positive vacuum thickness".into();
+                return;
+            };
+            if studio.try_edit(|s| s.add_vacuum_slab(2, vac)).is_some() {
+                studio.sync_selection_inputs();
+                studio.sync_cell_inputs();
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.status = format!("Added {vac:.1} Å vacuum along c");
             }
         }
         Action::WrapToCell => {
-            if let Some(cell) = studio.structure.cell {
-                studio.push_undo();
-                match studio.structure.wrap_into_cell(cell) {
-                    Ok(()) => studio.status = "Wrapped atoms into primary unit cell [0, 1)³".into(),
-                    Err(err) => {
-                        studio.rollback_last_undo();
-                        studio.status = err;
-                    }
-                }
+            if let Some(cell) = studio.structure.cell
+                && studio.try_edit(|s| s.wrap_into_cell(cell)).is_some()
+            {
+                studio.sync_selection_inputs();
+                studio.status = "Wrapped atoms into primary unit cell [0, 1)³".into();
             }
         }
         Action::SetBackendFamily(fam) => studio.compute.family = fam,
@@ -4010,33 +4003,23 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
             if let Some(site) = sites.get(site_idx)
                 && !site.occupied
             {
-                let mut next = studio.structure.clone();
-                match next.place_adsorbate_at_position(
-                    site.position,
-                    site.normal,
-                    studio.adsorbate_kind,
-                    tilt,
-                ) {
-                    Ok(added) => {
-                        studio.push_undo();
-                        studio.structure = next;
-                        studio.selection = added;
-                        studio.sync_selection_inputs();
-                        let kind_lbl = match site.kind {
-                            reshiki::materials3d::SurfaceSiteKind::Top => "Top",
-                            reshiki::materials3d::SurfaceSiteKind::Bridge => "Bridge",
-                            reshiki::materials3d::SurfaceSiteKind::HollowFcc => "FCC hollow",
-                            reshiki::materials3d::SurfaceSiteKind::HollowHcp => "HCP hollow",
-                            reshiki::materials3d::SurfaceSiteKind::Hollow4Fold => "4-fold hollow",
-                        };
-                        studio.status = format!(
-                            "Placed {} on {kind_lbl} site ({h:.2} Å)",
-                            studio.adsorbate_kind.label()
-                        );
-                    }
-                    Err(err) => {
-                        studio.status = err;
-                    }
+                let kind = studio.adsorbate_kind;
+                if let Some(added) = studio.try_edit(|s| {
+                    s.place_adsorbate_at_position(site.position, site.normal, kind, tilt)
+                }) {
+                    studio.selection = added;
+                    studio.sync_selection_inputs();
+                    let kind_lbl = match site.kind {
+                        reshiki::materials3d::SurfaceSiteKind::Top => "Top",
+                        reshiki::materials3d::SurfaceSiteKind::Bridge => "Bridge",
+                        reshiki::materials3d::SurfaceSiteKind::HollowFcc => "FCC hollow",
+                        reshiki::materials3d::SurfaceSiteKind::HollowHcp => "HCP hollow",
+                        reshiki::materials3d::SurfaceSiteKind::Hollow4Fold => "4-fold hollow",
+                    };
+                    studio.status = format!(
+                        "Placed {} on {kind_lbl} site ({h:.2} Å)",
+                        studio.adsorbate_kind.label()
+                    );
                 }
             }
         }
