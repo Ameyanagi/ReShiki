@@ -65,10 +65,16 @@ impl App {
     /// leaving the 3D tab open.
     pub(super) fn send_studio3d_to_2d(&mut self) {
         let studio_tab_id = self.tab.id;
-        let Some(studio) = self.tab.studio3d.as_ref() else {
+        let Some(studio) = self.tab.studio3d.as_mut() else {
             return;
         };
         if studio.structure.atoms.is_empty() {
+            return;
+        }
+        if let Err(reason) = studio.structure.validate_bond_images() {
+            studio.status = reason.into();
+            self.status = reason.into();
+            self.error = true;
             return;
         }
         let structure = studio.structure.clone();

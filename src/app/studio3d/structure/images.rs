@@ -15,7 +15,8 @@ pub(super) fn images_within(
     let [xs, ys, zs] = reciprocal.map(|axis| {
         let center = -super::dot3(delta, axis) / std::f64::consts::TAU;
         let radius = cutoff * len3(axis) / std::f64::consts::TAU;
-        ((center - radius).ceil() as i8).max(-3)..=((center + radius).floor() as i8).min(3)
+        ((center - radius).ceil() as i8).max(-Crossing::MAX_IMAGE_SHIFT)
+            ..=((center + radius).floor() as i8).min(Crossing::MAX_IMAGE_SHIFT)
     });
     xs.flat_map(move |x| {
         let zs = zs.clone();
@@ -59,6 +60,28 @@ impl Structure {
                 )
             }),
         )
+    }
+
+    /// Stored offsets are authoritative. For inferred pairs only the nearest
+    /// image can exceed the range, since images_within bounds all extra copies.
+    pub(in super::super) fn validate_bond_images(&self) -> Result<(), &'static str> {
+        let Some(cell) = self.cell else {
+            return Ok(());
+        };
+        for (bond, image) in self.bonded_images() {
+            let image = if let Some(image) = image {
+                image
+            } else {
+                let (Some(a), Some(b)) = (self.atoms.get(bond.a), self.atoms.get(bond.b)) else {
+                    continue;
+                };
+                Self::nearest_image(cell, a.xyz, b.xyz)
+            };
+            if !Crossing::supports_image(image) {
+                return Err("Bond spans more than 3 cells. Use Cell → Wrap and retry.");
+            }
+        }
+        Ok(())
     }
 
     /// Follow changes in the bond vector, so drifting across half a cell
@@ -158,7 +181,7 @@ impl Structure {
             });
             if crossings
                 .iter()
-                .any(|edge| edge.image.iter().any(|x| !(-3..=3).contains(x)))
+                .any(|edge| !Crossing::supports_image(edge.image))
             {
                 return Err(
                     "Wrapping would move a bonded image beyond the supported cell range.".into(),

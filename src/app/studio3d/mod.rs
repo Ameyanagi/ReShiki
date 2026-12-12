@@ -296,6 +296,7 @@ impl StudioDocument {
     }
 
     fn to_json_pretty(&self) -> Result<String, String> {
+        self.structure.validate_bond_images()?;
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
 
@@ -467,7 +468,8 @@ impl Studio {
     }
 
     pub(super) fn to_recovery_json(&self) -> Option<String> {
-        StudioDocument::from_studio(self).to_json_pretty().ok()
+        // Recovery must retain unwrapped edits even when a normal save is blocked.
+        serde_json::to_string(&StudioDocument::from_studio(self)).ok()
     }
 
     pub(super) fn is_dirty(&self) -> bool {

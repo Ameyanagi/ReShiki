@@ -236,10 +236,11 @@ enlarged cell. Internal
 coordinate freezes and scans still refer to the original atoms only.
 Use **Update 2D model** to return the result to the drawing.
 
-For atoms several cells outside the primary cell, use **Wrap** before
-saving or sending the structure to 2D. Studio can lose a bond on reopen
-if its endpoints refer to images more than three cells apart along any
-axis.
+Studio supports bond image offsets from −3 to +3 along each lattice axis.
+If a bond exceeds that range, Studio stops **Save**, **Save As**, **Send to 2D**
+and **Update 2D model** before changing the file or drawing. Choose **Cell → Wrap**
+and retry. Studio keeps unwrapped bonds when opening older Studio files or
+recovering a draft so you can wrap them before saving.
 
 For **Cell + ions**, Local Preview keeps frozen atoms at fixed fractional
 coordinates. For slabs, both Local Preview and native cell relaxation

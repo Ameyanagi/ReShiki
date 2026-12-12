@@ -33,6 +33,17 @@ pub struct Crossing {
     pub order: u8,
 }
 
+impl Crossing {
+    /// Maximum displacement along each lattice axis in a saved model.
+    pub const MAX_IMAGE_SHIFT: i8 = 3;
+
+    pub fn supports_image(image: [i8; 3]) -> bool {
+        image
+            .iter()
+            .all(|v| (-Self::MAX_IMAGE_SHIFT..=Self::MAX_IMAGE_SHIFT).contains(v))
+    }
+}
+
 fn single_order() -> u8 {
     1
 }
@@ -150,7 +161,7 @@ impl Cell {
                 ids.contains(&c.a)
                     && ids.contains(&c.b)
                     && c.image != [0; 3]
-                    && c.image.iter().all(|v| (-3..=3).contains(v))
+                    && Crossing::supports_image(c.image)
                     && (1..=3).contains(&c.order)
                     // The opposite endpoint describes the same periodic bond.
                     && seen.insert((c.a, c.b, c.image).min((c.b, c.a, c.image.map(|v| -v))))

@@ -514,6 +514,134 @@ fn legacy_studio_images_default_to_single_and_count_each_bond_once() {
 }
 
 #[test]
+fn image_limit_blocks_save_but_preserves_the_draft_for_wrap() {
+    use super::super::{AdsorbateKind, ViewportEvent};
+    use super::StudioDocument;
+    use crate::app::{Message, Pending};
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let id = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(3., 3., 18., 90., 90., 90.);
+    slab.add_atom("Pt", [12.5, 0.5, 3.], None);
+    studio.structure = slab;
+    studio.adsorbate_kind = AdsorbateKind::Co;
+    handle_studio_local_action(studio, Action::ToggleAdsorptionSites);
+    let site = studio
+        .adsorption_markers()
+        .unwrap()
+        .iter()
+        .position(|s| s.kind == reshiki::materials3d::SurfaceSiteKind::Top && !s.occupied)
+        .unwrap();
+    handle_studio_local_action(
+        studio,
+        Action::Viewport(ViewportEvent::ClickAdsorptionSite(site)),
+    );
+    let contact = |s: &Structure| {
+        s.bonded_images()
+            .find(|(b, _)| b.a == 0 && b.b == 1)
+            .unwrap()
+            .1
+    };
+    assert_eq!(contact(&studio.structure), Some([4, 0, 0]));
+    app.pending = Some(Pending::CloseTab(id));
+    for message in [Message::Save, Message::SaveAs] {
+        let _ = app.studio3d_gate(&message).unwrap();
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert!(studio.status.contains("Wrap"), "{}", studio.status);
+        assert!(studio.is_dirty());
+        assert!(!app.file_io.saving && app.pending.is_none());
+        assert_eq!(contact(&studio.structure), Some([4, 0, 0]));
+    }
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let draft = studio.to_recovery_json().unwrap();
+    studio.structure = StudioDocument::from_json(&draft).unwrap().structure;
+    assert_eq!(contact(&studio.structure), Some([4, 0, 0]));
+    handle_studio_local_action(studio, Action::WrapToCell);
+    let text = StudioDocument::from_studio(studio)
+        .to_json_pretty()
+        .unwrap();
+    let reopened = StudioDocument::from_json(&text).unwrap().structure;
+    assert_eq!(contact(&reopened), Some([0; 3]));
+    assert!((reopened.measure_distance(0, 1).unwrap() - 1.95).abs() < 1e-8);
+    handle_studio_local_action(studio, Action::Undo);
+    assert!(
+        StudioDocument::from_studio(studio)
+            .to_json_pretty()
+            .is_err()
+    );
+}
+
+#[test]
+fn image_limit_blocks_new_and_linked_drawings_before_switching_tabs() {
+    for linked in [false, true] {
+        let (mut app, _) = App::new();
+        let drawing = app.tab.id;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let id = app.tab.id;
+        let mut pair = boundary_pair(0.7, 9.3);
+        pair.set_bond_order(0, 1, 2);
+        app.tab.studio3d.as_mut().unwrap().structure = pair;
+        if linked {
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_eq!(app.tab.id, drawing);
+            app.select_tab(app.tab_index(id).unwrap());
+        }
+        let drawing_json = |app: &App| {
+            app.strip()
+                .find(|t| t.id == drawing)
+                .unwrap()
+                .doc
+                .file_json()
+                .unwrap()
+        };
+        let before = drawing_json(&app);
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        assert_eq!(studio.origin.is_some(), linked);
+        studio
+            .structure
+            .apply_frame(&[[0.7, 0., 0.], [39.3, 0., 0.]], None);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.id, id);
+        assert_eq!(app.strip().count(), 2);
+        assert_eq!(drawing_json(&app), before);
+        assert!(app.tab.studio3d.as_ref().unwrap().status.contains("Wrap"));
+        let _ = app.studio3d_action(Action::WrapToCell);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.id, drawing);
+        let doc = Document::from_json(&drawing_json(&app)).unwrap();
+        assert_eq!(doc.models.len(), 1);
+        let restored = Structure::from_document_model(&doc, 0).unwrap();
+        assert_eq!(restored.bond_order_sum(0), 2);
+    }
+}
+
+#[test]
+fn image_limit_uses_relative_inferred_offsets_on_each_axis() {
+    use super::{Studio, StudioDocument};
+    for axis in 0..3 {
+        for shift in [-4, -3, 0, 3, 4] {
+            let mut s = Structure::empty();
+            s.add_atom("C", [41.; 3], None);
+            let mut xyz = [41.; 3];
+            xyz[axis] += 1.4 + 10. * f64::from(shift);
+            s.add_atom("C", xyz, Some(0));
+            s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+            assert!(s.crossings.is_none());
+            let studio = Studio::new(None, s, None, None, [1; 3]);
+            let saved = StudioDocument::from_studio(&studio).to_json_pretty();
+            assert_eq!(
+                saved.is_ok(),
+                (-3..=3).contains(&shift),
+                "axis {axis}, shift {shift}"
+            );
+        }
+    }
+}
+
+#[test]
 fn triple_order_survives_wrapping_studio_and_drawing_files_and_return_to_direct() {
     use super::StudioDocument;
     let (mut app, _) = App::new();

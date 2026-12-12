@@ -965,7 +965,9 @@ impl Structure {
                 edge.a < n
                     && edge.b < n
                     && edge.image != [0; 3]
-                    && edge.image.iter().all(|v| (-3..=3).contains(v))
+                    // Keep unwrapped bonds in older files and recovery drafts for
+                    // Wrap. Deduplication needs to be able to reverse the edge.
+                    && !edge.image.contains(&i8::MIN)
                     && images.insert((edge.a, edge.b, edge.image).min((
                         edge.b,
                         edge.a,
