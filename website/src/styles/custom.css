@@ -616,6 +616,12 @@
   font-size: 0.95rem;
 }
 
+/* The energies are set in the caption so they scale with the reader’s text. */
+.home-tour-grid .home-orbitals {
+  aspect-ratio: 2.25;
+  object-position: center 20%;
+}
+
 .home-tour-grid .home-ts {
   /* Trim the white gutters of the exported frame. */
   clip-path: inset(0 3.2% round 0.4rem);
@@ -651,6 +657,18 @@
 
   .home-tour-grid a {
     grid-template-columns: min(36%, 12rem) 1fr;
+  }
+}
+
+@media (max-width: 30rem) {
+  .home-tour-grid a {
+    grid-template-columns: 1fr;
+    gap: 0.65rem;
+  }
+
+  .home-tour-grid img {
+    max-width: 19rem;
+    justify-self: center;
   }
 }
 
