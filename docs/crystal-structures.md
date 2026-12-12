@@ -166,6 +166,37 @@ open with 50% probability, Molecule only off and Include solvent on.
 
 ## Editing a crystal
 
+### In a 3D Studio tab
+
+Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
+**Apply cell** keeps fractional positions and bond orders. **Vacuum**
+cuts the bonds across the faces you separate. **Bake supercell** copies
+atoms, frozen atom flags and bonds into the enlarged cell. Internal
+coordinate freezes and scans still refer to the original atoms only.
+Use **Update 2D model** to return the result to the drawing.
+
+For **Cell + ions**, Local Preview keeps frozen atoms at fixed fractional
+coordinates. It holds the third lattice vector fixed for slabs. Studio
+looks for the largest gap between layers normal to the first two lattice
+vectors, including gaps that cross the cell boundary.
+
+### Exporting a calculation
+
+VASP and Quantum ESPRESSO (QE) inputs keep frozen atom flags. Studio blocks
+optimizations and dynamics exports that would lose internal coordinate
+freezes or scans. For charged cells, QE input includes `tot_charge` and
+Studio warns about the compensating background. Studio cannot determine
+the VASP electron count without the pseudopotential data.
+
+The MD inputs use the step count and temperature from **Compute** and a
+1 fs time step. The [VASP Langevin thermostat](https://www.vasp.at/wiki/LANGEVIN_GAMMA)
+uses a friction coefficient of 10 ps⁻¹ for every species. The
+[QE input](https://www.quantum-espresso.org/Doc/INPUT_PW.html) uses stochastic
+velocity rescaling with a 100 fs time constant. Review the generated input
+and supply the pseudopotentials for your system before running either code.
+
+### In the 2D drawing
+
 Changing an in-cell atom’s element or formal charge keeps the unit cell,
 repeat, ion-charge visibility and imported model. The lighter copies show the
 new element and the formula updates: replacing one Na⁺ with K⁺ in rock salt

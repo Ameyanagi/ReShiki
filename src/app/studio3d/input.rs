@@ -226,17 +226,24 @@ pub(super) fn generate_files(
         return Err("Add at least one atom to generate calculation inputs.".into());
     }
     structure.validate_elements()?;
-    if input.format.is_periodic_code()
-        && !structure.constraints.is_empty()
-        && matches!(
-            compute.task,
-            ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::MolecularDynamics
-        )
-    {
-        return Err(format!(
-            "{} export does not support internal coordinate freezes or scans. Remove them in Build or choose Single in Compute.",
-            input.format.label()
-        ));
+    if input.format.is_periodic_code() {
+        let charge = structure.total_charge();
+        if input.format == InputFormat::Vasp && charge != 0 {
+            return Err(format!(
+                "Studio cannot set VASP's electron count for a cell with net charge {charge:+} without POTCAR data. Choose QE to export the cell charge."
+            ));
+        }
+        if !structure.constraints.is_empty()
+            && matches!(
+                compute.task,
+                ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::MolecularDynamics
+            )
+        {
+            return Err(format!(
+                "{} export does not support internal coordinate freezes or scans. Remove them in Build or choose Single in Compute.",
+                input.format.label()
+            ));
+        }
     }
     let stem = safe_stem(&structure.name);
     let mut files = match input.format {
@@ -294,9 +301,15 @@ fn generate_qc_input(
         .enumerate()
         .filter_map(|(i, a)| a.frozen.then_some(i))
         .collect();
-    if program == QcProgram::Orca
-        && (!frozen_indices.is_empty() || !structure.constraints.is_empty())
-    {
+    let constrained = !frozen_indices.is_empty() || !structure.constraints.is_empty();
+    let optimize = matches!(input.qc_job, QcJob::Optimize | QcJob::OptFreq);
+    if program == QcProgram::Gamess && optimize && constrained {
+        return Err(
+            "Studio cannot export frozen atoms, internal freezes or scans for GAMESS optimization. Choose Gaussian or ORCA to keep them.".into(),
+        );
+    }
+    let orca_constraints = program == QcProgram::Orca && constrained;
+    if orca_constraints && optimize {
         extra.push_str("%geom\n");
         let frozen_internals: Vec<&super::structure::InternalConstraint> = structure
             .constraints
@@ -357,6 +370,8 @@ fn generate_qc_input(
         program,
         job: if program == QcProgram::Xyz {
             QcJob::SinglePoint
+        } else if orca_constraints && input.qc_job == QcJob::OptFreq {
+            QcJob::Optimize
         } else {
             input.qc_job
         },
@@ -386,10 +401,19 @@ fn generate_qc_input(
         .map_err(|e| e.to_string())?;
 
     let mut main_text = out.main.text;
+    if orca_constraints {
+        if input.qc_job == QcJob::OptFreq {
+            out.warnings.push(
+                "ORCA frequency calculation omitted for a constrained optimization or scan.".into(),
+            );
+        } else if !optimize {
+            out.warnings
+                .push("ORCA omitted freezes and scans. Choose Optimize to include them.".into());
+        }
+    }
     // Format Gaussian coordinates compactly (5 decimals + optional `-1` freeze flag)
     // so every X/Y/Z column fits cleanly in the inspector preview without horizontal clipping.
     if program == QcProgram::Gaussian {
-        let optimize = matches!(settings.job, QcJob::Optimize | QcJob::OptFreq);
         if !optimize && !structure.constraints.is_empty() {
             out.warnings.push(
                 "Gaussian omitted internal coordinate freezes and scans. Choose Optimize to include them.".into(),
@@ -586,7 +610,7 @@ fn generate_vasp_bundle(
         }
         ComputeTask::GeometryOpt => (2, 2, compute.max_steps()),
         ComputeTask::CellOpt => (2, 3, compute.max_steps()),
-        ComputeTask::MolecularDynamics => (0, 2, compute.max_steps().max(200)),
+        ComputeTask::MolecularDynamics => (0, 2, compute.max_steps()),
     };
     let cell = effective_cell(structure);
     let any_frozen = structure.frozen_count() > 0;
@@ -666,7 +690,11 @@ fn generate_vasp_bundle(
         let _ = writeln!(incar, "MAGMOM = {}", mag_vals.join(" "));
     }
     if compute.task == ComputeTask::MolecularDynamics {
-        let _ = writeln!(incar, "TEBEG  = {:.1}", compute.temp_k());
+        // Match Studio's Langevin friction of 0.01/fs for every species.
+        let _ = writeln!(incar, "MDALGO = 3");
+        let _ = writeln!(incar, "LANGEVIN_GAMMA = {}*10.0", elements.len());
+        let _ = writeln!(incar, "TEBEG  = {}", compute.temp_k());
+        let _ = writeln!(incar, "TEEND  = {}", compute.temp_k());
         let _ = writeln!(incar, "POTIM  = 1.0");
     }
     let _ = writeln!(incar, "LWAVE  = .FALSE.");
@@ -743,6 +771,13 @@ fn generate_qe_input(
     let mut out = String::new();
     let _ = writeln!(out, "&CONTROL");
     let _ = writeln!(out, "  calculation = '{calc}',");
+    if calc != "scf" {
+        let _ = writeln!(out, "  nstep = {},", compute.max_steps());
+    }
+    if calc == "md" {
+        // pw.x takes time in Rydberg atomic units. Studio uses a 1 fs step.
+        let _ = writeln!(out, "  dt = 20.67069,");
+    }
     let _ = writeln!(out, "  prefix = '{stem}',");
     let _ = writeln!(out, "  pseudo_dir = './pseudo',");
     let _ = writeln!(out, "  tprnfor = .true.,");
@@ -750,6 +785,10 @@ fn generate_qe_input(
     let _ = writeln!(out, "/");
     let _ = writeln!(out, "&SYSTEM");
     let _ = writeln!(out, "  ibrav = 0,");
+    let charge = structure.total_charge();
+    if charge != 0 {
+        let _ = writeln!(out, "  tot_charge = {charge},");
+    }
     let _ = writeln!(out, "  nat = {},", structure.atoms.len());
     let _ = writeln!(out, "  ntyp = {},", species.len());
     let _ = writeln!(out, "  ecutwfc = {ecutwfc_ry}.0,");
@@ -761,7 +800,13 @@ fn generate_qe_input(
     let _ = writeln!(out, "  conv_thr = 1.0d-8,");
     let _ = writeln!(out, "/");
     if calc != "scf" {
-        let _ = writeln!(out, "&IONS\n/");
+        let _ = writeln!(out, "&IONS");
+        if calc == "md" {
+            let _ = writeln!(out, "  ion_temperature = 'svr',");
+            let _ = writeln!(out, "  tempw = {},", compute.temp_k());
+            let _ = writeln!(out, "  nraise = 100,");
+        }
+        let _ = writeln!(out, "/");
     }
     if calc == "vc-relax" {
         let _ = writeln!(out, "&CELL\n/");
@@ -819,7 +864,18 @@ fn generate_qe_input(
     let _ = writeln!(out, "K_POINTS automatic");
     let _ = writeln!(out, "  {} {} {}  0 0 0", kmesh[0], kmesh[1], kmesh[2]);
 
-    Ok(GeneratedFile::new(format!("{stem}.pw.in"), out))
+    let mut file = GeneratedFile::new(format!("{stem}.pw.in"), out);
+    if charge != 0 {
+        file.warnings.push(format!(
+            "QE uses a compensating background for this cell with net charge {charge:+}."
+        ));
+    }
+    if calc == "md" {
+        file.warnings.push(
+            "QE uses stochastic velocity rescaling with a 100 fs time constant. Studio uses Langevin dynamics.".into()
+        );
+    }
+    Ok(file)
 }
 
 pub(super) fn write_extxyz(structure: &Structure) -> String {
@@ -967,6 +1023,142 @@ mod tests {
     }
 
     #[test]
+    fn orca_only_exports_constraints_for_optimization_and_warns_on_omissions() {
+        let mut s = Structure::preset(Preset::Ethanol);
+        let mut input = InputConfig {
+            format: InputFormat::Orca,
+            qc_job: QcJob::SinglePoint,
+            ..Default::default()
+        };
+        let compute = ComputeConfig::default();
+        let sp = generate_files(&s, &input, &compute).unwrap();
+        s.atoms[0].frozen = true;
+        assert!(s.set_internal_scan(&[1, 2], 3, 0.1));
+        let constrained = generate_files(&s, &input, &compute).unwrap();
+        assert_eq!(constrained[0].text, sp[0].text);
+        assert!(
+            constrained[0]
+                .warnings
+                .iter()
+                .any(|w| w.contains("omitted freezes"))
+        );
+        input.qc_job = QcJob::OptFreq;
+        let opt_freq = generate_files(&s, &input, &compute).unwrap();
+        input.qc_job = QcJob::Optimize;
+        let opt = generate_files(&s, &input, &compute).unwrap();
+        assert!(opt[0].text.contains("Constraints") && opt[0].text.contains("Scan"));
+        assert_eq!(opt_freq[0].text, opt[0].text);
+        assert!(opt_freq[0].warnings.iter().any(|w| w.contains("frequency")));
+    }
+
+    #[test]
+    fn gamess_refuses_optimizations_that_would_drop_constraints() {
+        let mut s = Structure::preset(Preset::Ethanol);
+        let export = |s: &Structure, qc_job| {
+            generate_files(
+                s,
+                &InputConfig {
+                    format: InputFormat::Gamess,
+                    qc_job,
+                    ..Default::default()
+                },
+                &ComputeConfig::default(),
+            )
+        };
+        export(&s, QcJob::Optimize).unwrap();
+        s.atoms[0].frozen = true;
+        for job in [QcJob::Optimize, QcJob::OptFreq] {
+            assert!(export(&s, job).unwrap_err().contains("GAMESS"));
+        }
+        s.atoms[0].frozen = false;
+        assert!(s.toggle_internal_freeze(&[0, 1]));
+        assert!(export(&s, QcJob::OptFreq).unwrap_err().contains("freezes"));
+        assert!(s.set_internal_scan(&[0, 1], 5, 0.1));
+        assert!(export(&s, QcJob::Optimize).unwrap_err().contains("scans"));
+        export(&s, QcJob::SinglePoint).unwrap();
+    }
+
+    #[test]
+    fn charged_cells_are_explicit_in_qe_and_refused_without_vasp_electron_counts() {
+        let mut s = Structure::preset(Preset::Silicon);
+        let compute = ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        };
+        let export = |s: &Structure, format| {
+            generate_files(
+                s,
+                &InputConfig {
+                    format,
+                    ..Default::default()
+                },
+                &compute,
+            )
+        };
+        for charge in [-1, 1] {
+            s.atoms[0].charge = charge;
+            let qe = export(&s, InputFormat::QuantumEspresso).unwrap();
+            assert!(qe[0].text.contains(&format!("tot_charge = {charge},")));
+            assert!(qe[0].warnings.iter().any(|w| w.contains("background")));
+            assert!(
+                export(&s, InputFormat::Vasp)
+                    .unwrap_err()
+                    .contains("POTCAR")
+            );
+        }
+        s.atoms[1].charge = -1;
+        export(&s, InputFormat::Vasp).unwrap();
+        assert!(
+            !export(&s, InputFormat::QuantumEspresso).unwrap()[0]
+                .text
+                .contains("tot_charge")
+        );
+    }
+
+    #[test]
+    fn periodic_dynamics_preserves_steps_and_temperature() {
+        let s = Structure::preset(Preset::NaCl);
+        let compute = ComputeConfig {
+            task: ComputeTask::MolecularDynamics,
+            steps_input: "37".into(),
+            temp_k_input: "425.5".into(),
+            ..Default::default()
+        };
+        let export = |format| {
+            generate_files(
+                &s,
+                &InputConfig {
+                    format,
+                    ..Default::default()
+                },
+                &compute,
+            )
+            .unwrap()
+        };
+        let vasp = export(InputFormat::Vasp);
+        let incar = &vasp[1].text;
+        for tag in [
+            "NSW    = 37",
+            "TEBEG  = 425.5",
+            "TEEND  = 425.5",
+            "MDALGO = 3",
+            "LANGEVIN_GAMMA = 2*10.0",
+        ] {
+            assert!(incar.contains(tag), "{tag}");
+        }
+        let qe = export(InputFormat::QuantumEspresso);
+        for tag in [
+            "nstep = 37,",
+            "tempw = 425.5,",
+            "ion_temperature = 'svr'",
+            "dt = 20.67069,",
+            "nraise = 100,",
+        ] {
+            assert!(qe[0].text.contains(tag), "{tag}");
+        }
+    }
+
+    #[test]
     fn periodic_exports_reject_internal_freezes_and_scans_when_atoms_move() {
         for format in [InputFormat::Vasp, InputFormat::QuantumEspresso] {
             let input = InputConfig {
@@ -1031,6 +1223,7 @@ mod tests {
         let export = |format| {
             let input = InputConfig {
                 format,
+                qc_job: QcJob::SinglePoint,
                 ..InputConfig::default()
             };
             generate_files(&structure, &input, &compute)
