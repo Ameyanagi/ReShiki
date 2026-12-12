@@ -2424,6 +2424,11 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
 }
 
 fn same_geometry(a: &Model3d, b: &Model3d) -> bool {
+    // A new lattice can turn a drawing bond into a periodic crossing even
+    // when every Cartesian coordinate stays fixed.
+    if a.cell.as_ref().map(|c| c.vectors) != b.cell.as_ref().map(|c| c.vectors) {
+        return false;
+    }
     a.atoms
         .iter()
         .map(|a| a.xyz)

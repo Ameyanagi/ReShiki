@@ -1,5 +1,6 @@
 mod charges;
 mod constraints;
+mod transfer;
 
 use super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
 use super::input::{InputConfig, InputFormat, generate_files};

@@ -158,19 +158,6 @@ impl App {
             model.rotation = rotation;
             model.style = render_style.to_model3d_style();
             model.notes.retain(|n| !n.starts_with("studio_name:"));
-            if let Some(lattice) = structure.cell {
-                let crossing = model
-                    .cell
-                    .as_ref()
-                    .map_or_else(Vec::new, |c| c.crossing.clone());
-                model.cell = Some(lattice.to_cell(crossing));
-                model.repeat = repeat.map(|r| r.clamp(1, 4));
-                model.copy_opacity = copy_opacity;
-                model.display = Display::ThreeD;
-            } else {
-                model.cell = None;
-                model.repeat = [1, 1, 1];
-            }
             // Map charges and bonds through the recorded frame order so
             // interleaved implicit hydrogens never shift the drawing IDs.
             let sources = model.frame_sources();
@@ -187,6 +174,26 @@ impl App {
                 } else {
                     studio_to_doc.clone_from(&sources);
                 }
+                let (direct, crossing) = structure.drawing_bonds(
+                    structure.cell,
+                    |_, atom| atom.xyz,
+                    |i| studio_to_doc.get(i).copied().flatten(),
+                );
+                if let Some(lattice) = structure.cell {
+                    let cell = Some(lattice.to_cell(crossing));
+                    if model.generated.is_some() {
+                        // Periodic models use drawing IDs, including hydrogen parents.
+                        *model = model.clone().with_cell(&before, cell, Vec::new());
+                    } else {
+                        model.cell = cell;
+                    }
+                    model.repeat = repeat.map(|r| r.clamp(1, 4));
+                    model.copy_opacity = copy_opacity;
+                    model.display = Display::ThreeD;
+                } else {
+                    model.cell = None;
+                    model.repeat = [1, 1, 1];
+                }
                 let linked_charges: std::collections::HashMap<_, _> = studio_to_doc
                     .iter()
                     .zip(&structure.atoms)
@@ -202,7 +209,7 @@ impl App {
                 }
                 let mut desired_bonds: std::collections::HashSet<(u64, u64)> =
                     std::collections::HashSet::new();
-                for bond in &structure.bonds {
+                for bond in direct.iter() {
                     if let (Some(&Some(id_a)), Some(&Some(id_b))) =
                         (studio_to_doc.get(bond.a), studio_to_doc.get(bond.b))
                     {
@@ -354,7 +361,12 @@ impl App {
                 *slot = Some(id);
             }
         }
-        for bond in &structure.bonds {
+        let (direct, crossing) = structure.drawing_bonds(
+            structure.cell,
+            |_, atom| atom.xyz,
+            |i| idx_to_doc_id.get(i).copied().flatten(),
+        );
+        for bond in direct.iter() {
             let id_a = idx_to_doc_id.get(bond.a).copied().flatten();
             let id_b = idx_to_doc_id.get(bond.b).copied().flatten();
             if let (Some(a), Some(b)) = (id_a, id_b) {
@@ -404,7 +416,7 @@ impl App {
         model.style = render_style.to_model3d_style();
         model.size = 190.0;
         if let Some(lattice) = structure.cell {
-            model.cell = Some(lattice.to_cell(Vec::new()));
+            model = model.with_cell(&self.tab.doc, Some(lattice.to_cell(crossing)), Vec::new());
             model.repeat = repeat.map(|r| r.clamp(1, 4));
             model.copy_opacity = copy_opacity;
         }

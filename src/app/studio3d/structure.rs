@@ -5569,6 +5569,90 @@ impl Structure {
         Some(frame)
     }
 
+    /// Use the same direct bonds and periodic images in the viewport and the drawing.
+    /// An implicit hydrogen has no drawing ID and stays attached to its parent.
+    pub(super) fn drawing_bonds(
+        &self,
+        cell: Option<Lattice>,
+        xyz: impl Fn(usize, &Atom3) -> [f64; 3],
+        id: impl Fn(usize) -> Option<u64>,
+    ) -> (std::borrow::Cow<'_, [Bond3]>, Vec<Crossing>) {
+        let Some(cell) = cell else {
+            return (std::borrow::Cow::Borrowed(&self.bonds), Vec::new());
+        };
+        let mut direct = Vec::new();
+        let mut crossing = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut add_images = |i: usize, j: usize, pa: [f64; 3], pb: [f64; 3], cutoff: f64| {
+            let (Some(a), Some(b)) = (id(i), id(j)) else {
+                return;
+            };
+            for x in -1_i8..=1 {
+                for y in -1_i8..=1 {
+                    for z in -1_i8..=1 {
+                        let image = [x, y, z];
+                        if image == [0; 3] || (i == j && image < [0; 3]) {
+                            continue;
+                        }
+                        let shift = cell.cartesian(image.map(f64::from));
+                        let d = len3(sub3(add3(pb, shift), pa));
+                        if d > 0.4 && d <= cutoff {
+                            let edge = if a <= b {
+                                Crossing { a, b, image }
+                            } else {
+                                Crossing {
+                                    a: b,
+                                    b: a,
+                                    image: image.map(|n| -n),
+                                }
+                            };
+                            if seen.insert(edge) {
+                                crossing.push(edge);
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        for bond in &self.bonds {
+            let (Some(a), Some(b)) = (self.atoms.get(bond.a), self.atoms.get(bond.b)) else {
+                continue;
+            };
+            let pa = xyz(bond.a, a);
+            let pb = xyz(bond.b, b);
+            let nearest = len3(cell.minimum_image(pa, pb));
+            if len3(sub3(pb, pa)) <= nearest + 0.05 || id(bond.a).is_none() || id(bond.b).is_none()
+            {
+                direct.push(*bond);
+            } else {
+                add_images(
+                    bond.a,
+                    bond.b,
+                    pa,
+                    pb,
+                    pair_bond_cutoff(&a.element, &b.element).max(nearest + 0.05),
+                );
+            }
+        }
+        // Bound the quadratic search for additional neighbors, including self-images.
+        if self.atoms.len() <= 400 {
+            for (i, a) in self.atoms.iter().enumerate() {
+                for (j, b) in self.atoms.iter().enumerate().skip(i) {
+                    if !should_skip_ionic_pair(&a.element, &b.element) {
+                        add_images(
+                            i,
+                            j,
+                            xyz(i, a),
+                            xyz(j, b),
+                            pair_bond_cutoff(&a.element, &b.element),
+                        );
+                    }
+                }
+            }
+        }
+        (std::borrow::Cow::Owned(direct), crossing)
+    }
+
     pub(super) fn to_reshiki_document(&self, opts: RenderSceneOptions<'_>) -> Document {
         let mut doc = Document {
             canvas_theme: opts.canvas_theme,
@@ -5609,119 +5693,12 @@ impl Structure {
                 xyz: xyz.map(|v| v as f32),
             });
         }
-        // Split bonds cleanly into direct in-cell bonds (doc.bonds) and periodic boundary
-        // crossings (cell.crossing) so native ReShiki NEVER draws cross-cell diagonal sticks
-        // and respects user bond edits at any atom count.
-        let mut crossing = Vec::new();
-        let mut crossing_seen = std::collections::HashSet::new();
         let effective_cell = opts.show_cell.then_some(active_cell).flatten();
-
-        for bond in &self.bonds {
-            let (Some(a), Some(b), Some(aa), Some(ab)) = (
-                placed.get(bond.a),
-                placed.get(bond.b),
-                self.atoms.get(bond.a),
-                self.atoms.get(bond.b),
-            ) else {
-                continue;
-            };
-            let xa = xyz_of(bond.a, aa);
-            let xb = xyz_of(bond.b, ab);
-            if let Some(lattice) = effective_cell {
-                let direct_d = len3(sub3(xb, xa));
-                let min_d = len3(lattice.minimum_image(xa, xb));
-                if direct_d <= min_d + 0.05 {
-                    doc.add_bond(a.id, b.id, bond.order.clamp(1, 3), "plain");
-                } else {
-                    // Find exact periodic image shift(s) matching this crossing bond.
-                    let cutoff = pair_bond_cutoff(&aa.element, &ab.element).max(min_d + 0.05);
-                    for ix in -1_i8..=1 {
-                        for iy in -1_i8..=1 {
-                            for iz in -1_i8..=1 {
-                                if (ix, iy, iz) == (0, 0, 0) {
-                                    continue;
-                                }
-                                let shift = lattice.cartesian([
-                                    f64::from(ix),
-                                    f64::from(iy),
-                                    f64::from(iz),
-                                ]);
-                                let d = len3(sub3(add3(xb, shift), xa));
-                                if d > 0.4 && d <= cutoff {
-                                    let (a_id, b_id, img) = if a.id <= b.id {
-                                        (a.id, b.id, [ix, iy, iz])
-                                    } else {
-                                        (b.id, a.id, [-ix, -iy, -iz])
-                                    };
-                                    if crossing_seen.insert((a_id, b_id, img)) {
-                                        crossing.push(models3d::Crossing {
-                                            a: a_id,
-                                            b: b_id,
-                                            image: img,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                doc.add_bond(a.id, b.id, bond.order.clamp(1, 3), "plain");
-            }
-        }
-        // Also capture periodic self-image bonds (e.g. an atom bonded to its own copy in an
-        // adjacent unit cell, like Pb-I / Pt-Pt in 1x1 primitive cells) when cell is active.
-        if let Some(lattice) = effective_cell
-            && self.atoms.len() <= 400
-        {
-            let n = self.atoms.len();
-            for i in 0..n {
-                let (Some(ai), Some(pi)) = (self.atoms.get(i), placed.get(i)) else {
-                    continue;
-                };
-                let xyzi = xyz_of(i, ai);
-                for j in i..n {
-                    let (Some(aj), Some(pj)) = (self.atoms.get(j), placed.get(j)) else {
-                        continue;
-                    };
-                    if should_skip_ionic_pair(&ai.element, &aj.element) {
-                        continue;
-                    }
-                    let xyzj = xyz_of(j, aj);
-                    let cutoff = pair_bond_cutoff(&ai.element, &aj.element);
-                    for ix in -1_i8..=1 {
-                        for iy in -1_i8..=1 {
-                            for iz in -1_i8..=1 {
-                                if (ix, iy, iz) == (0, 0, 0) {
-                                    continue;
-                                }
-                                if i == j && (ix, iy, iz) <= (0, 0, 0) {
-                                    continue;
-                                }
-                                let shift = lattice.cartesian([
-                                    f64::from(ix),
-                                    f64::from(iy),
-                                    f64::from(iz),
-                                ]);
-                                let d = len3(sub3(add3(xyzj, shift), xyzi));
-                                if d > 0.4 && d <= cutoff {
-                                    let (a_id, b_id, img) = if pi.id <= pj.id {
-                                        (pi.id, pj.id, [ix, iy, iz])
-                                    } else {
-                                        (pj.id, pi.id, [-ix, -iy, -iz])
-                                    };
-                                    if crossing_seen.insert((a_id, b_id, img)) {
-                                        crossing.push(models3d::Crossing {
-                                            a: a_id,
-                                            b: b_id,
-                                            image: img,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        let id = |i: usize| placed.get(i).map(|a| a.id);
+        let (direct, crossing) = self.drawing_bonds(effective_cell, xyz_of, id);
+        for bond in direct.iter() {
+            if let (Some(a), Some(b)) = (id(bond.a), id(bond.b)) {
+                doc.add_bond(a, b, bond.order.clamp(1, 3), "plain");
             }
         }
 
