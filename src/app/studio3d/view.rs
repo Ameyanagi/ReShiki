@@ -3737,14 +3737,10 @@ fn input_page(studio: &Studio) -> Element<'_, Action> {
         }
         InputFormat::AseMlip => {
             cfg_col = cfg_col.push(
-                text(format!(
-                    "Synced to Compute: {} · {} · {}",
-                    studio.compute.mlip_model.short_id(),
-                    studio.compute.task.label(),
-                    studio.compute.device.label()
-                ))
-                .size(11)
-                .style(muted_text),
+                button(text("Switch to extXYZ").size(11))
+                    .padding([5, 8])
+                    .style(secondary)
+                    .on_press(Action::SetInputFormat(InputFormat::ExtXyz)),
             );
         }
         InputFormat::Xyz | InputFormat::ExtXyz => {}

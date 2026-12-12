@@ -1501,21 +1501,6 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
         "#p B3LYP/6-311+G(d,p) Opt=(ModRedundant,Tight) SCF=Tight"
     );
 
-    // ASE FixInternals uses `None` targets and adds `mic=True` on periodic systems.
-    let mut periodic_c = Structure::preset(Preset::Pt111Slab);
-    assert!(periodic_c.toggle_internal_freeze(&[12, 13]));
-    let ase_files = generate_files(
-        &periodic_c,
-        &InputConfig {
-            format: InputFormat::AseMlip,
-            ..InputConfig::default()
-        },
-        &ComputeConfig::default(),
-    )
-    .expect("ase periodic");
-    assert!(ase_files[0].text.contains("[None, [12, 13]]"));
-    assert!(ase_files[0].text.contains("mic=True"));
-
     // Ring-bond dihedral on Caffeine (O#10–C#2–N#3–C#13) rotates the whole –CH3 methyl intact.
     let mut caf_dih = Structure::preset(Preset::Caffeine);
     let ch_before: Vec<(usize, f64)> = caf_dih

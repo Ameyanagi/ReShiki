@@ -28,7 +28,7 @@ pub(super) struct Atom3 {
     pub label: String,
     /// Frozen constraint flag (exported as VASP `F F F`, Gaussian `-1`, ORCA Constraints).
     pub frozen: bool,
-    /// Initial atomic magnetic moment (μB) for spin-polarized DFT (VASP `MAGMOM` / QE).
+    /// Initial atomic magnetic moment (μB) for spin-polarized DFT (VASP `MAGMOM`).
     #[serde(default)]
     pub magmom: f32,
     /// Optional explicit mass number (e.g. `2` for Deuterium, `13` for 13C).
@@ -40,7 +40,7 @@ fn drawing_isotope(atom: &reshiki::document::Atom) -> Option<u16> {
     u16::try_from(atom.isotope).ok().filter(|&mass| mass != 0)
 }
 
-/// Internal coordinate freeze or 1D relaxed PES scan (Gaussian ModRedundant / ORCA Scan / ASE).
+/// Internal coordinate freeze or 1D relaxed PES scan (Gaussian ModRedundant / ORCA Scan).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct InternalConstraint {
     /// 2 atoms = Bond (Å), 3 = Angle (°), 4 = Dihedral (°).
@@ -4399,7 +4399,7 @@ impl Structure {
         pg
     }
 
-    /// Toggle an internal coordinate freeze (Bond / Angle / Dihedral) for Gaussian/ORCA/ASE export.
+    /// Toggle an internal coordinate freeze (Bond / Angle / Dihedral) for Gaussian/ORCA export.
     pub(super) fn toggle_internal_freeze(&mut self, atoms: &[usize]) -> bool {
         if !(2..=4).contains(&atoms.len()) {
             return false;

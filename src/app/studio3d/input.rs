@@ -2,7 +2,7 @@
 //! Reuses `reshiki::qc_input::write` for Gaussian/ORCA/GAMESS/XYZ, enforces electron-parity
 //! validation, exports frozen atom constraints (Gaussian `-1`, ORCA `%geom Constraints`,
 //! VASP `Selective dynamics`), wraps periodic Direct coordinates cleanly into `[0, 1)`,
-//! and supports one-click VASP / ASE bundle export.
+//! and supports VASP bundle and extXYZ export.
 use super::compute::{ComputeConfig, ComputeTask};
 use super::structure::{Structure, element_mass, len3};
 use reshiki::qc_input::{
@@ -58,7 +58,7 @@ impl InputFormat {
     pub(super) fn supports_constraints(self) -> bool {
         matches!(
             self,
-            Self::Gaussian | Self::Orca | Self::Vasp | Self::QuantumEspresso | Self::AseMlip
+            Self::Gaussian | Self::Orca | Self::Vasp | Self::QuantumEspresso
         )
     }
 }
@@ -231,11 +231,15 @@ pub(super) fn generate_files(
         InputFormat::Gaussian | InputFormat::Orca | InputFormat::Gamess | InputFormat::Xyz => {
             return generate_qc_input(structure, input, &stem);
         }
-        InputFormat::Vasp => generate_vasp_bundle(structure, input, compute),
+        InputFormat::Vasp => generate_vasp_bundle(structure, input, compute)?,
         InputFormat::QuantumEspresso => {
-            vec![generate_qe_input(structure, input, compute, &stem)]
+            vec![generate_qe_input(structure, input, compute, &stem)?]
         }
-        InputFormat::AseMlip => generate_ase_mlip_bundle(structure, compute, &stem)?,
+        InputFormat::AseMlip => {
+            return Err(
+                "ASE / MLIP script export is unavailable because ReShiki has no ASE calculator. Export the structure as extXYZ or run the calculation in Compute.".into(),
+            );
+        }
         InputFormat::ExtXyz => vec![GeneratedFile::new(
             format!("{stem}.extxyz"),
             write_extxyz(structure),
@@ -366,14 +370,21 @@ fn generate_qc_input(
         product: None,
         result: None,
     };
-    let out = qc_input::write(&settings, &geometry, stem, "ReShiki 3D Studio")
+    let mut out = qc_input::write(&settings, &geometry, stem, "ReShiki 3D Studio")
         .map_err(|e| e.to_string())?;
 
     let mut main_text = out.main.text;
     // Format Gaussian coordinates compactly (5 decimals + optional `-1` freeze flag)
     // so every X/Y/Z column fits cleanly in the inspector preview without horizontal clipping.
     if program == QcProgram::Gaussian {
-        main_text = format_gaussian_coords(&main_text, structure, !frozen_indices.is_empty());
+        let optimize = matches!(settings.job, QcJob::Optimize | QcJob::OptFreq);
+        if !optimize && !structure.constraints.is_empty() {
+            out.warnings.push(
+                "Gaussian omitted internal coordinate freezes and scans. Choose Optimize to include them.".into(),
+            );
+        }
+        main_text =
+            format_gaussian_coords(&main_text, structure, !frozen_indices.is_empty(), optimize);
     }
 
     let mut files = vec![GeneratedFile {
@@ -424,14 +435,16 @@ fn merge_gaussian_modredundant_route(line: &str) -> String {
             tokens.push(tok.to_owned());
         }
     }
-    if !found_opt {
-        tokens.push("Opt=ModRedundant".to_owned());
-    }
     tokens.join(" ")
 }
 
-fn format_gaussian_coords(gjf: &str, structure: &Structure, include_freeze: bool) -> String {
-    let has_modred = !structure.constraints.is_empty();
+fn format_gaussian_coords(
+    gjf: &str,
+    structure: &Structure,
+    include_freeze: bool,
+    optimize: bool,
+) -> String {
+    let has_modred = optimize && !structure.constraints.is_empty();
     let mut out = String::with_capacity(gjf.len() + structure.atoms.len() * 8 + 64);
     let mut atom_idx = 0usize;
     let mut in_coords = false;
@@ -551,7 +564,18 @@ fn generate_vasp_bundle(
     structure: &Structure,
     input: &InputConfig,
     compute: &ComputeConfig,
-) -> Vec<GeneratedFile> {
+) -> Result<Vec<GeneratedFile>, String> {
+    let (ibrion, isif, nsw) = match compute.task {
+        ComputeTask::SinglePoint => (-1, 2, 0),
+        ComputeTask::Frequencies => {
+            return Err(
+                "VASP export does not support Freq / IR. Choose another task in Compute.".into(),
+            );
+        }
+        ComputeTask::GeometryOpt => (2, 2, compute.max_steps()),
+        ComputeTask::CellOpt => (2, 3, compute.max_steps()),
+        ComputeTask::MolecularDynamics => (0, 2, compute.max_steps().max(200)),
+    };
     let cell = effective_cell(structure);
     let any_frozen = structure.frozen_count() > 0;
     let mut by_element: BTreeMap<String, Vec<([f64; 3], bool, f32)>> = BTreeMap::new();
@@ -607,12 +631,6 @@ fn generate_vasp_bundle(
         }
     }
 
-    let (ibrion, isif, nsw) = match compute.task {
-        ComputeTask::SinglePoint | ComputeTask::Frequencies => (-1, 2, 0),
-        ComputeTask::GeometryOpt => (2, 2, compute.max_steps()),
-        ComputeTask::CellOpt => (2, 3, compute.max_steps()),
-        ComputeTask::MolecularDynamics => (0, 2, compute.max_steps().max(200)),
-    };
     let encut = input.parsed_encut();
     let fmax = compute.fmax();
     let mut incar = String::new();
@@ -666,11 +684,11 @@ fn generate_vasp_bundle(
     let _ = writeln!(kpoints, "  {}  {}  {}", kmesh[0], kmesh[1], kmesh[2]);
     let _ = writeln!(kpoints, "  0  0  0");
 
-    vec![
+    Ok(vec![
         GeneratedFile::new("POSCAR", poscar),
         GeneratedFile::new("INCAR", incar),
         GeneratedFile::new("KPOINTS", kpoints),
-    ]
+    ])
 }
 
 fn generate_qe_input(
@@ -678,14 +696,24 @@ fn generate_qe_input(
     input: &InputConfig,
     compute: &ComputeConfig,
     stem: &str,
-) -> GeneratedFile {
-    let cell = effective_cell(structure);
+) -> Result<GeneratedFile, String> {
     let calc = match compute.task {
-        ComputeTask::SinglePoint | ComputeTask::Frequencies => "scf",
+        ComputeTask::SinglePoint => "scf",
+        ComputeTask::Frequencies => {
+            return Err(
+                "QE export does not support Freq / IR. Choose another task in Compute.".into(),
+            );
+        }
         ComputeTask::GeometryOpt => "relax",
         ComputeTask::CellOpt => "vc-relax",
         ComputeTask::MolecularDynamics => "md",
     };
+    if structure.atoms.iter().any(|atom| atom.magmom != 0.0) {
+        return Err(
+            "QE export does not support initial magnetic moments. Use VASP or clear the moments for a nonmagnetic calculation.".into(),
+        );
+    }
+    let cell = effective_cell(structure);
     let mut species: Vec<String> = structure.atoms.iter().map(|a| a.element.clone()).collect();
     species.sort();
     species.dedup();
@@ -779,181 +807,7 @@ fn generate_qe_input(
     let _ = writeln!(out, "K_POINTS automatic");
     let _ = writeln!(out, "  {} {} {}  0 0 0", kmesh[0], kmesh[1], kmesh[2]);
 
-    GeneratedFile::new(format!("{stem}.pw.in"), out)
-}
-
-fn generate_ase_mlip_bundle(
-    structure: &Structure,
-    compute: &ComputeConfig,
-    stem: &str,
-) -> Result<Vec<GeneratedFile>, String> {
-    let extxyz = write_extxyz(structure);
-    let model_id = compute.mlip_model.short_id();
-    let fmax = compute.fmax();
-    let steps = compute.max_steps();
-    let temp = compute.temp_k();
-    let frozen: Vec<usize> = structure
-        .atoms
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| a.frozen.then_some(i))
-        .collect();
-
-    let has_internal_freezes = structure.constraints.iter().any(|c| c.scan.is_none());
-    let has_scans = structure.constraints.iter().any(|c| c.scan.is_some());
-    let mut py = String::new();
-    let _ = writeln!(py, "# Generated by ReShiki 3D Studio — MLIP / ASE workflow");
-    if compute.task == ComputeTask::SinglePoint {
-        let _ = writeln!(py, "import numpy as np");
-    }
-    let _ = writeln!(py, "from ase.io import read, write");
-    match (!frozen.is_empty(), has_internal_freezes) {
-        (true, true) => {
-            let _ = writeln!(py, "from ase.constraints import FixAtoms, FixInternals");
-        }
-        (true, false) => {
-            let _ = writeln!(py, "from ase.constraints import FixAtoms");
-        }
-        (false, true) => {
-            let _ = writeln!(py, "from ase.constraints import FixInternals");
-        }
-        (false, false) => {}
-    }
-    let _ = writeln!(py, "from ase.optimize import BFGS");
-    if compute.task == ComputeTask::CellOpt {
-        let _ = writeln!(py, "from ase.filters import FrechetCellFilter");
-    }
-    if compute.task == ComputeTask::MolecularDynamics {
-        let _ = writeln!(py, "from ase import units");
-        let _ = writeln!(py, "from ase.md.langevin import Langevin");
-    }
-    let _ = writeln!(py);
-    let _ = writeln!(py, "atoms = read('{stem}.extxyz')");
-    let _ = writeln!(
-        py,
-        "atoms.info.update(charge={}, spin={})",
-        structure.total_charge(),
-        structure.recommended_multiplicity()
-    );
-    let mut constraint_exprs: Vec<String> = Vec::new();
-    if !frozen.is_empty() {
-        constraint_exprs.push(format!("FixAtoms(indices={frozen:?})"));
-    }
-    if has_internal_freezes {
-        let mut bonds_list = Vec::new();
-        let mut angles_list = Vec::new();
-        let mut dihedrals_list = Vec::new();
-        for c in structure.constraints.iter().filter(|c| c.scan.is_none()) {
-            match *c.atoms.as_slice() {
-                [a, b] => bonds_list.push(format!("[None, [{a}, {b}]]")),
-                [a, b, k] => angles_list.push(format!("[None, [{a}, {b}, {k}]]")),
-                [a, b, k, d] => dihedrals_list.push(format!("[None, [{a}, {b}, {k}, {d}]]")),
-                _ => {}
-            }
-        }
-        let mut kwargs = Vec::new();
-        if !bonds_list.is_empty() {
-            kwargs.push(format!("bonds=[{}]", bonds_list.join(", ")));
-        }
-        if !angles_list.is_empty() {
-            kwargs.push(format!("angles_deg=[{}]", angles_list.join(", ")));
-        }
-        if !dihedrals_list.is_empty() {
-            kwargs.push(format!("dihedrals_deg=[{}]", dihedrals_list.join(", ")));
-        }
-        if !kwargs.is_empty() {
-            if structure.cell.is_some() {
-                kwargs.push("mic=True".to_owned());
-            }
-            constraint_exprs.push(format!("FixInternals({})", kwargs.join(", ")));
-        }
-    }
-    if constraint_exprs.len() == 1 {
-        if let Some(expr) = constraint_exprs.first() {
-            let _ = writeln!(py, "atoms.set_constraint({expr})");
-        }
-    } else if constraint_exprs.len() > 1 {
-        let _ = writeln!(
-            py,
-            "atoms.set_constraint([{}])",
-            constraint_exprs.join(", ")
-        );
-    }
-    if has_scans {
-        let _ = writeln!(
-            py,
-            "# Note: 1D PES scans are exported natively in Gaussian / ORCA input; ASE requires an explicit scan loop."
-        );
-    }
-    if structure.atoms.iter().any(|a| a.magmom.abs() > 1e-3) {
-        let mags: Vec<String> = structure
-            .atoms
-            .iter()
-            .map(|a| format!("{:.2}", a.magmom))
-            .collect();
-        let _ = writeln!(
-            py,
-            "atoms.set_initial_magnetic_moments([{}])",
-            mags.join(", ")
-        );
-    }
-    let _ = writeln!(py);
-    let _ = writeln!(
-        py,
-        "# Plug in your ReShiki MLIP backend ({model_id}, device={})",
-        compute.device.label()
-    );
-    let _ = writeln!(py, "from reshiki_mlip import build_calculator");
-    let _ = writeln!(
-        py,
-        "atoms.calc = build_calculator(model='{model_id}', device='{}')",
-        compute.device.label().to_lowercase()
-    );
-    let _ = writeln!(py);
-    match compute.task {
-        ComputeTask::Frequencies => {
-            return Err(
-                "ASE / MLIP export does not support Freq / IR. Choose another task in Compute."
-                    .into(),
-            );
-        }
-        ComputeTask::SinglePoint => {
-            let _ = writeln!(py, "energy = atoms.get_potential_energy()");
-            let _ = writeln!(py, "forces = atoms.get_forces()");
-            let _ = writeln!(
-                py,
-                "fmax = float(np.linalg.norm(forces, axis=1).max()) if len(forces) else 0.0"
-            );
-            let _ = writeln!(
-                py,
-                "print(f'E = {{energy:.6f}} eV, Fmax = {{fmax:.4f}} eV/A')"
-            );
-        }
-        ComputeTask::GeometryOpt => {
-            let _ = writeln!(py, "opt = BFGS(atoms, trajectory='{stem}_opt.traj')");
-            let _ = writeln!(py, "opt.run(fmax={fmax:.4}, steps={steps})");
-            let _ = writeln!(py, "write('{stem}_relaxed.extxyz', atoms)");
-        }
-        ComputeTask::CellOpt => {
-            let _ = writeln!(py, "ecf = FrechetCellFilter(atoms)");
-            let _ = writeln!(py, "opt = BFGS(ecf, trajectory='{stem}_cell_opt.traj')");
-            let _ = writeln!(py, "opt.run(fmax={fmax:.4}, steps={steps})");
-            let _ = writeln!(py, "write('{stem}_cell_relaxed.extxyz', atoms)");
-        }
-        ComputeTask::MolecularDynamics => {
-            let _ = writeln!(
-                py,
-                "dyn = Langevin(atoms, 1.0 * units.fs, temperature_K={temp:.1}, friction=0.01)"
-            );
-            let _ = writeln!(py, "dyn.run(steps={steps})");
-            let _ = writeln!(py, "write('{stem}_md_final.extxyz', atoms)");
-        }
-    }
-
-    Ok(vec![
-        GeneratedFile::new(format!("run_{stem}_mlip.py"), py),
-        GeneratedFile::new(format!("{stem}.extxyz"), extxyz),
-    ])
+    Ok(GeneratedFile::new(format!("{stem}.pw.in"), out))
 }
 
 pub(super) fn write_extxyz(structure: &Structure) -> String {
@@ -1020,24 +874,98 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ase_export_rejects_frequencies_and_keeps_single_point_runnable() {
-        let structure = Structure::preset(Preset::Ethanol);
-        let input = InputConfig {
+    fn ase_script_export_is_unavailable_but_extxyz_preserves_periodicity() {
+        let structure = Structure::preset(Preset::Pt111Slab);
+        let mut input = InputConfig {
             format: InputFormat::AseMlip,
             ..InputConfig::default()
         };
-        let mut compute = ComputeConfig {
-            task: ComputeTask::Frequencies,
-            ..ComputeConfig::default()
-        };
-        let err = generate_files(&structure, &input, &compute).unwrap_err();
-        assert!(err.contains("ASE") && err.contains("Freq / IR"));
+        let mut compute = ComputeConfig::default();
+        for task in [
+            ComputeTask::SinglePoint,
+            ComputeTask::GeometryOpt,
+            ComputeTask::CellOpt,
+            ComputeTask::MolecularDynamics,
+            ComputeTask::Frequencies,
+        ] {
+            compute.task = task;
+            let err = generate_files(&structure, &input, &compute).unwrap_err();
+            assert!(err.contains("ASE calculator") && err.contains("extXYZ"));
+        }
 
-        compute.task = ComputeTask::SinglePoint;
+        input.format = InputFormat::ExtXyz;
         let files = generate_files(&structure, &input, &compute).unwrap();
-        assert!(files[0].text.contains("import numpy as np"));
-        assert!(files[0].text.contains("np.linalg.norm(forces"));
-        assert!(files[0].warnings.is_empty());
+        assert_eq!(files.len(), 1);
+        assert!(files[0].name.ends_with(".extxyz"));
+        assert!(files[0].text.contains("Lattice="));
+        assert!(files[0].text.contains(r#"pbc="T T T""#));
+    }
+
+    #[test]
+    fn gaussian_single_point_omits_internal_constraints_without_changing_the_job() {
+        let mut structure = Structure::preset(Preset::Ethanol);
+        let mut input = InputConfig {
+            qc_job: QcJob::SinglePoint,
+            ..InputConfig::default()
+        };
+        let compute = ComputeConfig::default();
+        let baseline = generate_files(&structure, &input, &compute).unwrap();
+        assert!(structure.toggle_internal_freeze(&[0, 1]));
+        assert!(structure.set_internal_scan(&[0, 1, 2], 5, 1.0));
+        let files = generate_files(&structure, &input, &compute).unwrap();
+        assert_eq!(files[0].text, baseline[0].text);
+        assert!(
+            files[0]
+                .warnings
+                .iter()
+                .any(|w| w.contains("freezes and scans"))
+        );
+
+        input.qc_job = QcJob::Optimize;
+        let files = generate_files(&structure, &input, &compute).unwrap();
+        assert!(files[0].text.contains("Opt=(ModRedundant,Tight)"));
+        assert!(files[0].text.contains("B 1 2 F"));
+        assert!(files[0].text.contains("A 1 2 3 S 5 1.0000"));
+    }
+
+    #[test]
+    fn periodic_exports_reject_frequencies_and_keep_single_points() {
+        let structure = Structure::preset(Preset::NaCl);
+        for format in [InputFormat::Vasp, InputFormat::QuantumEspresso] {
+            let input = InputConfig {
+                format,
+                ..InputConfig::default()
+            };
+            let mut compute = ComputeConfig {
+                task: ComputeTask::Frequencies,
+                ..ComputeConfig::default()
+            };
+            let err = generate_files(&structure, &input, &compute).unwrap_err();
+            assert!(err.contains(format.label()) && err.contains("Freq / IR"));
+
+            compute.task = ComputeTask::SinglePoint;
+            let files = generate_files(&structure, &input, &compute).unwrap();
+            if format == InputFormat::Vasp {
+                assert!(files[1].text.contains("IBRION = -1"));
+                assert!(files[1].text.contains("NSW    = 0"));
+            } else {
+                assert!(files[0].text.contains("calculation = 'scf'"));
+            }
+        }
+    }
+
+    #[test]
+    fn qe_rejects_nonzero_atomic_moments_even_when_they_cancel() {
+        let mut structure = Structure::preset(Preset::NaCl);
+        let input = InputConfig {
+            format: InputFormat::QuantumEspresso,
+            ..InputConfig::default()
+        };
+        let compute = ComputeConfig::default();
+        structure.atoms[0].magmom = 2.0;
+        structure.atoms[1].magmom = -2.0;
+        let err = generate_files(&structure, &input, &compute).unwrap_err();
+        assert!(err.contains("QE") && err.contains("magnetic moments"));
     }
 
     #[test]
@@ -1066,10 +994,13 @@ mod tests {
         assert_eq!(frame.isotopes, [13, 0, 0, 2, 0, 0, 0, 0, 0]);
         assert!(xyz.warnings.is_empty());
 
-        for format in [InputFormat::Orca, InputFormat::Gamess]
-            .into_iter()
-            .chain(InputFormat::PERIODIC_AND_MLIP)
-        {
+        for format in [
+            InputFormat::Orca,
+            InputFormat::Gamess,
+            InputFormat::Vasp,
+            InputFormat::QuantumEspresso,
+            InputFormat::ExtXyz,
+        ] {
             let file = export(format);
             assert!(
                 file.warnings
