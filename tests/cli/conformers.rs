@@ -21,8 +21,8 @@ fn search(dir: &Path, molecule: &[&str], options: &[&str]) {
 fn conformers_match_the_desktop_export() {
     use reshiki::qcread;
 
-    // Capture the desktop's Calculate → Conformers Run action and XYZ export
-    // on Apple silicon, with default settings except for the 2-butanol minimizer.
+    // Desktop Calculate → Conformers XYZ exports on Apple silicon. Select
+    // Normal diversity to match the CLI. Use UFF for unspecified 2-butanol.
     let fixtures = [
         (
             "CCCCC",
