@@ -176,17 +176,37 @@ coordinate freezes and scans still refer to the original atoms only.
 Use **Update 2D model** to return the result to the drawing.
 
 For **Cell + ions**, Local Preview keeps frozen atoms at fixed fractional
-coordinates. It holds the third lattice vector fixed for slabs. Studio
-looks for the largest gap between layers normal to the first two lattice
-vectors, including gaps that cross the cell boundary.
+coordinates. For slabs, both Local Preview and native cell relaxation
+hold the third lattice vector fixed, even if it tilts toward the surface.
+Studio remembers slabs you cleave or create by adding vacuum along the
+third vector. For other cells it looks for a gap of at least 5.5 Å between
+layers in a cell at least 10 Å high, including gaps across the boundary.
+
+Local Preview divides the in-plane strain response by the slab area.
+This keeps its 0.05 N/m stopping threshold independent of vacuum height.
+The **Cell pressure** readout in GPa uses the full cell volume, including
+vacuum. Compare it only between cells with the same vacuum thickness.
+
+**Detect bonds** checks the periodic copies of each neighboring pair and
+each atom's own copies, including in crystals larger than 400 atoms.
+Studio excludes metal-metal contacts in salts and oxides such as NaCl
+and rutile. It keeps Pt–Pt bonds in the platinum substrate with adsorbed CO.
+Inserting an interstitial preserves edited bonds between existing atoms.
 
 ### Exporting a calculation
 
 VASP and Quantum ESPRESSO (QE) inputs keep frozen atom flags. Studio blocks
 optimizations and dynamics exports that would lose internal coordinate
 freezes or scans. For charged cells, QE input includes `tot_charge` and
-Studio warns about the compensating background. Studio cannot determine
-the VASP electron count without the pseudopotential data.
+Studio warns about the compensating background. Studio blocks VASP
+export when formal charges sum to a nonzero value because it cannot
+determine the electron count without POTCAR data. Check the charges on
+imported structures before exporting.
+
+Both formats require an explicit unit cell for **Cell + ions**. For a
+relaxation, VASP uses the force limit in eV/Å. Studio converts that
+limit to Ry/bohr for QE, which checks individual force components and
+also requires energy convergence.
 
 For **Cell + ions**, align the slab with the XY plane and the vacuum
 axis with Z. Studio keeps that axis fixed using

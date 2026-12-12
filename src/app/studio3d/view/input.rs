@@ -1,4 +1,5 @@
 //! Input inspector for file formats, calculation parameters and generated file previews.
+use super::super::compute::ComputeTask;
 use super::super::input::{InputFormat, generate_files, vasp_potcar_order};
 use super::super::{Action, InputField, Studio};
 use super::{
@@ -216,7 +217,15 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
     }
 
     let frozen_n = studio.structure.frozen_count();
-    if frozen_n > 0 && inp.includes_frozen_atoms() {
+    let moves_atoms = if inp.format.is_periodic_code() {
+        matches!(
+            studio.compute.task,
+            ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::MolecularDynamics
+        )
+    } else {
+        matches!(inp.qc_job, QcJob::Optimize | QcJob::OptFreq)
+    };
+    if frozen_n > 0 && moves_atoms && inp.includes_frozen_atoms() {
         cfg_col = cfg_col.push(
             text(format!(
                 "{frozen_n} frozen {} included as constraints.",

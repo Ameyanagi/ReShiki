@@ -227,10 +227,13 @@ pub(super) fn generate_files(
     }
     structure.validate_elements()?;
     if input.format.is_periodic_code() {
+        if compute.task == ComputeTask::CellOpt && structure.cell.is_none() {
+            return Err("Enable a unit cell before exporting a cell relaxation. Choose a fixed-cell optimization to keep molecular vacuum padding.".into());
+        }
         let charge = structure.total_charge();
         if input.format == InputFormat::Vasp && charge != 0 {
             return Err(format!(
-                "Studio cannot set VASP's electron count for a cell with net charge {charge:+} without POTCAR data. Choose QE to export the cell charge."
+                "The formal charges sum to {charge:+}. Studio needs POTCAR data to set VASP's electron count. Check imported charges or choose QE to export this net charge."
             ));
         }
         if !structure.constraints.is_empty()
@@ -691,14 +694,18 @@ fn generate_vasp_bundle(
     }
 
     let encut = input.parsed_encut();
-    let fmax = compute.fmax();
     let mut incar = String::new();
     let _ = writeln!(incar, "# POTCAR order: {}", elements.join(" -> "));
     let _ = writeln!(incar, "SYSTEM = {} (ReShiki 3D Studio)", structure.name);
     let _ = writeln!(incar, "ENCUT  = {encut}");
     let _ = writeln!(incar, "PREC   = Accurate");
     let _ = writeln!(incar, "EDIFF  = 1E-6");
-    let _ = writeln!(incar, "EDIFFG = -{fmax:.3}");
+    if matches!(
+        compute.task,
+        ComputeTask::GeometryOpt | ComputeTask::CellOpt
+    ) {
+        let _ = writeln!(incar, "EDIFFG = -{}", compute.fmax());
+    }
     let _ = writeln!(incar, "IBRION = {ibrion}");
     let _ = writeln!(incar, "ISIF   = {isif}");
     let is_slab = slab_for_export(structure, compute.task)?;
@@ -813,6 +820,11 @@ fn generate_qe_input(
     if calc != "scf" {
         let _ = writeln!(out, "  nstep = {},", compute.max_steps());
     }
+    if matches!(calc, "relax" | "vc-relax") {
+        // One Rydberg is half a Hartree. pw.x tests force components in Ry/bohr.
+        let threshold = 2.0 * compute.fmax() / super::compute::EV_PER_ANG_PER_HA_BOHR;
+        let _ = writeln!(out, "  forc_conv_thr = {threshold:.12e},");
+    }
     if calc == "md" {
         // pw.x takes time in Rydberg atomic units. Studio uses a 1 fs step.
         let _ = writeln!(out, "  dt = 20.67069,");
@@ -912,6 +924,9 @@ fn generate_qe_input(
         file.warnings.push(format!(
             "QE uses a compensating background for this cell with net charge {charge:+}."
         ));
+    }
+    if matches!(calc, "relax" | "vc-relax") {
+        file.warnings.push("QE applies the force threshold to individual components and also checks energy convergence.".into());
     }
     if calc == "md" {
         file.warnings.push(
@@ -1185,6 +1200,93 @@ mod tests {
                         .iter()
                         .any(|w| w.contains("frequency calculation omitted"))
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn cell_relaxation_cannot_use_molecular_padding_as_a_crystal() {
+        let molecule = Structure::preset(Preset::Ethanol);
+        let mut compute = ComputeConfig {
+            task: ComputeTask::CellOpt,
+            ..Default::default()
+        };
+        for format in [InputFormat::Vasp, InputFormat::QuantumEspresso] {
+            let input = InputConfig {
+                format,
+                ..Default::default()
+            };
+            compute.task = ComputeTask::CellOpt;
+            assert!(
+                generate_files(&molecule, &input, &compute)
+                    .unwrap_err()
+                    .contains("Enable a unit cell")
+            );
+            compute.task = ComputeTask::GeometryOpt;
+            generate_files(&molecule, &input, &compute).unwrap();
+        }
+    }
+
+    #[test]
+    fn thin_miller_slab_keeps_its_vacuum_in_both_periodic_exports() {
+        for (h, k, l) in [(1, 0, 0), (1, 1, 1)] {
+            let mut slab = Structure::preset(Preset::NaCl);
+            slab.cleave_miller_slab(h, k, l, 1, 4.).unwrap();
+            assert!(slab.is_slab());
+            let compute = ComputeConfig {
+                task: ComputeTask::CellOpt,
+                ..Default::default()
+            };
+            for (format, index, tag) in [
+                (InputFormat::Vasp, 1, "LATTICE_CONSTRAINTS"),
+                (InputFormat::QuantumEspresso, 0, "cell_dofree"),
+            ] {
+                let input = InputConfig {
+                    format,
+                    ..Default::default()
+                };
+                let files = generate_files(&slab, &input, &compute).unwrap();
+                assert!(files[index].text.contains(tag));
+            }
+        }
+    }
+
+    #[test]
+    fn small_force_targets_survive_export_in_the_solver_units() {
+        let s = Structure::preset(Preset::NaCl);
+        for task in [ComputeTask::GeometryOpt, ComputeTask::CellOpt] {
+            let compute = ComputeConfig {
+                task,
+                fmax_input: "0.0001".into(),
+                ..Default::default()
+            };
+            for (format, index, tag, expected) in [
+                (InputFormat::Vasp, 1, "EDIFFG", -0.0001),
+                (
+                    InputFormat::QuantumEspresso,
+                    0,
+                    "forc_conv_thr",
+                    0.0001 * 0.529177210903 / 13.605693122994,
+                ),
+            ] {
+                let input = InputConfig {
+                    format,
+                    ..Default::default()
+                };
+                let files = generate_files(&s, &input, &compute).unwrap();
+                let value = files[index]
+                    .text
+                    .lines()
+                    .find(|line| line.trim_start().starts_with(tag))
+                    .unwrap()
+                    .split_once('=')
+                    .unwrap()
+                    .1
+                    .trim()
+                    .trim_end_matches(',')
+                    .parse::<f64>()
+                    .unwrap();
+                assert!((value - expected).abs() < 1e-13, "{tag} = {value}");
             }
         }
     }
