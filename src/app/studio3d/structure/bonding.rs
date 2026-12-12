@@ -1,7 +1,7 @@
 //! Bond inference for molecules, metal surfaces and ionic crystals.
 use super::{
     Bond3, Lattice, Structure, add3, dot3, element_info, images::neighbor_images, is_metal_element,
-    len3, pair_bond_cutoff, should_skip_ionic_pair, sub3,
+    len3, pair_bond_cutoff, scale3, should_skip_ionic_pair, sub3,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -140,28 +140,30 @@ impl Structure {
                 _ => {}
             }
         }
-        // Coordinate formats lack template membership. Only bare O and
-        // hydroxyl outside the metal stack qualify for this fallback.
-        let bare_or_oh = |i: usize| {
-            light_neighbors.get(&i).is_none_or(|neighbors| {
-                neighbors.len() == 1 && neighbors.iter().all(|j| element(j) == Some("H"))
-            })
-        };
-        if contacts
-            .iter()
-            .any(|(_, j, _, a)| a.element == "O" && bare_or_oh(*j))
+        // On neutral late transition metals, several metal contacts can
+        // belong to one exposed bridge or hollow ligand. Keep a species in
+        // the coordination count when it also forms part of the lattice.
+        let mut surface_ligands = HashSet::new();
+        if !contacts.is_empty()
             && let Some(exposed) = self.outside_metal_layers(cell)
-            && contacts.iter().all(|(_, j, _, a)| {
-                a.element != "O"
-                    || (a.charge == 0
-                        && (molecular.contains(j) || (bare_or_oh(*j) && exposed(a.xyz))))
-            })
         {
-            contacts.retain(|(_, _, metal, ion)| {
-                let late_transition_metal =
-                    matches!(element_info(&metal.element).0, 26..=29 | 44..=47 | 76..=79);
-                !(ion.element == "O" && metal.charge == 0 && late_transition_metal)
-            });
+            let mut lattice_species = HashSet::new();
+            for &(_, j, _, ion) in &contacts {
+                if ion.charge == 0 && molecular.contains(&j) {
+                    continue;
+                }
+                let element_name = ion.element.as_str();
+                let bare_or_oh = element_name != "O"
+                    || light_neighbors.get(&j).is_none_or(|neighbors| {
+                        neighbors.len() == 1 && neighbors.iter().all(|j| element(j) == Some("H"))
+                    });
+                if ion.charge == 0 && bare_or_oh && exposed(ion.xyz) {
+                    surface_ligands.insert(element_name);
+                } else {
+                    lattice_species.insert(element_name);
+                }
+            }
+            surface_ligands.retain(|name| !lattice_species.contains(name));
         }
         let mut coordinated = HashSet::new();
         for (i, j, metal, ion) in contacts {
@@ -171,6 +173,9 @@ impl Structure {
                     "C" | "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "Te" | "I"
                 )
                 || (ion.charge == 0 && molecular.contains(&j))
+                || (metal.charge == 0
+                    && matches!(element_info(&metal.element).0, 26..=29 | 44..=47 | 76..=79)
+                    && surface_ligands.contains(ion.element.as_str()))
             {
                 continue;
             }
@@ -212,17 +217,37 @@ impl Structure {
         let period = std::f64::consts::TAU / len3(normal);
         let height =
             move |p| (dot3(p, normal) / std::f64::consts::TAU - origin).rem_euclid(1.) * period;
-        let mut heights = self
+        let surface = reshiki::materials3d::SurfaceLattice::new(cell.vectors)?;
+        // Bring metal and ligand into the same stack before projecting them
+        // onto the plane. A tilted c translates the wrapped image laterally.
+        let stack = move |p| {
+            let layer = dot3(p, normal) / std::f64::consts::TAU - origin;
+            sub3(p, scale3(cell.vectors[2], layer.floor()))
+        };
+        let metals: Vec<_> = self
             .atoms
             .iter()
             .filter(|a| is_metal_element(&a.element))
-            .map(|a| height(a.xyz));
-        let first = heights.next()?;
-        let (bottom, top) = heights.fold((first, first), |(lo, hi), h| (lo.min(h), hi.max(h)));
+            .map(|a| (stack(a.xyz), height(a.xyz)))
+            .collect();
+        let &(_, first) = metals.first()?;
+        let (bottom, top) = metals
+            .iter()
+            .fold((first, first), |(lo, hi), &(_, h)| (lo.min(h), hi.max(h)));
         let margin = Self::SURFACE_TOLERANCE_ANG;
         Some(move |p| {
             let h = height(p);
-            h > top + margin || (top - bottom > margin && h < bottom - margin)
+            if h > top + margin || (top - bottom > margin && h < bottom - margin) {
+                return true;
+            }
+            // A tall island elsewhere must not hide a terrace ligand. Measure
+            // the local upper face within one metal neighbor shell.
+            let point = stack(p);
+            metals
+                .iter()
+                .filter_map(|&(m, z)| (surface.lateral_distance(point, m) <= 3.).then_some(z))
+                .reduce(f64::max)
+                .is_some_and(|local_top| h > local_top + margin)
         })
     }
 

@@ -184,17 +184,29 @@ Studio remembers which atoms you place with the adsorbate tool in
 use this information even when one adsorbate has more atoms than the
 surface cell. On metallic slabs, Smart Select and placement also recognize
 exposed nonmetal groups such as adsorbed chlorine. A metal dopant or
-supported metal cluster can still provide sites.
+supported metal cluster can still provide sites. Markers cover the
+uppermost 0.7 Å of the substrate, so a high cluster can put the terrace
+below the marker layer. On slabs without metals, Studio relies on its
+saved adsorbate labels.
+
+A molecule can straddle a cell boundary. Studio follows its bonds across
+cell faces. If a path reaches another periodic copy of the same atom,
+the group forms an extended network. A silicon layer stacked on copper,
+for example, remains part of the substrate.
 
 **Show sites** checks whether the selected molecule fits at each marker
 on slabs of up to 260 atoms. Automatic placement and the markers share
 bridge and hollow sites, including fourfold hollows on square surfaces.
 Studio measures neighbor distances around each surface atom, so a
 closely spaced island does not hide sites on a more widely spaced island.
+For skewed cells, Studio searches an equivalent reduced lattice and
+displays the sites in the original cell.
 Enter a finite height and tilt for placement. The preview and the placed molecule use the
 same limits of 0.8 to 5 Å and −75° to 75°. Placement stops if a
 periodic copy of the molecule would fall within Auto-bond range.
 Change the tilt or bake a larger supercell to separate the copies.
+With markers enabled, the status bar explains why a template does not
+fit. Correcting the inputs restores the markers.
 
 **Bake supercell** copies atoms, frozen atom flags and bonds into the
 enlarged cell. Internal
@@ -226,8 +238,10 @@ each atom's own copies, including in crystals larger than 400 atoms.
 Studio skips bonds between two metal sites that each have at least two
 nearby anion contacts, counting periodic copies. One contact suffices
 for an alkali metal or an oppositely charged pair. Auto-bond skips pairs
-involving potassium or caesium altogether. Local coordination lets a
-metal cluster retain its bonds on an oxide support.
+involving potassium or caesium altogether. Explicit charges keep the
+chloride termination of KCl or CsCl in the substrate even without drawn
+bonds. Local coordination lets a metal cluster retain its bonds on an
+oxide support.
 
 Studio excludes neutral atoms in molecular groups such as water or CO
 from the anion count. It identifies water by two distinct hydrogen
@@ -244,11 +258,17 @@ neutral groups such as water and ammonia. Smart Select includes their
 hydrogens, and placement and site markers stay on the underlying surface.
 Lattice oxygen, hydroxide, carbonate and nitrate remain part of the slab.
 
-On neutral group 8–11 metal surfaces, Studio treats bare oxygen
-and OH as adsorbates if all the nonmolecular oxygen contacts lie more
-than 0.45 Å outside the metal layers. For multilayer slabs, this
-includes both faces. For a single metal layer, Studio only uses the
-upper face so oxygen enclosing it on both sides can still form an oxide.
+On neutral group 8–11 metal surfaces, several metal atoms can bind one
+ligand, such as chlorine, sulfur, oxygen or OH. Studio checks each
+element separately. If all its nonmolecular contacts are neutral and
+more than 0.45 Å outside the metal layers, those contacts do not count
+toward ionic coordination. Oxygen in a peroxide still counts.
+
+Studio checks the upper terrace within a lateral radius of 3 Å, so a
+distant cluster does not hide molecules from Smart Select. It also
+recognizes adsorbates below the bottom of a multilayer slab. For a
+single metal layer, Studio only uses the upper face so oxygen enclosing
+it on both sides can still form an oxide.
 Check inferred bonds on polar oxide monolayers, at defects and on
 densely covered surfaces. Coordinates alone can leave the distinction
 between lattice oxygen and an adsorbate ambiguous.

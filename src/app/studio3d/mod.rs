@@ -772,6 +772,22 @@ impl Studio {
             .enumerated_adsorption_sites(h, self.adsorbate_kind, tilt)
     }
 
+    fn refresh_marker_status(&mut self) {
+        match self.adsorption_markers() {
+            Ok(sites) => {
+                self.show_adsorption_sites = true;
+                let free = sites.iter().filter(|s| !s.occupied).count();
+                self.status = format!(
+                    "{} sites ({free} free) — click marker to place {}",
+                    sites.len(),
+                    self.adsorbate_kind.label()
+                );
+            }
+            // Keep an active overlay enabled during a partial text edit.
+            Err(reason) => self.status = reason,
+        }
+    }
+
     fn sync_cell_inputs(&mut self) {
         self.cell_inputs = format_cell_inputs(self.structure.cell.as_ref());
     }
@@ -3306,9 +3322,24 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             studio.show_miller_preview = !studio.show_miller_preview;
         }
         Action::SetAdsorbateSite(site) => studio.adsorbate_site = site,
-        Action::SetAdsorbateKind(kind) => studio.adsorbate_kind = kind,
-        Action::SetAdsorbateHeight(v) => studio.adsorbate_height_input = v,
-        Action::SetAdsorbateTilt(v) => studio.adsorbate_tilt_input = v,
+        Action::SetAdsorbateKind(kind) => {
+            studio.adsorbate_kind = kind;
+            if studio.show_adsorption_sites {
+                studio.refresh_marker_status();
+            }
+        }
+        Action::SetAdsorbateHeight(v) => {
+            studio.adsorbate_height_input = v;
+            if studio.show_adsorption_sites {
+                studio.refresh_marker_status();
+            }
+        }
+        Action::SetAdsorbateTilt(v) => {
+            studio.adsorbate_tilt_input = v;
+            if studio.show_adsorption_sites {
+                studio.refresh_marker_status();
+            }
+        }
         Action::PlaceAdsorbate => {
             let (h, tilt) = match studio.adsorbate_inputs() {
                 Ok(inputs) => inputs,
@@ -3341,24 +3372,11 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::ToggleAdsorptionSites => {
-            studio.show_adsorption_sites = !studio.show_adsorption_sites;
             if studio.show_adsorption_sites {
-                let sites = match studio.adsorption_markers() {
-                    Ok(sites) => sites,
-                    Err(reason) => {
-                        studio.show_adsorption_sites = false;
-                        studio.status = reason;
-                        return;
-                    }
-                };
-                let free = sites.iter().filter(|s| !s.occupied).count();
-                studio.status = format!(
-                    "{} sites ({free} free) — click marker to place {}",
-                    sites.len(),
-                    studio.adsorbate_kind.label()
-                );
-            } else {
+                studio.show_adsorption_sites = false;
                 studio.status = "Hidden surface site markers".into();
+            } else {
+                studio.refresh_marker_status();
             }
         }
         Action::ReduceCellMinkowski => {

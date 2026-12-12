@@ -338,7 +338,7 @@ impl Structure {
         self.crossings.get_or_insert_default().extend(images);
     }
 
-    fn resolve_images(
+    pub(super) fn resolve_images(
         &self,
         cell: Lattice,
         bonds: &[Bond3],

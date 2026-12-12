@@ -277,6 +277,23 @@ fn placed_oxygen_and_hydroxyl_stay_above_the_metal_after_auto_bond() {
 }
 
 #[test]
+fn visible_sites_report_and_recover_from_invalid_template_edits() {
+    use super::super::{Action, Studio, handle_studio_local_action, structure::AdsorbateKind};
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+    slab.add_atom("Pt", [0.; 3], None);
+    let mut studio = Studio::new(None, slab, None, None, [1; 3]);
+    handle_studio_local_action(&mut studio, Action::SetAdsorbateKind(AdsorbateKind::Ooh));
+    handle_studio_local_action(&mut studio, Action::ToggleAdsorptionSites);
+    handle_studio_local_action(&mut studio, Action::SetAdsorbateTilt("30".into()));
+    assert!(studio.status.contains("periodic copy"));
+    handle_studio_local_action(&mut studio, Action::SetAdsorbateTilt("0".into()));
+    assert!(studio.show_adsorption_sites);
+    assert!(studio.status.contains("free"));
+    assert!(!studio.can_undo());
+}
+
+#[test]
 fn tilted_ooh_must_clear_its_own_periodic_copies() {
     use super::super::structure::{AdsorbateKind::Ooh, AdsorbateSite::Top};
     let mut slab = Structure::empty();
@@ -350,6 +367,74 @@ fn occupied_nickel_island_leaves_gold_bridges_and_hollows_available() {
 }
 
 #[test]
+fn unreduced_square_surface_keeps_both_bridges_and_fourfold_hollow() {
+    use super::super::structure::{AdsorbateKind::O, AdsorbateSite::Hollow};
+    use reshiki::materials3d::SurfaceSiteKind::{Bridge, Hollow4Fold};
+    let mut slab = Structure::empty();
+    // b' = b + 2a is the same square net in an oblique basis.
+    let cell = Lattice {
+        vectors: [[2.55, 0., 0.], [5.10, 2.55, 0.], [0., 0., 16.]],
+    };
+    slab.cell = Some(cell);
+    slab.add_atom("Cu", [0., 0., 3.], None);
+    let sites = slab.enumerated_adsorption_sites(1.4, O, 0.).unwrap();
+    assert_eq!(sites.iter().filter(|s| s.kind == Bridge).count(), 2);
+    let hollows: Vec<_> = sites.iter().filter(|s| s.kind == Hollow4Fold).collect();
+    assert_eq!(hollows.len(), 1);
+    let f = cell.fractional(hollows[0].position).unwrap();
+    assert!((f[0] - 0.5).abs() < 1e-9 && (f[1] - 0.5).abs() < 1e-9);
+    let added = slab.place_adsorbate_on_slab(Hollow, O, 1.4, 0.).unwrap();
+    assert_eq!(slab.atoms[added[0]].xyz, hollows[0].position);
+}
+
+#[test]
+fn charged_halide_termination_is_a_layer_even_without_drawn_cation_bonds() {
+    use super::super::structure::AdsorbateKind;
+    for metal in ["K", "Cs"] {
+        let mut slab = Structure::preset(Preset::NaCl);
+        slab.substitute_atoms(&[0, 1, 2, 3], metal);
+        slab.cleave_miller_slab(1, 1, 1, 2, 12.).unwrap();
+        let top = slab
+            .atoms
+            .iter()
+            .map(|a| a.xyz[2])
+            .reduce(f64::max)
+            .unwrap();
+        let layer: Vec<_> = slab
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, atom)| (top - atom.xyz[2] < 1e-6).then_some(i))
+            .collect();
+        assert!(
+            layer
+                .iter()
+                .all(|&i| slab.atoms[i].element == "Cl" && slab.atoms[i].charge < 0)
+        );
+        assert!(
+            slab.smart_select(&[], SmartSelectKind::Adsorbate).is_err(),
+            "{metal}Cl"
+        );
+        assert_eq!(
+            slab.smart_select(&[layer[0]], SmartSelectKind::Layer)
+                .unwrap()
+                .0,
+            layer
+        );
+        let sites = slab
+            .enumerated_adsorption_sites(1.8, AdsorbateKind::H, 0.)
+            .unwrap();
+        assert!(!sites.is_empty());
+        assert!(
+            sites
+                .iter()
+                .flat_map(|s| &s.anchor_atoms)
+                .all(|i| layer.contains(i))
+        );
+    }
+}
+
+#[test]
 fn square_surface_hollow_placement_uses_the_fourfold_marker() {
     use super::super::structure::{AdsorbateKind, AdsorbateSite};
     use reshiki::materials3d::SurfaceSiteKind;
@@ -373,6 +458,81 @@ fn square_surface_hollow_placement_uses_the_fourfold_marker() {
             .count(),
         4
     );
+}
+
+#[test]
+fn a_periodic_silicon_overlayer_remains_the_surface_after_stacking() {
+    use super::super::structure::AdsorbateKind;
+    let mut base = Structure::empty();
+    base.cell = Lattice::from_parameters(5.43, 5.43, 18., 90., 90., 90.);
+    for x in [0., 2.715] {
+        for y in [0., 2.715] {
+            base.add_atom("Cu", [x, y, 2.], None);
+        }
+    }
+    let (stack, ..) = base.build_interface_with(Preset::Silicon, 2.5).unwrap();
+    let [redetected, imported] = auto_bond_and_reimport(stack.clone());
+    for slab in [stack, redetected, imported] {
+        let top = slab
+            .atoms
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.xyz[2].total_cmp(&b.xyz[2]))
+            .unwrap()
+            .0;
+        assert_eq!(slab.atoms[top].element, "Si");
+        assert!(slab.smart_select(&[], SmartSelectKind::Adsorbate).is_err());
+        assert!(slab.smart_select(&[top], SmartSelectKind::Layer).is_ok());
+        let markers = slab
+            .enumerated_adsorption_sites(1.8, AdsorbateKind::H, 0.)
+            .unwrap();
+        assert!(markers.iter().any(|s| s.anchor_atoms == [top]));
+    }
+}
+
+#[test]
+fn a_bond_across_one_boundary_does_not_turn_a_molecule_into_a_layer() {
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(6., 6., 18., 90., 90., 90.);
+    slab.add_atom("Pt", [0., 0., 3.], None);
+    slab.add_atom("C", [0.25, 0., 5.], None);
+    slab.add_atom("O", [5.1, 0., 5.], None);
+    for s in auto_bond_and_reimport(slab) {
+        assert_eq!(
+            s.smart_select(&[], SmartSelectKind::Adsorbate).unwrap().0,
+            [1, 2]
+        );
+        assert!(s.smart_select(&[1], SmartSelectKind::Layer).is_err());
+    }
+}
+
+#[test]
+fn multi_contact_ligands_stay_above_the_platinum_terrace() {
+    use super::super::structure::AdsorbateKind;
+    for ligand in ["Cl", "S"] {
+        let mut slab = Structure::empty();
+        slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+        slab.add_atom("Pt", [0., 0., 3.], None);
+        slab.add_atom(ligand, [1.3875, 0.801, 5.], None);
+        for s in auto_bond_and_reimport(slab) {
+            assert_eq!(
+                s.bonded_images()
+                    .filter(|(b, _)| b.a == 0 && b.b == 0)
+                    .count(),
+                3,
+                "{ligand}"
+            );
+            assert_eq!(
+                s.smart_select(&[], SmartSelectKind::Adsorbate).unwrap().0,
+                [1]
+            );
+            let markers = s
+                .enumerated_adsorption_sites(1.8, AdsorbateKind::H, 0.)
+                .unwrap();
+            assert!(!markers.is_empty());
+            assert!(markers.iter().all(|site| site.anchor_atoms == [0]));
+        }
+    }
 }
 
 #[test]
@@ -814,6 +974,47 @@ fn imported_molecules_do_not_raise_the_rutile_surface() {
                     .all(|&i| !selected.contains(&i))
             );
         }
+    }
+}
+
+#[test]
+fn a_tall_cluster_does_not_hide_imported_terrace_molecules() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    let mut oxide = Structure::preset(Preset::TiO2Rutile);
+    oxide.add_vacuum_slab(2, 16.).unwrap();
+    oxide.bake_supercell([2, 2, 1]).unwrap();
+    oxide
+        .place_adsorbate_on_slab(AdsorbateSite::Top, AdsorbateKind::H2o, 2.1, 0.)
+        .unwrap();
+    let mut platinum = Structure::preset(Preset::Pt111Slab);
+    platinum.bake_supercell([2, 2, 1]).unwrap();
+    platinum.delete_atoms(&[26, 27, 40, 41, 54, 55]);
+    for (mut slab, count) in [(oxide, 3), (platinum, 2)] {
+        let top = slab
+            .atoms
+            .iter()
+            .filter(|a| !a.adsorbate)
+            .map(|a| a.xyz[2])
+            .reduce(f64::max)
+            .unwrap();
+        slab.add_atom("Pt", [0., 0., top + 2.2], None);
+        slab.add_atom("Pt", [0., 0., top + 4.7], None);
+        let [_, imported] = auto_bond_and_reimport(slab);
+        let (selected, _) = imported
+            .smart_select(&[], SmartSelectKind::Adsorbate)
+            .unwrap();
+        assert_eq!(selected.len(), count);
+        assert!(selected.iter().all(|&i| imported.atoms[i].element != "Pt"));
+        let peak = imported
+            .atoms
+            .iter()
+            .position(|a| a.xyz[2] > top + 4.)
+            .unwrap();
+        let (layers, _) = imported
+            .smart_select(&[peak], SmartSelectKind::LayersBelow)
+            .unwrap();
+        assert_eq!(layers.len(), imported.atoms.len() - count);
+        assert!(selected.iter().all(|i| !layers.contains(i)));
     }
 }
 

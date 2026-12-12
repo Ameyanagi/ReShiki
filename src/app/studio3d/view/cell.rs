@@ -21,10 +21,10 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
         };
         let sg = studio.structure.space_group.as_deref().unwrap_or("P1");
         let sys = studio.structure.crystal_system().unwrap_or("Triclinic");
-        let sym_text = if sg == sys || sg.contains("slab") || sg == "Interface" {
-            format!("{sg} · {sys}")
+        let sym_text = if sg == sys {
+            sg.to_owned()
         } else {
-            format!("{sg} ({sys})")
+            format!("{sg}\n{sys}")
         };
 
         let stat_strip = container(
@@ -515,7 +515,8 @@ fn stat_cell(label: &'static str, value: String) -> Element<'static, Action> {
         text(value)
             .size(11.5)
             .font(Font::MONOSPACE)
-            .wrapping(text::Wrapping::None),
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph),
     ]
     .spacing(2)
     .width(Length::Fill)

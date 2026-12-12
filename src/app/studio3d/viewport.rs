@@ -2926,6 +2926,58 @@ mod tests {
     use crate::app::studio3d::{Studio, structure::Preset, view};
 
     #[test]
+    fn clicking_a_projected_bridge_places_the_template_and_undo_frees_the_site() {
+        use crate::app::studio3d::{Action, AdsorbateKind, handle_studio_local_action};
+        use iced::widget::canvas::Program;
+        use reshiki::materials3d::SurfaceSiteKind;
+
+        let slab = Structure::preset(Preset::Pt111Slab);
+        let n = slab.atoms.len();
+        let mut studio = Studio::new(None, slab, None, None, [1; 3]);
+        studio.adsorbate_kind = AdsorbateKind::Co;
+        handle_studio_local_action(&mut studio, Action::ToggleAdsorptionSites);
+        let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let mut state = ViewportState::default();
+        let bounds = Rectangle::new(Point::new(68., 94.), iced::Size::new(910., 770.));
+        let scene = vp.ensure_scene(&state, false).unwrap();
+        let (origin, scale) = scene.screen_transform(bounds, &vp.camera);
+        let (index, site) = vp
+            .adsorption_sites
+            .iter()
+            .enumerate()
+            .find(|(_, site)| site.kind == SurfaceSiteKind::Bridge && !site.occupied)
+            .unwrap();
+        let target = site.position;
+        let (p, _) = scene.project_world(target, &vp.camera, origin, scale);
+        let cursor = mouse::Cursor::Available(Point::new(bounds.x + p.x, bounds.y + p.y));
+        let _ = vp.update(
+            &mut state,
+            &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            bounds,
+            cursor,
+        );
+        let event = vp
+            .update(
+                &mut state,
+                &iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                bounds,
+                cursor,
+            )
+            .unwrap()
+            .into_inner()
+            .0
+            .unwrap();
+        assert!(matches!(event, ViewportEvent::ClickAdsorptionSite(i) if i == index));
+        handle_studio_local_action(&mut studio, Action::Viewport(event));
+        assert_eq!(studio.structure.atoms.len(), n + 2);
+        assert_eq!(studio.structure.atoms[n].xyz, target);
+        assert!(studio.adsorption_markers().unwrap()[index].occupied);
+        handle_studio_local_action(&mut studio, Action::Undo);
+        assert_eq!(studio.structure.atoms.len(), n);
+        assert!(!studio.adsorption_markers().unwrap()[index].occupied);
+    }
+
+    #[test]
     fn hiding_cell_keeps_crossing_bonds_and_repeat_copies() {
         use reshiki::scene::Primitive;
 
