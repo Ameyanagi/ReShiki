@@ -70,7 +70,9 @@ function rewriteLinks(body, directory) {
     if (path.dirname(resolved) === source && file.endsWith(".md")) {
       const topic = path.basename(file, ".md");
       const route = guideCopies[topic] ? `guide/${guideCopies[topic]}` : `developer/${topic}`;
-      return `](/${route}/${fragment}${suffix})`;
+      // Starlight collapses repeated hyphens in headings such as "reshiki --cli".
+      const section = fragment.replace(/-{2,}/g, "-");
+      return `](/${route}/${section}${suffix})`;
     }
     const relative = path.relative(root, resolved).split(path.sep).join("/");
     if (relative === "assets/examples/shortcut-examples.rsk") {
