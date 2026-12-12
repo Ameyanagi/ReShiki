@@ -1768,15 +1768,18 @@ fn clean_under_updates_is_undoable_in_front_and_background_studio_tabs() {
         let _ = app.update(Message::Tab(id, Box::new(result)));
         assert!(app.updates.open);
         assert_eq!(app.tab.id, if background { drawing } else { id });
+        app.in_tab(id, |app| {
+            assert_eq!(app.tab.revision, revision + 1);
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert!(!studio.clean_running && studio.is_dirty());
+            assert_eq!(studio.structure.atoms[0].xyz, edited);
+        })
+        .unwrap();
         let _ = app.update(Message::Escape);
         if background {
             assert_eq!(app.tab.revision, drawing_revision);
             app.select_tab(app.tab_index(id).unwrap());
         }
-        assert_eq!(app.tab.revision, revision + 1);
-        let studio = app.tab.studio3d.as_ref().unwrap();
-        assert!(!studio.clean_running && studio.is_dirty());
-        assert_eq!(studio.structure.atoms[0].xyz, edited);
         let _ = app.update(Message::Undo);
         assert_eq!(
             app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz,
@@ -1789,24 +1792,48 @@ fn clean_under_updates_is_undoable_in_front_and_background_studio_tabs() {
 #[test]
 #[ignore = "set RESHIKI_XTB_EXECUTABLE to an engine-enabled worker"]
 fn native_frequencies_withhold_thermochemistry_until_frozen_atoms_can_relax() {
-    use super::compute::{BackendFamily, XtbMethod, run_native_worker};
+    use super::compute::{BackendFamily, XtbMethod};
+    for xtb_method in [XtbMethod::GfnFf, XtbMethod::Gfn2Xtb] {
+        check_water_frequencies(ComputeConfig {
+            family: BackendFamily::Xtb,
+            xtb_method,
+            ..ComputeConfig::default()
+        });
+    }
+}
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "needs RESHIKI_XTB_EXECUTABLE and installed OrbMol-v2 fp16 weights"]
+fn orbmol_frequencies_check_stationarity_on_the_full_molecule() {
+    use super::compute::{BackendFamily, Device, MlipModel};
+    check_water_frequencies(ComputeConfig {
+        family: BackendFamily::Mlip,
+        mlip_model: MlipModel::OrbMolV2Fp16,
+        device: Device::Cpu,
+        ..ComputeConfig::default()
+    });
+}
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+fn check_water_frequencies(mut cfg: ComputeConfig) {
+    use super::compute::run_native_worker;
     let exe = std::path::PathBuf::from(std::env::var_os("RESHIKI_XTB_EXECUTABLE").unwrap());
     let mut water = Structure::empty();
     water.add_atom("O", [0.; 3], None);
     water.add_atom("H", [1.15, 0., 0.], Some(0));
     water.add_atom("H", [-0.25, 0.95, 0.], Some(0));
-    let cfg = ComputeConfig {
-        task: ComputeTask::Frequencies,
-        family: BackendFamily::Xtb,
-        xtb_method: XtbMethod::GfnFf,
-        threads: 1,
-        ..ComputeConfig::default()
-    };
+    cfg.task = ComputeTask::Frequencies;
+    cfg.threads = 1;
     for frozen in [true, false] {
         water.atoms[0].frozen = frozen;
         water.atoms[1].frozen = frozen;
         let result = run_native_worker(&exe, &water, &cfg, &Default::default()).unwrap();
-        assert!(result.converged);
+        assert!(
+            result.converged,
+            "{} (frozen = {frozen})",
+            result.executed_backend
+        );
         assert!(!result.modes.is_empty());
         assert_eq!(result.non_stationary_frequencies(), frozen);
         assert_eq!(result.zpe_ev.is_none(), frozen);
