@@ -271,7 +271,7 @@ impl App {
     }
 
     /// A new empty tab with its own draft file, not yet in the strip.
-    fn fresh_tab(&mut self) -> DocumentTab {
+    pub(super) fn fresh_tab(&mut self) -> DocumentTab {
         let recovery = self
             .tabs
             .recovery_root

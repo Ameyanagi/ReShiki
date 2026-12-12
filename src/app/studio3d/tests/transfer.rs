@@ -390,7 +390,6 @@ fn periodic_import_and_history_switch_models_and_input_formats() {
     let (mut app, _) = App::new();
     let _ = app.studio3d_action(Action::OpenNewTab);
     let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
-    let _ = app.studio3d_action(Action::SetMlipModel(MlipModel::OrbMolV2Fp16));
     let name = "salt.rsk3d.json";
     for (action, periodic) in [
         (
@@ -398,6 +397,7 @@ fn periodic_import_and_history_switch_models_and_input_formats() {
             true,
         ),
         (Action::SetPeriodic(false), false),
+        (Action::SetMlipModel(MlipModel::OrbMolV2Fp16), false),
         (Action::Undo, true),
         (Action::Redo, false),
     ] {
@@ -414,7 +414,7 @@ fn periodic_import_and_history_switch_models_and_input_formats() {
             if periodic {
                 studio.compute.periodic_mlip_model
             } else {
-                MlipModel::OrbMolV2Fp16
+                studio.compute.molecular_mlip_model
             }
         );
         assert_eq!(
@@ -424,6 +424,62 @@ fn periodic_import_and_history_switch_models_and_input_formats() {
             } else {
                 InputFormat::Gaussian
             }
+        );
+    }
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().compute.mlip_model,
+        MlipModel::OrbMolV2Fp16
+    );
+}
+
+#[test]
+fn native_import_keeps_each_documents_history_and_save_path_separate() {
+    use super::Studio;
+    use crate::app::Message;
+    let salt = Studio::new(None, Structure::preset(Preset::NaCl), None, None, [1; 3]);
+    let text = StudioDocument::from_studio(&salt).to_json_pretty().unwrap();
+    for background in [false, true] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let original = app.tab.id;
+        app.tab.studio3d.as_mut().unwrap().saved_path = Some("ethanol.rsk3d.json".into());
+        let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+        let _ = app.studio3d_action(Action::NudgeSelected([0.1, 0., 0.]));
+        let edited = app.tab.studio3d.as_ref().unwrap().structure.clone();
+        if background {
+            app.add_tab();
+        }
+        let front = app.tab.id;
+        let count = app.strip().count();
+        let name = "salt.rsk3d.json";
+        let imported =
+            Action::ImportedFile(original, Ok(Some((name.into(), name.into(), text.clone()))));
+        let _ = app.update(Message::Tab(
+            original,
+            Box::new(Message::Studio3d(imported)),
+        ));
+        assert_eq!(app.strip().count(), count + 1);
+        if background {
+            assert_eq!(app.tab.id, front);
+            app.select_tab(count);
+        }
+        assert_ne!(app.tab.id, original);
+        let _ = app.studio3d_action(Action::Undo);
+        let opened = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(opened.structure, salt.structure);
+        assert_eq!(
+            opened.saved_path.as_deref(),
+            Some(std::path::Path::new(name))
+        );
+        assert!(!opened.can_undo() && !opened.is_dirty() && opened.origin.is_none());
+        app.select_tab(app.tab_index(original).unwrap());
+        let source = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(source.structure, edited);
+        assert!(source.can_undo() && source.is_dirty());
+        assert_eq!(
+            source.saved_path.as_deref(),
+            Some(std::path::Path::new("ethanol.rsk3d.json"))
         );
     }
 }

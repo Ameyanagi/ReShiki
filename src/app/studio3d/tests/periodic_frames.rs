@@ -818,3 +818,109 @@ fn invalid_counts_and_interface_gaps_never_apply_a_substitute_value() {
         assert_eq!(tab.structure, original);
     }
 }
+
+#[test]
+fn defect_tools_validate_the_entire_element_symbol_before_editing() {
+    use super::{Preset, Studio};
+    let original = Structure::preset(Preset::Pt111Slab);
+    let mut tab = Studio::new(None, original.clone(), None, None, [1; 3]);
+    tab.compute_running = true;
+    for invalid in ["", " * ", "Carbon", "C1", "Xx"] {
+        for action in [
+            Action::ApplyDoping,
+            Action::CreateVacancy,
+            Action::InsertInterstitial,
+        ] {
+            tab.dope_from_input = if matches!(action, Action::ApplyDoping) {
+                "Pt".into()
+            } else {
+                invalid.into()
+            };
+            tab.dope_to_input = invalid.into();
+            tab.interstitial_element_input = invalid.into();
+            handle_studio_local_action(&mut tab, action);
+            assert!(tab.compute_running && !tab.can_undo(), "{}", tab.status);
+            assert_eq!(tab.structure, original);
+        }
+    }
+    tab.dope_from_input = " pt ".into();
+    tab.dope_to_input = "nI".into();
+    handle_studio_local_action(&mut tab, Action::ApplyDoping);
+    assert_eq!(
+        tab.structure
+            .atoms
+            .iter()
+            .filter(|a| a.element == "Ni")
+            .count(),
+        1
+    );
+    assert!(tab.can_undo() && !tab.compute_running);
+}
+
+#[test]
+fn undo_discards_bond_anchor_and_same_element_keeps_redo() {
+    use super::super::{Tool, ViewportEvent};
+    use super::{Preset, Studio};
+    let mut tab = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let click = |index| {
+        Action::Viewport(ViewportEvent::ClickAtom {
+            index,
+            additive: false,
+            alt: false,
+        })
+    };
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+    handle_studio_local_action(&mut tab, Action::DuplicateSelected);
+    let last = tab.structure.atoms.len() - 1;
+    handle_studio_local_action(&mut tab, Action::SetTool(Tool::Bond));
+    handle_studio_local_action(&mut tab, click(last));
+    assert_eq!(tab.bond_anchor, Some(last));
+    handle_studio_local_action(&mut tab, Action::Undo);
+    tab.compute_running = true;
+    handle_studio_local_action(&mut tab, click(0));
+    assert_eq!(tab.bond_anchor, Some(0));
+    handle_studio_local_action(&mut tab, Action::SubstituteSelected("C".into()));
+    assert!(tab.compute_running && tab.can_redo());
+}
+
+#[test]
+fn applying_untouched_cell_preserves_symmetry_precision_and_jobs() {
+    use super::{Preset, Studio};
+    let s = Structure::preset(Preset::TiO2Rutile);
+    let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+    handle_studio_local_action(&mut tab, Action::NudgeSelected([0.2, 0., 0.]));
+    handle_studio_local_action(&mut tab, Action::Undo);
+    tab.compute_running = true;
+    handle_studio_local_action(&mut tab, Action::ApplyCellParameters);
+    assert!(
+        tab.can_redo() && tab.compute_running && !tab.can_undo(),
+        "{}",
+        tab.status
+    );
+    assert_eq!(tab.structure, s);
+}
+
+#[test]
+fn editing_c_preserves_other_cell_parameters_at_full_precision() {
+    use super::{Preset, Studio};
+    let mut s = Structure::preset(Preset::NaCl);
+    let cell =
+        Lattice::from_parameters(3.9045, 4.66339, 8.12345, 89.991, 88.7723, 102.12345).unwrap();
+    s.cell = Some(cell);
+    let mut tab = Studio::new(None, s, None, None, [1; 3]);
+    tab.cell_inputs[2] = "9.1".into();
+    handle_studio_local_action(&mut tab, Action::ApplyCellParameters);
+    let mut expected = cell.parameters();
+    expected[2] = 9.1;
+    for (got, want) in tab
+        .structure
+        .cell
+        .unwrap()
+        .parameters()
+        .into_iter()
+        .zip(expected)
+    {
+        assert!((got - want).abs() < 1e-10, "{got} vs {want}");
+    }
+}

@@ -634,6 +634,7 @@ impl Studio {
         let structure_changed = self.structure != snap.structure;
         let periodicity_changed = self.structure.cell.is_some() != snap.structure.cell.is_some();
         self.structure = snap.structure;
+        self.bond_anchor = None;
         if periodicity_changed {
             self.compute.sync_for_structure(&self.structure);
             self.input.sync_format(&self.structure);
@@ -654,6 +655,7 @@ impl Studio {
         self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
         self.state_id = self.next_state_id;
         if structure_changed {
+            self.bond_anchor = None;
             self.geometry_state_id = self.state_id;
         }
         self.state_id
@@ -1674,7 +1676,8 @@ impl App {
         Task::none()
     }
 
-    /// Open a saved `.rsk3d.json` document from the native File -> Open path into a 3D Studio tab.
+    /// A native document owns its save path, draft and history, including
+    /// when opened through the Studio import picker.
     pub(super) fn open_studio3d_from_file(&mut self, path: PathBuf, text: String) {
         let Ok(doc) = StudioDocument::from_json(&text) else {
             self.status = format!("Could not read 3D Studio document {}", path.display());
@@ -1688,12 +1691,17 @@ impl App {
         studio.saved_path = Some(path.clone());
         studio.mark_saved();
         studio.status = format!("Opened {}", path.display());
-        let title = studio.title_name().to_owned();
-        self.add_tab();
-        self.tab.untitled_name = Some(title);
-        self.tab.studio3d = Some(Box::new(studio));
-        self.tab.forget_unsaved();
-        self.error = false;
+        let mut tab = self.fresh_tab();
+        tab.untitled_name = Some(studio.title_name().to_owned());
+        tab.studio3d = Some(Box::new(studio));
+        tab.forget_unsaved();
+        self.tabs.background.push(tab);
+        // A picker completion routed through in_tab must not switch the
+        // foreground tab while the originating tab is temporarily active.
+        if self.tabs.temporary_depth == 0 {
+            self.select_tab(self.tabs.background.len());
+            self.error = false;
+        }
     }
 
     fn studio3d_for_tab_mut(&mut self, tab_id: TabId) -> Option<&mut Studio> {
@@ -1768,37 +1776,8 @@ impl App {
                     return;
                 }
             };
-            if (name.ends_with(".rsk3d.json") || name.ends_with(".rsk3d"))
-                && let Ok(doc) = StudioDocument::from_json(&text)
-            {
-                studio.push_undo();
-                let is_periodic = doc.structure.cell.is_some();
-                studio.structure = doc.structure;
-                studio.active_preset = None;
-                studio.saved_path = Some(path);
-                studio.selection.clear();
-                studio.repeat = doc.repeat;
-                studio.copy_opacity = doc.copy_opacity;
-                studio.show_cell = doc.show_cell;
-                studio.show_polyhedra = doc.show_polyhedra;
-                studio.atom_table_fractional = is_periodic;
-                studio.sync_cell_inputs();
-                studio.input.sync_from_structure(&studio.structure);
-                studio.compute.sync_for_structure(&studio.structure);
-                studio.camera = Camera3d::for_structure(&studio.structure);
-                studio
-                    .camera
-                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
-                studio.mark_saved();
-                studio.status = format!(
-                    "Opened {name} ({})",
-                    plural(studio.structure.atoms.len(), "atom", "atoms")
-                );
-                let title = studio.title_name().to_owned();
-                app.tab.untitled_name = Some(title);
-                app.tab.revision = app.tab.revision.wrapping_add(1);
-                app.clear_recovery();
-                app.tab.forget_unsaved();
+            if is_studio3d_path(&path) {
+                app.open_studio3d_from_file(path, text);
                 return;
             }
             if name.ends_with(".xyz") || name.ends_with(".extxyz") {
@@ -2880,11 +2859,15 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SubstituteSelected(el) => {
-            if !studio.selection.is_empty() {
-                studio.push_undo();
-                let sel = studio.selection.clone();
-                studio.structure.substitute_atoms(&sel, &el);
-                studio.compute_result = None;
+            let sel = studio.selection.clone();
+            if !sel.is_empty()
+                && studio
+                    .try_edit(|s| {
+                        s.substitute_atoms(&sel, &el);
+                        Ok(())
+                    })
+                    .is_some()
+            {
                 studio.status = format!(
                     "Substituted {} with {el}",
                     plural(sel.len(), "atom", "atoms")
@@ -3252,38 +3235,54 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::ApplyCellParameters => {
-            let parsed: Option<Vec<f64>> = studio
-                .cell_inputs
-                .iter()
-                .map(|s| s.trim().parse::<f64>().ok())
-                .collect();
-            if let Some(vals) = parsed
-                && let [a, b, c, al, be, ga] = vals.as_slice()
-                && let Some(new_cell) = Lattice::from_parameters(*a, *b, *c, *al, *be, *ga)
+            let Some(old_cell) = studio.structure.cell else {
+                return;
+            };
+            let original = old_cell.parameters();
+            let mut params = original;
+            let displayed = format_cell_inputs(Some(&old_cell));
+            for ((param, field), shown) in params.iter_mut().zip(&studio.cell_inputs).zip(displayed)
             {
-                studio.push_undo();
-                if let Some(old_cell) = studio.structure.cell {
-                    // Fractional positions and bond image indices are invariant
-                    // under a change of cell parameters.
-                    studio.structure.store_periodic_bonds();
-                    for atom in &mut studio.structure.atoms {
-                        if let Some(frac) = old_cell.fractional(atom.xyz) {
-                            atom.xyz = new_cell.cartesian(frac);
-                        }
-                    }
+                if field.trim() != shown {
+                    let Ok(value) = field.trim().parse::<f64>() else {
+                        studio.status = "Enter a number for each cell length and angle".into();
+                        return;
+                    };
+                    *param = value;
                 }
-                studio.structure.cell = Some(new_cell);
-                studio.structure.slab = studio.structure.slab && studio.structure.is_slab();
-                studio.structure.space_group = Some("P1 (modified)".into());
-                studio.compute_result = None;
+            }
+            if params == original {
+                studio.status = "Cell unchanged".into();
+                return;
+            }
+            let [a, b, c, alpha, beta, gamma] = params;
+            let Some(new_cell) = Lattice::from_parameters(a, b, c, alpha, beta, gamma) else {
+                studio.status = "Cell needs volume, lengths > 0.5 Å and angles 20°–160°".into();
+                return;
+            };
+            if studio
+                .try_edit(|s| {
+                    // Fractional positions and bond images are invariant under strain.
+                    s.store_periodic_bonds();
+                    for atom in &mut s.atoms {
+                        let frac = old_cell
+                            .fractional(atom.xyz)
+                            .ok_or("Degenerate unit cell")?;
+                        atom.xyz = new_cell.cartesian(frac);
+                    }
+                    s.cell = Some(new_cell);
+                    s.slab = s.slab && s.is_slab();
+                    s.space_group = Some("P1 (modified)".into());
+                    Ok(())
+                })
+                .is_some()
+            {
                 studio.sync_selection_inputs();
                 studio.sync_cell_inputs();
                 studio
                     .camera
                     .fit(&studio.structure, studio.repeat, studio.viewport_size);
                 studio.status = format!("Updated cell (V = {:.2} Å³)", new_cell.volume());
-            } else {
-                studio.status = "Invalid lattice (lengths > 0.5 Å, angles 20°–160°)".into();
             }
         }
         Action::SetRepeat(axis, val) => {

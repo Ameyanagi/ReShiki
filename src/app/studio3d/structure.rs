@@ -1565,10 +1565,12 @@ impl Structure {
     }
 
     pub(super) fn substitute_atoms(&mut self, indices: &[usize], element: &str) {
-        self.display_formula = None;
         let sym = clean_element(element);
         for &idx in indices {
-            if let Some(atom) = self.atoms.get_mut(idx) {
+            if let Some(atom) = self.atoms.get_mut(idx)
+                && atom.element != sym
+            {
+                self.display_formula = None;
                 atom.element = sym.clone();
             }
         }

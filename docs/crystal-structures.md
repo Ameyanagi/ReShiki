@@ -171,16 +171,24 @@ open with 50% probability, Molecule only off and Include solvent on.
 ### In a 3D Studio tab
 
 Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
-**Apply cell** keeps fractional positions and bond orders. In Build,
+Opening a saved Studio document through **Import** or **File → Open**
+gives it a separate tab, save path and Undo history. If you switch tabs
+while the file picker is open, the document opens in the background.
+
+**Apply cell** keeps fractional positions, bond orders and the full
+precision of cell parameters you leave untouched. Applying the unchanged
+cell preserves the space group and running calculations. In Build,
 editing one Cartesian coordinate preserves the full precision of the
 other two. Reapplying the same bond order, wrapping a cell whose atoms
 are already inside or adding hydrogens to a saturated molecule keeps
 Redo, results and running calculations intact.
 
 Enter an interface gap of 1.2 to 6 Å and a solvent count of 1 to 64
-molecules. For doping, choose a positive count no greater than the
-number of atoms of the element being replaced. Studio reports invalid
-values before changing the structure.
+molecules. For doping, vacancies and interstitials, use element symbols
+such as **C** for carbon or **Ca** for calcium. For doping, choose a
+different replacement element and a positive count no greater than the
+number of available sites. Studio reports invalid values before changing
+the structure.
 
 For **Cleave (hkl) slab**, enter three integer Miller indices with at
 least one nonzero value, 1 to 12 layers and 4 to 30 Å of vacuum.
@@ -313,6 +321,8 @@ Check the spin state before running the calculation. If you enter a
 charge, Auto uses that charge to suggest the multiplicity. Explicit
 values survive edits, Undo and Redo. Clear a field to restore Auto.
 Opening a file or loading a preset resets both fields to Auto.
+These overrides apply only to molecular input exports. Calculations
+started in **Compute** use the structure's formal charges.
 
 VASP and Quantum ESPRESSO (QE) inputs keep frozen atom flags. Studio blocks
 optimizations and dynamics exports that would lose internal coordinate

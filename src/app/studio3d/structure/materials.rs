@@ -1,8 +1,20 @@
 //! Periodic cell construction, Miller slabs and crystal modifications.
 use super::{
     Atom3, Bond3, ImageBond, Lattice, MAX_STUDIO_ATOMS, Preset, SolventKind, Structure, add3, atom,
-    clean_element, cross3, dot3, len3, lookup_atomic_number, rotate_around_axis, scale3, sub3,
+    cross3, dot3, len3, rotate_around_axis, scale3, sub3,
 };
+
+// Free-text defect fields must name an entire element. Fragment shorthand
+// (including a blank carbon atom) does not apply to these fields.
+fn defect_element(raw: &str) -> Result<&'static str, String> {
+    let symbol = raw.trim();
+    reshiki::chemistry::ELEMENTS
+        .iter()
+        .skip(1)
+        .find(|el| el.symbol.eq_ignore_ascii_case(symbol))
+        .map(|el| el.symbol)
+        .ok_or_else(|| format!("Enter an element symbol such as C or Pt (received `{symbol}`)"))
+}
 
 impl Structure {
     /// Exact primitive interplanar spacing `d_hkl` in Ångström for Miller indices `(h, k, l)`.
@@ -469,10 +481,10 @@ impl Structure {
         to_el: &str,
         count: usize,
     ) -> Result<usize, String> {
-        let from_clean = clean_element(from_el);
-        let to_clean = clean_element(to_el);
-        if lookup_atomic_number(&to_clean).is_none() {
-            return Err(format!("Unknown dopant element `{to_el}`"));
+        let from_clean = defect_element(from_el)?;
+        let to_clean = defect_element(to_el)?;
+        if from_clean == to_clean {
+            return Err("Choose a different dopant element".into());
         }
         let candidates: Vec<usize> = self
             .atoms
@@ -520,14 +532,14 @@ impl Structure {
                 None => break,
             }
         }
-        self.substitute_atoms(&chosen, &to_clean);
+        self.substitute_atoms(&chosen, to_clean);
         self.space_group = Some("P1 (doped)".into());
         Ok(chosen.len())
     }
 
     /// Create a point vacancy by removing 1 atom of `element` (preferring an atom near cell center).
     pub(in super::super) fn create_vacancy(&mut self, element: &str) -> Result<usize, String> {
-        let sym = clean_element(element);
+        let sym = defect_element(element)?;
         let center = self.center_of_mass();
         let target = self
             .atoms
@@ -548,10 +560,7 @@ impl Structure {
 
     /// Insert an interstitial atom at the largest interstitial void in the periodic unit cell.
     pub(in super::super) fn insert_interstitial(&mut self, element: &str) -> Result<usize, String> {
-        let sym = clean_element(element);
-        if lookup_atomic_number(&sym).is_none() {
-            return Err(format!("Unknown interstitial element `{element}`"));
-        }
+        let sym = defect_element(element)?;
         let Some(cell) = self.cell else {
             return Err("Enable a periodic unit cell before inserting an interstitial.".into());
         };
@@ -582,7 +591,7 @@ impl Structure {
                 }
             }
         }
-        let idx = self.add_atom(&sym, best_pos, None);
+        let idx = self.add_atom(sym, best_pos, None);
         let (pairs, ionic) = self.detected_bonds(idx);
         self.extend_periodic_bonds(
             cell,
