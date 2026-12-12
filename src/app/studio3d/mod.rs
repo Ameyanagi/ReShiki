@@ -6231,6 +6231,22 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
     }
 
     #[test]
+    fn full_frequency_stationarity_includes_forces_on_frozen_atoms() {
+        use super::compute::{STATIONARY_FMAX_EV_A, forces_from_gradient};
+        let mut structure = Structure::empty();
+        structure.add_atom("O", [0.0; 3], None);
+        structure.add_atom("H", [1.3, 0.0, 0.0], None);
+        structure.add_atom("H", [-0.25, 0.95, 0.0], None);
+        structure.atoms[0].frozen = true;
+        structure.atoms[1].frozen = true;
+        let gradient = [[-0.01, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0; 3]];
+        let (_, movable) = forces_from_gradient(&structure, ComputeTask::GeometryOpt, &gradient);
+        let (_, full) = forces_from_gradient(&structure, ComputeTask::Frequencies, &gradient);
+        assert_eq!(movable, Some(0.0));
+        assert!(full.unwrap() > STATIONARY_FMAX_EV_A);
+    }
+
+    #[test]
     fn background_clean_is_a_document_result_even_while_a_modal_is_open() {
         use crate::app::{
             Message,
@@ -6273,6 +6289,26 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
         let cfg = app.studio3d_job_settings(ComputeConfig::default());
         assert!(cfg.low_memory);
         assert_eq!(cfg.threads, 3);
+    }
+
+    #[test]
+    fn element_change_at_fixed_positions_creates_an_independent_2d_model() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let studio_index = app.tab_index(app.tab.id).unwrap();
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.structure.add_atom("C", [0.0; 3], None);
+        studio.structure.add_atom("O", [1.2, 0.0, 0.0], Some(0));
+        let _ = app.studio3d_action(super::Action::SendTo2d);
+        let original = app.tab.doc.models[0].frame_sources();
+        app.select_tab(studio_index);
+        app.tab.studio3d.as_mut().unwrap().structure.atoms[1].element = "N".into();
+        let _ = app.studio3d_action(super::Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert_eq!(app.tab.doc.models[0].frame_sources(), original);
+        let added = &app.tab.doc.models[1];
+        assert_ne!(added.frame_sources(), original);
+        assert!(added.panels.is_empty() && added.surface.is_none());
     }
 
     #[test]

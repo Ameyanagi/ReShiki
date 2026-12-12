@@ -221,8 +221,11 @@ fn relax_point_with_trace(
                 }
             })
             .collect();
-        let (forces, fmax_ev_a) =
-            super::forces_from_gradient(structure, gradient.as_chunks::<3>().0);
+        let (forces, fmax_ev_a) = super::forces_from_gradient(
+            structure,
+            ComputeTask::GeometryOpt,
+            gradient.as_chunks::<3>().0,
+        );
         TrajectoryFrame {
             energy_ev: energy * HARTREE_TO_EV,
             delta_e_ev: (energy - initial) * HARTREE_TO_EV,

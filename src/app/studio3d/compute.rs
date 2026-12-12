@@ -596,7 +596,7 @@ pub(super) struct TrajectoryFrame {
     pub energy_ev: f64,
     /// Change in energy relative to step 0 (eV).
     pub delta_e_ev: f64,
-    /// Measured maximum atomic force norm `max_i ||F_i||` (eV/Å) on unfrozen atoms, or `None` when unavailable.
+    /// Measured maximum atomic force norm `max_i ||F_i||` (eV/Å) on movable atoms (all atoms for full-molecule frequencies).
     pub fmax_ev_a: Option<f64>,
     /// Measured maximum Cartesian force component `max_{i,α} |F_{i,α}|` (eV/Å), matching `reshiki-optimize`.
     pub fmax_comp_ev_a: Option<f64>,
@@ -1596,9 +1596,11 @@ pub(super) fn quick_clean_geometry(structure: &mut Structure) -> Result<String, 
     }
 }
 
-/// Cartesian forces on movable atoms, independent of the projected convergence criterion.
-fn forces_from_gradient(
+/// A full-molecule Hessian requires stationarity even on atoms held fixed
+/// during relaxation. Optimization still reports only the movable forces.
+pub(super) fn forces_from_gradient(
     structure: &Structure,
+    task: ComputeTask,
     gradient: &[[f64; 3]],
 ) -> (Vec<[f64; 3]>, Option<f64>) {
     let forces: Vec<_> = structure
@@ -1606,7 +1608,7 @@ fn forces_from_gradient(
         .iter()
         .zip(gradient)
         .map(|(atom, &g)| {
-            if atom.frozen {
+            if atom.frozen && task != ComputeTask::Frequencies {
                 [0.0; 3]
             } else {
                 scale3(g, -EV_PER_ANG_PER_HA_BOHR)
@@ -1777,7 +1779,7 @@ pub(super) fn run_native_xtb_or_mlip(
         .computed
         .gradient
         .as_deref()
-        .map(|gradient| forces_from_gradient(original, gradient))
+        .map(|gradient| forces_from_gradient(original, config.task, gradient))
         .unwrap_or_else(|| (Vec::new(), None));
     let final_pressure_gpa = report
         .computed
@@ -1810,10 +1812,8 @@ pub(super) fn run_native_xtb_or_mlip(
             }
             let (forces, fmax) = if is_last {
                 (final_forces.clone(), final_fmax)
-            } else if let Some(step_grad) = step_gradients.get(k)
-                && step_grad.gradient.len() >= n_atoms
-            {
-                forces_from_gradient(original, &step_grad.gradient)
+            } else if let Some(step_grad) = step_gradients.get(k) {
+                forces_from_gradient(original, config.task, &step_grad.gradient)
             } else {
                 // Never fabricate forces from step displacement when measured gradients are absent.
                 (Vec::new(), None)

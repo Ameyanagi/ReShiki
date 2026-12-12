@@ -813,8 +813,8 @@ pub struct Computed {
 }
 
 impl Computed {
-    /// Execution devices for this calculation, which can differ from the initial
-    /// session identity under automatic graph routing or runtime CPU fallback.
+    /// MLIP devices used since the latest successful Open, including automatic
+    /// CPU routing and runtime fallback. Other methods use the session identity.
     pub fn backend_label(&self) -> &str {
         self.settings
             .mlip
