@@ -11,7 +11,7 @@ calculated properties in a collapsed card.
 2. Open **Properties → Identity**. Click **Formula**, **Mol. Wt.**, **SMILES**,
    **InChI**, **InChIKey**, or the elemental-analysis value to copy it. Hover to
    see a long value in full. Copying keeps the drawing and selection unchanged.
-3. Click **Name it** to generate a name for one complete supported molecule or
+3. Click **Generate** to generate a name for one complete supported molecule or
    charge-balanced salt. When a curated common name is available, it appears
    above the systematic name. Click either name to copy it.
 4. Choose **Add name below** to place the displayed name with the existing

@@ -114,7 +114,7 @@ In Help, choose **Open shortcut examples**. This opens **one editable drawing** 
 [Download the shortcut examples (.rsk)](../assets/examples/shortcut-examples.rsk). This is a single document, not a template collection. Open it with **Open**, or double-click the downloaded file. The gallery uses the normal unbounded canvas, without print pages or a page-navigation panel.
 
 1. Scroll vertically or sideways to pan. **Cmd/Ctrl+scroll** zooms at the pointer; +/− and **Fit** also work.
-2. Double-click a structure to select its molecule. Its caption stays separate.
+2. Double-click a structure to select its molecule. Its caption stays separate. Shift-double-click another molecule’s atom, bond or ring to add that molecule.
 3. **Cmd/Ctrl+C**, switch to your drawing, then **Cmd/Ctrl+V**.
 4. Edit the pasted atoms and bonds normally. **Save as** keeps your own copy of the reference.
 
@@ -341,27 +341,27 @@ bond and tool actions. Ring palette hover hints show one tool-selection key.
 
 ## Files, clipboard and help
 
-| Keys                      | Action                                                                      |
-| ------------------------- | --------------------------------------------------------------------------- |
-| ? / F1 / Cmd/Ctrl+Shift+/ | Searchable shortcut finder and editable examples                            |
-| ⌘K / Ctrl+K / :           | Open the command palette                                                    |
-| Cmd/Ctrl+,                | Settings. Esc or Cmd/Ctrl+, closes them.                                    |
-| Cmd/Ctrl+N / O / S        | New / open, each in a new tab / save                                        |
-| Cmd/Ctrl+Shift+S          | Save as…                                                                    |
-| Cmd/Ctrl+W                | Close tab                                                                   |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab                                                         |
-| Cmd/Ctrl+1–8 / 9          | Tab 1–8 / last tab                                                          |
-| Cmd/Ctrl+P                | Print                                                                       |
-| Cmd/Ctrl+I                | Import                                                                      |
-| Cmd/Ctrl+Shift+E          | Open Export                                                                 |
-| Cmd/Ctrl+R                | Run the last calculation on the selected molecule                           |
-| Cmd/Ctrl+C / X / V        | Copy / cut / paste editable selection                                       |
-| Cmd/Ctrl+Shift+C          | Copy as an image                                                            |
-| Cmd/Ctrl+D                | Copy CDXML text                                                             |
-| Cmd/Ctrl+Alt+C / O        | Copy chemical text (SMILES, or ChemDoodle JSON for one reaction) / MOL text |
-| Cmd/Ctrl+Alt+P            | Paste                                                                       |
-| Cmd/Ctrl+Z / Shift+Z      | Undo / redo; Windows also supports Ctrl+Y                                   |
-| Cmd/Ctrl+Enter            | Finish editing a label or caption                                           |
+| Keys                      | Action                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| ? / F1 / Cmd/Ctrl+Shift+/ | Searchable shortcut finder and editable examples                                                           |
+| ⌘K / Ctrl+K / :           | Open the command palette                                                                                   |
+| Cmd/Ctrl+,                | Settings. Esc or Cmd/Ctrl+, closes them.                                                                   |
+| Cmd/Ctrl+N / O / S        | New / open, each in a new tab / save                                                                       |
+| Cmd/Ctrl+Shift+S          | Save as…                                                                                                   |
+| Cmd/Ctrl+W                | Close tab                                                                                                  |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab                                                                                        |
+| Cmd/Ctrl+1–8 / 9          | Tab 1–8 / last tab                                                                                         |
+| Cmd/Ctrl+P                | Print                                                                                                      |
+| Cmd/Ctrl+I                | Import                                                                                                     |
+| Cmd/Ctrl+Shift+E          | Open Export                                                                                                |
+| Cmd/Ctrl+R                | Run the selected molecule with the current [calculation settings](https://reshiki.com/guide/calculations/) |
+| Cmd/Ctrl+C / X / V        | Copy / cut / paste editable selection                                                                      |
+| Cmd/Ctrl+Shift+C          | Copy as an image                                                                                           |
+| Cmd/Ctrl+D                | Copy CDXML text                                                                                            |
+| Cmd/Ctrl+Alt+C / O        | Copy chemical text (SMILES, or ChemDoodle JSON for one reaction) / MOL text                                |
+| Cmd/Ctrl+Alt+P            | Paste                                                                                                      |
+| Cmd/Ctrl+Z / Shift+Z      | Undo / redo; Windows also supports Ctrl+Y                                                                  |
+| Cmd/Ctrl+Enter            | Finish editing a label or caption                                                                          |
 
 In the browser editor, **Cmd** is Command on a Mac as in the desktop app, and
 the other keys are the same, except three that browsers keep for their own
@@ -392,7 +392,7 @@ With nothing selected, these keys format the whole label. Chemical abbreviations
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | Cmd/Ctrl+A / Shift+A                       | Select all / invert selection                                                                  |
 | Cmd/Ctrl+G / Shift+G                       | Group / ungroup                                                                                |
-| Cmd/Ctrl+Shift+D                           | Start 3D optimization (MMFF94, MMFF94s, or UFF); preview before Apply                          |
+| Cmd/Ctrl+Shift+D                           | Open the force-field 3D preview (MMFF94, MMFF94s or UFF)                                       |
 | Cmd/Ctrl+Shift+Right                       | Add a reaction arrow and a copy of the selected molecule to its right                          |
 | Space with Select active                   | Select the whole most recently edited molecule                                                 |
 | Cmd/Ctrl+J                                 | Join two fragments, merge three or more atoms, or connect selected donors to a metal           |
@@ -412,6 +412,7 @@ With nothing selected, these keys format the whole label. Chemical abbreviations
 | Delete or Backspace                        | Delete the selection, or the hovered atom/bond; [heteroatoms first become carbon](#at-an-atom) |
 | Arrow / Shift+arrow (keyboard drawing off) | Nudge 1 / 10 drawing units; nudges never snap                                                  |
 | Double-click an atom                       | Select its molecule                                                                            |
+| Shift-double-click an atom, bond or ring   | Add its whole molecule to the selection                                                        |
 | Shift-click                                | Add to or toggle the selection                                                                 |
 | Side handle / corner handle                | Resize one axis / resize proportionally                                                        |
 

@@ -9,12 +9,20 @@
 - The CLI reference tests checked the application version, document version, command descriptions and API reference. Python tests covered packaging, the worker version pin and the corresponding source archive.
 - All 33 desktop results tests passed, including model-specific citation tests for OrbMol, hybrid xTB properties and imported results. The ten CLI reference tests and 200 reference worker tests passed.
 - Workspace Clippy passed for libraries and binaries with all features. Actionlint 1.7.12 checked the Checks and Release builds workflows. The 57 release and offline source archive tests passed with the updated compiler settings.
+- Both transition-state failure cases passed in the Results inspector. The geometry failure capture checks the reason and retry action when no endpoint energy is available.
+- All 25 desktop focus tests passed, including 24 opt-in renderer checks for keyboard and pointer input. Assistant Apply and Discard used local proposals.
+
+## Manual and website
+
+The drawing and calculation guides use 0.18.0 desktop renders. The assistant examples use simulated conversations. The frame chooser and IRC show calculations made with the 0.17.1 CLI using the same axtb revision and opened in 0.18.0. Windows examples used temporary Office objects. The print dialog was canceled.
+
+The site build now checks section links as well as local pages and assets. The installer list was tested with all six stable packages, an incomplete release, missing packages, a prerelease, a draft, an invalid tag and an offline response.
 
 ## Package builds
 
 The [Apple Silicon nightly build](https://github.com/Ameyanagi/ReShiki/actions/runs/48753535976/job/149875408536) spent almost 126 minutes compiling. The [Windows ARM64 check](https://github.com/Ameyanagi/ReShiki/actions/runs/48889318668) spent almost 68 minutes building the package. Both now use 16 codegen units and disable cross-crate link-time optimization, matching Linux and Windows x64. The Intel Mac uses the same settings. The source archive records these overrides for offline rebuilds.
 
-The manual release workflow builds six desktop packages without publishing. Check package sizes and build times against previous runs. The version tag triggers a separate run with release signing, package verification and publication. Its logs and downloadable artifacts are the record of the published builds.
+The [unsigned rehearsal](https://github.com/Ameyanagi/ReShiki/actions/runs/48909796643) builds all six desktop targets from the release preparation commit `5c5f58fd8` without publishing. Check package sizes and build times against previous runs. The version tag triggers a separate run with release signing, package verification and publication. Its logs and downloadable artifacts are the record of the published builds.
 
 ## Developer changes
 
@@ -24,7 +32,7 @@ The manual release workflow builds six desktop packages without publishing. Chec
 - Add per-connection tab grants, scratch drawings, and a canvas selection tool for the application-side MCP attach host. [PR #1522](https://github.com/Ameyanagi/ReShiki/pull/1522)
 - Add the request ticket protocol that carries live MCP attach calls to the app. A call that times out or is cancelled before the app takes it never lands an edit; once the app has taken it, the agent gets the edit's result, or an unconfirmed failure to retry with the same idempotency key. [PR #1530](https://github.com/Ameyanagi/ReShiki/pull/1530)
 - Add the app side of live MCP attach, still off by default. The first document call waits up to 60 seconds for the user's answer. A live edit lands as one Undo step named "Agent edit", or is refused before it changes anything: Busy with a growing `retry_after_ms` while a dialog, a save of that drawing or any uncommitted interaction (a pointer gesture, a preview, the first click of a placement) owns input, or Stale, retryable unchanged when only the atom labels were refreshed. A retry with the same idempotency key returns the stored receipt, and results for a tab revoked, reset or closed before they are sent are withheld. A failed edit leaves the drawing, Undo and Redo and every follow-up as they were. [PR #1536](https://github.com/Ameyanagi/ReShiki/pull/1536)
-- Add the live attach transport on macOS and Linux, still off by default: a ReShiki window started with `RESHIKI_ATTACH=1` listens on a socket only its user can reach, and `reshiki --mcp --attach` relays an MCP client to it after both sides prove they hold the window's key. One agent connects at a time; closing either end ends its access, and a crashed window's files are removed by the next window. Document calls wait for the user's consent, which the next release adds to the window. [PR #1553](https://github.com/Ameyanagi/ReShiki/pull/1553)
+- Add the live attach transport on macOS and Linux, still off by default: a ReShiki window started with `RESHIKI_ATTACH=1` listens on a socket only its user can reach, and `reshiki --mcp --attach` relays an MCP client to it after both sides prove they hold the window's key. One agent connects at a time; closing either end ends its access, and a crashed window's files are removed by the next window. Document calls wait for the user to grant access in the window. [PR #1553](https://github.com/Ameyanagi/ReShiki/pull/1553)
 
 ### Web viewer and scenes
 

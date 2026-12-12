@@ -1,7 +1,8 @@
 # 3D optimization and keyboard drawing
 
-**3D optimize… (Cmd/Ctrl+Shift+D)** generates a molecular conformer and lets you adjust its
-projection before applying it. Select and Lasso combine mouse and keyboard
+Open **3D model ▾** above the canvas. **Force-field 3D model (MMFF94s)…** (**Cmd/Ctrl+Shift+D**) generates a conformer and lets you adjust its projection before applying it. Builds without xTB call this **3D optimize…**. For [calculations](https://reshiki.com/guide/calculations/), choose **Optimize with GFN2-xTB**, **Opt + freq** or **Calculation settings…**.
+
+Select and Lasso combine mouse and keyboard
 drawing by default: a visible hotspot is the target for contextual letters,
 digits, and arrow navigation. **v** draws a three-member ring, and **l** enters
 Cl at an atom or empty hotspot. Choose Select/Lasso with the tool buttons;
@@ -16,10 +17,9 @@ starting with the last ones.
 
 Select one molecule, right-click it and choose **Show as → 2D drawing**,
 **3D model** or **2D and 3D**, or choose **2D**, **3D** or **Both** in
-**Properties → Structure**, below **Molecular properties** and **Labels &
-chemistry** (also **Show as 3D model** in the command palette). The **Show as**
+**Properties → Structure** (also **Show as 3D model** in the command palette). The **Show as**
 chooser stays in those controls. **3D** draws the molecule as a
-model (ball & stick unless **Properties → 3D model** picks another style) in
+model (ball & stick unless **Properties → 3D model controls…** picks another style) in
 place of its drawing, **Both** puts the model one bond length to its right, and
 **2D** shows the drawing again. The first switch generates the conformer in the
 background with the same worker as 3D optimize (fresh ETKDG conformers, then
@@ -57,14 +57,12 @@ is refused with the reason instead. A Calculate run that needs the model waits
 for this step, shows its progress, and lists the same notes with its result.
 Builds without xTB keep the force-field model and the refusal.
 
-The model links to the molecule by atom ID. It never changes chemistry, atom IDs
-or the 2D layout, which is kept for switching back. Clicking or lassoing the
-model selects the molecule, so moving, aligning, copying and Duplicate carry it
-along; while the molecule is shown in 3D, its hidden 2D atoms cannot be picked.
+The model links to the molecule by atom ID and keeps the original 2D layout. In **3D**, selecting the model selects the molecule and the hidden 2D atoms cannot be picked. In **Both**, click the model to select its view separately. Drag the frame edge to move the view, or drag a corner to resize it. **Delete** hides the selected view. Its linked molecule and calculation results remain in the drawing.
+
 A chemical edit to an ordinary molecule (element, charge, bonds or stereo)
 keeps its arranged model and marks it **Structure changed · Update model**.
 The message appears above the selected model and in **Properties → Structure**;
-choose **Update model** to generate a conformer for the edited structure.
+choose **Update model** to generate a conformer for the edited structure. For a calculation you can rerun, **Outdated** offers **Recalculate (rebuilds the 3D model)** instead.
 Moving atoms in the 2D drawing or changing their appearance does not mark the
 model as changed. ReShiki never replaces its conformer automatically.
 
@@ -101,13 +99,11 @@ committed result.
 
 The **3D tilt** tool, its X/Y step commands (right-click → **3D tilt**, the
 Alt+Shift+arrow keys and the command palette) and the **Tilt X / Tilt Y**
-transform fields turn a molecule shown in 3D or **Both** by turning its model, with
+transform fields under **Properties → Transform → More** turn the selected 3D model, with
 the same rotation as dragging inside the frame: vertical movement turns it
 about X and horizontal movement about Y, at the tilt's 0.5° per pixel, and
 Shift snaps to 15°. Its 2D drawing, hidden or shown beside the model, stays
-as it is. In a selection that also holds drawn atoms or shapes, the model turns
-and the rest tilts, together as one Undo step, and the preview is the committed
-result.
+as it is. In **Both**, select the 2D drawing to tilt that drawing separately.
 
 The selection box's rotation handle, **Rotate 180°**, the Alt/Option+arrow
 rotate steps and the **Rotate** transform field roll a model shown only in 3D
@@ -142,7 +138,7 @@ back at once, in the same Undo step, so while that choice shows, the 2D atoms
 (and the 2D half of **Both**) are always the layout you drew. Choosing the display that is already
 shown changes nothing.
 
-While the model is shown, **Properties → 3D model** sets how it looks:
+While the model is shown, **Properties → 3D model controls…** sets how it looks:
 
 - **Style:** **Ball & stick** (the default), **Stick** (thick bonds mitered
   at the atoms: neighbouring sticks share one border, a free end is rounded,
@@ -202,6 +198,8 @@ is indistinguishable from a generated model. Regeneration can replace its
 original coordinates, but happens only as an explicit action that can be undone.
 Reopen the original XYZ file to retain its import provenance.
 
+On a plain XYZ import, editing ordinary bonds among the imported atoms preserves the model and coordinates. Drawing a wedge or hash, or attaching an outside atom, removes the model. A calculation on an imported model includes disconnected fragments in the same model. See [importing frames](https://reshiki.com/guide/calculation-files/#open-a-file-with-several-frames) and [exporting GLB or STL](figure-export.md#export-a-3d-model).
+
 ## Preview an optimized molecule
 
 The preview opens the right **Properties** panel. Force-field, pin, view, and
@@ -210,7 +208,7 @@ The canvas toolbar stays one row, with a **3D preview →** link that reopens th
 controls if the panel is hidden or showing another tab.
 
 1. Select an atom, a bond, or the whole molecule, then press **Cmd+Shift+D** on
-   macOS or **Ctrl+Shift+D** on Windows/Linux, or choose **3D optimize…**.
+   macOS or **Ctrl+Shift+D** on Windows/Linux to open the force-field preview.
    A partial selection still includes its entire connected molecule. With no
    selection, the drawing must contain exactly one molecular component.
 2. **Chemistry checks** chooses **Strict** (the default) or **Relaxed**.
@@ -466,7 +464,7 @@ visible target; Left, Right, Up, and Down prefer connected targets.
 | Another tool / Escape           | With keyboard drawing on, choose a bond or text tool, then press Escape                                 | The other tool suspends the hotspot; Escape returns to Select and resumes it without changing the on/off preference                               |
 | Escape                          | Press Escape in Select once with keyboard drawing on, and once after F8 turned it off                   | Ordinary cancellation preserves each state; Escape does not toggle keyboard drawing                                                               |
 
-For the optimizer review, select a whole molecule and open **3D optimize…**;
+For the optimizer review, select a whole molecule and press **Cmd/Ctrl+Shift+D**;
 check each of the three force-field buttons, **Start/Stop**, Shift-selection
 and **Pin selected**, Select ↔ 3D tilt, and **Automatic depth** off versus
 **Clear depth paint**. Finish once with **Cancel** and once with **Apply →

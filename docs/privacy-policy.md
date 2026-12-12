@@ -1,7 +1,7 @@
 # Privacy policy
 
 This page describes ReShiki's application and project website. Updated
-2026-11-15. ReShiki is maintained by
+2026-12-12. ReShiki is maintained by
 [@Ameyanagi](https://github.com/Ameyanagi); its source and documentation are
 available in the [project repository](https://github.com/Ameyanagi/ReShiki).
 
@@ -10,8 +10,7 @@ available in the [project repository](https://github.com/Ameyanagi/ReShiki).
 Drawing, file imports and exports, clipboard operations, molecular properties,
 chemical name conversion, NMR prediction, structure checks, cleanup, and 3D
 calculations run on your computer. They do not upload your drawings for
-processing. Chemistry workers run from the same application executable, without
-downloading a runtime or chemistry environment.
+processing. The desktop app includes the xTB worker. You can use drawing tools and run xTB without downloading a chemistry environment.
 
 Drawings you save, recovery drafts, templates, and preferences can be stored
 locally. ReShiki does not provide a drawing-upload or cloud-sync service. Sharing
@@ -20,6 +19,12 @@ your choice; that application's handling of it is separate from ReShiki.
 
 ReShiki does not include an automatic usage-analytics or crash-report uploader.
 The network features below are separate from local drawing and calculations.
+
+## Optional name lookup and model downloads
+
+Name conversion runs locally by default. **Look up online…** asks before sending the entered name to PubChem at `pubchem.ncbi.nlm.nih.gov`. Choosing **Send name** sends that name only. Each lookup needs a new confirmation. [Name lookup details](chemical-naming-rust.md#look-up-a-common-name-online).
+
+In **Settings → Calculations**, **Download** requests the selected model weights from GitHub Releases by default. Administrators can set a different host with `RESHIKI_MLIP_CATALOG_BASE_URL`. ReShiki checks the download against the catalog’s SHA-256 digest. You can also load a local `.safetensors` file. Calculations using those weights run locally and the model host receives no drawing data.
 
 ## GitHub star request
 
@@ -126,14 +131,14 @@ only when you, or an MCP client you configured, start `reshiki --mcp` or
 `reshiki --cli ...`. Neither opens a network listener or makes network
 requests: they make no update checks, downloads or telemetry.
 
-**MCP mode.** `reshiki --mcp` talks only to the client that started it, over
+**Standalone MCP mode.** `reshiki --mcp` talks only to the client that started it, over
 standard input and output.
 
 - The client, and the model service it uses, receive what the tools return:
   structures, analysis, rendered images and inspection text of the session
   documents the agent creates or opens, including embedded pictures and
   content that was not selected.
-- ReShiki cannot see drawings open in the app in this version.
+- The standalone server has no access to drawings open in the app.
 - Files are read and written only inside folders you grant with
   `--allow-read` and `--allow-write` or in `agent-access.json`. Reading a
   cloud-synced placeholder in such a folder may make your sync client download
@@ -146,6 +151,8 @@ standard input and output.
   or file content.
 - The client's privacy terms, and those of its model service, apply to
   everything it receives.
+
+**Live attachment.** On macOS and Linux, launching a window with `RESHIKI_ATTACH=1` enables a local socket for `reshiki --mcp --attach`. This is off by default. Choose which open tabs to share and whether to allow edits. The agent can read the whole of each shared drawing, including content outside the selection. Your client and its model service may receive that content. The attached agent cannot open or save files through ReShiki. Use the agent's name in the status bar to revoke access to a tab or disconnect. [Sharing controls](https://reshiki.com/guide/agents/#share-an-open-drawing).
 
 **Command-line mode.** `reshiki --cli` reads and writes exactly the paths you
 pass on the command line, with your own permissions. Folder grants do not
@@ -167,8 +174,8 @@ that optional integration.
 ## Website and external links
 
 The project website is published through GitHub Pages and served through
-Cloudflare. Its homepage requests the public GitHub releases API to display the
-latest stable version. GitHub's hosting and API privacy practices apply to these
+Cloudflare. The installation guide requests the public GitHub releases API to show the
+latest stable version and link to its desktop packages. GitHub's hosting and API privacy practices apply to these
 requests.
 
 Cloudflare adds [Cloudflare Web Analytics](https://www.cloudflare.com/web-analytics/)
