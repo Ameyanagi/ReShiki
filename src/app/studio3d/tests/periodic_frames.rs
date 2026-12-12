@@ -1,4 +1,7 @@
-use super::super::{Action, structure::ImageBond};
+use super::super::{
+    Action, handle_studio_local_action,
+    structure::{Bond3, ImageBond},
+};
 use super::{ComputeConfig, ComputeTask, Lattice, Structure, run_local_calculation};
 use crate::app::App;
 use reshiki::document::{Document, Point};
@@ -60,7 +63,7 @@ fn imported_boundary_spring_matches_direct_forces_and_local_relaxation() {
 fn opposite_images_cancel_forces_but_both_contribute_to_strain_energy() {
     let mut s = boundary_pair(0., 1.4);
     s.cell = Lattice::from_parameters(2.8, 10., 10., 90., 90., 90.);
-    s.set_bond_order(0, 1, 1);
+    s.bonds.push(Bond3::normalized(0, 1, 1));
     let config = ComputeConfig {
         task: ComputeTask::SinglePoint,
         ..Default::default()
@@ -157,6 +160,51 @@ fn drifting_pair_stays_together_when_only_one_atom_moves_over_half_a_cell() {
     assert!(s.crossings.as_ref().unwrap().is_empty());
     assert_eq!(s.bonds.len(), 1);
     assert!((s.measure_distance(0, 1).unwrap() - 1.6).abs() < 1e-9);
+}
+
+#[test]
+fn coordinate_edits_across_half_a_cell_keep_the_stored_bond_editable() {
+    for (start, end, crossing) in [(4.9, "5.1", false), (5.1, "4.9", true)] {
+        let mut s = boundary_pair(0., start);
+        if !crossing {
+            s.crossings.as_mut().unwrap().clear();
+            s.bonds.push(Bond3::normalized(0, 1, 1));
+        }
+        let mut studio = super::Studio::new(None, s, None, None, [1; 3]);
+        handle_studio_local_action(&mut studio, Action::SelectAtomFromList(1));
+        handle_studio_local_action(&mut studio, Action::SetAtomCoord(0, end.into()));
+        handle_studio_local_action(&mut studio, Action::ApplyAtomCoords);
+        assert_eq!(
+            studio.structure.atoms[1].xyz[0],
+            end.parse::<f64>().unwrap()
+        );
+        studio.selection = vec![1, 0];
+        handle_studio_local_action(&mut studio, Action::SetSelectedBond(2));
+        assert_eq!(studio.structure.total_bond_count(), 1);
+        assert_eq!(studio.structure.bonds.is_empty(), crossing);
+        assert_eq!(studio.structure.cycle_bond_order(0, 1), 3);
+        handle_studio_local_action(&mut studio, Action::RemoveSelectedBond);
+        assert_eq!(studio.structure.total_bond_count(), 0);
+        // A new bond uses the closest copy at the updated positions.
+        handle_studio_local_action(&mut studio, Action::SetSelectedBond(1));
+        assert_eq!(studio.structure.bonds.is_empty(), !crossing);
+        assert_eq!(studio.structure.total_bond_count(), 1);
+    }
+}
+
+#[test]
+fn pair_edits_target_only_the_shortest_existing_bond() {
+    let mut s = boundary_pair(0., 5.1);
+    s.bonds.push(Bond3::normalized(0, 1, 1));
+    s.set_bond_order(0, 1, 2);
+    assert_eq!(s.bonds[0].order, 1);
+    assert_eq!(s.crossings.as_ref().unwrap()[0].order, 2);
+    s.atoms[1].xyz[0] = 4.9;
+    s.remove_bond(1, 0);
+    assert!(s.bonds.is_empty());
+    assert_eq!(s.crossings.as_ref().unwrap()[0].order, 2);
+    s.remove_bond(0, 1);
+    assert_eq!(s.total_bond_count(), 0);
 }
 
 #[test]

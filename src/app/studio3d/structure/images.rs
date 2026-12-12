@@ -206,33 +206,54 @@ impl Structure {
             return 1;
         }
         self.store_periodic_bonds();
+        let direct = self.bonds.iter_mut().find(|bond| bond.connects(a, b));
         if let (Some(cell), Some(edges), Some(left), Some(right)) = (
             self.cell,
             &mut self.crossings,
             self.atoms.get(a),
             self.atoms.get(b),
         ) {
-            let image = Self::nearest_image(cell, left.xyz, right.xyz);
-            if image != [0; 3] {
-                if let Some(edge) = edges.iter_mut().find(|edge| {
-                    (edge.a == a && edge.b == b && edge.image == image)
-                        || (edge.a == b && edge.b == a && edge.image == image.map(|n| -n))
-                }) {
-                    let order = update(edge.order);
-                    edge.order = order;
-                    if order == 0 {
-                        edges.retain(|e| e.order != 0);
-                    }
-                    return order;
+            // Atom selection does not specify an image. Edit the shortest
+            // stored bond, even if a different, unbonded copy is now closer.
+            let mut shortest = if direct.is_some() {
+                len3(sub3(right.xyz, left.xyz))
+            } else {
+                f64::INFINITY
+            };
+            let mut crossing = None;
+            for (i, edge) in edges.iter_mut().enumerate() {
+                let delta = match (edge.a, edge.b) {
+                    pair if pair == (a, b) => sub3(right.xyz, left.xyz),
+                    pair if pair == (b, a) => sub3(left.xyz, right.xyz),
+                    _ => continue,
+                };
+                let distance = len3(add3(delta, cell.cartesian(edge.image.map(f64::from))));
+                if distance < shortest {
+                    shortest = distance;
+                    crossing = Some((i, edge));
                 }
-                let order = update(0);
-                if order != 0 {
-                    edges.push(ImageBond { a, b, image, order });
+            }
+            if let Some((i, edge)) = crossing {
+                let order = update(edge.order);
+                if order == 0 {
+                    edges.remove(i);
+                } else {
+                    edge.order = order;
                 }
                 return order;
             }
+            if direct.is_none() {
+                let image = Self::nearest_image(cell, left.xyz, right.xyz);
+                if image != [0; 3] {
+                    let order = update(0);
+                    if order != 0 {
+                        edges.push(ImageBond { a, b, image, order });
+                    }
+                    return order;
+                }
+            }
         }
-        if let Some(bond) = self.bonds.iter_mut().find(|edge| edge.connects(a, b)) {
+        if let Some(bond) = direct {
             let order = update(bond.order);
             *bond = Bond3 { a, b, order };
             if order == 0 {
