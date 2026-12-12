@@ -4,6 +4,31 @@ use super::{
     pair_bond_cutoff, sub3,
 };
 use std::borrow::Cow;
+use std::collections::HashSet;
+
+// Project the cutoff sphere onto each reciprocal axis to bound the
+// search. Studio stores image shifts through ±3 cells.
+fn neighbor_images(
+    cell: Lattice,
+    reciprocal: [[f64; 3]; 3],
+    delta: [f64; 3],
+    cutoff: f64,
+) -> impl Iterator<Item = [i8; 3]> {
+    let [xs, ys, zs] = reciprocal.map(|axis| {
+        let center = -super::dot3(delta, axis) / std::f64::consts::TAU;
+        let radius = cutoff * len3(axis) / std::f64::consts::TAU;
+        ((center - radius).ceil() as i8).max(-3)..=((center + radius).floor() as i8).min(3)
+    });
+    xs.flat_map(move |x| {
+        let zs = zs.clone();
+        ys.clone()
+            .flat_map(move |y| zs.clone().map(move |z| [x, y, z]))
+    })
+    .filter(move |image| {
+        let d = len3(add3(delta, cell.cartesian(image.map(f64::from))));
+        d > 0.4 && d <= cutoff
+    })
+}
 
 impl Structure {
     /// Unlike a site adjacency list, every image contributes separately to
@@ -286,18 +311,113 @@ impl Structure {
         xyz: impl Fn(usize, &Atom3) -> [f64; 3],
         has_id: impl Fn(usize) -> bool,
     ) -> (Vec<Bond3>, Vec<ImageBond>) {
-        self.resolve_images(cell, &self.bonds, 0..self.atoms.len(), xyz, has_id)
+        let ionic = self.ionic_metals(self.bonds.iter().copied());
+        let sites = (0..self.atoms.len()).filter(|i| !ionic.contains(i));
+        self.resolve_images(cell, &self.bonds, sites, xyz, has_id)
+    }
+
+    /// Classify each cation from its own coordination, so a metal
+    /// cluster and its oxide support can have different bonding rules.
+    /// Inferred pairs may only list the nearest contact to a repeated site.
+    pub(super) fn ionic_metals(&self, pairs: impl Iterator<Item = Bond3>) -> HashSet<usize> {
+        let mut ionic = HashSet::new();
+        let Some(cell) = self.cell else { return ionic };
+        let Some(reciprocal) = cell.reciprocal() else {
+            return ionic;
+        };
+        let mut molecular = HashSet::new();
+        let mut contacts = Vec::new();
+        for b in pairs {
+            let (Some(a), Some(c)) = (self.atoms.get(b.a), self.atoms.get(b.b)) else {
+                continue;
+            };
+            match (is_metal_element(&a.element), is_metal_element(&c.element)) {
+                (true, false) => contacts.push((b.a, b.b, a, c)),
+                (false, true) => contacts.push((b.b, b.a, c, a)),
+                // Neutral solvent molecules and ligands such as water
+                // and CO do not count as lattice anions.
+                (false, false)
+                    if matches!(a.element.as_str(), "H" | "C" | "N" | "O")
+                        && matches!(c.element.as_str(), "H" | "C" | "N" | "O") =>
+                {
+                    molecular.extend([b.a, b.b]);
+                }
+                _ => {}
+            }
+        }
+        let mut coordinated = HashSet::new();
+        for (i, j, metal, ion) in contacts {
+            if ionic.contains(&i)
+                || !matches!(
+                    ion.element.as_str(),
+                    "C" | "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "Te" | "I"
+                )
+                || (ion.charge == 0 && molecular.contains(&j))
+            {
+                continue;
+            }
+            // Count distinct neighbors, including repeated images in a
+            // primitive surface cell. A single adsorbate is insufficient.
+            if (metal.charge > 0 && ion.charge < 0)
+                || matches!(
+                    metal.element.as_str(),
+                    "Li" | "Na" | "K" | "Rb" | "Cs" | "Fr"
+                )
+                || !coordinated.insert(i)
+                || neighbor_images(
+                    cell,
+                    reciprocal,
+                    sub3(ion.xyz, metal.xyz),
+                    pair_bond_cutoff(&metal.element, &ion.element),
+                )
+                .nth(1)
+                .is_some()
+            {
+                ionic.insert(i);
+            }
+        }
+        ionic
+    }
+
+    /// Find short, neutral CO units on a metal surface. Each end can
+    /// contact several metal images, but no other nonmetal atom.
+    pub(super) fn surface_co(&self, cell: Lattice) -> Vec<Bond3> {
+        let mut degree = vec![0; self.atoms.len()];
+        let mut candidates = Vec::new();
+        for (bond, image) in self.bonded_images() {
+            let (Some(a), Some(b)) = (self.atoms.get(bond.a), self.atoms.get(bond.b)) else {
+                continue;
+            };
+            if is_metal_element(&a.element) || is_metal_element(&b.element) {
+                continue;
+            }
+            for i in [bond.a, bond.b] {
+                if let Some(n) = degree.get_mut(i) {
+                    *n += 1;
+                }
+            }
+            if a.charge != 0 || b.charge != 0 {
+                continue;
+            }
+            let delta = match image {
+                Some(offset) => add3(sub3(b.xyz, a.xyz), cell.cartesian(offset.map(f64::from))),
+                None => cell.minimum_image(a.xyz, b.xyz),
+            };
+            let order = super::inferred_order(&a.element, &b.element, len3(delta));
+            if order > 1 {
+                candidates.push(Bond3 { order, ..bond });
+            }
+        }
+        candidates.retain(|b| degree.get(b.a) == Some(&1) && degree.get(b.b) == Some(&1));
+        candidates
     }
 
     /// The crystal reader suppresses all metal pairs when it finds a
-    /// potential anion. Restore just that network for metallic surfaces,
-    /// keeping the reader's unwrapped molecules and valence assignments.
+    /// potential anion. Restore missing contacts using local coordination,
+    /// even when solvent fills the gap above a metal surface.
     /// Only coordinate-file imports use this path, never saved drawings.
-    pub(in super::super) fn restore_imported_slab_contacts(&mut self) {
+    pub(in super::super) fn restore_imported_metal_contacts(&mut self) {
         let Some(cell) = self.cell else { return };
-        if !self.is_slab() {
-            return;
-        }
         let metals: Vec<_> = self
             .atoms
             .iter()
@@ -305,18 +425,33 @@ impl Structure {
             .collect();
         let metal_pair =
             |bond: &Bond3| metals.get(bond.a) == Some(&true) && metals.get(bond.b) == Some(&true);
-        if !metals.contains(&true)
-            || self.bonded_images().any(|(b, _)| metal_pair(&b))
-            || self.is_ionic_crystal()
-        {
+        if !metals.contains(&true) || self.bonded_images().any(|(b, _)| metal_pair(&b)) {
             return;
         }
-        let mut pairs = self.detected_bonds(0);
+        // The reader leaves single bonds when neutral valences cannot
+        // be filled exactly. For terminal CO use the same length rule as
+        // Auto-bond, without replacing any assigned multiple bond.
+        for co in self.surface_co(cell) {
+            if let Some(b) = self.bonds.iter_mut().find(|b| b.connects(co.a, co.b)) {
+                if b.order == 1 {
+                    b.order = co.order;
+                }
+            } else if let Some(b) = self
+                .crossings
+                .iter_mut()
+                .flatten()
+                .find(|b| (b.a == co.a && b.b == co.b) || (b.a == co.b && b.b == co.a))
+                && b.order == 1
+            {
+                b.order = co.order;
+            }
+        }
+        let (mut pairs, ionic) = self.detected_bonds(0);
         pairs.retain(metal_pair);
         let sites = metals
             .into_iter()
             .enumerate()
-            .filter_map(|(i, metal)| metal.then_some(i));
+            .filter_map(|(i, metal)| (metal && !ionic.contains(&i)).then_some(i));
         self.extend_periodic_bonds(cell, &pairs, sites);
     }
 
@@ -347,7 +482,6 @@ impl Structure {
         // Each detected pair already has a nearest neighbor within the
         // cutoff. Check its other images and each site's own copies, rather
         // than repeating an all-pairs search whenever the view redraws.
-        let skip = self.bond_exclusions();
         let self_images = self_sites.map(|i| Bond3 {
             a: i,
             b: i,
@@ -386,40 +520,24 @@ impl Structure {
             let Some(reciprocal) = reciprocal else {
                 continue;
             };
-            if skip(&a.element, &b.element) {
+            if super::should_skip_ionic_pair(&a.element, &b.element) {
                 continue;
             }
-            // Project the cutoff sphere onto each reciprocal axis to bound
-            // the image indices. Studio can store shifts through ±3 cells.
-            let delta = sub3(right, left);
             let cutoff = pair_bond_cutoff(&a.element, &b.element);
-            let [xs, ys, zs] = reciprocal.map(|axis| {
-                let center = -super::dot3(delta, axis) / std::f64::consts::TAU;
-                let radius = cutoff * len3(axis) / std::f64::consts::TAU;
-                ((center - radius).ceil() as i8).max(-3)..=((center + radius).floor() as i8).min(3)
-            });
-            for x in xs {
-                for y in ys.clone() {
-                    for z in zs.clone() {
-                        let image = [x, y, z];
-                        if image == nearest || (i == j && image < [0; 3]) {
-                            continue;
-                        }
-                        let d = len3(add3(delta, cell.cartesian(image.map(f64::from))));
-                        if d > 0.4 && d <= cutoff {
-                            // Only the nearest image inherits the stored bond order.
-                            if image == [0; 3] {
-                                direct.push(Bond3::normalized(i, j, 1));
-                            } else {
-                                crossing.push(ImageBond {
-                                    a: i,
-                                    b: j,
-                                    image,
-                                    order: 1,
-                                });
-                            }
-                        }
-                    }
+            for image in neighbor_images(cell, reciprocal, sub3(right, left), cutoff) {
+                if image == nearest || (i == j && image < [0; 3]) {
+                    continue;
+                }
+                // Only the nearest image inherits the stored bond order.
+                if image == [0; 3] {
+                    direct.push(Bond3::normalized(i, j, 1));
+                } else {
+                    crossing.push(ImageBond {
+                        a: i,
+                        b: j,
+                        image,
+                        order: 1,
+                    });
                 }
             }
         }

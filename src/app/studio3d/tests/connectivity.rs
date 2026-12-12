@@ -146,6 +146,47 @@ fn co_below_a_step_edge_does_not_erase_the_metal_substrate() {
 }
 
 #[test]
+fn wrapped_slab_uses_the_exposed_terrace_for_markers_and_placement() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(2.775, 2.775, 20., 90., 90., 120.);
+    slab.add_atom("Pt", [0., 0., 19.], None);
+    slab.add_atom("Pt", [0., 0., 1.], None);
+    let sites = slab.enumerated_adsorption_sites(1.86);
+    assert!(!sites.is_empty());
+    for site in sites {
+        assert_eq!(site.anchor_atoms, [1]);
+        assert!((site.position[2] - 2.86).abs() < 1e-9);
+    }
+    let added = slab
+        .place_adsorbate_on_slab(AdsorbateSite::Top, AdsorbateKind::Co, 1.86, 0.)
+        .unwrap();
+    assert!((slab.atoms[added[0]].xyz[2] - 2.86).abs() < 1e-9);
+    assert_eq!(slab.atoms[0].xyz[2], 19.);
+    assert!(
+        slab.place_adsorbate_on_slab(AdsorbateSite::Top, AdsorbateKind::Co, 1.86, 0.)
+            .is_err()
+    );
+}
+
+#[test]
+fn stacking_a_wrapped_slab_preserves_its_thickness() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    let cell = slab.cell.unwrap();
+    let stack = |s: &Structure| s.build_interface_with(Preset::Pt111Slab, 2.).unwrap().0;
+    let reference = stack(&slab);
+    for atom in &mut slab.atoms {
+        atom.xyz[2] -= 4.;
+    }
+    slab.wrap_into_cell(cell).unwrap();
+    let wrapped = stack(&slab);
+    assert_eq!(reference.atoms.len(), wrapped.atoms.len());
+    for (before, after) in reference.atoms.iter().zip(&wrapped.atoms) {
+        assert!((before.xyz[2] - after.xyz[2]).abs() < 1e-9);
+    }
+}
+
+#[test]
 fn adsorption_keeps_every_contact_to_periodic_copies_of_one_metal_site() {
     use super::super::structure::{AdsorbateKind, AdsorbateSite};
     for (site, height, expected) in [
@@ -207,6 +248,78 @@ fn a_single_nickel_layer_with_co_keeps_its_in_plane_neighbors() {
     slab.store_periodic_bonds();
     let nickel_bonds = slab.bonded_images().filter(|(b, _)| b.a < 4 && b.b < 4);
     assert_eq!(nickel_bonds.count(), 12);
+}
+
+#[test]
+fn solvent_does_not_remove_platinum_contacts_on_import_or_auto_bond() {
+    use super::super::structure::SolventKind;
+    let mut s = Structure::preset(Preset::Pt111Slab);
+    s.add_vacuum_slab(2, 22.).unwrap();
+    assert_eq!(s.pack_solvent(SolventKind::Water, 12).unwrap(), 12);
+    let text = super::super::input::write_extxyz(&s);
+    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+    let mut imported = Structure::from_document_model(&doc, 0).unwrap();
+    imported.restore_imported_metal_contacts();
+    s.detect_bonds();
+    s.store_periodic_bonds();
+    for slab in [s, imported] {
+        let pt = |i: usize| slab.atoms[i].element == "Pt";
+        assert_eq!(
+            slab.bonded_images()
+                .filter(|(b, _)| pt(b.a) && pt(b.b))
+                .count(),
+            60
+        );
+    }
+}
+
+#[test]
+fn uncharged_li2o_has_no_metal_contacts_after_import_or_auto_bond() {
+    // An O layer between two triangular Li layers in an antifluorite (111) slab.
+    let mut slab = Structure::empty();
+    let cell = Lattice::from_parameters(3.26, 3.26, 16., 90., 90., 60.).unwrap();
+    slab.cell = Some(cell);
+    slab.add_atom("O", [0., 0., 8.], None);
+    for sign in [-1., 1.] {
+        slab.add_atom(
+            "Li",
+            cell.cartesian([sign / 3., sign / 3., (8. + sign * 0.665) / 16.]),
+            None,
+        );
+    }
+    let text = super::super::input::write_extxyz(&slab);
+    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+    let mut imported = Structure::from_document_model(&doc, 0).unwrap();
+    imported.restore_imported_metal_contacts();
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    for s in [slab, imported] {
+        assert_eq!(s.total_bond_count(), 6);
+        assert!(
+            s.bonded_images()
+                .all(|(b, _)| s.atoms[b.a].element != s.atoms[b.b].element)
+        );
+    }
+}
+
+#[test]
+fn supported_metal_cluster_keeps_its_bonds_without_linking_oxide_cations() {
+    let mut slab = Structure::preset(Preset::TiO2Rutile);
+    slab.add_vacuum_slab(2, 16.).unwrap();
+    let z = slab
+        .atoms
+        .iter()
+        .map(|a| a.xyz[2])
+        .fold(f64::NEG_INFINITY, f64::max)
+        + 2.2;
+    let a = slab.add_atom("Pt", [0., 0., z], None);
+    let b = slab.add_atom("Pt", [2.775, 0., z], None);
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    assert!(slab.bonded_images().any(|(edge, _)| edge.connects(a, b)));
+    assert!(slab.bonded_images().all(|(edge, _)| {
+        slab.atoms[edge.a].element != "Ti" || slab.atoms[edge.b].element != "Ti"
+    }));
 }
 
 #[test]
@@ -299,6 +412,21 @@ fn interstitial_only_infers_bonds_incident_to_the_new_site() {
     s.insert_interstitial("C").unwrap();
     assert_eq!(s.bonds, direct);
     assert_eq!(s.crossings, images);
+
+    // Existing Na sites remain ionic when a new interstitial site
+    // neighbors them. Their Cl contacts are outside the new pair list.
+    let mut salt = Structure::preset(Preset::NaCl);
+    let inserted = salt.insert_interstitial("Na").unwrap();
+    let neighbors: Vec<_> = salt
+        .bonded_images()
+        .filter(|(b, _)| b.a == inserted || b.b == inserted)
+        .collect();
+    assert!(!neighbors.is_empty());
+    assert!(
+        neighbors
+            .iter()
+            .all(|(b, _)| salt.atoms[b.a].element != salt.atoms[b.b].element)
+    );
 
     // A short cell has several close images of the new site. Inserting
     // into a pristine crystal should agree with full bond detection.

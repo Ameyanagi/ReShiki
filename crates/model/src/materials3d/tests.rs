@@ -168,7 +168,7 @@ fn in_primary_cell(cell: M3, p: V3) -> bool {
 #[test]
 fn fcc111_has_top_bridge_fcc_and_hcp_sites() {
     let (elements, positions, cell) = fcc111();
-    let sites = enumerate_adsorption_sites(&elements, &positions, cell, 1.5);
+    let sites = enumerate_adsorption_sites(&elements, &positions, &[], cell, 1.5);
     assert_eq!(count(&sites, SurfaceSiteKind::Top), 4);
     assert_eq!(count(&sites, SurfaceSiteKind::Bridge), 12);
     assert_eq!(count(&sites, SurfaceSiteKind::HollowFcc), 4);
@@ -214,14 +214,14 @@ fn fcc111_has_top_bridge_fcc_and_hcp_sites() {
 #[test]
 fn an_adsorbate_occupies_the_sites_beneath_it() {
     let (mut elements, mut positions, cell) = fcc111();
-    let sites = enumerate_adsorption_sites(&elements, &positions, cell, 1.2);
+    let sites = enumerate_adsorption_sites(&elements, &positions, &[], cell, 1.2);
     let fcc = sites
         .iter()
         .find(|s| s.kind == SurfaceSiteKind::HollowFcc)
         .unwrap();
     elements.push("O");
     positions.push(fcc.position);
-    let sites = enumerate_adsorption_sites(&elements, &positions, cell, 1.2);
+    let sites = enumerate_adsorption_sites(&elements, &positions, &[], cell, 1.2);
     assert_eq!(sites.len(), 24, "The adsorbate is not a surface atom");
     let beneath = sites
         .iter()
@@ -251,7 +251,7 @@ fn fcc100_has_four_fold_hollows_and_no_three_fold_ones() {
         }
     }
     let elements = vec!["Cu"; positions.len()];
-    let sites = enumerate_adsorption_sites(&elements, &positions, cell, 1.4);
+    let sites = enumerate_adsorption_sites(&elements, &positions, &[], cell, 1.4);
     assert_eq!(count(&sites, SurfaceSiteKind::Top), 4);
     assert_eq!(count(&sites, SurfaceSiteKind::Bridge), 8);
     assert_eq!(count(&sites, SurfaceSiteKind::Hollow4Fold), 4);
@@ -269,10 +269,16 @@ fn fcc100_has_four_fold_hollows_and_no_three_fold_ones() {
 #[test]
 fn site_enumeration_rejects_bad_input() {
     let flat = [[1., 0., 0.], [2., 0., 0.], [0., 0., 1.]];
-    assert!(enumerate_adsorption_sites(&["Pt"], &[[0.; 3]], flat, 1.).is_empty());
+    assert!(enumerate_adsorption_sites(&["Pt"], &[[0.; 3]], &[], flat, 1.).is_empty());
     assert!(
-        enumerate_adsorption_sites(&[], &[], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], 1.)
-            .is_empty()
+        enumerate_adsorption_sites(
+            &[],
+            &[],
+            &[],
+            [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            1.
+        )
+        .is_empty()
     );
 }
 
@@ -468,7 +474,7 @@ fn slab_in_plane_reduction_keeps_c_and_oxide_adsorbate_is_not_top_layer() {
         [3., 3., 4.2],
         [0., 0., 6.0],
     ];
-    let sites = enumerate_adsorption_sites(&elements, &positions, cell, 1.8);
+    let sites = enumerate_adsorption_sites(&elements, &positions, &[], cell, 1.8);
     assert!(
         sites.iter().all(|s| (s.position[2] - 6.0).abs() < 0.15),
         "Sites should sit 1.8 Å above the z=4.2 terrace, not above the adsorbed *O"

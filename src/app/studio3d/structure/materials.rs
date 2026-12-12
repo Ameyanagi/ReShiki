@@ -284,7 +284,7 @@ impl Structure {
             atom.xyz = add3(atom.xyz, shift);
         }
         self.cell = Some(cell);
-        self.slab = axis == 2;
+        self.slab |= axis == 2;
         Ok(())
     }
 
@@ -340,6 +340,43 @@ impl Structure {
         self.center_in_cell_or_origin();
     }
 
+    // Match the automatic placement convention for light adsorbates.
+    fn substrate_positions(surface: &[(&str, [f64; 3])]) -> impl Iterator<Item = [f64; 3]> + Clone {
+        let heavy = |el: &str| !matches!(el, "H" | "C" | "N" | "O");
+        let all_light = !surface.iter().any(|(el, _)| heavy(el));
+        surface
+            .iter()
+            .filter(move |(el, _)| all_light || heavy(el))
+            .map(|(_, p)| *p)
+    }
+
+    /// Read the slab as one continuous stack, with the exposed surface
+    /// in its displayed image. Move by whole c vectors, including their
+    /// in-plane component for a tilted cell. Never move the source atoms.
+    fn surface_atoms(&self, cell: Lattice) -> Vec<(&str, [f64; 3])> {
+        let mut atoms: Vec<_> = self
+            .atoms
+            .iter()
+            .map(|a| (a.element.as_str(), a.xyz))
+            .collect();
+        let Some(origin) = self.slab_gap_origin() else {
+            return atoms;
+        };
+        let Some([_, _, normal]) = cell.reciprocal() else {
+            return atoms;
+        };
+        let layer = |p| dot3(p, normal) / std::f64::consts::TAU - origin;
+        let top = Self::substrate_positions(&atoms)
+            .map(layer)
+            .max_by(|a, b| a.rem_euclid(1.).total_cmp(&b.rem_euclid(1.)));
+        if let Some(top) = top {
+            for (_, p) in &mut atoms {
+                *p = add3(*p, scale3(cell.vectors[2], top.floor() - layer(*p).floor()));
+            }
+        }
+        atoms
+    }
+
     /// Resolve the best unoccupied, clash-free `(surface_anchor, adsorbate_base, frame_axes)`
     /// for a given adsorbate species, height, and tilt on a periodic slab.
     /// Returns an error if every candidate site collides with existing atoms or adsorbates.
@@ -384,24 +421,14 @@ impl Structure {
 
         let h = height_ang.clamp(0.8, 5.0);
         // Find top heavy-atom surface layer along the oriented surface normal `n_hat`.
-        let has_metal = self
-            .atoms
-            .iter()
-            .any(|a| !matches!(a.element.as_str(), "H" | "C" | "N" | "O"));
-        let max_h = self
-            .atoms
-            .iter()
-            .filter(|a| !has_metal || !matches!(a.element.as_str(), "H" | "C" | "N" | "O"))
-            .map(|a| dot3(a.xyz, n_hat))
+        let surface = self.surface_atoms(cell);
+        let substrate = Self::substrate_positions(&surface);
+        let max_h = substrate
+            .clone()
+            .map(|p| dot3(p, n_hat))
             .fold(f64::NEG_INFINITY, f64::max);
-        let top_atoms: Vec<[f64; 3]> = self
-            .atoms
-            .iter()
-            .filter(|a| {
-                (!has_metal || !matches!(a.element.as_str(), "H" | "C" | "N" | "O"))
-                    && (max_h - dot3(a.xyz, n_hat)) <= 0.65
-            })
-            .map(|a| a.xyz)
+        let top_atoms: Vec<_> = substrate
+            .filter(|p| max_h - dot3(*p, n_hat) <= 0.65)
             .collect();
         if top_atoms.is_empty() {
             return Err("Could not detect top surface layer.".into());
@@ -418,8 +445,7 @@ impl Structure {
         let site_clashes = |pt: [f64; 3]| -> bool {
             let base = add3(pt, scale3(n_hat, h));
             let proposed = propose_adsorbate_atoms(base, [t1, t2, n_hat], &local_atoms, tilt_deg);
-            self.adsorbate_clash(&cell, n_hat, max_h, &proposed)
-                .is_some()
+            Self::adsorbate_clash(&surface, &cell, n_hat, max_h, &proposed).is_some()
         };
 
         let mut sorted_top = top_atoms.clone();
@@ -540,7 +566,7 @@ impl Structure {
     /// Surface chemisorption contacts allow down to `0.72 * (r_i + r_j)`, while lateral
     /// adsorbate-adsorbate contacts above the top metal plane require at least `max(2.15 Å, 0.85 * (r_i + r_j))`.
     fn adsorbate_clash(
-        &self,
+        surface: &[(&str, [f64; 3])],
         cell: &Lattice,
         n_hat: [f64; 3],
         max_surface_h: f64,
@@ -548,18 +574,18 @@ impl Structure {
     ) -> Option<(String, f64)> {
         for &(el, pos) in proposed {
             let ri = f64::from(element_info(el).1);
-            for existing in &self.atoms {
-                let rj = f64::from(element_info(&existing.element).1);
-                let d = len3(cell.minimum_image(existing.xyz, pos));
+            for &(element, xyz) in surface {
+                let rj = f64::from(element_info(element).1);
+                let d = len3(cell.minimum_image(xyz, pos));
                 let is_upper_adsorbate =
-                    dot3(existing.xyz, n_hat) > max_surface_h + Self::SURFACE_TOLERANCE_ANG;
+                    dot3(xyz, n_hat) > max_surface_h + Self::SURFACE_TOLERANCE_ANG;
                 let min_allowed = if is_upper_adsorbate {
                     (0.85 * (ri + rj)).max(2.15)
                 } else {
                     0.72 * (ri + rj)
                 };
                 if d < min_allowed {
-                    return Some((existing.element.clone(), d));
+                    return Some((element.to_owned(), d));
                 }
             }
         }
@@ -623,18 +649,13 @@ impl Structure {
         {
             return Err("Proposed adsorbate has non-finite coordinates.".into());
         }
-        let max_surface_h = self
-            .atoms
-            .iter()
-            .filter(|a| !matches!(a.element.as_str(), "H" | "C" | "N" | "O"))
-            .map(|a| dot3(a.xyz, n_hat))
+        let surface = self.surface_atoms(cell);
+        let ref_surface_h = Self::substrate_positions(&surface)
+            .map(|p| dot3(p, n_hat))
             .fold(f64::NEG_INFINITY, f64::max);
-        let ref_surface_h = if max_surface_h.is_finite() {
-            max_surface_h
-        } else {
-            dot3(base, n_hat) - 1.8
-        };
-        if let Some((el, dist)) = self.adsorbate_clash(&cell, n_hat, ref_surface_h, &proposed) {
+        if let Some((el, dist)) =
+            Self::adsorbate_clash(&surface, &cell, n_hat, ref_surface_h, &proposed)
+        {
             return Err(format!(
                 "Cannot place {} here: clashes with {el} at {dist:.2} Å — raise height or pick another site.",
                 adsorbate.label()
@@ -660,7 +681,7 @@ impl Structure {
         }
         // Only infer contacts between the template and the surface. Several
         // neighbors can be different images of the same substrate site.
-        let mut contacts = self.detected_bonds(start);
+        let (mut contacts, _) = self.detected_bonds(start);
         contacts.retain(|b| b.a < start);
         self.extend_periodic_bonds(cell, &contacts, 0..0);
         added
@@ -677,11 +698,16 @@ impl Structure {
         if !self.is_slab() || self.atoms.len() > 260 {
             return Vec::new();
         }
-        let elements: Vec<&str> = self.atoms.iter().map(|a| a.element.as_str()).collect();
-        let positions: Vec<[f64; 3]> = self.atoms.iter().map(|a| a.xyz).collect();
+        let (elements, positions): (Vec<_>, Vec<_>) = self.surface_atoms(cell).into_iter().unzip();
+        let adsorbates: Vec<_> = self
+            .surface_co(cell)
+            .into_iter()
+            .flat_map(|b| [b.a, b.b])
+            .collect();
         reshiki::materials3d::enumerate_adsorption_sites(
             &elements,
             &positions,
+            &adsorbates,
             cell.vectors,
             height_ang.clamp(0.8, 4.5),
         )
@@ -757,16 +783,8 @@ impl Structure {
         let Some(top_cell) = top.cell else {
             return Err("Top structure has no periodic cell.".into());
         };
-        let bottom_atoms: Vec<(&str, [f64; 3])> = self
-            .atoms
-            .iter()
-            .map(|a| (a.element.as_str(), a.xyz))
-            .collect();
-        let top_atoms: Vec<(&str, [f64; 3])> = top
-            .atoms
-            .iter()
-            .map(|a| (a.element.as_str(), a.xyz))
-            .collect();
+        let bottom_atoms = self.surface_atoms(bottom_cell);
+        let top_atoms = top.surface_atoms(top_cell);
         let iface = reshiki::materials3d::build_interface_slab(
             bottom_cell.vectors,
             &bottom_atoms,
@@ -938,7 +956,12 @@ impl Structure {
             }
         }
         let idx = self.add_atom(&sym, best_pos, None);
-        self.extend_periodic_bonds(cell, &self.detected_bonds(idx), idx..idx + 1);
+        let (pairs, ionic) = self.detected_bonds(idx);
+        self.extend_periodic_bonds(
+            cell,
+            &pairs,
+            std::iter::once(idx).filter(|i| !ionic.contains(i)),
+        );
         self.space_group = Some("P1 (interstitial)".into());
         Ok(idx)
     }

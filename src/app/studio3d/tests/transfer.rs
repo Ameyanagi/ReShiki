@@ -133,10 +133,18 @@ fn primitive_slab_import_restores_missing_self_images_only_once() {
                 .count()
         };
         assert_eq!(metal_count(&s), if with_co { 0 } else { 3 });
-        let direct = s.bonds.clone();
-        s.restore_imported_slab_contacts();
+        let mut direct = s.bonds.clone();
+        if with_co {
+            direct.iter_mut().find(|b| b.connects(1, 2)).unwrap().order = 3;
+        }
+        s.restore_imported_metal_contacts();
         assert_eq!(metal_count(&s), 3);
         assert_eq!(s.bonds, direct);
+        if with_co {
+            let sites = s.enumerated_adsorption_sites(1.86);
+            assert!(sites.iter().all(|site| site.anchor_atoms == [0]));
+            assert!(sites.iter().any(|site| site.occupied));
+        }
     }
 }
 
@@ -168,6 +176,17 @@ fn single_frame_slab_import_recovers_the_metal_network_under_co() {
             .bonded_images()
             .filter(|(b, _)| s.atoms[b.a].element == "Pt" && s.atoms[b.b].element == "Pt");
         assert_eq!(metal.count(), 60, "{name}");
+        let co = s
+            .bonded_images()
+            .find(|(b, _)| {
+                matches!(
+                    (s.atoms[b.a].element.as_str(), s.atoms[b.b].element.as_str()),
+                    ("C", "O") | ("O", "C")
+                )
+            })
+            .unwrap()
+            .0;
+        assert_eq!(co.order, 2, "1.19 Å C–O follows Auto-bond in {name}");
     }
 }
 
@@ -200,6 +219,8 @@ fn thin_slab_survives_studio_and_drawing_round_trips() {
             .bonded_images()
             .all(|(bond, _)| reopened.atoms[bond.a].element != reopened.atoms[bond.b].element)
     );
+    reopened.add_vacuum_slab(0, 2.).unwrap();
+    assert!(reopened.is_slab());
 }
 
 #[test]

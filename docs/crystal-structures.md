@@ -172,7 +172,8 @@ Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
 **Apply cell** keeps fractional positions and bond orders. **Vacuum**
 cuts the bonds across the faces you separate. For an existing slab, it
 opens the widest gap, keeping the slab together even when it crosses a
-cell boundary. **Bake supercell** copies
+cell boundary. Adsorption markers, automatic placement and interface
+stacking use the same gap to find the exposed face. **Bake supercell** copies
 atoms, frozen atom flags and bonds into the enlarged cell. Internal
 coordinate freezes and scans still refer to the original atoms only.
 Use **Update 2D model** to return the result to the drawing.
@@ -199,17 +200,21 @@ only between cells with the same vacuum thickness.
 
 **Auto-bond** checks the periodic copies of each neighboring pair and
 each atom's own copies, including in crystals larger than 400 atoms.
-Studio excludes metal-metal contacts in salts and oxides such as NaCl
-and rutile. On slabs, Studio checks for oppositely charged ions, alkali
-halides or at least as many potential anions as metal atoms. It excludes
-neutral C–O pairs shorter than 1.24 Å from that count so CO on nickel
-leaves the metal bonds intact even at a step edge.
-Check inferred bonds for dense adsorbates and metal-rich oxides, whose
-compositions can be ambiguous.
+Studio skips bonds between two metal sites that each have at least two
+nearby anion contacts, counting periodic copies. One contact suffices
+for an alkali metal or an oppositely charged pair. It excludes neutral
+atoms in molecular groups such as water or CO from the anion count.
+This lets a metal cluster retain its bonds on an oxide support. Check
+inferred bonds at defects and densely covered surfaces, where local
+coordination can be ambiguous.
 
-When importing a metal slab from extXYZ or POSCAR, Studio keeps the
-reader's molecular bond orders and restores missing metal–metal contacts.
-Reopening a Studio file or a drawing keeps saved bonds.
+When importing periodic coordinates from extXYZ or POSCAR, Studio restores
+missing metal–metal contacts even if solvent fills the vacuum gap. It
+keeps the reader's molecular bond orders, with one exception for terminal
+CO when the reader falls back to single bonds. Studio uses the Auto-bond
+distance rule for that pair, assigning a triple bond below 1.17 Å and a
+double bond from 1.17 Å to just under 1.24 Å. Reopening a Studio file or a
+drawing keeps saved bonds.
 Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
 

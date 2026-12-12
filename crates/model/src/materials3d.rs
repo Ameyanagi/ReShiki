@@ -391,8 +391,8 @@ impl Surface {
 /// Enumerate adsorption sites on the upper surface of a slab whose surface
 /// plane is spanned by `cell[0]` and `cell[1]`.
 ///
-/// Substrate elements are those found in the lower half of the slab; every
-/// other atom is treated as an adsorbate. Top, bridge, three-fold hollow
+/// Determine substrate elements from the lower half of the slab after
+/// excluding known adsorbate indices. Top, bridge, three-fold hollow
 /// (fcc when no second-layer atom lies beneath, hcp when one does) and
 /// four-fold hollow sites are found on the top substrate layer, including
 /// those that cross a cell boundary. Sites are placed `height_ang` above
@@ -400,6 +400,7 @@ impl Surface {
 pub fn enumerate_adsorption_sites(
     elements: &[&str],
     positions: &[[f64; 3]],
+    known_adsorbates: &[usize],
     cell: [[f64; 3]; 3],
     height_ang: f64,
 ) -> Vec<SurfaceSite> {
@@ -426,19 +427,28 @@ pub fn enumerate_adsorption_sites(
     let heights: Vec<f64> = positions.iter().map(|p| dot(*p, normal)).collect();
 
     // Substrate elements: those present in the lower half of the slab.
-    let mut sorted = heights.clone();
+    let mut substrate: Vec<_> = (0..positions.len())
+        .map(|i| !known_adsorbates.contains(&i))
+        .collect();
+    let mut sorted: Vec<_> = heights
+        .iter()
+        .zip(&substrate)
+        .filter_map(|(&h, &keep)| keep.then_some(h))
+        .collect();
+    if sorted.is_empty() {
+        return Vec::new();
+    }
     sorted.sort_by(f64::total_cmp);
     let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.);
     let substrate_elements: Vec<&str> = elements
         .iter()
         .zip(&heights)
-        .filter(|(_, h)| **h <= median)
-        .map(|(e, _)| *e)
+        .zip(&substrate)
+        .filter_map(|((&e, &h), &keep)| (keep && h <= median).then_some(e))
         .collect();
-    let mut substrate: Vec<bool> = elements
-        .iter()
-        .map(|e| substrate_elements.contains(e))
-        .collect();
+    for (keep, element) in substrate.iter_mut().zip(elements) {
+        *keep &= substrate_elements.contains(element);
+    }
     // On oxide/compound slabs, an adsorbed *O or *OH shares an element with the
     // bulk slab. Peel off sparse top layers that sit well above a denser terrace
     // so adsorbates are never mistaken for the top substrate layer.

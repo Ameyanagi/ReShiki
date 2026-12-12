@@ -1330,83 +1330,14 @@ impl Structure {
         Some(self.molar_mass() * 1.660_539_066_6 / vol)
     }
 
-    /// Bulk cells follow the crystal importer's anion rule. For slabs,
-    /// distinguish dilute adsorbates from lattice ions by composition:
-    /// the height of a single adsorbate varies across steps and terraces.
-    fn is_ionic_crystal(&self) -> bool {
-        if self.cell.is_none() {
-            return false;
-        }
-        let mut metals = 0;
-        let mut anions = 0;
-        let mut has_cation = false;
-        let mut has_negative = false;
-        let mut has_alkali = false;
-        let mut has_halide = false;
-        for atom in &self.atoms {
-            let el = atom.element.as_str();
-            if is_metal_element(el) {
-                metals += 1;
-                has_cation |= atom.charge > 0;
-                has_alkali |= matches!(el, "Li" | "Na" | "K" | "Rb" | "Cs" | "Fr");
-            } else if matches!(
-                el,
-                "C" | "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "Te" | "I"
-            ) {
-                anions += 1;
-                has_negative |= atom.charge < 0;
-                has_halide |= matches!(el, "F" | "Cl" | "Br" | "I");
-            }
-        }
-        if metals == 0 || anions == 0 {
-            return false;
-        }
-        if (has_cation && has_negative) || (has_alkali && has_halide) || !self.is_slab() {
-            return true;
-        }
-        if anions < metals {
-            return false;
-        }
-        // In a primitive surface cell even one CO can outnumber the metals.
-        // Exclude both atoms of each short, neutral C–O pair from the count.
-        let neutral = |el: &'static str| {
-            self.atoms
-                .iter()
-                .filter(move |a| a.charge == 0 && a.element == el)
-        };
-        let mut oxygen: Vec<_> = neutral("O").collect();
-        let image = reshiki::materials3d::minimum_image_search(self.cell.map(|cell| cell.vectors));
-        for carbon in neutral("C") {
-            if let Some(i) = oxygen
-                .iter()
-                .position(|o| len3(image(sub3(o.xyz, carbon.xyz))) < 1.24)
-            {
-                oxygen.swap_remove(i);
-                anions -= 2;
-                if anions < metals {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    fn bond_exclusions(&self) -> impl Fn(&str, &str) -> bool + use<> {
-        let salt = self.is_ionic_crystal();
-        move |a, b| {
-            should_skip_ionic_pair(a, b) || (salt && is_metal_element(a) && is_metal_element(b))
-        }
-    }
-
     pub(super) fn detect_bonds(&mut self) {
-        self.bonds = self.detected_bonds(0);
+        self.bonds = self.detected_bonds(0).0;
         self.crossings = None;
     }
 
     /// Only consider pairs involving at least one atom at or after `start`.
-    fn detected_bonds(&self, start: usize) -> Vec<Bond3> {
+    fn detected_bonds(&self, start: usize) -> (Vec<Bond3>, HashSet<usize>) {
         let mut bonds = Vec::new();
-        let skip = self.bond_exclusions();
         let image = reshiki::materials3d::minimum_image_search(self.cell.map(|cell| cell.vectors));
         let n = self.atoms.len();
         for i in 0..n {
@@ -1417,25 +1348,28 @@ impl Structure {
                 let Some(aj) = self.atoms.get(j) else {
                     continue;
                 };
-                if skip(&ai.element, &aj.element) {
+                if should_skip_ionic_pair(&ai.element, &aj.element) {
                     continue;
                 }
                 let dist = len3(image(sub3(aj.xyz, ai.xyz)));
                 let max_bond = pair_bond_cutoff(&ai.element, &aj.element);
                 if dist > 0.4 && dist <= max_bond {
-                    let order = if (ai.element == "C" && aj.element == "O"
-                        || ai.element == "O" && aj.element == "C")
-                        && dist < 1.24
-                    {
-                        if dist < 1.17 { 3 } else { 2 }
-                    } else {
-                        1
-                    };
+                    let order = inferred_order(&ai.element, &aj.element, dist);
                     bonds.push(Bond3 { a: i, b: j, order });
                 }
             }
         }
-        bonds
+        // An interstitial can neighbor a cation whose other contacts
+        // are already stored. Use them for classification only.
+        let existing = self
+            .bonded_images()
+            .map(|(b, _)| b)
+            .filter(|b| b.a < start && b.b < start);
+        let ionic = self.ionic_metals(existing.chain(bonds.iter().copied()));
+        if !ionic.is_empty() {
+            bonds.retain(|b| !ionic.contains(&b.a) || !ionic.contains(&b.b));
+        }
+        (bonds, ionic)
     }
 
     pub(super) fn has_polyhedra(&self) -> bool {
@@ -2207,6 +2141,14 @@ fn element_electronegativity(sym: &str) -> f32 {
 
 fn should_skip_ionic_pair(e1: &str, e2: &str) -> bool {
     matches!(e1, "Cs" | "K") || matches!(e2, "Cs" | "K")
+}
+
+fn inferred_order(a: &str, b: &str, distance: f64) -> u8 {
+    if matches!((a, b), ("C", "O") | ("O", "C")) && distance < 1.24 {
+        if distance < 1.17 { 3 } else { 2 }
+    } else {
+        1
+    }
 }
 
 pub(super) fn pair_bond_cutoff(e1: &str, e2: &str) -> f64 {

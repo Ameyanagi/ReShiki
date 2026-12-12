@@ -1804,7 +1804,7 @@ impl App {
             match reshiki::crystal::read(format, &text) {
                 Ok((doc, warnings)) => {
                     if let Some(mut s) = Structure::from_document_model(&doc, 0) {
-                        s.restore_imported_slab_contacts();
+                        s.restore_imported_metal_contacts();
                         s.name = name.clone();
                         s.notes.extend(warnings);
                         studio.push_undo();
