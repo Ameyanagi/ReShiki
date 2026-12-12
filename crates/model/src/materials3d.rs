@@ -84,11 +84,17 @@ fn cartesian(cell: M3, f: V3) -> V3 {
 /// Minkowski reduction before the 27-neighbor search so arbitrarily skewed
 /// cells return the exact Wigner–Seitz minimum image.
 pub fn minimum_image_delta(cell: [[f64; 3]; 3], d: [f64; 3]) -> [f64; 3] {
-    minimum_image(cell, d)
+    minimum_image_search(Some(cell))(d)
 }
 
-fn minimum_image(cell: M3, d: V3) -> V3 {
-    let (basis, _) = reduce_cell_minkowski(cell);
+/// Reduce a cell once for a batch of pair displacements. Without a
+/// periodic cell the returned function leaves displacements unchanged.
+pub fn minimum_image_search(cell: Option<M3>) -> impl Fn(V3) -> V3 {
+    let reduced = cell.map(|c| reduce_cell_minkowski(c).0);
+    move |d| reduced.map_or(d, |basis| minimum_image(basis, d))
+}
+
+fn minimum_image(basis: M3, d: V3) -> V3 {
     let Some(f) = fractional(basis, d) else {
         return d;
     };
@@ -301,13 +307,11 @@ pub fn find_clashes(
     threshold_ratio: f64,
 ) -> Vec<ClashContact> {
     let radii: Vec<f64> = elements.iter().map(|e| covalent_radius(e)).collect();
+    let image = minimum_image_search(cell);
     let mut contacts = Vec::new();
     for (a, (pa, ra)) in positions.iter().zip(&radii).enumerate() {
         for (b, (pb, rb)) in positions.iter().zip(&radii).enumerate().skip(a + 1) {
-            let mut d = sub(*pb, *pa);
-            if let Some(cell) = cell {
-                d = minimum_image(cell, d);
-            }
+            let d = image(sub(*pb, *pa));
             let distance = norm(d);
             let sum = ra + rb;
             let ratio = distance / sum;

@@ -145,6 +145,8 @@ impl PotentialEval {
     /// Evaluates at most `max_pairs` non-bonded atom pairs, returning `true` when complete.
     fn advance(&mut self, structure: &Structure, max_pairs: usize) -> bool {
         let n = structure.atoms.len();
+        let image =
+            reshiki::materials3d::minimum_image_search(structure.cell.map(|cell| cell.vectors));
         let mut checked = 0usize;
         while self.next_i < n {
             let i = self.next_i;
@@ -161,10 +163,7 @@ impl PotentialEval {
                     && let Some(aj) = structure.atoms.get(j)
                 {
                     let rj = f64::from(element_info(&aj.element).1);
-                    let d = match &structure.cell {
-                        Some(cell) => cell.minimum_image(ai.xyz, aj.xyz),
-                        None => sub3(aj.xyz, ai.xyz),
-                    };
+                    let d = image(sub3(aj.xyz, ai.xyz));
                     let r = len3(d).max(0.55);
                     // Smooth C1 Weeks-Chandler-Andersen (WCA) short-range steric repulsion (zero beyond r_cut).
                     let sigma = (ri + rj) * 0.78;
