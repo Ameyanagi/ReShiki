@@ -1818,7 +1818,10 @@ fn orbmol_frequencies_check_stationarity_on_the_full_molecule() {
 #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
 fn check_water_frequencies(mut cfg: ComputeConfig) {
     use super::compute::run_native_worker;
-    let exe = std::path::PathBuf::from(std::env::var_os("RESHIKI_XTB_EXECUTABLE").unwrap());
+    let exe = std::path::PathBuf::from(
+        std::env::var_os("RESHIKI_XTB_EXECUTABLE")
+            .expect("set RESHIKI_XTB_EXECUTABLE to an engine-enabled ReShiki binary"),
+    );
     let mut water = Structure::empty();
     water.add_atom("O", [0.; 3], None);
     water.add_atom("H", [1.15, 0., 0.], Some(0));
