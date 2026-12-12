@@ -642,8 +642,11 @@ pub(crate) struct ComputeResult {
     pub(super) applied_frame: Option<usize>,
 }
 
-/// Residual atomic force limit for reporting equilibrium thermochemistry.
-pub(super) const STATIONARY_FMAX_EV_A: f64 = 0.05;
+/// Equilibrium thermochemistry requires measured forces on the full molecule.
+pub(super) fn stationary_for_thermochemistry(fmax_ev_a: Option<f64>) -> bool {
+    const STATIONARY_FMAX_EV_A: f64 = 0.05;
+    fmax_ev_a.is_some_and(|fm| fm <= STATIONARY_FMAX_EV_A)
+}
 
 impl ComputeResult {
     pub(super) fn is_local_preview(&self) -> bool {
@@ -1889,7 +1892,7 @@ pub(super) fn run_native_xtb_or_mlip(
     } else {
         Vec::new()
     };
-    let is_stationary = !frequencies || final_fmax.is_some_and(|fm| fm <= STATIONARY_FMAX_EV_A);
+    let is_stationary = !frequencies || stationary_for_thermochemistry(final_fmax);
     let thermo = if is_stationary {
         report.computed.thermo.as_ref()
     } else {
@@ -2020,8 +2023,8 @@ fn native_job(
         .collect();
     let charge = original.total_charge();
     let uhf = original.recommended_multiplicity().saturating_sub(1);
-    // Always optimize tightly before computing frequencies so vibrational modes
-    // and thermochemistry are evaluated at a true stationary point.
+    // Tight relaxation respects frozen atoms. The full-molecule force check
+    // after relaxation decides whether to show thermochemistry.
     let optimize = matches!(
         config.task,
         ComputeTask::GeometryOpt | ComputeTask::Frequencies

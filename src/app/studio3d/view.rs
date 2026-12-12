@@ -2971,6 +2971,16 @@ fn compute_page<'a>(
     if let Some(reason) = unavailable.filter(|reason| *reason != "Model weights required.") {
         engine_card = engine_card.push(text(reason).size(11).style(error_text));
     }
+    if cfg.task == ComputeTask::Frequencies
+        && unavailable.is_none()
+        && studio.structure.frozen_count() > 0
+    {
+        engine_card = engine_card.push(
+            text("Frozen atoms stay fixed during relaxation. If forces remain on them, thermochemistry is withheld. Unfreeze them to relax the whole molecule.")
+                .size(11)
+                .style(muted_text),
+        );
+    }
     let has_unapplied_traj = studio
         .compute_result
         .as_ref()
@@ -3117,10 +3127,9 @@ fn compute_page<'a>(
         let is_scan = frame.scan_value.is_some();
         let imag_count = res.modes.iter().filter(|m| m.freq_cm1 < -25.0).count();
         let freq_non_stationary = res.task == ComputeTask::Frequencies
-            && res
-                .final_frame()
-                .and_then(|f| f.fmax_ev_a)
-                .is_none_or(|fm| fm > super::compute::STATIONARY_FMAX_EV_A);
+            && !super::compute::stationary_for_thermochemistry(
+                res.final_frame().and_then(|f| f.fmax_ev_a),
+            );
         let (banner_title, banner_detail) = if is_scan {
             let title = if res.converged {
                 format!("Relaxed PES · {} points", res.frames.len())

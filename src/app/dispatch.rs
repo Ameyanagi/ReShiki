@@ -354,6 +354,7 @@ impl App {
             Message::Labels(action) => return self.label_action(action),
             Message::Optimization(action) => return self.optimization_action(action),
             Message::Models3d(action) => return self.models3d_action(action),
+            Message::Studio3d(action) => return self.studio3d_action(action),
             Message::Nmr(action) => return self.nmr_action(action),
             Message::Xtb(action) => return self.xtb_action(action),
             Message::IrFigure(action) => return self.ir_figure_action(action),

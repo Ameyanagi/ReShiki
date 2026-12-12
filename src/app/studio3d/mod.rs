@@ -6233,7 +6233,7 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
 
     #[test]
     fn full_frequency_stationarity_includes_forces_on_frozen_atoms() {
-        use super::compute::{STATIONARY_FMAX_EV_A, forces_from_gradient};
+        use super::compute::{forces_from_gradient, stationary_for_thermochemistry};
         let mut structure = Structure::empty();
         structure.add_atom("O", [0.0; 3], None);
         structure.add_atom("H", [1.3, 0.0, 0.0], None);
@@ -6244,11 +6244,14 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
         let (_, movable) = forces_from_gradient(&structure, ComputeTask::GeometryOpt, &gradient);
         let (_, full) = forces_from_gradient(&structure, ComputeTask::Frequencies, &gradient);
         assert_eq!(movable, Some(0.0));
-        assert!(full.unwrap() > STATIONARY_FMAX_EV_A);
+        assert!(full.is_some());
+        assert!(!stationary_for_thermochemistry(full));
+        assert!(!stationary_for_thermochemistry(None));
+        assert!(stationary_for_thermochemistry(Some(0.0)));
     }
 
     #[test]
-    fn background_clean_is_a_document_result_even_while_a_modal_is_open() {
+    fn background_clean_and_compute_reach_studio_without_switching_tabs() {
         use crate::app::{
             Message,
             results::{self, Modal, Owner},
@@ -6276,9 +6279,34 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
             assert!(results::admitted(modal, &result));
         }
         app.select_tab(app.tab_index(drawing).unwrap());
-        let _ = app.background_result(id, result);
+        let _ = app.update(Message::Tab(id, Box::new(result)));
         assert_eq!(app.tab.id, drawing);
-        assert!(!app.studio3d_for_tab_mut(id).unwrap().clean_running);
+        let studio = app.studio3d_for_tab_mut(id).unwrap();
+        assert!(!studio.clean_running);
+
+        studio.compute_running = true;
+        let result = Message::Studio3d(super::Action::ComputeFinished(
+            id,
+            studio.compute_job_id,
+            studio.geometry_state_id,
+            false,
+            Err("Calculation canceled".into()),
+        ));
+        let _ = app.update(Message::Tab(id, Box::new(result)));
+        assert_eq!(app.tab.id, drawing);
+        let studio = app.studio3d_for_tab_mut(id).unwrap();
+        assert!(!studio.compute_running);
+        assert_eq!(studio.status, "Calculation canceled");
+    }
+
+    #[test]
+    fn opening_the_studio_inspector_does_not_start_the_drawing_assistant() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        app.inspector_tab = crate::app::InspectorTab::Assistant;
+        app.inspector_open = false;
+        assert_eq!(app.toggle_inspector().units(), 0);
+        assert!(app.inspector_open);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
