@@ -286,14 +286,37 @@ impl Structure {
         xyz: impl Fn(usize, &Atom3) -> [f64; 3],
         has_id: impl Fn(usize) -> bool,
     ) -> (Vec<Bond3>, Vec<ImageBond>) {
+        self.resolve_images(cell, &self.bonds, 0, xyz, has_id)
+    }
+
+    /// Add only the neighbors of newly inserted sites. The old network
+    /// may have authored bond orders, deleted edges and multiple images.
+    pub(super) fn connect_new_sites(&mut self, cell: Lattice, start: usize) {
+        let pairs = self.detected_bonds(start);
+        let (direct, images) =
+            self.resolve_images(cell, &pairs, start, |_, atom| atom.xyz, |_| true);
+        self.bonds.extend(direct);
+        self.crossings.get_or_insert_default().extend(images);
+    }
+
+    fn resolve_images(
+        &self,
+        cell: Lattice,
+        bonds: &[Bond3],
+        start: usize,
+        xyz: impl Fn(usize, &Atom3) -> [f64; 3],
+        has_id: impl Fn(usize) -> bool,
+    ) -> (Vec<Bond3>, Vec<ImageBond>) {
         let mut direct = Vec::new();
         let mut crossing = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for bond in &self.bonds {
+        let infer_neighbors = self.atoms.len() <= 400;
+        for bond in bonds {
             let (Some(a), Some(b)) = (self.atoms.get(bond.a), self.atoms.get(bond.b)) else {
                 continue;
             };
-            let image = Self::nearest_image(cell, xyz(bond.a, a), xyz(bond.b, b));
+            let (left, right) = (xyz(bond.a, a), xyz(bond.b, b));
+            let image = Self::nearest_image(cell, left, right);
             if image == [0; 3] || !has_id(bond.a) || !has_id(bond.b) {
                 direct.push(*bond);
             } else if seen.insert((bond.a, bond.b, image)) {
@@ -303,12 +326,23 @@ impl Structure {
                     image,
                     order: bond.order,
                 });
+                // In a short cell the nearest copy can be across the boundary
+                // while the direct copy is also a neighbor. The search below
+                // only adds nonzero images.
+                let distance = len3(sub3(right, left));
+                if infer_neighbors
+                    && !should_skip_ionic_pair(&a.element, &b.element)
+                    && distance > 0.4
+                    && distance <= pair_bond_cutoff(&a.element, &b.element)
+                {
+                    direct.push(Bond3::normalized(bond.a, bond.b, 1));
+                }
             }
         }
         // Bound the quadratic search for additional neighbors and self-images.
-        if self.atoms.len() <= 400 {
+        if infer_neighbors {
             for (i, a) in self.atoms.iter().enumerate() {
-                for (j, b) in self.atoms.iter().enumerate().skip(i) {
+                for (j, b) in self.atoms.iter().enumerate().skip(i.max(start)) {
                     if !has_id(i) || !has_id(j) || should_skip_ionic_pair(&a.element, &b.element) {
                         continue;
                     }

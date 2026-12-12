@@ -1,6 +1,4 @@
-//! 3D molecular and periodic structure state, lattice math, supercells, Miller
-//! slabs, coordination polyhedra, fragment builder, internal-coordinate editing,
-//! Unicode chemical formulas, presets, and round-trip conversion with ReShiki `Document`.
+//! Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 mod fragments;
 mod geometry;
 mod images;
@@ -1322,14 +1320,19 @@ impl Structure {
     }
 
     pub(super) fn detect_bonds(&mut self) {
-        self.bonds.clear();
+        self.bonds = self.detected_bonds(0);
         self.crossings = None;
+    }
+
+    /// Only consider pairs involving at least one atom at or after `start`.
+    fn detected_bonds(&self, start: usize) -> Vec<Bond3> {
+        let mut bonds = Vec::new();
         let n = self.atoms.len();
         for i in 0..n {
             let Some(ai) = self.atoms.get(i) else {
                 continue;
             };
-            for j in (i + 1)..n {
+            for j in (i + 1).max(start)..n {
                 let Some(aj) = self.atoms.get(j) else {
                     continue;
                 };
@@ -1347,10 +1350,11 @@ impl Structure {
                     } else {
                         1
                     };
-                    self.bonds.push(Bond3 { a: i, b: j, order });
+                    bonds.push(Bond3 { a: i, b: j, order });
                 }
             }
         }
+        bonds
     }
 
     #[cfg(test)]

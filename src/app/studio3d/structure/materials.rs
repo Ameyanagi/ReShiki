@@ -956,7 +956,7 @@ impl Structure {
             }
         }
         let idx = self.add_atom(&sym, best_pos, None);
-        self.detect_bonds();
+        self.connect_new_sites(cell, idx);
         self.space_group = Some("P1 (interstitial)".into());
         Ok(idx)
     }

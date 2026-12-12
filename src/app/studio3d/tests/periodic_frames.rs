@@ -122,6 +122,40 @@ fn local_slab_cell_optimization_keeps_vacuum_and_frozen_fractional_positions() {
 }
 
 #[test]
+fn wrapping_an_asymmetric_chain_keeps_both_neighbors_and_the_same_forces() {
+    let mut s = boundary_pair(0., 1.5);
+    s.cell = Lattice::from_parameters(2.8, 10., 10., 90., 90., 90.);
+    let config = ComputeConfig {
+        task: ComputeTask::SinglePoint,
+        ..Default::default()
+    };
+    // Translate the chain by half a cell and wrap. The nearest neighbor
+    // switches from the boundary image to the direct image.
+    let mut wrapped = s.clone();
+    wrapped.atoms[0].xyz[0] = 1.4;
+    wrapped.atoms[1].xyz[0] = 0.1;
+    for chain in [&mut s, &mut wrapped] {
+        chain.detect_bonds();
+        assert_eq!(chain.total_bond_count(), 2);
+    }
+    let before = run_local_calculation(&s, &config);
+    let after = run_local_calculation(&wrapped, &config);
+    let a = &before.frames[0];
+    let b = &after.frames[0];
+    assert!((a.energy_ev - b.energy_ev).abs() < 1e-10);
+    assert!(a.fmax_ev_a.unwrap() > 0.1);
+    for (f, g) in a.forces.iter().flatten().zip(b.forces.iter().flatten()) {
+        assert!((f - g).abs() < 1e-10);
+    }
+    for chain in [&mut s, &mut wrapped] {
+        chain.bake_supercell([2, 1, 1]).unwrap();
+        assert_eq!(chain.total_bond_count(), 4);
+        let baked = run_local_calculation(chain, &config);
+        assert!((baked.frames[0].energy_ev - 2. * a.energy_ev).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn opposite_images_cancel_forces_but_both_contribute_to_strain_energy() {
     let mut s = boundary_pair(0., 1.4);
     s.cell = Lattice::from_parameters(2.8, 10., 10., 90., 90., 90.);

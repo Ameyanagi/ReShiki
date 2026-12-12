@@ -91,6 +91,31 @@ fn baking_maps_crossings_to_the_right_copy_and_preserves_self_images() {
 }
 
 #[test]
+fn interstitial_only_infers_bonds_incident_to_the_new_site() {
+    let mut s = imported_ligand();
+    s.remove_bond(2, 3);
+    s.set_bond_order(1, 2, 3);
+    let direct = s.bonds.clone();
+    let images = s.crossings.clone();
+    s.insert_interstitial("C").unwrap();
+    assert_eq!(s.bonds, direct);
+    assert_eq!(s.crossings, images);
+
+    // A short cell has several close images of the new site. Inserting
+    // into a pristine crystal should agree with full bond detection.
+    let mut short = Structure::empty();
+    short.cell = Lattice::from_parameters(2., 2., 2., 90., 90., 90.);
+    short.add_atom("C", [0.; 3], None);
+    short.insert_interstitial("C").unwrap();
+    assert!(short.total_bond_count() > 1);
+    let mut reference = short.clone();
+    reference.detect_bonds();
+    reference.store_periodic_bonds();
+    assert_eq!(short.bonds, reference.bonds);
+    assert_eq!(short.crossings, reference.crossings);
+}
+
+#[test]
 fn vacuum_only_severs_bonds_across_the_opened_faces() {
     let mut s = imported_ligand();
     s.set_bond_order(0, 1, 2);
