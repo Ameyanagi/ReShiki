@@ -74,5 +74,8 @@ const links = [
   @media (max-width: 42rem) { nav > a:not(.download) { display: none; } .wordmark { font-size: 1.25rem; } }
   @media (max-width: 32rem) { .home-header .download { display: none; } .compact div { right: auto; left: -3rem; } }
   @media (max-width: 26rem) { .brand-mark { display: none; } .docs-header { gap: .5rem; } }
-  @media (max-width: 23rem) { nav > a.download { display: none; } }
+  /* The mobile drawer already includes a theme selector on guide pages. */
+  @media (width < 50rem) {
+    :global([data-has-sidebar]) .tools :global(starlight-theme-select) { display: none; }
+  }
 </style>

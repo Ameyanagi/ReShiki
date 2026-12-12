@@ -448,6 +448,9 @@
   gap: 1.25rem;
 }
 .home-tour figure {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  align-items: center;
   margin: 0;
   min-width: 0;
 }

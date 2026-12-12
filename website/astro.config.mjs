@@ -253,11 +253,8 @@ export default defineConfig({
           label: "Finish and share",
           items: [
             { label: "Prepare a figure", slug: "guide/figures" },
-            { label: "Journal drawing presets", slug: "developer/journal-drawing-presets" },
             { label: "Color palettes", slug: "guide/color-palettes" },
             { label: "Save and share", slug: "guide/sharing" },
-            { label: "Use drawings in an ELN", slug: "developer/eln" },
-            { label: "Keep drawings on GitHub", slug: "developer/github" },
             { label: "Acknowledging ReShiki", slug: "guide/acknowledgments" },
           ],
         },
@@ -267,7 +264,6 @@ export default defineConfig({
             { label: "Use chemical names", slug: "guide/names" },
             { label: "Predict NMR shifts", slug: "guide/nmr" },
             { label: "Expand generic structures", slug: "guide/generic-structures" },
-            { label: "Crystal structures", slug: "developer/crystal-structures" },
           ],
         },
         { label: "Calculations · xTB and OrbMol", items: calculationPages },
@@ -282,6 +278,8 @@ export default defineConfig({
         {
           label: "Reference",
           items: [
+            { label: "Crystal structures", slug: "developer/crystal-structures" },
+            { label: "Journal drawing presets", slug: "developer/journal-drawing-presets" },
             { label: "Shortcuts and examples", slug: "guide/shortcuts" },
             { label: "Windows", slug: "guide/windows" },
             { label: "Privacy policy", slug: "developer/privacy-policy" },
@@ -293,6 +291,8 @@ export default defineConfig({
           label: "Integrations",
           collapsed: true,
           items: [
+            { label: "Keep drawings on GitHub", slug: "developer/github" },
+            { label: "Use drawings in an ELN", slug: "developer/eln" },
             { label: "Python package", slug: "developer/python" },
             { label: "xTB licensing", slug: "developer/xtb-licensing" },
             { label: "Browser editor (npm)", slug: "developer/npm-package" },

@@ -6,6 +6,57 @@ next: false
 
 import Screenshot from "../../../components/Screenshot.astro";
 
+Save a `.rsk` copy first so you can edit the drawing later. To share a figure, choose the format your reader needs.
+
+## Choose an export
+
+1. Open **Export** on the right. In **Picture**, choose **SVG** or **PDF** for a vector figure, **PNG** for an image, or **SVG for Office** for a slide. On Windows you can also use **EMF for Office**.
+2. Check the preview. For a transparent PNG, choose the checkerboard swatch under **Background**. If you want to share only the picture, turn off **Include editable drawing**.
+3. Click **Export…** for the whole drawing. For part of it, select the objects and click **Export selection…**. A selected MO diagram includes its orbital pictures.
+
+<Screenshot
+  src="/manual/export.webp"
+  alt="The Export panel with separate Picture and Structure format choices and a Pages & printing button."
+/>
+
+### Formats at a glance
+
+| You need                         | Use                                                                                                    |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| A vector figure                  | **SVG** or **PDF**                                                                                     |
+| A high-resolution image          | **PNG**                                                                                                |
+| A picture for Word or PowerPoint | **EMF for Office** on Windows, or **SVG for Office** (both turn text into outlines)                    |
+| Multiple publication pages       | **PDF · all pages**                                                                                    |
+| An editable chemical drawing     | **CDXML** or **CDX**                                                                                   |
+| Chemical structure data          | **MOL**, **SMILES**, or **InChI**                                                                      |
+| Chemical reaction data           | **RXN** or **Reaction SMILES** in Reaction roles                                                       |
+| A rotatable or printable model   | [GLB or STL](#export-a-3d-model)                                                                       |
+| A reaction animation             | [Animated GLB, GIF or MP4](/guide/calculation-transition-states/#export-an-animated-3d-model-or-video) |
+| A calculation input              | [Gaussian, ORCA or GAMESS](/guide/calculation-files/#write-an-input-file)                              |
+
+### Picture settings and repeat exports
+
+**Settings → Copy & export → Exported files** sets the default background for future exports.
+
+PNG files use 1200 dpi unless you choose 150, 300 or 600 dpi in **Settings → Copy & export** or the **Resolution** menu, and copied PNGs use 300 dpi. Large drawings get a lower resolution automatically, at the same physical size. The saved-file status reports the actual pixel dimensions and DPI. If chemistry analysis fails, figure export preserves the visible drawing and shows a review notice instead of blocking Save. [Figure export details and limits](/developer/figure-export/).
+
+After exporting the full drawing, hover over **↻ Again** in the **Picture** row to check the filename and format. Click it to replace that file using the previous settings. The browser starts another download with the same name. **Export selection…** leaves the repeat destination unchanged.
+
+**Include editable drawing** lets someone reopen a supported PNG, SVG or single-figure PDF in ReShiki. Turn it off before sharing a picture if you want to keep the editable data private. [Embedding options and limits](/developer/figure-export/#keep-the-drawing-editable-inside-a-picture)
+
+The right-click menu also offers **Export selection…** with the current picture settings. **Pages & printing** opens page setup and printing.
+
+## Export a 3D model
+
+Select a [stored model](/guide/editing/#show-a-molecule-as-a-3d-model) or its molecule. Update it first if marked **Outdated**. Open **Export** and find the **3D model** row.
+
+- For a rotatable color model, choose **GLB…**. In PowerPoint, choose **Insert → 3D Models** and open the file.
+- For 3D printing, choose **STL…**, set **Longest dimension** in millimeters (100 by default), then **Save STL…**. Check thin bonds and disconnected parts in your slicer.
+
+Both formats use the model's style, orientation and visible hydrogens. Labels and orbital surfaces stay in ReShiki. [3D model export details](/developer/figure-export/#export-a-3d-model)
+
+For a [reaction path](/guide/calculation-transition-states/), choose **Place path animation** in the **Path** tab. Right-click the animation and choose **Export animation…** for animated GLB, GIF or, with an available H.264 encoder, MP4. On Linux, MP4 needs FFmpeg with H.264 support. A picture export uses the animation’s still frame.
+
 ## Keep an editable original
 
 **Save** writes a `.rsk` file with the complete drawing. If you enter a name without an extension, ReShiki adds `.rsk`, for example `Esterification.rsk`. Use **Save as…** for a separate version. Reopen it with **Open**.
@@ -15,6 +66,25 @@ ReShiki 0.18.0 opens older drawings. Drawings saved with new features such as ca
 The file contains readable JSON text. Existing `.reshiki` and `.moruno` drawings also open normally; **Save** keeps their current filenames. Use **Save as…** to save a copy with the shorter `.rsk` extension.
 
 **Save as…** opens the system file picker. It offers **ReShiki (.rsk)**, **ChemDraw (.cdxml)**, **ChemDraw (.cdx)** and **MOL**, with the ChemDraw format chosen in **Settings → Copy & export** first. ChemDraw keeps most of the drawing. MOL keeps the structure only. In the browser, **Save as .rsk…** saves `.rsk` only.
+
+### Exchange chemical structures
+
+Use the **Structure** row for molecular formats and ChemDraw CDXML or CDX. Electronic lab notebooks usually need CDX. [Use ReShiki drawings in an ELN](/developer/eln/). Use **Settings → Copy & export → ChemDraw files → Format** to choose CDXML (default) or CDX as the first ChemDraw choice. Review any warnings about unsupported objects before saving.
+
+<details>
+<summary>Which details survive export to another editor?</summary>
+
+In SVG and PDF, plain bonds are stroked lines, so changing the stroke width in Illustrator or Inkscape changes every bond. Wedges and bold bonds stay filled. See [bonds in vector files](/developer/figure-export/#bonds-in-vector-files).
+
+Export dialogs also add the selected format’s extension when you omit it.
+
+Molecular and reaction data formats do not retain the full figure layout. Keep the `.rsk` original.
+
+SVG/PNG/PDF retain partial ring curves, free atom labels and front-bond emphasis. Editable CDXML/CDX supports the checked [Haworth convention](/developer/haworth-projections/) and tested Cp/arene perspective edges, aromatic ellipses, hidden ligand charges and multi-center targets. Original 3D editing metadata is guaranteed only in `.rsk`. Cp/Cp\* groups expand into editable atoms and targets during exchange so that external resaving retains their attachments. Ordinary Copy simplifies unsupported appearances only in the external copy and reports the changes; see the [complete compatibility table](/developer/clipboard/#changes-made-for-an-external-copy). Strict CDXML file export rejects unsupported representations. V3000 attachments require one bond per point; variable attachments do not imply a unique molecular formula.
+
+Anonymous dummy/attachment markers are editor handles and are omitted from figures and Office image copies. Explicit text labels remain visible.
+
+</details>
 
 ## Open ChemDraw and MOL files
 
@@ -44,59 +114,6 @@ Strokes become outlines, gradients use their middle color, and filled paths have
 Paint opacity is kept. A translucent group makes each path translucent, so overlaps can look darker. Text, pictures, masks, clips, filters, patterns and animation are left out;
 the import message lists what changed. Outline text in the drawing program first.
 **Open** still restores the embedded drawing in an SVG exported by ReShiki.
-
-## Choose an export
-
-In the **Export** tab, set **Picture** to **SVG**, **SVG for Office**, **PDF** or **PNG** (on Windows also **EMF for Office**), then click **Export…** for the full drawing. Select objects on the canvas and click **Export selection…** to save a picture of those objects. The right-click menu offers the same command and uses the picture settings from the **Export** tab. A selected MO diagram includes its orbital pictures.
-
-Use the **Structure** row for molecular formats and ChemDraw CDXML or CDX. Electronic lab notebooks usually need CDX. [Use ReShiki drawings in an ELN](/developer/eln/). Use **Settings → Copy & export → ChemDraw files → Format** to choose CDXML (default) or CDX as the first ChemDraw choice. Review any warnings about unsupported objects before saving. **Pages & printing** opens page setup and printing.
-
-For a transparent PNG, choose the checkerboard swatch labeled **Transparent** under **Background** before exporting. **Settings → Copy & export → Exported files** sets the default background for future exports.
-
-PNG files use 1200 dpi unless you choose 150, 300 or 600 dpi in **Settings → Copy & export** or the **Resolution** menu, and copied PNGs use 300 dpi. Large drawings get a lower resolution automatically, at the same physical size. The saved-file status reports the actual pixel dimensions and DPI. If chemistry analysis fails, figure export preserves the visible drawing and shows a review notice instead of blocking Save. [Figure export details and limits](/developer/figure-export/).
-
-After exporting the full drawing, hover over **↻ Again** in the **Picture** row to check the filename and format. Click it to replace that file using the previous settings. The browser starts another download with the same name. **Export selection…** leaves the repeat destination unchanged.
-
-**Include editable drawing** lets someone reopen a supported PNG, SVG or single-figure PDF in ReShiki. Turn it off before sharing a picture if you want to keep the editable data private. [Embedding options and limits](/developer/figure-export/#keep-the-drawing-editable-inside-a-picture)
-
-| You need                         | Use                                                                                                    |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| A vector figure                  | **SVG** or **PDF**                                                                                     |
-| A high-resolution image          | **PNG**                                                                                                |
-| A picture for Word or PowerPoint | **EMF for Office** on Windows, or **SVG for Office** (both turn text into outlines)                    |
-| Multiple publication pages       | **PDF · all pages**                                                                                    |
-| An editable chemical drawing     | **CDXML** or **CDX**                                                                                   |
-| Chemical structure data          | **MOL**, **SMILES**, or **InChI**                                                                      |
-| Chemical reaction data           | **RXN** or **Reaction SMILES** in Reaction roles                                                       |
-| A rotatable or printable model   | [GLB or STL](#export-a-3d-model)                                                                       |
-| A reaction animation             | [Animated GLB, GIF or MP4](/guide/calculation-transition-states/#export-an-animated-3d-model-or-video) |
-| A calculation input              | [Gaussian, ORCA or GAMESS](/guide/calculation-files/#write-an-input-file)                              |
-
-In SVG and PDF, plain bonds are stroked lines, so changing the stroke width in Illustrator or Inkscape changes every bond. Wedges and bold bonds stay filled. See [bonds in vector files](/developer/figure-export/#bonds-in-vector-files).
-
-Export dialogs also add the selected format’s extension when you omit it.
-
-Molecular and reaction data formats do not retain the full figure layout. Keep the `.rsk` original.
-
-SVG/PNG/PDF retain partial ring curves, free atom labels and front-bond emphasis. Editable CDXML/CDX supports the checked [Haworth convention](/developer/haworth-projections/) and tested Cp/arene perspective edges, aromatic ellipses, hidden ligand charges and multi-center targets. Original 3D editing metadata is guaranteed only in `.rsk`. Cp/Cp\* groups expand into editable atoms and targets during exchange so that external resaving retains their attachments. Ordinary Copy simplifies unsupported appearances only in the external copy and reports the changes; see the [complete compatibility table](/developer/clipboard/#changes-made-for-an-external-copy). Strict CDXML file export rejects unsupported representations. V3000 attachments require one bond per point; variable attachments do not imply a unique molecular formula.
-
-Anonymous dummy/attachment markers are editor handles and are omitted from figures and Office image copies. Explicit text labels remain visible.
-
-<Screenshot
-  src="/manual/export.webp"
-  alt="The Export panel with separate Picture and Structure format choices and a Pages & printing button."
-/>
-
-## Export a 3D model
-
-Select a [stored model](/guide/editing/#show-a-molecule-as-a-3d-model) or its molecule. Update it first if marked **Outdated**. Open **Export** and find the **3D model** row.
-
-- For a rotatable color model, choose **GLB…**. In PowerPoint, choose **Insert → 3D Models** and open the file.
-- For 3D printing, choose **STL…**, set **Longest dimension** in millimeters (100 by default), then **Save STL…**. Check thin bonds and disconnected parts in your slicer.
-
-Both formats use the model's style, orientation and visible hydrogens. Labels and orbital surfaces stay in ReShiki. [3D model export details](/developer/figure-export/#export-a-3d-model)
-
-For a [reaction path](/guide/calculation-transition-states/), choose **Place path animation** in the **Path** tab. Right-click the animation and choose **Export animation…** for animated GLB, GIF or, with an available H.264 encoder, MP4. On Linux, MP4 needs FFmpeg with H.264 support. A picture export uses the animation’s still frame.
 
 ## Copy and paste
 

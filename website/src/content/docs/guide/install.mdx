@@ -75,12 +75,6 @@ The all-releases page includes stable releases and nightlies; a newer nightly ca
 
 ## Updates
 
-:::note[Linux upgrades from 0.9.1 and earlier]
-Download and extract the 0.10.0 Linux archive manually, then start its `reshiki` executable. Older updaters expect a separate chemistry helper; 0.10.0 packages contain one executable. Subsequent updates use the new layout.
-:::
-
-The channel selector is included in ReShiki 0.10.0. If you use 0.9.1 or earlier, update to the [latest stable release](https://github.com/Ameyanagi/ReShiki/releases/latest) first.
-
 Click **ReShiki** at the top left to see your version and channel. Select **Check now** to look for a new release.
 
 <Screenshot
@@ -90,32 +84,18 @@ Click **ReShiki** at the top left to see your version and channel. Select **Chec
 
 Choose **Update settings…** or open **Settings → Updates**. Set **Channel** to **Stable** (the default) or **Nightly**. ReShiki checks once a day unless you turn off **Check for updates automatically**. Changing channels starts a fresh check without turning automatic checks back on.
 
-On **Stable**, when an update is available, save your drawings and choose
-**Update and restart**. ReShiki then:
+- **Stable** — Save your drawings, then choose **Update and restart**. ReShiki checks the download and reopens your saved tabs after installation. Automatic checks never install an update without your click.
+- **Nightly** — Choose **Download nightly ↗**, then install the download manually. On an Intel Mac, choose **Stable**. [See nightly options](#nightly-builds).
+- **Switch channels** — You can return to Stable even when its version number is lower. Within a channel, ReShiki offers only newer versions.
 
-- waits until unsaved drawings, atom-label edits, assistant drafts and
-  assistant input or attachments are resolved;
-- downloads the matching release and verifies its checksum (and, on macOS, the
-  developer signature);
-- installs it and reopens every saved tab in its original order.
+If a download or verification fails, the running app stays in place. **Release notes** opens the release page with checksums and alternative downloads.
 
-The download goes to `updates/<version>/` in your
-[data folder](#your-data-folder) and is verified there. ReShiki removes it once
-the update is installed, and removes whatever an interrupted update left the
-next time it starts, so `updates/` normally holds only the last check's result
-(`stable.json` or `nightly.json`). When the data folder is on another disk than
-the app, the verified app is first copied to a hidden `.reshiki-update-…` folder
-next to the app, so the swap is still a single rename.
+<details>
+<summary>Updating from 0.9.1 or earlier</summary>
 
-If a download or verification fails, the running app stays in place. On macOS
-and Linux, if the install itself fails, ReShiki puts the previous version back
-and reopens it.
-**Release notes** opens the release page. Automatic checks never install an
-update without your click.
+These versions predate the channel selector. [Download the stable release](https://github.com/Ameyanagi/ReShiki/releases/latest) and install it manually. On Linux, extract the archive and run `reshiki` from the new folder. The old updater expects a separate chemistry helper.
 
-On **Nightly**, choose **Download nightly ↗** to download the DMG or Windows setup for your operating system and architecture when available. Older nightlies fall back to ZIP; Linux uses tar.gz. Installation remains manual. **Release notes** opens the selected build’s table with both installer and portable options, notes and checksums. Nightlies do not use the automatic stable installer. On an Intel Mac, **Nightly** reports that no nightly is made for it; choose **Stable**. Older app versions label this button **Download portable ↗** and always choose an archive.
-
-Switching channels offers the latest release in the chosen channel even when its version number is lower. This lets stable users try a nightly with the same base version, and nightly users return to the latest stable release. Within a channel, only newer versions are offered.
+</details>
 
 ## Other installation options
 
