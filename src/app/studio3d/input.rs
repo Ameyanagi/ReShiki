@@ -653,7 +653,7 @@ fn generate_vasp_bundle(
     let _ = writeln!(poscar, "{} - ReShiki 3D Studio", structure.name);
     let _ = writeln!(poscar, "1.000000");
     for v in cell.vectors {
-        let _ = writeln!(poscar, " {:9.5} {:9.5} {:9.5}", v[0], v[1], v[2]);
+        let _ = writeln!(poscar, " {:14.10} {:14.10} {:14.10}", v[0], v[1], v[2]);
     }
     let elements: Vec<&str> = by_element.keys().map(String::as_str).collect();
     let counts: Vec<String> = by_element.values().map(|v| v.len().to_string()).collect();
@@ -671,11 +671,15 @@ fn generate_vasp_bundle(
                     let sd = if frozen { "F F F" } else { "T T T" };
                     let _ = writeln!(
                         poscar,
-                        " {:8.5} {:8.5} {:8.5} {sd}",
+                        " {:14.10} {:14.10} {:14.10} {sd}",
                         frac[0], frac[1], frac[2]
                     );
                 } else {
-                    let _ = writeln!(poscar, " {:8.5} {:8.5} {:8.5}", frac[0], frac[1], frac[2]);
+                    let _ = writeln!(
+                        poscar,
+                        " {:14.10} {:14.10} {:14.10}",
+                        frac[0], frac[1], frac[2]
+                    );
                 }
             }
         }
@@ -685,9 +689,17 @@ fn generate_vasp_bundle(
             for &(xyz, frozen, _) in entries {
                 if any_frozen {
                     let sd = if frozen { "F F F" } else { "T T T" };
-                    let _ = writeln!(poscar, " {:8.5} {:8.5} {:8.5} {sd}", xyz[0], xyz[1], xyz[2]);
+                    let _ = writeln!(
+                        poscar,
+                        " {:14.10} {:14.10} {:14.10} {sd}",
+                        xyz[0], xyz[1], xyz[2]
+                    );
                 } else {
-                    let _ = writeln!(poscar, " {:8.5} {:8.5} {:8.5}", xyz[0], xyz[1], xyz[2]);
+                    let _ = writeln!(
+                        poscar,
+                        " {:14.10} {:14.10} {:14.10}",
+                        xyz[0], xyz[1], xyz[2]
+                    );
                 }
             }
         }
@@ -872,7 +884,7 @@ fn generate_qe_input(
     }
     let _ = writeln!(out, "CELL_PARAMETERS angstrom");
     for v in cell.vectors {
-        let _ = writeln!(out, " {:9.5} {:9.5} {:9.5}", v[0], v[1], v[2]);
+        let _ = writeln!(out, " {:14.10} {:14.10} {:14.10}", v[0], v[1], v[2]);
     }
     let any_frozen = structure.frozen_count() > 0;
     if input.direct_coords {
@@ -883,13 +895,13 @@ fn generate_qe_input(
                 let flags = if atom.frozen { " 0 0 0" } else { " 1 1 1" };
                 let _ = writeln!(
                     out,
-                    " {:<2} {:8.5} {:8.5} {:8.5}{flags}",
+                    " {:<2} {:14.10} {:14.10} {:14.10}{flags}",
                     atom.element, f[0], f[1], f[2]
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    " {:<2} {:8.5} {:8.5} {:8.5}",
+                    " {:<2} {:14.10} {:14.10} {:14.10}",
                     atom.element, f[0], f[1], f[2]
                 );
             }
@@ -901,13 +913,13 @@ fn generate_qe_input(
                 let flags = if atom.frozen { " 0 0 0" } else { " 1 1 1" };
                 let _ = writeln!(
                     out,
-                    " {:<2} {:8.5} {:8.5} {:8.5}{flags}",
+                    " {:<2} {:14.10} {:14.10} {:14.10}{flags}",
                     atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    " {:<2} {:8.5} {:8.5} {:8.5}",
+                    " {:<2} {:14.10} {:14.10} {:14.10}",
                     atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
                 );
             }
@@ -1247,6 +1259,32 @@ mod tests {
                 };
                 let files = generate_files(&slab, &input, &compute).unwrap();
                 assert!(files[index].text.contains(tag));
+            }
+        }
+    }
+
+    #[test]
+    fn periodic_exports_preserve_oblique_lattice_and_fractional_precision() {
+        let slab = Structure::preset(Preset::Pt111Slab);
+        let cell = slab.cell.unwrap();
+        let y = cell.vectors[1][1];
+        let z = cell.fractional(slab.atoms[0].xyz).unwrap()[2];
+        for format in [InputFormat::Vasp, InputFormat::QuantumEspresso] {
+            let input = InputConfig {
+                format,
+                ..Default::default()
+            };
+            let files = generate_files(&slab, &input, &ComputeConfig::default()).unwrap();
+            let values: Vec<f64> = files[0]
+                .text
+                .split_whitespace()
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            for expected in [y, z] {
+                assert!(
+                    values.iter().any(|v| (v - expected).abs() < 1e-9),
+                    "{format:?}: {expected}"
+                );
             }
         }
     }

@@ -107,6 +107,37 @@ fn mlip_worker_preserves_fixed_cells_and_molecular_boundaries() {
 }
 
 #[test]
+fn worker_must_keep_the_slab_plane_and_vacuum_vector_fixed() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    slab.atoms.truncate(1);
+    slab.atoms[0].frozen = false;
+    slab.cell = Some(Lattice {
+        vectors: [[0., 4., 0.], [0., 0., 4.], [18., 2., 0.]],
+    });
+    let cfg = ComputeConfig {
+        task: ComputeTask::CellOpt,
+        ..Default::default()
+    };
+    let request: serde_json::Value =
+        serde_json::from_str(&mlip_protocol_preview(&slab, &cfg)).unwrap();
+    assert_eq!(request["slab_cell_opt"], true);
+    let parse = |cell: [[f64; 3]; 3]| {
+        let frame = serde_json::json!({
+            "energy_ev": 0, "positions_angstrom": [slab.atoms[0].xyz],
+            "forces_ev_per_angstrom": [[0,0,0]], "cell_angstrom": cell
+        });
+        parse_worker_output(&slab, &cfg, &frame.to_string())
+    };
+    let valid = [[0., 5., 1.], [0., 0., 3.], [18., 2., 0.]];
+    parse(valid).unwrap();
+    for (row, col) in [(0, 0), (1, 0), (2, 0), (2, 1)] {
+        let mut changed = valid;
+        changed[row][col] += 0.1;
+        assert!(parse(changed).unwrap_err().contains("slab"));
+    }
+}
+
+#[test]
 fn mlip_worker_cell_relaxation_requires_each_cell_and_final_confirmation() {
     let mut s = Structure::preset(Preset::NaCl);
     s.atoms.truncate(1);

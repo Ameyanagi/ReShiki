@@ -1,10 +1,12 @@
 //! External MLIP worker requests, process lifetime and trajectory validation.
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::structure::dot3;
 use super::{ComputeConfig, ComputeTask, MlipModel, Structure, element_info};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
     ComputeResult, Lattice, TrajectoryFrame, WORKER_CONSTRAINT_ERROR, WORKER_ISOTOPE_MD_ERROR,
-    check_frozen_position, has_frozen_internal, len3,
+    check_frozen_position, has_frozen_internal, len3, scale3, sub3,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use serde::Deserialize;
@@ -41,6 +43,7 @@ fn build_protocol_request<'a>(
         charge: structure.total_charge(),
         spin_multiplicity: structure.recommended_multiplicity(),
         pbc: [periodic; 3],
+        slab_cell_opt: config.task == ComputeTask::CellOpt && structure.is_slab(),
         cell_angstrom: structure.cell.map(|c| c.vectors),
         atomic_numbers: structure
             .atoms
@@ -82,6 +85,9 @@ struct MlipProtocolRequest<'a> {
     charge: i32,
     spin_multiplicity: u32,
     pbc: [bool; 3],
+    /// Relax a and b in their original plane and leave c unchanged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    slab_cell_opt: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cell_angstrom: Option<[[f64; 3]; 3]>,
     atomic_numbers: Vec<u8>,
@@ -289,6 +295,14 @@ fn parse_worker_output(
     let fmax_target = config.fmax();
     let mut frames: Vec<TrajectoryFrame> = Vec::with_capacity(parsed_frames.len());
     let mut last_converged = None;
+    let slab_normal = if config.task == ComputeTask::CellOpt && original.is_slab() {
+        original
+            .cell
+            .and_then(|cell| cell.reciprocal())
+            .map(|[_, _, n]| scale3(n, 1. / len3(n)))
+    } else {
+        None
+    };
 
     for (frame_idx, wf) in parsed_frames.into_iter().enumerate() {
         if !wf.energy_ev.is_finite() {
@@ -341,6 +355,16 @@ fn parse_worker_output(
                 ));
             }
             if config.task == ComputeTask::CellOpt {
+                if let Some(normal) = slab_normal {
+                    let [a, b, c] = vectors;
+                    let changed = len3(sub3(c, input.vectors[2])) > 1e-6
+                        || [a, b].iter().any(|&v| dot3(v, normal).abs() > 1e-6);
+                    if changed {
+                        return Err(format!(
+                            "Frame {frame_idx}: worker changed the fixed slab vector or tilted the surface plane"
+                        ));
+                    }
+                }
                 Some(lat)
             } else {
                 // Allow decimal rounding of an echoed cell, but keep the exact input.

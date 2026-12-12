@@ -170,7 +170,9 @@ open with 50% probability, Molecule only off and Include solvent on.
 
 Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
 **Apply cell** keeps fractional positions and bond orders. **Vacuum**
-cuts the bonds across the faces you separate. **Bake supercell** copies
+cuts the bonds across the faces you separate. For an existing slab, it
+opens the widest gap, keeping the slab together even when it crosses a
+cell boundary. **Bake supercell** copies
 atoms, frozen atom flags and bonds into the enlarged cell. Internal
 coordinate freezes and scans still refer to the original atoms only.
 Use **Update 2D model** to return the result to the drawing.
@@ -178,26 +180,36 @@ Use **Update 2D model** to return the result to the drawing.
 For **Cell + ions**, Local Preview keeps frozen atoms at fixed fractional
 coordinates. For slabs, both Local Preview and native cell relaxation
 hold the third lattice vector fixed, even if it tilts toward the surface.
-Studio remembers slabs you cleave or create by adding vacuum along the
-third vector. For other cells it looks for a gap of at least 5.5 Å between
-layers in a cell at least 10 Å high, including gaps across the boundary.
+Studio recognizes slabs created by cleaving or adding vacuum along the
+third vector while a gap of at least 3 Å remains. Reducing the gap below
+3 Å restores bulk relaxation. For other cells it looks for a gap of at
+least 5.5 Å in a cell at least 10 Å high. Both measurements include gaps
+across the boundary.
+
+For slab cell relaxation, external workers receive `slab_cell_opt: true`
+in the `reshiki.mlip.v1` request. They must keep the first two vectors
+in their original plane and the third vector fixed. Studio rejects
+frames that violate either condition.
 
 Local Preview divides the in-plane strain response by the slab area.
 This keeps its 0.05 N/m stopping threshold independent of vacuum height.
-The **Cell pressure** readout in GPa uses the full cell volume, including
-vacuum. Compare it only between cells with the same vacuum thickness.
+The native optimizer's 0.1 GPa stress threshold and the **Cell pressure**
+readout use the full cell volume, including vacuum. Compare these values
+only between cells with the same vacuum thickness.
 
 **Auto-bond** checks the periodic copies of each neighboring pair and
 each atom's own copies, including in crystals larger than 400 atoms.
 Studio excludes metal-metal contacts in salts and oxides such as NaCl
-and rutile. On a slab, it checks the composition as well as the layer
-heights. Oppositely charged ions and alkali halides still count as salts
-when a cut separates the ions into different planes. For a single metal
-layer, Studio also treats an opposing layer with at least as many potential
-anions as metal atoms as part of the crystal. Sparse adsorbates more than
-0.45 Å outside the metal layers, such as CO on nickel, leave the metal
-bonds intact. Check the inferred bonds for dense adsorbate layers, which
-can resemble ionic surfaces.
+and rutile. On slabs, Studio checks for oppositely charged ions, alkali
+halides or at least as many potential anions as metal atoms. It excludes
+neutral C–O pairs shorter than 1.24 Å from that count so CO on nickel
+leaves the metal bonds intact even at a step edge.
+Check inferred bonds for dense adsorbates and metal-rich oxides, whose
+compositions can be ambiguous.
+
+Studio applies the same bond detection when importing a metal slab from
+extXYZ or POSCAR. Reopening a Studio file or a drawing keeps saved bonds.
+Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
 
 ### Exporting a calculation
