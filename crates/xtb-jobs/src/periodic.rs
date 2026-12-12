@@ -314,12 +314,11 @@ impl Fire {
 }
 
 /// Variable-cell FIRE: atoms move in Cartesian space while the lattice takes a
-/// homogeneous symmetric strain `D` (`cell ← cell·(I+D)`, atoms follow affinely),
+/// homogeneous deformation `D` (`cell ← cell·(I+D)`, atoms follow affinely),
 /// driven by the generalized strain force `-V·σ` scaled by the atom count as in
 /// ASE's `UnitCellFilter`. Fixed atoms only follow the strain, so they keep their
-/// fractional coordinates; for slabs (`opts.is_slab`), strain is projected into
-/// the slab's own orthonormal `(a, b)` plane so arbitrary rotated slabs preserve
-/// both the `c` vector and out-of-plane atomic heights.
+/// fractional coordinates. Slabs relax symmetric in-plane strain while keeping
+/// `c` and slab-normal heights fixed, even when `c` is oblique.
 fn cell_opt(
     mut positions: Vec<[f64; 3]>,
     mut cell: Mat3,
@@ -385,7 +384,7 @@ fn cell_opt(
 
         let cell_volume = volume(cell);
         let stress_frame = match &slab_basis {
-            Some(r) => rotate_tensor(r, &stress),
+            Some(frame) => slab_stress(frame, &stress),
             None => stress,
         };
         let mut force: Vec<f64> = (0..n)
@@ -424,7 +423,7 @@ fn cell_opt(
             })
         });
         let cart_strain = match &slab_basis {
-            Some(r) => unrotate_tensor(r, &local_strain),
+            Some(frame) => slab_deformation(frame, local_strain),
             None => local_strain,
         };
         let deformation: Mat3 = std::array::from_fn(|a| {
@@ -511,10 +510,10 @@ fn cell_frame(
     cell: Mat3,
     free: &[bool],
     mask: &[[bool; 3]; 3],
-    slab_basis: Option<&Mat3>,
+    slab_basis: Option<&SlabFrame>,
 ) -> CellOptFrame {
     let stress_eval = match slab_basis {
-        Some(r) => rotate_tensor(r, &stress),
+        Some(frame) => slab_stress(frame, &stress),
         None => stress,
     };
     let stress_max_gpa = (0..9)
@@ -749,8 +748,14 @@ fn transpose(m: &Mat3) -> Mat3 {
     std::array::from_fn(|r| std::array::from_fn(|c| m[c][r]))
 }
 
-/// Orthonormal frame `[e1; e2; n]` spanning the slab plane `(a, b)` with normal `n ∥ a × b`.
-fn slab_frame(cell: Mat3) -> Result<Mat3, Failure> {
+struct SlabFrame {
+    /// Orthonormal rows `[e1; e2; n]` with normal `n ∥ a × b`.
+    basis: Mat3,
+    /// In this frame, `c = h·(tilt[0], tilt[1], 1)`.
+    tilt: [f64; 2],
+}
+
+fn slab_frame(cell: Mat3) -> Result<SlabFrame, Failure> {
     let a = cell[0];
     let b = cell[1];
     let la = norm(&a);
@@ -770,19 +775,36 @@ fn slab_frame(cell: Mat3) -> Result<Mat3, Failure> {
         n[2] * e1[0] - n[0] * e1[2],
         n[0] * e1[1] - n[1] * e1[0],
     ];
-    Ok([e1, e2, n])
+    let basis = [e1, e2, n];
+    let [u, v, h] = row_mul(&cell[2], &transpose(&basis));
+    if h.abs() <= 1e-12 {
+        return Err(Failure::Other("degenerate slab height".into()));
+    }
+    Ok(SlabFrame {
+        basis,
+        tilt: [u / h, v / h],
+    })
 }
 
-/// Rotate symmetric rank-2 tensor into the frame whose rows are `r`: `R · T · Rᵀ`.
-fn rotate_tensor(r: &Mat3, t: &Mat3) -> Mat3 {
-    let rt = transpose(r);
-    mat_mul(&mat_mul(r, t), &rt)
+/// Complete the in-plane increment so that `c·D = 0`, then rotate back to Cartesian.
+fn slab_deformation(frame: &SlabFrame, mut d: Mat3) -> Mat3 {
+    let [x, y] = frame.tilt;
+    d[2] = std::array::from_fn(|j| -x * d[0][j] - y * d[1][j]);
+    let r = &frame.basis;
+    mat_mul(&mat_mul(&transpose(r), &d), r)
 }
 
-/// Rotate tensor back to Cartesian coordinates: `Rᵀ · T · R`.
-fn unrotate_tensor(r: &Mat3, t: &Mat3) -> Mat3 {
-    let rt = transpose(r);
-    mat_mul(&mat_mul(&rt, t), r)
+/// Contract the stress with the third row of `slab_deformation` and symmetrize
+/// the in-plane block because both off-diagonal entries share one shear strain.
+fn slab_stress(frame: &SlabFrame, stress: &Mat3) -> Mat3 {
+    let r = &frame.basis;
+    let mut s = mat_mul(&mat_mul(r, stress), &transpose(r));
+    for (i, &ti) in frame.tilt.iter().enumerate() {
+        for (j, &tj) in frame.tilt.iter().enumerate() {
+            s[i][j] -= 0.5 * (ti * s[2][j] + tj * s[2][i]);
+        }
+    }
+    s
 }
 
 #[cfg(test)]

@@ -282,6 +282,60 @@ fn rotated_slab_preserves_tilted_vacuum_vector_and_relaxes_in_plane() {
 }
 
 #[test]
+fn oblique_slab_stress_matches_fixed_c_strain_derivative() {
+    let cell = [[3.4, 0.0, 0.0], [0.5, 3.2, 0.0], [2.0, -1.0, 20.0]];
+    let frac = [[0.1, 0.2, 0.1], [0.45, 0.55, 0.18]];
+    let point = morse_crystal(&cartesian(&frac, cell), cell);
+    let stress = slab_stress(&slab_frame(cell).unwrap(), &point.stress_gpa.unwrap());
+    let eps = 1e-5;
+    for (i, j) in [(0, 0), (1, 1), (0, 1)] {
+        let energy = |step: f64| {
+            let mut trial = cell;
+            for k in 0..2 {
+                trial[k][j] += 0.5 * step * cell[k][i];
+                trial[k][i] += 0.5 * step * cell[k][j];
+            }
+            morse_crystal(&cartesian(&frac, trial), trial).energy_ev
+        };
+        let fd = (energy(eps) - energy(-eps)) / (2.0 * eps * volume(cell)) * GPA_PER_EV_PER_ANG3;
+        assert!(
+            (stress[i][j] - fd).abs() < 1e-6,
+            "σ[{i}][{j}] {} vs FD {fd}",
+            stress[i][j]
+        );
+    }
+}
+
+#[test]
+fn oblique_slab_keeps_frozen_fractional_coordinates() {
+    // The slab spans the yz plane and c has components along both in-plane axes.
+    let cell = [[0.0, 3.4, 0.0], [0.0, 0.5, 3.2], [20.0, 2.0, -1.0]];
+    let frac = [[0.1, 0.2, 0.1], [0.45, 0.55, 0.18]];
+    let (_, frames) = cell_opt(
+        cartesian(&frac, cell),
+        cell,
+        &[0, 1],
+        &CellOptOptions {
+            is_slab: true,
+            max_steps: 3,
+            ..Default::default()
+        },
+        &Cancel::default(),
+        &mut |_| {},
+        |r, c| Ok(morse_crystal(r, c)),
+    )
+    .unwrap();
+    assert_ne!(frames.last().unwrap().cell_ang, cell);
+    for frame in &frames {
+        assert_eq!(frame.cell_ang[2], cell[2]);
+        for (r, f) in frame.positions_ang.iter().zip(&frac) {
+            let expected = row_mul(f, &frame.cell_ang);
+            assert!(r.iter().zip(expected).all(|(x, y)| (x - y).abs() < 1e-10));
+        }
+    }
+}
+
+#[test]
 fn cell_opt_needs_a_stress_and_honours_cancellation() {
     let (positions, cell) = fcc(3.3);
     let no_stress = cell_opt(
