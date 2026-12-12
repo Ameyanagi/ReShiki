@@ -5,38 +5,38 @@ description: Find low-energy conformers with ETKDG starts, force-field minimizat
 
 import Screenshot from "../../../components/Screenshot.astro";
 
-:::caution[Not released yet]
-The conformer search is in nightly builds and is not in a released version of ReShiki yet.
-:::
-
-A conformer search looks for the low-energy shapes of a flexible molecule. Force-field energies alone often rank conformers in the wrong order, so ReShiki picks a diverse set with a force field and re-ranks it with xTB.
+A conformer search looks for the low-energy shapes of a flexible molecule. By default, ReShiki relaxes many starting structures with a force field, groups similar shapes, then optimizes and ranks representatives with xTB.
 
 ## Run a search
 
-In **Predict → Calculations**, choose the task **Conformers**, then set:
+Select the molecule, open **Predict → Calculations** and choose **Conformers**. If you see an earlier result, choose **Edit setup** first.
 
-- **Starting structures**: how many random 3D structures ETKDG makes (default 100, up to 300). Seeds are fixed, so the same molecule gives the same result.
-- **Minimize starts with**: MMFF94s (default), MMFF94, UFF, GFN-FF or GFN2-xTB. With GFN-FF or GFN2-xTB every start is minimized with that method and re-ranking is skipped; GFN2-xTB for every start is limited to 120 atoms and shows a time estimate.
-- **Diversity**: how close two structures must be to share a cluster: fine (0.5 Å), normal (0.75 Å, default) or coarse (1.25 Å) heavy-atom RMSD, after alignment and taking symmetry into account.
-- **Energy window**: starts more than this far above the lowest one (default 15 kcal/mol) are left out.
-- **Re-rank up to** and **Per cluster**: how many cluster representatives xTB optimizes and ranks (default 20, up to 60), taking the lowest 1 or the lowest 3 of each cluster.
-
-Click **Run**. The status shows the progress, for example `Embedding 100 · minimizing 64/100 (MMFF94s)`. **Cancel** keeps the conformers already re-ranked. The search is limited to 200 atoms, and to organic molecules the force fields can type.
-
-## Read the results
+- **Starting structures** sets how many 3D structures ETKDG generates. The default is 100 and the maximum is 300. The random seed is fixed.
+- **Minimize starts with** selects MMFF94s by default. You can also choose MMFF94, UFF, GFN-FF or GFN2-xTB.
+- **Diversity** groups similar structures by their heavy-atom root-mean-square deviation (RMSD) after alignment, accounting for symmetry. The desktop default, **fine** (0.5 Å), keeps the anti and gauche forms of butane apart. **normal** (0.75 Å) and **coarse** (1.25 Å) group more structures together.
+- **Energy window (starts)** excludes structures more than 15 kcal/mol above the lowest minimized start by default.
+- **Re-rank up to** limits how many representatives are optimized in total (default 20, maximum 60). Under **Per cluster**, choose the lowest one or three from each group.
 
 <Screenshot
   src="/manual/xtb-conformers.webp"
-  alt="The Conformers tab for L-lysine: MMFF94s ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank. Rows list rank, ΔE xTB, ΔE MMFF94s, Boltzmann, RMSD, Cluster and Stereo; conformer 1 has ΔE xTB 0.00 and ΔE MMFF94s 2.58 kcal/mol, 19.4 %. Overlay Off or All conformers, Use this conformer, Export XYZ… and Export SDF…."
+  alt="Hexane in the Calculations inspector with Conformers selected, 100 starting structures, MMFF94s minimization, fine clustering at 0.5 Å and a 15 kcal/mol window."
 />
 
-The **Conformers** tab lists the kept conformers, lowest first:
+Check **Level** for the method used to re-rank the representatives. If you choose GFN-FF or GFN2-xTB as the minimizer, it relaxes every start and ReShiki skips re-ranking. GFN2-xTB minimization of every start is limited to 120 atoms and shows a time estimate.
 
-- **ΔE xTB**, in kcal/mol, and the **ΔE** of the force field that minimized the starts (MMFF94s, MMFF94 or UFF), the **Boltzmann** population at 298.15 K, the **RMSD** to conformer 1, the **Cluster** size (how many starts fell into it) and a **Stereo** check against the drawing.
-- Click a row to preview that conformer on the 3D model; Esc returns. **Overlay: All conformers** draws the others faintly behind it, aligned on the heavy atoms.
-- **Use this conformer** puts it on the 3D model as one Undo step, after the same stereo check as an optimization.
-- **Export XYZ…** and **Export SDF…** write the whole ensemble with energies and populations.
+Click **Run · Conformers**. The status shows the progress, for example `Embedding 100 · minimizing 64/100 (MMFF94s)`. During re-ranking, **Cancel** keeps completed conformers. A search supports up to 200 atoms and requires a molecule the chosen minimizer can handle.
 
-When the search finishes, the lowest conformer is applied to the 3D model after the same checks as an optimization (it waits for your choice if a stereocentre changed). Cancel during re-ranking keeps the conformers already finished. The file keeps up to 32 conformers in a compact form (about 16 KB for lysine).
+## Read the results
 
-You can also open an ensemble from another program, such as CREST's `crest_conformers.xyz`, and keep it in the Conformers tab; see [Open a file with several frames](/guide/calculation-files/#open-a-file-with-several-frames).
+The **Conformers** tab ranks the retained structures by energy. ReShiki applies the lowest-energy geometry to the 3D model after the same checks as an optimization. If a stereocentre changed, it waits for your choice.
+
+**ΔE** is relative to the lowest-energy conformer. **Pop.** estimates each conformer’s share of the retained set at 298 K. Use **Search details** to see how many starts made it through minimization, clustering and re-ranking.
+
+- Click a row to preview that structure. Turn on **All conformers** under **Overlay** to compare the other structures, aligned on their heavy atoms. Press Esc to leave the preview.
+- Click **Dock bottom** for the wider table. **RMSD to #1** compares each structure to the lowest-energy one. **Starts** counts the starting structures in its cluster. Where available, the table also shows the relative force-field energy and the stereochemistry check.
+- **Use this conformer** applies the previewed geometry in one Undo step.
+- To save the ensemble, select **SDF** or **XYZ** and click **Export all**. For a ranked table, choose **CSV** or **TSV**. Change relative energy units in **Settings → Calculations**.
+
+The file keeps up to 32 conformers in a compact form (about 16 KB for lysine).
+
+You can also [open an ensemble from another program](/guide/calculation-files/#open-a-file-with-several-frames), such as CREST’s `crest_conformers.xyz`, and keep it in the **Conformers** tab.

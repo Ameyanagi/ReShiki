@@ -1,59 +1,109 @@
 ---
 title: Transition states
-description: Find a transition state with GFN2-xTB or g-xTB from a drawn reaction or the command line, check it, and export it as a starting point for Gaussian or ORCA.
+description: Search a drawn reaction or mapped XYZ files, verify the transition state, animate the reaction path and export a starting point for Gaussian or ORCA.
 ---
 
 import Screenshot from "../../../components/Screenshot.astro";
 
-:::caution[Not released yet]
-The transition-state search is in nightly builds and not in a released version of ReShiki yet. It runs from a reaction drawn in the app and from the command line, `reshiki --cli ts`, in Windows, macOS and Linux builds with xTB.
-:::
-
-The main use: get a good transition-state guess and its Hessian cheaply with xTB, then refine them with DFT in Gaussian or ORCA. Barriers from GFN2-xTB are rough (it underestimates many of them); trust the geometry more than the number.
+Use a transition-state search to get a starting geometry and Hessian for refinement in Gaussian or ORCA. GFN2-xTB can underestimate barriers. Check which structures the path connects before interpreting the energy.
 
 ## From a drawn reaction
 
-Draw the reaction scheme, click its arrow and open **Predict ▸ xTB**. The **Reaction (xTB)** card has two parts:
+Draw the scheme, select its arrow and open **Predict → Calculations**. Choose what to calculate, check the **Level** and click **Run**. The button summarizes the selection, for example **Run · ΔE + barrier**.
 
-- **Reaction energy**: optimizes every species (**Optimize** for ΔE, **Opt + freq** for ΔG at 298.15 K) and respects the coefficients. Results already in the file with the same settings are reused.
-- **Barrier (transition state)**: **Find transition state** runs the search below for one-step reactions with up to two molecules on each side (1 → 1, 1 → 2, 2 → 1, 2 → 2). In the review sheet, **Orbitals along the path** follows the orbitals on a rigid path instead, for two reactants that give one or two products, such as Cl⁻ + CH₃Br → CH₃Cl + Br⁻. The path starts with the forming bond 3.6 Å long; with two products, it ends with the breaking bond 3.6 Å long.
+- **Reaction energy ΔE** optimizes each species, accounts for its coefficient and reuses matching results in the file.
+- **Barrier ΔE‡ (transition state)** searches for a saddle on a single reaction step with one or two molecules on each side. Reagents and conditions above or below the arrow are ignored.
+- **Free energies** adds frequency calculations at both endpoints for ΔG at 298.15 K and, when a barrier is verified, ΔG‡.
 
-Right-click the arrow ▸ **Calculate**, or press ⌘K and type "barrier", for the same two commands. Reagents and conditions above or below the arrow are ignored.
+### Review the atom map
 
-ReShiki needs to know which atom becomes which. It uses the drawing's atom map, or maps the atoms itself. Before the first barrier run of a reaction, a review sheet shows the map: a numbered chip on each mapped atom, the bonds formed and broken, and the charge and multiplicity of each species. A rerun with a map already run from the sheet starts at once until the file is reopened, and a map you pinned in full skips the sheet. Scheme steps open it only when the map is uncertain or hydrogens move. A single reaction whose map has no bond changes also opens the sheet: pin a pair to set the reaction, or choose **Run energy only** for the reaction energy alone, for example for an E/Z isomerization. A rerun of that map runs the energy again without the sheet.
+The first barrier search normally opens **Which bonds change?**. ReShiki uses the drawing’s atom map or proposes one. Check the numbers and the bonds that form or break. Choose **Edit** beside the charge summary to check **Charge** and **Unpaired electrons** for each species.
 
-If a pair is wrong, click the reactant atom, then the product atom it becomes. The pair is pinned (a green chip) and the rest is mapped again around it. Click a pinned chip to unpin it.
+- **Correct an atom pair.** Click the reactant atom, then the corresponding product atom. A green chip marks the pinned pair. ReShiki maps the remaining atoms around it. Click a pinned chip to unpin it.
+- **Check moving hydrogens.** A curved arrow runs from the **H** chip to the proposed destination. Equivalent hydrogens share a chip. Amber means several routes fit. Click **H**, then the receiving atom, or choose a route below the pictures. A green chip confirms the pin. Use **×** to remove it. Map isotope-labelled hydrogens explicitly.
+- **Confirm the map.** Choose **Run** to apply it as one undoable change and start the search. **Cancel** leaves the drawing unchanged. **Edit map…** opens the **Atom maps** panel. If no bonds change, **Run energy only** compares the endpoints.
 
-Hydrogens that move get a small **H** chip by the atom they leave (**D** or **T** for mapped isotopes), with a curved arrow to the atom that gets them, and a line such as "H moves: C2 → O3" (or "H₂ → C1 + O2" for added H₂). Equivalent hydrogens, such as the three of a CH₃ or the two of H₂, share one chip. When a chemically different route moves the hydrogens about as little, the chips turn amber and **Run** waits for you: click the H chip, then the atom on the other side that should get it. The transfer is pinned (green) and the other hydrogens follow. The routes are also listed as buttons under the pictures; choose one with a click, or with Tab and Enter. A chip that gives several H takes one pin per click; remove a pin with its **×** under the pictures. Choose **Run** to apply the map as one Undo step and start the search, **Cancel** to leave the drawing unchanged, or **Edit map…** to set every number in the **Atom maps** panel.
+A fully pinned map can skip review. ReShiki remembers an accepted map until you reopen the file. For a two-reactant, two-product search, ReShiki first optimizes each reactant and adds a 3D model of their encounter complex to the drawing.
+
+If you only want to follow orbital symmetry, choose **Orbitals along the path** on the review sheet. This GFN2-xTB scan uses a rigid approach and gives no barrier. It needs two closed-shell reactants and one or two products, for example Cl⁻ + CH₃Br → CH₃Cl + Br⁻.
+
+To try a mapped reaction, search the command palette for **\[4+2\] orbital symmetry example**. It opens butadiene and ethylene mapped to cyclohexene, ready for review. Choose **Run** for a barrier search or **Orbitals along the path** for the rigid scan.
 
 <Screenshot
   src="/manual/ts-map-review.webp"
-  alt="Review sheet for butadiene + ethylene → cyclohexene: coloured atom-map numbers on both sides, 'Several mappings tie', bonds formed C1–C5 and C4–C6, broken none, charge 0 and multiplicity 1 for each species, 15 path points, and Edit map, Cancel and Accept buttons."
+  alt="Diels–Alder atom map showing butadiene and ethylene forming cyclohexene. Green dashed lines mark the new C1–C6 and C4–C5 bonds. The review offers a GFN2-xTB barrier search or an orbital scan."
 />
 
-The card always lists the bonds the search used, such as "Bonds formed: C1–C6 · broken: O3–C4". The search builds the other side from these bond changes, so stereochemistry drawn on that side (wedges, E/Z) is not enforced; the card says so when the drawing has any. An automatic map can pick another mechanism with the same number of bond changes, so check that line. One pinned pair in the review sheet is usually enough to correct it.
+### Read the result
 
-<Screenshot
-  src="/manual/ts-reaction-card.webp"
-  alt="Claisen rearrangement drawn with atom maps. The Reaction (xTB) card shows ΔE −8.44 kcal/mol, bonds formed C1–C6 and broken O3–C4, ΔE‡ 27.3 kcal/mol, one imaginary frequency 393i cm⁻¹ that connects reactant and product. The Path tab below plots the energy along the reaction coordinate with the TS‡ 27.3 marker."
-/>
+Check the listed bond changes against your proposed mechanism. ReShiki builds the opposite endpoint from those changes, so it may not reproduce wedges or E/Z stereochemistry drawn there. To correct a map, click **review** and pin a pair.
 
-A barrier appears only when the saddle converged with exactly one imaginary frequency and its IRC connects reactant and product. Then **Show path** opens the energy profile, **Animate** plays the imaginary mode in Vibrations, and **Export TS input…** writes a Gaussian, ORCA or GAMESS input named after the reaction (TS, QST2, QST3, NEB-TS or IRC, with the xTB Hessian for ORCA). The search details are in the **Log** tab. New 3D models go below the scheme, and the drawing never moves. The result is saved lightly with the file.
+A barrier appears only after the saddle converges, the frequency checks find one significant imaginary mode and the intrinsic reaction coordinate (IRC) connects the reactant and product. **Show path** opens the energy profile. **Animate TS** plays the imaginary mode in Vibrations. **Export TS input…** prepares a calculation for another program. Open **Log** for the search details.
 
-Otherwise the card says **No reliable transition state found** and why, for example "The reaction path reaches the reactant on both sides". **Try again with a finer path** reruns with 20 path points, and **Show what was found** opens the path and the rejected saddle.
+If the search fails, read the reason in **Results**. It may appear on its own or under **No reliable transition state found** alongside the endpoint energy. When available, **Show what was found** opens the candidate and path. A high point on the path alone cannot establish a barrier. **Try again with a finer path** adds six points to the previous band, up to 24. You can also set **Path points** under **Advanced** during review.
 
-<Screenshot
-  src="/manual/ts-no-reliable.webp"
-  alt="Reaction card with 'No reliable transition state found. The reaction path reaches the reactant on both sides.', the buttons Try again with a finer path and Show what was found, and 'Highest point on the path: about 76 kcal/mol above the reactants (not a transition state)'."
-/>
-
-_This failure came from a build without the conformer fold described below: the search started from a stretched 3D model and found only a bond rotation. The same drawing now gives the card above._
+If the saddle geometry is unphysical, check the atoms named in the message and review their mapping before retrying. When the separated species still give a reaction energy, **Place endpoint energies** adds the reactant and product to the diagram without a transition state.
 
 ## Level: method and solvent
 
-Above each Calculate button, in the reaction card and in every review sheet (reaction energy, barrier, **Orbitals along the path** and **Calculate scheme**), **Level** sets the method and the ALPB solvent. The button names what will run, for example **Calculate reaction energy · g-xTB · water**. The level applies to the reaction energy and the entire barrier search. g-xTB aims for energies closer to DFT and is slower for large molecules. Methods that cannot do the task are greyed with the reason: GFN-FF has no transition-state search and no orbitals, and **Orbitals along the path** runs GFN2-xTB only.
+Choose **Edit setup** to change a previous calculation. In the reaction setup, **Level** sets the method and **Solvent** sets the ALPB solvent for the reaction energy and the entire search. The review sheet shows the selected level. New drawings start with GFN2-xTB in the gas phase. Each drawing saves its own settings. When you calculate the same reaction at another level, **Also** lets you switch back to an earlier energy.
 
-The level belongs to the drawing and is saved with the file; choosing it changes no other drawing, and new drawings start at GFN2-xTB in the gas phase. Running the same reaction again at another level keeps the earlier result: the card shows the energy at the chosen level, and **Also** links each other level's energy, one click to switch. Each result names its method and solvent.
+GFN2-xTB and g-xTB support barrier searches. In solution, g-xTB uses a GFN2-xTB solvation correction. GFN-FF has no transition-state search or orbitals. For a gas-phase search with **ML potential**, first [set up a model](/guide/calculation-mlip/) under **Settings → Calculations**. [Cite the methods and models you use](/guide/calculation-citing/).
+
+## Follow and animate a reaction path
+
+1. Open the **Path** tab and choose **IRC**. If you are looking at the reaction card, use **Show path**. The **NEB band** shows the images used to find a saddle. The IRC traces the structure downhill from the saddle in both directions.
+2. With the saved frames available, choose **Animate IRC** or drag the slider. Use **Export IRC (XYZ)…** for the coordinates or **Place path animation** to put a playable copy in the drawing.
+
+<Screenshot
+  src="/manual/ts-irc.webp"
+  alt="Diels–Alder reaction of butadiene and ethylene. The Path tab shows the g-xTB IRC and a 24.3 kcal/mol barrier. Playback is paused at the transition state, frame 346 of 420."
+/>
+
+The example above uses **g-xTB** for the Diels–Alder reaction. The highest point on the IRC marks the transition state.
+
+Select the placed animation. In **Properties**, choose the **Still frame** for print, PDF and copy. Drag the model to turn it or select **Turn while playing**.
+
+<Screenshot
+  src="/manual/ts-path-animation.webp"
+  alt="A selected Claisen reaction path on the canvas, paused at TS‡ between the reactant and product on the playback slider."
+/>
+
+To follow electronic changes, choose **Compute path orbitals** when offered. **Canonical** tracks orbital energies. Point at a line to identify a track or at a circled crossing to read its details.
+
+<Screenshot
+  src="/manual/ts-canonical-orbitals.webp"
+  alt="GFN2-xTB orbital energies along the Claisen reaction coordinate. The vertical line marks the transition state and circles mark crossings."
+/>
+
+**Localized** ranks orbitals by the largest change in atomic population. Select a row to compare its shapes at the reactant, transition state and product. In this Claisen rearrangement, the selected π orbital becomes a σ bond between C1 and C6.
+
+<Screenshot
+  src="/manual/ts-localized-orbitals.webp"
+  alt="The Localized list shows the selected π C1=C2 to σ C1–C6 change, its population curve and orbital shapes at the three stages."
+/>
+
+Check the orbitals you want and choose **Place on canvas** or **Export animation…**. With full orbital data, **Single MO** and **Multi MO** in the placed animation’s properties show one orbital or up to 16 synchronized orbital views. If the file only has a light save, recompute the path orbitals for the 3D views.
+
+### Export an animated 3D model or video
+
+Select the **placed path animation** and choose **Export animation…** in Properties. Choose **Reaction path** to play the reaction or **360° turn** to rotate the transition-state geometry.
+
+For an animated **GLB**, set **Background → Transparent**, keep **3D model (GLB)** selected and click **Export…**. A single placed path exports the molecular structure. In PowerPoint, use **Insert → 3D Models**, then choose **3D Model → Scenes → Scene 1** to play the animation.
+
+<Screenshot
+  src="/manual/ts-animation-glb.webp"
+  alt="Export animation for the Claisen reaction path with Transparent and 3D model (GLB) selected. The dialog identifies the molecule-only export and PowerPoint playback controls."
+/>
+
+To include orbital surfaces in a GLB, check tracks in **Canonical** or **Localized** and use **Export animation…** from the orbital list. Choose **Combined** for one synchronized scene or **Separate** for numbered files. Each model includes its selected orbital.
+
+For an MP4, choose **White** or **Dark**. For a GIF, any background works. Set the size and frame rate and check the duration before exporting.
+
+<Screenshot
+  src="/manual/ts-animation-export.webp"
+  alt="Export animation for a placed Claisen path, set to MP4 at 720 pixels and 20 frames per second. The loop lasts six seconds."
+/>
 
 ## Refinement
 
@@ -63,24 +113,32 @@ The IRC always uses the method of its saddle and its relaxed endpoints. ReShiki 
 
 ## From the command line
 
-Give the reactant and the product as XYZ files with the same atoms in the same order (the order is the atom map):
+To calculate one arrow in a saved drawing, write the result to a new file. If several arrows qualify, the command lists their IDs. Repeat with `--arrow ID` to choose one. The drawing supplies the calculation level unless you override it with `--method` or `--solvent`.
+
+```sh
+reshiki --cli ts --rsk scheme.rsk -o calculated.rsk
+```
+
+Add `--keep-full` to save the full path for playback when you reopen the drawing.
+
+For XYZ input, list the same atoms in the same order on both sides. The order defines the atom map.
 
 ```sh
 reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
 ```
 
-Or give one side and the bonds that change, numbered from 1. ReShiki builds the other side itself:
+You can also give one side and the bonds that change. ReShiki numbers atoms from 1 and builds the other side. For HCN with the atoms listed as C, N, H, the hydrogen moves from carbon to nitrogen.
 
 ```sh
 reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
 ```
 
-- Choose the gas-phase method with `--method gfn2` or `--method gxtb` for 2 to 120 atoms. Set `--charge` and `--uhf` (unpaired electrons) when they are not 0.
+- Choose `--method gfn2` or `--method gxtb` for 2 to 120 atoms. The default is gas phase. Add `--alpb water` for an implicit solvent with XYZ input. Set `--charge` and `--uhf` (unpaired electrons) when they are not 0.
 - `--remap-hydrogens` (with two files) reassigns the product's hydrogens by least motion and lists any hydrogen that moved to another heavy atom.
-- `--images N` sets the number of path images, 5 to 24 (default 15); `--workers N` runs 1 to 8 calculations at once.
+- `--images N` sets the number of path images, 5 to 24 (default 15). `--workers N` runs 1 to 8 calculations at once.
 - A GFN2-xTB search accepts `--keep-endpoints` to use your supplied endpoints. Refinement requires relaxed endpoints in the target method.
 
-To refine the saved GFN2-xTB result above, run:
+The following command refines the saved GFN2-xTB result in `results`.
 
 ```sh
 reshiki --cli ts --refine gxtb --from results --out-dir refined
@@ -88,9 +146,9 @@ reshiki --cli ts --refine gxtb --from results --out-dir refined
 
 Alternatively, pass `--refine gxtb --ts TS.xyz` with the mapped endpoints or one endpoint and its bond changes.
 
-The four GFN2-xTB test reactions (HCN → HNC, an identity SN2, a Claisen and a Diels–Alder) take 4 to 10 seconds each on an Apple M4.
-
 ## How it works
+
+A full xTB search from XYZ files follows these steps.
 
 1. From one structure, fold it first when it is stretched: soft restraints pull the atoms of each forming bond within twice their covalent radii without changing any bond, then it relaxes freely. The fold is kept only if those atoms stay closer; the report lists it (`reactive_start` in the JSON, "Folded the starting conformer" in the app's Log). Then build the other side from the bond changes.
 1. Optimize both ends and superpose them by the atom map.
@@ -99,7 +157,7 @@ The four GFN2-xTB test reactions (HCN → HNC, an identity SN2, a Claisen and a 
 1. Check it: the saddle must be converged with exactly one frequency below −50 cm⁻¹, both in ReShiki's own analysis and in the xTB engine's.
 1. Follow the IRC both ways and optimize each end. The IRC **connects** when the ends have the reactant's and the product's bonds, even as another conformer. When reactant and product have the same bonds, each end must also lie within 0.5 Å RMSD of its own endpoint.
 
-The search is local: different starting conformers can lead to different saddles, so the report always names the one it found. When a found saddle fails a check, the report and files still keep it and say why (if the IRC was skipped, `irc.xyz` holds only that saddle). The exit status is 0 only when every check passes.
+Different starting conformers can lead to different saddles. Check the structures in the report. If a saddle fails a check, the report explains which check failed. A skipped IRC produces no branch file. The exit status is 0 only when every check passes.
 
 <Screenshot
   src="/manual/ts-profiles.webp"
@@ -112,19 +170,25 @@ _Plotted from the JSON reports of four runs. The Claisen run started from a stre
 
 The output directory contains the available endpoints and path in `reactant.xyz`, `product.xyz` and `path.xyz`, plus `report.json`. A verified saddle adds `ts.xyz`, `irc.xyz` and the ORCA-format Hessian `ts.hess`. An unverified saddle uses `candidate.xyz` and `candidate.hess`, with `candidate-irc.xyz` when branches are available. When the refinement geometry is unphysical, `candidate.xyz` contains the highest interior NEB image if one was evaluated. The report records the method for the endpoint energies, verified barriers, frequencies and IRC. Use `--json` to choose a separate report path.
 
+When the directory contains `irc-path.json`, you can [compute the path orbitals](/developer/agent-cli/#path-orbitals) with the saved method, solvent and charge.
+
+```sh
+reshiki --cli path-orbitals --from results --svg orbitals.svg --json orbitals.json
+```
+
 ## Export to Gaussian, ORCA and GAMESS
 
-`reshiki --cli export-input` turns the result into DFT inputs. The XYZ files carry no charge or spin, so pass `--charge` and `--multiplicity` again when they are not 0 and 1:
+`reshiki --cli export-input` turns the result into DFT inputs. The XYZ files carry no charge or spin, so pass `--charge` and `--multiplicity` again if they differ from the defaults of 0 and 1.
 
 ```sh
 # ORCA OptTS that reads the xTB Hessian (no first Hessian to compute)
-reshiki --cli export-input --program orca --job ts --hessian results/ts.hess --out claisen_ts.inp results/ts.xyz
+reshiki --cli export-input --program orca --job ts --hessian results/ts.hess --out hcn_ts.inp results/ts.xyz
 
 # Gaussian QST3 from the reactant, product and TS guess
-reshiki --cli export-input --program gaussian --job qst3 --reactant results/reactant.xyz --product results/product.xyz --out claisen_qst3.gjf results/ts.xyz
+reshiki --cli export-input --program gaussian --job qst3 --reactant results/reactant.xyz --product results/product.xyz --out hcn_qst3.gjf results/ts.xyz
 
 # ORCA NEB-TS
-reshiki --cli export-input --program orca --job neb-ts --reactant results/reactant.xyz --product results/product.xyz --out claisen_neb.inp results/ts.xyz
+reshiki --cli export-input --program orca --job neb-ts --reactant results/reactant.xyz --product results/product.xyz --out hcn_neb.inp results/ts.xyz
 ```
 
 - Gaussian: `Opt=(TS,CalcFC,NoEigenTest) Freq` on the guess, QST2 (reactant and product) and QST3 (plus the guess), or IRC.

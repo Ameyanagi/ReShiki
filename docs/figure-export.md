@@ -1,6 +1,6 @@
 # Exporting figures
 
-Open **Export**, choose a **Picture file** format, click **Export…**, and choose a destination. Picture files include the whole drawing. **Copy image** uses the selected objects, or the whole drawing when nothing is selected.
+Open **Export** and pick a format in the **Picture** row. **Export…** saves the whole drawing. **Export selection…** saves only the selected objects, including orbital pictures in a selected MO diagram. You can also right-click the selection and choose **Export selection…** to use the current picture settings. **Copy image** uses the selected objects, or the whole drawing when nothing is selected.
 
 | Format                   | Output                                                                                                      |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------- |
@@ -26,8 +26,8 @@ the [updated panel with 3D controls](images/3d-model-export/export-after.png).
 - **GLB…** saves a color model. In PowerPoint, choose **Insert → 3D Models**
   and select the file from your device. The inserted object can be rotated and
   resized on the slide.
-- **STL…** saves a binary mesh for slicers and 3D printing. Enter the print
-  size in **STL longest dimension**, which defaults to 100 mm. Import the STL
+- **STL…** opens the size controls. Set **Longest dimension** (100 mm by default),
+  then choose **Save STL…** to write a binary mesh. Import the STL
   in millimeters. The mesh rests at Z = 0. Check bond thickness, supports and
   bed placement in the slicer.
 
@@ -49,25 +49,24 @@ disconnected parts may require separate positioning in the slicer. Thin
 wireframe bonds can exceed the export resolution, in which case use Ball &
 Stick or Stick.
 
-The files contain static molecular geometry. Labels, orbital surfaces, crystal
-repeats and reaction animations stay in ReShiki.
+These files contain static molecular geometry. Labels, orbital surfaces and crystal repeats stay in ReShiki. For a moving model, right-click a placed reaction path and choose **Export animation…**. See [reaction paths](https://reshiki.com/guide/calculation-transition-states/).
 
 ## Export again
 
-After exporting a picture, the top of **Export** offers **Export again**, with
+After exporting the full drawing, hover over **↻ Again** in the **Picture** row to see
 the filename, format and PNG resolution. Click it to replace that file with the
 current full drawing, using the previous background, resolution, SVG text and
 editable-drawing choices. Page exports keep their all-pages choice. The drawing's
 current geometry and style determine its physical size.
 
-The latest successful picture export replaces the previous repeat choice. Its
-row belongs to the drawing that chose the destination. On the desktop, reopening
+Exporting a selection leaves the previous repeat choice unchanged. The last successful full export
+belongs to the drawing that chose the destination. On the desktop, reopening
 a saved drawing restores it. Saving an untitled drawing keeps that link when you
 reopen it. The browser keeps the row for the current tab until the drawing is
 replaced or the page reloads. Normal export still asks for a filename and starts
 in the last picture-export folder.
 Canceling or failing an export keeps the previous successful export. In the
-browser, **Export again** starts another download with the same name; the browser
+browser, **↻ Again** starts another download with the same name; the browser
 decides where it goes and whether it adds a suffix.
 
 ## Background
@@ -86,7 +85,7 @@ Copied pictures and exported picture files each have their own background. Choos
 
 On **White**, **Black** or **Custom**, black and white ink swap when that makes the drawing readable: dark ink on a light background, light ink on a dark one. Every other color stays as the drawing's canvas shows it: colored atoms, palette colors and custom colors. 3D models keep the drawing's color theme. **Canvas** keeps the drawing's own colors, and **Transparent** keeps the canvas ink, as copies always did.
 
-**Settings → Copy & export** shows a **Preview** of the current drawing as copied and as exported, each on its background. The **Export** tab shows the exported picture above the **Export** button, with its size. The previews come from the same renderer as the files, with the same ink swap. A checkerboard marks transparent areas.
+**Settings → Copy & export** shows a **Preview** of the current drawing as copied and as exported, each on its background. The **Export** tab shows the exported picture with its size below the export options. The previews come from the same renderer as the files, with the same ink swap. A checkerboard marks transparent areas.
 
 To copy a picture on another background once, right-click the drawing and choose **Copy image on**, then a background or one of your saved colors. A tick marks your default. **Editable drawing**, below the colors, starts at your default each time the menu opens. Click it to change it for this copy: the menu stays open, and **(not default)** shows while it differs. **Change the default…** opens **Settings → Copy & export**.
 
@@ -94,7 +93,7 @@ The background applies to PNG, SVG, PDF, **Export pages as PDF** and EMF for Off
 
 ## PNG resolution
 
-Copied pictures and exported files each have their own PNG resolution: 150, 300, 600 or 1200 dpi. Copies default to 300 dpi, which keeps them small and quick to paste into slides and chats. Exported files default to 1200 dpi, which suits journal line art. Choose them in **Settings → Copy & export → PNG resolution**, or under **Resolution** in the **Export** tab when **Picture file** is set to **PNG**. ReShiki remembers both choices. The resolution is an app preference. It does not change the drawing or its drawing style.
+Copied pictures and exported files each have their own PNG resolution: 150, 300, 600 or 1200 dpi. Copies default to 300 dpi, which keeps them small and quick to paste into slides and chats. Exported files default to 1200 dpi, which suits journal line art. Choose them in **Settings → Copy & export → PNG resolution**, or under **Resolution** in the **Export** tab when **Picture** is set to **PNG**. ReShiki remembers both choices. The resolution is an app preference. It does not change the drawing or its drawing style.
 
 The size in centimeters is the same at every resolution: a higher resolution puts more pixels into the same printed size, and the PNG records its resolution so other apps place it at that size. The **Resolution** menu shows the drawing's size in centimeters and its pixel size at each setting. In Settings, close-ups show part of the current drawing at each resolution, made by the same renderer as the exported file and shown at the same size, so you can see what a lower resolution loses. When the drawing is empty, they show a sample structure on the drawing's canvas. On PNG, the **Export** tab's preview shows the file's pixels at the chosen resolution, scaled to fit.
 
@@ -104,6 +103,8 @@ SVG, PDF and EMF draw plain bonds as stroked lines in the drawing's line width. 
 
 Wedges, hashed wedges and bold bonds stay filled shapes, because their width varies or is set by the bold width. Where a plain bond meets one of them, a small filled corner completes the mitre. Where bonds of two colors meet, each line stops just past the corner, and the corner stays filled in its own color. Corners sharper than about 29° keep their filled tip, so those two lines do not join. Bonds between atoms that rear opacity fades stay filled too, so overlapping lines do not darken where they meet.
 
+In SVG, each level of a placed molecular orbital diagram is grouped with its bar, electron arrows, label and leader. Each focusable `mo-level` group carries the orbital index and energy for interactive viewers. These groups work with both outlined and editable text.
+
 ## Text in SVG files
 
 SVG export draws text as outlines by default. The outlines have the same glyphs, positions and sizes as the PNG, so labels look the same in every app, including apps and computers that do not have the drawing's font. The file keeps the drawing's physical size.
@@ -112,7 +113,7 @@ Turn on **Keep text editable**, below the export button when **SVG** is chosen, 
 
 ## Keep the drawing editable inside a picture
 
-A PNG, SVG or single-figure PDF from ReShiki can carry the ReShiki drawing inside the file. Paste that picture into ReShiki, drop the file on the window, or open it with **File → Open**, and you get the editable drawing back instead of a picture. **Import → Paste picture** still inserts raster images instead of restoring their drawing. SVG and PDF without a ReShiki drawing cannot be imported.
+A PNG, SVG or single-figure PDF from ReShiki can carry the ReShiki drawing inside the file. Paste that picture into ReShiki, drop the file on the window, or open it with **File → Open**, and you get the editable drawing back instead of a picture. **Import → Paste picture** still inserts raster images instead of restoring their drawing. For other SVG files, use **Import → Import SVG as drawing…** to [edit their paths](https://reshiki.com/guide/sharing/#import-svg-artwork). Convert an ordinary PDF to a picture first.
 
 - **Put the editable drawing in pictures** in **Settings → Copy & export** is the default for copies and files. It is on by default, and ReShiki remembers your choice.
 - With it on, **Copy**, **Copy image** and **Copy as → PNG / SVG / PDF** put the drawing in their PNG, SVG and PDF pictures when it fits the limit, and **file export** adds it to PNG, SVG and single-figure PDF files.
@@ -121,7 +122,7 @@ A PNG, SVG or single-figure PDF from ReShiki can carry the ReShiki drawing insid
 - **Include editable drawing**, below the export button on the **Export** tab, starts at the default each time the tab opens and applies to exports from the tab. Exports from the command palette follow the default. The line under it shows the default. When you change it, **Restore default** appears beside it to go back.
 - **Export pages as PDF** never includes the editable drawing, because page edges can clip parts of the drawing. **EMF for Office** does not carry it yet.
 
-The drawing inside a picture holds exactly what the picture shows: the selected objects for a copy of a selection, and the whole drawing for a file export. It has no file paths, user names, recent colors, import notes, page setup, recovery data or Undo history. Anyone who gets the picture can open that drawing in ReShiki, so leave the editable drawing out of figures you send to a journal or publish. In a PNG, the drawing is a text chunk after the image data. PNG files from older versions, which put it before the image data, still open as drawings.
+The drawing inside a picture holds exactly what the picture shows: the selected objects for a selection copy or **Export selection…**, and the whole drawing for **Export…**. It has no file paths, user names, recent colors, import notes, page setup, recovery data or Undo history. Anyone who gets the picture can open that drawing in ReShiki, so leave the editable drawing out of figures you send to a journal or publish. In a PNG, the drawing is a text chunk after the image data. PNG files from older versions, which put it before the image data, still open as drawings.
 
 A drawing larger than 2 MB compressed, usually one with large embedded photos, is not put in pictures. The status bar says so, and the file or clipboard picture is still written. Normal **Copy** keeps the editable drawing for ReShiki either way.
 

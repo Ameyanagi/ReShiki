@@ -46,8 +46,8 @@ GEMM_CRATES = ("gemm-common", "private-gemm-x86")
 EXCLUDED_MEDIA = ("docs/images/", "website/public/media/")
 DIST_ENV = {
     "macOS (Apple Silicon and Intel)": {
-        "CARGO_PROFILE_DIST_LTO": "thin",
-        "CARGO_PROFILE_DIST_CODEGEN_UNITS": "1",
+        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "symbols",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
         "MACOSX_DEPLOYMENT_TARGET": "14.0",
@@ -71,8 +71,8 @@ DIST_ENV = {
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
     },
     "Windows arm64": {
-        "CARGO_PROFILE_DIST_LTO": "fat",
-        "CARGO_PROFILE_DIST_CODEGEN_UNITS": "1",
+        "CARGO_PROFILE_DIST_LTO": "false",
+        "CARGO_PROFILE_DIST_CODEGEN_UNITS": "16",
         "CARGO_PROFILE_DIST_STRIP": "none",
         "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO": "packed",
     },

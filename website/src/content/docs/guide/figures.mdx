@@ -11,6 +11,11 @@ New documents use **JACS / ACS**. Open the combined preset and color theme butto
 
 Choose **Manage styles…** to edit fonts, label size, bond length and stroke settings with a live sample preview. The fixed footer has **Import**, **Export**, and **Save** icons. Save applies the draft; returning to Properties leaves it unapplied. Export offers a native `.reshiki-style` file or ChemDraw `.cds`. Import accepts those files plus document settings from `.cdx` and `.cdxml`; template artwork and page layout are not imported. **Scale layout with bond length** is off by default in this editor; enable it when existing geometry should resize.
 
+<Screenshot
+  src="/manual/drawing-style.webp"
+  alt="Drawing style shows a live preview, font, bond length, line width and the Import, Export and Save controls."
+/>
+
 **Crossing clearance** under **Advanced stroke settings** controls the gap where one bond passes behind another. New drawings and built-in presets use 0.8 pt. Existing files use their saved clearance, or 1.1 pt if the file omitted it.
 
 **Dimension units** remembers `pt`, `mm`, or `cm` for bond length, line width, bold width, label margin, and hash spacing. Bare numbers use the displayed unit; add a suffix to override it (`0.5 cm` and `5mm` are equivalent). Use a decimal point, without grouping separators. Label size stays in points and bond spacing stays a percentage. Switching units preserves exact stored sizes and does not edit the drawing or add Undo history. Enter validates the current draft field; Save applies the whole draft. Incomplete or invalid dimensions must be corrected before changing units or saving. A pending draft in another tab retains its original units while an entry is incomplete. The preference persists after cancelling the draft or restarting; other tools retain their labeled units.
@@ -31,20 +36,22 @@ File exports and printing include the visible canvas colors and background by de
 
 ## Add artwork
 
-| Add                                     | Where                                                                             |
-| --------------------------------------- | --------------------------------------------------------------------------------- |
-| Rectangle, ellipse, brackets            | Click to reuse the chosen style; hold or click the corner triangle for presets    |
-| Text inside a rectangle or ellipse      | Double-click and type. Centered text wraps and turns with the shape.              |
-| Line, curve                             | Tools palette                                                                     |
-| Pen path (straight and curved segments) | Tools palette → **Pen path**                                                      |
-| Chemical symbol or orbital              | Hold the toolbar button or click its corner triangle                              |
-| A picture                               | **Import → Choose file…**, or drop the file on the drawing                        |
-| Lab equipment (preview)                 | Tools palette → **Insert equipment…**. Pick a piece and size. Click to place.     |
-| Icon (reaction conditions, Tabler)      | Tools palette → **Icons**, then search or pick a category; click to place         |
-| Connect equipment                       | Drag a joint onto another; click a piece twice and drag to pull it out            |
-| Clamp and clip equipment                | Drag a clamp onto a neck or a stand's rod; **Add clips to all joints**            |
-| Move parts and liquids                  | Select a piece; drag a diamond, click a circle, or use **Properties → Equipment** |
-| Keep and share equipment pieces         | Equipment panel → **Libraries**: Import…, Export…, Link lab folder…               |
+| Add                                     | Where                                                                              |
+| --------------------------------------- | ---------------------------------------------------------------------------------- |
+| Rectangle, ellipse, brackets            | Click to reuse the chosen style; hold or click the corner triangle for presets     |
+| Text inside a rectangle or ellipse      | Double-click and type. Centered text wraps and turns with the shape.               |
+| Line, curve                             | Tools palette                                                                      |
+| Pen path (straight and curved segments) | Tools palette → **Pen path**                                                       |
+| Chemical symbol or orbital              | Hold the toolbar button or click its corner triangle                               |
+| A picture                               | **Add → ⋯ → More import options… → Choose file…**, or drop the file on the drawing |
+| Lab equipment                           | Tools palette → **Insert equipment…**. Pick a piece and size. Click to place.      |
+| Icon (reaction conditions, Tabler)      | Tools palette → **Icons**, then search or pick a category; click to place          |
+| Connect equipment                       | Drag a joint onto another; click a piece twice and drag to pull it out             |
+| Clamp and clip equipment                | Drag a clamp onto a neck or a stand's rod; **Add clips to all joints**             |
+| Move parts and liquids                  | Select a piece; drag a diamond, click a circle, or use **Properties → Equipment**  |
+| Keep and share equipment pieces         | Equipment panel → **Libraries**: Import…, Export…, Link lab folder…                |
+
+For apparatus drawings, choose **Insert equipment…** and browse **Glassware** or **Gas line**. Search covers both shelves. Choose a picture card and adjust **Volume**, **Joint** or **Outlet** where available. Click to place the piece. Turn on **Keep placing** for several copies, then press **Esc**. [Connect and adjust equipment](/developer/graphics/#place-lab-equipment).
 
 Rectangle presets include rounded, dashed, filled, and square shapes. Ellipses include outline, dashed, filled, and circle presets. Brackets include square brackets, parentheses, and braces, with both sides or either side alone.
 
@@ -52,20 +59,20 @@ With an orbital tool, **Snap to atoms** in the context row places the orbital's 
 
 With a chemical symbol, click an atom to attach a charge, radical or lone pair. Drag from the atom, or later drag the mark's handle in **Position atom marks**, to move it around the atom in 15° steps just outside the label, skipping steps that would touch a bond; a dashed orbit and dots show the positions. Hold **Option/Alt** or **Shift** to place it freely. Lone pairs always turn across the line from the atom and turn with the molecule when it is rotated or flipped; charges stay upright.
 
-Select an object to see its controls in **Properties**. **Molecular properties** shows the calculation scope and formula at the top when atoms are selected. Expand **Atom details**, **Transform**, or **Grouping & frames** when needed. A selection opens at most one section by itself; sections you open stay open. **Drawing style** remains available below the selection controls.
+Select an object to see its controls in **Properties**. **Identity** shows the formula for an ordinary molecular selection. For whole molecules or a mix of objects, expand **Atoms & bonds** for details. Selecting a bond opens **Bond appearance** directly. A selection opens at most one section by itself; sections you open stay open. **Drawing style** remains available below the selection controls.
 
 <Screenshot
   src="/manual/properties.webp"
-  alt="Molecular properties calculated for the selected cyclopentane, with the other molecule excluded."
+  alt="Properties for the selected molecule, excluding the other structure on the canvas."
 />
 
 Select artwork to change its style in **Properties**. Pictures can be resized, rotated, replaced, or sent behind the drawing. Group a picture and caption to move them together.
 
-### Identity in Nightly builds
+### Identity
 
-In Nightly builds, **Identity** puts the name, formula, molecular weight,
+**Identity** puts the name, formula, molecular weight,
 **SMILES**, **InChI**, **InChIKey** and elemental analysis first. Click a value to
-copy it. **Name it** generates a name on request for a complete supported
+copy it. **Generate** generates a name on request for a complete supported
 molecule; **Add name below** places it. Partial selections retain their fragment
 analysis. **Descriptors** holds the other calculated properties, and **Name
 options** keeps custom-name editing. See [Molecular identity](/developer/molecular-identity/).
@@ -73,11 +80,11 @@ options** keeps custom-name editing. See [Molecular identity](/developer/molecul
 ### Show properties under a molecule
 
 1. Right-click a molecule and choose **Show properties**. **Mol. Wt.** appears centered below the molecule.
-2. Choose more rows in the **Show properties** list, or click the pin beside a row in **Molecular properties**. A tick or an inked pin marks the rows shown. Choose a shown row again to hide it.
+2. Choose more rows in the **Show properties** list, or click the pin beside a row in **Identity** or **Descriptors**. A tick or an inked pin marks the rows shown. Choose a shown row again to hide it.
 
 For mass spectrometry, right-click a molecule and choose **Show formula & masses below**. It adds the **Formula**, **Mol. Wt.** and **Exact Mass** lines that are not shown yet, in one Undo step.
 
-The caption has one line per property, in the panel's order: `Formula: C6H6O`, `Mol. Wt.: 94.11`, `Exact Mass: 94.0419`, `cLogP: 1.39`, `TPSA: 20.23` and `Anal. Calcd for C6H6O: C, 76.57; H, 6.43`. **Mol. Wt.** follows **Settings → Names & checks → Molecular weight**, and **Exact Mass** has 4 decimal places. To change them for one caption, select its molecule and choose from 0 to 0.00000 in the menu beside the **Weight (g/mol)** or **Exact mass (Da)** pin in **Molecular properties**. A caption with its own decimal places saves as a version 40 `.rsk` file, which ReShiki 0.16.0 cannot open.
+The caption has one line per property, in the panel's order: `Formula: C6H6O`, `Mol. Wt.: 94.11`, `Exact Mass: 94.0419`, `cLogP: 1.39`, `TPSA: 20.23` and `Anal. Calcd for C6H6O: C, 76.57; H, 6.43`. **Mol. Wt.** follows **Settings → Names & checks → Molecular weight**, and **Exact Mass** has 4 decimal places. To change them for one caption, select its molecule and choose from 0 to 0.00000 in the menu beside the **Weight (g/mol)** or **Exact mass (Da)** pin in **Identity** or **Descriptors**. A caption with its own decimal places saves as a version 40 `.rsk` file, which ReShiki 0.16.0 cannot open.
 
 The lines update with every edit to the molecule, in the same Undo step. A salt's counter-ion is a separate molecule. Changing the caption's font, size or color keeps it up to date. Editing its text makes it ordinary text. Deleting the molecule deletes its caption.
 
@@ -105,7 +112,7 @@ Right-click an atom, bond, arrow, or selected object for editing commands and it
 
 <Screenshot
   src="/manual/context-menu.webp"
-  alt="A selection context menu with Align middle, grouping, bond and arrow commands."
+  alt="The selection menu offers Arrange & transform, Bond appearance and Reverse arrow. The submenu includes Align middle."
 />
 
 <Screenshot
@@ -129,7 +136,7 @@ At a bond crossing, select the bond's middle and choose **Properties → Crossin
 
 Select a scheme and choose **Wrap in panel** from the canvas menu. The panel sits behind it, tinted and rounded, and moves with it. **Properties** opens on the **Panel** card: type a title and press Enter, pick a fill, turn **Shadow** on if you want one, then choose **Title bar** or **In border**. **Split columns** and **Split rows** add a divider in the widest gap; each column takes its own title.
 
-To keep molecules or whole reactions in a row, column or grid, select them and choose **Lasting layout…** in **Properties → Grouping & frames**. **Properties → Layout** sets the gutter and alignment. When one item grows, its neighbors move to keep the gutters; bond lengths and reaction roles stay as drawn. **Templates → Figure layouts** has ready-made TOC, comparison and evidence layouts. Their rings and arrows are illustrations that never form a reaction; replace them with your structures. [Panel and layout details](/developer/graphics/).
+To keep molecules or whole reactions in a row, column or grid, select them and choose **Lasting layout…** in **Properties → Grouping & frames**. **Properties → Layout** sets the gutter and alignment. When one item grows, its neighbors move to keep the gutters; bond lengths and reaction roles stay as drawn. **Add → Figure layouts** has ready-made TOC, comparison and evidence layouts. Their rings and arrows are illustrations that never form a reaction; replace them with your structures. [Panel and layout details](/developer/graphics/).
 
 ## Catalytic cycles
 
@@ -140,6 +147,19 @@ Adding parts to noncircular cycles still uses the circular drop targets.
 Each step is also a reaction: the step's intermediate and reagents go to the next intermediate and its products. Open a step in **Properties → Catalytic cycle**, or right-click its arc, to **Copy step as reaction SMILES**, **Auto-map step**, **Check step balance** or **Color cycle by origin**. Colors follow the atom maps from one step into the next.
 
 **Make catalytic cycle** first shows the cycle and its order; choose **Make catalytic cycle** or press Enter to make it, or Esc to leave the drawing as it was. A cycle exported as CDXML or CDX opens in ChemDraw as arrows, text and reaction steps, and opens in ReShiki again as a cycle while the file is unchanged. [Cycle details](/developer/graphics/#draw-a-catalytic-cycle), [steps as reactions](/developer/graphics/#use-a-cycles-steps-as-reactions), [ChemDraw and back](/developer/graphics/#open-a-cycle-in-chemdraw-and-back).
+
+To calculate the steps together, select the cycle and choose **Calculate cycle…** from the right-click menu. Choose **Place energy profile** to add the linked diagram. A compatible intermediate marked or captioned **Resting state** supplies the initial energy reference. Use **Set as zero** to pick another plotted state. [Calculate a scheme](/guide/calculation-transition-states/).
+
+## Place calculation results
+
+Start with a [calculation](/guide/calculations/) or [open an output file](/guide/calculation-files/#open-an-output-file). Use the result tabs to choose what goes in the figure. For quick access to available figures, open **Add → From calculations**.
+
+- In **Orbitals**, tick orbitals for separate captioned panels or choose **Place HOMO + LUMO**. **Place MO diagram** adds the energy levels. [Compare orbitals and diagram layouts](/guide/calculation-orbitals/).
+- In **Summary**, choose **Place ESP surface**. Under **ESP controls**, choose **Fixed** for a common color scale across computed surfaces and **Place as panel** to show a separate view.
+- In **Vibrations**, [place the IR spectrum](/guide/calculation-frequencies/#put-the-ir-spectrum-in-a-figure). For imported excited states, use the [UV-Vis plot](/guide/calculation-files/#uv-vis-spectrum-from-td-dft).
+- In **Path**, place a linked energy profile or [export a path animation](/guide/sharing/#export-a-3d-model).
+
+When a placed diagram, spectrum or profile opens in **Properties**, **← Back to results** returns to the calculation. To save one figure on its own, select it and choose **Export selection…**.
 
 ## Set the page
 

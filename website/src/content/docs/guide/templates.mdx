@@ -7,7 +7,9 @@ import Screenshot from "../../../components/Screenshot.astro";
 
 ## Find a structure
 
-Open **Templates**. Pick a category or search by name, then choose a structure. Hover a thumbnail to see its name.
+Open **Add**. Pick a category or type in **Name, SMILES or template**. Hover a thumbnail to see its name, then click it to choose a template and its attachment point.
+
+To insert a separate molecule, enter a name such as `ethanol` or a SMILES string such as `CCO` and press **Enter**. The **Insert** row shows whether ReShiki will read the text as a name or as SMILES. Use **⋯ → More import options…** for a preview or other formats.
 
 Search matches names, IUPAC aliases, glycan symbols and SMILES. Searching inside an open category shows **In [category]**; choose **Search all** to search the whole library with the same query. **← Categories** and your mouse's Back and Forward buttons move between the preview, a category and the category list.
 
@@ -22,11 +24,6 @@ Search matches names, IUPAC aliases, glycan symbols and SMILES. Searching inside
 
 The library includes 202 built-in templates: rings and fused ring parents, heterocycles including 9H-purine, amino acids, nucleobases, carbohydrates, Fischer projections, nucleosides and nucleotides, steroids, macrocycles, ligands and coordination geometry frames (square planar, trigonal bipyramidal and octahedral). **Macrocycles** contains 12-crown-4, 15-crown-5, 18-crown-6, cyclen, cyclam and **Porphine (21H,23H)**. Search **porphyrin** to place a free-base porphine with equal bond lengths. **Ligands** includes bipyridine, phenanthroline, terpyridine, triphenylphosphine, dppe, acetylacetone and ethylenediamine. Search or browse these collections, then use the same placement and attachment controls as other templates.
 
-<Screenshot
-  src="/doc-images/pr-reviews/pr28-templates.png"
-  alt="The macrocycle and ligand collections as editable structures."
-/>
-
 These are the current group and template definitions. Their coverage, labels and layouts may be extended or revised in future releases. You can save your own editable copies and custom templates now.
 
 [The shortcut reference](/guide/shortcuts/) includes one editable `.rsk` file of sample groups and structures to copy into your drawings.
@@ -36,8 +33,8 @@ These are the current group and template definitions. Their coverage, labels and
 Choose **Carbohydrates** for α/β Haworth templates of D-glucose, D-galactose, D-mannose, D-ribose, D-fructose, 2-deoxy-D-ribose, D-xylose, L-fucose, L-rhamnose, GlcNAc, GalNAc and D-glucuronic acid, each also with a **ring H** variant. They contain defined stereochemistry and real atoms behind the **CH₂OH** labels. Search by sugar name, glycan symbol, `Haworth`, `alpha` or `beta`, then place the template in empty space.
 
 <Screenshot
-  src="/doc-images/haworth/carbohydrate-templates.png"
-  alt="Editable alpha and beta sugar Haworth projections beside the Carbohydrates library."
+  src="/manual/template-carbohydrates.webp"
+  alt="Haworth projections of α- and β-D-glucose beside the Carbohydrates library."
 />
 
 The ring palette also offers **Haworth 5** and **Haworth 6** outlines. Oxygen-containing scaffolds are in Carbohydrates. Blank scaffolds do not assign stereochemistry automatically.
@@ -89,7 +86,7 @@ The **Benzene** toolbar tool, six-membered **Aromatic circle** tool (including C
 ## Keep a fragment for later
 
 1. Select the structure, including any captions or arrows you want.
-2. Choose **Save selection as template**. Give it a name and collection, then **Save**.
+2. In **Add**, open **⋯** beside the search box and choose **Save selection as template…**. Give it a name and collection, then **Save**.
 3. In its preview, choose an attachment point and **Remember anchor**.
 
 <Screenshot
@@ -99,7 +96,7 @@ The **Benzene** toolbar tool, six-membered **Aromatic circle** tool (including C
 
 Use **Favorite** for quick access. Custom templates also have **Edit** for the name and collection, **Replace from selection** to swap in a revised drawing, and **Remove template**. **Undo library change** restores the last library edit. Changing the library never changes structures already in your drawing. Built-in templates can't be edited: place one and save it to make your own copy.
 
-**Export** and **Import** in Templates share a `.reshiki-templates` collection.
+Open **Add → ⋯** and choose **Export template library…** or **Import template library…** to share a `.reshiki-templates` collection.
 
 Already have the fragment on the canvas? Select it and choose **Move & attach…** above the canvas.
 

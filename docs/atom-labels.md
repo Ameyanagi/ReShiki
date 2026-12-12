@@ -1,7 +1,6 @@
 # Atom labels and owned indicators — 2026-09-20
 
-Properties → Labels & chemistry → **Atom labels & numbering…** opens the
-display controls. Choose Whole drawing or Selected atoms, then choose skeletal,
+Choose **Atom labels panel** in the command palette (**Cmd/Ctrl+K**) to open the display controls. Choose Whole drawing or Selected atoms, then choose skeletal,
 terminal, internal or all carbon labels. Implied hydrogens can be shown or hidden,
 with automatic, left, right, above or below placement on the affected atoms.
 These are display settings: changing them does not change the molecular graph
@@ -10,7 +9,7 @@ Drawing carbon/H/stereo defaults apply to newly added atoms. Hydrogen placement
 is a per-atom choice applied to the current scope.
 
 To switch a hydroxyl label between **OH** and **HO**, select its oxygen and open
-**Properties → Labels & chemistry → Atom labels & numbering…**. With
+**Atom labels panel** in the command palette. With
 **Selected atoms** as the scope, choose **Right** for OH or **Left** for HO under
 **Hydrogen position**. Restore **Automatic** to follow the surrounding bonds.
 See the [illustrated OH/HO walkthrough](https://reshiki.com/guide/labels/#change-oh-to-ho)

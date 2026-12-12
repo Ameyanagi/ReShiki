@@ -8,7 +8,7 @@ atom in the drawing.
 
 1. Select an atom of the molecule. If the drawing holds only one molecule, you
    can leave the selection empty.
-2. Open **Properties → Predict NMR…**. The results open in a floating palette at
+2. Open **Properties → Descriptors → Predict NMR…**. The results open in a floating palette at
    the right edge of the window.
 3. Choose **¹H** or **¹³C**.
 4. Click a row or a stick label to select its atom in the drawing, together
@@ -23,8 +23,7 @@ atom in the drawing.
 
 - Drag the title to move the palette. Drag the corner glyph (◢) to resize it.
 - **Dock** moves the report into the inspector, under **Predict → NMR**.
-  **Undock** returns it to the palette. Clicking the **Predict** tab also docks
-  the report.
+  **Undock** returns it to the palette. Opening **Predict** on **NMR** also docks the report.
 - In the floating palette, **−** collapses the results and **+** expands them.
 - **×** closes the report and removes its labels from the drawing.
 - Opening, moving or docking the report never changes the zoom or the view.
@@ -45,7 +44,7 @@ atom in the drawing.
   supported shell pools a wide spread of reference shifts. The value stays in
   the table, plot and labels; the note also appears in copied and exported data.
 - Details also shows the method, data version, conditions, limitations and
-  data credit, and offers **Hide plot** / **Show plot**. In the floating
+  data credit. **Plot** beside **Show labels** toggles the plot. In the floating
   palette it adds **Reset position** and the **−** / **+** size buttons.
 - The footer names the nucleus and the solvent, for example
   `¹H · grouped per atom · CDCl₃`.

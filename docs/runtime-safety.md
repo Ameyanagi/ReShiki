@@ -190,6 +190,8 @@ InChI and geometry workers it starts keep their own limits.
 
 ### Containment
 
+These limits apply to the standalone server. [Live attachment](agent-api.md#attaching-to-the-open-window) uses a local socket on macOS or Linux and the open window’s limits. It requires a window launched with `RESHIKI_ATTACH=1` and a grant for the current connection before sharing tabs. The window offers read or edit access and can revoke each tab separately. File tools are unavailable through this connection.
+
 - **Transport.** `reshiki --mcp` serves only the standard input and output
   of the client that started it. It opens no listener and makes no network
   requests. Stdout carries MCP messages only. Stderr carries a bounded log

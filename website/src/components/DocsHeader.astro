@@ -4,18 +4,54 @@ import ThemeSelect from "@astrojs/starlight/components/ThemeSelect.astro";
 import SocialIcons from "@astrojs/starlight/components/SocialIcons.astro";
 const current = Astro.url.pathname;
 const isHome = current === "/";
+const links = [
+  ["/guide/first-molecule/", "User guide", ""],
+  ["/guide/calculations/", "Calculations", ""],
+  ["/guide/assistant/", "Assistant", "wide"],
+  ["/developer/development/", "Developer", "wide"],
+  ["/guide/install/", "Download", "download"],
+];
 ---
 
 <div class:list={["docs-header", { "home-header": isHome }]}>
-  <a class="wordmark" href="/" aria-label="ReShiki home"><span class="brand-mark" aria-hidden="true"></span>ReShiki{!isHome && <span class="guide-label"> / guide</span>}</a>
+  <a class="wordmark" href="/" aria-label="ReShiki home"><span class="brand-mark" aria-hidden="true"></span>ReShiki{current.startsWith("/guide/") && <span class="guide-label"> / guide</span>}</a>
   <nav aria-label="Main navigation">
-    <a href="/guide/first-molecule/" aria-current={current.startsWith("/guide/") && !current.includes("assistant") ? "true" : undefined}>User guide</a>
-    <a href="/guide/assistant/" aria-current={current.includes("/assistant/") ? "true" : undefined}>Assistant</a>
-    <a class="wide" href="/developer/development/" aria-current={current.startsWith("/developer/") ? "true" : undefined}>Developer</a>
-    <a class="wide" href="/guide/install/">Download</a>
+    {links.map(([href, name, group]) => (
+      <a class={group} href={href} aria-current={current === href ? "page" : undefined}>{name}</a>
+    ))}
+    {isHome && <details class="compact">
+      <summary><span class="more">More</span><span class="guides">Guides</span></summary>
+      <div>
+        <a class="download-copy" href="/guide/install/">Download ReShiki</a>
+        <a class="primary-copy" href="/guide/first-molecule/">Draw a molecule</a>
+        <a href="/guide/reactions/">Draw a reaction</a>
+        <a class="primary-copy" href="/guide/calculations/">Calculate with xTB</a>
+        <a href="/guide/calculation-mlip/">Try OrbMol</a>
+        <a href="/guide/sharing/">Export a figure</a>
+        <a href="/guide/assistant/">Assistant</a>
+        <a href="/developer/development/">Developer docs</a>
+      </div>
+    </details>}
   </nav>
   <div class="tools"><Search /><div class="social"><SocialIcons /></div><ThemeSelect /></div>
 </div>
+
+<script>
+  const guides = document.querySelector<HTMLDetailsElement>(".home-header details");
+  if (guides) {
+    document.addEventListener("keydown", (event) => {
+      if (guides.open && event.key === "Escape") {
+        guides.open = false;
+        guides.querySelector("summary")?.focus();
+      }
+    });
+    document.addEventListener("click", (event) => {
+      if (guides.open && event.target instanceof Element && (!guides.contains(event.target) || event.target.closest("a"))) {
+        guides.open = false;
+      }
+    });
+  }
+</script>
 
 <style>
   .docs-header { display: flex; align-items: center; gap: 2rem; height: 100%; }
@@ -30,7 +66,21 @@ const isHome = current === "/";
   nav a:hover, nav a[aria-current] { color: var(--sl-color-text-accent); }
   .tools { margin-left: auto; gap: 1rem; }
   .social { gap: .75rem; padding-left: .5rem; }
-  @media (max-width: 74rem) { nav .wide, .guide-label { display: none; } }
+  .compact { display: none; position: relative; }
+  .compact .guides, .compact .primary-copy, .compact .download-copy { display: none; }
+  .compact summary::-webkit-details-marker { display: none; }
+  .compact summary::after { content: ""; display: inline-block; width: .42rem; height: .42rem; margin: 0 .15rem .16rem .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  .compact[open] summary::after { transform: rotate(225deg); margin-bottom: -.05rem; }
+  .compact summary { list-style: none; cursor: pointer; line-height: 2.75rem; font-size: .85rem; font-weight: 600; }
+  .compact div { display: grid; position: absolute; top: 100%; right: -1.5rem; min-width: 12rem; max-height: calc(100dvh - var(--sl-nav-height) - 1rem); overflow-y: auto; padding: .5rem 1rem; background: var(--sl-color-bg-nav); border: 1px solid var(--sl-color-hairline); border-radius: .5rem; box-shadow: 0 .5rem 1.4rem #0002; }
+  @media (max-width: 80rem) { nav .wide, .guide-label { display: none; } .compact { display: block; } }
+  @media (max-width: 67rem) { .social { display: none; } .docs-header { gap: 1rem; } }
   @media (max-width: 50rem) { .docs-header { gap: .8rem; } .tools { gap: .3rem; } .social { display: none; } nav { gap: .8rem; } }
-  @media (max-width: 36rem) { nav { display: none; } .wordmark { font-size: 1.3rem; } }
+  @media (max-width: 42rem) { .compact .more { display: none; } .compact .guides, .compact .primary-copy { display: inline-flex; } nav .download { color: var(--sl-color-text-accent); text-decoration: underline; text-underline-offset: .2em; padding-inline: .4rem; } nav > a:not(.download) { display: none; } .wordmark { font-size: 1.25rem; } }
+  @media (max-width: 32rem) { .compact .download-copy { display: inline-flex; } .home-header .download { display: none; } .compact div { right: auto; left: -3rem; } }
+  @media (max-width: 26rem) { .brand-mark { display: none; } .docs-header { gap: .5rem; } }
+  /* The mobile drawer already includes a theme selector on guide pages. */
+  @media (width < 50rem) {
+    :global([data-has-sidebar]) .tools :global(starlight-theme-select) { display: none; }
+  }
 </style>

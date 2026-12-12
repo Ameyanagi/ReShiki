@@ -7,16 +7,24 @@ import Screenshot from "../../../components/Screenshot.astro";
 
 ## Select what to change
 
-| Task                   | Gesture                           |
-| ---------------------- | --------------------------------- |
-| Select a molecule      | Double-click an atom              |
-| Select a bond          | Click its middle with **Select**  |
-| Select a region        | Drag with **Select** or **Lasso** |
-| Add / toggle an object | **Shift-click**                   |
-| Remove a region        | **Alt-drag** around it            |
-| Select everything      | **⌘/Ctrl+A**                      |
+| Task                   | Gesture                                       |
+| ---------------------- | --------------------------------------------- |
+| Select a molecule      | Double-click an atom                          |
+| Add another molecule   | **Shift-double-click** its atom, bond or ring |
+| Select a bond          | Click its middle with **Select**              |
+| Select a region        | Drag with **Select** or **Lasso**             |
+| Add / toggle an object | **Shift-click**                               |
+| Remove a region        | **Alt-drag** around it                        |
+| Select everything      | **⌘/Ctrl+A**                                  |
 
-Drag a selected object or start in blank space inside its selection box to move it. Drag a corner handle to resize proportionally. Drag a side handle to change only width or height; labels and stroke widths keep their sizes. Use the top handle to rotate freely; **Shift** snaps rotation to 15°. While you drag, the pointer shows the angle and the step keys. Without the mouse, **Option/Alt+←/→** rotates the selection by 1° and **Option/Alt+↑/↓** by 15°; plain arrow keys still move it.
+<Screenshot
+  src="/manual/workspace.webp"
+  alt="Ethyl acetate selected in a reaction scheme. Properties shows the formula C₄H₈O₂ for the selected molecule."
+/>
+
+A mixed selection outlines each group, arrow or graphic in teal. To select a framed IR or UV-Vis spectrum, click inside its frame. Dragging in empty space inside an unselected spectrum starts a selection region.
+
+Drag a selected object or start in blank space inside its selection box to move it. Drag a corner handle to resize proportionally. Drag a side handle to change only width or height; labels and stroke widths keep their sizes. Use the top handle to rotate freely; **Shift** snaps rotation to 15°. While you drag, the pointer shows the angle and the step keys. Without the mouse, **Option/Alt+←/→** rotates the selection by 1° and **Option/Alt+↑/↓** by 15°; with [keyboard drawing](/guide/shortcuts/) off (**F8**), plain arrow keys move it.
 
 Moving a bonded endpoint or collapsed group follows the configured bond length and angle grid. Hold **Option/Alt** to move freely. Whole molecules move without changing their internal geometry. Whole objects snap their edges, centers and gaps to other objects on screen, and thin magenta smart guides show each match; **Option/Alt** also moves without guides, and **View → Smart guides** turns them off.
 
@@ -26,10 +34,10 @@ Hold **⌘/Ctrl** while dragging a selection to drop a copy and leave the origin
 
 Select the atoms, choose the **3D tilt** tool on the left, and drag. Vertical movement rotates around X; horizontal movement rotates around Y. Hold **Shift** for 15° increments. Release to commit one Undo step; **Escape** cancels the preview. Labels remain upright, and aromatic circles follow the ring.
 
-Right-click a selection → **3D tilt** also offers X/Y step commands. A molecule shown only as a 3D model turns its model instead, and its hidden 2D drawing stays as it is (see [Show a molecule as a 3D model](#show-a-molecule-as-a-3d-model)). The top controls offer **Front bonds** for depth emphasis and **Done** to return to selection. Tilt changes drawing perspective, not chemical stereochemistry.
+Right-click a selection → **3D tilt** also offers X/Y step commands. For an exact angle, expand **Properties → Transform → More**, set **Tilt X** or **Tilt Y**, then choose **Apply**. A molecule shown only as a 3D model turns its model instead, and its hidden 2D drawing stays as it is (see [Show a molecule as a 3D model](#show-a-molecule-as-a-3d-model)). The top controls offer **Front bonds** for depth emphasis and **Done** to return to selection. Tilt changes drawing perspective, not chemical stereochemistry.
 
 <Screenshot
-  src="/doc-images/pr17/tilt-tool.png"
+  src="/manual/tilt-tool.webp"
   alt="The tilt tool and top controls with a projected ring selected."
 />
 
@@ -45,21 +53,23 @@ In desktop builds, open **3D model ▾** in the row above the canvas (or **⋯**
 
 **Force-field 3D model (MMFF94s)…** (**⌘/Ctrl+Shift+D**), called **3D optimize…** in builds without xTB, builds a 3D shape for one molecule and shows a preview before you apply it. The largest molecule it accepts depends on free memory, from about 128 to 640 atoms.
 
-The preview's **Chemistry checks** start at **Strict**, which checks valences and the drawn chemistry first. Metal complexes and atoms with unusual bond counts, such as a crown ether holding K⁺, fail those checks. The preview then shows why and waits. Choose **Relaxed** to optimize the molecule as drawn: bond counts are taken as drawn, no hydrogens are added beyond those the drawing shows, and bonds drawn with the **Dative** tool become coordination bonds. Molecules with metals use **UFF**, because MMFF has no metal parameters. A relaxed preview is labeled **Relaxed: chemistry not validated** and lists each check it skipped and each approximation, such as the UFF atom type chosen for each metal. Treat the shape as a starting point: like RDKit's UFF, it can bend the trans ligands of a square-planar complex such as cisplatin, and it makes K⁺–O contacts short. Haptic bonds, such as ferrocene's cyclopentadienyl rings, and query atoms are not supported yet.
+The preview's **Chemistry checks** start at **Strict**, which checks valences and the drawn chemistry first. Metal complexes and atoms with unusual bond counts, such as a crown ether holding K⁺, fail those checks. The preview then shows why and waits. Choose **Relaxed** to optimize the molecule as drawn: bond counts are taken as drawn, no hydrogens are added beyond those the drawing shows, and bonds drawn with the **Dative** tool become coordination bonds. Molecules with metals use **UFF**, because MMFF has no metal parameters. A relaxed preview is labeled **Relaxed: chemistry not validated** and lists each check it skipped and each approximation, such as the UFF atom type chosen for each metal. Treat the shape as a starting point: like RDKit's UFF, it can bend the trans ligands of a square-planar complex such as cisplatin, and it makes K⁺–O contacts short. The force-field preview cannot handle haptic bonds or query atoms. For supported Cp/Cp\* diruthenium hydrides, [start a calculation directly from the drawing](/guide/calculations/#metal-complexes-and-bridging-hydrides).
 
 ### Show a molecule as a 3D model
 
-Select a whole molecule and right-click it and choose **Show as**, or open **Properties → Structure**, below **Molecular properties** and **Labels & chemistry**:
+Select a whole molecule. Right-click and choose **Show as**, or open **Properties → Structure**.
 
 - **3D** replaces the drawing with a 3D model, ball & stick unless you pick another style.
 - **Both** puts the model beside the drawing.
 - **2D** shows the drawing again.
 
-The first switch generates the model with the same method as the force-field preview (ETKDG, then MMFF94s); later switches reuse it. When the model appears, the atoms move from the drawing into 3D and the hydrogens grow out of their atoms. Each switch is one Undo step. The chemistry, atom IDs and your 2D layout stay intact.
+The first switch builds a model, normally with ETKDG and MMFF94s. Later switches reuse it. ReShiki may use UFF when MMFF94s lacks parameters, or start a radical from its closed-shell parent and remove the extra hydrogens. On desktop, models that need further refinement can run GFN2-xTB or g-xTB automatically. Check the notes for the method used. **Cancel** stops refinement. If the build fails, look for the marked atom or use **Properties → Structure → Open a 3D file…** to supply coordinates.
+
+When the model appears, the atoms move from the drawing into 3D and the hydrogens grow out of their atoms. Each switch is one Undo step. The chemistry, atom IDs and your 2D layout stay intact.
 
 In **Both**, click the model to select its view separately from the drawing. Drag an unselected model directly, or drag the outline of a selected model, to place it on the page. Use a corner handle to resize it or arrow keys to nudge it. The 2D atoms and calculation results stay linked. Orbital surfaces and panels follow the view. **Delete** hides the selected view and keeps the model available to show again. The saved drawing retains the placement while **Both** is displayed.
 
-Editing the molecule's chemistry keeps the arranged model and shows **Structure changed · Update model** above the selected model and in **Properties → Structure**. Choose **Update model** to generate a conformer for the edited structure. Moving the 2D atoms or changing their appearance does not require an update. Generation runs in the background, keeps the view, frame and appearance, and commits one Undo step when it succeeds. Press **Escape** to cancel; cancellation, failure or another edit leaves the previous model in place. ReShiki never replaces a conformer automatically.
+Editing the chemistry keeps a generated model in place. Choose **Update model** to generate a fresh conformer. For a model with a calculation you can rerun, the **Outdated** notice offers **Recalculate (rebuilds the 3D model)**. Moving the 2D atoms or changing their appearance does not require an update. Generation runs in the background, keeps the view, frame and appearance, and commits one Undo step when it succeeds. Press **Escape** to cancel; cancellation, failure or another edit leaves the previous model in place. ReShiki never replaces a conformer automatically.
 
 Splitting or joining structures keeps each arranged model and its surviving atom links. **Update model** replaces every model linked to the updated molecule with one model, keeping the selected model's view settings and combining their saved **Original drawing** layouts. Updating or regenerating requires one connected source structure. If a split leaves the source disconnected, generation reports that limit and keeps the previous model.
 
@@ -78,9 +88,9 @@ When ReShiki projects molecular coordinates, **Bond length** in the document’s
 
 When the source chemistry has changed, **From the 3D view** is unavailable and shows **Update the model first**. **Original drawing** remains available.
 
-While the model is shown, **Properties → 3D model** changes how it looks:
+While the model is shown, **Properties → 3D model controls…** changes how it looks:
 
-- **Style:** **Ball & stick**, **Stick** (tubes joined with clean mitered joints), **Wireframe** or **Space-filling**.
+- **Style:** **Ball & stick**, **Stick** (tubes joined with clean mitered joints), **Wireframe** or **Space-filling**. A [crystal structure](/developer/crystal-structures/) with thermal displacement data can also show ellipsoids.
 - **Look:** **Flat · journal**, with thin outlines (a soft light rim on a dark canvas), or **Glossy · slides**.
 - **Hydrogens:** **All**, **Polar** (on N, O and S) or **None**.
 - **Atom labels:** **None** (the default), **Heteroatoms** (elements other than carbon and hydrogen) or **All**. Only visible atoms receive labels.
@@ -95,9 +105,11 @@ Each change, including one slider drag, is one Undo step.
 
 Models newly imported from crystal and XYZ files keep their imported geometry, including plain XYZ models without a cell or site labels. They do not show the changed-structure message, **Update model** or **Regenerate conformer**; their appearance controls remain available.
 
+For a plain XYZ file, adding, removing or changing an ordinary bond between imported atoms keeps the coordinates. A wedge or hash, or a bond to an outside atom, removes the model. If the imported model contains several fragments, such as an ion pair, calculations use the entire model. [Open multi-frame files](/guide/calculation-files/#open-a-file-with-several-frames).
+
 Older saved `.rsk` drawings can lack both a chemistry fingerprint and import provenance. ReShiki uses their current chemistry as a baseline and permits **Update model** and **Regenerate conformer**, unless a unit cell or file atom sites identify imported geometry. A plain XYZ model saved without those markers is indistinguishable from a generated model. Regeneration can replace its original coordinates, but happens only as an explicit action that can be undone. Reopen the original XYZ file to retain its import provenance.
 
-A `.rsk` file keeps the model. PNG, SVG and PDF show it as vector shapes. MOL, CDX/CDXML and SMILES contain the 2D structure only. Files saved by this version need this version or later to open.
+A `.rsk` file keeps the editable model. SVG and PDF show a vector picture and PNG shows a raster picture. Use [GLB or STL](/guide/sharing/#export-a-3d-model) to share the geometry, or [place orbital panels](/guide/calculation-orbitals/#place-it-in-the-drawing) alongside the model.
 
 ## Keep related objects together
 
@@ -137,17 +149,12 @@ To recolor matching atoms together, choose **Atoms…**, select an element and c
 
 <Screenshot
   src="/manual/color-scope.webp"
-  alt="Color scope lets you choose all objects, text, or bonds."
+  alt="The color popover with Apply to set to All selected, plus Strong and Tint swatches."
 />
 
 For a filled ring, select its complete cycle, choose **Ring interiors**, then a color. The crossed-out swatch at the start of the Tint row clears it. The fill follows the ring during movement, resizing, copying and deletion; it is retained in native files, figures and supported editable exchange. **Fill effect** below the swatches makes it a **Gradient** from the paper color at the middle, **Opacity** (half opacity), a **Soft glow** around the ring or a **Disc** behind it. With **Highlights** chosen, **Highlight style** paints every highlight in the drawing **Flat**, as a **Soft glow** or as a **Disc** behind each atom.
 
 A selected shape has more fills in **Properties**: a **Linear** or **Radial** **Gradient** with a **From** color (**Paper**, the canvas color, at first), and **Opacity (%)**, which controls how much of the drawing shows through the fill. A gradient rectangle sent to the back makes a page or panel background. See [editable graphics](https://github.com/Ameyanagi/ReShiki/blob/main/docs/graphics.md#gradients-and-opacity).
-
-<Screenshot
-  src="/doc-images/pr-reviews/pr27-ring-fills.png"
-  alt="Colored ring interiors remain attached to the ring through transformations and export."
-/>
 
 ## Join fragments
 
@@ -174,9 +181,9 @@ In keyboard drawing, mark the donor with **[**, move to the metal and press **}*
 
 To show the contact as a wedge or hash, choose **Solid wedge** or **Hashed wedge** under **Properties → Bond appearance → Style**. **Properties → Crossings & direction → Reverse projection tip** narrows the wedge at the other end. Click a plain dative bond again with the **Dative** tool to reverse it: donor and acceptor swap, the same as **Properties → Crossings & direction → Reverse bonds**.
 
-**Help** (**?**, **F1** or **Cmd/Ctrl+Shift+/**) searches every shortcut by action, key or description and previews atom and bond keys with a before/after drawing. Selecting a row only shows it. A row marked **Run ↩** is also a command: press **Enter** or choose **Run** to run it. **Help → Open shortcut examples** opens an editable drawing in a **Shortcut examples** tab in the current window. Opening it again switches to an unchanged examples tab. **Save** asks for a location for your own copy.
+**Help** (**F1**, **Cmd/Ctrl+Shift+/** or **?** away from atoms and bonds) searches every shortcut by action, key or description and previews atom and bond keys with a before/after drawing. Selecting a row only shows it. A row marked **Run ↩** is also a command: press **Enter** or choose **Run** to run it. **Examples** in the shortcut palette opens an editable drawing in a **Shortcut examples** tab in the current window. Opening it again switches to an unchanged examples tab. **Save** asks for a location for your own copy.
 
-Choose **Search…** in the header, or press **Cmd/Ctrl+K**, **Cmd/Ctrl+Shift+P** or **:** for the **command palette**: type part of a command, such as **benzene**, **double bond**, **nmr** or **:w**, and press **Enter** to run it on the selection or the pointed atom or bond. Shortcuts with Cmd/Ctrl also work from text fields; **:** types a colon there. Dialogs keep their own keyboard input. Each row shows its shortcut. Press **Tab** / **Shift+Tab** (or click a chip) to show one category, such as **Bond** or **Insert**, and **Page Up/Page Down** to move a screenful.
+Choose the search icon in the header, or press **Cmd/Ctrl+K**, **Cmd/Ctrl+Shift+P** or **:** for the **command palette**: type part of a command, such as **benzene**, **double bond**, **nmr** or **:w**, and press **Enter** to run it on the selection or the pointed atom or bond. Shortcuts with Cmd/Ctrl also work from text fields; **:** types a colon there. Dialogs keep their own keyboard input. Each row shows its shortcut. Press **Tab** / **Shift+Tab** (or click a chip) to show one category, such as **Edit** or **Insert**, and **Page Up/Page Down** to move a screenful.
 
 [Open the complete shortcut reference and editable examples](/guide/shortcuts/).
 
