@@ -216,9 +216,10 @@ metal cluster retain its bonds on an oxide support.
 
 Studio excludes neutral atoms in molecular groups such as water or CO
 from the anion count. It identifies water by two distinct hydrogen
-neighbors on oxygen. A single O–H bond still allows the oxygen to count
-toward metal coordination in a hydroxide such as Mg(OH)₂. Oxygen in
-carbonate and nitrate groups also counts, even in files without charge
+neighbors on oxygen and excludes both oxygens of an O–O–H adsorbate.
+A lone O–H bond in a hydroxide such as Mg(OH)₂ or an O–O bond in a
+peroxide salt still lets oxygen count toward metal coordination.
+Carbonate and nitrate oxygens also count, even in files without charge
 labels. Check inferred bonds at defects and densely covered surfaces,
 where local coordination can be ambiguous.
 

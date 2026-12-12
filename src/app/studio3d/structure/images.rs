@@ -352,8 +352,19 @@ impl Structure {
         let mut molecular = HashSet::new();
         for (&i, neighbors) in &light_neighbors {
             match element(&i) {
-                Some("O") if neighbors.iter().filter(|j| element(j) == Some("H")).count() >= 2 => {
-                    molecular.insert(i);
+                Some("O") => {
+                    let hydrogens = neighbors.iter().filter(|j| element(j) == Some("H")).count();
+                    let mut oxygens = neighbors
+                        .iter()
+                        .filter(|j| element(j) == Some("O"))
+                        .peekable();
+                    // Exclude both ends of O–O–H, even when only the
+                    // unprotonated end contacts the surface. An O–O
+                    // bond alone can also belong to a peroxide salt.
+                    if hydrogens >= 2 || (hydrogens == 1 && oxygens.peek().is_some()) {
+                        molecular.insert(i);
+                        molecular.extend(oxygens);
+                    }
                 }
                 Some(center @ ("C" | "N")) => {
                     molecular.insert(i);

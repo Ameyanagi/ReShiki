@@ -301,19 +301,71 @@ fn a_single_nickel_layer_with_co_keeps_its_in_plane_neighbors() {
     assert_eq!(nickel_bonds.count(), 12);
 }
 
+fn auto_bond_and_reimport(mut structure: Structure) -> [Structure; 2] {
+    let text = super::super::input::write_extxyz(&structure);
+    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+    let mut imported = Structure::from_document_model(&doc, 0).unwrap();
+    imported.restore_imported_metal_contacts();
+    structure.detect_bonds();
+    structure.store_periodic_bonds();
+    [structure, imported]
+}
+
+#[test]
+fn bridge_and_hollow_ooh_keep_the_platinum_network() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    for (site, height, expected) in [
+        (AdsorbateSite::Bridge, 1.5, 2),
+        (AdsorbateSite::Hollow, 1.3, 3),
+    ] {
+        let mut slab = Structure::empty();
+        slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+        slab.add_atom("Pt", [0.; 3], None);
+        slab.detect_bonds();
+        slab.place_adsorbate_on_slab(site, AdsorbateKind::Ooh, height, 0.)
+            .unwrap();
+        assert_eq!(
+            slab.bonded_images()
+                .filter(|(b, _)| b.connects(0, 1))
+                .count(),
+            expected
+        );
+        for s in auto_bond_and_reimport(slab) {
+            let pt = |i: usize| s.atoms[i].element == "Pt";
+            assert_eq!(
+                s.bonded_images()
+                    .filter(|(b, _)| pt(b.a) && pt(b.b))
+                    .count(),
+                3,
+                "{site:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn peroxide_without_hydrogen_still_coordinates_lithium() {
+    // One peroxide between two Li layers. The in-plane repeat is short
+    // enough to create Li self-image bonds if the O–O pair is ignored.
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(3., 3., 16., 90., 90., 120.);
+    for sign in [-1., 1.] {
+        slab.add_atom("Li", [0., 0., 8. + sign * 2.65], None);
+        slab.add_atom("O", [0., 0., 8. + sign * 0.75], None);
+    }
+    for s in auto_bond_and_reimport(slab) {
+        assert_eq!(s.total_bond_count(), 3);
+        assert!(s.bonded_images().all(|(b, _)| b.a != b.b));
+    }
+}
+
 #[test]
 fn solvent_does_not_remove_platinum_contacts_on_import_or_auto_bond() {
     use super::super::structure::SolventKind;
     let mut s = Structure::preset(Preset::Pt111Slab);
     s.add_vacuum_slab(2, 22.).unwrap();
     assert_eq!(s.pack_solvent(SolventKind::Water, 12).unwrap(), 12);
-    let text = super::super::input::write_extxyz(&s);
-    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
-    let mut imported = Structure::from_document_model(&doc, 0).unwrap();
-    imported.restore_imported_metal_contacts();
-    s.detect_bonds();
-    s.store_periodic_bonds();
-    for slab in [s, imported] {
+    for slab in auto_bond_and_reimport(s) {
         let pt = |i: usize| slab.atoms[i].element == "Pt";
         assert_eq!(
             slab.bonded_images()
@@ -350,13 +402,7 @@ fn neutral_carbonate_and_nitrate_oxygens_coordinate_the_metal() {
                 }
             }
         }
-        let text = super::super::input::write_extxyz(&crystal);
-        let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
-        let mut imported = Structure::from_document_model(&doc, 0).unwrap();
-        imported.restore_imported_metal_contacts();
-        crystal.detect_bonds();
-        crystal.store_periodic_bonds();
-        for s in [crystal, imported] {
+        for s in auto_bond_and_reimport(crystal) {
             let mut contacts = 0;
             for (b, _) in s.bonded_images() {
                 let (left, right) = (&s.atoms[b.a].element, &s.atoms[b.b].element);
@@ -384,13 +430,7 @@ fn uncharged_hydroxide_keeps_oxygen_coordination_on_import_and_auto_bond() {
             s.add_atom(element, xyz, None);
         }
     }
-    let text = super::super::input::write_extxyz(&s);
-    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
-    let mut imported = Structure::from_document_model(&doc, 0).unwrap();
-    imported.restore_imported_metal_contacts();
-    s.detect_bonds();
-    s.store_periodic_bonds();
-    for crystal in [s, imported] {
+    for crystal in auto_bond_and_reimport(s) {
         let mut mg_o = 0;
         let mut o_h = 0;
         for (b, _) in crystal.bonded_images() {
@@ -442,13 +482,7 @@ fn uncharged_li2o_has_no_metal_contacts_after_import_or_auto_bond() {
             None,
         );
     }
-    let text = super::super::input::write_extxyz(&slab);
-    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
-    let mut imported = Structure::from_document_model(&doc, 0).unwrap();
-    imported.restore_imported_metal_contacts();
-    slab.detect_bonds();
-    slab.store_periodic_bonds();
-    for s in [slab, imported] {
+    for s in auto_bond_and_reimport(slab) {
         assert_eq!(s.total_bond_count(), 6);
         assert!(
             s.bonded_images()
