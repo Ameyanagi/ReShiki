@@ -36,13 +36,14 @@ async fn mesh_completion(work: Task<Message>) -> Message {
 }
 
 #[test]
-fn studio_preserves_cube_fields_until_geometry_changes_and_undo_restores_them() {
+fn studio_preserves_cube_fields_until_geometry_or_charge_changes_and_undo_restores_them() {
     use crate::app::studio3d::Action as Studio;
 
     let data = synthetic(|x, y, z| 1. - (x * x + y * y + z * z));
     let cube = prepare(Path::new("sample.scfp.cube"), &data).unwrap();
     for edit in [
         Studio::NudgeSelected([0.2, 0., 0.]),
+        Studio::SetAtomCharge(-1),
         Studio::SetPeriodic(true),
     ] {
         let (mut app, _) = App::new();

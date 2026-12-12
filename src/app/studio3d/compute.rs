@@ -4,12 +4,13 @@
 //! coordinates, cells, forces), auto-selected UMA task (OMol / OMat / OC20),
 //! and a dual-axis Energy/Fmax vector convergence chart.
 mod constrained;
+pub(super) use constrained::run_constrained_opt_cancellable;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use constrained::run_relax_after_edit as run_relax_after_edit_cancellable;
 #[cfg(target_arch = "wasm32")]
 pub(super) use constrained::run_relax_after_edit as run_relax_after_edit_wasm;
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use constrained::{run_constrained_opt_cancellable, run_relaxed_scan_cancellable};
+pub(super) use constrained::run_relaxed_scan_cancellable;
 
 use super::structure::{Lattice, Structure, add3, element_info, len3, scale3, sub3};
 use iced::mouse;
@@ -502,6 +503,27 @@ impl ComputeConfig {
         }
     }
 
+    pub(super) fn unavailability_for_structure(
+        &self,
+        structure: &Structure,
+        force_local: bool,
+    ) -> Option<&'static str> {
+        let periodic = structure.cell.is_some();
+        if has_frozen_internal(structure) && self.task != ComputeTask::SinglePoint {
+            if self.task != ComputeTask::GeometryOpt {
+                return Some(CONSTRAINT_TASK_ERROR);
+            }
+            if !force_local && self.worker_is_available() {
+                return Some(WORKER_CONSTRAINT_ERROR);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if force_local || !self.native_engine_ready(periodic) {
+                return Some(BROWSER_CONSTRAINT_ERROR);
+            }
+        }
+        self.unavailability_reason(periodic, force_local)
+    }
+
     pub(super) fn unavailability_reason(
         &self,
         is_periodic: bool,
@@ -587,6 +609,19 @@ impl ComputeConfig {
         }
     }
 }
+
+pub(super) fn has_frozen_internal(structure: &Structure) -> bool {
+    structure
+        .constraints
+        .iter()
+        .any(|constraint| constraint.scan.is_none())
+}
+
+const CONSTRAINT_TASK_ERROR: &str =
+    "Frozen internal coordinates require Optimize atoms or a relaxed scan.";
+const WORKER_CONSTRAINT_ERROR: &str = "External workers cannot hold frozen internal coordinates. Use Local Preview or a built-in engine.";
+#[cfg(target_arch = "wasm32")]
+const BROWSER_CONSTRAINT_ERROR: &str = "Browser Local Preview cannot hold frozen internal coordinates. Use Force Field for molecules, Clean, or the desktop app.";
 
 /// Complete immutable snapshot of one optimization step (coordinates + cell + forces + scalars).
 #[derive(Debug, Clone)]
@@ -745,15 +780,6 @@ pub(super) fn resolve_worker_exe(cmd: &str) -> Option<(String, Vec<String>)> {
     exists.then(|| (exe, parts.get(1..).unwrap_or(&[]).to_vec()))
 }
 
-/// Execute a configured `reshiki.mlip.v1` JSONL stdio worker subprocess.
-#[cfg(all(test, unix))]
-pub(super) fn try_run_stdio_worker(
-    original: &Structure,
-    config: &ComputeConfig,
-) -> Result<ComputeResult, String> {
-    try_run_stdio_worker_cancellable(original, config, None)
-}
-
 /// Execute a configured `reshiki.mlip.v1` JSONL stdio worker subprocess with cooperative
 /// cancellation (terminates the child process immediately on cancel) and a 120 s timeout.
 #[cfg(not(target_arch = "wasm32"))]
@@ -768,6 +794,9 @@ pub(super) fn try_run_stdio_worker_cancellable(
     use std::time::{Duration, Instant};
 
     original.validate_elements()?;
+    if config.task != ComputeTask::SinglePoint && has_frozen_internal(original) {
+        return Err(WORKER_CONSTRAINT_ERROR.into());
+    }
 
     let Some((exe, args)) = resolve_worker_exe(&config.worker_cmd) else {
         let head = split_command_args(&config.worker_cmd)
@@ -848,7 +877,15 @@ pub(super) fn try_run_stdio_worker_cancellable(
         return Err(format!("Worker exited with {status}: {}", err.trim()));
     }
 
-    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    parse_worker_output(original, config, &String::from_utf8_lossy(&stdout_bytes))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn parse_worker_output(
+    original: &Structure,
+    config: &ComputeConfig,
+    stdout: &str,
+) -> Result<ComputeResult, String> {
     let mut parsed_frames: Vec<MlipWorkerFrame> = Vec::new();
     for (line_idx, line) in stdout.lines().enumerate() {
         let trimmed = line.trim();
@@ -924,9 +961,17 @@ pub(super) fn try_run_stdio_worker_cancellable(
         // Exclude frozen atoms from forces and Fmax, consistent with the local relaxer.
         let mut forces = Vec::with_capacity(n_atoms);
         let mut fmax = 0.0_f64;
-        for (i, f) in wf.forces_ev_per_angstrom.into_iter().enumerate() {
-            let is_frozen = original.atoms.get(i).is_some_and(|a| a.frozen);
-            let active_f = if is_frozen { [0.0, 0.0, 0.0] } else { f };
+        for ((atom, &position), f) in original
+            .atoms
+            .iter()
+            .zip(&coords)
+            .zip(wf.forces_ev_per_angstrom)
+        {
+            if atom.frozen && config.task == ComputeTask::GeometryOpt {
+                check_frozen_position(atom.xyz, position)
+                    .map_err(|message| format!("Frame {frame_idx}: {message}"))?;
+            }
+            let active_f = if atom.frozen { [0.0; 3] } else { f };
             fmax = fmax.max(len3(active_f));
             forces.push(active_f);
         }
@@ -1262,6 +1307,14 @@ fn validate_clean_result(
     validate_clean_frame(original, final_f, max_jump_ang)
 }
 
+fn check_frozen_position(original: [f64; 3], xyz: [f64; 3]) -> Result<(), String> {
+    let drift = len3(sub3(xyz, original));
+    if drift > 1e-3 {
+        return Err(format!("frozen atom drifted by {drift:.4} Å"));
+    }
+    Ok(())
+}
+
 fn validate_clean_frame(
     original: &Structure,
     final_f: &TrajectoryFrame,
@@ -1282,10 +1335,7 @@ fn validate_clean_frame(
             return Err("engine returned non-finite coordinates".into());
         }
         if atom.frozen {
-            let drift = len3(sub3(xyz, atom.xyz));
-            if drift > 1e-3 {
-                return Err(format!("frozen atom drifted by {drift:.4} Å"));
-            }
+            check_frozen_position(atom.xyz, xyz)?;
             out.push(atom.xyz);
         } else {
             let jump = original.distance_between(atom.xyz, xyz);
@@ -1323,6 +1373,17 @@ pub(super) fn run_clean_cascade_cancellable(
     let held_frozen = structure.atoms.iter().filter(|a| a.frozen).count();
     if held_frozen >= structure.atoms.len() {
         return Err("All atoms are frozen — unfreeze atoms to clean".into());
+    }
+    if has_frozen_internal(structure) {
+        return constrained::run_constrained_clean(
+            structure,
+            None,
+            config,
+            max_steps,
+            max_jump_ang,
+            cancel,
+            cancel_flag,
+        );
     }
 
     let is_periodic = structure.cell.is_some();
@@ -1517,6 +1578,15 @@ pub(super) fn run_clean_cascade_wasm(
     let held_frozen = structure.atoms.iter().filter(|a| a.frozen).count();
     if held_frozen >= structure.atoms.len() {
         return Err("All atoms are frozen — unfreeze atoms to clean".into());
+    }
+    if has_frozen_internal(structure) {
+        return constrained::run_constrained_clean(
+            structure,
+            None,
+            config,
+            max_steps,
+            max_jump_ang,
+        );
     }
     if structure.cell.is_none() {
         for ff in [ForceFieldKind::Mmff94s, ForceFieldKind::Uff] {
@@ -2056,12 +2126,7 @@ fn native_job(
     let frequencies = config.task == ComputeTask::Frequencies;
     let need_masses = frequencies || config.task == ComputeTask::MolecularDynamics;
     let (masses, isotope_labels) =
-        if need_masses && let Some(mut frame) = original.to_qc_frame(charge, uhf + 1) {
-            frame.isotopes = original
-                .atoms
-                .iter()
-                .map(|atom| atom.isotope.unwrap_or(0))
-                .collect();
+        if need_masses && let Some(frame) = original.to_qc_frame(charge, uhf + 1) {
             let masses = reshiki::science::isotope_masses(&frame);
             let labels = if masses.is_some() {
                 numbers
@@ -2488,9 +2553,8 @@ fn local_cell_converged(s: &Structure, v: f64, is_slab: bool, task: ComputeTask)
     local_pressure(s, v, is_slab, task).is_none_or(|p| p.abs() <= CELL_PRESSURE_TOL_GPA)
 }
 
-/// Run the honest Local Preview (Harmonic+LJ) potential on a **cloned working copy**
-/// with backtracking line search so Energy NEVER rises and the user's editable structure
-/// stays untouched until they explicitly click "Apply frame".
+/// Run Local Preview on a working copy, using Wilson-B / SHAKE for frozen
+/// coordinates and a backtracking line search for unconstrained relaxation.
 #[cfg(test)]
 pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig) -> ComputeResult {
     run_local_calculation_cancellable(original, config, None)
@@ -2503,6 +2567,23 @@ pub(super) fn run_local_calculation_cancellable(
     config: &ComputeConfig,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<ComputeResult, String> {
+    if config.task != ComputeTask::SinglePoint && has_frozen_internal(original) {
+        if config.task != ComputeTask::GeometryOpt {
+            return Err(CONSTRAINT_TASK_ERROR.into());
+        }
+        let local = ComputeConfig {
+            family: BackendFamily::Mlip,
+            mlip_model: MlipModel::LocalDemo,
+            ..config.clone()
+        };
+        return run_constrained_opt_cancellable(
+            original,
+            &local,
+            #[cfg(not(target_arch = "wasm32"))]
+            &reshiki_xtb_worker::client::Cancel::default(),
+            cancel.unwrap_or(&std::sync::atomic::AtomicBool::new(false)),
+        );
+    }
     if config.task == ComputeTask::MolecularDynamics {
         return Err(
             "NVT MD requires an external MLIP/xTB worker (not available in Local preview).".into(),
@@ -2637,6 +2718,10 @@ pub(super) async fn run_local_calculation_async(
     config: &ComputeConfig,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<ComputeResult, String> {
+    // The synchronous constrained optimizer cannot yield between pair evaluations.
+    if config.task != ComputeTask::SinglePoint && has_frozen_internal(original) {
+        return Err(BROWSER_CONSTRAINT_ERROR.into());
+    }
     if config.task == ComputeTask::MolecularDynamics {
         return Err(
             "NVT MD requires an external MLIP/xTB worker (not available in Local preview).".into(),

@@ -5,7 +5,7 @@
 //! completely decoupled from `App`.
 use super::compute::{
     BackendFamily, ComputeResult, ComputeTask, ConvergenceChart, Device, ForceFieldKind, MlipModel,
-    XtbMethod, mlip_protocol_preview,
+    XtbMethod, has_frozen_internal, mlip_protocol_preview,
 };
 use super::icons::{StudioGlyph, StudioIcon};
 use super::input::{InputFormat, generate_files, vasp_potcar_order};
@@ -296,11 +296,11 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         .into()
 }
 
-fn viewport_area(
+pub(super) fn viewport(
     studio: &Studio,
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
-) -> Element<'_, Action> {
+) -> Viewport<'_> {
     // Read-only trajectory preview on Compute; all other pages display the committed working structure.
     let preview_frame = (studio.page == InspectorPage::Compute)
         .then(|| {
@@ -379,48 +379,56 @@ fn viewport_area(
         } else {
             Vec::new()
         };
+    Viewport {
+        structure: &studio.structure,
+        state_id: studio.state_id,
+        image_owner: studio.image_owner,
+        compute_result_rev: studio.compute_result_rev,
+        preview_frame_id,
+        preview_coords,
+        mode_displacement: mode.map(|mode| {
+            (
+                mode.displacements.as_slice(),
+                studio.mode_phase.sin() * f64::from(studio.mode_amplitude),
+            )
+        }),
+        preview_cell,
+        camera: studio.camera,
+        selection: &studio.selection,
+        hover: studio.hover,
+        bond_anchor: studio.bond_anchor,
+        tool: studio.tool,
+        active_element: &studio.active_element,
+        active_geometry: studio.active_geometry,
+        active_fragment: studio.active_fragment,
+        render_style: studio.render_style,
+        look: studio.look,
+        label_mode: studio.label_mode,
+        repeat: studio.repeat,
+        copy_opacity: studio.copy_opacity,
+        show_cell: studio.show_cell,
+        show_hydrogens: studio.show_hydrogens,
+        show_polyhedra: studio.show_polyhedra && studio.structure.has_polyhedra(),
+        adsorption_sites,
+        miller_preview,
+        adsorbate_preview,
+        suppress_placement_ghost: studio.context_menu.is_some()
+            || studio.page != InspectorPage::Build,
+        force_vectors,
+        canvas_theme,
+        color_theme,
+    }
+}
+
+fn viewport_area(
+    studio: &Studio,
+    canvas_theme: CanvasTheme,
+    color_theme: ColorTheme,
+) -> Element<'_, Action> {
     let vp: Element<'_, Action> = Element::from(
-        canvas(Viewport {
-            structure: &studio.structure,
-            state_id: studio.state_id,
-            image_owner: studio.image_owner,
-            compute_result_rev: studio.compute_result_rev,
-            preview_frame_id,
-            preview_coords,
-            mode_displacement: mode.map(|mode| {
-                (
-                    mode.displacements.as_slice(),
-                    studio.mode_phase.sin() * f64::from(studio.mode_amplitude),
-                )
-            }),
-            preview_cell,
-            camera: studio.camera,
-            selection: &studio.selection,
-            hover: studio.hover,
-            bond_anchor: studio.bond_anchor,
-            tool: studio.tool,
-            active_element: &studio.active_element,
-            active_geometry: studio.active_geometry,
-            active_fragment: studio.active_fragment,
-            render_style: studio.render_style,
-            look: studio.look,
-            label_mode: studio.label_mode,
-            repeat: studio.repeat,
-            copy_opacity: studio.copy_opacity,
-            show_cell: studio.show_cell,
-            show_hydrogens: studio.show_hydrogens,
-            show_polyhedra: studio.show_polyhedra && studio.structure.has_polyhedra(),
-            adsorption_sites,
-            miller_preview,
-            adsorbate_preview,
-            suppress_placement_ghost: studio.context_menu.is_some()
-                || studio.page != InspectorPage::Build,
-            force_vectors,
-            canvas_theme,
-            color_theme,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill),
+        canvas(viewport(studio, canvas_theme, color_theme))
+            .width(Length::Fill)
+            .height(Length::Fill),
     )
     .map(Action::Viewport);
 
@@ -1640,12 +1648,12 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
                         }
                     })
                     .on_press(Action::ToggleRelaxAfterEdit),
-                    "Automatically relax surrounding atoms with MLIP after bond/angle/dihedral edits while holding this coordinate and frozen atoms",
+                    "After editing, relax surrounding atoms while holding this coordinate, frozen coordinates and frozen atoms",
                     tooltip::Position::Top,
                 ),
                 studio_hint(
                     relax_now_btn,
-                    "Relax now while holding this coordinate and all frozen atoms",
+                    "Relax now while holding this coordinate, frozen coordinates and frozen atoms",
                     tooltip::Position::Top,
                 ),
             ]
@@ -1920,7 +1928,7 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
                 .padding([6, 4])
                 .style(secondary)
                 .on_press_maybe(has_atoms.then_some(Action::QuickCleanGeometry)),
-            "MLIP-first 3D geometry cleanup (OrbMol-v2 / Orb-v3 OMat → xTB → FF → Local; preserves frozen atoms)",
+            "Clean geometry with the best available engine while preserving frozen atoms and internal coordinates",
             tooltip::Position::Top,
         )
     };
@@ -2739,8 +2747,8 @@ fn compute_page<'a>(
 ) -> Element<'a, Action> {
     let cfg = &studio.compute;
     let is_periodic = studio.structure.cell.is_some();
-    let unavailable = cfg.unavailability_reason(is_periodic, false);
-    let local_unavailable = cfg.unavailability_reason(is_periodic, true);
+    let unavailable = cfg.unavailability_for_structure(&studio.structure, false);
+    let local_unavailable = cfg.unavailability_for_structure(&studio.structure, true);
 
     let mut col = column![].spacing(10);
 
@@ -2860,9 +2868,9 @@ fn compute_page<'a>(
     .spacing(3);
 
     let native_ready = cfg.native_engine_ready(is_periodic);
-    let uses_native_preset = native_ready
-        && cfg.task == ComputeTask::GeometryOpt
-        && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb);
+    let uses_native_preset = cfg.task == ComputeTask::GeometryOpt
+        && (has_frozen_internal(&studio.structure)
+            || (native_ready && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb)));
 
     let mut engine_card = column![family_track, engine_picker, task_section].spacing(7);
     match cfg.task {
@@ -3770,6 +3778,9 @@ fn input_page(studio: &Studio) -> Element<'_, Action> {
         Ok(files) => {
             let active_idx = inp.active_file.min(files.len().saturating_sub(1));
             let mut prev_col = column![].spacing(7);
+            for warning in files.iter().flat_map(|file| &file.warnings) {
+                prev_col = prev_col.push(text(warning.clone()).size(10.5).style(muted_text));
+            }
             if files.len() > 1 {
                 let file_track = container(
                     row(files.iter().enumerate().map(|(i, f)| {

@@ -67,6 +67,17 @@ impl InputFormat {
 pub(super) struct GeneratedFile {
     pub name: String,
     pub text: String,
+    pub warnings: Vec<String>,
+}
+
+impl GeneratedFile {
+    fn new(name: impl Into<String>, text: String) -> Self {
+        Self {
+            name: name.into(),
+            text,
+            warnings: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -216,20 +227,29 @@ pub(super) fn generate_files(
     }
     structure.validate_elements()?;
     let stem = safe_stem(&structure.name);
-    match input.format {
+    let mut files = match input.format {
         InputFormat::Gaussian | InputFormat::Orca | InputFormat::Gamess | InputFormat::Xyz => {
-            generate_qc_input(structure, input, &stem)
+            return generate_qc_input(structure, input, &stem);
         }
-        InputFormat::Vasp => Ok(generate_vasp_bundle(structure, input, compute)),
+        InputFormat::Vasp => generate_vasp_bundle(structure, input, compute),
         InputFormat::QuantumEspresso => {
-            Ok(vec![generate_qe_input(structure, input, compute, &stem)])
+            vec![generate_qe_input(structure, input, compute, &stem)]
         }
-        InputFormat::AseMlip => Ok(generate_ase_mlip_bundle(structure, compute, &stem)),
-        InputFormat::ExtXyz => Ok(vec![GeneratedFile {
-            name: format!("{stem}.extxyz"),
-            text: write_extxyz(structure),
-        }]),
+        InputFormat::AseMlip => generate_ase_mlip_bundle(structure, compute, &stem)?,
+        InputFormat::ExtXyz => vec![GeneratedFile::new(
+            format!("{stem}.extxyz"),
+            write_extxyz(structure),
+        )],
+    };
+    if structure.atoms.iter().any(|a| a.isotope.is_some())
+        && let Some(main) = files.first_mut()
+    {
+        main.warnings.push(format!(
+            "{} export omits isotope labels.",
+            input.format.label()
+        ));
     }
+    Ok(files)
 }
 
 fn generate_qc_input(
@@ -359,12 +379,10 @@ fn generate_qc_input(
     let mut files = vec![GeneratedFile {
         name: out.main.name,
         text: main_text,
+        warnings: out.warnings,
     }];
     for comp in out.companions {
-        files.push(GeneratedFile {
-            name: comp.name,
-            text: comp.text,
-        });
+        files.push(GeneratedFile::new(comp.name, comp.text));
     }
     Ok(files)
 }
@@ -649,18 +667,9 @@ fn generate_vasp_bundle(
     let _ = writeln!(kpoints, "  0  0  0");
 
     vec![
-        GeneratedFile {
-            name: "POSCAR".into(),
-            text: poscar,
-        },
-        GeneratedFile {
-            name: "INCAR".into(),
-            text: incar,
-        },
-        GeneratedFile {
-            name: "KPOINTS".into(),
-            text: kpoints,
-        },
+        GeneratedFile::new("POSCAR", poscar),
+        GeneratedFile::new("INCAR", incar),
+        GeneratedFile::new("KPOINTS", kpoints),
     ]
 }
 
@@ -770,17 +779,14 @@ fn generate_qe_input(
     let _ = writeln!(out, "K_POINTS automatic");
     let _ = writeln!(out, "  {} {} {}  0 0 0", kmesh[0], kmesh[1], kmesh[2]);
 
-    GeneratedFile {
-        name: format!("{stem}.pw.in"),
-        text: out,
-    }
+    GeneratedFile::new(format!("{stem}.pw.in"), out)
 }
 
 fn generate_ase_mlip_bundle(
     structure: &Structure,
     compute: &ComputeConfig,
     stem: &str,
-) -> Vec<GeneratedFile> {
+) -> Result<Vec<GeneratedFile>, String> {
     let extxyz = write_extxyz(structure);
     let model_id = compute.mlip_model.short_id();
     let fmax = compute.fmax();
@@ -905,7 +911,13 @@ fn generate_ase_mlip_bundle(
     );
     let _ = writeln!(py);
     match compute.task {
-        ComputeTask::SinglePoint | ComputeTask::Frequencies => {
+        ComputeTask::Frequencies => {
+            return Err(
+                "ASE / MLIP export does not support Freq / IR. Choose another task in Compute."
+                    .into(),
+            );
+        }
+        ComputeTask::SinglePoint => {
             let _ = writeln!(py, "energy = atoms.get_potential_energy()");
             let _ = writeln!(py, "forces = atoms.get_forces()");
             let _ = writeln!(
@@ -938,16 +950,10 @@ fn generate_ase_mlip_bundle(
         }
     }
 
-    vec![
-        GeneratedFile {
-            name: format!("run_{stem}_mlip.py"),
-            text: py,
-        },
-        GeneratedFile {
-            name: format!("{stem}.extxyz"),
-            text: extxyz,
-        },
-    ]
+    Ok(vec![
+        GeneratedFile::new(format!("run_{stem}_mlip.py"), py),
+        GeneratedFile::new(format!("{stem}.extxyz"), extxyz),
+    ])
 }
 
 pub(super) fn write_extxyz(structure: &Structure) -> String {
@@ -1005,5 +1011,72 @@ fn safe_stem(name: &str) -> String {
         "structure".into()
     } else {
         trimmed.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::structure::Preset;
+    use super::*;
+
+    #[test]
+    fn ase_export_rejects_frequencies_and_keeps_single_point_runnable() {
+        let structure = Structure::preset(Preset::Ethanol);
+        let input = InputConfig {
+            format: InputFormat::AseMlip,
+            ..InputConfig::default()
+        };
+        let mut compute = ComputeConfig {
+            task: ComputeTask::Frequencies,
+            ..ComputeConfig::default()
+        };
+        let err = generate_files(&structure, &input, &compute).unwrap_err();
+        assert!(err.contains("ASE") && err.contains("Freq / IR"));
+
+        compute.task = ComputeTask::SinglePoint;
+        let files = generate_files(&structure, &input, &compute).unwrap();
+        assert!(files[0].text.contains("import numpy as np"));
+        assert!(files[0].text.contains("np.linalg.norm(forces"));
+        assert!(files[0].warnings.is_empty());
+    }
+
+    #[test]
+    fn export_preserves_isotopes_or_warns_about_omissions() {
+        let mut structure = Structure::preset(Preset::Ethanol);
+        assert!(structure.to_qc_frame(0, 1).unwrap().isotopes.is_empty());
+        structure.atoms[0].isotope = Some(13);
+        structure.atoms[0].frozen = true;
+        structure.atoms[3].isotope = Some(2);
+        let compute = ComputeConfig::default();
+        let export = |format| {
+            let input = InputConfig {
+                format,
+                ..InputConfig::default()
+            };
+            generate_files(&structure, &input, &compute)
+                .unwrap()
+                .remove(0)
+        };
+
+        let gaussian = export(InputFormat::Gaussian);
+        assert!(gaussian.text.contains("C(Iso=13) -1"));
+        assert!(gaussian.text.contains("H(Iso=2)"));
+        let xyz = export(InputFormat::Xyz);
+        let frame = qc_input::parse_xyz(&xyz.text).unwrap();
+        assert_eq!(frame.isotopes, [13, 0, 0, 2, 0, 0, 0, 0, 0]);
+        assert!(xyz.warnings.is_empty());
+
+        for format in [InputFormat::Orca, InputFormat::Gamess]
+            .into_iter()
+            .chain(InputFormat::PERIODIC_AND_MLIP)
+        {
+            let file = export(format);
+            assert!(
+                file.warnings
+                    .iter()
+                    .any(|w| w.to_lowercase().contains("isotope")),
+                "{format:?}"
+            );
+        }
     }
 }

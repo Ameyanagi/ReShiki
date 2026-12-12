@@ -3,13 +3,13 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::structure::{self, CoordMoveMode};
 use super::{
-    ANGSTROM_PER_BOHR, CleanOutcome, ComputeConfig, ComputeTask, EV_PER_ANG_PER_HA_BOHR,
-    EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint, Structure, TrajectoryFrame,
-    element_info, evaluate_potential_cancellable, forcefield_request, is_canceled, len3, scale3,
-    validate_clean_frame,
+    ANGSTROM_PER_BOHR, BackendFamily, CleanOutcome, ComputeConfig, ComputeTask,
+    EV_PER_ANG_PER_HA_BOHR, EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint,
+    MlipModel, Structure, TrajectoryFrame, element_info, evaluate_potential_cancellable,
+    forcefield_request, is_canceled, len3, scale3, validate_clean_frame,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use super::{BackendFamily, MlipModel, XtbMethod, native_job};
+use super::{XtbMethod, native_job};
 use reshiki_optimize::{Accuracy, EvalError, Level, Options, Potential, Status};
 use std::{ops::ControlFlow, sync::atomic::AtomicBool};
 
@@ -25,13 +25,17 @@ impl InternalConstraint {
         }
     }
 
+    fn atoms(self) -> Vec<usize> {
+        match self {
+            Self::Bond { a, b } => vec![a, b],
+            Self::Angle { a, b, c } => vec![a, b, c],
+            Self::Dihedral { a, b, c, d } => vec![a, b, c, d],
+        }
+    }
+
     fn value(self, structure: &Structure) -> Result<f64, String> {
         if let Some(cell) = structure.cell {
-            let path = match self {
-                Self::Bond { a, b } => vec![a, b],
-                Self::Angle { a, b, c } => vec![a, b, c],
-                Self::Dihedral { a, b, c, d } => vec![a, b, c, d],
-            };
+            let path = self.atoms();
             for (a, b) in path.iter().zip(path.iter().skip(1)) {
                 if let (Some(a), Some(b)) = (structure.atoms.get(*a), structure.atoms.get(*b)) {
                     let raw = super::sub3(b.xyz, a.xyz);
@@ -90,14 +94,12 @@ impl InternalConstraint {
     }
 }
 
-fn frozen_targets(structure: &Structure, scan_atoms: &[usize]) -> Result<Vec<Target>, String> {
+fn frozen_targets(structure: &Structure, excluded: &[usize]) -> Result<Vec<Target>, String> {
     structure
         .constraints
         .iter()
         .filter(|c| {
-            c.scan.is_none()
-                && c.atoms.as_slice() != scan_atoms
-                && !c.atoms.iter().rev().copied().eq(scan_atoms.iter().copied())
+            c.scan.is_none() && c.atoms.as_slice() != excluded && !c.atoms.iter().rev().eq(excluded)
         })
         .map(|c| {
             let coordinate = InternalConstraint::from_atoms(&c.atoms)?;
@@ -402,15 +404,18 @@ fn with_worker<T>(
 
 /// Evaluate an operation using strictly the user's selected backend family (honoring
 /// explicit ForceField, xTB, or MLIP selection rather than silently switching engines).
-#[cfg(not(target_arch = "wasm32"))]
 fn with_selected_potential<T>(
     structure: &Structure,
     config: &ComputeConfig,
-    cancel: &reshiki_xtb_worker::client::Cancel,
+    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
     cancel_flag: &AtomicBool,
     mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
 ) -> Result<(T, String, Option<String>), String> {
-    if cancel.is_cancelled() || is_canceled(Some(cancel_flag)) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if cancel.is_cancelled() {
+        return Err("Canceled".into());
+    }
+    if is_canceled(Some(cancel_flag)) {
         return Err("Canceled".into());
     }
     let periodic = structure.cell.is_some();
@@ -463,6 +468,15 @@ fn with_selected_potential<T>(
                 Err(error) => Err(error),
             }
         }
+        BackendFamily::Mlip if config.mlip_model == MlipModel::LocalDemo => {
+            let mut local = LocalPotential {
+                structure: structure.clone(),
+                cancel: Some(cancel_flag),
+            };
+            let result = operation(&mut local)?;
+            Ok((result, "Local Preview (Harmonic+LJ)".into(), None))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         BackendFamily::Xtb => {
             if periodic {
                 return Err(
@@ -475,15 +489,8 @@ fn with_selected_potential<T>(
             let (result, label) = with_worker(structure, &engine, cancel, operation)?;
             Ok((result, label, None))
         }
+        #[cfg(not(target_arch = "wasm32"))]
         BackendFamily::Mlip => {
-            if config.mlip_model == MlipModel::LocalDemo {
-                let mut local = LocalPotential {
-                    structure: structure.clone(),
-                    cancel: Some(cancel_flag),
-                };
-                let result = operation(&mut local)?;
-                return Ok((result, "Local Preview (Harmonic+LJ)".into(), None));
-            }
             let mut engine = config.clone();
             engine.task = ComputeTask::GeometryOpt;
             if engine.mlip_model.is_native_mlip() {
@@ -496,22 +503,31 @@ fn with_selected_potential<T>(
                 ))
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        _ => Err("Select Force Field for constrained optimization in the browser.".into()),
     }
 }
 
 /// Geometry optimization honoring all active frozen internal coordinates via Wilson-B / SHAKE.
-#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn run_constrained_opt_cancellable(
     structure: &Structure,
     config: &ComputeConfig,
-    cancel: &reshiki_xtb_worker::client::Cancel,
+    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
     cancel_flag: &AtomicBool,
 ) -> Result<super::ComputeResult, String> {
     let mut options = options_for(structure, config);
     options.internal_constraints = frozen_targets(structure, &[])?;
+    #[cfg(not(target_arch = "wasm32"))]
     let canceled = || cancel.is_cancelled() || is_canceled(Some(cancel_flag));
-    let ((frames, converged), engine, _) =
-        with_selected_potential(structure, config, cancel, cancel_flag, |potential| {
+    #[cfg(target_arch = "wasm32")]
+    let canceled = || is_canceled(Some(cancel_flag));
+    let ((frames, converged), engine, _) = with_selected_potential(
+        structure,
+        config,
+        #[cfg(not(target_arch = "wasm32"))]
+        cancel,
+        cancel_flag,
+        |potential| {
             let mut trace = Vec::new();
             let (final_frame, converged) =
                 relax_point_with_trace(potential, structure, &options, canceled, Some(&mut trace))?;
@@ -519,7 +535,8 @@ pub(in super::super) fn run_constrained_opt_cancellable(
                 trace.push(final_frame);
             }
             Ok((trace, converged))
-        })?;
+        },
+    )?;
     let active_frame = frames.len().saturating_sub(1);
     Ok(super::ComputeResult {
         executed_backend: format!("{engine} · Wilson-B / SHAKE"),
@@ -659,12 +676,39 @@ pub(in super::super) fn run_relax_after_edit(
     #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
     #[cfg(not(target_arch = "wasm32"))] cancel_flag: &AtomicBool,
 ) -> Result<CleanOutcome, String> {
+    run_constrained_clean(
+        structure,
+        Some(constraint),
+        config,
+        30,
+        2.5,
+        #[cfg(not(target_arch = "wasm32"))]
+        cancel,
+        #[cfg(not(target_arch = "wasm32"))]
+        cancel_flag,
+    )
+}
+
+pub(super) fn run_constrained_clean(
+    structure: &Structure,
+    constraint: Option<InternalConstraint>,
+    config: &ComputeConfig,
+    max_steps: usize,
+    max_jump_ang: f64,
+    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
+    #[cfg(not(target_arch = "wasm32"))] cancel_flag: &AtomicBool,
+) -> Result<CleanOutcome, String> {
     let mut options = options_for(structure, config);
-    options.max_steps = 30;
-    options.internal_constraints = frozen_targets(structure, &[])?;
-    options
-        .internal_constraints
-        .push(constraint.at(constraint.value(structure)?));
+    options.max_steps = max_steps;
+    let edited = constraint
+        .map(InternalConstraint::atoms)
+        .unwrap_or_default();
+    options.internal_constraints = frozen_targets(structure, &edited)?;
+    if let Some(constraint) = constraint {
+        options
+            .internal_constraints
+            .push(constraint.at(constraint.value(structure)?));
+    }
     let operation = |potential: &mut dyn Potential| {
         let (frame, _) = relax_point(potential, structure, &options, || {
             #[cfg(not(target_arch = "wasm32"))]
@@ -676,7 +720,7 @@ pub(in super::super) fn run_relax_after_edit(
                 false
             }
         })?;
-        validate_clean_frame(structure, &frame, 2.5)
+        validate_clean_frame(structure, &frame, max_jump_ang)
     };
     #[cfg(not(target_arch = "wasm32"))]
     let ((coords, delta_e_ev), engine_label, fallback_note) =

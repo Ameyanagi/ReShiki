@@ -1751,6 +1751,18 @@ impl App {
             if !basic_match {
                 return None;
             }
+            // An implicit hydrogen has no drawing atom on which to store a
+            // formal charge. Send a new model with that hydrogen explicit.
+            if orig
+                .source_atom_ids
+                .iter()
+                .zip(&orig.model_frame_order)
+                .any(|(source, &index)| {
+                    source.is_none() && structure.atoms.get(index).is_some_and(|a| a.charge != 0)
+                })
+            {
+                return None;
+            }
             let preferred = orig.model?;
             if self
                 .tab
@@ -1784,19 +1796,14 @@ impl App {
             } else {
                 structure.atoms.iter().map(|a| a.xyz).collect()
             };
-            // Both orbital figures and sampled fields belong to the original
-            // molecular geometry. Keep them on camera and style edits.
-            if structure.cell.is_some()
+            // Orbital figures and sampled fields depend on geometry and formal
+            // charges. Keep them on camera and style edits.
+            let mut fields_stale = structure.cell.is_some()
                 || model
                     .frame_positions()
                     .iter()
                     .copied()
-                    .ne(positions.iter().map(|p| p.map(|x| x as f32)))
-            {
-                model.panels.clear();
-                model.surface = None;
-                model.volume = None;
-            }
+                    .ne(positions.iter().map(|p| p.map(|x| x as f32)));
             let _ = model.set_frame_positions(&positions);
             model.rotation = rotation;
             model.style = render_style.to_model3d_style();
@@ -1814,8 +1821,8 @@ impl App {
                 model.cell = None;
                 model.repeat = [1, 1, 1];
             }
-            // Reconcile bond additions, order edits, and deletions within the linked source atoms
-            // using the recorded `model_frame_order` so interleaved hydrogens never scramble IDs.
+            // Map charges and bonds through the recorded frame order so
+            // interleaved implicit hydrogens never shift the drawing IDs.
             let sources = model.frame_sources();
             if sources.len() == structure.atoms.len() {
                 let mut studio_to_doc: Vec<Option<u64>> = vec![None; structure.atoms.len()];
@@ -1830,8 +1837,19 @@ impl App {
                 } else {
                     studio_to_doc.clone_from(&sources);
                 }
-                let linked_ids: std::collections::HashSet<u64> =
-                    sources.iter().flatten().copied().collect();
+                let linked_charges: std::collections::HashMap<_, _> = studio_to_doc
+                    .iter()
+                    .zip(&structure.atoms)
+                    .filter_map(|(&id, atom)| Some((id?, i32::from(atom.charge))))
+                    .collect();
+                for atom in &mut self.tab.doc.atoms {
+                    if let Some(&charge) = linked_charges.get(&atom.id)
+                        && atom.charge != charge
+                    {
+                        atom.charge = charge;
+                        fields_stale = true;
+                    }
+                }
                 let mut desired_bonds: std::collections::HashSet<(u64, u64)> =
                     std::collections::HashSet::new();
                 for bond in &structure.bonds {
@@ -1851,8 +1869,8 @@ impl App {
                     }
                 }
                 self.tab.doc.bonds.retain(|eb| {
-                    !(linked_ids.contains(&eb.a)
-                        && linked_ids.contains(&eb.b)
+                    !(linked_charges.contains_key(&eb.a)
+                        && linked_charges.contains_key(&eb.b)
                         && !desired_bonds.contains(&(eb.a.min(eb.b), eb.a.max(eb.b))))
                 });
                 // Reconcile implicit-hydrogen parent assignments when a model H was reparented in 3D.
@@ -1911,6 +1929,11 @@ impl App {
                     }
                 }
             }
+            if fields_stale && let Some(model) = self.tab.doc.models.get_mut(model_idx) {
+                model.panels.clear();
+                model.surface = None;
+                model.volume = None;
+            }
             models3d::require_version(&mut self.tab.doc);
             self.error = false;
             self.commit_model(before, false);
@@ -1947,6 +1970,7 @@ impl App {
             // so the 2D skeletal formula stays directly editable.
             let is_implicit_h = !is_periodic
                 && atom.element == "H"
+                && atom.charge == 0
                 && structure.bonds.iter().any(|b| {
                     let other = if b.a == i {
                         Some(b.b)
@@ -2496,25 +2520,10 @@ impl App {
         let is_scan = scan.is_some();
         #[cfg(target_arch = "wasm32")]
         let is_scan = false;
-        let has_frozen_internal = studio
-            .structure
-            .constraints
-            .iter()
-            .any(|c| c.scan.is_none());
-        if !is_scan
-            && has_frozen_internal
-            && !matches!(
-                studio.compute.task,
-                ComputeTask::GeometryOpt | ComputeTask::SinglePoint
-            )
-        {
-            studio.status = "Frozen coordinates run in Opt or Scans".into();
-            return Task::none();
-        }
         if !is_scan
             && let Some(reason) = studio
                 .compute
-                .unavailability_reason(studio.structure.cell.is_some(), force_local)
+                .unavailability_for_structure(&studio.structure, force_local)
         {
             studio.status = reason.into();
             return Task::none();
@@ -2526,6 +2535,9 @@ impl App {
         let is_periodic = studio.structure.cell.is_some();
         let use_native =
             !is_scan && !force_local && studio.compute.native_engine_ready(is_periodic);
+        let constrained_opt = use_native
+            && studio.compute.task == ComputeTask::GeometryOpt
+            && compute::has_frozen_internal(&studio.structure);
         let use_worker =
             !is_scan && !force_local && !use_native && studio.compute.worker_is_available();
         let tab_id = self.tab.id;
@@ -2572,7 +2584,6 @@ impl App {
         let future = async move {
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             std::thread::spawn(move || {
-                let has_frozen_internal = structure.constraints.iter().any(|c| c.scan.is_none());
                 let res = if let Some(scan) = scan {
                     compute::run_relaxed_scan_cancellable(
                         &structure,
@@ -2581,10 +2592,7 @@ impl App {
                         &xtb_cancel,
                         &cancel_flag,
                     )
-                } else if use_native
-                    && config.task == ComputeTask::GeometryOpt
-                    && has_frozen_internal
-                {
+                } else if constrained_opt {
                     compute::run_constrained_opt_cancellable(
                         &structure,
                         &config,
@@ -2621,7 +2629,9 @@ impl App {
 
         #[cfg(target_arch = "wasm32")]
         let future = async move {
-            if use_native && config.family == BackendFamily::ForceField {
+            if constrained_opt {
+                compute::run_constrained_opt_cancellable(&structure, &config, &cancel_flag)
+            } else if use_native && config.family == BackendFamily::ForceField {
                 compute::run_native_forcefield(&structure, &config)
             } else {
                 compute::run_local_calculation_async(&structure, &config, Some(&cancel_flag)).await
@@ -3015,7 +3025,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 studio.push_undo();
                 let frozen = studio.structure.toggle_internal_freeze(&sel);
                 studio.status = if frozen {
-                    "Froze internal coordinate for QC export".into()
+                    "Froze internal coordinate for relaxation and QC export".into()
                 } else {
                     "Unfroze internal coordinate".into()
                 };

@@ -5551,7 +5551,11 @@ impl Structure {
         let frame = Frame {
             numbers,
             positions_angstrom,
-            isotopes: Vec::new(),
+            isotopes: if self.atoms.iter().any(|a| a.isotope.is_some()) {
+                self.atoms.iter().map(|a| a.isotope.unwrap_or(0)).collect()
+            } else {
+                Vec::new()
+            },
             masses_amu: Vec::new(),
             charge,
             multiplicity,

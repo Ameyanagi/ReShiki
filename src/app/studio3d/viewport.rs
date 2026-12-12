@@ -750,6 +750,8 @@ impl Viewport<'_> {
 
     fn scene_key(&self, turning: bool) -> u64 {
         let mut h = DefaultHasher::new();
+        // Iced reuses the same canvas state across tabs. Revisions are local to each Studio.
+        self.image_owner.hash(&mut h);
         self.state_id.hash(&mut h);
         self.structure.atoms.len().hash(&mut h);
         self.structure.bonds.len().hash(&mut h);
@@ -2917,5 +2919,29 @@ fn draw_adsorption_sites(
         };
         frame.fill(&path, fill);
         frame.stroke(&path, Stroke::default().with_color(stroke).with_width(1.5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::studio3d::{Studio, structure::Preset, view};
+
+    #[test]
+    fn switching_tabs_rebuilds_the_cached_scene_and_pick_positions() {
+        let structure = Structure::preset(Preset::Caffeine);
+        let first = Studio::new(None, structure.clone(), None, None, [1; 3]);
+        let mut second = Studio::new(None, structure, None, None, [1; 3]);
+        second.structure.atoms[0].xyz[0] += 2.;
+        let state = ViewportState::default();
+        let render = |studio: &Studio| {
+            view::viewport(studio, CanvasTheme::Light, ColorTheme::default())
+                .ensure_scene(&state, false)
+                .unwrap()
+        };
+        let a = render(&first);
+        let b = render(&second);
+        assert_ne!(a.atom_pos, b.atom_pos);
+        assert_eq!(render(&first).atom_pos, a.atom_pos);
     }
 }

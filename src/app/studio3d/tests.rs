@@ -1,3 +1,6 @@
+mod charges;
+mod constraints;
+
 use super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
 use super::input::{InputConfig, InputFormat, generate_files};
 use super::structure::{FragmentKind, Lattice, Preset, Structure};
@@ -56,41 +59,68 @@ fn periodic_bond_counts_and_high_index_miller_slabs_are_exact() {
     assert_eq!(high.atoms.iter().filter(|a| a.element == "I").count(), 36);
 }
 
-#[cfg(unix)]
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn stdio_mlip_worker_protocol_validates_request_excludes_frozen_and_rejects_malformed() {
+fn mlip_worker_protocol_validates_frames_and_excludes_frozen_forces() {
     let mut s = Structure::preset(Preset::Pt111Slab);
-    // Trim to 2 atoms (1 frozen Pt, 1 free C) for compact deterministic fixture check.
     s.atoms.truncate(2);
+    s.atoms[0].xyz = [0., 0., 2.];
     s.atoms[0].frozen = true;
     s.atoms[1].frozen = false;
+    let cfg = ComputeConfig::default();
+    let request: serde_json::Value =
+        serde_json::from_str(&super::compute::mlip_protocol_preview(&s, &cfg)).unwrap();
+    assert_eq!(request["protocol"], "reshiki.mlip.v1");
+    assert_eq!(request["atomic_numbers"].as_array().unwrap().len(), 2);
+    assert_eq!(request["frozen_indices"], serde_json::json!([0]));
 
-    let mut cfg = ComputeConfig::default();
-    // Real subprocess fixture: reads stdin JSON request, validates protocol + atom count + frozen_indices,
-    // and emits 2 valid JSONL frames where frozen atom 0 has a large force (9.0 eV/Å) that must be excluded.
-    let valid_script = "import sys, json; req = json.loads(sys.stdin.readline()); assert req['protocol'] == 'reshiki.mlip.v1'; assert len(req['atomic_numbers']) == 2; assert len(req['positions_angstrom']) == 2; assert req['frozen_indices'] == [0]; print(json.dumps({'energy_ev': -10.0, 'positions_angstrom': [[0,0,2],[0,0,4]], 'forces_ev_per_angstrom': [[9.0,0,0],[0.2,0,0]]})); print(json.dumps({'energy_ev': -10.25, 'positions_angstrom': [[0,0,2],[0,0,3.9]], 'forces_ev_per_angstrom': [[9.0,0,0],[0.03,0,0]], 'converged': True}))";
-    cfg.worker_cmd = format!("/usr/bin/python3 -c \"{valid_script}\"");
-    let res = super::compute::try_run_stdio_worker(&s, &cfg).expect("live stdio worker");
+    let parse = |lines: &str| super::compute::parse_worker_output(&s, &cfg, lines);
+    let res = parse(r#"
+        {"energy_ev":-10,"positions_angstrom":[[0,0,2],[0,0,4]],"forces_ev_per_angstrom":[[9,0,0],[0.2,0,0]]}
+        {"energy_ev":-10.25,"positions_angstrom":[[0,0,2],[0,0,3.9]],"forces_ev_per_angstrom":[[9,0,0],[0.03,0,0]],"converged":true}
+    "#).unwrap();
     assert!(res.executed_backend.starts_with("MLIP Worker"));
     assert!(res.converged);
     assert_eq!(res.frames.len(), 2);
-    // Frozen atom's 9.0 eV/Å force must be zeroed out so Fmax reflects only free atom 1.
-    assert!((res.frames[0].fmax_ev_a.unwrap() - 0.2).abs() < 1e-6);
-    assert!((res.frames[1].fmax_ev_a.unwrap() - 0.03).abs() < 1e-6);
-    assert!((res.frames[1].delta_e_ev - (-0.25)).abs() < 1e-6);
+    assert_eq!(res.frames[0].fmax_ev_a, Some(0.2));
+    assert_eq!(res.frames[1].fmax_ev_a, Some(0.03));
+    assert_eq!(res.frames[1].delta_e_ev, -0.25);
 
-    // Malformed response (empty forces array) must be rejected with an error, never Fmax = 0.
-    let bad_script = "import sys, json; _ = sys.stdin.readline(); print(json.dumps({'energy_ev': -10.0, 'positions_angstrom': [[0,0,2],[0,0,4]], 'forces_ev_per_angstrom': []}))";
-    cfg.worker_cmd = format!("/usr/bin/python3 -c \"{bad_script}\"");
-    let err = super::compute::try_run_stdio_worker(&s, &cfg)
-        .expect_err("empty forces array must be rejected");
+    let err = parse(r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2.1],[0,0,4]],"forces_ev_per_angstrom":[[0,0,0],[0,0,0]]}"#)
+        .expect_err("a worker cannot move a frozen atom during optimization");
+    assert!(err.contains("frozen atom drifted"));
+
+    let err = parse(
+        r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2],[0,0,4]],"forces_ev_per_angstrom":[]}"#,
+    )
+    .expect_err("empty forces array must be rejected");
     assert!(err.contains("expected 2 force vectors"));
-    // Degenerate returned cell must be rejected.
-    let deg_cell_script = "import sys, json; _ = sys.stdin.readline(); print(json.dumps({'energy_ev': -10.0, 'positions_angstrom': [[0,0,2],[0,0,4]], 'forces_ev_per_angstrom': [[0,0,0],[0.01,0,0]], 'cell_angstrom': [[1,0,0],[1,0,0],[0,0,1]]}))";
-    cfg.worker_cmd = format!("/usr/bin/python3 -c \"{deg_cell_script}\"");
-    let cell_err = super::compute::try_run_stdio_worker(&s, &cfg)
-        .expect_err("degenerate cell_angstrom must be rejected");
-    assert!(cell_err.contains("degenerate cell_angstrom"));
+    let err = parse(r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2],[0,0,4]],"forces_ev_per_angstrom":[[0,0,0],[0.01,0,0]],"cell_angstrom":[[1,0,0],[1,0,0],[0,0,1]]}"#)
+        .expect_err("degenerate cell must be rejected");
+    assert!(err.contains("degenerate cell_angstrom"));
+}
+
+#[cfg(unix)]
+#[test]
+fn external_worker_reads_the_request_and_can_be_canceled() {
+    let mut s = Structure::preset(Preset::Pt111Slab);
+    s.atoms.truncate(2);
+    s.atoms[0].frozen = true;
+    s.atoms[1].frozen = false;
+    let script = r#"/usr/bin/python3 -c "
+import sys, json
+req = json.loads(sys.stdin.readline())
+assert req['protocol'] == 'reshiki.mlip.v1'
+assert req['frozen_indices'] == [0]
+assert len(req['atomic_numbers']) == len(req['positions_angstrom']) == 2
+print(json.dumps({'energy_ev': -10, 'positions_angstrom': req['positions_angstrom'], 'forces_ev_per_angstrom': [[9,0,0],[0,0,0]]}))
+""#;
+    let mut cfg = ComputeConfig {
+        worker_cmd: script.into(),
+        ..ComputeConfig::default()
+    };
+    let res = super::compute::try_run_stdio_worker_cancellable(&s, &cfg, None).unwrap();
+    assert_eq!(res.frames[0].fmax_ev_a, Some(0.));
 
     // Cooperative cancellation must terminate a sleeping worker promptly.
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
