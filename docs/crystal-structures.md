@@ -187,10 +187,12 @@ This keeps its 0.05 N/m stopping threshold independent of vacuum height.
 The **Cell pressure** readout in GPa uses the full cell volume, including
 vacuum. Compare it only between cells with the same vacuum thickness.
 
-**Detect bonds** checks the periodic copies of each neighboring pair and
+**Auto-bond** checks the periodic copies of each neighboring pair and
 each atom's own copies, including in crystals larger than 400 atoms.
 Studio excludes metal-metal contacts in salts and oxides such as NaCl
-and rutile. It keeps Pt–Pt bonds in the platinum substrate with adsorbed CO.
+and rutile. On a slab, Studio treats potential anions more than 0.45 Å
+outside either face of the metal layers as adsorbates. This keeps the
+metal bonds under CO even after you substitute nickel for platinum.
 Inserting an interstitial preserves edited bonds between existing atoms.
 
 ### Exporting a calculation

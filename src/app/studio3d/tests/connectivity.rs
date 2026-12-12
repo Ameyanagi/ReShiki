@@ -109,6 +109,47 @@ fn redetecting_a_large_supercell_keeps_both_short_axis_neighbors() {
 }
 
 #[test]
+fn auto_bond_keeps_the_metal_network_beneath_co_after_doping() {
+    for count in [1, 12] {
+        let mut slab = Structure::preset(Preset::Pt111Slab);
+        slab.substitute_doping("Pt", "Ni", count).unwrap();
+        // Wrap through the substrate so the adsorbate cannot be identified
+        // by comparing raw Cartesian heights to the highest metal atom.
+        let cell = slab.cell.unwrap();
+        for atom in &mut slab.atoms {
+            atom.xyz[2] -= 4.;
+        }
+        slab.wrap_into_cell(cell).unwrap();
+        slab.detect_bonds();
+        slab.store_periodic_bonds();
+        let mut degree = [0; 12];
+        for (bond, _) in slab.bonded_images() {
+            if bond.a < 12 && bond.b < 12 {
+                degree[bond.a] += 1;
+                degree[bond.b] += 1;
+            }
+        }
+        // Six in-plane neighbors plus three in each adjacent layer.
+        assert_eq!(degree, [9, 9, 9, 9, 12, 12, 12, 12, 9, 9, 9, 9]);
+    }
+}
+
+#[test]
+fn auto_bond_excludes_metal_pairs_inside_ionic_slabs() {
+    for preset in [Preset::NaCl, Preset::TiO2Rutile] {
+        let mut slab = Structure::preset(preset);
+        slab.add_vacuum_slab(2, 10.).unwrap();
+        slab.detect_bonds();
+        slab.store_periodic_bonds();
+        assert!(slab.total_bond_count() > 0);
+        assert!(
+            slab.bonded_images()
+                .all(|(bond, _)| slab.atoms[bond.a].element != slab.atoms[bond.b].element)
+        );
+    }
+}
+
+#[test]
 fn rutile_has_six_oxygen_neighbors_without_titanium_image_springs() {
     let mut s = Structure::preset(Preset::TiO2Rutile);
     for copies in [1, 2] {

@@ -543,7 +543,8 @@ impl Structure {
             for existing in &self.atoms {
                 let rj = f64::from(element_info(&existing.element).1);
                 let d = len3(cell.minimum_image(existing.xyz, pos));
-                let is_upper_adsorbate = dot3(existing.xyz, n_hat) > max_surface_h + 0.45;
+                let is_upper_adsorbate =
+                    dot3(existing.xyz, n_hat) > max_surface_h + Self::SURFACE_TOLERANCE_ANG;
                 let min_allowed = if is_upper_adsorbate {
                     (0.85 * (ri + rj)).max(2.15)
                 } else {

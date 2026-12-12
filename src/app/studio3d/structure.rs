@@ -964,6 +964,7 @@ impl Structure {
     }
 
     const SLAB_NOTE: &str = "Studio slab with vacuum along the third lattice vector.";
+    const SURFACE_TOLERANCE_ANG: f64 = 0.45;
 
     pub(super) fn record_slab(&self, model: &mut Model3d) {
         model.notes.retain(|n| n != Self::SLAB_NOTE);
@@ -972,32 +973,34 @@ impl Structure {
         }
     }
 
-    /// Look for vacuum normal to the a–b plane, including when the slab
-    /// straddles the cell boundary or the c vector is tilted.
     pub(super) fn is_slab(&self) -> bool {
-        let Some([_, _, normal]) = self.cell.and_then(|cell| cell.reciprocal()) else {
-            return false;
-        };
-        if self.slab {
-            return true;
-        }
+        (self.slab && self.cell.is_some()) || self.slab_heights().is_some()
+    }
+
+    /// Measure heights normal to a–b from the middle of the vacuum gap.
+    /// This keeps the layers together across a cell boundary or a tilted c.
+    fn slab_heights(&self) -> Option<impl Fn(&Atom3) -> f64 + use<>> {
+        let [_, _, normal] = self.cell?.reciprocal()?;
         let height = std::f64::consts::TAU / len3(normal);
-        if height < 10.0 {
-            return false;
+        if !self.slab && height < 10.0 {
+            return None;
         }
+        let fractional = move |atom: &Atom3| dot3(atom.xyz, normal) / std::f64::consts::TAU;
         let mut layers: Vec<_> = self
             .atoms
             .iter()
-            .map(|atom| (dot3(atom.xyz, normal) / std::f64::consts::TAU).rem_euclid(1.0))
+            .map(|a| fractional(a).rem_euclid(1.0))
             .collect();
         layers.sort_unstable_by(f64::total_cmp);
-        let Some((&first, &last)) = layers.first().zip(layers.last()) else {
-            return false;
-        };
-        let widest = layers
+        layers.push(layers.first()? + 1.0);
+        let &[lo, hi] = layers
             .array_windows()
-            .fold(first + 1.0 - last, |gap, [lo, hi]| gap.max(hi - lo));
-        widest * height >= 5.5
+            .max_by(|[a, b], [c, d]| (b - a).total_cmp(&(d - c)))?;
+        if !self.slab && (hi - lo) * height < 5.5 {
+            return None;
+        }
+        let origin = (lo + hi) * 0.5;
+        Some(move |atom: &Atom3| (fractional(atom) - origin).rem_euclid(1.0) * height)
     }
 
     pub(super) fn from_document_model(doc: &Document, model_index: usize) -> Option<Self> {
@@ -1327,19 +1330,36 @@ impl Structure {
         Some(self.molar_mass() * 1.660_539_066_6 / vol)
     }
 
-    /// The crystal importer excludes metal-metal contacts in salts and
-    /// oxides. Keep the metallic Pt substrate when it carries adsorbed CO.
+    /// Follow the crystal importer's salt rule for bulk cells. In slabs,
+    /// species outside the metal layers can be adsorbates on either face.
     fn bond_exclusions(&self) -> impl Fn(&str, &str) -> bool + use<> {
-        let salt = self.cell.is_some()
-            && self.atoms.iter().any(|a| {
+        let mut anions = self
+            .atoms
+            .iter()
+            .filter(|a| {
                 matches!(
                     a.element.as_str(),
                     "C" | "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "Te" | "I"
                 )
+            })
+            .peekable();
+        let salt = self.cell.is_some()
+            && anions.peek().is_some()
+            && self.slab_heights().is_none_or(|height| {
+                let (bottom, top) = self
+                    .atoms
+                    .iter()
+                    .filter(|a| is_metal_element(&a.element))
+                    .map(&height)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| {
+                        (lo.min(z), hi.max(z))
+                    });
+                let substrate =
+                    bottom - Self::SURFACE_TOLERANCE_ANG..=top + Self::SURFACE_TOLERANCE_ANG;
+                anions.any(|a| substrate.contains(&height(a)))
             });
         move |a, b| {
-            should_skip_ionic_pair(a, b)
-                || (salt && (a, b) != ("Pt", "Pt") && is_metal_element(a) && is_metal_element(b))
+            should_skip_ionic_pair(a, b) || (salt && is_metal_element(a) && is_metal_element(b))
         }
     }
 
