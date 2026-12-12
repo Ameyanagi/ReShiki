@@ -1651,14 +1651,24 @@ pub(super) fn run_native_xtb_or_mlip(
     if config.family == BackendFamily::ForceField {
         return run_native_forcefield(original, config);
     }
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Could not locate ReShiki binary: {e}"))?;
+    run_native_worker(&exe, original, config, cancel)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn run_native_worker(
+    exe: &std::path::Path,
+    original: &Structure,
+    config: &ComputeConfig,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+) -> Result<ComputeResult, String> {
     let (job, backend_tag, target_engine) = native_job(original, config)?;
     let n_atoms = job.numbers.len();
     let positions = job.positions.clone();
     let optimize = job.optimize;
     let tight = job.tight;
     let frequencies = job.frequencies;
-    let exe =
-        std::env::current_exe().map_err(|e| format!("Could not locate ReShiki binary: {e}"))?;
 
     if config.task == ComputeTask::CellOpt {
         let opts = reshiki_xtb_jobs::periodic::CellOptOptions {
@@ -1667,7 +1677,7 @@ pub(super) fn run_native_xtb_or_mlip(
             smax_gpa: 0.1,
             max_steps: config.max_steps(),
         };
-        let report = reshiki_xtb_jobs::periodic::run_cell_opt(&exe, job, opts, cancel, |_| {})
+        let report = reshiki_xtb_jobs::periodic::run_cell_opt(exe, job, opts, cancel, |_| {})
             .map_err(|f| f.to_string())?;
         let resolved_backend_tag = format_native_backend_tag(
             &backend_tag,
@@ -1728,7 +1738,7 @@ pub(super) fn run_native_xtb_or_mlip(
             steps: config.max_steps(),
             seed: 42,
         };
-        let report = reshiki_xtb_jobs::periodic::run_nvt_md(&exe, job, opts, cancel, |_| {})
+        let report = reshiki_xtb_jobs::periodic::run_nvt_md(exe, job, opts, cancel, |_| {})
             .map_err(|f| f.to_string())?;
         let resolved_backend_tag = format_native_backend_tag(
             &backend_tag,
@@ -1780,7 +1790,7 @@ pub(super) fn run_native_xtb_or_mlip(
     }
 
     let (report, step_gradients) =
-        reshiki_xtb_jobs::run::run_with_step_gradients(&exe, job, cancel, |_| {})
+        reshiki_xtb_jobs::run::run_with_step_gradients(exe, job, cancel, |_| {})
             .map_err(|f| f.to_string())?;
 
     let resolved_backend_tag = format_native_backend_tag(

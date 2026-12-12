@@ -933,6 +933,17 @@ impl App {
         }
         self.tab.studio3d.as_ref()?;
         match message {
+            Message::Undo
+            | Message::Redo
+            | Message::Shortcut(_)
+            | Message::Delete
+            | Message::SelectAll
+            | Message::Fit
+            | Message::ContextKey(_)
+                if self.modal_dialog_open() =>
+            {
+                Some(Task::none())
+            }
             Message::Undo => Some(self.studio3d_action(Action::Undo)),
             Message::Redo => Some(self.studio3d_action(Action::Redo)),
             Message::Save => Some(self.save_studio3d_document(false)),
@@ -1351,7 +1362,15 @@ impl App {
                                 studio.compute.worker_status = "Completed via JSONL worker".into();
                             }
                             studio.status = if res.task == ComputeTask::Frequencies {
-                                format!("Frequency analysis complete · {} modes", res.modes.len())
+                                let note = if res.non_stationary_frequencies() {
+                                    " · Thermochemistry withheld"
+                                } else {
+                                    ""
+                                };
+                                format!(
+                                    "Frequency analysis complete · {} modes{note}",
+                                    res.modes.len()
+                                )
                             } else if res.task == ComputeTask::MolecularDynamics {
                                 match res.final_frame().and_then(|f| f.time_fs) {
                                     Some(t) => {

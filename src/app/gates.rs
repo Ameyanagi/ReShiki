@@ -39,9 +39,6 @@ impl App {
         if let Some(task) = self.optimization_gate(&message) {
             return Break(task);
         }
-        if let Some(task) = self.studio3d_gate(&message) {
-            return Break(task);
-        }
         let message = self.file_prepared_gate(message)?;
         #[cfg(not(target_arch = "wasm32"))]
         let message = self.gif_export_gate(message)?;
@@ -78,6 +75,10 @@ impl App {
         let message = self.import_drag_gate(message)?;
         let message = self.atom_text_gate(message)?;
         let message = self.overlay_escape_gate(message)?;
+        // Global dialogs and overlays own Escape before Studio's local tools.
+        if let Some(task) = self.studio3d_gate(&message) {
+            return Break(task);
+        }
         self.close_transient_menus(&message);
         let message = self.panel_routing_gate(message)?;
         if self.runs_unavailable_command(&message) {

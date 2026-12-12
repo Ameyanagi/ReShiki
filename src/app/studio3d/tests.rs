@@ -931,6 +931,36 @@ fn local_preview_runs_in_background_and_respects_cancellation() {
 }
 
 #[test]
+fn dialogs_take_escape_and_block_edits_before_studio_shortcuts() {
+    use crate::app::Message;
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(super::Action::OpenNewTab);
+    let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Ethanol));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.selection = vec![0];
+    let original = studio.structure.atoms.clone();
+    app.updates.open = true;
+    let _ = app.update(Message::Delete);
+    let _ = app.update(Message::Escape);
+    assert!(!app.updates.open);
+    app.commands.open = true;
+    let _ = app.update(Message::SelectAll);
+    let _ = app.update(Message::Escape);
+    assert!(!app.commands.open);
+    app.help_open = true;
+    let _ = app.update(Message::Escape);
+    assert!(!app.help_open);
+    app.tabs.menu = true;
+    let _ = app.update(Message::Escape);
+    assert!(!app.tabs.menu);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.structure.atoms, original);
+    assert_eq!(studio.selection, vec![0]);
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.studio3d.as_ref().unwrap().selection.is_empty());
+}
+
+#[test]
 fn studio3d_shortcuts_run_through_gate_without_capturing_file_shortcuts() {
     let (mut app, _) = crate::app::App::new();
     let _ = app.studio3d_action(super::Action::OpenNewTab);
@@ -1698,6 +1728,84 @@ fn full_frequency_stationarity_includes_forces_on_frozen_atoms() {
     assert!(result.converged && result.non_stationary_frequencies());
     assert_eq!(result.frame_criterion(result.final_frame().unwrap()), full);
     assert_eq!(result.force_target(), 0.05);
+}
+
+#[test]
+fn a_successful_background_clean_is_an_undoable_edit_to_its_own_tab() {
+    use crate::app::Message;
+    let (mut app, _) = crate::app::App::new();
+    let drawing = app.tab.id;
+    let drawing_revision = app.tab.revision;
+    let _ = app.studio3d_action(super::Action::OpenNewTab);
+    let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Ethanol));
+    let id = app.tab.id;
+    let revision = app.tab.revision;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let mut coords: Vec<_> = studio.structure.atoms.iter().map(|a| a.xyz).collect();
+    let original = coords[0];
+    coords[0][0] += 0.1;
+    let edited = coords[0];
+    studio.clean_running = true;
+    let result = Message::Studio3d(super::Action::CleanFinished(
+        id,
+        studio.clean_job_id,
+        studio.geometry_state_id,
+        false,
+        Ok(super::CleanOutcome {
+            coords,
+            engine_label: "Test".into(),
+            delta_e_ev: -0.1,
+            fallback_note: None,
+            internal_constraint_count: 0,
+            held_frozen: 0,
+        }),
+    ));
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.updates.open = true;
+    let _ = app.update(Message::Tab(id, Box::new(result)));
+    assert!(app.updates.open);
+    assert_eq!((app.tab.id, app.tab.revision), (drawing, drawing_revision));
+    let _ = app.update(Message::Escape);
+    app.select_tab(app.tab_index(id).unwrap());
+    assert_eq!(app.tab.revision, revision + 1);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.clean_running && studio.is_dirty());
+    assert_eq!(studio.structure.atoms[0].xyz, edited);
+    let _ = app.update(Message::Undo);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz,
+        original
+    );
+}
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "set RESHIKI_XTB_EXECUTABLE to an engine-enabled worker"]
+fn native_frequencies_withhold_thermochemistry_until_frozen_atoms_can_relax() {
+    use super::compute::{BackendFamily, XtbMethod, run_native_worker};
+    let exe = std::path::PathBuf::from(std::env::var_os("RESHIKI_XTB_EXECUTABLE").unwrap());
+    let mut water = Structure::empty();
+    water.add_atom("O", [0.; 3], None);
+    water.add_atom("H", [1.15, 0., 0.], Some(0));
+    water.add_atom("H", [-0.25, 0.95, 0.], Some(0));
+    let cfg = ComputeConfig {
+        task: ComputeTask::Frequencies,
+        family: BackendFamily::Xtb,
+        xtb_method: XtbMethod::GfnFf,
+        threads: 1,
+        ..ComputeConfig::default()
+    };
+    for frozen in [true, false] {
+        water.atoms[0].frozen = frozen;
+        water.atoms[1].frozen = frozen;
+        let result = run_native_worker(&exe, &water, &cfg, &Default::default()).unwrap();
+        assert!(result.converged);
+        assert!(!result.modes.is_empty());
+        assert_eq!(result.non_stationary_frequencies(), frozen);
+        assert_eq!(result.zpe_ev.is_none(), frozen);
+        assert_eq!(result.enthalpy_correction_ev.is_none(), frozen);
+        assert_eq!(result.gibbs_correction_ev.is_none(), frozen);
+    }
 }
 
 #[test]
