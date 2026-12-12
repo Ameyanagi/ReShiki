@@ -584,7 +584,7 @@ pub(super) struct Viewport<'a> {
     pub show_cell: bool,
     pub show_hydrogens: bool,
     pub show_polyhedra: bool,
-    pub adsorption_sites: Vec<reshiki::materials3d::SurfaceSite>,
+    pub adsorption_sites: std::sync::Arc<[reshiki::materials3d::SurfaceSite]>,
     pub miller_preview: Option<(i32, i32, i32)>,
     pub adsorbate_preview: Option<([f64; 3], [f64; 3], String)>,
     pub suppress_placement_ghost: bool,
@@ -632,6 +632,7 @@ impl Viewport<'_> {
         origin: Point,
         scale: f32,
         accent: Color,
+        labels: [Option<Rectangle>; 2],
     ) {
         const RADIUS: f32 = 8.0;
         let size = frame.size();
@@ -706,13 +707,18 @@ impl Viewport<'_> {
                     {
                         continue;
                     }
+                    let label_overlap = labels
+                        .iter()
+                        .flatten()
+                        .any(|rect| rect.expand(RADIUS + 2.).contains(point));
                     let overlap = visible
                         .iter()
                         .map(|(atom, r)| (r + RADIUS + 2.0 - point.distance(*atom)).max(0.0))
                         .chain(badges.iter().map(|badge| {
                             4.0 * (2.0 * RADIUS + 3.0 - point.distance(*badge)).max(0.0)
                         }))
-                        .sum::<f32>();
+                        .sum::<f32>()
+                        + if label_overlap { 4.0 * RADIUS } else { 0. };
                     if best.is_none_or(|(_, score)| overlap < score) {
                         best = Some((point, overlap));
                     }
@@ -1513,7 +1519,8 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                             // When surface adsorption site markers are displayed, hit-test free
                             // sites BEFORE atoms so Top sites sitting directly above surface atoms
                             // are always clickable even in top-down c-axis views.
-                            if !self.adsorption_sites.is_empty()
+                            if self.tool == Tool::Select
+                                && !self.adsorption_sites.is_empty()
                                 && !mods.additive
                                 && let Some(scene) = self.ensure_scene(state, false)
                             {
@@ -1711,6 +1718,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
             }
 
             // Live Surface Adsorbate site preview on Cell page for slabs.
+            let mut preview_label = None;
             if let Some((surf_xyz, base_xyz, ref tag)) = self.adsorbate_preview {
                 let (p_surf, _) = scene.project_world(surf_xyz, &self.camera, origin, px_per_unit);
                 let (p_base, _) = scene.project_world(base_xyz, &self.camera, origin, px_per_unit);
@@ -1731,13 +1739,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     &Path::circle(p_base, 7.0),
                     Stroke::default().with_color(accent).with_width(1.6),
                 );
-                let tag_w = ghost_tag_width(tag);
-                draw_ghost_tag(
-                    &mut frame,
-                    Point::new(p_base.x - tag_w - 12.0, p_base.y - 16.0),
-                    tag,
-                    dark,
-                );
+                preview_label = Some((p_base, tag));
             }
 
             // Subtle double/triple bond-order indicators so Bond-tool `1 → 2 → 3` edits are visible.
@@ -1854,21 +1856,44 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                 }
             }
 
-            // On-canvas measurement overlay (distance / angle / dihedral).
-            if self.selection.len() >= 2 && matches!(self.tool, Tool::Measure | Tool::Select) {
-                draw_measurement_overlay(
+            // Keep the next site label clear of the current measurement.
+            let measurement =
+                if self.selection.len() >= 2 && matches!(self.tool, Tool::Measure | Tool::Select) {
+                    draw_measurement_overlay(
+                        &mut frame,
+                        self,
+                        &scene,
+                        origin,
+                        px_per_unit,
+                        accent,
+                        dark,
+                    )
+                } else {
+                    None
+                };
+            let preview_bounds = preview_label.map(|(base, tag)| {
+                let mut pos = Point::new(base.x - ghost_tag_width(tag) - 12., base.y - 16.);
+                if let Some(rect) = measurement
+                    && rect.intersects(&ghost_tag_bounds(pos, tag))
+                {
+                    pos.y = if rect.y >= 24. {
+                        rect.y - 14.
+                    } else {
+                        rect.y + rect.height + 14.
+                    };
+                }
+                draw_ghost_tag(&mut frame, pos, tag, dark)
+            });
+
+            if (2..=4).contains(&self.selection.len()) {
+                self.draw_pick_order(
                     &mut frame,
-                    self,
                     &scene,
                     origin,
                     px_per_unit,
                     accent,
-                    dark,
+                    [measurement, preview_bounds],
                 );
-            }
-
-            if (2..=4).contains(&self.selection.len()) {
-                self.draw_pick_order(&mut frame, &scene, origin, px_per_unit, accent);
             }
 
             if !self.adsorption_sites.is_empty() {
@@ -2125,7 +2150,7 @@ fn draw_measurement_overlay(
     px_per_unit: f32,
     accent: Color,
     dark: bool,
-) {
+) -> Option<Rectangle> {
     let dashed = Stroke {
         style: canvas::Style::Solid(accent),
         width: 1.6,
@@ -2145,7 +2170,7 @@ fn draw_measurement_overlay(
             ) {
                 frame.stroke(&Path::line(pa, pb), dashed);
                 let mid = Point::new((pa.x + pb.x) * 0.5 + 8.0, (pa.y + pb.y) * 0.5 - 12.0);
-                draw_ghost_tag(frame, mid, &format!("{d:.3} Å"), dark);
+                return Some(draw_ghost_tag(frame, mid, &format!("{d:.3} Å"), dark));
             }
         }
         [a, b, c] => {
@@ -2157,12 +2182,12 @@ fn draw_measurement_overlay(
             ) {
                 frame.stroke(&Path::line(pa, pb), dashed);
                 frame.stroke(&Path::line(pb, pc), dashed);
-                draw_ghost_tag(
+                return Some(draw_ghost_tag(
                     frame,
                     Point::new(pb.x + 12.0, pb.y - 16.0),
                     &format!("θ = {ang:.1}°"),
                     dark,
-                );
+                ));
             }
         }
         [a, b, c, d, ..] => {
@@ -2196,11 +2221,12 @@ fn draw_measurement_overlay(
                     (pb.x + pc.x) * 0.5 + nx * 28.0 - 16.0,
                     (pb.y + pc.y) * 0.5 + ny * 28.0,
                 );
-                draw_ghost_tag(frame, mid, &format!("φ = {dih:+.1}°"), dark);
+                return Some(draw_ghost_tag(frame, mid, &format!("φ = {dih:+.1}°"), dark));
             }
         }
         _ => {}
     }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2465,14 +2491,16 @@ fn ghost_tag_width(label: &str) -> f32 {
     (text_w + 14.0).max(32.0)
 }
 
-fn draw_ghost_tag(frame: &mut Frame, pos: Point, label: &str, dark: bool) {
-    let pill_w = ghost_tag_width(label);
-    let pill_h = 20.0;
-    let rect = Path::rounded_rectangle(
-        Point::new(pos.x, pos.y - pill_h * 0.5),
-        Size::new(pill_w, pill_h),
-        5.0.into(),
-    );
+fn ghost_tag_bounds(pos: Point, label: &str) -> Rectangle {
+    Rectangle::new(
+        Point::new(pos.x, pos.y - 10.),
+        Size::new(ghost_tag_width(label), 20.),
+    )
+}
+
+fn draw_ghost_tag(frame: &mut Frame, pos: Point, label: &str, dark: bool) -> Rectangle {
+    let bounds = ghost_tag_bounds(pos, label);
+    let rect = Path::rounded_rectangle(bounds.position(), bounds.size(), 5.0.into());
     let bg = if dark {
         Color::from_rgba8(22, 28, 38, 0.90)
     } else {
@@ -2492,13 +2520,14 @@ fn draw_ghost_tag(frame: &mut Frame, pos: Point, label: &str, dark: bool) {
     frame.stroke(&rect, Stroke::default().with_color(border).with_width(1.0));
     frame.fill_text(Text {
         content: label.to_owned(),
-        position: Point::new(pos.x + pill_w * 0.5, pos.y),
+        position: bounds.center(),
         color: fg,
         size: 11.0.into(),
         align_x: iced::alignment::Horizontal::Center.into(),
         align_y: iced::alignment::Vertical::Center,
         ..Text::default()
     });
+    bounds
 }
 
 fn draw_halo_label(frame: &mut Frame, p: Point, text: &str, font_size: f32, dark: bool) {
@@ -2878,7 +2907,7 @@ fn draw_adsorption_sites(
 ) {
     use reshiki::materials3d::SurfaceSiteKind;
 
-    for site in &vp.adsorption_sites {
+    for site in vp.adsorption_sites.iter() {
         let (p, _) = scene.project_world(site.position, &vp.camera, origin, px_per_unit);
         let (fill, stroke) = match site.kind {
             SurfaceSiteKind::Top => (
@@ -2936,8 +2965,8 @@ mod tests {
         let mut studio = Studio::new(None, slab, None, None, [1; 3]);
         studio.adsorbate_kind = AdsorbateKind::Co;
         handle_studio_local_action(&mut studio, Action::ToggleAdsorptionSites);
-        let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
-        let mut state = ViewportState::default();
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
         let bounds = Rectangle::new(Point::new(68., 94.), iced::Size::new(910., 770.));
         let scene = vp.ensure_scene(&state, false).unwrap();
         let (origin, scale) = scene.screen_transform(bounds, &vp.camera);
@@ -2950,23 +2979,31 @@ mod tests {
         let target = site.position;
         let (p, _) = scene.project_world(target, &vp.camera, origin, scale);
         let cursor = mouse::Cursor::Available(Point::new(bounds.x + p.x, bounds.y + p.y));
-        let _ = vp.update(
-            &mut state,
-            &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            bounds,
-            cursor,
-        );
-        let event = vp
-            .update(
+        let click = |vp: &Viewport<'_>| {
+            let mut state = ViewportState::default();
+            let _ = vp.update(
+                &mut state,
+                &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                bounds,
+                cursor,
+            );
+            vp.update(
                 &mut state,
                 &iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
                 bounds,
                 cursor,
             )
-            .unwrap()
-            .into_inner()
-            .0
-            .unwrap();
+            .and_then(|action| action.into_inner().0)
+        };
+        for tool in [Tool::Erase, Tool::Measure, Tool::Bond, Tool::Atom] {
+            vp.tool = tool;
+            assert!(!matches!(
+                click(&vp),
+                Some(ViewportEvent::ClickAdsorptionSite(_))
+            ));
+        }
+        vp.tool = Tool::Select;
+        let event = click(&vp).unwrap();
         assert!(matches!(event, ViewportEvent::ClickAdsorptionSite(i) if i == index));
         handle_studio_local_action(&mut studio, Action::Viewport(event));
         assert_eq!(studio.structure.atoms.len(), n + 2);

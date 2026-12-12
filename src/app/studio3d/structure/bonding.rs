@@ -215,20 +215,21 @@ impl Structure {
         let origin = self.slab_gap_origin()?;
         let normal = cell.reciprocal()?[2];
         let period = std::f64::consts::TAU / len3(normal);
-        let height =
-            move |p| (dot3(p, normal) / std::f64::consts::TAU - origin).rem_euclid(1.) * period;
         let surface = reshiki::materials3d::SurfaceLattice::new(cell.vectors)?;
         // Bring metal and ligand into the same stack before projecting them
         // onto the plane. A tilted c translates the wrapped image laterally.
         let stack = move |p| {
             let layer = dot3(p, normal) / std::f64::consts::TAU - origin;
-            sub3(p, scale3(cell.vectors[2], layer.floor()))
+            (
+                sub3(p, scale3(cell.vectors[2], layer.floor())),
+                layer.rem_euclid(1.) * period,
+            )
         };
         let metals: Vec<_> = self
             .atoms
             .iter()
             .filter(|a| is_metal_element(&a.element))
-            .map(|a| (stack(a.xyz), height(a.xyz)))
+            .map(|a| stack(a.xyz))
             .collect();
         let &(_, first) = metals.first()?;
         let (bottom, top) = metals
@@ -236,13 +237,12 @@ impl Structure {
             .fold((first, first), |(lo, hi), &(_, h)| (lo.min(h), hi.max(h)));
         let margin = Self::SURFACE_TOLERANCE_ANG;
         Some(move |p| {
-            let h = height(p);
+            let (point, h) = stack(p);
             if h > top + margin || (top - bottom > margin && h < bottom - margin) {
                 return true;
             }
             // A tall island elsewhere must not hide a terrace ligand. Measure
-            // the local upper face within one metal neighbor shell.
-            let point = stack(p);
+            // the local upper face within 3 Å laterally.
             metals
                 .iter()
                 .filter_map(|&(m, z)| (surface.lateral_distance(point, m) <= 3.).then_some(z))

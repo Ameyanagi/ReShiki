@@ -5,6 +5,7 @@ mod compute;
 pub(crate) mod icons;
 mod input;
 mod structure;
+mod surface;
 mod transfer;
 mod view;
 mod viewport;
@@ -404,6 +405,7 @@ pub(super) struct Studio {
     adsorbate_height_input: String,
     adsorbate_tilt_input: String,
     show_adsorption_sites: bool,
+    surface_cache: surface::SurfaceCache,
     interface_top_preset: Preset,
     interface_gap_input: String,
     dope_from_input: String,
@@ -563,6 +565,7 @@ impl Studio {
             adsorbate_height_input: "1.95".into(),
             adsorbate_tilt_input: "0".into(),
             show_adsorption_sites: false,
+            surface_cache: surface::SurfaceCache::default(),
             interface_top_preset: Preset::TiO2Rutile,
             interface_gap_input: "2.6".into(),
             dope_from_input: first_el,
@@ -755,36 +758,6 @@ impl Studio {
             if structure_changed {
                 self.invalidate_compute();
             }
-        }
-    }
-
-    fn adsorbate_inputs(&self) -> Result<(f64, f64), &'static str> {
-        let finite = |value: &str| value.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-        let height =
-            finite(&self.adsorbate_height_input).ok_or("Enter a finite adsorbate height.")?;
-        let tilt = finite(&self.adsorbate_tilt_input).ok_or("Enter a finite adsorbate tilt.")?;
-        Ok((height.clamp(0.8, 5.), tilt.clamp(-75., 75.)))
-    }
-
-    fn adsorption_markers(&self) -> Result<Vec<reshiki::materials3d::SurfaceSite>, String> {
-        let (h, tilt) = self.adsorbate_inputs()?;
-        self.structure
-            .enumerated_adsorption_sites(h, self.adsorbate_kind, tilt)
-    }
-
-    fn refresh_marker_status(&mut self) {
-        match self.adsorption_markers() {
-            Ok(sites) => {
-                self.show_adsorption_sites = true;
-                let free = sites.iter().filter(|s| !s.occupied).count();
-                self.status = format!(
-                    "{} sites ({free} free) — click marker to place {}",
-                    sites.len(),
-                    self.adsorbate_kind.label()
-                );
-            }
-            // Keep an active overlay enabled during a partial text edit.
-            Err(reason) => self.status = reason,
         }
     }
 
@@ -3324,21 +3297,15 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::SetAdsorbateSite(site) => studio.adsorbate_site = site,
         Action::SetAdsorbateKind(kind) => {
             studio.adsorbate_kind = kind;
-            if studio.show_adsorption_sites {
-                studio.refresh_marker_status();
-            }
+            studio.refresh_visible_markers();
         }
         Action::SetAdsorbateHeight(v) => {
             studio.adsorbate_height_input = v;
-            if studio.show_adsorption_sites {
-                studio.refresh_marker_status();
-            }
+            studio.refresh_visible_markers();
         }
         Action::SetAdsorbateTilt(v) => {
             studio.adsorbate_tilt_input = v;
-            if studio.show_adsorption_sites {
-                studio.refresh_marker_status();
-            }
+            studio.refresh_visible_markers();
         }
         Action::PlaceAdsorbate => {
             let (h, tilt) = match studio.adsorbate_inputs() {
@@ -4033,17 +4000,13 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                     return;
                 }
             };
-            let sites =
-                match studio
-                    .structure
-                    .enumerated_adsorption_sites(h, studio.adsorbate_kind, tilt)
-                {
-                    Ok(sites) => sites,
-                    Err(reason) => {
-                        studio.status = reason;
-                        return;
-                    }
-                };
+            let sites = match studio.adsorption_markers() {
+                Ok(sites) => sites,
+                Err(reason) => {
+                    studio.status = reason;
+                    return;
+                }
+            };
             if let Some(site) = sites.get(site_idx)
                 && !site.occupied
             {

@@ -232,6 +232,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure/materials.rs`: Periodic cell construction, Miller slabs and crystal modifications.
 - `src/app/studio3d/structure/presets.rs`: Built-in molecular, crystal and slab structures.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
+- `src/app/studio3d/surface.rs`: Per-tab adsorption preview, site markers and placement feedback.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
 - `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.

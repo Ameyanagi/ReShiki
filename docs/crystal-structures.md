@@ -195,7 +195,9 @@ the group forms an extended network. A silicon layer stacked on copper,
 for example, remains part of the substrate.
 
 **Show sites** checks whether the selected molecule fits at each marker
-on slabs of up to 260 atoms. Automatic placement and the markers share
+on slabs of up to 260 atoms. Use **Select** to click a free marker and
+place the molecule. Other tools keep their usual behavior over markers.
+Automatic placement and the markers share
 bridge and hollow sites, including fourfold hollows on square surfaces.
 Studio measures neighbor distances around each surface atom, so a
 closely spaced island does not hide sites on a more widely spaced island.
@@ -212,6 +214,11 @@ fit. Correcting the inputs restores the markers.
 enlarged cell. Internal
 coordinate freezes and scans still refer to the original atoms only.
 Use **Update 2D model** to return the result to the drawing.
+
+For atoms several cells outside the primary cell, use **Wrap** before
+saving or sending the structure to 2D. Studio can lose a bond on reopen
+if its endpoints refer to images more than three cells apart along any
+axis.
 
 For **Cell + ions**, Local Preview keeps frozen atoms at fixed fractional
 coordinates. For slabs, both Local Preview and native cell relaxation
@@ -265,10 +272,11 @@ more than 0.45 Å outside the metal layers, those contacts do not count
 toward ionic coordination. Oxygen in a peroxide still counts.
 
 Studio checks the upper terrace within a lateral radius of 3 Å, so a
-distant cluster does not hide molecules from Smart Select. It also
-recognizes adsorbates below the bottom of a multilayer slab. For a
-single metal layer, Studio only uses the upper face so oxygen enclosing
-it on both sides can still form an oxide.
+distant cluster does not hide molecules from Smart Select. At a step,
+an upper terrace within that radius can hide a ligand on the lower one.
+For the lower face, Studio compares the ligand with the bottom of the
+whole multilayer slab. For a single metal layer, Studio only uses the
+upper face so oxygen enclosing it on both sides can still form an oxide.
 Check inferred bonds on polar oxide monolayers, at defects and on
 densely covered surfaces. Coordinates alone can leave the distinction
 between lattice oxygen and an adsorbate ambiguous.

@@ -339,28 +339,13 @@ pub(super) fn viewport(
     })
     .flatten();
     let adsorbate_preview = (studio.page == InspectorPage::Cell && studio.structure.is_slab())
-        .then(|| {
-            let (h, tilt) = studio.adsorbate_inputs().ok()?;
-            let (surf, base, _) = studio
-                .structure
-                .resolve_adsorbate_site(studio.adsorbate_site, studio.adsorbate_kind, h, tilt)
-                .ok()?;
-            Some((
-                surf,
-                base,
-                format!(
-                    "{} · {} ({h:.2} Å)",
-                    studio.adsorbate_site.label(),
-                    studio.adsorbate_kind.label()
-                ),
-            ))
-        })
+        .then(|| studio.adsorbate_preview())
         .flatten();
     let adsorption_sites =
         if studio.show_adsorption_sites && studio.structure.is_slab() && preview_coords.is_none() {
             studio.adsorption_markers().unwrap_or_default()
         } else {
-            Vec::new()
+            Default::default()
         };
     // Read-only previews use the same starting image indices as Apply.
     let structure = preview_frame
@@ -425,7 +410,6 @@ fn viewport_area(
 
     // Top-left structure summary badge with Unicode formula and compact periodic metadata.
     let n_atoms = studio.structure.atoms.len();
-    let n_bonds = studio.structure.total_bond_count();
     let frozen_n = studio.structure.frozen_count();
     let is_periodic = studio.structure.cell.is_some();
     let mut subtitle_parts: Vec<String> = vec![format!(
@@ -433,6 +417,7 @@ fn viewport_area(
         if n_atoms == 1 { "atom" } else { "atoms" }
     )];
     if !is_periodic {
+        let n_bonds = studio.structure.total_bond_count();
         subtitle_parts.push(format!(
             "{n_bonds} {}",
             if n_bonds == 1 { "bond" } else { "bonds" }
