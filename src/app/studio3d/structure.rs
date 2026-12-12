@@ -3430,32 +3430,60 @@ impl Structure {
                 "Supercell would have {target_count} atoms (limit {MAX_STUDIO_ATOMS})."
             ));
         }
-        let base_atoms = self.atoms.clone();
+        // Resolve any inferred images once in the original lattice. Guessing
+        // neighbors after replication would lose bond orders and manual edits.
+        self.store_periodic_bonds();
         let mut new_atoms = Vec::with_capacity(target_count);
-        for ix in 0..r[0] {
-            for iy in 0..r[1] {
-                for iz in 0..r[2] {
-                    let shift = cell.cartesian([f64::from(ix), f64::from(iy), f64::from(iz)]);
-                    let is_origin = ix == 0 && iy == 0 && iz == 0;
-                    for atom in &base_atoms {
+        let mut bonds = Vec::with_capacity(self.bonds.len() * factor);
+        let mut crossings = Vec::new();
+        let [nx, ny, nz] = r.map(i32::from);
+        for ix in 0..nx {
+            for iy in 0..ny {
+                for iz in 0..nz {
+                    let offset = new_atoms.len();
+                    let shift = cell.cartesian([ix, iy, iz].map(f64::from));
+                    for atom in &self.atoms {
                         new_atoms.push(Atom3 {
-                            element: atom.element.clone(),
                             xyz: add3(atom.xyz, shift),
-                            charge: atom.charge,
-                            source: if is_origin { atom.source } else { None },
-                            label: atom.label.clone(),
-                            frozen: atom.frozen,
-                            magmom: atom.magmom,
-                            isotope: atom.isotope,
+                            source: if offset == 0 { atom.source } else { None },
+                            ..atom.clone()
                         });
+                    }
+                    bonds.extend(self.bonds.iter().map(|bond| Bond3 {
+                        a: offset + bond.a,
+                        b: offset + bond.b,
+                        order: bond.order,
+                    }));
+                    for edge in self.crossings.iter().flatten() {
+                        // The remainder locates the partner in this supercell.
+                        // The quotient identifies its image, also for negative shifts.
+                        let [dx, dy, dz] = edge.image.map(i32::from);
+                        let (x, y, z) = (ix + dx, iy + dy, iz + dz);
+                        let copy =
+                            (x.rem_euclid(nx) * ny + y.rem_euclid(ny)) * nz + z.rem_euclid(nz);
+                        let image =
+                            [x.div_euclid(nx), y.div_euclid(ny), z.div_euclid(nz)].map(|v| v as i8);
+                        let a = offset + edge.a;
+                        let b = copy as usize * self.atoms.len() + edge.b;
+                        if image == [0; 3] {
+                            bonds.push(Bond3::normalized(a, b, edge.order));
+                        } else {
+                            crossings.push(ImageBond {
+                                a,
+                                b,
+                                image,
+                                order: edge.order,
+                            });
+                        }
                     }
                 }
             }
         }
         self.atoms = new_atoms;
+        self.bonds = bonds;
+        self.crossings = Some(crossings);
         self.display_formula = None;
         self.cell = Some(cell.scaled(r));
-        self.detect_bonds();
         self.notes.push(format!(
             "Baked {}×{}×{} supercell ({} atoms).",
             r[0],

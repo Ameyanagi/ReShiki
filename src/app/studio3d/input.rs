@@ -226,6 +226,18 @@ pub(super) fn generate_files(
         return Err("Add at least one atom to generate calculation inputs.".into());
     }
     structure.validate_elements()?;
+    if input.format.is_periodic_code()
+        && !structure.constraints.is_empty()
+        && matches!(
+            compute.task,
+            ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::MolecularDynamics
+        )
+    {
+        return Err(format!(
+            "{} export does not support internal coordinate freezes or scans. Remove them in Build or choose Single in Compute.",
+            input.format.label()
+        ));
+    }
     let stem = safe_stem(&structure.name);
     let mut files = match input.format {
         InputFormat::Gaussian | InputFormat::Orca | InputFormat::Gamess | InputFormat::Xyz => {
@@ -951,6 +963,46 @@ mod tests {
             } else {
                 assert!(files[0].text.contains("calculation = 'scf'"));
             }
+        }
+    }
+
+    #[test]
+    fn periodic_exports_reject_internal_freezes_and_scans_when_atoms_move() {
+        for format in [InputFormat::Vasp, InputFormat::QuantumEspresso] {
+            let input = InputConfig {
+                format,
+                ..InputConfig::default()
+            };
+            let mut structure = Structure::preset(Preset::NaCl);
+            structure.atoms[0].frozen = true;
+            let mut compute = ComputeConfig::default();
+            let files = generate_files(&structure, &input, &compute).unwrap();
+            if format == InputFormat::Vasp {
+                assert!(files[0].text.contains("F F F"));
+            } else {
+                assert!(files[0].text.lines().any(|line| {
+                    line.trim_start().starts_with("Na ") && line.ends_with(" 0 0 0")
+                }));
+            }
+
+            assert!(structure.toggle_internal_freeze(&[0, 4]));
+            for task in [
+                ComputeTask::GeometryOpt,
+                ComputeTask::CellOpt,
+                ComputeTask::MolecularDynamics,
+            ] {
+                compute.task = task;
+                let err = generate_files(&structure, &input, &compute).unwrap_err();
+                assert!(err.contains(format.label()) && err.contains("freezes"));
+            }
+
+            // A scan replaces the freeze on this bond.
+            assert!(structure.set_internal_scan(&[0, 4], 5, 0.1));
+            compute.task = ComputeTask::GeometryOpt;
+            let err = generate_files(&structure, &input, &compute).unwrap_err();
+            assert!(err.contains(format.label()) && err.contains("scans"));
+            compute.task = ComputeTask::SinglePoint;
+            generate_files(&structure, &input, &compute).unwrap();
         }
     }
 

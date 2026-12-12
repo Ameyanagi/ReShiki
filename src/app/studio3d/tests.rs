@@ -1535,6 +1535,7 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
         );
     }
 
+    chiral.constraints.clear();
     let vasp = generate_files(
         &chiral,
         &InputConfig {

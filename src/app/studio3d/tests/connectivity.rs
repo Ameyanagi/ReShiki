@@ -1,5 +1,5 @@
 use super::super::structure::{CoordMoveMode, ImageBond, SmartSelectKind};
-use super::{Lattice, Structure};
+use super::{Lattice, Preset, Structure};
 use reshiki::document::{Document, Point};
 use reshiki::models3d::{Crossing, ForceField, Model3d, Placed};
 
@@ -25,6 +25,65 @@ fn imported_ligand() -> Structure {
     );
     doc.models.push(model);
     Structure::from_document_model(&doc, 0).unwrap()
+}
+
+#[test]
+fn baking_copies_benzene_orders_without_recreating_removed_bonds() {
+    let mut s = Structure::preset(Preset::Benzene);
+    s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+    s.remove_bond(0, 6);
+    let original = s.bonds.clone();
+    let n = s.atoms.len();
+    s.bake_supercell([2, 1, 1]).unwrap();
+    assert_eq!(s.total_bond_count(), 2 * original.len());
+    assert_eq!(s.bonds.iter().filter(|bond| bond.order == 2).count(), 6);
+    for offset in [0, n] {
+        for bond in &original {
+            assert!(s.bonds.iter().any(|b| {
+                b.connects(offset + bond.a, offset + bond.b) && b.order == bond.order
+            }));
+        }
+    }
+}
+
+#[test]
+fn baking_maps_crossings_to_the_right_copy_and_preserves_self_images() {
+    let mut s = imported_ligand();
+    let images = s.crossings.as_mut().unwrap();
+    images[0].image = [-1, 1, 0];
+    images[0].order = 2;
+    images.push(ImageBond {
+        a: 0,
+        b: 0,
+        image: [0, 0, 1],
+        order: 1,
+    });
+    let n = s.atoms.len();
+    s.bake_supercell([2, 3, 1]).unwrap();
+    assert_eq!(s.total_bond_count(), 6 * 4);
+    // Copies are ordered by x, then y, then z. From (1,0,0), the
+    // neighboring (0,1,0) copy lies inside the enlarged cell.
+    assert!(
+        s.bonds
+            .iter()
+            .any(|b| b.connects(3 * n + 1, n + 2) && b.order == 2)
+    );
+    let images = s.crossings.as_ref().unwrap();
+    // From (0,2,0), that same displacement crosses both outer faces.
+    assert!(images.contains(&ImageBond {
+        a: 2 * n + 1,
+        b: 3 * n + 2,
+        image: [-1, 1, 0],
+        order: 2,
+    }));
+    for copy in 0..6 {
+        assert!(images.contains(&ImageBond {
+            a: copy * n,
+            b: copy * n,
+            image: [0, 0, 1],
+            order: 1,
+        }));
+    }
 }
 
 #[test]

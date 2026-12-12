@@ -91,6 +91,32 @@ impl App {
             self.add_tab();
         }
 
+        // A model hydrogen can represent just one single bond to a heavy atom.
+        // Any second bond rules it out, regardless of bond order or neighbor.
+        let mut implicit_parents = vec![None; structure.atoms.len()];
+        if structure.cell.is_none() {
+            let mut seen = vec![false; structure.atoms.len()];
+            for bond in &structure.bonds {
+                for (i, other) in [(bond.a, bond.b), (bond.b, bond.a)] {
+                    let (Some(atom), Some(parent), Some(bonded)) = (
+                        structure.atoms.get(i),
+                        implicit_parents.get_mut(i),
+                        seen.get_mut(i),
+                    ) else {
+                        continue;
+                    };
+                    *parent = (!*bonded
+                        && atom.element == "H"
+                        && atom.charge == 0
+                        && atom.isotope.is_none()
+                        && bond.order == 1
+                        && structure.atoms.get(other).is_some_and(|a| a.element != "H"))
+                    .then_some(other);
+                    *bonded = true;
+                }
+            }
+        }
+
         let matched_model_idx = origin.as_ref().and_then(|orig| {
             let basic_match = self.tab.id == orig.tab
                 && self.tab.file_epoch == orig.file_epoch
@@ -103,14 +129,19 @@ impl App {
             if !basic_match {
                 return None;
             }
-            // An implicit hydrogen has no drawing atom on which to store a
-            // formal charge. Send a new model with that hydrogen explicit.
+            // Preserve the original if a previously implicit hydrogen now
+            // needs its own drawing atom to store its charge or bonds.
             if orig
                 .source_atom_ids
                 .iter()
                 .zip(&orig.model_frame_order)
                 .any(|(source, &index)| {
-                    source.is_none() && structure.atoms.get(index).is_some_and(|a| a.charge != 0)
+                    source.is_none()
+                        && structure.atoms.get(index).is_some_and(|a| {
+                            a.charge != 0
+                                || (a.element == "H"
+                                    && implicit_parents.get(index).is_some_and(Option::is_none))
+                        })
                 })
             {
                 return None;
@@ -269,16 +300,11 @@ impl App {
                         let Some(h_idx) = slot_idx.checked_sub(heavy_count) else {
                             continue;
                         };
-                        let new_parent = structure.bonds.iter().find_map(|b| {
-                            let other = if b.a == studio_idx {
-                                Some(b.b)
-                            } else if b.b == studio_idx {
-                                Some(b.a)
-                            } else {
-                                None
-                            }?;
-                            studio_to_atom_id.get(other).copied().flatten()
-                        });
+                        let new_parent = implicit_parents
+                            .get(studio_idx)
+                            .copied()
+                            .flatten()
+                            .and_then(|i| studio_to_atom_id.get(i).copied().flatten());
                         if let (Some(parent_id), Some(h_slot)) =
                             (new_parent, model.hydrogens.get_mut(h_idx))
                         {
@@ -324,28 +350,11 @@ impl App {
         let mut hydrogens: Vec<Hydrogen> = Vec::new();
         let mut placed_studio_indices: Vec<usize> = Vec::with_capacity(structure.atoms.len());
         let mut hydrogen_studio_indices: Vec<usize> = Vec::new();
-        let mut h_recorded = vec![false; structure.atoms.len()];
         let mut new_ids = Vec::with_capacity(structure.atoms.len());
         let mut idx_to_doc_id: Vec<Option<u64>> = vec![None; structure.atoms.len()];
 
-        for (i, atom) in structure.atoms.iter().enumerate() {
-            // For organic molecules, attach terminal H's as implicit 3D hydrogens on their heavy parent
-            // so the 2D skeletal formula stays directly editable.
-            let is_implicit_h = !is_periodic
-                && atom.element == "H"
-                && atom.charge == 0
-                && atom.isotope.is_none()
-                && structure.bonds.iter().any(|b| {
-                    let other = if b.a == i {
-                        Some(b.b)
-                    } else if b.b == i {
-                        Some(b.a)
-                    } else {
-                        None
-                    };
-                    other.is_some_and(|o| structure.atoms.get(o).is_some_and(|a| a.element != "H"))
-                });
-            if is_implicit_h {
+        for (i, (atom, parent)) in structure.atoms.iter().zip(&implicit_parents).enumerate() {
+            if parent.is_some() {
                 continue;
             }
             let p2d = World::new(
@@ -375,32 +384,21 @@ impl App {
         for bond in direct.iter() {
             let id_a = idx_to_doc_id.get(bond.a).copied().flatten();
             let id_b = idx_to_doc_id.get(bond.b).copied().flatten();
-            if let (Some(a), Some(b)) = (id_a, id_b) {
-                self.tab.doc.add_bond(a, b, bond.order.clamp(1, 3), "plain");
-            } else if let (Some(parent), None) = (id_a, id_b)
-                && h_recorded.get(bond.b).copied() == Some(false)
-                && let Some(h_atom) = structure.atoms.get(bond.b)
-            {
-                if let Some(flag) = h_recorded.get_mut(bond.b) {
-                    *flag = true;
+            let (parent, h) = match (id_a, id_b) {
+                (Some(a), Some(b)) => {
+                    self.tab.doc.add_bond(a, b, bond.order.clamp(1, 3), "plain");
+                    continue;
                 }
+                (Some(parent), None) => (parent, bond.b),
+                (None, Some(parent)) => (parent, bond.a),
+                (None, None) => continue,
+            };
+            if let Some(h_atom) = structure.atoms.get(h) {
                 hydrogens.push(Hydrogen {
                     parent,
                     xyz: h_atom.xyz.map(|v| v as f32),
                 });
-                hydrogen_studio_indices.push(bond.b);
-            } else if let (None, Some(parent)) = (id_a, id_b)
-                && h_recorded.get(bond.a).copied() == Some(false)
-                && let Some(h_atom) = structure.atoms.get(bond.a)
-            {
-                if let Some(flag) = h_recorded.get_mut(bond.a) {
-                    *flag = true;
-                }
-                hydrogens.push(Hydrogen {
-                    parent,
-                    xyz: h_atom.xyz.map(|v| v as f32),
-                });
-                hydrogen_studio_indices.push(bond.a);
+                hydrogen_studio_indices.push(h);
             }
         }
         let mut model_frame_order = placed_studio_indices;

@@ -4,6 +4,72 @@ use crate::app::App;
 use reshiki::document::{Document, Point};
 
 #[test]
+fn bridging_hydrogen_keeps_both_bonds_on_new_and_linked_sends() {
+    for linked in [false, true] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab_index(app.tab.id).unwrap();
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        let left = s.add_atom("B", [-1., 0., 0.], None);
+        let bridge = s.add_atom("H", [0., 0.8, 0.], Some(left));
+        let right = s.add_atom("B", [1., 0., 0.], None);
+        s.add_atom("H", [2.2, 0., 0.], Some(right));
+        if linked {
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_eq!(app.tab.doc.models[0].hydrogens.len(), 2);
+            app.select_tab(tab);
+        }
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        s.set_bond_order(bridge, right, 1);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(doc.models.len(), if linked { 2 } else { 1 });
+        let model = doc.models.last().unwrap();
+        let ids = model.frame_sources();
+        let h = ids[bridge].unwrap();
+        assert_eq!(doc.atom(h).unwrap().element, "H");
+        for neighbor in [left, right] {
+            assert_eq!(
+                doc.bond_between(h, ids[neighbor].unwrap()).unwrap().1.order,
+                1
+            );
+        }
+        assert_eq!(model.hydrogens.len(), 1);
+        assert_eq!(ids[3], None);
+        assert_eq!(model.hydrogens[0].parent, model.atoms[right].id);
+    }
+}
+
+#[test]
+fn non_single_hydrogen_bonds_keep_their_order_on_new_and_linked_sends() {
+    for (order, linked) in [(2, false), (3, true)] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab_index(app.tab.id).unwrap();
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        let h = s.add_atom("H", [0.; 3], None);
+        let c = s.add_atom("C", [1., 0., 0.], Some(h));
+        if linked {
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_eq!(app.tab.doc.models[0].hydrogens.len(), 1);
+            app.select_tab(tab);
+        }
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        s.set_bond_order(h, c, order);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), if linked { 2 } else { 1 });
+        let model = doc.models.last().unwrap();
+        assert!(model.hydrogens.is_empty());
+        let ids = model.frame_sources();
+        let (_, bond) = doc.bond_between(ids[h].unwrap(), ids[c].unwrap()).unwrap();
+        assert_eq!(bond.order, order);
+    }
+}
+
+#[test]
 fn crystal_sent_to_a_drawing_keeps_its_cell_after_save_and_reopen() {
     let (mut app, _) = App::new();
     let unrelated = app.tab.doc.add_atom("N", Point::new(100., 0.));
