@@ -1,0 +1,143 @@
+use super::super::super::structure::Preset;
+use super::*;
+
+#[test]
+fn mlip_worker_protocol_validates_frames_and_excludes_frozen_forces() {
+    let mut s = Structure::preset(Preset::Pt111Slab);
+    s.atoms.truncate(2);
+    s.atoms[0].xyz = [0., 0., 2.];
+    s.atoms[0].frozen = true;
+    s.atoms[1].frozen = false;
+    let cfg = ComputeConfig::default();
+    let request: serde_json::Value =
+        serde_json::from_str(&mlip_protocol_preview(&s, &cfg)).unwrap();
+    assert_eq!(request["protocol"], "reshiki.mlip.v1");
+    assert_eq!(request["atomic_numbers"].as_array().unwrap().len(), 2);
+    assert_eq!(request["frozen_indices"], serde_json::json!([0]));
+
+    let parse = |lines: &str| parse_worker_output(&s, &cfg, lines);
+    let res = parse(r#"
+        {"energy_ev":-10,"positions_angstrom":[[0,0,2],[0,0,4]],"forces_ev_per_angstrom":[[9,0,0],[0.2,0,0]]}
+        {"energy_ev":-10.25,"positions_angstrom":[[0,0,2],[0,0,3.9]],"forces_ev_per_angstrom":[[9,0,0],[0.03,0,0]],"converged":true}
+    "#).unwrap();
+    assert!(res.executed_backend.starts_with("MLIP Worker"));
+    assert!(res.converged);
+    assert_eq!(res.frames.len(), 2);
+    assert_eq!(res.frames[0].fmax_ev_a, Some(0.2));
+    assert_eq!(res.frames[1].fmax_ev_a, Some(0.03));
+    assert_eq!(res.frames[1].delta_e_ev, -0.25);
+
+    let drift = r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2.1],[0,0,4]],"forces_ev_per_angstrom":[[0,0,0],[0,0,0]]}"#;
+    for task in [ComputeTask::GeometryOpt, ComputeTask::MolecularDynamics] {
+        let config = ComputeConfig {
+            task,
+            ..cfg.clone()
+        };
+        let err = parse_worker_output(&s, &config, drift)
+            .expect_err("a fixed-cell worker cannot move a frozen atom");
+        assert!(err.contains("frozen atom drifted"), "{task:?}: {err}");
+    }
+
+    let err = parse(
+        r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2],[0,0,4]],"forces_ev_per_angstrom":[]}"#,
+    )
+    .expect_err("empty forces array must be rejected");
+    assert!(err.contains("expected 2 force vectors"));
+    let err = parse(r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2],[0,0,4]],"forces_ev_per_angstrom":[[0,0,0],[0.01,0,0]],"cell_angstrom":[[1,0,0],[1,0,0],[0,0,1]]}"#)
+        .expect_err("degenerate cell must be rejected");
+    assert!(err.contains("degenerate cell_angstrom"));
+}
+
+#[test]
+fn mlip_worker_preserves_fixed_cells_and_molecular_boundaries() {
+    let mut s = Structure::preset(Preset::NaCl);
+    s.atoms.truncate(1);
+    let mut echoed = s.cell.unwrap().vectors;
+    echoed[0][0] += 1e-7;
+    let mut frame = serde_json::json!({
+        "energy_ev": 0, "positions_angstrom": [s.atoms[0].xyz],
+        "forces_ev_per_angstrom": [[0,0,0]], "cell_angstrom": echoed
+    });
+    let mut cfg = ComputeConfig::default();
+    let res = parse_worker_output(&s, &cfg, &frame.to_string()).unwrap();
+    assert_eq!(res.frames[0].cell, s.cell);
+    assert!(res.converged);
+
+    frame["cell_angstrom"][1][0] = serde_json::json!(0.1);
+    for task in [
+        ComputeTask::SinglePoint,
+        ComputeTask::GeometryOpt,
+        ComputeTask::MolecularDynamics,
+    ] {
+        cfg.task = task;
+        let err = parse_worker_output(&s, &cfg, &frame.to_string()).unwrap_err();
+        assert!(err.contains("fixed cell"), "{task:?}: {err}");
+    }
+    s.cell = None;
+    let err = parse_worker_output(&s, &cfg, &frame.to_string()).unwrap_err();
+    assert!(err.contains("unexpected cell_angstrom"));
+}
+
+#[test]
+fn mlip_worker_cell_relaxation_requires_each_cell_and_final_confirmation() {
+    let mut s = Structure::preset(Preset::NaCl);
+    s.atoms.truncate(1);
+    let cfg = ComputeConfig {
+        task: ComputeTask::CellOpt,
+        ..ComputeConfig::default()
+    };
+    let parse = |lines: &str| parse_worker_output(&s, &cfg, lines);
+    let mut frame = serde_json::json!({
+        "energy_ev": 0, "positions_angstrom": [s.atoms[0].xyz], "forces_ev_per_angstrom": [[0,0,0]]
+    });
+    let missing = frame.to_string();
+    let relaxed = [[5., 0., 0.], [0., 5., 0.], [0., 0., 5.]];
+    frame["cell_angstrom"] = serde_json::json!(relaxed);
+    let unconfirmed = frame.to_string();
+    frame["converged"] = serde_json::json!(true);
+    let err = parse(&format!("{missing}\n{frame}")).unwrap_err();
+    assert!(err.contains("missing cell_angstrom"));
+    assert!(!parse(&format!("{frame}\n{unconfirmed}")).unwrap().converged);
+    let res = parse(&frame.to_string()).unwrap();
+    assert_eq!(res.frames[0].cell.unwrap().vectors, relaxed);
+    assert!(res.converged);
+    frame["forces_ev_per_angstrom"][0][0] = serde_json::json!(1.0);
+    assert!(!parse(&frame.to_string()).unwrap().converged);
+}
+
+#[cfg(unix)]
+#[test]
+fn external_worker_reads_the_request_and_can_be_canceled() {
+    let mut s = Structure::preset(Preset::Pt111Slab);
+    s.atoms.truncate(2);
+    s.atoms[0].frozen = true;
+    s.atoms[1].frozen = false;
+    let script = r#"/usr/bin/python3 -c "
+import sys, json
+req = json.loads(sys.stdin.readline())
+assert req['protocol'] == 'reshiki.mlip.v1'
+assert req['frozen_indices'] == [0]
+assert len(req['atomic_numbers']) == len(req['positions_angstrom']) == 2
+print(json.dumps({'energy_ev': -10, 'positions_angstrom': req['positions_angstrom'], 'forces_ev_per_angstrom': [[9,0,0],[0,0,0]]}))
+""#;
+    let mut cfg = ComputeConfig {
+        worker_cmd: script.into(),
+        ..ComputeConfig::default()
+    };
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let res = try_run_stdio_worker_cancellable(&s, &cfg, &cancel).unwrap();
+    assert_eq!(res.frames[0].fmax_ev_a, Some(0.));
+
+    // Cooperative cancellation must terminate a sleeping worker promptly.
+    let cancel_trigger = cancel.clone();
+    cfg.worker_cmd = "/usr/bin/python3 -c \"import time; time.sleep(10)\"".into();
+    let t0 = std::time::Instant::now();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        cancel_trigger.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let cancel_err = try_run_stdio_worker_cancellable(&s, &cfg, &cancel)
+        .expect_err("canceled worker must terminate");
+    assert!(cancel_err.contains("canceled"));
+    assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+}
