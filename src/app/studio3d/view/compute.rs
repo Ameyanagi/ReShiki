@@ -1,7 +1,7 @@
 //! Compute inspector for calculation settings, execution and results.
 use super::super::compute::{
     BackendFamily, ComputeResult, ComputeTask, ConvergenceChart, Device, ForceFieldKind, MlipModel,
-    XtbMethod, has_frozen_internal, mlip_protocol_preview,
+    Pressure, XtbMethod, has_frozen_internal, mlip_protocol_preview,
 };
 use super::super::{Action, Studio};
 #[cfg(not(target_arch = "wasm32"))]
@@ -590,11 +590,17 @@ pub(super) fn compute_page<'a>(
                     .font(Font::MONOSPACE),
             ]);
         }
-        if let Some(p) = frame.pressure_gpa {
+        if let Some(pressure) = frame.pressure {
+            let (label, p, unit) = match pressure {
+                Pressure::CellGpa(p) => ("Cell pressure", p, "GPa"),
+                Pressure::InPlaneNPerM(p) => ("In-plane pressure", p, "N/m"),
+            };
             res_col = res_col.push(row![
-                text("Pressure").size(11.5).style(muted_text),
+                text(label).size(11.5).style(muted_text),
                 Space::new().width(Length::Fill),
-                text(format!("{p:+.2} GPa")).size(12).font(Font::MONOSPACE),
+                text(format!("{p:+.2} {unit}"))
+                    .size(12)
+                    .font(Font::MONOSPACE),
             ]);
         }
         if let Some(sm) = frame.stress_max_gpa {

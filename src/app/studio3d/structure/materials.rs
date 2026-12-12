@@ -235,6 +235,7 @@ impl Structure {
         self.atoms = slab_atoms;
         self.display_formula = None;
         self.cell = Some(new_cell);
+        self.slab = true;
         self.space_group = Some(format!("({hr}{kr}{lr}) slab"));
         self.name = format!("{} ({hr}{kr}{lr}) slab", self.formula_unicode());
         self.detect_bonds();
@@ -273,6 +274,9 @@ impl Structure {
             atom.xyz = add3(atom.xyz, shift);
         }
         self.cell = Some(cell);
+        if axis == 2 {
+            self.slab = true;
+        }
         Ok(())
     }
 
@@ -829,6 +833,7 @@ impl Structure {
                 iface.strain_percent
             )],
             crossings: None,
+            slab: true,
             constraints: Vec::new(),
         };
         out.detect_bonds();

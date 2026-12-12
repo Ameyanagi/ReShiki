@@ -125,9 +125,46 @@ fn tilted_slab_pressure_matches_the_energy_derivative_at_fixed_vacuum() {
     };
     let h = 1e-5;
     let slope = (strain_energy(h) - strain_energy(-h)) / (2. * h);
-    let pressure = -slope * 160.217_66 / (2. * cell.volume());
-    assert!((preview.frames[0].pressure_gpa.unwrap() - pressure).abs() < 1e-8);
+    // The in-plane lattice is 10 × 10 Å, independent of c.
+    let expected = -slope * 16.021_766_34 / (2. * 100.);
+    let Some(super::super::compute::Pressure::InPlaneNPerM(pressure)) = preview.frames[0].pressure
+    else {
+        panic!("expected a slab pressure");
+    };
+    assert!((pressure - expected).abs() < 1e-8);
     assert_eq!(preview.frames[1].cell.unwrap().vectors[2], cell.vectors[2]);
+}
+
+#[test]
+fn changing_vacuum_does_not_change_local_slab_pressure_or_stopping_step() {
+    use super::super::compute::Pressure;
+    let run = |height| {
+        let mut s = boundary_pair(0.7, 8.8);
+        s.cell = Lattice::from_parameters(10., 10., height, 90., 90., 90.);
+        for atom in &mut s.atoms {
+            atom.frozen = true;
+        }
+        run_local_calculation(
+            &s,
+            &ComputeConfig {
+                task: ComputeTask::CellOpt,
+                steps_input: "150".into(),
+                ..Default::default()
+            },
+        )
+    };
+    let (short, tall) = (run(15.), run(45.));
+    assert!(short.converged && tall.converged);
+    assert!(short.frames.len() > 1);
+    assert_eq!(short.frames.len(), tall.frames.len());
+    for (a, b) in short.frames.iter().zip(&tall.frames) {
+        let (Some(Pressure::InPlaneNPerM(p)), Some(Pressure::InPlaneNPerM(q))) =
+            (a.pressure, b.pressure)
+        else {
+            panic!("expected in-plane pressures");
+        };
+        assert!((p - q).abs() < 1e-9);
+    }
 }
 
 #[test]

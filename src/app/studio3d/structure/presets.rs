@@ -57,6 +57,7 @@ fn preset_benzene() -> Structure {
         cell: None,
         notes: vec!["Ideal D6h aromatic ring (r_CC = 1.395 Å).".into()],
         crossings: None,
+        slab: false,
         constraints: Vec::new(),
     }
 }
@@ -124,6 +125,7 @@ fn preset_ethanol() -> Structure {
         cell: None,
         notes: vec!["Anti conformer of ethanol.".into()],
         crossings: None,
+        slab: false,
         constraints: Vec::new(),
     }
 }
@@ -173,6 +175,7 @@ fn preset_ferrocene() -> Structure {
         cell: None,
         notes: vec!["Eclipsed D5h organometallic sandwich complex.".into()],
         crossings: None,
+        slab: false,
         constraints: Vec::new(),
     }
 }
@@ -342,6 +345,7 @@ fn preset_caffeine() -> Structure {
         cell: None,
         notes: vec!["Purine alkaloid scaffold with Kekulé bond orders.".into()],
         crossings: None,
+        slab: false,
         constraints: Vec::new(),
     }
 }
@@ -383,6 +387,7 @@ fn preset_nacl() -> Structure {
         cell: Some(cell),
         notes: vec!["Rock-salt conventional cubic cell, a = 5.640 Å.".into()],
         crossings: None,
+        slab: false,
         constraints: Vec::new(),
     }
 }
@@ -415,6 +420,7 @@ fn preset_silicon() -> Structure {
         cell: Some(cell),
         notes: vec!["Diamond-cubic Silicon conventional cell, a = 5.431 Å.".into()],
         crossings: None,
+        slab: false,
         constraints: Vec::new(),
     }
 }
@@ -449,6 +455,7 @@ fn preset_tio2() -> Structure {
         cell: Some(cell),
         notes: vec!["Tetragonal rutile cell, a = 4.594 Å, c = 2.959 Å.".into()],
         crossings: None,
+        slab: false,
         constraints: Vec::new(),
     }
 }
@@ -474,6 +481,7 @@ fn preset_perovskite() -> Structure {
         cell: Some(cell),
         notes: vec!["Cubic halide perovskite unit cell, a = 6.290 Å.".into()],
         crossings: None,
+        slab: false,
         constraints: Vec::new(),
     }
 }
@@ -524,6 +532,7 @@ fn preset_pt111_slab() -> Structure {
                 .into(),
         ],
         crossings: None,
+        slab: true,
         constraints: Vec::new(),
     };
     s.detect_bonds();

@@ -91,6 +91,42 @@ fn baking_maps_crossings_to_the_right_copy_and_preserves_self_images() {
 }
 
 #[test]
+fn redetecting_a_large_supercell_keeps_both_short_axis_neighbors() {
+    let mut s = Structure::preset(Preset::NaCl);
+    s.bake_supercell([1, 4, 4]).unwrap();
+    s.bake_supercell([1, 2, 2]).unwrap();
+    assert_eq!(s.atoms.len(), 512);
+    assert_eq!(s.total_bond_count(), 1536);
+    s.detect_bonds();
+    assert_eq!(s.total_bond_count(), 1536);
+    s.store_periodic_bonds();
+    let mut degree = vec![0; s.atoms.len()];
+    for (bond, _) in s.bonded_images() {
+        degree[bond.a] += 1;
+        degree[bond.b] += 1;
+    }
+    assert!(degree.iter().all(|&count| count == 6));
+}
+
+#[test]
+fn rutile_has_six_oxygen_neighbors_without_titanium_image_springs() {
+    let mut s = Structure::preset(Preset::TiO2Rutile);
+    for copies in [1, 2] {
+        if copies == 2 {
+            s.bake_supercell([1, 1, 2]).unwrap();
+            s.detect_bonds();
+        }
+        s.store_periodic_bonds();
+        assert_eq!(s.total_bond_count(), 12 * copies);
+        assert!(
+            s.bonded_images()
+                .all(|(b, _)| s.atoms[b.a].element != s.atoms[b.b].element)
+        );
+        assert!(s.atom_coordination_summary(0).unwrap().contains("CN = 6"));
+    }
+}
+
+#[test]
 fn interstitial_only_infers_bonds_incident_to_the_new_site() {
     let mut s = imported_ligand();
     s.remove_bond(2, 3);

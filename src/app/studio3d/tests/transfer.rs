@@ -70,6 +70,28 @@ fn non_single_hydrogen_bonds_keep_their_order_on_new_and_linked_sends() {
 }
 
 #[test]
+fn thin_slab_survives_studio_and_drawing_round_trips() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::NaCl));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.structure.cleave_miller_slab(1, 1, 1, 1, 4.).unwrap();
+    let saved = StudioDocument::from_studio(studio)
+        .to_json_pretty()
+        .unwrap();
+    assert!(
+        StudioDocument::from_json(&saved)
+            .unwrap()
+            .structure
+            .is_slab()
+    );
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    let reopened = Structure::from_document_model(&doc, 0).unwrap();
+    assert!(reopened.is_slab());
+}
+
+#[test]
 fn crystal_sent_to_a_drawing_keeps_its_cell_after_save_and_reopen() {
     let (mut app, _) = App::new();
     let unrelated = app.tab.doc.add_atom("N", Point::new(100., 0.));

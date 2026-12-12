@@ -633,6 +633,14 @@ const WORKER_ISOTOPE_MD_ERROR: &str = "External worker protocol v1 cannot send i
 #[cfg(target_arch = "wasm32")]
 const BROWSER_CONSTRAINT_ERROR: &str = "Browser Local Preview cannot hold frozen internal coordinates. Use Force Field for molecules, Clean, or the desktop app.";
 
+/// Three-dimensional pressure uses the whole cell volume. Local slab
+/// relaxation instead measures the in-plane pressure per unit length.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Pressure {
+    CellGpa(f64),
+    InPlaneNPerM(f64),
+}
+
 /// Complete immutable snapshot of one optimization step (coordinates + cell + forces + scalars).
 #[derive(Debug, Clone)]
 pub(super) struct TrajectoryFrame {
@@ -645,7 +653,7 @@ pub(super) struct TrajectoryFrame {
     pub fmax_ev_a: Option<f64>,
     /// Measured maximum Cartesian force component `max_{i,α} |F_{i,α}|` (eV/Å), matching `reshiki-optimize`.
     pub fmax_comp_ev_a: Option<f64>,
-    pub pressure_gpa: Option<f64>,
+    pub pressure: Option<Pressure>,
     pub stress_max_gpa: Option<f64>,
     pub temperature_k: Option<f64>,
     pub time_fs: Option<f64>,
@@ -740,7 +748,7 @@ impl ComputeResult {
 
 const ANGSTROM_PER_BOHR: f64 = reshiki_optimize::ANGSTROM_PER_BOHR;
 const HARTREE_TO_EV: f64 = 27.211_386_245_988;
-const EV_PER_ANG_PER_HA_BOHR: f64 = HARTREE_TO_EV / ANGSTROM_PER_BOHR;
+pub(super) const EV_PER_ANG_PER_HA_BOHR: f64 = HARTREE_TO_EV / ANGSTROM_PER_BOHR;
 const EV_PER_KCAL: f64 = 1.0 / 23.060_547_830_619_03;
 
 /// Run ReShiki's built-in COSMolKit MMFF94s / UFF force field on a molecular structure.
@@ -835,7 +843,7 @@ pub(super) fn run_native_forcefield(
             delta_e_ev: 0.0,
             fmax_ev_a: fmax0,
             fmax_comp_ev_a: None,
-            pressure_gpa: None,
+            pressure: None,
             stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
@@ -851,7 +859,7 @@ pub(super) fn run_native_forcefield(
             delta_e_ev: e_end - e0,
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
-            pressure_gpa: None,
+            pressure: None,
             stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
@@ -872,7 +880,7 @@ pub(super) fn run_native_forcefield(
             delta_e_ev: 0.0,
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
-            pressure_gpa: None,
+            pressure: None,
             stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
@@ -1490,7 +1498,7 @@ pub(super) fn run_native_worker(
                 delta_e_ev: f.energy_ev - e0_ev,
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
                 fmax_comp_ev_a: None,
-                pressure_gpa: Some(f.pressure_gpa),
+                pressure: Some(Pressure::CellGpa(f.pressure_gpa)),
                 stress_max_gpa: Some(f.stress_max_gpa),
                 temperature_k: None,
                 time_fs: None,
@@ -1551,7 +1559,7 @@ pub(super) fn run_native_worker(
                 delta_e_ev: f.potential_ev - e0_ev,
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
                 fmax_comp_ev_a: None,
-                pressure_gpa: f.pressure_gpa,
+                pressure: f.pressure_gpa.map(Pressure::CellGpa),
                 stress_max_gpa: None,
                 temperature_k: Some(f.temperature_k),
                 time_fs: Some(f.time_fs),
@@ -1602,11 +1610,12 @@ pub(super) fn run_native_worker(
         .as_deref()
         .map(|gradient| forces_from_gradient(original, config.task, gradient))
         .unwrap_or_else(|| (Vec::new(), None));
-    let final_pressure_gpa = report
+    let final_pressure = report
         .computed
         .stress_gpa
         .map(|s| -(s[0][0] + s[1][1] + s[2][2]) / 3.0)
-        .filter(|p| p.is_finite());
+        .filter(|p| p.is_finite())
+        .map(Pressure::CellGpa);
 
     let mut frames = Vec::new();
     let e0_ev = report.energies.first().copied().unwrap_or(report.energy) * HARTREE_TO_EV;
@@ -1640,7 +1649,7 @@ pub(super) fn run_native_worker(
                 delta_e_ev: e_ev - e0_ev,
                 fmax_ev_a: fmax,
                 fmax_comp_ev_a: opt_proj_comp,
-                pressure_gpa: if is_last { final_pressure_gpa } else { None },
+                pressure: if is_last { final_pressure } else { None },
                 stress_max_gpa: None,
                 temperature_k: None,
                 time_fs: None,
@@ -1664,7 +1673,7 @@ pub(super) fn run_native_worker(
             delta_e_ev: 0.0,
             fmax_ev_a: final_fmax,
             fmax_comp_ev_a: None,
-            pressure_gpa: final_pressure_gpa,
+            pressure: final_pressure,
             stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,

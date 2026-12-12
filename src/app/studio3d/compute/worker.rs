@@ -406,7 +406,10 @@ fn parse_worker_output(
             delta_e_ev: wf.energy_ev - e0,
             fmax_ev_a: Some(fmax),
             fmax_comp_ev_a: None,
-            pressure_gpa: wf.pressure_gpa.filter(|p| p.is_finite()),
+            pressure: wf
+                .pressure_gpa
+                .filter(|p| p.is_finite())
+                .map(super::Pressure::CellGpa),
             stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,

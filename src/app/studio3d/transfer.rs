@@ -225,6 +225,7 @@ impl App {
                     model.cell = None;
                     model.repeat = [1, 1, 1];
                 }
+                structure.record_slab(model);
                 model.rotation = rotation;
                 let linked_charges: std::collections::HashMap<_, _> = studio_to_doc
                     .iter()
@@ -421,6 +422,7 @@ impl App {
             model.repeat = repeat.map(|r| r.clamp(1, 4));
             model.copy_opacity = copy_opacity;
         }
+        structure.record_slab(&mut model);
         model.rotation = rotation;
         model.style = render_style.to_model3d_style();
         model.size = 190.0;

@@ -1,7 +1,6 @@
 //! Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 use super::{
-    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, len3, pair_bond_cutoff,
-    should_skip_ionic_pair, sub3,
+    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, len3, pair_bond_cutoff, sub3,
 };
 use std::borrow::Cow;
 
@@ -309,61 +308,79 @@ impl Structure {
     ) -> (Vec<Bond3>, Vec<ImageBond>) {
         let mut direct = Vec::new();
         let mut crossing = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let infer_neighbors = self.atoms.len() <= 400;
-        for bond in bonds {
-            let (Some(a), Some(b)) = (self.atoms.get(bond.a), self.atoms.get(bond.b)) else {
+        // Each detected pair already has a nearest neighbor within the
+        // cutoff. Check its other images and each site's own copies, rather
+        // than repeating an all-pairs search whenever the view redraws.
+        let skip = self.bond_exclusions();
+        let self_images = (start..self.atoms.len()).map(|i| Bond3 {
+            a: i,
+            b: i,
+            order: 1,
+        });
+        let reciprocal = cell.reciprocal();
+        for bond in bonds.iter().copied().chain(self_images) {
+            let (i, j) = (bond.a, bond.b);
+            let (Some(a), Some(b)) = (self.atoms.get(i), self.atoms.get(j)) else {
                 continue;
             };
-            let (left, right) = (xyz(bond.a, a), xyz(bond.b, b));
-            let image = Self::nearest_image(cell, left, right);
-            if image == [0; 3] || !has_id(bond.a) || !has_id(bond.b) {
-                direct.push(*bond);
-            } else if seen.insert((bond.a, bond.b, image)) {
-                crossing.push(ImageBond {
-                    a: bond.a,
-                    b: bond.b,
-                    image,
-                    order: bond.order,
-                });
-                // In a short cell the nearest copy can be across the boundary
-                // while the direct copy is also a neighbor. The search below
-                // only adds nonzero images.
-                let distance = len3(sub3(right, left));
-                if infer_neighbors
-                    && !should_skip_ionic_pair(&a.element, &b.element)
-                    && distance > 0.4
-                    && distance <= pair_bond_cutoff(&a.element, &b.element)
-                {
-                    direct.push(Bond3::normalized(bond.a, bond.b, 1));
+            if !has_id(i) || !has_id(j) {
+                if i != j {
+                    direct.push(bond);
+                }
+                continue;
+            }
+            let (left, right) = (xyz(i, a), xyz(j, b));
+            let nearest = if i == j {
+                [0; 3]
+            } else {
+                Self::nearest_image(cell, left, right)
+            };
+            if i != j {
+                if nearest == [0; 3] {
+                    direct.push(bond);
+                } else {
+                    crossing.push(ImageBond {
+                        a: i,
+                        b: j,
+                        image: nearest,
+                        order: bond.order,
+                    });
                 }
             }
-        }
-        // Bound the quadratic search for additional neighbors and self-images.
-        if infer_neighbors {
-            for (i, a) in self.atoms.iter().enumerate() {
-                for (j, b) in self.atoms.iter().enumerate().skip(i.max(start)) {
-                    if !has_id(i) || !has_id(j) || should_skip_ionic_pair(&a.element, &b.element) {
-                        continue;
-                    }
-                    let cutoff = pair_bond_cutoff(&a.element, &b.element);
-                    let delta = sub3(xyz(j, b), xyz(i, a));
-                    for x in -1_i8..=1 {
-                        for y in -1_i8..=1 {
-                            for z in -1_i8..=1 {
-                                let image = [x, y, z];
-                                if image == [0; 3] || (i == j && image < [0; 3]) {
-                                    continue;
-                                }
-                                let d = len3(add3(delta, cell.cartesian(image.map(f64::from))));
-                                if d > 0.4 && d <= cutoff && seen.insert((i, j, image)) {
-                                    crossing.push(ImageBond {
-                                        a: i,
-                                        b: j,
-                                        image,
-                                        order: 1,
-                                    });
-                                }
+            let Some(reciprocal) = reciprocal else {
+                continue;
+            };
+            if skip(&a.element, &b.element) {
+                continue;
+            }
+            // Project the cutoff sphere onto each reciprocal axis to bound
+            // the image indices. Studio can store shifts through ±3 cells.
+            let delta = sub3(right, left);
+            let cutoff = pair_bond_cutoff(&a.element, &b.element);
+            let [xs, ys, zs] = reciprocal.map(|axis| {
+                let center = -super::dot3(delta, axis) / std::f64::consts::TAU;
+                let radius = cutoff * len3(axis) / std::f64::consts::TAU;
+                ((center - radius).ceil() as i8).max(-3)..=((center + radius).floor() as i8).min(3)
+            });
+            for x in xs {
+                for y in ys.clone() {
+                    for z in zs.clone() {
+                        let image = [x, y, z];
+                        if image == nearest || (i == j && image < [0; 3]) {
+                            continue;
+                        }
+                        let d = len3(add3(delta, cell.cartesian(image.map(f64::from))));
+                        if d > 0.4 && d <= cutoff {
+                            // Only the nearest image inherits the stored bond order.
+                            if image == [0; 3] {
+                                direct.push(Bond3::normalized(i, j, 1));
+                            } else {
+                                crossing.push(ImageBond {
+                                    a: i,
+                                    b: j,
+                                    image,
+                                    order: 1,
+                                });
                             }
                         }
                     }

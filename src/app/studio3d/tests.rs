@@ -146,9 +146,9 @@ fn dihedral_and_fragment_attach_work_cleanly() {
 
 #[test]
 fn coordination_polyhedra_and_pbc_bonds_detected_for_perovskite() {
-    let s = Structure::preset(Preset::CsPbI3Perovskite);
-    let pbc = s.periodic_image_bonds();
-    assert!(!pbc.is_empty());
+    let mut s = Structure::preset(Preset::CsPbI3Perovskite);
+    s.store_periodic_bonds();
+    assert!(!s.crossings.as_ref().unwrap().is_empty());
     let polys = s.coordination_polyhedra();
     assert_eq!(polys.len(), 1);
     assert_eq!(polys[0].center_element, "Pb");
@@ -227,7 +227,7 @@ fn local_optimizer_is_monotonic_read_only_and_converges_slab() {
     );
     assert!(res.executed_backend.contains("Local Preview"));
     assert!(res.target_engine.contains("OC20"));
-    assert!(res.current_frame().unwrap().pressure_gpa.is_none());
+    assert!(res.current_frame().unwrap().pressure.is_none());
 }
 
 #[test]
@@ -2487,7 +2487,7 @@ fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
             delta_e_ev: 0.0,
             fmax_ev_a: Some(0.01),
             fmax_comp_ev_a: None,
-            pressure_gpa: None,
+            pressure: None,
             stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,

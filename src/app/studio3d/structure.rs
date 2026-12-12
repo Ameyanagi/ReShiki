@@ -230,16 +230,6 @@ impl Lattice {
     }
 }
 
-#[cfg(test)]
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub(super) struct PeriodicBond {
-    pub p1: [f64; 3],
-    pub p2: [f64; 3],
-    pub el1: String,
-    pub el2: String,
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct Polyhedron {
     pub center_element: String,
@@ -854,6 +844,9 @@ pub(super) struct Structure {
     /// means all known bonds are direct, even after the last image wraps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) crossings: Option<Vec<ImageBond>>,
+    /// A user-created slab can have less vacuum than the automatic detector requires.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) slab: bool,
     pub cell: Option<Lattice>,
     pub notes: Vec<String>,
     #[serde(default)]
@@ -930,6 +923,7 @@ impl Structure {
             cell: None,
             notes: Vec::new(),
             crossings: None,
+            slab: false,
             constraints: Vec::new(),
         }
     }
@@ -969,12 +963,24 @@ impl Structure {
         }
     }
 
+    const SLAB_NOTE: &str = "Studio slab with vacuum along the third lattice vector.";
+
+    pub(super) fn record_slab(&self, model: &mut Model3d) {
+        model.notes.retain(|n| n != Self::SLAB_NOTE);
+        if self.slab && self.cell.is_some() {
+            model.notes.push(Self::SLAB_NOTE.into());
+        }
+    }
+
     /// Look for vacuum normal to the a–b plane, including when the slab
     /// straddles the cell boundary or the c vector is tilted.
     pub(super) fn is_slab(&self) -> bool {
         let Some([_, _, normal]) = self.cell.and_then(|cell| cell.reciprocal()) else {
             return false;
         };
+        if self.slab {
+            return true;
+        }
         let height = std::f64::consts::TAU / len3(normal);
         if height < 10.0 {
             return false;
@@ -1133,6 +1139,7 @@ impl Structure {
             cell,
             notes: model.notes.clone(),
             crossings,
+            slab: cell.is_some() && model.notes.iter().any(|n| n == Self::SLAB_NOTE),
             constraints: Vec::new(),
         };
         if s.name.is_empty() {
@@ -1211,6 +1218,7 @@ impl Structure {
             cell: None,
             notes: vec!["Lifted from 2D drawing — run Optimize to relax 3D geometry.".into()],
             crossings: None,
+            slab: false,
             constraints: Vec::new(),
         };
         s.name = s.formula_unicode();
@@ -1319,6 +1327,22 @@ impl Structure {
         Some(self.molar_mass() * 1.660_539_066_6 / vol)
     }
 
+    /// The crystal importer excludes metal-metal contacts in salts and
+    /// oxides. Keep the metallic Pt substrate when it carries adsorbed CO.
+    fn bond_exclusions(&self) -> impl Fn(&str, &str) -> bool + use<> {
+        let salt = self.cell.is_some()
+            && self.atoms.iter().any(|a| {
+                matches!(
+                    a.element.as_str(),
+                    "C" | "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "Te" | "I"
+                )
+            });
+        move |a, b| {
+            should_skip_ionic_pair(a, b)
+                || (salt && (a, b) != ("Pt", "Pt") && is_metal_element(a) && is_metal_element(b))
+        }
+    }
+
     pub(super) fn detect_bonds(&mut self) {
         self.bonds = self.detected_bonds(0);
         self.crossings = None;
@@ -1327,6 +1351,7 @@ impl Structure {
     /// Only consider pairs involving at least one atom at or after `start`.
     fn detected_bonds(&self, start: usize) -> Vec<Bond3> {
         let mut bonds = Vec::new();
+        let skip = self.bond_exclusions();
         let n = self.atoms.len();
         for i in 0..n {
             let Some(ai) = self.atoms.get(i) else {
@@ -1336,7 +1361,7 @@ impl Structure {
                 let Some(aj) = self.atoms.get(j) else {
                     continue;
                 };
-                if should_skip_ionic_pair(&ai.element, &aj.element) {
+                if skip(&ai.element, &aj.element) {
                     continue;
                 }
                 let dist = self.distance_between(ai.xyz, aj.xyz);
@@ -1355,54 +1380,6 @@ impl Structure {
             }
         }
         bonds
-    }
-
-    #[cfg(test)]
-    pub(super) fn periodic_image_bonds(&self) -> Vec<PeriodicBond> {
-        let Some(cell) = self.cell else {
-            return Vec::new();
-        };
-        if self.atoms.len() > 400 {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let n = self.atoms.len();
-        for i in 0..n {
-            let Some(ai) = self.atoms.get(i) else {
-                continue;
-            };
-            for j in 0..n {
-                let Some(aj) = self.atoms.get(j) else {
-                    continue;
-                };
-                if should_skip_ionic_pair(&ai.element, &aj.element) {
-                    continue;
-                }
-                let cutoff = pair_bond_cutoff(&ai.element, &aj.element);
-                for ix in -1_i8..=1 {
-                    for iy in -1_i8..=1 {
-                        for iz in -1_i8..=1 {
-                            if ix == 0 && iy == 0 && iz == 0 {
-                                continue;
-                            }
-                            let shift =
-                                cell.cartesian([f64::from(ix), f64::from(iy), f64::from(iz)]);
-                            let img = add3(aj.xyz, shift);
-                            let d = len3(sub3(img, ai.xyz));
-                            if d > 0.4 && d <= cutoff {
-                                out.push(PeriodicBond {
-                                    p1: ai.xyz,
-                                    p2: img,
-                                    el1: ai.element.clone(),
-                                    el2: aj.element.clone(),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        out
     }
 
     pub(super) fn has_polyhedra(&self) -> bool {
@@ -1735,46 +1712,30 @@ impl Structure {
         let atom = self.atoms.get(idx)?;
         let mut dists = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        if let Some(cell) = self.cell {
-            // Enumerate periodic images (j, shift) so multi-image contacts (like octahedral PbI6) count all 6.
-            let mut seen: std::collections::BTreeSet<(usize, i8, i8, i8)> =
-                std::collections::BTreeSet::new();
-            for (j, nb) in self.atoms.iter().enumerate() {
-                if should_skip_ionic_pair(&atom.element, &nb.element) {
+        // Count the same images as the viewport, including both ends of a
+        // self-image bond. Manual deletions and orders are authoritative.
+        let mut resolved;
+        let network = if self.cell.is_some() && self.crossings.is_none() {
+            resolved = self.clone();
+            resolved.store_periodic_bonds();
+            &resolved
+        } else {
+            self
+        };
+        for (bond, image) in network.bonded_images() {
+            for (from, to, sign) in [(bond.a, bond.b, 1.), (bond.b, bond.a, -1.)] {
+                if from != idx {
                     continue;
                 }
-                let cutoff = pair_bond_cutoff(&atom.element, &nb.element);
-                for ix in -1_i8..=1 {
-                    for iy in -1_i8..=1 {
-                        for iz in -1_i8..=1 {
-                            if j == idx && (ix, iy, iz) == (0, 0, 0) {
-                                continue;
-                            }
-                            let shift =
-                                cell.cartesian([f64::from(ix), f64::from(iy), f64::from(iz)]);
-                            let d = len3(sub3(add3(nb.xyz, shift), atom.xyz));
-                            if d > 0.4 && d <= cutoff && seen.insert((j, ix, iy, iz)) {
-                                dists.push(d);
-                                *counts.entry(nb.element.as_str()).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            for b in &self.bonds {
-                let other = if b.a == idx {
-                    b.b
-                } else if b.b == idx {
-                    b.a
-                } else {
+                let Some(nb) = self.atoms.get(to) else {
                     continue;
                 };
-                if let Some(nb) = self.atoms.get(other) {
-                    let d = len3(sub3(nb.xyz, atom.xyz));
-                    dists.push(d);
-                    *counts.entry(nb.element.as_str()).or_insert(0) += 1;
+                let mut delta = sub3(nb.xyz, atom.xyz);
+                if let (Some(cell), Some(offset)) = (self.cell, image) {
+                    delta = add3(delta, scale3(cell.cartesian(offset.map(f64::from)), sign));
                 }
+                dists.push(len3(delta));
+                *counts.entry(nb.element.as_str()).or_insert(0) += 1;
             }
         }
         if dists.is_empty() {
@@ -1929,7 +1890,7 @@ impl Structure {
                     delta_e_ev: energy - e0,
                     fmax_ev_a,
                     fmax_comp_ev_a: None,
-                    pressure_gpa: None,
+                    pressure: None,
                     stress_max_gpa: None,
                     temperature_k: None,
                     time_fs: None,
@@ -2050,6 +2011,7 @@ impl Structure {
         model.copy_opacity = opts.copy_opacity.clamp(0.0, 1.0);
         model.turning = opts.turning;
         model.size = 240.0;
+        self.record_slab(&mut model);
         model.notes.push(format!("studio_name:{}", self.name));
         doc.models.push(model);
         models3d::require_version(&mut doc);

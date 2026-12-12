@@ -1,10 +1,10 @@
 //! Harmonic bonds and short-range repulsion for the Local Preview engine.
-use super::super::structure::{add3, dot3};
+use super::super::structure::{add3, cross3, dot3};
 #[cfg(target_arch = "wasm32")]
 use super::BROWSER_CONSTRAINT_ERROR;
 use super::{
     BackendFamily, CONSTRAINT_TASK_ERROR, ComputeConfig, ComputeResult, ComputeTask, Lattice,
-    MlipModel, Structure, TrajectoryFrame, element_info, has_frozen_internal, len3,
+    MlipModel, Pressure, Structure, TrajectoryFrame, element_info, has_frozen_internal, len3,
     run_constrained_opt_cancellable, scale3, sub3,
 };
 
@@ -326,25 +326,32 @@ fn wrap_frame_coords(work: &Structure) -> Vec<[f64; 3]> {
 }
 
 const CELL_PRESSURE_TOL_GPA: f64 = 0.05;
+const SLAB_PRESSURE_TOL_N_PER_M: f64 = 0.05;
 
-fn local_pressure(s: &Structure, v: f64, is_slab: bool, task: ComputeTask) -> Option<f64> {
-    if is_slab && task == ComputeTask::GeometryOpt {
-        return None;
+fn local_pressure(s: &Structure, v: f64, is_slab: bool, task: ComputeTask) -> Option<Pressure> {
+    let cell = s.cell?;
+    if is_slab {
+        // The in-plane strain derivative is defined only for CellOpt. Use
+        // area so adding vacuum changes neither the readout nor convergence.
+        if task != ComputeTask::CellOpt {
+            return None;
+        }
+        let [a, b, _] = cell.vectors;
+        let area = len3(cross3(a, b));
+        return Some(Pressure::InPlaneNPerM(v / (2.0 * area) * 16.021_766_34));
     }
-    let axes = if is_slab && task == ComputeTask::CellOpt {
-        2.0
-    } else {
-        3.0
-    };
-    s.cell
-        .map(|cell| (v / (axes * cell.volume().max(1.0))) * 160.217_66)
+    Some(Pressure::CellGpa(v / (3.0 * cell.volume()) * 160.217_663_4))
 }
 
 fn local_cell_converged(s: &Structure, v: f64, is_slab: bool, task: ComputeTask) -> bool {
-    if task != ComputeTask::CellOpt || s.cell.is_none() {
+    if task != ComputeTask::CellOpt {
         return true;
     }
-    local_pressure(s, v, is_slab, task).is_none_or(|p| p.abs() <= CELL_PRESSURE_TOL_GPA)
+    match local_pressure(s, v, is_slab, task) {
+        Some(Pressure::InPlaneNPerM(p)) => p.abs() <= SLAB_PRESSURE_TOL_N_PER_M,
+        Some(Pressure::CellGpa(p)) => p.abs() <= CELL_PRESSURE_TOL_GPA,
+        None => true,
+    }
 }
 
 /// Run Local Preview on a working copy, using Wilson-B / SHAKE for frozen
@@ -405,7 +412,7 @@ pub(in super::super) fn run_local_calculation_cancellable(
         delta_e_ev: 0.0,
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
-        pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+        pressure: local_pressure(&work, virial, is_slab, config.task),
         stress_max_gpa: None,
         temperature_k: None,
         time_fs: None,
@@ -470,7 +477,7 @@ pub(in super::super) fn run_local_calculation_cancellable(
                 delta_e_ev: energy - e0,
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
-                pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+                pressure: local_pressure(&work, virial, is_slab, config.task),
                 stress_max_gpa: None,
                 temperature_k: None,
                 time_fs: None,
@@ -546,7 +553,7 @@ pub(in super::super) async fn run_local_calculation_async(
         delta_e_ev: 0.0,
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
-        pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+        pressure: local_pressure(&work, virial, is_slab, config.task),
         stress_max_gpa: None,
         temperature_k: None,
         time_fs: None,
@@ -608,7 +615,7 @@ pub(in super::super) async fn run_local_calculation_async(
                 delta_e_ev: energy - e0,
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
-                pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+                pressure: local_pressure(&work, virial, is_slab, config.task),
                 stress_max_gpa: None,
                 temperature_k: None,
                 time_fs: None,

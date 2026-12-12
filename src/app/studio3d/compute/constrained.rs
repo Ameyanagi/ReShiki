@@ -223,7 +223,7 @@ fn relax_point_with_trace(
             delta_e_ev: (energy - initial) * HARTREE_TO_EV,
             fmax_ev_a,
             fmax_comp_ev_a: Some(projected),
-            pressure_gpa: None,
+            pressure: None,
             stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
