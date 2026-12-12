@@ -642,9 +642,10 @@ pub(crate) struct ComputeResult {
     pub(super) applied_frame: Option<usize>,
 }
 
+const STATIONARY_FMAX_EV_A: f64 = 0.05;
+
 /// Equilibrium thermochemistry requires measured forces on the full molecule.
 pub(super) fn stationary_for_thermochemistry(fmax_ev_a: Option<f64>) -> bool {
-    const STATIONARY_FMAX_EV_A: f64 = 0.05;
     fmax_ev_a.is_some_and(|fm| fm <= STATIONARY_FMAX_EV_A)
 }
 
@@ -1765,12 +1766,6 @@ pub(super) fn run_native_xtb_or_mlip(
         reshiki_xtb_jobs::run::run_with_step_gradients(&exe, job, cancel, |_| {})
             .map_err(|f| f.to_string())?;
 
-    let level = if tight {
-        reshiki_optimize::Level::Tight
-    } else {
-        reshiki_optimize::Level::Normal
-    };
-    let actual_fmax_target = level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR;
     let resolved_backend_tag = format_native_backend_tag(
         &backend_tag,
         report.computed.backend_label(),
@@ -1793,7 +1788,6 @@ pub(super) fn run_native_xtb_or_mlip(
     let mut frames = Vec::new();
     let e0_ev = report.energies.first().copied().unwrap_or(report.energy) * HARTREE_TO_EV;
 
-    let mut has_projected_criterion = false;
     if optimize
         && !report.energies.is_empty()
         && report.path.len() >= report.energies.len() * n_atoms * 3
@@ -1810,9 +1804,6 @@ pub(super) fn run_native_xtb_or_mlip(
                 .get(k)
                 .map(|sg| sg.max_projected_gradient * EV_PER_ANG_PER_HA_BOHR)
                 .filter(|v| v.is_finite());
-            if opt_proj_comp.is_some() {
-                has_projected_criterion = true;
-            }
             let (forces, fmax) = if is_last {
                 (final_forces.clone(), final_fmax)
             } else if let Some(step_grad) = step_gradients.get(k) {
@@ -1899,13 +1890,26 @@ pub(super) fn run_native_xtb_or_mlip(
         None
     };
     let active_frame = frames.len().saturating_sub(1);
+    // The frequency chart reports full-molecule stationarity, even when
+    // pre-optimization converged in a smaller subspace of movable atoms.
+    let fmax_is_component = !frequencies && frames.iter().any(|f| f.fmax_comp_ev_a.is_some());
+    let fmax_target = if frequencies {
+        STATIONARY_FMAX_EV_A
+    } else {
+        let level = if tight {
+            reshiki_optimize::Level::Tight
+        } else {
+            reshiki_optimize::Level::Normal
+        };
+        level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR
+    };
     Ok(ComputeResult {
         executed_backend: resolved_backend_tag,
         target_engine,
         task: config.task,
-        fmax_target: actual_fmax_target,
+        fmax_target,
         smax_target_gpa: None,
-        fmax_is_component: has_projected_criterion,
+        fmax_is_component,
         converged: report.converged && is_stationary,
         frames,
         modes,
