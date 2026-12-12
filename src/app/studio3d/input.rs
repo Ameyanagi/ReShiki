@@ -53,14 +53,6 @@ impl InputFormat {
     pub(super) fn is_molecular_qc(self) -> bool {
         matches!(self, Self::Gaussian | Self::Orca | Self::Gamess)
     }
-
-    /// Whether this format actually emits frozen-atom constraint flags.
-    pub(super) fn supports_constraints(self) -> bool {
-        matches!(
-            self,
-            Self::Gaussian | Self::Orca | Self::Vasp | Self::QuantumEspresso
-        )
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +104,14 @@ impl Default for InputConfig {
 }
 
 impl InputConfig {
+    pub(super) fn includes_frozen_atoms(&self) -> bool {
+        match self.format {
+            InputFormat::Orca => matches!(self.qc_job, QcJob::Optimize | QcJob::OptFreq),
+            InputFormat::Gaussian | InputFormat::Vasp | InputFormat::QuantumEspresso => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn sync_from_structure(&mut self, structure: &Structure) {
         self.charge = structure.total_charge().to_string();
         self.multiplicity = structure.recommended_multiplicity().to_string();
@@ -308,8 +308,13 @@ fn generate_qc_input(
             "Studio cannot export frozen atoms, internal freezes or scans for GAMESS optimization. Choose Gaussian or ORCA to keep them.".into(),
         );
     }
+    if optimize && matches!(program, QcProgram::Gaussian | QcProgram::Orca) {
+        for constraint in &structure.constraints {
+            structure.require_same_image(&constraint.atoms)?;
+        }
+    }
     let orca_constraints = program == QcProgram::Orca && constrained;
-    if orca_constraints && optimize {
+    if orca_constraints && input.includes_frozen_atoms() {
         extra.push_str("%geom\n");
         let frozen_internals: Vec<&super::structure::InternalConstraint> = structure
             .constraints
@@ -366,11 +371,14 @@ fn generate_qc_input(
         extra.push_str("end");
     }
 
+    let omit_frequency = constrained
+        && input.qc_job == QcJob::OptFreq
+        && matches!(program, QcProgram::Orca | QcProgram::Gaussian);
     let settings = QcSettings {
         program,
         job: if program == QcProgram::Xyz {
             QcJob::SinglePoint
-        } else if orca_constraints && input.qc_job == QcJob::OptFreq {
+        } else if omit_frequency {
             QcJob::Optimize
         } else {
             input.qc_job
@@ -401,15 +409,14 @@ fn generate_qc_input(
         .map_err(|e| e.to_string())?;
 
     let mut main_text = out.main.text;
-    if orca_constraints {
-        if input.qc_job == QcJob::OptFreq {
-            out.warnings.push(
-                "ORCA frequency calculation omitted for a constrained optimization or scan.".into(),
-            );
-        } else if !optimize {
-            out.warnings
-                .push("ORCA omitted freezes and scans. Choose Optimize to include them.".into());
-        }
+    if omit_frequency {
+        out.warnings.push(format!(
+            "{} frequency calculation omitted for a constrained optimization or scan.",
+            input.format.label()
+        ));
+    } else if orca_constraints && !optimize {
+        out.warnings
+            .push("ORCA omitted freezes and scans. Choose Optimize to include them.".into());
     }
     // Format Gaussian coordinates compactly (5 decimals + optional `-1` freeze flag)
     // so every X/Y/Z column fits cleanly in the inspector preview without horizontal clipping.
@@ -596,6 +603,22 @@ fn wrap_unit(x: f64) -> f64 {
     if w > 0.999_999 { 0.0 } else { w }
 }
 
+/// Both exporters constrain Cartesian axes. An oblique or rotated slab
+/// cannot be treated as an XY sheet with vacuum along Z.
+fn slab_for_export(structure: &Structure, task: ComputeTask) -> Result<bool, String> {
+    let slab = structure.is_slab();
+    if slab
+        && task == ComputeTask::CellOpt
+        && let Some(cell) = structure.cell
+    {
+        let [a, b, c] = cell.vectors;
+        if [a[2], b[2], c[0], c[1]].iter().any(|v| v.abs() > 1e-7) {
+            return Err("For slab cell relaxation, align the slab with the XY plane and the vacuum axis with Z, or choose a fixed-cell optimization.".into());
+        }
+    }
+    Ok(slab)
+}
+
 fn generate_vasp_bundle(
     structure: &Structure,
     input: &InputConfig,
@@ -678,6 +701,15 @@ fn generate_vasp_bundle(
     let _ = writeln!(incar, "EDIFFG = -{fmax:.3}");
     let _ = writeln!(incar, "IBRION = {ibrion}");
     let _ = writeln!(incar, "ISIF   = {isif}");
+    let is_slab = slab_for_export(structure, compute.task)?;
+    let relax_slab = is_slab && compute.task == ComputeTask::CellOpt;
+    if relax_slab {
+        let _ = writeln!(
+            incar,
+            "# Use VASP 6.5.0 or newer to keep the slab vacuum fixed"
+        );
+        let _ = writeln!(incar, "LATTICE_CONSTRAINTS = .TRUE. .TRUE. .FALSE.");
+    }
     let _ = writeln!(incar, "NSW    = {nsw}");
     let _ = writeln!(incar, "ISMEAR = 0");
     let _ = writeln!(incar, "SIGMA  = 0.05");
@@ -691,6 +723,7 @@ fn generate_vasp_bundle(
     }
     if compute.task == ComputeTask::MolecularDynamics {
         // Match Studio's Langevin friction of 0.01/fs for every species.
+        let _ = writeln!(incar, "ISYM   = 0");
         let _ = writeln!(incar, "MDALGO = 3");
         let _ = writeln!(incar, "LANGEVIN_GAMMA = {}*10.0", elements.len());
         let _ = writeln!(incar, "TEBEG  = {}", compute.temp_k());
@@ -701,7 +734,6 @@ fn generate_vasp_bundle(
     let _ = writeln!(incar, "LCHARG = .FALSE.");
 
     let kspacing = input.parsed_kspacing();
-    let is_slab = structure.is_slab();
     let mut kmesh = if structure.cell.is_some() {
         kmesh_from_kspacing(&cell, kspacing)
     } else {
@@ -724,9 +756,16 @@ fn generate_vasp_bundle(
     let _ = writeln!(kpoints, "  {}  {}  {}", kmesh[0], kmesh[1], kmesh[2]);
     let _ = writeln!(kpoints, "  0  0  0");
 
+    let mut incar = GeneratedFile::new("INCAR", incar);
+    if relax_slab {
+        incar.warnings.push(
+            "Use VASP 6.5.0 or newer for slab cell relaxation to keep the vacuum axis fixed."
+                .into(),
+        );
+    }
     Ok(vec![
         GeneratedFile::new("POSCAR", poscar),
-        GeneratedFile::new("INCAR", incar),
+        incar,
         GeneratedFile::new("KPOINTS", kpoints),
     ])
 }
@@ -758,7 +797,7 @@ fn generate_qe_input(
     species.sort();
     species.dedup();
     let ecutwfc_ry = (f64::from(input.parsed_encut()) / 13.6057).round() as u32;
-    let is_slab = structure.is_slab();
+    let is_slab = slab_for_export(structure, compute.task)?;
     let mut kmesh = if structure.cell.is_some() {
         kmesh_from_kspacing(&cell, input.parsed_kspacing())
     } else {
@@ -809,7 +848,11 @@ fn generate_qe_input(
         let _ = writeln!(out, "/");
     }
     if calc == "vc-relax" {
-        let _ = writeln!(out, "&CELL\n/");
+        let _ = writeln!(out, "&CELL");
+        if is_slab {
+            let _ = writeln!(out, "  cell_dofree = '2Dxy',");
+        }
+        let _ = writeln!(out, "/");
     }
     let _ = writeln!(out, "ATOMIC_SPECIES");
     for sym in &species {
@@ -1034,6 +1077,7 @@ mod tests {
         let sp = generate_files(&s, &input, &compute).unwrap();
         s.atoms[0].frozen = true;
         assert!(s.set_internal_scan(&[1, 2], 3, 0.1));
+        assert!(!input.includes_frozen_atoms());
         let constrained = generate_files(&s, &input, &compute).unwrap();
         assert_eq!(constrained[0].text, sp[0].text);
         assert!(
@@ -1043,6 +1087,7 @@ mod tests {
                 .any(|w| w.contains("omitted freezes"))
         );
         input.qc_job = QcJob::OptFreq;
+        assert!(input.includes_frozen_atoms());
         let opt_freq = generate_files(&s, &input, &compute).unwrap();
         input.qc_job = QcJob::Optimize;
         let opt = generate_files(&s, &input, &compute).unwrap();
@@ -1116,6 +1161,76 @@ mod tests {
     }
 
     #[test]
+    fn constrained_opt_freq_warns_and_omits_frequencies_for_both_molecular_formats() {
+        let mut s = Structure::preset(Preset::Ethanol);
+        for internal in [false, true] {
+            s.atoms[0].frozen = !internal;
+            if internal {
+                assert!(s.toggle_internal_freeze(&[0, 1]));
+            }
+            for format in [InputFormat::Gaussian, InputFormat::Orca] {
+                let mut input = InputConfig {
+                    format,
+                    qc_job: QcJob::OptFreq,
+                    ..Default::default()
+                };
+                let compute = ComputeConfig::default();
+                let files = generate_files(&s, &input, &compute).unwrap();
+                input.qc_job = QcJob::Optimize;
+                let opt = generate_files(&s, &input, &compute).unwrap();
+                assert_eq!(files[0].text, opt[0].text);
+                assert!(
+                    files[0]
+                        .warnings
+                        .iter()
+                        .any(|w| w.contains("frequency calculation omitted"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slab_cell_exports_fix_the_vacuum_axis_only_for_aligned_slabs() {
+        let slab = Structure::preset(Preset::Pt111Slab);
+        let bulk = Structure::preset(Preset::NaCl);
+        for (format, index, tag) in [
+            (
+                InputFormat::Vasp,
+                1,
+                "LATTICE_CONSTRAINTS = .TRUE. .TRUE. .FALSE.",
+            ),
+            (InputFormat::QuantumEspresso, 0, "cell_dofree = '2Dxy'"),
+        ] {
+            let input = InputConfig {
+                format,
+                ..Default::default()
+            };
+            let mut compute = ComputeConfig {
+                task: ComputeTask::CellOpt,
+                ..Default::default()
+            };
+            let files = generate_files(&slab, &input, &compute).unwrap();
+            assert!(files[index].text.contains(tag));
+            if format == InputFormat::Vasp {
+                assert!(files[index].warnings.iter().any(|w| w.contains("6.5.0")));
+            }
+            let files = generate_files(&bulk, &input, &compute).unwrap();
+            assert!(!files[index].text.contains(tag));
+
+            let mut tilted = slab.clone();
+            tilted.cell.as_mut().unwrap().vectors[2][0] = 4.;
+            assert!(
+                generate_files(&tilted, &input, &compute)
+                    .unwrap_err()
+                    .contains("XY plane")
+            );
+            compute.task = ComputeTask::GeometryOpt;
+            let files = generate_files(&tilted, &input, &compute).unwrap();
+            assert!(!files[index].text.contains(tag));
+        }
+    }
+
+    #[test]
     fn periodic_dynamics_preserves_steps_and_temperature() {
         let s = Structure::preset(Preset::NaCl);
         let compute = ComputeConfig {
@@ -1141,6 +1256,7 @@ mod tests {
             "NSW    = 37",
             "TEBEG  = 425.5",
             "TEEND  = 425.5",
+            "ISYM   = 0",
             "MDALGO = 3",
             "LANGEVIN_GAMMA = 2*10.0",
         ] {

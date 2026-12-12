@@ -216,7 +216,7 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
     }
 
     let frozen_n = studio.structure.frozen_count();
-    if frozen_n > 0 && inp.format.supports_constraints() {
+    if frozen_n > 0 && inp.includes_frozen_atoms() {
         cfg_col = cfg_col.push(
             text(format!(
                 "{frozen_n} frozen {} included as constraints.",
@@ -226,17 +226,6 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
             .style(muted_text),
         );
     }
-    if inp.format == InputFormat::Gaussian
-        && inp.qc_job == QcJob::OptFreq
-        && !studio.structure.constraints.is_empty()
-    {
-        cfg_col = cfg_col.push(
-            text("Freq omitted while ModRedundant constraints are active.")
-                .size(10.5)
-                .style(muted_text),
-        );
-    }
-
     col = col.push(section_card("Calculation Input", cfg_col.into()));
 
     match generate_files(&studio.structure, inp, &studio.compute) {

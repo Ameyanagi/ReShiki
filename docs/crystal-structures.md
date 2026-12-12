@@ -188,6 +188,19 @@ freezes or scans. For charged cells, QE input includes `tot_charge` and
 Studio warns about the compensating background. Studio cannot determine
 the VASP electron count without the pseudopotential data.
 
+For **Cell + ions**, align the slab with the XY plane and the vacuum
+axis with Z. Studio keeps that axis fixed using
+[VASP lattice constraints](https://vasp.at/wiki/LATTICE_CONSTRAINTS)
+or QE's `cell_dofree = '2Dxy'`. Use VASP 6.5.0 or newer to avoid a
+known problem with lattice constraints. For tilted slabs, use a fixed
+cell or reorient the structure before exporting a cell relaxation.
+
+Gaussian and ORCA molecular optimizations require each frozen or scanned
+coordinate to lie within one periodic image. Move the atoms together
+before exporting a coordinate that crosses a cell face. With frozen
+atoms, internal freezes or scans, **Opt + freq** exports an optimization
+and the preview explains why the frequency calculation was omitted.
+
 The MD inputs use the step count and temperature from **Compute** and a
 1 fs time step. The [VASP Langevin thermostat](https://www.vasp.at/wiki/LANGEVIN_GAMMA)
 uses a friction coefficient of 10 ps⁻¹ for every species. The

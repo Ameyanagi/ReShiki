@@ -95,6 +95,42 @@ fn slab_vacuum_is_independent_of_origin_and_in_plane_tilt() {
 }
 
 #[test]
+fn tilted_slab_pressure_matches_the_energy_derivative_at_fixed_vacuum() {
+    let mut s = boundary_pair(0.7, 9.1);
+    let mut cell = s.cell.unwrap();
+    cell.vectors[2] = [5., 0., 20.];
+    s.cell = Some(cell);
+    s.atoms[1].xyz[2] = 0.8;
+    let config = ComputeConfig {
+        task: ComputeTask::CellOpt,
+        steps_input: "1".into(),
+        ..Default::default()
+    };
+    let preview = run_local_calculation(&s, &config);
+    let strain_energy = |strain: f64| {
+        let mut strained = s.clone();
+        let mut lat = cell;
+        for axis in &mut lat.vectors[..2] {
+            *axis = axis.map(|x| x * (1. + strain));
+        }
+        strained.cell = Some(lat);
+        for atom in &mut strained.atoms {
+            atom.xyz = lat.cartesian(cell.fractional(atom.xyz).unwrap());
+        }
+        let sp = ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        };
+        run_local_calculation(&strained, &sp).frames[0].energy_ev
+    };
+    let h = 1e-5;
+    let slope = (strain_energy(h) - strain_energy(-h)) / (2. * h);
+    let pressure = -slope * 160.217_66 / (2. * cell.volume());
+    assert!((preview.frames[0].pressure_gpa.unwrap() - pressure).abs() < 1e-8);
+    assert_eq!(preview.frames[1].cell.unwrap().vectors[2], cell.vectors[2]);
+}
+
+#[test]
 fn local_slab_cell_optimization_keeps_vacuum_and_frozen_fractional_positions() {
     let mut s = boundary_pair(0.7, 8.8);
     let cell = Lattice::from_parameters(10., 10., 20., 90., 90., 90.).unwrap();
@@ -118,6 +154,37 @@ fn local_slab_cell_optimization_keeps_vacuum_and_frozen_fractional_positions() {
         let before = cell.fractional(atom.xyz).unwrap();
         let after = relaxed.fractional(pos).unwrap();
         assert!(before.iter().zip(after).all(|(a, b)| (a - b).abs() < 1e-9));
+    }
+}
+
+#[test]
+fn molecular_exports_require_frozen_and_scanned_paths_in_one_image() {
+    use super::{InputConfig, InputFormat, generate_files};
+    use reshiki::qc_input::Job;
+
+    let compute = ComputeConfig::default();
+    for format in [InputFormat::Gaussian, InputFormat::Orca] {
+        let mut s = boundary_pair(0.7, 9.3);
+        let mut input = InputConfig {
+            format,
+            qc_job: Job::Optimize,
+            ..Default::default()
+        };
+        assert!(s.toggle_internal_freeze(&[0, 1]));
+        let error = generate_files(&s, &input, &compute).unwrap_err();
+        assert!(error.contains("same periodic image"));
+        assert!(s.set_internal_scan(&[0, 1], 3, 0.1));
+        input.qc_job = Job::OptFreq;
+        let error = generate_files(&s, &input, &compute).unwrap_err();
+        assert!(error.contains("same periodic image"));
+        input.qc_job = Job::SinglePoint;
+        generate_files(&s, &input, &compute).unwrap();
+        s.atoms[1].xyz[0] -= 10.;
+        input.qc_job = Job::Optimize;
+        let files = generate_files(&s, &input, &compute).unwrap();
+        if format == InputFormat::Orca {
+            assert!(files[0].text.contains("B 0 1 = 1.400, 1.700, 4"));
+        }
     }
 }
 

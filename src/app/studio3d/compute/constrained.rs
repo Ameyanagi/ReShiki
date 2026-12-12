@@ -6,7 +6,7 @@ use super::local::{CellMotion, evaluate_potential_cancellable, is_canceled, work
 use super::{
     ANGSTROM_PER_BOHR, BackendFamily, CleanOutcome, ComputeConfig, ComputeTask,
     EV_PER_ANG_PER_HA_BOHR, EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint,
-    MlipModel, Structure, TrajectoryFrame, element_info, forcefield_request, len3, scale3,
+    MlipModel, Structure, TrajectoryFrame, element_info, forcefield_request, scale3,
     validate_clean_frame,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,20 +35,8 @@ impl InternalConstraint {
     }
 
     fn value(self, structure: &Structure) -> Result<f64, String> {
-        if let Some(cell) = structure.cell {
-            let path = self.atoms();
-            for (a, b) in path.iter().zip(path.iter().skip(1)) {
-                if let (Some(a), Some(b)) = (structure.atoms.get(*a), structure.atoms.get(*b)) {
-                    let raw = super::sub3(b.xyz, a.xyz);
-                    let nearest = cell.minimum_image(a.xyz, b.xyz);
-                    if len3(super::sub3(raw, nearest)) > 1e-6 {
-                        return Err(
-                            "Internal constraints require their atoms in the same periodic image."
-                                .into(),
-                        );
-                    }
-                }
-            }
+        if structure.cell.is_some() {
+            structure.require_same_image(&self.atoms())?;
         }
         match self {
             Self::Bond { a, b } => structure.measure_distance(a, b),

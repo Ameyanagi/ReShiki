@@ -1,8 +1,4 @@
-//! Unified 3D calculation engine setup for Force Fields, xTB, and Machine Learning
-//! Interatomic Potentials (MLIP), with a monotonically converging backtracking
-//! line-search Local Preview relaxer, read-only trajectory frames (with per-frame
-//! coordinates, cells, forces), auto-selected UMA task (OMol / OMat / OC20),
-//! and a dual-axis Energy/Fmax vector convergence chart.
+//! Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
 mod chart;
 mod constrained;
 mod local;

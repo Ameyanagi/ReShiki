@@ -16,6 +16,26 @@ impl Structure {
         len3(self.displacement(p, q))
     }
 
+    /// Cartesian optimizers and molecular inputs cannot express an image
+    /// offset along a constrained bond, angle or dihedral.
+    pub(in super::super) fn require_same_image(&self, path: &[usize]) -> Result<(), String> {
+        let Some(cell) = self.cell else {
+            return Ok(());
+        };
+        for &[i, j] in path.array_windows() {
+            let (Some(a), Some(b)) = (self.atoms.get(i), self.atoms.get(j)) else {
+                return Err("The constraint refers to a missing atom.".into());
+            };
+            let raw = sub3(b.xyz, a.xyz);
+            if len3(sub3(raw, cell.minimum_image(a.xyz, b.xyz))) > 1e-6 {
+                return Err(
+                    "Internal constraints require their atoms in the same periodic image.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(in super::super) fn measure_distance(&self, i: usize, j: usize) -> Option<f64> {
         let a = self.atoms.get(i)?;
         let b = self.atoms.get(j)?;
