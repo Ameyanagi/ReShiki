@@ -110,11 +110,13 @@ cargo test --locked -p reshiki-model
 cargo test --locked -p reshiki --test it theme_reference::
 ```
 
-A new file under `tests/` needs a `mod` line in `tests/it.rs`; a test there
-fails while one is missing. Three files stay separate targets in `Cargo.toml`:
-`metafile_worker` has its own `main`, `picture_memory` its own global
-allocator, and `release.yml` builds `agent_api_windows_pipes` alone in the
-release profile.
+Register each new test file as a module in `tests/it.rs` or a separate test
+target in `Cargo.toml`. A test checks that every file is registered.
+Four files run separately. `metafile_worker` has its own `main`,
+`picture_memory` has its own global allocator, and `release.yml` builds
+`agent_api_windows_pipes` alone in the release profile. The reference suite
+runs `xtb_packaged` last with `--features xtb` so that earlier tests use the
+reference build of the application.
 
 The agent goldens under `tests/fixtures/agent-contract/` and
 `tests/fixtures/agent-skill/` change only with an intentional contract change;
