@@ -464,7 +464,7 @@ to 9 decimal places to remove floating-point noise. This is
   },
   "versions": {
     "app": "0.18.0",
-    "document": 59,
+    "document": 60,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -530,7 +530,7 @@ lines with the long text fields cut:
   },
   "versions": {
     "app": "0.18.0",
-    "document": 59,
+    "document": 60,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -802,7 +802,7 @@ This is `name --smiles 'CC(=NN)C' --json`, shown on several lines:
   },
   "versions": {
     "app": "0.18.0",
-    "document": 59,
+    "document": 60,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -989,7 +989,7 @@ for the builds that include it.
   },
   "versions": {
     "app": "0.18.0",
-    "document": 59,
+    "document": 60,
     "engine_protocol": 1,
     "operation_api": 2
   },
