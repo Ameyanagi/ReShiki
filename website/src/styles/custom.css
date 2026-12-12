@@ -469,10 +469,11 @@
 }
 .manual-shot img {
   display: block;
-  width: 100%;
+  width: auto;
+  max-width: 100%;
   height: auto;
   max-height: 75vh;
-  object-fit: contain;
+  margin-inline: auto;
 }
 .manual-shot:focus-visible {
   outline: 2px solid var(--sl-color-text-accent);
