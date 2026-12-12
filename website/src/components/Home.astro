@@ -1,6 +1,14 @@
 ---
 import { Icon } from "@astrojs/starlight/components";
-import Screenshot from "./Screenshot.astro";
+
+const examples = [
+  ["aspirin", "Aspirin", "Benzene ring with adjacent carboxylic acid and acetoxy groups."],
+  ["l-tryptophan", "L-Tryptophan", "Indole side chain and a hashed wedge to the amino group."],
+  ["caffeine", "Caffeine", "Fused rings with four nitrogens and two carbonyls."],
+  ["beta-d-glucose", "β-D-Glucose", "Haworth projection of the six-membered sugar ring."],
+  ["estradiol", "Estradiol", "Four fused rings with solid and hashed stereochemical bonds."],
+  ["18-crown-6", "18-Crown-6", "Macrocycle with six evenly spaced oxygen atoms."],
+];
 
 const steps = [
   {
@@ -11,7 +19,7 @@ const steps = [
   },
   {
     title: "Draw a reaction",
-    text: "Place the reactants on the left and the product on the right. Drag an arrow between them and add the conditions with Text.",
+    text: "Place reactants on the left and the product on the right. Drag an arrow between them. Use Text for any conditions.",
     action: "Build a reaction scheme",
     href: "/guide/reactions/",
   },
@@ -23,14 +31,13 @@ const steps = [
   },
 ];
 
-const guides = [
+const drawingGuides = [
   ["Use a template", "/guide/templates/"],
-  ["Calculate with xTB", "/guide/calculations/#run-a-calculation"],
-  ["Animate a vibration", "/guide/calculation-frequencies/"],
-  ["Try OrbMol", "/guide/calculation-mlip/"],
-  ["Map electrostatic potential", "/guide/calculation-orbitals/#electrostatic-potential"],
-  ["Import Gaussian or ORCA files", "/guide/calculation-files/"],
-  ["Cite a calculation", "/guide/calculation-citing/"],
+  ["Insert by name or SMILES", "/guide/names/"],
+  ["Label atoms", "/guide/labels/"],
+  ["Clean up a structure", "/guide/editing/#clean-up-a-drawing"],
+  ["Align objects", "/guide/figures/#align-objects"],
+  ["Set the drawing style", "/guide/figures/#set-the-drawing-style"],
 ];
 ---
 
@@ -39,6 +46,23 @@ const guides = [
     <p>Start drawing in the browser. For xTB, OrbMol, printing or Office integration, <a href="/guide/install/">install the desktop app</a>.</p>
     <a href="/developer/changes-0.18/">What’s new in 0.18.0 <span aria-hidden="true">→</span></a>
   </div>
+  <section class="home-examples" aria-labelledby="examples-title">
+    <div class="home-section-heading">
+      <h2 id="examples-title">Editable 2D structures</h2>
+      <p>Choose a drawing to download it, then open the .rsk file in ReShiki.</p>
+    </div>
+    <ul class="structure-sheet">
+      {examples.map(([slug, name, description]) => (
+        <li>
+          <a href={`/examples/${slug}.rsk`} download>
+            <img src={`/examples/${slug}.svg`} alt={description} />
+            <span><span class="sr-only">Download </span>{name}<span class="sr-only"> (.rsk)</span><Icon name="download" size="1rem" /></span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </section>
+
   <section class="home-manual" aria-labelledby="manual-title">
     <div class="home-section-heading">
       <h2 id="manual-title">From sketch to finished figure</h2>
@@ -54,29 +78,37 @@ const guides = [
         </li>
       ))}
     </ol>
-    <nav class="home-guide-links" aria-label="More tasks">
-      {guides.map(([label, href]) => <a href={href}>{label}<span aria-hidden="true">→</span></a>)}
+    <nav class="home-guide-links" aria-label="Drawing tools">
+      {drawingGuides.map(([label, href]) => <a href={href}>{label}<span aria-hidden="true">→</span></a>)}
     </nav>
   </section>
 
   <section class="home-tour" aria-labelledby="tour-title">
-    <div class="home-section-heading"><h2 id="tour-title">Explore calculations on the desktop</h2></div>
-    <div class="home-tour-grid">
-      <figure>
-        <Screenshot src="/manual/xtb-frontier-detail.webp" alt="Benzene’s HOMO and LUMO side by side, labeled with their orbital energies." />
-        <figcaption>
-          <a href="/guide/calculation-orbitals/#homo-and-lumo-side-by-side">Compare molecular orbitals <span aria-hidden="true">→</span></a>
-          <span>Place the HOMO and LUMO on your drawing and export them together.</span>
-        </figcaption>
-      </figure>
-      <figure>
-        <Screenshot src="/manual/claisen-transition-state.webp" alt="Ball-and-stick model of the six-membered transition state of a Claisen rearrangement." />
-        <figcaption>
-          <a href="/guide/calculation-transition-states/">Follow a reaction path <span aria-hidden="true">→</span></a>
-          <span>Inspect the transition state and play the path from reactant to product.</span>
-        </figcaption>
-      </figure>
+    <div class="home-section-heading">
+      <h2 id="tour-title">Explore calculations on the desktop</h2>
+      <a href="/guide/calculation-citing/">Cite a calculation <span aria-hidden="true">→</span></a>
     </div>
+    <div class="home-tour-grid">
+      <a href="/guide/calculation-orbitals/#homo-and-lumo-side-by-side">
+        <img src="/manual/xtb-frontier-detail.webp" alt="Benzene HOMO and LUMO with their energies." width="1584" height="944" loading="lazy" />
+        <div>
+          <h3>Compare molecular orbitals <span aria-hidden="true">→</span></h3>
+          <p>Place the HOMO and LUMO side by side and export them as one figure.</p>
+        </div>
+      </a>
+      <a href="/guide/calculation-transition-states/#follow-and-animate-a-reaction-path">
+        <img src="/manual/claisen-transition-state.webp" alt="Claisen rearrangement at the transition state (TS‡)." width="2294" height="1814" loading="lazy" />
+        <div>
+          <h3>Follow a reaction path <span aria-hidden="true">→</span></h3>
+          <p>Pause at the transition state (TS‡) or play the path from reactant to product.</p>
+        </div>
+      </a>
+    </div>
+    <nav class="home-guide-links" aria-label="Calculation tools">
+      <a href="/guide/calculations/#run-a-calculation">Run xTB <span aria-hidden="true">→</span></a>
+      <a href="/guide/calculation-mlip/">Try OrbMol, a machine learning potential <span aria-hidden="true">→</span></a>
+      <a href="/guide/calculation-frequencies/">Animate a vibration <span aria-hidden="true">→</span></a>
+    </nav>
   </section>
 
   <nav class="home-guide-links home-resources" aria-label="Resources">

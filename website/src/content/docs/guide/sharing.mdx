@@ -55,7 +55,7 @@ Select a [stored model](/guide/editing/#show-a-molecule-as-a-3d-model) or its mo
 - For a rotatable color model, choose **GLB…**. In PowerPoint, choose **Insert → 3D Models** and open the file.
 - For 3D printing, choose **STL…**, set **Longest dimension** in millimeters (100 by default), then **Save STL…**. Check thin bonds and disconnected parts in your slicer.
 
-Both formats use the model's style, orientation and visible hydrogens. Labels and orbital surfaces stay in ReShiki. [3D model export details](/developer/figure-export/#export-a-3d-model)
+Both formats use the model's style, orientation and visible hydrogens. These static exports omit labels and orbital surfaces. To include orbitals, [export an animated reaction path](/guide/calculation-transition-states/#export-an-animated-3d-model-or-video) from the orbital list. [3D model export details](/developer/figure-export/#export-a-3d-model)
 
 For a [reaction path](/guide/calculation-transition-states/), choose **Place path animation** in the **Path** tab. Right-click the animation and choose **Export animation…** for animated GLB, GIF or, with an available H.264 encoder, MP4. On Linux, MP4 needs FFmpeg with H.264 support. A picture export uses the animation’s still frame.
 

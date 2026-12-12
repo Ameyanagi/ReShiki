@@ -16,17 +16,19 @@
 
 The drawing and calculation guides use 0.18.0 desktop renders. The assistant examples use a simulated connection and local proposals. The frame chooser and IRC show calculations made with the 0.17.1 CLI using the same axtb revision and opened in 0.18.0. Windows examples used temporary Office objects. The print dialog was canceled.
 
+The homepage shows a Diels–Alder scheme and six 2D structures. Re-exporting each downloadable `.rsk` with the 0.18.0 CLI reproduced its SVG byte for byte. The CLI also verified the six molecular formulas. The gallery was checked at 320, 390, 1,024 and 1,200 pixels, including dark mode at 1,024 pixels.
+
 The site build now checks section links as well as local pages and assets. The installer list was tested with all six stable packages, an incomplete release, missing packages, a prerelease, a draft, an invalid tag and an offline response. Desktop checks put the matching operating system first and kept both processor choices. Mobile checks retained the full list. Guide headers were inspected at 320, 360, 375, 390 and 430 pixels.
 
 ## Package builds
 
 The [Apple Silicon nightly build](https://github.com/Ameyanagi/ReShiki/actions/runs/48753535976/job/149875408536) spent almost 126 minutes compiling. The [Windows ARM64 check](https://github.com/Ameyanagi/ReShiki/actions/runs/48889318668) spent almost 68 minutes building the package. Both now use 16 codegen units and disable cross-crate link-time optimization, matching Linux and Windows x64. The Intel Mac uses the same settings. The source archive records these overrides for offline rebuilds.
 
-The [unsigned rehearsal](https://github.com/Ameyanagi/ReShiki/actions/runs/48909796643) builds all six desktop targets from the release preparation commit `5c5f58fd8` without publishing. The version tag triggers a separate run with release signing, package verification and publication. Its logs and downloadable artifacts are the record of the published builds.
+The [unsigned rehearsal](https://github.com/Ameyanagi/ReShiki/actions/runs/48909796643) passed for all six desktop targets at commit `5c5f58fd8` without publishing. The version tag triggers a separate run with release signing, package verification and publication. Its logs and downloadable artifacts are the record of the published builds.
 
 On [Apple Silicon](https://github.com/Ameyanagi/ReShiki/actions/runs/48909796643/job/150422447579), the build and extracted-archive test took 25 min 49 s in the rehearsal and 126 min 46 s in the earlier nightly. The combined unsigned artifact grew from 87.55 MB to 88.13 MB. These runs used different commits and runners, so the comparison does not isolate the effect of the compiler settings.
 
-SHA-256 verification passed for the Apple Silicon disk image and ZIP and for both Linux archives. The disk image also passed `hdiutil verify`. All three portable archives reported version 0.18.0 and the expected architecture.
+SHA-256 verification passed for all ten downloads, including both Windows installers. Both macOS disk images passed `hdiutil verify`. The six portable archives reported version 0.18.0 and the expected architecture.
 
 ## Developer changes
 
