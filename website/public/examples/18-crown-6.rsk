@@ -10,8 +10,8 @@
       "id": 1,
       "element": "C",
       "position": {
-        "x": 120.93418,
-        "y": -4.490235e-15
+        "x": 105.0,
+        "y": 36.3731
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -27,8 +27,8 @@
       "id": 2,
       "element": "C",
       "position": {
-        "x": 113.64095,
-        "y": 41.361927
+        "x": 84.0,
+        "y": 72.7461
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -44,8 +44,8 @@
       "id": 3,
       "element": "O",
       "position": {
-        "x": 92.64095,
-        "y": 77.73499
+        "x": 42.0,
+        "y": 72.7461
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -58,7 +58,7 @@
       "label_h": 0,
       "text_style": {
         "family": "Arial",
-        "size_pt": 11.5,
+        "size_pt": 12,
         "bold": false,
         "italic": false,
         "underline": false,
@@ -75,8 +75,8 @@
       "id": 4,
       "element": "C",
       "position": {
-        "x": 60.46709,
-        "y": 104.73207
+        "x": 21.0,
+        "y": 109.1192
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -92,8 +92,8 @@
       "id": 5,
       "element": "C",
       "position": {
-        "x": 21.0,
-        "y": 119.09692
+        "x": -21.0,
+        "y": 109.1192
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -109,8 +109,8 @@
       "id": 6,
       "element": "O",
       "position": {
-        "x": -21.0,
-        "y": 119.09692
+        "x": -42.0,
+        "y": 72.7461
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -123,7 +123,7 @@
       "label_h": 0,
       "text_style": {
         "family": "Arial",
-        "size_pt": 11.5,
+        "size_pt": 12,
         "bold": false,
         "italic": false,
         "underline": false,
@@ -140,8 +140,8 @@
       "id": 7,
       "element": "C",
       "position": {
-        "x": -60.46709,
-        "y": 104.73207
+        "x": -84.0,
+        "y": 72.7461
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -157,8 +157,8 @@
       "id": 8,
       "element": "C",
       "position": {
-        "x": -92.64095,
-        "y": 77.73499
+        "x": -105.0,
+        "y": 36.3731
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -174,8 +174,8 @@
       "id": 9,
       "element": "O",
       "position": {
-        "x": -113.64095,
-        "y": 41.361927
+        "x": -84.0,
+        "y": 0.0
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -188,7 +188,7 @@
       "label_h": 0,
       "text_style": {
         "family": "Arial",
-        "size_pt": 11.5,
+        "size_pt": 12,
         "bold": false,
         "italic": false,
         "underline": false,
@@ -205,8 +205,8 @@
       "id": 10,
       "element": "C",
       "position": {
-        "x": -120.93418,
-        "y": -1.9300401e-14
+        "x": -105.0,
+        "y": -36.3731
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -222,8 +222,8 @@
       "id": 11,
       "element": "C",
       "position": {
-        "x": -113.64095,
-        "y": -41.361927
+        "x": -84.0,
+        "y": -72.7461
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -239,8 +239,8 @@
       "id": 12,
       "element": "O",
       "position": {
-        "x": -92.64095,
-        "y": -77.73499
+        "x": -42.0,
+        "y": -72.7461
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -253,7 +253,7 @@
       "label_h": 0,
       "text_style": {
         "family": "Arial",
-        "size_pt": 11.5,
+        "size_pt": 12,
         "bold": false,
         "italic": false,
         "underline": false,
@@ -270,8 +270,8 @@
       "id": 13,
       "element": "C",
       "position": {
-        "x": -60.46709,
-        "y": -104.73207
+        "x": -21.0,
+        "y": -109.1192
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -287,8 +287,8 @@
       "id": 14,
       "element": "C",
       "position": {
-        "x": -21.0,
-        "y": -119.09692
+        "x": 21.0,
+        "y": -109.1192
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -304,8 +304,8 @@
       "id": 15,
       "element": "O",
       "position": {
-        "x": 21.0,
-        "y": -119.09692
+        "x": 42.0,
+        "y": -72.7461
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -318,7 +318,7 @@
       "label_h": 0,
       "text_style": {
         "family": "Arial",
-        "size_pt": 11.5,
+        "size_pt": 12,
         "bold": false,
         "italic": false,
         "underline": false,
@@ -335,8 +335,8 @@
       "id": 16,
       "element": "C",
       "position": {
-        "x": 60.46709,
-        "y": -104.73207
+        "x": 84.0,
+        "y": -72.7461
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -352,8 +352,8 @@
       "id": 17,
       "element": "C",
       "position": {
-        "x": 92.64095,
-        "y": -77.73499
+        "x": 105.0,
+        "y": -36.3731
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -369,8 +369,8 @@
       "id": 18,
       "element": "O",
       "position": {
-        "x": 113.64095,
-        "y": -41.361927
+        "x": 84.0,
+        "y": 0.0
       },
       "charge": 0,
       "radical_electrons": 0,
@@ -383,7 +383,7 @@
       "label_h": 0,
       "text_style": {
         "family": "Arial",
-        "size_pt": 11.5,
+        "size_pt": 12,
         "bold": false,
         "italic": false,
         "underline": false,

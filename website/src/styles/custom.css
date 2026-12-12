@@ -248,6 +248,7 @@
 }
 
 .home-choice a,
+.home-calculation-start a,
 .home-section-heading a,
 .home-workflow a {
   color: var(--sl-color-text-accent);
@@ -264,6 +265,7 @@
 }
 
 .home-choice a:hover,
+.home-calculation-start a:hover,
 .home-section-heading a:hover,
 .home-workflow a:hover {
   text-decoration-thickness: 2px;
@@ -381,7 +383,7 @@
   border: 0;
   border-radius: 0;
   width: 100%;
-  height: clamp(6rem, 15vw, 10.5rem);
+  height: clamp(7.25rem, 15vw, 10.5rem);
   object-fit: contain;
 }
 
@@ -406,6 +408,11 @@
 @media (max-width: 40rem) {
   .structure-sheet {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .structure-sheet a {
+    padding-inline: 0.5rem;
+    gap: 0.5rem;
   }
 }
 
@@ -601,6 +608,17 @@
   object-fit: cover;
   background: white;
   border-radius: 0.4rem;
+}
+
+.home-calculation-start {
+  margin: 0 0 1.25rem;
+  color: var(--sl-color-gray-2);
+  font-size: 0.95rem;
+}
+
+.home-tour-grid .home-ts {
+  /* Trim the white gutters of the exported frame. */
+  clip-path: inset(0 3.2% round 0.4rem);
 }
 
 .home-tour-grid h3 {
