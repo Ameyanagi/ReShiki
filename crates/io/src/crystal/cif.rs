@@ -645,6 +645,7 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
             }
             atoms.push(Atom {
                 element: element.clone(),
+                isotope: 0,
                 charge,
                 label: name.clone(),
                 xyz,

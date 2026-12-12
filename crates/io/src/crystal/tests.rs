@@ -392,6 +392,32 @@ fn plain_xyz_is_a_molecule_without_a_cell() {
 }
 
 #[test]
+fn plain_xyz_keeps_deuterium_distinct_from_natural_hydrogen() {
+    let (doc, _) = open("xyz", &WATER.replacen("\nH", "\nD", 1));
+    assert_eq!(count(&doc, "H"), 2);
+    assert_eq!(doc.atoms[1].isotope, 2);
+    assert_eq!(doc.atoms[2].isotope, 0);
+    assert_eq!(doc.bonds.len(), 2);
+    assert!(model(&doc).cell.is_none());
+}
+
+#[test]
+fn extended_xyz_keeps_isotopes_and_infers_bonds_by_element() {
+    let text = "4\nLattice=\"10 0 0 0 10 0 0 0 10\" Properties=pos:R:3:species:S:1\n\
+                5 5 5 13C\n6.2 5 5 O\n4.4 5.9 5 T\n4.4 4.1 5 H\n";
+    let (doc, _) = open("xyz", text);
+    assert!(model(&doc).cell.is_some());
+    let species: Vec<_> = doc
+        .atoms
+        .iter()
+        .map(|a| (a.element.as_str(), a.isotope))
+        .collect();
+    assert_eq!(species, [("C", 13), ("O", 0), ("H", 3), ("H", 0)]);
+    assert_eq!(doc.bonds.len(), 3);
+    assert_eq!(doc.bonds.iter().filter(|b| b.order == 2).count(), 1);
+}
+
+#[test]
 fn xyz_shows_first_frame_and_warns_about_the_frame_count() {
     // Append an altered copy of the existing water fixture.
     let text = format!("{WATER}{}", WATER.replace("0.1173", "0.2000"));
@@ -972,6 +998,29 @@ fn extended_xyz_follows_its_periodic_flags() {
 }
 
 #[test]
+fn extended_xyz_validates_explicit_periodicity_in_single_and_later_frames() {
+    let frame = |comment: &str| format!("1\n{comment}\nAr 0 0 0\n");
+    let molecule = frame("pbc=\"F F F\" Lattice=\"0 0 0 0 0 0 0 0 0\"");
+    assert!(model(&open("xyz", &molecule).0).cell.is_none());
+    for comment in [
+        "pbc=\"F unknown F\"",
+        "pbc=\"F F F",
+        "pbc=\"T T T\"",
+        "pbc=\"F F F\" Lattice=\"0 0 0\"",
+        "pbc=\"F F F\" Lattice=\"0 0 0 0 NaN 0 0 0 0\"",
+        "pbc=\"F F F\" Lattice=\"0 0 0 0 0(bad 0 0 0 0\"",
+    ] {
+        let invalid = frame(comment);
+        assert!(read("xyz", &invalid).is_err(), "{comment}");
+        let trajectory = format!("{molecule}{invalid}");
+        assert!(read_xyz_trajectory(&trajectory).is_err(), "{comment}");
+    }
+    let periodic = frame("pbc=\"T T T\" Lattice=\"5 0 0 0 5 0 0 0 5\"");
+    let trajectory = format!("{molecule}{periodic}");
+    assert!(read_xyz_trajectory(&trajectory).is_err());
+}
+
+#[test]
 fn only_crystal_atoms_skip_chemistry_analysis() {
     let (mut doc, _) = open("cif", NACL);
     let ethane = [
@@ -1534,6 +1583,7 @@ fn bond_orders_do_not_depend_on_atom_order() {
     // outer ten-carbon ring alternates, the shared bond stays single.
     let atom = |element: &str| Atom {
         element: element.into(),
+        isotope: 0,
         charge: 0,
         label: String::new(),
         xyz: [0.; 3],

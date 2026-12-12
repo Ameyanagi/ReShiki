@@ -19,14 +19,20 @@ pub(crate) fn pairs(comment: &str) -> Vec<(String, String)> {
             .split_whitespace()
             .last()
             .unwrap_or_default()
-            .trim_matches('"');
+            .trim_matches('"')
+            .to_ascii_lowercase();
         let after = after.trim_start();
         let (value, tail) = if let Some(quoted) = after.strip_prefix('"') {
-            quoted.split_once('"').unwrap_or((quoted, ""))
+            // Keep malformed cell values invalid without changing free-form metadata.
+            match quoted.split_once('"') {
+                Some(pair) => pair,
+                None if matches!(key.as_str(), "pbc" | "lattice") => (after, ""),
+                None => (quoted, ""),
+            }
         } else {
             after.split_once(char::is_whitespace).unwrap_or((after, ""))
         };
-        out.push((key.to_ascii_lowercase(), value.to_owned()));
+        out.push((key, value.to_owned()));
         rest = tail.trim_start();
     }
     out
@@ -297,7 +303,8 @@ pub fn read_xyz_trajectory(text: &str) -> Result<Option<XyzTrajectory>, Error> {
             energy,
             forces,
         });
-        next = header(&mut lines)?;
+        next = header(&mut lines)
+            .map_err(|err| Error::new(&format!("Trajectory frame {}: {err}", step + 1)))?;
     }
     Ok(Some(XyzTrajectory { nuclei, frames }))
 }
@@ -316,11 +323,9 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
     let frame = read_frame(
         &first,
         &mut lines,
-        |name| match name.parse::<usize>() {
-            Ok(z) => elements::from_number(z),
-            Err(_) => elements::from_symbol(name)
-                .filter(|(e, _)| e.eq_ignore_ascii_case(name) || name.eq_ignore_ascii_case("D"))
-                .map(|(e, _)| e),
+        |name| {
+            let (z, isotope) = crate::qcread::xyz_species(name)?;
+            Some((elements::from_number(z.into())?, isotope))
         },
         |pairs| {
             lattice = read_lattice(first.line + 1, pairs)?;
@@ -335,8 +340,9 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
     let atoms = frame
         .atoms
         .into_iter()
-        .map(|(element, xyz)| Atom {
+        .map(|((element, isotope), xyz)| Atom {
             element,
+            isotope,
             charge: 0,
             label: String::new(),
             xyz,
@@ -372,32 +378,52 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
 fn read_lattice(line: usize, pairs: &[(String, String)]) -> Result<Option<Lattice>, Error> {
     // Partly periodic structures, such as slabs, are not supported; a
     // structure periodic along no axis is a molecule.
-    let periodic = match value(pairs, "pbc").map(|p| {
-        p.split_whitespace()
-            .map(|f| matches!(f, "T" | "t" | "True" | "true" | "1"))
-            .collect::<Vec<_>>()
-    }) {
-        None => true,
-        Some(flags) if flags.len() == 3 && flags.iter().all(|f| *f) => true,
-        Some(flags) if flags.len() == 3 && flags.iter().all(|f| !*f) => false,
-        Some(_) => {
-            return Err(Error::at(
-                line,
-                "Only pbc=\"T T T\" or \"F F F\" is supported",
-            ));
-        }
-    };
-    value(pairs, "lattice")
-        .filter(|_| periodic)
-        .map(|text| {
-            let numbers: Option<Vec<f64>> = text.split_whitespace().map(number).collect();
-            match numbers.as_deref() {
-                Some([ax, ay, az, bx, by, bz, cx, cy, cz]) => {
-                    Lattice::new([[*ax, *ay, *az], [*bx, *by, *bz], [*cx, *cy, *cz]])
-                        .map_err(|e| Error::at(line, &e.to_string()))
-                }
-                _ => Err(Error::at(line, "Lattice needs nine numbers")),
+    let lattice = value(pairs, "lattice");
+    let periodic = if let Some(pbc) = value(pairs, "pbc") {
+        let flags: Option<Vec<_>> = pbc
+            .split_whitespace()
+            .map(|flag| match flag {
+                "T" | "t" | "True" | "true" | "TRUE" | "1" => Some(true),
+                "F" | "f" | "False" | "false" | "FALSE" | "0" => Some(false),
+                _ => None,
+            })
+            .collect();
+        match flags.as_deref() {
+            Some([true, true, true]) => true,
+            Some([false, false, false]) => false,
+            _ => {
+                return Err(Error::at(
+                    line,
+                    "Only pbc=\"T T T\" or \"F F F\" is supported",
+                ));
             }
-        })
-        .transpose()
+        }
+    } else {
+        lattice.is_some()
+    };
+    let Some(text) = lattice else {
+        return if periodic {
+            Err(Error::at(line, "Periodic XYZ needs a Lattice"))
+        } else {
+            Ok(None)
+        };
+    };
+    let mut values = text.split_whitespace();
+    let mut vectors = [[0.; 3]; 3];
+    for component in vectors.iter_mut().flatten() {
+        *component = values
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| Error::at(line, "Lattice needs nine numbers"))?;
+    }
+    if values.next().is_some() {
+        return Err(Error::at(line, "Lattice needs nine numbers"));
+    }
+    if !periodic {
+        return Ok(None);
+    }
+    Lattice::new(vectors)
+        .map(Some)
+        .map_err(|e| Error::at(line, &e.to_string()))
 }

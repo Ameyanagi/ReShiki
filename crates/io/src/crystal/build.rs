@@ -178,6 +178,7 @@ pub(crate) fn molecule_bonds(numbers: &[u8], positions: &[V3]) -> Vec<(usize, us
         .zip(positions)
         .map(|(&z, &xyz)| Atom {
             element: elements::from_number(z.into()).unwrap_or_default(),
+            isotope: 0,
             charge: 0,
             label: String::new(),
             xyz,
@@ -395,6 +396,7 @@ pub(super) fn document(structure: Structure) -> Result<Document, Error> {
         .map(|atom| {
             let id = doc.add_atom(&atom.element, Point::default());
             if let Some(a) = doc.atom_mut(id) {
+                a.isotope = atom.isotope.into();
                 a.charge = atom.charge;
                 // Every atom of a crystal file is explicit.
                 a.no_implicit = true;

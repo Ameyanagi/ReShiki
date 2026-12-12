@@ -93,6 +93,7 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
                     .map(|b| Adp::Iso((b / EIGHT_PI_SQUARED) as f32));
                 atoms.push(Atom {
                     element,
+                    isotope: 0,
                     charge,
                     label: name.to_owned(),
                     xyz,
