@@ -1052,3 +1052,28 @@ fn editing_c_preserves_other_cell_parameters_at_full_precision() {
         assert!((got - want).abs() < 1e-10, "{got} vs {want}");
     }
 }
+
+#[test]
+fn site_edits_retire_the_preset_space_group_until_undo() {
+    use super::{Preset, Studio, StudioDocument};
+    let mut tab = Studio::new(None, Structure::preset(Preset::NaCl), None, None, [1; 3]);
+    let group = tab.structure.space_group.clone();
+    for edit in [
+        Action::NudgeSelected([0.25, 0., 0.]),
+        Action::SubstituteSelected("Li".into()),
+        Action::DeleteSelected,
+    ] {
+        handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+        handle_studio_local_action(&mut tab, edit);
+        let text = StudioDocument::from_studio(&tab).to_json_pretty().unwrap();
+        assert_ne!(
+            StudioDocument::from_json(&text)
+                .unwrap()
+                .structure
+                .space_group,
+            group
+        );
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure.space_group, group);
+    }
+}

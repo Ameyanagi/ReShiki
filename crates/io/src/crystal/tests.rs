@@ -1776,3 +1776,24 @@ fn aspirin_opens_on_a_view_whose_atom_labels_keep_apart() {
     let reopened = Document::from_json(&doc.file_json().unwrap()).unwrap();
     assert_eq!(model(&reopened).notes, warnings);
 }
+
+#[test]
+fn trajectory_resolves_reordered_extxyz_columns_and_changing_cells() {
+    let frames = "1\nLattice=\"4 0 0 0 4 0 0 0 5\" Properties=pos:R:3:Z:I:1:forces:R:3 energy=-10\n1 2 3 6 4 5 6\n\
+                  1\nLattice=\"4 0 0 0 4 0 0 0 6\" Properties=force:R:3:species:S:1:pos:R:3 energy=-11\n7 8 9 C 1 2 4\n";
+    let path = read_xyz_trajectory(frames).unwrap().unwrap();
+    assert_eq!(path.nuclei, [(6, 0)]);
+    assert_eq!(path.frames.len(), 2);
+    for (i, step) in path.frames.iter().enumerate() {
+        let shift = i as f64;
+        assert_eq!(step.positions, [[1., 2., 3. + shift]]);
+        assert_eq!(step.energy, Some(-10. - shift));
+        assert_eq!(step.lattice.unwrap()[2], [0., 0., 5. + shift]);
+        assert_eq!(step.forces, [[4., 5., 6.].map(|x| x + 3. * shift)]);
+    }
+    assert!(read_xyz_trajectory(&frames.replace("energy=-11", "energy=NaN")).is_err());
+    assert!(read_xyz_trajectory(&frames.replace("7 8 9 C", "7 8 9 Carbon")).is_err());
+    assert!(read_xyz_trajectory(&frames.replace("7 8 9 C", "7 8 9 13C")).is_err());
+    assert!(read_xyz_trajectory(&frames.replace("energy=-11", "pbc=\"F F F\"")).is_err());
+    assert!(read_xyz_trajectory(WATER).unwrap().is_none());
+}

@@ -216,3 +216,41 @@ fn molecular_exports_follow_charge_edits_undo_redo_and_overrides() {
         check(&mut tab, 0, 1);
     }
 }
+
+#[test]
+fn element_replacement_clears_only_changed_isotope_labels() {
+    use super::super::{
+        handle_studio_local_action,
+        structure::{ElementGeometry, ElementPlacement},
+    };
+    use super::{Structure, Studio};
+    let mut s = Structure::empty();
+    let c = s.add_atom("C", [0.; 3], None);
+    let h = s.add_atom("H", [1., 0., 0.], Some(c));
+    s.atoms[c].isotope = Some(13);
+    s.atoms[h].isotope = Some(2);
+    let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(c));
+    handle_studio_local_action(&mut tab, Action::SubstituteSelected("C".into()));
+    assert_eq!(tab.atom_isotope_input, "13");
+    handle_studio_local_action(&mut tab, Action::SubstituteSelected("Pt".into()));
+    assert_eq!(tab.structure.atoms[c].isotope, None);
+    assert!(tab.atom_isotope_input.is_empty());
+    assert_eq!(tab.structure.to_qc_frame(0, 2).unwrap().isotopes, [0, 2]);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, s);
+    s.place_element_fragment(
+        "N",
+        ElementGeometry::TrigonalPlanar,
+        ElementPlacement::ReplaceAtomInPlace(c),
+    )
+    .unwrap();
+    assert_eq!(s.atoms[c].isotope, None);
+    s.place_element_fragment(
+        "F",
+        ElementGeometry::Terminal,
+        ElementPlacement::ReplaceHydrogen(h),
+    )
+    .unwrap();
+    assert_eq!(s.atoms[h].isotope, None);
+}

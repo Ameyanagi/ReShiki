@@ -483,3 +483,127 @@ fn native_import_keeps_each_documents_history_and_save_path_separate() {
         );
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reopening_a_studio_path_reuses_the_unsaved_tab() {
+    use super::Studio;
+    use crate::app::Message;
+    let (mut app, _) = App::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("salt.rsk3d.json");
+    let alias = dir.path().join("nested/../salt.rsk3d.json");
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    let salt = Studio::new(None, Structure::preset(Preset::NaCl), None, None, [1; 3]);
+    let text = StudioDocument::from_studio(&salt).to_json_pretty().unwrap();
+    std::fs::write(&path, &text).unwrap();
+    app.open_studio3d_from_file(path, text.clone());
+    let original = app.tab.id;
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    let _ = app.studio3d_action(Action::NudgeSelected([0.25, 0., 0.]));
+    let edited = app.tab.studio3d.as_ref().unwrap().structure.clone();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let other = app.tab.id;
+    let count = app.strip().count();
+    let import = Action::ImportedFile(
+        other,
+        Ok(Some((
+            alias.clone(),
+            "salt.rsk3d.json".into(),
+            text.clone(),
+        ))),
+    );
+    let _ = app.update(Message::Studio3d(import.clone()));
+    assert_eq!(app.strip().count(), count);
+    assert_eq!(app.tab.id, original);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, edited);
+    app.add_tab();
+    let front = app.tab.id;
+    let _ = app.update(Message::Tab(other, Box::new(Message::Studio3d(import))));
+    assert_eq!(app.tab.id, front);
+    app.open_studio3d_from_file(alias, text);
+    assert_eq!(app.strip().count(), count + 1);
+    assert_eq!(app.tab.id, original);
+    let s = app.tab.studio3d.as_ref().unwrap();
+    assert!(s.is_dirty() && s.can_undo());
+    assert_eq!(s.structure, edited);
+}
+
+#[test]
+fn invalid_trajectory_geometry_preserves_the_open_document() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.compute_running = true;
+    let before = studio.structure.clone();
+    let name = "broken.extxyz";
+    for (comment, atom) in [
+        ("", "H NaN 0 0"),
+        ("", "H 0 inf 0"),
+        ("", "H 0 0 -inf"),
+        ("Lattice=\"inf 0 0 0 5 0 0 0 5\"", "H 0 0 0"),
+        (
+            "Properties=species:S:1:pos:R:3:forces:R:3",
+            "H 0 0 0 1 NaN 0",
+        ),
+    ] {
+        let text = format!("1\nfirst\nH 0 0 0\n1\n{comment}\n{atom}\n");
+        let _ = app.studio3d_action(Action::ImportedFile(
+            app.tab.id,
+            Ok(Some((name.into(), name.into(), text))),
+        ));
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert!(
+            studio.status.contains("frame 2"),
+            "{}: {comment} {atom}",
+            studio.status
+        );
+        assert_eq!(studio.structure, before);
+        assert!(studio.compute_running && studio.compute_result.is_none());
+    }
+}
+
+#[test]
+fn corrupt_studio_import_reports_to_the_originating_tab() {
+    use crate::app::Message;
+    for background in [false, true] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let source = app.tab.id;
+        if background {
+            app.add_tab();
+        }
+        let front = app.tab.id;
+        let count = app.strip().count();
+        let name = "broken.rsk3d.json";
+        let import = Action::ImportedFile(
+            source,
+            Ok(Some((name.into(), name.into(), "{broken".into()))),
+        );
+        let _ = app.update(Message::Tab(source, Box::new(Message::Studio3d(import))));
+        assert_eq!(app.tab.id, front);
+        assert_eq!(app.strip().count(), count);
+        let tab = app.strip().find(|t| t.id == source).unwrap();
+        let status = &tab.studio3d.as_ref().unwrap().status;
+        assert!(
+            status.contains("Could not read") && status.contains(name),
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn trajectory_retains_explicit_isotopes_through_studio_save() {
+    let text = "2\nframe 1\n13C 0 0 0\nD 1.1 0 0\n2\nframe 2\n13C 0 0 0\nD 1.2 0 0\n";
+    let (s, frames) = Structure::parse_multiframe_xyz("isotopes.xyz", text)
+        .unwrap()
+        .unwrap();
+    assert_eq!(frames.len(), 2);
+    let tab = super::Studio::new(None, s, None, None, [1; 3]);
+    let json = StudioDocument::from_studio(&tab).to_json_pretty().unwrap();
+    let s = StudioDocument::from_json(&json).unwrap().structure;
+    let out = s.to_qc_frame(0, 2).unwrap();
+    assert_eq!(out.numbers, [6, 1]);
+    assert_eq!(out.isotopes, [13, 2]);
+}

@@ -47,6 +47,15 @@ pub(super) struct Atom3 {
     pub isotope: Option<u16>,
 }
 
+impl Atom3 {
+    fn replace_element(&mut self, symbol: &str) {
+        if self.element != symbol {
+            self.element = symbol.to_owned();
+            self.isotope = None;
+        }
+    }
+}
+
 fn drawing_isotope(atom: &reshiki::document::Atom) -> Option<u16> {
     u16::try_from(atom.isotope).ok().filter(|&mass| mass != 0)
 }
@@ -977,6 +986,24 @@ impl Structure {
         }
     }
 
+    pub(super) fn retire_changed_symmetry(&mut self, original: &Self) {
+        // A slab label records how it was cut. Keep that provenance and
+        // any new description supplied by the edit itself.
+        if self.cell.is_some()
+            && !original.slab
+            && self.space_group.is_some()
+            && self.space_group == original.space_group
+            && (self.cell != original.cell
+                || self
+                    .atoms
+                    .iter()
+                    .map(|a| (&a.element, a.xyz))
+                    .ne(original.atoms.iter().map(|a| (&a.element, a.xyz))))
+        {
+            self.space_group = Some("P1 (modified)".into());
+        }
+    }
+
     const SLAB_NOTE: &str = "Studio slab with vacuum along the third lattice vector.";
     const SURFACE_TOLERANCE_ANG: f64 = 0.45;
 
@@ -1573,7 +1600,7 @@ impl Structure {
                 && atom.element != sym
             {
                 self.display_formula = None;
-                atom.element = sym.clone();
+                atom.replace_element(&sym);
             }
         }
     }
@@ -1732,138 +1759,40 @@ impl Structure {
         ))
     }
 
-    /// Parse a multi-frame `.xyz` / `.extxyz` trajectory with strict `Properties=` column lookup
-    /// (`species`, `pos`, `forces`/`force`) and frame-species consistency validation.
+    /// Build the initial structure and preview frames from validated XYZ data.
     pub(super) fn parse_multiframe_xyz(
         name: &str,
         text: &str,
     ) -> Result<Option<(Self, Vec<super::compute::TrajectoryFrame>)>, String> {
-        let lines: Vec<&str> = text.lines().collect();
-        let mut cursor = 0_usize;
-        type ParsedAtom = (String, [f64; 3], Option<[f64; 3]>);
-        type ParsedFrame = (Vec<ParsedAtom>, Option<Lattice>, Option<f64>);
-        let mut parsed_frames: Vec<ParsedFrame> = Vec::new();
-        let mut frame_no = 0_usize;
-
-        while cursor < lines.len() {
-            while cursor < lines.len() && lines.get(cursor).is_some_and(|l| l.trim().is_empty()) {
-                cursor += 1;
-            }
-            if cursor >= lines.len() {
-                break;
-            }
-            let Ok(n) = lines
-                .get(cursor)
-                .copied()
-                .unwrap_or("")
-                .trim()
-                .parse::<usize>()
-            else {
-                return Ok(None);
-            };
-            if n == 0 || n > MAX_STUDIO_ATOMS || cursor + 2 + n > lines.len() {
-                return if parsed_frames.is_empty() {
-                    Ok(None)
-                } else {
-                    Err(format!(
-                        "Trajectory frame {} has invalid atom count or truncated coordinates",
-                        frame_no + 1
-                    ))
-                };
-            }
-            frame_no += 1;
-            let comment = lines.get(cursor + 1).copied().unwrap_or("");
-            let energy = extract_extxyz_scalar(comment, "energy");
-            let cell = extract_extxyz_lattice(comment);
-            let (species_col, pos_col, force_col) = parse_extxyz_properties(comment);
-            let mut frame_atoms = Vec::with_capacity(n);
-            for k in 0..n {
-                let line = lines.get(cursor + 2 + k).copied().unwrap_or("");
-                let toks: Vec<&str> = line.split_whitespace().collect();
-                let (Some(&el), Some(xs), Some(ys), Some(zs)) = (
-                    toks.get(species_col),
-                    toks.get(pos_col),
-                    toks.get(pos_col + 1),
-                    toks.get(pos_col + 2),
-                ) else {
-                    return if parsed_frames.is_empty() {
-                        Ok(None)
-                    } else {
-                        Err(format!(
-                            "Trajectory frame {frame_no}, atom {}: missing columns",
-                            k + 1
-                        ))
-                    };
-                };
-                let (Ok(x), Ok(y), Ok(z)) =
-                    (xs.parse::<f64>(), ys.parse::<f64>(), zs.parse::<f64>())
-                else {
-                    return if parsed_frames.is_empty() {
-                        Ok(None)
-                    } else {
-                        Err(format!(
-                            "Trajectory frame {frame_no}, atom {}: invalid coordinates",
-                            k + 1
-                        ))
-                    };
-                };
-                let force = force_col.and_then(|fc| {
-                    let (fx, fy, fz) = (toks.get(fc)?, toks.get(fc + 1)?, toks.get(fc + 2)?);
-                    Some([fx.parse().ok()?, fy.parse().ok()?, fz.parse().ok()?])
-                });
-                frame_atoms.push((clean_element(el), [x, y, z], force));
-            }
-            parsed_frames.push((frame_atoms, cell, energy));
-            cursor += 2 + n;
-        }
-        if parsed_frames.len() < 2 {
-            return Ok(None);
-        }
-        let Some(first) = parsed_frames.first() else {
+        let Some(path) = reshiki::crystal::read_xyz_trajectory(text).map_err(|e| e.to_string())?
+        else {
             return Ok(None);
         };
-        let n_atoms = first.0.len();
-        let ref_species: Vec<&str> = first.0.iter().map(|a| a.0.as_str()).collect();
-        for (idx, frame) in parsed_frames.iter().enumerate().skip(1) {
-            if frame.0.len() != n_atoms {
-                return Err(format!(
-                    "Trajectory frame {} has {} atoms (expected {n_atoms})",
-                    idx + 1,
-                    frame.0.len()
-                ));
-            }
-            for (atom_i, (el, _, _)) in frame.0.iter().enumerate() {
-                if ref_species.get(atom_i).copied() != Some(el.as_str()) {
-                    return Err(format!(
-                        "Trajectory frame {} atom {} is {el} (expected {})",
-                        idx + 1,
-                        atom_i + 1,
-                        ref_species.get(atom_i).copied().unwrap_or("?")
-                    ));
-                }
-            }
-        }
+        let Some(first) = path.frames.first() else {
+            return Ok(None);
+        };
         let mut s = Self::empty();
         s.name = name.to_owned();
-        s.cell = first.1;
-        for (el, xyz, _) in &first.0 {
-            s.add_atom(el, *xyz, None);
+        s.cell = first.lattice.map(|vectors| Lattice { vectors });
+        for ((z, mass), &xyz) in path.nuclei.into_iter().zip(&first.positions) {
+            let element = reshiki::chemistry::ELEMENTS
+                .get(usize::from(z))
+                .ok_or("Unknown XYZ element")?;
+            let mut site = atom(element.symbol, xyz);
+            site.isotope = (mass != 0).then_some(mass);
+            s.atoms.push(site);
         }
         s.detect_bonds();
-        let e0 = first.2.unwrap_or(0.0);
-        let traj: Vec<super::compute::TrajectoryFrame> = parsed_frames
+        let e0 = first.energy.unwrap_or(0.);
+        let traj = path
+            .frames
             .into_iter()
-            .map(|(atoms, cell, energy_opt)| {
-                let coords: Vec<[f64; 3]> = atoms.iter().map(|a| a.1).collect();
-                let has_all_forces = atoms.iter().all(|a| a.2.is_some());
-                let (forces, fmax_ev_a) = if has_all_forces {
-                    let fs: Vec<[f64; 3]> = atoms.iter().filter_map(|a| a.2).collect();
-                    let fm = fs.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
-                    (fs, Some(fm))
-                } else {
-                    (Vec::new(), None)
-                };
-                let energy = energy_opt.unwrap_or(e0);
+            .map(|frame| {
+                let coords = frame.positions;
+                let cell = frame.lattice.map(|vectors| Lattice { vectors });
+                let forces = frame.forces;
+                let fmax_ev_a = forces.iter().copied().map(len3).reduce(f64::max);
+                let energy = frame.energy.unwrap_or(e0);
                 super::compute::TrajectoryFrame {
                     energy_ev: energy,
                     delta_e_ev: energy - e0,
@@ -1996,76 +1925,6 @@ impl Structure {
         models3d::require_version(&mut doc);
         doc
     }
-}
-
-/// Parse extXYZ `Properties=species:S:1:pos:R:3:forces:R:3` into `(species_col, pos_col, force_col)`.
-/// Only declares a force column when explicitly named `forces` or `force` (never confuses `vel:R:3` with forces).
-fn parse_extxyz_properties(comment: &str) -> (usize, usize, Option<usize>) {
-    let mut species_col = 0_usize;
-    let mut pos_col = 1_usize;
-    let mut force_col: Option<usize> = None;
-    let lower = comment.to_ascii_lowercase();
-    let Some(idx) = lower.find("properties=") else {
-        return (species_col, pos_col, None);
-    };
-    let rest = comment.get(idx + 11..).unwrap_or("");
-    let val = if let Some(q) = rest.strip_prefix('"') {
-        q.split_once('"').map_or(q, |(v, _)| v)
-    } else {
-        rest.split_whitespace().next().unwrap_or("")
-    };
-    let fields: Vec<&str> = val.split(':').collect();
-    let mut col = 0_usize;
-    for chunk in fields.chunks(3) {
-        let [name, kind, count_s] = chunk else {
-            break;
-        };
-        let Ok(count) = count_s.parse::<usize>() else {
-            break;
-        };
-        let nl = name.to_ascii_lowercase();
-        match (nl.as_str(), *kind) {
-            ("species", "S") if count == 1 => species_col = col,
-            ("pos", "R") if count == 3 => pos_col = col,
-            ("forces" | "force", "R") if count == 3 => force_col = Some(col),
-            _ => {}
-        }
-        col = col.saturating_add(count);
-    }
-    (species_col, pos_col, force_col)
-}
-
-fn extract_extxyz_scalar(comment: &str, key: &str) -> Option<f64> {
-    let prefix = format!("{key}=");
-    for tok in comment.split_whitespace() {
-        if let Some(rest) = tok.strip_prefix(&prefix) {
-            return rest
-                .trim_matches('"')
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite());
-        }
-    }
-    None
-}
-
-fn extract_extxyz_lattice(comment: &str) -> Option<Lattice> {
-    let idx = comment.find("Lattice=\"")?;
-    let after = comment.get(idx + 9..)?;
-    let end = after.find('"')?;
-    let nums: Option<Vec<f64>> = after
-        .get(..end)?
-        .split_whitespace()
-        .map(|s| s.parse::<f64>().ok())
-        .collect();
-    let v = nums?;
-    let [a0, a1, a2, b0, b1, b2, c0, c1, c2] = v.as_slice() else {
-        return None;
-    };
-    let lat = Lattice {
-        vectors: [[*a0, *a1, *a2], [*b0, *b1, *b2], [*c0, *c1, *c2]],
-    };
-    (lat.volume() > 0.1).then_some(lat)
 }
 
 fn to_subscript(n: usize) -> String {

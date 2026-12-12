@@ -301,7 +301,7 @@ impl Structure {
                 }
                 self.display_formula = None;
                 if let Some(atom) = self.atoms.get_mut(idx) {
-                    atom.element = sym.clone();
+                    atom.replace_element(&sym);
                 }
                 // Trim excess single-bonded hydrogens when mutating to a lower-valence element
                 // (e.g. replacing a benzene C with N removes its C-H to yield pyridine).
@@ -433,7 +433,7 @@ impl Structure {
                 let bond_len = Self::ideal_attach_distance(&p_atom.element, &sym, order);
                 let new_pos = add3(p_atom.xyz, scale3(dir, bond_len));
                 if let Some(slot) = self.atoms.get_mut(target_h) {
-                    slot.element = sym.clone();
+                    slot.replace_element(&sym);
                     slot.xyz = new_pos;
                     slot.charge = 0;
                     slot.frozen = false;

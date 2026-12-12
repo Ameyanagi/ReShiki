@@ -223,6 +223,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/icons.rs`: Minimalist monochrome vector glyphs for ReShiki 3D Studio, matching ReShiki's native `src/app/icons.rs` line weight and visual grammar.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/mod.rs`: ReShiki 3D Studio (POC v2)
+- `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.

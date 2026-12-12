@@ -171,15 +171,24 @@ open with 50% probability, Molecule only off and Include solvent on.
 ### In a 3D Studio tab
 
 Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
-Opening a saved Studio document through **Import** or **File → Open**
-gives it a separate tab, save path and Undo history. If you switch tabs
-while the file picker is open, the document opens in the background.
+Each saved Studio document has its own tab, save path and Undo history.
+On desktop, reopening the same file takes you to its existing tab with
+your edits intact. **File → Open** brings the document to the front.
+If you switch tabs while Studio’s **Import** picker is open, the import
+keeps your current tab in front.
+
+Studio checks all frames of a multi-frame XYZ file before replacing the
+working structure. Keep the same atoms, isotopes and periodicity in each
+frame. Cell dimensions can change. Coordinates, lattice vectors, energies
+and forces must be finite when supplied.
 
 **Apply cell** keeps fractional positions, bond orders and the full
 precision of cell parameters you leave untouched. Applying the unchanged
 cell preserves the space group and running calculations. In Build,
 editing one Cartesian coordinate preserves the full precision of the
-other two. Reapplying the same bond order, wrapping a cell whose atoms
+other two. Replacing an element clears that atom’s isotope label. Editing
+crystal sites can break symmetry, so Studio uses P1 for the modified
+structure until you undo the edit. Reapplying the same bond order, wrapping a cell whose atoms
 are already inside or adding hydrogens to a saturated molecule keeps
 Redo, results and running calculations intact.
 
