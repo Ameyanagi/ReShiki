@@ -5,46 +5,41 @@ description: Write input files for Gaussian, ORCA and GAMESS from a 3D model, an
 
 import Screenshot from "../../../components/Screenshot.astro";
 
-:::caution[Not released yet]
-These features are in nightly builds and are not in a released version of ReShiki yet.
-:::
-
-Writing inputs and reading outputs works in every ReShiki build, Windows included. It does not need the xTB engine.
+You can prepare inputs for another program and open its results without installing an xTB engine. ReShiki writes the input file. Run it in your chosen program, then open the output in ReShiki.
 
 ## Write an input file
 
-ReShiki writes a text input for another program from the molecule's 3D model. Nothing runs in ReShiki.
-
-1. Select one molecule.
-2. Open **Export → Input for Gaussian / ORCA / GAMESS…**, or search the command palette for **Export input for Gaussian / ORCA / GAMESS…**. If the molecule has no 3D model, **Generate 3D model** makes one with MMFF94s first; for structures MMFF94s cannot handle, such as many metal complexes, make or open a 3D model another way.
-3. Choose the **Program**: **Gaussian**, **ORCA**, **GAMESS** or **XYZ** (coordinates only).
-4. Pick a **Template**, or set **Method**, **Basis** and **Task** yourself. The built-in templates are `B3LYP-D3BJ/def2-SVP opt+freq`, `r2SCAN-3c opt+freq` (ORCA only) and `HF/6-31G(d) single point`. **Save as template…** keeps your own.
-5. Check **Charge** and **Multiplicity**. They come from the charges and radicals drawn on the molecule, not from an xTB calculation: if you set another charge or spin there, or opened a file whose ion or spin state the drawing could not show, enter it here. Then set **Cores**, **Memory (GB)**, **Title** and **Extra keywords**.
-6. Read the **Preview**: it is the exact file text. **Copy** puts it on the clipboard; **Save** writes the file, named after the molecule (`aspirin.gjf`, `aspirin.inp`).
+1. Select a molecule and open **Export → Chemistry input → Calculation input…**. You can also search the command palette for **Export input for Gaussian / ORCA / GAMESS…**.
+2. Choose **Gaussian**, **ORCA** or **GAMESS**. For coordinates only, choose **XYZ**. Check **Geometry**. Choose the current 3D model or an available calculation geometry. If there is no model, choose **Generate 3D model**.
+3. Pick a **Template** for your program. For example, **Optimize + check minimum** selects B3LYP-D3BJ/def2-SVP for Gaussian or r2SCAN-3c for ORCA. Adjust the **Method**, **Basis**, **Solvent** and **Task** as needed. **Save as template…** keeps your settings.
+4. Check **Charge** and **Multiplicity**. The note below them identifies their source, which can be the drawing, an xTB geometry or a transition-state result. If you change either value, check it again after switching geometries.
+5. Set **Cores**, **Memory (GB)**, **Title** and any **Extra keywords**. Check **Preview** for the exact text. **Copy** puts it on the clipboard. Use **Save** to write the input and any companion files together.
 
 <Screenshot
   src="/manual/qc-export-gaussian.webp"
-  alt="The Export input file dialog for aspirin: Program Gaussian, Template B3LYP-D3BJ/def2-SVP opt+freq, Method B3LYP-D3BJ, Basis def2-SVP, Task Opt + freq, Charge 0, Multiplicity 1, Cores 8, Memory 16 GB, Title aspirin, Geometry Current 3D model · 21 atoms · MMFF94s, and the preview of aspirin.gjf starting with %nprocshared=8, %mem=16GB, %chk=aspirin.chk and #p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt Freq."
+  alt="Gaussian input for an optimized acetic acid geometry. The Optimize + check minimum template selects B3LYP-D3BJ and def2-SVP. Charge 0 and multiplicity 1 come from the xTB geometry."
 />
 
-**Geometry** shows which coordinates go into the file: the molecule's current 3D model. After an applied xTB optimization, that is the optimized geometry.
+For a metal complex, check **Heavy-atom basis** when it appears. You can assign a separate basis to the listed elements. For methods with a built-in basis, the dialog says **Included in the method**.
 
 ### Tasks
 
-| Task                 | Gaussian                           | ORCA                                                                                          | GAMESS            |
-| -------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------- | ----------------- |
-| Single point         | yes                                | yes                                                                                           | yes               |
-| Optimize, Opt + freq | yes                                | yes                                                                                           | yes               |
-| Transition state     | `Opt=(TS,CalcFC,NoEigenTest) Freq` | `OptTS Freq` (`OptTS NumFreq` for methods without analytic frequencies, such as MP2 or DLPNO) | `RUNTYP=SADPOINT` |
-| IRC                  | yes                                | yes                                                                                           | —                 |
+| Task                                             | Gaussian                           | ORCA                            | GAMESS            |
+| ------------------------------------------------ | ---------------------------------- | ------------------------------- | ----------------- |
+| Single point, Optimize, Opt + Freq, Frequencies  | yes                                | yes                             | yes               |
+| TS                                               | `Opt=(TS,CalcFC,NoEigenTest) Freq` | `OptTS Freq` or `OptTS NumFreq` | `RUNTYP=SADPOINT` |
+| IRC, Excited states, Opt + refine energy         | yes                                | yes                             | —                 |
+| Endpoint-based searches                          | QST2, QST3                         | NEB-TS                          | —                 |
+| SCF stability, NMR shieldings, Hirshfeld charges | yes                                | yes                             | —                 |
+| NBO analysis                                     | yes, including NBO 7               | yes                             | yes               |
 
-The **Transition state** task starts from the 3D model as the guess, and ORCA computes its first Hessian.
+Use **More tasks** for a task outside the main row. **Opt + refine energy** lets you choose a second method and basis for the final single point. For a UV-Vis spectrum, choose **UV–vis excitations** and run the exported input in Gaussian or ORCA.
 
-The `--hessian H.hess` flag applies only to `--program orca` with `--job ts` or `--job irc`. Use `--out PATH` to write the input and its Hessian companion.
+The **TS** task uses the selected geometry as a guess. With a model alone, ORCA computes the first Hessian. On the command line, `reshiki --cli export-input` accepts `--hessian H.hess` for ORCA `--job ts` or `--job irc`. Use `--out PATH` to write the input and its Hessian companion.
 
-QST2 and QST3 (Gaussian) and NEB-TS (ORCA) need the reactant and product from a [transition-state search](/guide/calculation-transition-states/). When the dialog is opened from a molecule, it exports the current 3D model, which has no reactant and product, so **Copy** and **Save** stay off for these tasks. In a build with calculations enabled, select the reaction arrow and run the search in **Predict → Calculations**. When the search finds a barrier, choose **Export TS input…** on the reaction card to use the saved endpoints. For command-line search results, use `reshiki --cli export-input`.
+QST2, QST3 and NEB-TS need two endpoints. After a [verified transition-state search](/guide/calculation-transition-states/), select the reaction arrow and choose **Export TS input…** to include the saved reactant and product. A model by itself lacks those endpoints.
 
-GAMESS runs one task per job and uses its built-in basis sets: `6-31G(d)` (or `6-31G*`), `6-31G` and `STO-3G`. Other bases, such as the template's `def2-SVP`, are refused and **Copy** and **Save** stay off; choose one of these after switching to GAMESS.
+GAMESS runs one task per job. When you switch to GAMESS, check the updated basis. Its presets include `cc-pVTZ`, `6-31G(d)` and `STO-3G`. ORCA and GAMESS both use `.inp`, so the default filenames distinguish them with `-orca` and `-gamess`.
 
 ## Open an output file
 
@@ -63,37 +58,57 @@ GAMESS runs one task per job and uses its built-in basis sets: `6-31G(d)` (or `6
 
 For a Gaussian or ORCA output, ReShiki opens the final geometry of the last job that has a geometry and ended normally, as a 3D model in a new, unsaved drawing named after the file. If there is none, it opens the last job that has a geometry, even a failed or cut-off one. The status bar names the job, its method and how it ended, for example `Final geometry of job 3 of 3: Frequencies · RB3LYP/6-31G, Normal termination`, so you can tell which one you got.
 
-Opening a Gaussian, ORCA, Molden or fchk file attaches its available energies, frequencies and orbitals to the molecule. The results palette identifies the file, program and method. For a job cut off after its last result, the model shows that result's geometry. If the results cannot be attached, the status bar explains why. Orbital shapes are available from Molden, fchk and ORCA GBW files. [Molecular orbitals](/guide/calculation-orbitals/#orbitals-from-other-programs)
-
-<Screenshot
-  src="/manual/qc-open-molden.webp"
-  alt="A PySCF formaldehyde Molden file opened in ReShiki: the 3D model with its HOMO drawn, and the Calculation results palette showing PySCF · imported · charge 0 · multiplicity 1 with the Orbitals tab open."
-/>
+Opening a Gaussian, ORCA, Molden or fchk file attaches its available energies, frequencies and orbitals to the molecule. The Results panel identifies the file, program and method. For a job cut off after its last result, the model shows that result's geometry. If the results cannot be attached, the status bar explains why. Orbital shapes are available from Molden, fchk and ORCA GBW files. [Molecular orbitals](/guide/calculation-orbitals/#orbitals-from-other-programs)
 
 ### ORCA checkpoints
 
-Open or drop a `.gbw` file in the desktop app. ReShiki runs ORCA's `orca_2mkl` in a temporary folder and opens the **Orbitals** tab at the HOMO. Choose **LUMO** to show the next level, or **Place HOMO + LUMO figure** to add both to the drawing. The status bar has a **Cancel** button during conversion.
+Open or drop a `.gbw` file in the desktop app. ReShiki runs ORCA's `orca_2mkl` in a temporary folder and opens the **Orbitals** tab at the HOMO. Choose **LUMO** to show the next level, or **Place HOMO + LUMO** to add both to the drawing. The status bar has a **Cancel** button during conversion.
 
 ReShiki looks for `orca_2mkl` on PATH, beside the ORCA executable and in common installation folders. Set `RESHIKI_ORCA_PATH` to the ORCA executable or its installation folder to point ReShiki to a specific installation. You can also run `orca_2mkl name -molden` yourself and open the resulting `name.molden.input`, including in the browser.
 
 ### Cube surfaces
 
-Open a `.cub` or `.cube` file to show its atoms and the positive and negative levels of its first field. In **Properties → 3D model → Cube surfaces**, choose a field and adjust **Isovalue**. Select several matching cubes in **Open** or open them one at a time to add each field to the same model. For large grids, the status bar gives the original and reduced dimensions used to draw the surface. The displayed surface is on the canvas and goes into figure exports. Choose **Place as panel** to keep a captioned copy below the model while you view another field. A ReShiki drawing keeps its cube fields so you can open it again and change the surface.
+Open a `.cub` or `.cube` file to show its atoms and the positive and negative levels of its first field. In **Properties → 3D model → Cube surfaces**, choose a field and adjust **Isovalue**. Select several matching cubes in **Open** or open them one at a time to add each field to the same model. For large grids, the status bar gives the original and reduced dimensions used to draw the surface. Figure exports include the surface shown on the canvas. Choose **Place as panel** to keep a captioned copy below the model while you view another field. A ReShiki drawing keeps its cube fields so you can open it again and change the surface.
 
-To colour a density surface by electrostatic potential, open the density and ESP cubes over the same region. The ESP grid can use fewer samples. ReShiki recognizes labels in their filenames or comments, including ORCA's `.scfp.cube` and `.scfp.esp.cube`. If both files have generic names, select the density field first. Choose **Map ESP onto density** and adjust **ESP range (±)**. The initial range comes from the potential on the surface itself. The colour bar shows the range in atomic units, from red at negative potential to blue at positive potential.
+To colour a density surface by electrostatic potential, open the density and ESP cubes over the same region. The ESP grid can use fewer samples. ReShiki recognizes labels in their filenames or comments, including ORCA's `.scfp.cube` and `.scfp.esp.cube`. If both files have generic names, select the density field first. Choose **Map ESP onto density** and adjust **ESP range (±)**. The initial range comes from the potential on the surface itself. The colour bar runs from red at negative potential to blue at positive potential. Check its units. Computed potentials use kcal/mol with **Auto** and **Fixed** scales. Choose the same fixed range to compare molecules.
 
 ## UV-Vis spectrum from TD-DFT
 
-A Gaussian or ORCA output with TD-DFT or TDA excited states gets a **UV-Vis** tab in the results palette.
+Open a Gaussian or ORCA output with TD-DFT or TDA excited states and select **UV-Vis** in Results. Select a stick or a row to see the orbitals involved. In this formaldehyde example, state S2 at 150 nm is dominated by the HOMO → LUMO+1 transition.
 
-- The black curve is the calculated spectrum, ε in M⁻¹ cm⁻¹ on the left axis. Each stick is one excited state, its oscillator strength f on the right axis. Dark states (f = 0), such as triplets, have no stick.
-- **nm** or **eV** sets the x axis. **Gaussian** or **Lorentzian** sets the band shape and **Width** its half-width (0.4 eV to start). Leave **From** and **To** blank to fit the plotted states, or type a range in nm. A note says how many states fall outside the range; **Copy** still lists them.
-- Point at a stick to read its state, for example `S2 · 8.34 eV · 149 nm · f 0.079 · HOMO→LUMO+1 96%`; states at the same energy are listed together. Click it, or its row in the list of states under the plot, to see its orbital pairs: each pair of 5% or more is a row of from → to pictures with its weight, beside a small level diagram with an arrow per pair. Click again to step through states at the same energy. The list shows every state with its wavelength, energy, f and main pair; weak states are greyed, not hidden.
-- When the output has orbital shapes, click a picture to see that orbital large on the 3D model while the tab stays open; click it again to hide it. Otherwise put the `.molden` file (ORCA, from `orca_2mkl name -molden`) or the `.fchk` file (Gaussian, from `formchk`) next to the output, with the same name, and open the output again.
-- An ORCA output with natural transition orbitals (`DoNTO true` in `%tddft`, or **NTOs for every state** in **Export input file**) shows each state's hole → electron pairs with their share of the state, first when no orbital pair reaches 70%. With triplets, ORCA writes NTOs for the singlets only, and a state whose pairs all fall below ORCA's print threshold says so. For their pictures, convert each state's `.sN.nto` file with `orca_2mkl name.s1.nto name.s1.molden -molden -anyorbs` and keep it next to the output.
-- **Copy** puts the plot (PNG and SVG) and a table of the states (λ, E, ε, f) on the clipboard: paste the picture into a document and the table into a spreadsheet.
-- **SVG…**, **PNG…** and **PDF…** export the plot. **CSV…** exports the curve every 1 nm (0.01 eV) with a row per state.
-- **Place in drawing** adds the plot next to the molecule as editable lines and text. Select it to switch nm/eV or the band shape, or type a range and choose **Apply** (**Fit** fits it to the states again), in Properties. It stays linked to its calculation: after a new calculation of the same molecule, Properties says **Outdated** and **Update** redraws it from the new states and names the result it used. For a rerun you opened elsewhere, **Update from file…** reads the Gaussian or ORCA output and uses it when it is for the same molecule with its atoms in the same order, and says why not otherwise. A pasted spectrum is not linked to a molecule; only **Update from file…** updates it. **Duplicate** keeps the link. Properties warns when the strongest state is outside the range. Saving as CDXML or CDX keeps the plot as lines and text without these settings.
+<Screenshot
+  src="/manual/qc-uv-vis-transitions.webp"
+  alt="ORCA results for formaldehyde. In the UV-Vis tab the selected S2 transition at 8.24 eV and 150 nm has oscillator strength 0.154. The thumbnails show the HOMO and LUMO+1, with the HOMO enlarged on the model."
+/>
+
+To try this example, save VibeView’s [ORCA output](https://raw.githubusercontent.com/ClevinLiju/VibeView/1ff906a7e74e3f83b79370f0f80a07acf7028fc9/Sources/MolChecks/TestData/io/orca/h2co_tddft.out) and [Molden orbitals](https://raw.githubusercontent.com/ClevinLiju/VibeView/1ff906a7e74e3f83b79370f0f80a07acf7028fc9/Sources/MolChecks/TestData/io/orca/h2co_tddft.molden.input) in the same folder. Keep both filenames and open `h2co_tddft.out` in the desktop app.
+
+### Read the spectrum
+
+- The black curve shows the calculated molar absorptivity ε in M⁻¹ cm⁻¹ on the left axis. Each stick shows one state’s oscillator strength f on the right axis. Dark states (f = 0) have no stick.
+- Use **nm** or **eV** for the horizontal axis. **Gaussian** and **Lorentzian** set the band shape. **Width** sets the half-width in eV, initially 0.4. Enter **From** and **To** in nm, even on the eV axis.
+- Leave the range blank for automatic fitting. Transitions below 1% of the strongest oscillator strength do not expand the plot. You can still select weak states in the list or include them in **Copy**.
+- Hover over a stick to see its state. Repeated clicks step through states at the same energy. The level diagram and orbital pairs explain the selected transition.
+
+### See the orbitals
+
+Click an orbital picture to see it on the 3D model. Click again to hide it. If the pictures are missing, put the matching ORCA Molden file (`orca_2mkl name -molden`) or Gaussian `.fchk` file (`formchk`) beside the output, keeping the same base name. Reopen the output.
+
+For ORCA natural transition orbitals (NTOs), select **NTOs for every state** when exporting the input or set `DoNTO true` in `%tddft`. The hole → electron pairs appear first when no single orbital pair contributes 70% of the state. To see the shapes, convert each state’s `.sN.nto` file and keep the resulting Molden files beside the output. For state 1, run the following command.
+
+```sh
+orca_2mkl name.s1.nto name.s1.molden -molden -anyorbs
+```
+
+### Share or update a spectrum
+
+**Copy** puts the plot (PNG and SVG) and a table of states on the clipboard. Paste the picture into a document or the table into a spreadsheet. **SVG…**, **PNG…** and **PDF…** export the plot. **CSV…** exports the curve every 1 nm or 0.01 eV, with a row per state.
+
+**Place UV–vis spectrum** adds an editable plot beside the molecule. Select it to change the axis, band shape, width or range in **Properties**. Valid changes appear immediately. **Fit range** restores automatic limits.
+
+- When a newer calculation makes the plot **Outdated**, choose **Update** to redraw it.
+- **Update from file…** accepts a Gaussian or ORCA output for the same molecule in the same atom order. This also works for a pasted plot without a calculation link.
+- **Duplicate** keeps the link. Saving as CDXML or CDX keeps the lines and text without the calculation settings.
 
 ## Open a file with several frames
 
@@ -101,7 +116,7 @@ When an XYZ file has more than one frame, or an SDF file holds several 3D record
 
 <Screenshot
   src="/manual/xtb-frames.webp"
-  alt="The Choose what to import sheet for crest_conformers.xyz (XYZ, 19 frames, 24 atoms): First, Last and Lowest energy (selected), a list of frames with comment, energy in Eh and ΔE in kcal/mol, a preview of the chosen frame, an energy-level diagram, Keep all frames as an ensemble (Conformers tab), and Cancel and Import."
+  alt="Choose what to import for octane.xyz. The lowest-energy frame is selected among 12 conformers. A 3D preview and energy diagram appear beside the list. Keep all frames as an ensemble is checked."
 />
 
 - Pick **First**, **Last** or **Lowest energy** (when every frame has an energy), or click a frame in the list (↑ and ↓ move, ⌘Return imports). The preview turns with a drag.

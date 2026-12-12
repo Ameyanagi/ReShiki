@@ -1,5 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { imageMetadata } from "astro/assets/utils";
 import { fileURLToPath } from "node:url";
 const output = fileURLToPath(new URL("../dist/", import.meta.url));
 // docs.yml adds the browser editor demo to dist/ after this check.
@@ -17,6 +18,15 @@ async function visit(directory) {
     files.add(file);
     if (!entry.name.endsWith(".html")) continue;
     const html = await readFile(file, "utf8");
+    for (const [tag, src] of html.matchAll(/<img\b[^>]*?\ssrc="(\/manual\/[^"]+)"[^>]*>/g)) {
+      const { width, height } = await imageMetadata(await readFile(path.join(output, src)), src);
+      if (!tag.includes(` width="${width}"`) || !tag.includes(` height="${height}"`)) {
+        throw new Error(
+          `Incorrect dimensions for ${src} in ${file}. Expected ${width} × ${height}.`,
+        );
+      }
+      if (!/\salt="[^"]+"/.test(tag)) throw new Error(`Missing alt text for ${src} in ${file}.`);
+    }
     ids.set(file, new Set(Array.from(html.matchAll(/\sid="([^"]+)"/g), (match) => match[1])));
     for (const [, href] of html.matchAll(/\s(?:href|src)="((?:\/(?!\/)|#)[^"]*)"/g)) {
       const [url, hash] = href.split("#");

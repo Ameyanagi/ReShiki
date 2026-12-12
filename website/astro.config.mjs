@@ -6,6 +6,7 @@ import { historicalTopics, movedRecords } from "./scripts/doc-topics.mjs";
 
 const calculationPages = [
   { label: "Calculate with xTB", slug: "guide/calculations" },
+  { label: "OrbMol and Orb-v3", slug: "guide/calculation-mlip" },
   { label: "Frequencies", slug: "guide/calculation-frequencies" },
   { label: "Orbitals", slug: "guide/calculation-orbitals" },
   { label: "Conformer search", slug: "guide/calculation-conformers" },
@@ -176,12 +177,13 @@ export default defineConfig({
           attrs: { name: "twitter:image:alt", content: "ReShiki — Chemical drawing, reinvented." },
         },
       ],
-      description: "Draw molecules, build reaction schemes, and prepare publication figures.",
+      description:
+        "Draw molecules and reactions, run local xTB and OrbMol calculations, and export publication figures.",
       plugins: [
         starlightLlmsTxt({
           projectName: "ReShiki",
           description:
-            "Free chemical drawing app (Rust) for molecules, reaction schemes and publication figures.",
+            "Free chemical drawing app for molecules, reaction schemes, local xTB and OrbMol calculations and publication figures.",
           details:
             "AI agents can drive ReShiki through an experimental MCP server (`reshiki --mcp`) or command line (`reshiki --cli`), available since ReShiki 0.12.0. Start with the [Agent API set](https://reshiki.com/_llms-txt/agent-api.txt); its tool reference is generated from the code.",
           customSets: [
@@ -233,9 +235,9 @@ export default defineConfig({
         {
           label: "Start",
           items: [
-            { label: "Why I’m building ReShiki", slug: "why" },
             { label: "Install ReShiki", slug: "guide/install" },
             { label: "Draw your first molecule", slug: "guide/first-molecule" },
+            { label: "Why I’m building ReShiki", slug: "why" },
           ],
         },
         {
@@ -268,7 +270,7 @@ export default defineConfig({
             { label: "Crystal structures", slug: "developer/crystal-structures" },
           ],
         },
-        { label: "Calculations (xTB)", items: calculationPages },
+        { label: "Calculations · xTB and OrbMol", items: calculationPages },
         {
           label: "AI",
           items: [

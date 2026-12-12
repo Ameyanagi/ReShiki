@@ -5,64 +5,66 @@ description: Energies and optimized 3D geometries with GFN2-xTB, g-xTB and GFN-F
 
 import Screenshot from "../../../components/Screenshot.astro";
 
-:::caution[Not released yet]
-xTB calculations are in nightly builds and not in a released version of ReShiki yet. This page describes the nightly builds.
-:::
-
-ReShiki can calculate the energy of a molecule and optimize its 3D geometry with the semi-empirical xTB methods. The calculation runs on your computer in a separate process, so you can keep drawing, and a crash cannot take the drawing with it.
-
-## What xTB is good for
-
-xTB methods are fast approximations to quantum chemistry from Stefan Grimme's group. They give good geometries for organic and organometallic molecules in seconds, and useful trends for energies, charges and frontier orbitals. They do not replace DFT:
-
-- Geometries: good. Use them as figures, or as starting structures for DFT.
-- Relative energies: semi-quantitative. Compare conformers or isomers; check reaction energies with DFT.
-- Frequencies: approximate, but enough to tell a minimum from a saddle point.
-- Orbitals: qualitative (minimal basis).
-
-The results palette repeats this in one line under every result.
-
-## Methods
-
-| Method                    | Use it for                                                                          | Not available                                                         |
-| ------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| **GFN2-xTB** (default)    | Most molecules, elements up to radon (Z = 86)                                       | Lanthanide f electrons (they stay in the core)                        |
-| **g-xTB** (version 2.0.1) | Energies closer to DFT; in solvent, the GFN2-xTB solvation energy is added          | —                                                                     |
-| **GFN-FF**                | Large molecules and metal complexes; a force field, the fastest; closed shells only | Orbitals, bond orders, solvent, SCF settings, transition-state search |
-
-Solvents use the ALPB model: water, methanol, DMSO, chloroform, toluene and others. The card turns off what the chosen method cannot do and says why under the field.
+In the desktop app, open **Predict → Calculations** in the right-hand inspector. You can calculate an energy or optimize a 3D structure while you keep drawing. The calculation runs in a separate process on your computer.
 
 ## Run a calculation
 
+Use the [desktop app](/guide/install/) for this exercise. You can [draw ethanol](/guide/first-molecule/#draw-ethanol) or [open the ethanol example](/examples/ethanol.rsk). The screenshots show benzene, so your energies and orbital shapes will differ.
+
 1. Select the molecule. If the drawing holds only one molecule, you can leave the selection empty.
-2. Open **Predict → Calculations**, or search the command palette for **Calculate…**.
-3. Choose the **Task** and the **Method**. **Energy** and **Optimize** are described here; **Opt + freq** and **Frequencies** on [Frequencies and IR spectra](/guide/calculation-frequencies/), **Conformers** on [Conformer search](/guide/calculation-conformers/). Every GFN2-xTB and g-xTB run shows its orbitals in the results' [Orbitals tab](/guide/calculation-orbitals/).
-4. Check **Charge** and **Unpaired electrons**. They start from the charges and radicals you drew, and you can change them. Once the molecule has a 3D model, the line below checks the electron count, for example `40 electrons · multiplicity 1`.
-5. Pick a **Solvent**, or leave **None (gas phase)**.
-6. Click **Run**.
-
-The **Level** line under **Run** repeats Method and Solvent, so you can check them where you click, and **More settings…** opens the advanced settings. The method and solvent belong to the drawing: it saves them with the file, and reaction calculations use them too.
-
-In desktop builds, open **3D model ▾** in the row above the canvas (or **⋯** when the row is narrow). Choose **Optimize with GFN2-xTB** or **Opt + freq** to start at once. **Force-field 3D model (MMFF94s)…** opens a preview, and **Calculation settings…** opens **Predict → Calculations**. Builds without calculations keep **3D optimize…**.
-
-To start from the drawing, right-click the molecule and choose **Calculate → Energy** or **Optimize**. The card's other settings apply. Press ⌘R (Ctrl+R on Linux) to run the selected molecule with the card's current settings.
+2. Choose **Predict → Calculations** in the right-hand inspector. If an earlier result is visible, choose **Edit setup**.
+3. Choose **Energy** to evaluate the current geometry or **Optimize** to relax it. For other tasks, see [frequencies and IR spectra](/guide/calculation-frequencies/) and [conformer search](/guide/calculation-conformers/).
+4. Choose a method under **Level** and a medium under **Solvent**. New drawings start with **GFN2-xTB** in the **Gas phase**. The drawing saves these choices and uses them for reactions too.
+5. Check **Charge** and **Unpaired electrons**. ReShiki starts with the charges and radicals you drew. Once the molecule has a 3D model, the line below checks the electron count and multiplicity.
+6. Check **Starting geometry** and click **Run · Optimize** or **Run · Energy**. The Run button stays visible when you scroll through **Advanced**.
 
 <Screenshot
   src="/manual/xtb-card.webp"
-  alt="Acetic acid and the lower part of the xTB calculation card: Method GFN2-xTB, Charge 0 and Unpaired electrons 0 from the drawing, Solvent None (gas phase), the note that no 3D model exists yet, Hold selected atoms fixed, and the open Advanced settings: Accuracy 1.0, Electronic temp. 300 K, Max SCF iterations 250, xtb 6.8 compatible, Threads Auto (8), Optimizer convergence Normal, and the Run (⌘R) button."
+  alt="Benzene with the Calculations inspector open to Optimize. Level is GFN2-xTB in the gas phase, and Run · Optimize is at the bottom."
 />
 
-**Run** uses the molecule’s current 3D model when available. For an ordinary molecule without a current model, ReShiki generates one with MMFF94s and keeps the 2D drawing in place. For supported diruthenium hydride drawings, it builds starting coordinates from the metal–ring and metal–hydride attachments. Other metal complexes may require an imported 3D structure.
+After the run, check the energy and gap in [Summary](#read-the-results). For a first orbital figure, open [Orbitals](/guide/calculation-orbitals/) and click [Place HOMO + LUMO](/guide/calculation-orbitals/#homo-and-lumo-side-by-side). In [Export → Picture](/guide/sharing/#choose-an-export), choose SVG, PDF or PNG and click **Export…**. A preview alone will not appear in the export.
+
+### Shortcuts
+
+Open **3D model ▾** in the row above the canvas (or **⋯** when the row is narrow). Choose **Optimize with GFN2-xTB** or **Opt + freq** to start at once. **Force-field 3D model (MMFF94s)…** opens a preview, and **Calculation settings…** opens **Predict → Calculations**. Builds without calculations keep **3D optimize…**.
+
+To start from the drawing, right-click the molecule and choose **Calculate → Energy** or **Optimize**. The card's other settings apply. Press **⌘R** on macOS or **Ctrl+R** on Windows and Linux to run the selected molecule with the card's current settings.
+
+### Starting geometry
+
+**Run** uses the molecule’s current 3D model when available. For an ordinary molecule without a current model, ReShiki generates one with MMFF94s and keeps the 2D drawing in place. For [supported diruthenium hydride drawings](#metal-complexes-and-bridging-hydrides), it builds starting coordinates from the metal–ring and metal–hydride attachments. Other metal complexes may require an imported 3D structure.
 
 While it runs, the card shows the step, the energy change and the time, for example `Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s`, and the 3D model follows the optimization. **Cancel** stops the run. A [conformer search](/guide/calculation-conformers/) keeps the conformers already finished. A model generated with MMFF94s has its own Undo step. A starting model built from drawn metal coordination is saved with the completed calculation.
 
+## What xTB is good for
+
+The xTB methods from Stefan Grimme’s group give fast estimates of molecular geometries, energies and electronic properties.
+
+- Use optimized geometries in figures or as starting structures for DFT.
+- Compare relative energies of conformers or isomers. Check reaction energies with DFT.
+- Inspect vibrational modes to distinguish a minimum from a saddle point.
+- Use the minimal-basis orbitals to compare shapes and nodes qualitatively.
+
+Click the **i** beside an xTB result for a reminder of these limits.
+
+## Methods
+
+| Method                    | Use it for                                                             | Not available                                                        |
+| ------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| **GFN2-xTB** (default)    | Most molecules, elements up to radon (Z = 86)                          | Lanthanide f electrons (they stay in the core)                       |
+| **g-xTB** (version 2.0.1) | Energy estimates closer to DFT. Uses GFN2-xTB for the solvation energy | —                                                                    |
+| **GFN-FF**                | Fast force-field calculations for large molecules and metal complexes  | Open shells, orbitals, bond orders, solvent, SCF settings, TS search |
+
+For GFN2-xTB and g-xTB, the **Solvent** menu offers water, methanol, DMSO, chloroform, toluene and other ALPB solvents. The **Level** menu also offers [machine learning potentials](/guide/calculation-mlip/) for gas-phase calculations with OrbMol or Orb-v3.
+
 ### Advanced settings
 
-- **Accuracy** and **Max SCF iterations** tighten or loosen the SCF.
-- **Electronic temp.** smears the orbital occupations: default 300 K for GFN2-xTB, 0 K for g-xTB. Raise it when the SCF does not converge.
-- **xtb 6.8 compatible** uses the numerical conventions of the reference programs instead of axtb's own: those of xtb 6.8 for GFN2-xTB and GFN-FF, and of the g-xTB 2.0.1 program for g-xTB. The result records the choice.
-- **Threads**: **Auto** uses the computer's cores, up to 8.
-- **Optimizer convergence**: **Normal** or **Tight**.
+- **Accuracy** controls the self-consistent field (SCF) tolerance. **Max SCF iterations** limits the number of iterations.
+- **Electronic temp.** controls the smearing of orbital occupations. It defaults to 300 K for GFN2-xTB and 0 K for g-xTB. Raise it when the SCF does not converge.
+- **xtb 6.8 compatible** uses the numerical conventions of xtb 6.8 for GFN2-xTB and GFN-FF, and of g-xTB 2.0.1 for g-xTB. The result records the choice.
+- Under **Threads**, **Auto** uses up to 8 cores.
+- Set **Optimizer convergence** to **Normal** or **Tight**.
 
 ### Hold atoms in place
 
@@ -70,25 +72,26 @@ Select atoms, turn on **Hold selected atoms fixed**, then **Run**. The optimizer
 
 ## Read the results
 
-Results open in the **xTB results** palette at the bottom of the window, like the NMR palette.
+Results open in the **Predict** inspector. **Edit setup** shows the calculation controls again. Choose **Back to results** to return without running, or **Rerun** to repeat the calculation. To give the results more width, click **Dock bottom** beside the result title. **Dock right** returns them to the inspector.
 
 <Screenshot
   src="/manual/xtb-results.webp"
-  alt="Glycine with g-xTB in water. The Summary tab of the results palette shows the method line g-xTB · axtb 0.2.0 · water (ALPB, GFN2-xTB correction) · charge 0 · multiplicity 1, total energy −284.473836 Eh, HOMO–LUMO gap 10.20 eV, dipole 1.94 D, Mulliken charges from −0.498 to +0.488, run time 0.1 s, a table of bond orders of at least 0.1 and the orbital levels from HOMO−2 to LUMO+2."
+  alt="Benzene after three GFN2-xTB optimization steps. Summary shows an energy of −15.879641 Eh, a 4.93 eV gap and a 0.00 D dipole, followed by Place ESP surface and the bond orders."
 />
 
-- **Summary**: total energy (Eh), HOMO–LUMO gap (eV), dipole (D), atomic charges, bond orders of at least 0.1, orbital levels from HOMO−2 to LUMO+2, the optimization (steps and RMSD from the start), the RMS gradient and the run time. Rows without data are left out.
-- **Steps** (optimizations): the energy at every step. Click a step to preview it on the 3D model; **Use this geometry** applies it (asking first if a stereocentre or double bond changed), and Esc ends the preview.
-- **Log**: what ran, with the settings and SCF iterations, ready to copy into a lab notebook.
-- **Show as labels** writes the energy under the molecule and the charges next to its atoms on the canvas. The labels stay on screen; they are not part of exports. **Copy table** and **Export…** give the Summary rows as tab-separated text; the bond-order and orbital tables are not included.
-- **Dock right** moves the palette into the Predict tab. **Collapse** folds it to its header (**Expand** opens it again); **Close** hides it until the next result or **Show results** on the card.
+- **Summary** shows the total energy (Eh), HOMO–LUMO gap (eV) and dipole (D) when available. Scroll for charges, bond orders, orbital levels and run details. Under **Surfaces**, choose [Place ESP surface](/guide/calculation-orbitals/#electrostatic-potential) to map the electrostatic potential on the molecule.
+- **Show charges (on screen only)** previews the labels. Choose **Place partial charges** to add editable atom labels that print and export with the drawing.
+- **Copy methods text** copies a description of the calculation. **Copy table** and **Export TSV…** give the Summary rows as tab-separated text, excluding the separate bond-order and orbital tables.
+- **Orbitals** lets you [preview and place molecular orbitals](/guide/calculation-orbitals/) when the result contains orbital levels.
+- **Steps** shows the energy at each optimization step. Click a step to preview its geometry. Press Esc to return, or choose **Use this geometry** to apply it.
+- **Log** records the settings and SCF iterations.
 
 <Screenshot
   src="/manual/xtb-steps.webp"
-  alt="The Steps tab for caffeine: an energy-versus-step chart from −42.14742 to −42.15394 Eh and a list of steps 0 to 6 with their energies and energy changes. Step 2 is selected and previewed, with Use this geometry and Back to result beside it."
+  alt="The Steps tab for benzene shows the optimization energy graph and the controls to apply a previewed geometry or return to the result."
 />
 
-When the HOMO–LUMO gap is below 0.1 eV, a warning appears under the header: _Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons._
+When the HOMO–LUMO gap is below 0.1 eV, a warning about near-degenerate electronic structure appears above the results. Check the spin state and electronic temperature before interpreting the result.
 
 ## Optimized geometries
 
@@ -99,14 +102,64 @@ When an optimization finishes, ReShiki first compares stereocentres and double-b
 
 If you later change the molecule's atoms or bonds, its results stay readable but greyed. **Recalculate** appears when the card can repeat that calculation.
 
+## When something goes wrong
+
+An error appears in the results with a recovery action when available.
+
+- **The SCF did not converge.** If the drawing is unchanged, try **Retry with 500 SCF iterations** or **Retry at 1000 K** when offered. The latter changes the electronic temperature.
+- If the method has no parameters for an element, the message names the atom. GFN2-xTB covers elements up to radon. g-xTB and GFN-FF go further.
+- If the molecule has too many atoms, the message gives the limit.
+- **The calculation stopped unexpectedly. Your drawing is safe.** → **Copy details** for a bug report, and **Run again** if the drawing is unchanged.
+
+## Limits
+
+- Energy calculations and optimizations support up to 500 atoms.
+- Frequency calculations and conformer searches support up to 200 atoms. Transition-state searches support up to 120 atoms.
+- Each calculation covers one molecule. Selecting some of its atoms calculates the whole molecule. To calculate a fragment, copy it into a separate molecule first.
+
+## File size
+
+The `.rsk` file stores the method and SCF settings, the starting and final geometries, the energy of each step, charges, dipole, bond orders and orbital energies. By default, you cannot preview intermediate steps after reopening the file. Click **Storage…** in the footer to see how much space the result uses and what extra data a full save would keep.
+
+- Turn on **Keep full results in this file** before saving to include the intermediate geometries and gradients.
+- The threads, optimizer convergence, held atoms and run summary (run time, SCF iterations) are saved with the result, so **Recalculate** after reopening uses the same calculation settings on the current geometry (a conformer search takes its search settings from the card). The Log's per-step energies and times are kept only while the app is open.
+- When the results in a document exceed 5 MB, choose **Save all** to keep everything. If full xTB data is present, **Make lighter** drops the extra data and keeps energies, final geometries and imported results. The button shows the new size.
+
+<Screenshot
+  src="/manual/xtb-save-warning.webp"
+  alt="The prompt asks whether to save 5.8 MB of results. Make lighter keeps energies and geometries in 168 KB."
+/>
+
+## Platforms and licence
+
+Windows x64 and ARM64 builds with xTB can calculate from either the portable ZIP or the installed app. Run `reshiki.exe --version` to check for “xTB: included”. Windows releases through 0.17.1 omit the engine. Windows code signing is optional for calculations.
+
+The engine is [axtb](https://github.com/atomsforhumanity/axtb), a Rust implementation of the xTB methods, used through ReShiki's fork. axtb is licensed under the GNU Lesser General Public License, version 3 or later (LGPL-3.0-or-later). ReShiki's own code stays MIT OR Apache-2.0. See [Licence and source](/guide/calculation-scripts/#licence-and-source).
+
+## Cite the methods
+
+For published results, [cite the axtb engine and the xTB method you used](/guide/calculation-citing/#xtb). If you optimized the geometry with OrbMol, [cite the model as well](/guide/calculation-citing/#orbmol-and-orb-v3). A [ReShiki citation](/guide/calculation-citing/#optional-reshiki-citation) is optional.
+
+## More
+
+- [Machine learning potentials](/guide/calculation-mlip/) with OrbMol and Orb-v3.
+- [Frequencies and IR spectra](/guide/calculation-frequencies/) and [conformer search](/guide/calculation-conformers/).
+- [Molecular orbitals](/guide/calculation-orbitals/) and [transition states](/guide/calculation-transition-states/).
+- [Export inputs and open outputs for Gaussian, ORCA and GAMESS](/guide/calculation-files/).
+- [xTB from scripts](/guide/calculation-scripts/) and [from Python](/guide/calculation-python/).
+- [How to cite](/guide/calculation-citing/).
+
 ## Metal complexes and bridging hydrides
+
+<details>
+<summary>Example · Compare g-xTB and GFN2-xTB for a diruthenium tetrahydride</summary>
 
 For a diruthenium tetrahydride drawn with two Cp or Cp\* ligands, attach each
 Ru to all five ring carbons with a fixed ring-center attachment and draw each
 bridging H bonded to both Ru atoms. Select the cluster and press **Optimize**
-or **Opt + freq**. ReShiki uses the ring centers to position the ligands and
+or **Opt+freq**. ReShiki uses the ring centers to position the ligands and
 sends the physical atoms, including the ligand hydrogens, to xTB. Check the
-charge and number of unpaired electrons before running. **Opt + freq** also
+charge and number of unpaired electrons before running. **Opt+freq** also
 checks the local curvature of the optimized structure.
 
 Suzuki’s diruthenium tetrahydride, (Cp\*Ru)₂(μ-H)₄, has four hydrogens
@@ -120,7 +173,7 @@ as the energy and convergence status. [Experimental structure](https://doi.org/1
 
 To make an editable drawing, open the optimized XYZ file, select the cluster,
 and choose **Show as 2D drawing**. ReShiki chooses a physical tilt and projects
-the coordinates with one scale: the theme bond length represents 1.54 Å.
+the coordinates so the theme bond length represents 1.54 Å.
 Every projected distance follows that same ruler, with tilted bonds
 foreshortened. The stored 3D coordinates stay unchanged.
 The four hydride atoms stay explicit, and each Cp\* ring has a five-carbon
@@ -134,54 +187,6 @@ and its retained 3D coordinates.
 [Four bridging hydrides from g-xTB](/examples/diruthenium-gxtb.rsk) ·
 [Two bridging and two terminal hydrides from GFN2-xTB](/examples/diruthenium-gfn2.rsk)
 
-The native `.rsk` files and figure exports retain this appearance. Direct
-CDXML export of these two drawings is currently rejected because CDXML cannot
-yet preserve their non-stereochemical front-bond emphasis safely. The separate
-CDXML topology regression omits that appearance; it checks the multicenter
-attachments and hydride connectivity, not direct export of these examples.
+Use the native `.rsk` examples or a figure export to preserve the appearance of the front bonds. Direct CDXML export of these drawings is unavailable because CDXML cannot preserve that emphasis without implying stereochemistry.
 
-## When something goes wrong
-
-Errors appear in the palette, with an action where one helps:
-
-- **The SCF did not converge.** If the drawing is unchanged and the run used less than 1000 K, the palette offers **Retry at 1000 K**.
-- An element the method has no parameters for: the message names the atom. GFN2-xTB covers elements up to radon; g-xTB and GFN-FF go further.
-- Too many atoms: the message gives the limit.
-- **The calculation stopped unexpectedly. Your drawing is safe.** → **Copy details** for a bug report, and **Run again** if the drawing is unchanged.
-
-## Limits
-
-- Energy and optimization: up to 500 atoms.
-- Frequencies and conformer searches: up to 200 atoms. Transition-state searches support up to 120 atoms.
-- One molecule per calculation: selecting some of its atoms calculates the whole molecule. To calculate a fragment, copy it into a separate molecule first.
-
-## File size
-
-Results are saved in the `.rsk` file with the molecule and kept small on purpose: the method and SCF settings, the starting and final geometries, the energy of every step, charges, dipole, bond orders and orbital energies. The geometries of intermediate steps and the gradients are left out; after reopening, clicking such a step says it is not saved in the file. To keep them, turn on **Keep full results in this file** before you save. The palette footer shows **Saved in file** for each result.
-
-- **Keep full results in this file** also saves the step geometries and gradients of that result, at the size it shows.
-- The threads, optimizer convergence, held atoms and run summary (run time, SCF iterations) are saved with the result, so **Recalculate** after reopening uses the same calculation settings on the current geometry (a conformer search takes its search settings from the card). The Log's per-step energies and times are kept only while the app is open.
-- When the results in a document exceed 5 MB, Save asks once. If some xTB results keep full data, it offers **Make lighter**, which drops that data; otherwise it offers **Save**. Data imported from other programs cannot be recomputed, so it stays.
-
-<Screenshot
-  src="/manual/xtb-save-warning.webp"
-  alt="The Save dialog: Calculation results in this document take 5.8 MB. Make lighter drops the full data you chose to keep for 1 result (optimization steps, gradients), leaving 153 KB of results; energies and final geometries stay. Buttons Save as is and Make lighter."
-/>
-
-## Platforms and licence
-
-Windows x64 and ARM64 builds with xTB can calculate from either the portable ZIP or the installed app. Run `reshiki.exe --version` to check for “xTB: included”. Windows releases through 0.17.1 omit the engine. Windows code signing is optional for calculations.
-
-The engine is [axtb](https://github.com/atomsforhumanity/axtb), a Rust implementation of the xTB methods, used through ReShiki's fork. axtb is licensed under the GNU Lesser General Public License, version 3 or later (LGPL-3.0-or-later); ReShiki's own code stays MIT OR Apache-2.0. See [Licence and source](/guide/calculation-scripts/#licence-and-source).
-
-## Cite the methods
-
-If you publish xTB results, cite ReShiki, the axtb engine and the method you used, plus the papers for the features you used. [How to cite](/guide/calculation-citing/) lists them.
-
-## More
-
-- [Frequencies and IR spectra](/guide/calculation-frequencies/) and [conformer search](/guide/calculation-conformers/).
-- [Molecular orbitals](/guide/calculation-orbitals/) and [transition states](/guide/calculation-transition-states/) (command line for now).
-- [Gaussian, ORCA and GAMESS files](/guide/calculation-files/): export inputs and open outputs.
-- [xTB from scripts](/guide/calculation-scripts/) and [from Python](/guide/calculation-python/).
-- [How to cite](/guide/calculation-citing/).
+</details>

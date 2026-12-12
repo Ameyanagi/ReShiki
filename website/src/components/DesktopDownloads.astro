@@ -1,0 +1,85 @@
+---
+const packages = [
+  ["Apple Silicon Mac", "macos-arm64.dmg", "Drag ReShiki to Applications."],
+  ["Intel Mac", "macos-x64.dmg", "Drag ReShiki to Applications."],
+  ["Windows x64", "windows-x64-setup.exe", "Run setup and open ReShiki from Start."],
+  ["Windows ARM64", "windows-arm64-setup.exe", "Run setup and open ReShiki from Start."],
+  ["Linux x64", "linux-x64.tar.gz", "Extract the archive and run reshiki."],
+  ["Linux ARM64", "linux-arm64.tar.gz", "Extract the archive and run reshiki."],
+];
+---
+
+<section class="packages not-content" aria-label="Stable desktop packages">
+  <p id="package-status">Find the file ending shown for your computer in the <a href="https://github.com/Ameyanagi/ReShiki/releases/latest">latest stable release</a>.</p>
+  <ul>
+    {packages.map(([platform, suffix, instruction]) => (
+      <li>
+        <strong>{platform}</strong>
+        <a data-package={suffix} href="https://github.com/Ameyanagi/ReShiki/releases/latest"><span>{suffix} <small>(release page)</small></span></a>
+        <span>{instruction}</span>
+      </li>
+    ))}
+  </ul>
+</section>
+
+<script>
+  async function connectDownloads() {
+    const status = document.querySelector("#package-status");
+    if (!status) return;
+    try {
+      const response = await fetch("https://api.github.com/repos/Ameyanagi/ReShiki/releases/latest", {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) return;
+      const release = await response.json();
+      const tag = release.tag_name;
+      if (release.draft !== false || release.prerelease !== false ||
+          typeof tag !== "string" || !/^v\d+\.\d+\.\d+$/.test(tag) || !Array.isArray(release.assets)) return;
+
+      const names = new Set(release.assets.map((asset: { name: string }) => asset.name));
+      const links = [...document.querySelectorAll<HTMLAnchorElement>("a[data-package]")];
+      let available = 0;
+      for (const link of links) {
+        const filename = `reshiki-${tag.slice(1)}-${link.dataset.package}`;
+        if (!names.has(filename)) continue;
+        available++;
+        link.href = `https://github.com/Ameyanagi/ReShiki/releases/download/${tag}/${filename}`;
+        link.querySelector("small")?.remove();
+        link.setAttribute("aria-label", `Download ${filename}`);
+      }
+      if (available === links.length) {
+        status.textContent = `Download ReShiki ${tag.slice(1)} for your computer.`;
+      } else if (available) {
+        status.textContent = `Download ReShiki ${tag.slice(1)}. Links marked “release page” open GitHub to check availability.`;
+      }
+    } catch {
+      // Offline, rate-limited or unavailable. The release page and suffixes still work.
+    }
+  }
+  void connectDownloads();
+</script>
+
+<style>
+  .packages ul { padding: 0; list-style: none; }
+  .packages li {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 1fr 1.5fr 1.6fr;
+    gap: .5rem;
+    padding: .4rem 0;
+    border-bottom: 1px solid var(--sl-color-hairline);
+    font-size: .9rem;
+  }
+  .packages small { display: block; color: var(--sl-color-gray-2); }
+  .packages a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    color: var(--sl-color-text-accent);
+    text-underline-offset: .2em;
+    overflow-wrap: anywhere;
+  }
+  @media(max-width: 42rem) {
+    .packages li { grid-template-columns: 1fr; gap: 0; padding: .85rem 0; }
+  }
+</style>

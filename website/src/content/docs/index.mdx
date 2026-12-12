@@ -1,22 +1,22 @@
 ---
-title: Chemical drawing, reinvented.
-description: Chemical drawing, reinvented. Draw molecules, build reaction schemes, and prepare figures with ReShiki.
+title: ReShiki chemical drawing and calculations
+description: Draw molecules, run xTB and OrbMol calculations, and export figures with the free ReShiki desktop app for macOS, Windows and Linux.
 template: splash
 hero:
-  title: Chemical drawing,<br /><span class="hero-accent">reinvented.</span>
-  tagline: An editable canvas for your chemistry, from the first bond to the finished figure.
+  title: Draw a molecule.<br /><span class="hero-accent">See its orbitals.</span>
+  tagline: ReShiki is a free chemical drawing app for macOS, Windows and Linux. Draw reaction schemes, run calculations locally and export editable figures.
+  image:
+    html: |
+      <a href="/guide/calculation-orbitals/#homo-and-lumo-side-by-side">
+        <img src="/manual/xtb-frontier-detail.webp" alt="Benzene HOMO (−10.95 eV) and LUMO (−6.02 eV). Learn how to place both orbitals side by side." width="1584" height="944" fetchpriority="high" />
+      </a>
   actions:
-    - text: Download stable
-      link: https://github.com/Ameyanagi/ReShiki/releases/latest
+    - text: Download for desktop
+      link: /guide/install/
       icon: download
-    - text: Open the visual manual
-      link: /guide/first-molecule/
-      icon: right-arrow
-      variant: secondary
-    - text: Try the browser preview
+    - text: Draw in your browser
       link: /demo/
-      icon: external
-      variant: minimal
+      variant: secondary
 ---
 
 import Home from "../../components/Home.astro";
