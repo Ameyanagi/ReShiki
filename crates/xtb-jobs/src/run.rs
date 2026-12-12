@@ -10,8 +10,8 @@ use reshiki_qcdata::{XtbMethod, vibrational::rotational_symmetry_number};
 use reshiki_xtb_worker::{
     client::{Cancel, Error, Limits, Session},
     protocol::{
-        self, Compute, Computed, Conventions, Engine, ErrorKind, HessianRequest, Method, Open,
-        OrbitalOutput, ScfSettings, Solvent, Units,
+        self, Compute, Computed, Conventions, Engine, ErrorKind, Hello, HessianRequest, Method,
+        Open, OrbitalOutput, ScfSettings, Solvent, Units,
     },
 };
 use std::{
@@ -181,17 +181,86 @@ pub fn run_with_step_gradients(
     cancel: &Cancel,
     on_event: impl FnMut(Event),
 ) -> Result<(Report, StepGradients), Failure> {
-    run_inner(executable, job, cancel, on_event).map(|(report, _, grads)| (report, grads))
+    let result = execute(
+        executable,
+        Run {
+            job,
+            capture_gradients: true,
+        },
+        cancel,
+        on_event,
+    )?;
+    Ok((result.report, result.gradients))
 }
 
 /// [`run`], with [`crate::method::valence_spin_warning`] for the spin the worker ran at.
+///
+/// ML Potential jobs run on a process-wide warm worker when it is free, so the
+/// second and later jobs skip the worker start and the checkpoint load.
 pub fn run_with_spin(
     executable: &Path,
     job: Job,
     cancel: &Cancel,
     on_event: impl FnMut(Event),
 ) -> Result<(Report, Option<String>), Failure> {
-    run_inner(executable, job, cancel, on_event).map(|(report, spin, _)| (report, spin))
+    execute(executable, job.into(), cancel, on_event).map(Completed::with_spin)
+}
+
+pub(crate) struct Run {
+    pub job: Job,
+    pub capture_gradients: bool,
+}
+
+impl From<Job> for Run {
+    fn from(job: Job) -> Self {
+        Self {
+            job,
+            capture_gradients: false,
+        }
+    }
+}
+
+pub(crate) struct Completed {
+    report: Report,
+    spin_warning: Option<String>,
+    gradients: StepGradients,
+}
+
+impl Completed {
+    pub(crate) fn with_spin(self) -> (Report, Option<String>) {
+        (self.report, self.spin_warning)
+    }
+}
+
+fn execute(
+    executable: &Path,
+    run: Run,
+    cancel: &Cancel,
+    mut on_event: impl FnMut(Event),
+) -> Result<Completed, Failure> {
+    let run = if run.job.method == Method::Mlip {
+        match crate::warm::try_hosted(executable, run, cancel, &mut on_event) {
+            Ok(outcome) => return outcome,
+            Err(run) => *run,
+        }
+    } else {
+        run
+    };
+    let limits = Limits::default();
+    let (mut session, hello) =
+        Session::start(executable, limits, cancel).map_err(worker_failure)?;
+    let outcome = run_on(
+        executable,
+        limits,
+        &mut session,
+        &hello,
+        run,
+        cancel,
+        &mut on_event,
+    )?;
+    // The result is complete; a worker that fails to exit cleanly is reaped.
+    let _ = session.close(cancel);
+    Ok(outcome)
 }
 
 /// The worker `Open` request for `job`.
@@ -220,21 +289,27 @@ pub(crate) fn job_open(job: &Job, limits: Limits) -> Open {
     }
 }
 
-fn run_inner(
+/// Runs a job on a started worker `session`, opening the job's molecule. The
+/// session stays open for the caller to close or reuse.
+pub(crate) fn run_on(
     executable: &Path,
-    job: Job,
+    limits: Limits,
+    session: &mut Session,
+    hello: &Hello,
+    Run {
+        job,
+        capture_gradients,
+    }: Run,
     cancel: &Cancel,
-    mut on_event: impl FnMut(Event),
-) -> Result<(Report, Option<String>, StepGradients), Failure> {
-    let limits = Limits::default();
-    let (mut session, hello) =
-        Session::start(executable, limits, cancel).map_err(worker_failure)?;
+    on_event: &mut impl FnMut(Event),
+) -> Result<Completed, Failure> {
     let engine = hello
         .engine
+        .clone()
         .ok_or_else(|| worker_failure(Error::Unavailable))?;
     let mut open = job_open(&job, limits);
-    let opened = open_valence(executable, limits, &mut session, &mut open, cancel)
-        .map_err(worker_failure)?;
+    let opened =
+        open_valence(executable, limits, session, &mut open, cancel).map_err(worker_failure)?;
     let spin_warning = crate::method::valence_spin_warning(
         job.method.xtb_method(),
         &open.numbers,
@@ -249,12 +324,10 @@ fn run_inner(
         let xyz = open.positions.as_flattened();
         let positions: Vec<_> = xyz.iter().map(|x| x / ANGSTROM_PER_BOHR).collect();
         let options = options(&job);
-        let last_eval = std::cell::RefCell::new((Vec::<f64>::new(), Vec::<[f64; 3]>::new()));
         let mut xtb = Xtb {
-            session: &mut session,
+            session,
             cancel,
             evaluations: &mut evaluations,
-            last_eval: &last_eval,
             failure: None,
         };
         let mut batch = Batch::default();
@@ -263,25 +336,13 @@ fn run_inner(
             // The Tight recheck reports the same step with a new energy.
             path.truncate(step.index * step.positions.len());
             path.extend_from_slice(positions.as_flattened());
-            step_gradients.truncate(step.index);
-            let measured_grad = {
-                let last = last_eval.borrow();
-                if last.0.len() == step.positions.len()
-                    && last
-                        .0
-                        .iter()
-                        .zip(step.positions.iter())
-                        .all(|(a, b)| (a - b).abs() < 1e-9)
-                {
-                    last.1.clone()
-                } else {
-                    Vec::new()
-                }
-            };
-            step_gradients.push(StepGradient {
-                gradient: measured_grad,
-                max_projected_gradient: step.max_gradient,
-            });
+            if capture_gradients {
+                step_gradients.truncate(step.index);
+                step_gradients.push(StepGradient {
+                    gradient: step.gradient.as_chunks::<3>().0.to_vec(),
+                    max_projected_gradient: step.max_gradient,
+                });
+            }
             if let Some(event) = batch.push(step.index, step.energy, positions, Instant::now()) {
                 on_event(event);
             }
@@ -318,8 +379,6 @@ fn run_inner(
     let computed = session
         .compute(&final_request, cancel)
         .map_err(worker_failure)?;
-    // The result is complete; a worker that fails to exit cleanly is reaped.
-    let _ = session.close(cancel);
     evaluations.push(Evaluation::from(&computed));
     let energy = computed.energy;
     let positions = final_xyz.map_or_else(|| open.positions, angstroms);
@@ -334,7 +393,7 @@ fn run_inner(
         Some(last) => *last = energy,
         None => energies.push(energy),
     }
-    if let Some(grad) = &computed.gradient {
+    if capture_gradients && let Some(grad) = &computed.gradient {
         match step_gradients.last_mut() {
             Some(last) => last.gradient = grad.clone(),
             None => step_gradients.push(StepGradient {
@@ -355,7 +414,11 @@ fn run_inner(
         path,
         evaluations,
     };
-    Ok((report, spin_warning, step_gradients))
+    Ok(Completed {
+        report,
+        spin_warning,
+        gradients: step_gradients,
+    })
 }
 
 /// Keep optimizer provenance in the existing saved method text.
@@ -451,7 +514,6 @@ struct Xtb<'a> {
     session: &'a mut Session,
     cancel: &'a Cancel,
     evaluations: &'a mut Vec<Evaluation>,
-    last_eval: &'a std::cell::RefCell<(Vec<f64>, Vec<[f64; 3]>)>,
     // The optimizer's Failed status carries only a string.
     failure: Option<Failure>,
 }
@@ -483,7 +545,6 @@ impl Potential for Xtb<'_> {
             .gradient
             .ok_or_else(|| EvalError::Failed("the xTB worker returned no gradient".into()))?;
         gradient.copy_from_slice(rows.as_flattened());
-        *self.last_eval.borrow_mut() = (positions.to_vec(), rows);
         Ok(computed.energy)
     }
 

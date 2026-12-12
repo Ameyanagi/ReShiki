@@ -123,6 +123,14 @@ pub(super) fn segments_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     straddles(a, b, c, d) && straddles(c, d, a, b)
 }
 
+/// How far `p` lies from the segment ab.
+pub(super) fn segment_distance(p: Point, a: Point, b: Point) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy).max(f32::EPSILON);
+    let t = t.clamp(0., 1.);
+    p.distance(a.offset(dx * t, dy * t))
+}
+
 pub(super) struct PeakLabel {
     pub(super) peak: [f64; 2],
     pub(super) required: bool,
@@ -425,6 +433,7 @@ pub(crate) fn spectrum(doc: &Document, figure: &IrFigure, at: Point) -> Figure {
         }
     };
     let clearance = pt(1.);
+    let leader_gap = pt(1.5);
     let (label_left, label_right) = if framed {
         (left + stroke, right - stroke)
     } else {
@@ -651,6 +660,13 @@ pub(crate) fn spectrum(doc: &Document, figure: &IrFigure, at: Point) -> Figure {
     let mut labelled_peaks = Vec::new();
     let direction = if transmittance { 1. } else { -1. };
     let angle = if figure.vertical_labels { VERTICAL } else { 0. };
+    // The curve's outward extremes: every band's tip, shoulders included.
+    let outward = |p: &Point| p.y * direction;
+    let tips: Vec<_> = curve_points
+        .array_windows::<3>()
+        .filter(|[a, b, c]| outward(b) > outward(a) && outward(b) >= outward(c))
+        .map(|&[_, b, _]| b)
+        .collect();
     let curve_between = |left, right| {
         let first = curve_points
             .partition_point(|p| p.x < left)
@@ -685,6 +701,9 @@ pub(crate) fn spectrum(doc: &Document, figure: &IrFigure, at: Point) -> Figure {
         let x_bounds = label_left + w / 2. ..=label_right - w / 2.;
         let y_bounds = label_top + h / 2. ..=base - stroke - h / 2.;
         let position = |dx, dy| band_tip.offset(dx, direction * (offset + h / 2. + dy));
+        // Other bands' tips keep `leader_gap` from this leader, so it never grazes one.
+        let own_tip = (tips.iter().copied())
+            .min_by(|a, b| a.distance(band_tip).total_cmp(&b.distance(band_tip)));
         let leader = |centre: Point| {
             let end = centre.offset(0., -direction * (h / 2. + pt(1.25)));
             let length = band_tip.distance(end).max(f32::EPSILON);
@@ -756,9 +775,15 @@ pub(crate) fn spectrum(doc: &Document, figure: &IrFigure, at: Point) -> Figure {
             let box_hits_curve = allow_overlaps
                 && padded_hits_curve
                 && curve_between(box_lo.x, box_hi.x).any(|&[a, b]| hits_box(a, b, box_lo, box_hi));
-            let leader_hits_curve =
-                curve_between(clear_start.x.min(end.x), clear_start.x.max(end.x))
-                    .any(|&[a, b]| segments_cross(clear_start, end, a, b));
+            let (left, right) = (clear_start.x.min(end.x), clear_start.x.max(end.x));
+            let leader_hits_curve = curve_between(left, right)
+                .any(|&[a, b]| segments_cross(clear_start, end, a, b))
+                || (tips.iter())
+                    .skip(tips.partition_point(|t| t.x < left - leader_gap))
+                    .take_while(|t| t.x <= right + leader_gap)
+                    .any(|&tip| {
+                        Some(tip) != own_tip && segment_distance(tip, clear_start, end) < leader_gap
+                    });
             let total = label_collisions
                 + axis_collisions
                 + leader_collisions
@@ -1036,6 +1061,10 @@ mod tests {
         };
         let chart = spectrum(&Document::default(), &ir, Point::default());
         assert!(chart.labelled_peaks.contains(&(1940, 1940)));
-        assert_eq!(chart.labelled_peaks.len(), 5);
+        // 2010's only free spot needs a leader grazing the 2050 tip, so it is dropped.
+        assert_eq!(
+            chart.labelled_peaks,
+            [(2050, 2050), (1980, 1980), (1940, 1940), (1050, 1050)]
+        );
     }
 }

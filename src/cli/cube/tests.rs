@@ -3,6 +3,9 @@ use crate::models3d::surface::volume::Kind;
 use crate::qcdata::{Frame, Orbitals, esp::Potential};
 use std::sync::atomic::AtomicBool;
 
+/// The largest error a filled `esp.cube` node may have, in hartree/e.
+const FILL_TOLERANCE: f64 = 2e-3;
+
 /// The orbitals and geometry of a Molden fixture.
 fn molden(name: &str) -> (Orbitals, Frame) {
     let path = format!(
@@ -438,15 +441,10 @@ fn check_esp_cubes(dir: &Path, frame: &Frame, orbitals: &Orbitals, grid: &EspGri
         (held - electrons).abs() < 2e-3 * electrons,
         "{held} of {electrons} electrons"
     );
-    // Nodes in sample order, first axis fastest, against the potential itself.
+    // Corner nodes, always calculated, against the potential itself in sample
+    // order (first axis fastest).
     let [nx, ny, nz] = grid.points;
-    let nodes = [
-        0,
-        nx - 1,
-        nx * ny * nz - 1,
-        nx / 2 + nx * (ny / 2 + ny * (nz / 2)),
-        7 + nx * (3 + ny * 5),
-    ];
+    let nodes = [0, nx - 1, nx * ny * nz - 1];
     let points: Vec<_> = nodes
         .iter()
         .map(|&i| {
@@ -467,6 +465,77 @@ fn check_esp_cubes(dir: &Path, frame: &Frame, orbitals: &Orbitals, grid: &EspGri
             "node {i}: {written} vs {expected}"
         );
     }
+    assert!(grid.exact_nodes < nx * ny * nz);
+}
+
+/// Every node against the potential at the same point: exact within f32 near the
+/// density floor and above, within [`FILL_TOLERANCE`] elsewhere.
+fn check_band(name: &str, spacing: f64) {
+    let (orbitals, frame) = xtb_fixture(name);
+    let (lattice, density, written, exact_nodes) =
+        esp_cubes(&frame, &orbitals, spacing, 4, &mut Vec::new()).unwrap();
+    let [nx, ny, nz] = lattice.size;
+    let node = |i: usize| [i % nx, i / nx % ny, i / (nx * ny)];
+    let points: Vec<_> = (0..written.len())
+        .map(|i| {
+            lattice
+                .point(node(i).map(|n| n as f64))
+                .map(|v| v / ANGSTROM_PER_BOHR)
+        })
+        .collect();
+    let canceled = AtomicBool::new(false);
+    let expected = Potential::new(&frame, &orbitals, &canceled)
+        .unwrap()
+        .values(&points, 4, &canceled, &|_| {})
+        .unwrap();
+    let dense = |[x, y, z]: [usize; 3]| f64::from(density[x + nx * (y + ny * z)]) >= EXACT_DENSITY;
+    let near = |i: usize| {
+        let [x, y, z] = node(i);
+        let span = |c: usize, n: usize| c.saturating_sub(2)..=(c + 2).min(n - 1);
+        span(x, nx).any(|x| span(y, ny).any(|y| span(z, nz).any(|z| dense([x, y, z]))))
+    };
+    let (mut exact, mut worst) = (0, 0_f64);
+    for (i, expected) in expected.into_iter().enumerate() {
+        let error = (f64::from(written[i]) - expected).abs();
+        if near(i) {
+            exact += 1;
+            assert!(
+                error <= 1e-6 * expected.abs(),
+                "{name} node {i}: {} vs {expected}",
+                written[i]
+            );
+        } else {
+            worst = worst.max(error);
+        }
+    }
+    assert!(exact > 0 && exact <= exact_nodes && exact_nodes < written.len());
+    assert!(worst <= FILL_TOLERANCE, "{name}: fill off by {worst}");
+}
+
+#[test]
+fn esp_is_exact_near_the_density_and_interpolated_outside() {
+    check_band("water-gfn2", 0.3);
+    check_band("methyl-gfn2", 0.25);
+}
+
+#[test]
+fn esp_cubes_are_the_same_on_any_thread_count() {
+    let (orbitals, frame) = xtb_fixture("water-gfn2");
+    let cubes = [1, 3].map(|threads| {
+        let dir = tempfile::tempdir().unwrap();
+        let request = request(dir.path(), &[], Some(0.4), true);
+        write(
+            &request,
+            &frame,
+            &orbitals,
+            threads,
+            "GFN2-xTB",
+            &mut Vec::new(),
+        )
+        .unwrap();
+        std::fs::read(dir.path().join(ESP_FILE)).unwrap()
+    });
+    assert!(cubes[0] == cubes[1]);
 }
 
 #[test]
@@ -503,7 +572,8 @@ fn esp_writes_the_density_and_its_potential_on_one_lattice() {
     );
     assert_eq!(
         head(ESP_FILE),
-        "ReShiki GFN2-xTB electrostatic potential\nhartree/e from the nuclei and spin-summed valence electrons"
+        "ReShiki GFN2-xTB electrostatic potential\nhartree/e from the nuclei and spin-summed valence electrons; \
+         ESP exact where rho >= 0.0005 bohr^-3, interpolated elsewhere"
     );
     let err = String::from_utf8(err).unwrap();
     assert!(
@@ -596,11 +666,6 @@ fn esp_cubes_never_replace_a_file() {
 #[test]
 #[ignore = "Needs the desktop helper in RESHIKI_INCHI_HELPER and rewrites fixtures"]
 fn xtb_esp_fixtures() {
-    use reshiki_xtb_worker::{
-        client::{Cancel, Limits, Session},
-        protocol::{Compute, Method, Open, OrbitalOutput, Units},
-    };
-    let worker = std::env::var_os("RESHIKI_INCHI_HELPER").unwrap();
     std::fs::create_dir_all(PYSCF_FIXTURES).unwrap();
     for (name, xyz, uhf) in [
         (
@@ -614,55 +679,139 @@ fn xtb_esp_fixtures() {
             1,
         ),
     ] {
-        let geometry = super::super::calc::xyz(xyz.as_bytes()).unwrap();
-        let (limits, cancel) = (Limits::default(), Cancel::default());
-        let (mut session, _) = Session::start(Path::new(&worker), limits, &cancel).unwrap();
-        session
-            .open(
-                &Open {
-                    numbers: geometry.numbers.clone(),
-                    positions: geometry.positions.clone(),
-                    units: Units::Angstrom,
-                    charge: 0,
-                    uhf: Some(uhf),
-                    method: Method::Gfn2,
-                    conventions: Default::default(),
-                    solvent: None,
-                    scf: Default::default(),
-                    gfnff: None,
-                    mlip: None,
-                    threads: 1,
-                    heap_bytes: limits.heap_bytes,
-                },
-                &cancel,
-            )
-            .unwrap();
-        let computed = session
-            .compute(
-                &Compute {
-                    orbitals: OrbitalOutput::All,
-                    ..Compute::default()
-                },
-                &cancel,
-            )
-            .unwrap();
-        session.close(&cancel).unwrap();
-        let frame = Frame {
-            numbers: geometry.numbers,
-            positions_angstrom: geometry.positions,
-            isotopes: vec![],
-            masses_amu: vec![],
-            charge: 0,
-            multiplicity: uhf + 1,
-            drawing_atoms: vec![],
-        };
-        let orbitals = computed.orbitals.unwrap();
-        orbitals.validate(&frame).unwrap();
+        let (frame, orbitals) = xtb_orbitals(xyz, uhf, reshiki_xtb_worker::protocol::Method::Gfn2);
         let json = serde_json::json!({ "frame": frame, "orbitals": orbitals });
         std::fs::write(
             format!("{PYSCF_FIXTURES}/{name}.json"),
             serde_json::to_string_pretty(&json).unwrap() + "\n",
         )
         .unwrap();
+    }
+}
+
+/// Runs the worker named by RESHIKI_INCHI_HELPER on `xyz` for all orbitals.
+#[cfg(feature = "xtb")]
+fn xtb_orbitals(
+    xyz: &str,
+    uhf: u32,
+    method: reshiki_xtb_worker::protocol::Method,
+) -> (Frame, Orbitals) {
+    use reshiki_xtb_worker::{
+        client::{Cancel, Limits, Session},
+        protocol::{Compute, Open, OrbitalOutput, Units},
+    };
+    let worker = std::env::var_os("RESHIKI_INCHI_HELPER").unwrap();
+    let geometry = super::super::calc::xyz(xyz.as_bytes()).unwrap();
+    let (limits, cancel) = (Limits::default(), Cancel::default());
+    let (mut session, _) = Session::start(Path::new(&worker), limits, &cancel).unwrap();
+    session
+        .open(
+            &Open {
+                numbers: geometry.numbers.clone(),
+                positions: geometry.positions.clone(),
+                units: Units::Angstrom,
+                charge: 0,
+                uhf: Some(uhf),
+                method,
+                conventions: Default::default(),
+                solvent: None,
+                scf: Default::default(),
+                gfnff: None,
+                mlip: None,
+                threads: 1,
+                heap_bytes: limits.heap_bytes,
+            },
+            &cancel,
+        )
+        .unwrap();
+    let computed = session
+        .compute(
+            &Compute {
+                orbitals: OrbitalOutput::All,
+                ..Compute::default()
+            },
+            &cancel,
+        )
+        .unwrap();
+    session.close(&cancel).unwrap();
+    let frame = Frame {
+        numbers: geometry.numbers,
+        positions_angstrom: geometry.positions,
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: uhf + 1,
+        drawing_atoms: vec![],
+    };
+    let orbitals = computed.orbitals.unwrap();
+    orbitals.validate(&frame).unwrap();
+    (frame, orbitals)
+}
+
+/// Measures the `--esp` band on the closed-shell g-xTB molecules in
+/// RESHIKI_ESP_XYZ (comma-separated .xyz paths) at 0.25 bohr: exact nodes, the
+/// fill's error against the full grid, and both timings. With RESHIKI_ESP_DUMP
+/// set, writes each full grid there as little-endian f64.
+#[cfg(feature = "xtb")]
+#[test]
+#[ignore = "measurement; needs the worker and RESHIKI_ESP_XYZ"]
+#[allow(clippy::print_stderr)] // The measurement prints its report.
+fn esp_band_report() {
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    for path in std::env::var("RESHIKI_ESP_XYZ").unwrap().split(',') {
+        let xyz = std::fs::read_to_string(path).unwrap();
+        let (frame, orbitals) = xtb_orbitals(&xyz, 0, reshiki_xtb_worker::protocol::Method::Gxtb);
+        let start = std::time::Instant::now();
+        let (lattice, density, banded, exact_nodes) =
+            esp_cubes(&frame, &orbitals, SPACING, workers, &mut Vec::new()).unwrap();
+        let banded_s = start.elapsed().as_secs_f64();
+        let [nx, ny, _] = lattice.size;
+        let points: Vec<_> = (0..banded.len())
+            .map(|i| {
+                lattice
+                    .point([i % nx, i / nx % ny, i / (nx * ny)].map(|n| n as f64))
+                    .map(|v| v / ANGSTROM_PER_BOHR)
+            })
+            .collect();
+        let canceled = AtomicBool::new(false);
+        let start = std::time::Instant::now();
+        let full = Potential::new(&frame, &orbitals, &canceled)
+            .unwrap()
+            .values(&points, workers, &canceled, &|_| {})
+            .unwrap();
+        let full_s = start.elapsed().as_secs_f64();
+        let near = near_dense(lattice.size, &density);
+        let (mut filled, mut worst, mut squares, mut near_worst) = (0, 0_f64, 0., 0_f64);
+        let on_coarse = |i: usize| {
+            [i % nx, i / nx % ny, i / (nx * ny)]
+                .iter()
+                .zip(lattice.size)
+                .all(|(&c, n)| coarse(c, n))
+        };
+        for (i, (&b, &f)) in banded.iter().zip(&full).enumerate() {
+            let error = (f64::from(b) - f).abs();
+            if near[i] {
+                near_worst = near_worst.max(error / f.abs().max(1e-30));
+            } else if !on_coarse(i) {
+                filled += 1;
+                worst = worst.max(error);
+                squares += error * error;
+            }
+        }
+        let name = Path::new(path).file_stem().unwrap().to_string_lossy();
+        if let Some(dir) = std::env::var_os("RESHIKI_ESP_DUMP") {
+            let bytes: Vec<u8> = full.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(Path::new(&dir).join(format!("{name}.f64")), bytes).unwrap();
+        }
+        let nodes = banded.len();
+        eprintln!(
+            "REPORT {name}: {nodes} nodes, {} near ({:.1}%), {exact_nodes} calculated ({:.1}%); \
+             {filled} interpolated, max {worst:.2e} rms {:.2e} hartree/e; near max relative {near_worst:.1e} (f32); \
+             banded {banded_s:.2} s, full {full_s:.2} s on {workers} threads",
+            near.iter().filter(|&&n| n).count(),
+            100. * near.iter().filter(|&&n| n).count() as f64 / nodes as f64,
+            100. * exact_nodes as f64 / nodes as f64,
+            (squares / filled as f64).sqrt(),
+        );
     }
 }

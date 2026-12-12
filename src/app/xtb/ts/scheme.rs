@@ -11,7 +11,7 @@ use crate::app::xtb::level::Level;
 use crate::app::xtb::{self, Page};
 use crate::app::{App, InspectorTab, Message};
 use iced::Task;
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,20 +69,21 @@ pub(crate) enum Action {
     Event(Box<run::Event>),
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(xtb::Action::Ts(TsAction::Scheme(action)))
-}
+message_from!(Action, |action| Message::Xtb(xtb::Action::Ts(
+    TsAction::Scheme(action)
+)));
 
 pub(in crate::app) fn open_message() -> Message {
-    send(Action::Open)
+    Action::Open.into()
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    match key {
-        Key::Named(Named::Escape) if modifiers.is_empty() => Some(send(Action::Close)),
-        Key::Named(Named::Enter) if modifiers.command() => Some(send(Action::Run)),
-        _ => None,
-    }
+    crate::app::widgets::standard_modal_key(
+        key,
+        modifiers,
+        Action::Close.into(),
+        Some(Action::Run.into()),
+    )
 }
 
 struct MapReviews {
@@ -1082,7 +1083,7 @@ impl App {
             .into();
             self.xtb_reveal_results_dock();
             self.error = false;
-            return Task::run(events, |event| send(Action::Event(Box::new(event))));
+            return Task::run(events, |event| Action::Event(Box::new(event)).into());
         }
         state.reviews = None;
         Task::none()
@@ -1166,7 +1167,7 @@ impl App {
             return self.xtb_scheme_action(Action::Cancel);
         };
         *entry = input;
-        Task::done(send(Action::Next(reviews.id)))
+        Task::done(Action::Next(reviews.id).into())
     }
 }
 

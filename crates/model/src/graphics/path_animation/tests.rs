@@ -64,7 +64,11 @@ fn animation(frames: &[EnergyProfileGeometry]) -> PathAnimation {
         rotation: [1., 0., 0., 0.],
         style: Style::default(),
         orbital: None,
+        orbital_label: String::new(),
         surface: None,
+        panels: vec![],
+        include_structure: false,
+        show_labels: true,
         card: true,
         turn: false,
         still_only: false,
@@ -638,4 +642,113 @@ fn a_frame_shows_the_nearest_usable_sample_and_samples_build_outward() {
     assert_eq!(build_order(5, 2, 1), [1, 0, 2, 4, 3]);
     assert_eq!(build_order(1, 0, 0), [0]);
     assert!(build_order(0, 0, 0).is_empty());
+}
+
+#[test]
+fn multi_orbital_path_animation_renders_synced_cells_and_label_toggle() {
+    let frames = [geometry(1.5), geometry(1.8), geometry(2.2)];
+    let mut a = animation(&frames);
+    let doc = Document::default();
+    let g = Graphic::path_animation(1, Point::new(200., 160.), 540., 260., a.clone());
+
+    // Structure-only draws no label text.
+    let plain = frame_primitives(&g, &a, &frames[1], a.rotation, None, false, &doc);
+    assert!(!plain.iter().any(|p| matches!(p, Primitive::Text { .. })));
+
+    // Single orbital respects show_labels.
+    a.orbital = Some(PathOrbital::Canonical(0));
+    a.orbital_label = "HOMO".into();
+    a.show_labels = true;
+    let single_labeled = frame_primitives(&g, &a, &frames[1], a.rotation, None, false, &doc);
+    let labels: Vec<&str> = single_labeled
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(labels, ["HOMO"]);
+
+    a.show_labels = false;
+    let single_unlabeled = frame_primitives(&g, &a, &frames[1], a.rotation, None, false, &doc);
+    assert!(
+        !single_unlabeled
+            .iter()
+            .any(|p| matches!(p, Primitive::Text { .. }))
+    );
+
+    // Synced multi-orbital grid with optional Structure cell and label toggle.
+    a.orbital = None;
+    a.orbital_label.clear();
+    a.panels = vec![
+        PathOrbitalPanel {
+            orbital: PathOrbital::Canonical(0),
+            label: "HOMO".into(),
+            surface: None,
+        },
+        PathOrbitalPanel {
+            orbital: PathOrbital::Canonical(1),
+            label: "LUMO".into(),
+            surface: None,
+        },
+    ];
+    a.include_structure = true;
+    a.show_labels = true;
+    assert!(a.is_multi_orbital());
+    assert_eq!(a.cell_count(), 3);
+    assert_eq!(
+        a.all_orbitals(),
+        vec![PathOrbital::Canonical(0), PathOrbital::Canonical(1)]
+    );
+
+    let multi = frame_primitives_multi(&g, &a, &frames[1], a.rotation, &[], false, &doc);
+    let multi_labels: Vec<&str> = multi
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(multi_labels, ["Structure", "HOMO", "LUMO"]);
+    // Only one outer card backs the entire synced grid.
+    assert_eq!(
+        multi
+            .iter()
+            .filter(|p| matches!(p, Primitive::Card { .. }))
+            .count(),
+        1
+    );
+
+    // Turning off include_structure drops the Structure cell.
+    a.include_structure = false;
+    assert_eq!(a.cell_count(), 2);
+    let no_struct = frame_primitives_multi(&g, &a, &frames[1], a.rotation, &[], false, &doc);
+    let no_struct_labels: Vec<&str> = no_struct
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(no_struct_labels, ["HOMO", "LUMO"]);
+
+    // Turning off show_labels removes all captions while keeping every 3D cell.
+    a.show_labels = false;
+    let hidden = frame_primitives_multi(&g, &a, &frames[1], a.rotation, &[], false, &doc);
+    assert!(!hidden.iter().any(|p| matches!(p, Primitive::Text { .. })));
+
+    // Serde round-trip preserves new fields and rejects > MAX_PANELS.
+    let json = serde_json::to_string(&a).unwrap();
+    let back: PathAnimation = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, a);
+    assert!(back.validate().is_ok());
+
+    a.panels = (0..=PathAnimation::MAX_PANELS)
+        .map(|i| PathOrbitalPanel {
+            orbital: PathOrbital::Canonical(i),
+            label: format!("MO {i}"),
+            surface: None,
+        })
+        .collect();
+    assert!(a.validate().is_err());
 }

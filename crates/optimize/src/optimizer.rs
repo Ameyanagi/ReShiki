@@ -266,6 +266,8 @@ pub struct Step<'a> {
     pub ratio: f64,
     pub accuracy: Accuracy,
     pub positions: &'a [f64],
+    /// Full Cartesian gradient before projecting out fixed atoms and constraints.
+    pub gradient: &'a [f64],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +364,7 @@ impl Point {
             ratio: diagnostics.ratio,
             accuracy,
             positions: &self.positions,
+            gradient: &self.gradient,
         }
     }
 }

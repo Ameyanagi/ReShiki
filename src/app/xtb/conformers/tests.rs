@@ -78,9 +78,9 @@ fn conformer_table_converts_relative_energies_to_kilojoules() {
         true,
     );
     let values = view::row_values(&rows[1], 2, false, true, EnergyUnit::KjPerMol);
-    assert_eq!(&values[..4], ["2", "2.63", "0.26", "25.7 %"]);
+    assert_eq!(&values[..4], ["2", "2.63", "0.26", "25.7%"]);
     let inspector = view::row_values(&rows[1], 2, true, false, EnergyUnit::KjPerMol);
-    assert_eq!(inspector, ["2", "2.63", "25.7 %"]);
+    assert_eq!(inspector, ["2", "2.63", "25.7%"]);
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn settings_check_every_field_and_the_atom_limits() {
         (config.starts, config.window_kcal, config.representatives),
         (100, 15., 20)
     );
-    assert_eq!(config.diversity.angstrom(), 0.75);
+    assert_eq!(config.diversity.angstrom(), 0.5);
     assert!(!config.invert_undefined_stereo);
 
     let typed = |f: fn(&mut Settings)| {
@@ -271,7 +271,7 @@ fn the_method_line_names_the_search_and_the_column_its_force_field() {
     let config = Settings::default().config(None).unwrap();
     assert_eq!(
         config.describe(XtbMethod::Gfn2Xtb),
-        "MMFF94s ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank"
+        "MMFF94s ETKDG 100 starts · Butina 0.5 Å · GFN2-xTB re-rank"
     );
     let gfnff = Config {
         minimizer: Minimizer::GfnFf,
@@ -397,9 +397,9 @@ fn saved_fixture_keeps_the_existing_table_display() {
     assert_eq!(
         display,
         [
-            ("0.00".into(), "0.00".into(), "74.0 %".into(), "12".into()),
-            ("0.63".into(), "0.06".into(), "25.7 %".into(), "5".into()),
-            ("3.14".into(), "0.31".into(), "0.4 %".into(), "1".into()),
+            ("0.00".into(), "0.00".into(), "74.0%".into(), "12".into()),
+            ("0.63".into(), "0.06".into(), "25.7%".into(), "5".into()),
+            ("3.14".into(), "0.31".into(), "0.4%".into(), "1".into()),
         ]
     );
     #[cfg(not(target_arch = "wasm32"))]
@@ -1034,7 +1034,7 @@ mod app {
         assert_eq!(
             result.provenance.method.as_deref(),
             Some(
-                "UFF ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank · optimizer TRIC, ANC, L-BFGS"
+                "UFF ETKDG 100 starts · Butina 0.5 Å · GFN2-xTB re-rank · optimizer TRIC, ANC, L-BFGS"
             )
         );
         assert_eq!(
@@ -1048,7 +1048,7 @@ mod app {
         let (mut app, _) = water(CalcTask::Conformers);
         assert!(
             app.status
-                .starts_with("xTB · conformers · H2O · Embedding 100 starts"),
+                .starts_with("xTB · conformers · H₂O · Embedding 100 starts"),
             "{}",
             app.status
         );
@@ -1082,7 +1082,7 @@ mod app {
         ));
         assert_eq!(
             stored.result.provenance.method.as_deref(),
-            Some("MMFF94s ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank · optimizer TRIC")
+            Some("MMFF94s ETKDG 100 starts · Butina 0.5 Å · GFN2-xTB re-rank · optimizer TRIC")
         );
         // The lowest conformer is applied to the 3D model as one Undo step.
         assert_eq!(model(&app.tab.doc), f32s(&A));
@@ -1443,14 +1443,12 @@ mod app {
             })
             .count();
         assert!((5..9).contains(&fully_visible), "{fully_visible} full rows");
-        for (id, label) in [
-            ("xtb-export-conformers-sdf", "Export all 9 as SDF…"),
-            ("xtb-export-conformers-xyz", "Export all 9 as XYZ…"),
-            ("xtb-export-conformers-tsv", "Export all 9 as TSV…"),
-            ("xtb-export-conformers-csv", "Export all 9 as CSV…"),
-        ] {
-            assert!(nodes.iter().any(|node| node.id == id && node.name == label));
-        }
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.id == "xtb-export-conformers"
+                    && node.name == "Export all 9 as SDF…")
+        );
         eprintln!("{fully_visible} full conformer rows at 1440×900");
     }
 }

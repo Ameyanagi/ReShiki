@@ -13,6 +13,8 @@ pub mod report;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod run;
 pub mod scf;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod warm;
 
 pub use failure::Failure;
 

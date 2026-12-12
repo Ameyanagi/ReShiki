@@ -143,6 +143,10 @@ impl MoleculeCanvas<'_> {
             state.last_transform_click = None;
             return Some(action);
         }
+        if let Some(action) = self.press_mo_picture(state, p, point) {
+            state.last_transform_click = None;
+            return Some(action);
+        }
         if let Some(action) =
             self.press_transform_handle(state, p, point, bounds, last_transform_click)
         {

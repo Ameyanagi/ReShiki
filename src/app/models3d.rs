@@ -1579,6 +1579,9 @@ impl App {
         if let Some(controls) = self.cube_controls(index, enabled && !stale, false) {
             body = body.push(controls);
         }
+        if let Some(controls) = self.xtb_orbital_panel_controls(index, enabled) {
+            body = body.push(controls);
+        }
         body = body.push(field("Style", styles.into()));
         if model.style == Style::Ellipsoids {
             body = body.push(field(

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputeDevice {
-    /// Route automatically: native GPU for medium/large graphs (>= 100 edges),
-    /// fast CPU for tiny molecules or when no GPU adapter is present.
+    /// Route automatically: native Metal for every graph on macOS; wgpu for graphs with
+    /// >= 64 edges elsewhere; fast CPU for tiny molecules or when no GPU adapter is present.
     #[default]
     Auto,
     /// Always prefer GPU (Metal on macOS, wgpu DX12/Vulkan on Windows/Linux).
@@ -145,6 +145,7 @@ impl Backend {
 pub struct HardwareInfo {
     pub summary: String,
     pub gpu_available: bool,
+    pub auto_prefers_gpu: bool,
     pub gpu_name: Option<String>,
     pub gpu_api: Option<String>,
     pub cpu_label: String,
@@ -158,11 +159,28 @@ pub struct WgpuAdapterSummary {
     pub is_software: bool,
 }
 
+/// `wgpu` graphics APIs to enumerate: every primary backend (Vulkan, DX12, Metal) by
+/// default, or the one named by `RESHIKI_MLIP_WGPU_BACKEND` (`vulkan`, `dx12`, `metal`,
+/// `gl`) so Windows Vulkan and DX12 can be compared on the same adapter.
+#[cfg(feature = "wgpu")]
+pub fn wgpu_backends() -> wgpu::Backends {
+    match std::env::var("RESHIKI_MLIP_WGPU_BACKEND")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Ok("vulkan") => wgpu::Backends::VULKAN,
+        Ok("dx12" | "d3d12") => wgpu::Backends::DX12,
+        Ok("metal") => wgpu::Backends::METAL,
+        Ok("gl" | "opengl") => wgpu::Backends::GL,
+        _ => wgpu::Backends::PRIMARY,
+    }
+}
+
 /// Probe the best available `wgpu` GPU adapter without allocating model weights.
 #[cfg(feature = "wgpu")]
 pub fn probe_wgpu_adapter() -> Option<WgpuAdapterSummary> {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
+        backends: wgpu_backends(),
         ..Default::default()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -172,7 +190,10 @@ pub fn probe_wgpu_adapter() -> Option<WgpuAdapterSummary> {
     }))
     .ok()?;
     let info = adapter.get_info();
-    let is_software = matches!(info.device_type, wgpu::DeviceType::Cpu);
+    let is_software = matches!(
+        info.device_type,
+        wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu
+    );
     if is_software {
         return None;
     }
@@ -193,43 +214,113 @@ pub fn probe_wgpu_adapter() -> Option<WgpuAdapterSummary> {
 }
 
 pub fn detect_hardware() -> HardwareInfo {
+    #[cfg(not(all(target_os = "macos", feature = "accelerate", feature = "metal")))]
+    let auto_threads = crate::gpu_probe::default_auto_threads();
     #[cfg(all(target_os = "macos", feature = "accelerate"))]
     let cpu_label = "Apple Accelerate AMX".to_owned();
     #[cfg(not(all(target_os = "macos", feature = "accelerate")))]
-    let cpu_label = format!(
-        "faer CPU ({} threads)",
-        std::thread::available_parallelism().map_or(1, usize::from)
-    );
+    let cpu_label = format!("faer CPU ({auto_threads} threads)");
 
     #[cfg(feature = "wgpu")]
-    if let Some(adapter) = probe_wgpu_adapter() {
-        #[cfg(all(target_os = "macos", feature = "metal"))]
-        let api = "Metal (MPS)".to_owned();
-        #[cfg(not(all(target_os = "macos", feature = "metal")))]
-        let api = format!("{} (wgpu)", adapter.backend);
+    {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu_backends(),
+            ..Default::default()
+        });
+        if let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            }))
+        {
+            let info = adapter.get_info();
+            if !matches!(
+                info.device_type,
+                wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu
+            ) {
+                let is_integrated = matches!(info.device_type, wgpu::DeviceType::IntegratedGpu);
+                let kind = if is_integrated { " · iGPU" } else { "" };
 
-        let kind = if adapter.is_integrated {
-            " · iGPU"
-        } else {
-            ""
-        };
-        let summary = format!("{} · {}{kind}", adapter.name, api);
-        return HardwareInfo {
-            summary,
-            gpu_available: true,
-            gpu_name: Some(adapter.name),
-            gpu_api: Some(api),
-            cpu_label,
-        };
+                #[cfg(all(target_os = "macos", feature = "metal"))]
+                {
+                    let api = "Metal".to_owned();
+                    let summary = format!("{} · {api}{kind}", info.name);
+                    return HardwareInfo {
+                        summary,
+                        gpu_available: true,
+                        auto_prefers_gpu: true,
+                        gpu_name: Some(info.name),
+                        gpu_api: Some(api),
+                        cpu_label,
+                    };
+                }
+
+                #[cfg(not(all(target_os = "macos", feature = "metal")))]
+                {
+                    let backend = match info.backend {
+                        wgpu::Backend::Vulkan => "Vulkan",
+                        wgpu::Backend::Metal => "Metal",
+                        wgpu::Backend::Dx12 => "DX12",
+                        wgpu::Backend::Gl => "OpenGL",
+                        _ => "GPU",
+                    };
+                    let api = format!("{backend} (wgpu)");
+                    #[cfg(feature = "engine")]
+                    let verdict = Some(crate::gpu_probe::evaluate_wgpu_adapter(
+                        &adapter,
+                        auto_threads,
+                    ));
+                    #[cfg(not(feature = "engine"))]
+                    let verdict = crate::gpu_probe::lookup_cached_verdict(
+                        &crate::gpu_probe::probe_key_from_adapter(&info, auto_threads),
+                    );
+
+                    let (auto_prefers_gpu, summary) = match verdict {
+                        Some(v) if !v.prefer_gpu => {
+                            let ratio = v.cpu_speedup();
+                            let s = if v.gpu_ms > 0.0 && ratio >= 1.1 {
+                                format!(
+                                    "{} ({backend}{kind}) · Auto uses CPU ({ratio:.1}x faster)",
+                                    info.name
+                                )
+                            } else {
+                                format!("{} ({backend}{kind}) · Auto uses CPU", info.name)
+                            };
+                            (false, s)
+                        }
+                        Some(v) => {
+                            let ratio = v.gpu_speedup();
+                            let s = if ratio >= 1.1 {
+                                format!("{} · {api}{kind} · {ratio:.1}x faster than CPU", info.name)
+                            } else {
+                                format!("{} · {api}{kind}", info.name)
+                            };
+                            (true, s)
+                        }
+                        None => (true, format!("{} · {api}{kind}", info.name)),
+                    };
+                    return HardwareInfo {
+                        summary,
+                        gpu_available: true,
+                        auto_prefers_gpu,
+                        gpu_name: Some(info.name),
+                        gpu_api: Some(api),
+                        cpu_label,
+                    };
+                }
+            }
+        }
     }
 
     #[cfg(all(target_os = "macos", feature = "metal"))]
     {
         HardwareInfo {
-            summary: format!("Apple GPU · Metal (MPS) · {cpu_label}"),
+            summary: format!("Apple GPU · Metal · {cpu_label}"),
             gpu_available: true,
+            auto_prefers_gpu: true,
             gpu_name: Some("Apple GPU".into()),
-            gpu_api: Some("Metal (MPS)".into()),
+            gpu_api: Some("Metal".into()),
             cpu_label,
         }
     }
@@ -238,6 +329,7 @@ pub fn detect_hardware() -> HardwareInfo {
     HardwareInfo {
         summary: format!("{cpu_label} (no GPU adapter detected)"),
         gpu_available: false,
+        auto_prefers_gpu: false,
         gpu_name: None,
         gpu_api: None,
         cpu_label,
@@ -327,11 +419,15 @@ mod engine_gemm {
                 let a_mat = MatRef::from_row_major_slice(a, m, k);
                 let b_mat = MatRef::from_row_major_slice(b, n, k);
                 let c_mat = MatMut::from_row_major_slice_mut(c, m, n);
-                let par = if threads <= 1 {
-                    Par::Seq
-                } else {
-                    Par::rayon(threads)
-                };
+                // Small matmuls (e.g. node_mlp / head layers) run faster on one thread
+                // than waking a Rayon pool (especially on Windows).
+                const FAER_PAR_MIN_OPS: usize = 1_000_000;
+                let par =
+                    if threads <= 1 || m.saturating_mul(n).saturating_mul(k) < FAER_PAR_MIN_OPS {
+                        Par::Seq
+                    } else {
+                        Par::rayon(threads)
+                    };
                 let accum = if beta == 0.0 {
                     Accum::Replace
                 } else {
@@ -395,11 +491,13 @@ mod engine_gemm {
                 let a_mat = MatRef::from_row_major_slice(a, m, k);
                 let b_mat = MatRef::from_row_major_slice(b, k, n);
                 let c_mat = MatMut::from_row_major_slice_mut(c, m, n);
-                let par = if threads <= 1 {
-                    Par::Seq
-                } else {
-                    Par::rayon(threads)
-                };
+                const FAER_PAR_MIN_OPS: usize = 1_000_000;
+                let par =
+                    if threads <= 1 || m.saturating_mul(n).saturating_mul(k) < FAER_PAR_MIN_OPS {
+                        Par::Seq
+                    } else {
+                        Par::rayon(threads)
+                    };
                 let accum = if beta == 0.0 {
                     Accum::Replace
                 } else {
@@ -444,3 +542,89 @@ mod engine_gemm {
 
 #[cfg(feature = "engine")]
 pub use engine_gemm::{sgemm_nn, sgemm_nn_beta, sgemm_nt, sgemm_nt_beta};
+
+/// `C (m x n) = A (m x k) @ W^T (+ C when `accumulate`)` for a frozen row-major `(n, k)`
+/// weight. Few-row products stream the weight (binary16 when exact) across the pool.
+#[cfg(feature = "engine")]
+#[allow(clippy::too_many_arguments)]
+pub fn linear_nt(
+    backend: Backend,
+    threads: usize,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    w: crate::weights::WeightRef<'_>,
+    c: &mut [f32],
+    accumulate: bool,
+) {
+    if m > 0
+        && n > 0
+        && k > 0
+        && matches!(backend.cpu_fallback(), Backend::Faer)
+        && crate::small_gemm::supported(m)
+    {
+        crate::small_gemm::small_nt(threads, m, n, k, a, w, c, accumulate);
+    } else {
+        let beta = if accumulate { 1.0 } else { 0.0 };
+        sgemm_nt_beta(backend, threads, m, n, k, a, w.f32, c, beta);
+    }
+}
+
+/// `C (m x n) = A (m x k) @ W (+ C when `accumulate`)` for a frozen row-major `(k, n)`
+/// weight (the input-gradient product of a linear layer).
+#[cfg(feature = "engine")]
+#[allow(clippy::too_many_arguments)]
+pub fn linear_nn(
+    backend: Backend,
+    threads: usize,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    w: crate::weights::WeightRef<'_>,
+    c: &mut [f32],
+    accumulate: bool,
+) {
+    if m > 0
+        && n > 0
+        && k > 0
+        && matches!(backend.cpu_fallback(), Backend::Faer)
+        && crate::small_gemm::supported(m)
+    {
+        crate::small_gemm::small_nn(threads, m, n, k, a, w, c, accumulate);
+    } else {
+        let beta = if accumulate { 1.0 } else { 0.0 };
+        sgemm_nn_beta(backend, threads, m, n, k, a, w.f32, c, beta);
+    }
+}
+
+/// Dedicated Rayon pool for MLIP evaluations with `threads` workers (shared per size),
+/// so faer and the elementwise kernels never oversubscribe the global pool.
+#[cfg(feature = "engine")]
+pub fn mlip_pool(threads: usize) -> std::sync::Arc<rayon::ThreadPool> {
+    use std::sync::{Arc, Mutex};
+    static POOLS: Mutex<Vec<(usize, Arc<rayon::ThreadPool>)>> = Mutex::new(Vec::new());
+    let threads = threads.max(1);
+    let mut pools = POOLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, pool)) = pools.iter().find(|(n, _)| *n == threads) {
+        return Arc::clone(pool);
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("mlip-{i}"))
+        .build()
+        .map(Arc::new)
+        .unwrap_or_else(|_| {
+            Arc::new(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .build()
+                    .expect("single-thread rayon pool"),
+            )
+        });
+    pools.push((threads, Arc::clone(&pool)));
+    pool
+}

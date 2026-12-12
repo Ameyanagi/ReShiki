@@ -196,6 +196,10 @@ impl MoleculeCanvas<'_> {
                     ControlFlow::Break(action) => return Some(action),
                 }
             }
+            Gesture::TurnMo(turn) => match self.release_mo_turn(state, turn, position, bounds) {
+                ControlFlow::Continue(edit) => edit,
+                ControlFlow::Break(action) => return Some(action),
+            },
             Gesture::ScrubPath { .. } => return Some(Action::request_redraw().and_capture()),
             Gesture::Turn(turn) => match self.release_turn(state, turn, position, bounds) {
                 ControlFlow::Continue(edit) => edit,

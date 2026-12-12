@@ -527,7 +527,7 @@ fn optfreq_stores_the_vibrations_and_applies_geometry_as_one_undo_step() {
     assert_eq!(row("Frequencies"), Some("lowest 1590 cm⁻¹"));
     assert_eq!(row("ZPVE"), Some("0.019453 Eh (12.21 kcal/mol)"));
     assert_eq!(row("G (298.15 K)"), Some("−5.068407 Eh"));
-    assert_eq!(row("Point group"), Some("C2v"));
+    assert_eq!(row("Point group"), Some("C₂v"));
 
     let _ = app.update(Message::Undo);
     assert_eq!(model(&app.tab.doc), f32s(&START));
@@ -1842,7 +1842,7 @@ fn a_reopened_optimization_keeps_its_run_summary_and_recalculate_settings() {
     );
     assert_eq!(
         results::headline(result, shown.frame),
-        "Converged in 1 step · GFN2-xTB · gas phase · neutral singlet"
+        "Converged in 1 step · GFN2\u{2011}xTB · gas phase · neutral singlet"
     );
     let run = result.run.as_ref().expect("saved run summary");
     assert!(run.seconds >= 1.);
@@ -1920,7 +1920,7 @@ fn a_reopened_legacy_optimization_recalculates_with_defaults() {
     assert_eq!(result.provenance.method.as_deref(), Some("GFN2-xTB"));
     assert_eq!(
         results::headline(result, shown.frame),
-        "Converged in 1 step · GFN2-xTB · gas phase · neutral singlet"
+        "Converged in 1 step · GFN2\u{2011}xTB · gas phase · neutral singlet"
     );
     let method = shown.method();
     assert_eq!(
@@ -2247,4 +2247,20 @@ fn mlip_electronic_toggle_stays_in_sync_between_predict_and_settings() {
         crate::app::mlip::Action::ElectronicProperties(true),
     )));
     assert!(app.appearance.mlip.electronic_properties);
+}
+
+/// Before the 3D model adds hydrogens, Setup counts the drawn heavy atoms,
+/// so ethanol never reads "3 atoms" beside its 9-atom result.
+#[test]
+fn setup_counts_drawn_heavy_atoms_before_the_model() {
+    let (mut app, _) = App::new();
+    let [c1, c2, o] = [("C", 0.), ("C", 30.), ("O", 60.)]
+        .map(|(element, x)| app.tab.doc.add_atom(element, Point::new(x, 0.)));
+    app.tab.doc.add_bond(c1, c2, 1, "plain");
+    app.tab.doc.add_bond(c2, o, 1, "plain");
+    let setup = app.xtb_setup();
+    assert_eq!(
+        app.xtb_setup_subtitle(&setup),
+        "GFN2\u{2011}xTB · 3 heavy atoms"
+    );
 }

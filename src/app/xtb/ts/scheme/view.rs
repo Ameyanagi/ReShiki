@@ -1,16 +1,16 @@
 //! A single setup sheet and the multistep reaction's progress and Path result.
 use super::run::{StepOptions, StepStatus, StepValue, minimum_label};
-use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State, send};
+use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State};
 use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style, relaxation_stroke};
-use crate::app::help::{Placement, modal};
+use crate::app::help::{Placement, modal, no_modal};
 use crate::app::models3d::thumbnail::Thumbnail;
 use crate::app::workspace::{accessible_command, named_checkbox};
 use crate::app::xtb::level::{self, Level};
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::xtb::{self, EnergyUnit};
 use crate::app::{App, Message};
-use iced::widget::{Space, canvas, column, container, progress_bar, row, scrollable, text};
-use iced::{Alignment, Element, Length, Rectangle, Renderer, Theme, mouse};
+use iced::widget::{Space, canvas, column, container, progress_bar, row, text};
+use iced::{Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::graphics::{EnergyProfile, EnergyProfileSample, EnergyProfileStateKind};
 
 const CYCLE_SESSION_NOTE: &str =
@@ -219,7 +219,7 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let Some(state) = self.tab.xtb.scheme.as_ref().filter(|state| state.sheet) else {
-            return base;
+            return no_modal(base);
         };
         let current = self.xtb_scheme_current();
         let idle = !self.xtb_running() && !self.tab.busy;
@@ -249,7 +249,7 @@ impl App {
                         id,
                         label,
                         checked,
-                        idle.then(|| send(Action::Toggle(index, quantity))),
+                        idle.then(|| Action::Toggle(index, quantity).into()),
                     )
                 });
             let mut step = column![
@@ -299,59 +299,37 @@ impl App {
             Some(self.mlip_level_summary()),
         ));
         if level.method == reshiki::qcdata::XtbMethod::Mlip && mlip_model.is_none() {
-            content = content.push(
-                row![
-                    line("No ML potential installed", Tone::Warning),
-                    accessible_command(
-                        "xtb-scheme-open-mlip-settings",
-                        "Set up ML potential in Settings",
-                        "Set up ML potential…",
-                    )
-                    .on_press(Message::Settings(
-                        crate::app::settings_page::Action::Open(Some(
-                            crate::app::settings_page::Section::Calculations,
-                        )),
-                    )),
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center)
-                .wrap()
-                .vertical_spacing(4),
-            );
+            content = content.push(level::mlip_missing_notice("xtb-scheme-open-mlip-settings"));
         }
         let run = if state.endpoint_warning {
             "Continue".into()
         } else {
             level.button(title)
         };
-        content = content.push(
-            row![
-                accessible_command("xtb-scheme-cancel-setup", "Cancel scheme setup", "Cancel")
-                    .on_press(send(Action::Close)),
-                Space::new().width(Length::Fill),
-                accessible_command("xtb-scheme-calculate", run.clone(), run)
-                    .style(crate::appearance::primary)
-                    .on_press_maybe(
-                        (idle
-                            && current
-                            && xtb::available()
-                            && any_quantity(&state.options)
-                            && level::Use::Scheme.refusal(level.method).is_none()
-                            && (level.method != reshiki::qcdata::XtbMethod::Mlip
-                                || mlip_model.is_some()))
-                        .then(|| send(Action::Run))
-                    ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
+        content = content.push(crate::app::widgets::dialog_actions(
+            [],
+            accessible_command("xtb-scheme-cancel-setup", "Cancel scheme setup", "Cancel")
+                .on_press(Action::Close.into()),
+            accessible_command("xtb-scheme-calculate", run.clone(), run)
+                .style(crate::appearance::primary)
+                .on_press_maybe(
+                    (idle
+                        && current
+                        && xtb::available()
+                        && any_quantity(&state.options)
+                        && level::Use::Scheme.refusal(level.method).is_none()
+                        && (level.method != reshiki::qcdata::XtbMethod::Mlip
+                            || mlip_model.is_some()))
+                    .then(|| Action::Run.into()),
+                ),
+        ));
         modal(
             base,
-            scrollable(content).into(),
+            crate::app::widgets::padded_scrollable(content).into(),
             720.,
             700.,
             Placement::Fit,
-            send(Action::Close),
+            Action::Close.into(),
         )
     }
 
@@ -470,18 +448,6 @@ impl App {
             .on_press_maybe(self.xtb_scheme_open_action()),
         );
         if let Some(state) = state {
-            if !self.tab.xtb.palette.open && !state.work.steps.is_empty() {
-                content = content.push(
-                    accessible_command(
-                        "xtb-scheme-show-results",
-                        "Show the reaction scheme results",
-                        "Show results",
-                    )
-                    .on_press(Message::Xtb(xtb::Action::Palette(
-                        xtb::palette::Action::Show,
-                    ))),
-                );
-            }
             if state.busy() {
                 content = content.push(
                     accessible_command(
@@ -489,7 +455,7 @@ impl App {
                         "Cancel the scheme and keep finished results",
                         "Cancel (keep finished)",
                     )
-                    .on_press(send(Action::Cancel)),
+                    .on_press(Action::Cancel.into()),
                 );
             } else if self.xtb_scheme_current() && self.xtb_scheme_profile_available() {
                 content = content.push(
@@ -612,14 +578,12 @@ impl App {
         id: &'static str,
         source: PathSource,
     ) -> Element<'_, Message> {
-        accessible_command(
+        crate::app::widgets::place_button(
             id,
             "Place the scheme energy profile in the drawing",
             "Place energy profile",
         )
-        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-        .style(crate::appearance::outline)
-        .on_press(send(Action::Place(source)))
+        .on_press(Action::Place(source).into())
         .into()
     }
 
@@ -660,7 +624,7 @@ impl App {
         if let Some(profile) = profile {
             let controls = (!state.busy()).then(|| {
                 super::super::profile::zero_controls(&profile, "xtb-path", |index| {
-                    send(Action::SetZero(source, index))
+                    Action::SetZero(source, index).into()
                 })
             });
             if !state.busy() && state.plan.reference.is_some() && profile.reference.is_none() {
@@ -831,7 +795,7 @@ impl App {
                         )
                         .on_press_maybe(
                             (!self.xtb_running() && current && xtb::available())
-                                .then(|| send(Action::Retry(index))),
+                                .then(|| Action::Retry(index).into()),
                         ),
                     );
                 }
@@ -872,7 +836,7 @@ impl App {
                     "Cancel the scheme and keep finished results",
                     "Cancel (keep finished)",
                 )
-                .on_press(send(Action::Cancel)),
+                .on_press(Action::Cancel.into()),
             );
         } else if current {
             if has_profile {
@@ -880,14 +844,12 @@ impl App {
             }
             if super::drawing::available(&state.work.report) {
                 content = content.push(
-                    accessible_command(
+                    crate::app::widgets::place_button(
                         "xtb-scheme-place-discovered",
                         "Place a separate editable drawing of the discovered reaction steps",
                         "Place discovered scheme",
                     )
-                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                    .style(crate::appearance::outline)
-                    .on_press(send(Action::PlaceDiscovered(source))),
+                    .on_press(Action::PlaceDiscovered(source).into()),
                 );
             }
         }

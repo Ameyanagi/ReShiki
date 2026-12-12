@@ -234,7 +234,7 @@ pub(super) fn light_switch(light: bool) -> Element<'static, Message> {
             .padding([2, 6])
             .checked(active)
             .style(crate::app::workspace::control(active))
-            .on_press(super::send(super::Action::Light(on)))
+            .on_press(super::Action::Light(on).into())
     };
     row![
         mode(
@@ -405,7 +405,7 @@ pub(super) fn symmetry_switch(shown: Coloring, labels: &Labels) -> Element<'stat
             .padding([2, 6])
             .checked(active)
             .style(crate::app::workspace::control(active))
-            .on_press_maybe((available || value == Coloring::Energy).then(|| super::send(action)))
+            .on_press_maybe((available || value == Coloring::Energy).then(|| action.into()))
     };
     let mut switch = row![
         mode(

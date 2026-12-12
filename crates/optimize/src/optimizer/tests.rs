@@ -608,6 +608,8 @@ fn rigid_gradient_is_removed_even_for_oblique_linear_geometries() {
         };
         let result = optimize(&mut p, &z, &x, &opts, |s| {
             assert!(s.max_gradient < 1e-13);
+            assert_eq!(s.gradient.len(), s.positions.len());
+            assert!(s.gradient.iter().any(|v| v.abs() >= 1.));
             proceed(s)
         });
         assert_eq!(result.status, Status::Converged);
@@ -633,6 +635,7 @@ fn convergence_requires_both_gradient_tests_and_an_accepted_step_or_small_gradie
         ratio: f64::NAN,
         accuracy: Accuracy::Normal,
         positions: &[],
+        gradient: &[],
     };
     assert!(!s.converged(c, false));
     assert!(s.converged(c, true));
@@ -940,6 +943,7 @@ fn energy_gradient_keeps_the_level_gradient_and_energy_thresholds() {
         ratio: 1.,
         accuracy: Accuracy::Normal,
         positions: &[],
+        gradient: &[],
     };
     assert!(s.energy_gradient(c, 0.999e-3, 1e-3));
     assert!(!s.energy_gradient(c, 1e-3, 1e-3));

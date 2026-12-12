@@ -28,13 +28,24 @@ pub enum CalcTask {
 }
 
 impl CalcTask {
-    pub const ALL: [(Self, &'static str); 5] = [
-        (Self::Energy, "Energy"),
-        (Self::Optimize, "Optimize"),
-        (Self::OptFreq, "Opt + freq"),
-        (Self::Frequencies, "Frequencies"),
-        (Self::Conformers, "Conformers"),
+    pub const ALL: [Self; 5] = [
+        Self::Energy,
+        Self::Optimize,
+        Self::OptFreq,
+        Self::Frequencies,
+        Self::Conformers,
     ];
+
+    /// Its name: "Opt+freq" keeps three Task segments on a 260 pt row.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Energy => "Energy",
+            Self::Optimize => "Optimize",
+            Self::OptFreq => "Opt+freq",
+            Self::Frequencies => "Frequencies",
+            Self::Conformers => "Conformers",
+        }
+    }
 
     pub fn optimizes(self) -> bool {
         matches!(self, Self::Optimize | Self::OptFreq)

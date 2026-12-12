@@ -1,42 +1,91 @@
-//! The Predict tab's NMR · Calculations switch and the Calculation card.
-use super::state::{self, METHODS, SOLVENTS, Settings};
+//! The Predict tab's NMR · Calculations switch, and Calculations' Setup or
+//! Results: one at a time, with Run pinned below Setup.
+use super::level::{Level, molecule_line};
+use super::state::{self, Settings};
 use super::tone::{Tone, line};
 use super::{Action, CalcTask, Outcome, Page};
 use crate::app::inspector::Section;
+use crate::app::widgets::{Fit, Segment, back_link, segmented, track};
 use crate::app::workspace::{accessible_checkbox, accessible_command, control, hover_hint};
 use crate::app::{App, InspectorTab, Message};
-use iced::widget::{Space, canvas, column, container, progress_bar, row, text, tooltip};
+use crate::appearance::MlipLocalModel;
+use iced::widget::{canvas, column, container, progress_bar, row, text, tooltip};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 use reshiki::models3d::Model3d;
 use reshiki::qcdata::XtbMethod;
-use std::borrow::Cow;
 
 const WIDE: Length = Length::Fill;
 
-fn label<'a>(content: &'a str) -> Element<'a, Message> {
+/// A field caption shared by the Calculations cards.
+pub(super) fn label<'a>(content: &'a str) -> Element<'a, Message> {
     text(content).size(12).into()
 }
 
-/// One segment of a segmented control; `None` leaves it disabled with `hint`.
-pub(super) fn segment<'a>(
-    id: String,
-    name: impl Into<Cow<'a, str>>,
-    active: bool,
-    message: Option<Message>,
-    hint: Option<&'a str>,
+/// The molecule Setup, resolved once for its card, its Run footer and the
+/// Results bar's Rerun.
+pub(super) struct Setup<'a> {
+    /// The card's settings at the drawing's level; a search's xTB
+    /// minimizer sets the method.
+    settings: Settings,
+    /// The minimizer, not the level, chose the method.
+    fixed_method: bool,
+    target: Option<Vec<u64>>,
+    first: Option<u64>,
+    model: Option<&'a Model3d>,
+    numbers: Option<Vec<u8>>,
+    /// The drawn (charge, unpaired electrons), and whether typed values apply.
+    drawn: (i32, u32),
+    typed: bool,
+    /// The (charge, unpaired electrons) a run uses.
+    state: (i32, u32),
+    /// The ML potential that runs, when the method is ML potential.
+    mlip: Option<&'a MlipLocalModel>,
+    /// Why Run cannot start.
+    pub(super) blocked: Option<String>,
+}
+
+/// Why this build cannot run `method`.
+fn engine_missing(method: XtbMethod) -> Option<&'static str> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let included = match method {
+        XtbMethod::Mlip => reshiki_xtb_worker::MLIP_INCLUDED,
+        _ => reshiki_xtb_worker::INCLUDED,
+    };
+    #[cfg(target_arch = "wasm32")]
+    let included = false;
+    (!included).then_some(match method {
+        XtbMethod::Mlip => "ML potential engine is not included in this build",
+        _ => "xTB engine is not included in this build",
+    })
+}
+
+/// The pinned footer below a Setup: Run with ⌘R, and why it cannot run.
+pub(super) fn run_footer<'a>(
+    id: &'static str,
+    name: String,
+    label: String,
+    run: Option<Message>,
+    blocked: Option<String>,
 ) -> Element<'a, Message> {
-    let name = name.into();
-    let label = text(name.clone()).size(12).center().width(WIDE);
-    let button = reshiki::accessibility::button(id, name.into_owned(), label)
-        .padding([7, 6])
-        .checked(active)
-        .style(control(active))
-        .width(WIDE)
-        .on_press_maybe(message);
-    match hint {
-        Some(hint) => hover_hint(button, hint, tooltip::Position::Top).into(),
-        None => button.into(),
-    }
+    let keys = super::rerun_keys();
+    column![
+        row![
+            hover_hint(
+                reshiki::accessibility::button(id, name, text(label).size(12))
+                    .padding([7, 18])
+                    .style(crate::appearance::primary)
+                    .on_press_maybe(run.filter(|_| blocked.is_none())),
+                format!("Run ({keys})"),
+                tooltip::Position::Top,
+            ),
+            line(keys, Tone::Muted),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    ]
+    .push(blocked.map(|reason| line(reason, Tone::Muted)))
+    .spacing(4)
+    .into()
 }
 
 impl App {
@@ -54,315 +103,452 @@ impl App {
         self.predict_inspector_parts().0
     }
 
-    /// The Predict page, and the xTB Path tab's Play and slider for the
+    /// The Predict page and its transport or Run controls for the
     /// inspector to pin below its scroll area.
     pub(in crate::app) fn predict_inspector_parts(
         &self,
     ) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
-        let mut pinned = None;
         let page = self.xtb.page;
-        let switch = row([
-            (Page::Nmr, "NMR", "nmr"),
-            (Page::Xtb, "Calculations", "xtb"),
+        let switch = segmented(
+            [
+                (Page::Nmr, "NMR", "nmr"),
+                (Page::Xtb, "Calculations", "xtb"),
+            ]
+            .map(|(choice, name, id)| {
+                Segment::new(
+                    format!("predict-page-{id}"),
+                    name,
+                    page == choice,
+                    Some(Message::Xtb(Action::Page(choice))),
+                )
+            }),
+            Fit::Fill,
+        );
+        let content = column![switch].spacing(12);
+        if page == Page::Nmr {
+            return (content.push(self.nmr_inspector()).into(), None);
+        }
+        // Results or Setup, never both: Run stays pinned below Setup only.
+        if self.xtb_results_mode()
+            && let Some((palette, transport)) = self.xtb_inspector_palette_parts()
+        {
+            let recovery = self
+                .xtb_selected_reaction()
+                .and_then(|arrow| self.xtb_reaction_recovery(arrow));
+            return (
+                content
+                    .push(self.xtb_results_bar())
+                    .push(recovery)
+                    .push(palette)
+                    .into(),
+                transport,
+            );
+        }
+        let (setup, footer) = if self.xtb_scheme_selection() || self.xtb_scheme_selected() {
+            (self.xtb_scheme_card(), None)
+        } else {
+            match self.xtb_selected_reaction() {
+                Some(arrow) => self.xtb_reaction_parts(arrow),
+                None => {
+                    let setup = self.xtb_setup();
+                    (self.xtb_card(&setup), self.xtb_run_footer(setup))
+                }
+            }
+        };
+        let back = self.xtb_results_available().then(|| {
+            back_link("xtb-show-results", "Back to results")
+                .on_press(Message::Xtb(Action::Setup(false)))
+        });
+        (content.push(back).push(setup).into(), footer)
+    }
+
+    /// Whether Calculations shows Results alone, Setup hidden until Edit setup.
+    pub(in crate::app) fn xtb_results_mode(&self) -> bool {
+        self.xtb.dock.inspector && !self.xtb_editing_setup() && self.xtb_results_to_show()
+    }
+
+    /// Whether the inspector dock has a result, failure or path to show.
+    /// A molecule run's or scheme's progress, a cycle's setup error and a
+    /// search the dock does not follow show in Setup instead.
+    pub(in crate::app::xtb) fn xtb_results_to_show(&self) -> bool {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let scanning = self.tab.xtb.scan.is_some();
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+        let scanning = false;
+        self.tab.xtb.palette.open
+            && self.xtb_cycle_setup_error().is_none()
+            && !self.xtb_scheme_running()
+            && !self
+                .tab
+                .xtb
+                .run
+                .as_ref()
+                .is_some_and(|run| run.ts.is_none())
+            && !(self.xtb_reaction_card_shows_live_search()
+                && !self.xtb_live_path_controls_visible())
+            && (scanning || self.xtb_palette_visible() || self.xtb_palette_has_failure())
+    }
+
+    pub(super) fn xtb_setup_key(&self) -> super::SetupKey {
+        (self.xtb_key(), self.xtb_selected_reaction())
+    }
+
+    /// Edit setup holds while its target stays selected.
+    pub(super) fn xtb_editing_setup(&self) -> bool {
+        self.tab.xtb.editing_setup == Some(self.xtb_setup_key())
+    }
+
+    /// Whether Setup offers Back to results.
+    fn xtb_results_available(&self) -> bool {
+        (self.xtb.dock.inspector && self.xtb_editing_setup() && self.xtb_results_to_show())
+            || self.xtb_can_show()
+    }
+
+    /// Edit setup and Rerun above Results, whose headline names the level.
+    fn xtb_results_bar(&self) -> Element<'_, Message> {
+        let rerun = match self.xtb_selected_reaction() {
+            _ if self.xtb_scheme_selection() || self.xtb_scheme_selected() => None,
+            Some(arrow) => Some(self.xtb_can_calculate_reaction(arrow)),
+            None => Some(
+                self.tab.xtb.run.is_none() && !self.tab.busy && self.xtb_setup().blocked.is_none(),
+            ),
+        };
+        let keys = super::rerun_keys();
+        row![
+            accessible_command("xtb-edit-setup", "Edit the calculation setup", "Edit setup")
+                .on_press(Message::Xtb(Action::Setup(true))),
         ]
-        .map(|(choice, name, id)| {
-            segment(
-                format!("predict-page-{id}"),
-                name,
-                page == choice,
-                Some(Message::Xtb(Action::Page(choice))),
-                None,
+        .push(rerun.map(|ready| {
+            hover_hint(
+                accessible_command("xtb-rerun", "Run again with this setup", "Rerun")
+                    .on_press_maybe(
+                        ready.then_some(Message::Xtb(Action::Entry(super::Entry::Rerun))),
+                    ),
+                format!("Rerun ({keys})"),
+                tooltip::Position::Top,
             )
         }))
-        .spacing(4);
-        let mut content = column![switch].spacing(12);
-        match page {
-            Page::Nmr => content = content.push(self.nmr_inspector()),
-            Page::Xtb => {
-                let calculation = if self.xtb_scheme_selection() || self.xtb_scheme_selected() {
-                    self.xtb_scheme_card()
-                } else {
-                    match self.xtb_selected_reaction() {
-                        Some(arrow) => self.xtb_reaction_card(arrow),
-                        None => self.xtb_card(),
-                    }
-                };
-                let palette = self
-                    .xtb_inspector_palette_parts()
-                    .map(|(palette, transport)| {
-                        pinned = transport;
-                        palette
-                    });
-                let actionable_scf_failure = matches!(
-                    self.tab.xtb.outcome.as_ref(),
-                    Some(Outcome::Failed(failed))
-                        if matches!(failed.failure.reason(), super::state::Failure::Scf(_))
-                            && self.xtb_can_retry(failed)
-                );
-                content = match palette {
-                    Some(palette)
-                        if self.xtb_reaction_card_shows_live_search()
-                            && !self.xtb_live_path_controls_visible() =>
-                    {
-                        content.push(calculation).push(palette)
-                    }
-                    // Keep the failed calculation's diagnosis above an older result.
-                    Some(palette)
-                        if self.xtb_cycle_setup_error().is_some()
-                            || (!actionable_scf_failure
-                                && matches!(
-                                    self.tab.xtb.outcome,
-                                    Some(super::Outcome::Failed(_))
-                                )
-                                && self.xtb_palette_has_failure()) =>
-                    {
-                        content.push(calculation).push(palette)
-                    }
-                    Some(palette) => content.push(palette).push(calculation),
-                    None => content.push(calculation),
-                };
-            }
-        }
-        (content.into(), pinned)
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
     }
 
-    /// "Show results" when the palette could show something it does not.
-    fn xtb_show_results(&self) -> Option<Element<'_, Message>> {
-        self.xtb_can_show().then(|| {
-            accessible_command("xtb-show-results", "Show the xTB results", "Show results")
-                .on_press(Message::Xtb(Action::Palette(super::palette::Action::Show)))
-                .into()
-        })
-    }
-
-    fn xtb_card(&self) -> Element<'_, Message> {
-        if let Some(reason) = super::unavailable() {
-            // Stored results stay readable in builds that cannot calculate.
-            let mut body = column![text(reason).size(12)].spacing(8);
-            if let Some(show) = self.xtb_show_results() {
-                body = body.push(show);
-            }
-            return container(body).padding(10).width(WIDE).into();
-        }
-        // A search whose minimizer is an xTB method runs with it: the card
-        // shows and checks that method.
+    /// The molecule Setup, resolved once.
+    pub(super) fn xtb_setup(&self) -> Setup<'_> {
         let card = self.xtb_card_settings();
-        let settings = &super::conformers::effective(&card, &self.xtb.conformers);
-        let fixed_method = self.xtb_method_fixed(&card, settings);
-        let run = self.tab.xtb.run.as_ref();
-        let idle = run.is_none();
+        let settings = super::conformers::effective(&card, &self.xtb.conformers);
+        let fixed_method = settings.method != card.method
+            || (settings.task == CalcTask::Conformers
+                && self.xtb.conformers.minimizer.xtb().is_some());
         let target = self.xtb_target().filter(|atoms| !atoms.is_empty());
         let first = target.as_ref().and_then(|atoms| atoms.first().copied());
         let model = self.xtb_card_model(first);
         let numbers = model.and_then(|model| model_numbers(&self.tab.doc, model));
-        let mlabel = if settings.method == XtbMethod::Mlip {
-            self.appearance
-                .mlip
-                .active_model(settings.mlip_model.as_deref())
-                .map(|m| m.name.as_str())
-                .unwrap_or(settings.method.label())
-        } else {
-            settings.method.label()
+        let (drawn, typed, _) = self.xtb_card_charge(first);
+        let mlip = (settings.method == XtbMethod::Mlip)
+            .then(|| {
+                self.appearance
+                    .mlip
+                    .active_model(settings.mlip_model.as_deref())
+            })
+            .flatten();
+        let count = numbers
+            .as_ref()
+            .map_or(target.as_ref().map_or(0, Vec::len), Vec::len);
+        let limit = settings.task.limit();
+        let state = match typed {
+            true => settings.state(drawn).unwrap_or(drawn),
+            false => drawn,
         };
-        let subtitle = match (&target, &numbers) {
+        let blocked = if first.is_none() {
+            Some(self.xtb_selection_hint().1)
+        } else if count > limit {
+            Some(if settings.task.frequencies() {
+                format!("Frequencies are limited to {limit} atoms; this molecule has {count}.")
+            } else {
+                format!("Too many atoms: {count}. The limit is {limit} atoms.")
+            })
+        } else if let Some(reason) = engine_missing(settings.method) {
+            Some(reason.into())
+        } else if settings.method == XtbMethod::Mlip && mlip.is_none() {
+            Some("Choose an installed ML potential".into())
+        } else if let Some(model) = mlip.filter(|m| !m.charge_spin_aware && state != (0, 0)) {
+            Some(format!("{} handles neutral closed shells only", model.name))
+        } else if settings.task == CalcTask::Conformers {
+            self.xtb
+                .conformers
+                .config(numbers.as_ref().map(Vec::len))
+                .err()
+        } else {
+            None
+        }
+        .or_else(|| check_electrons(&settings, drawn, typed, numbers.as_deref()).err());
+        Setup {
+            settings,
+            fixed_method,
+            target,
+            first,
+            model,
+            numbers,
+            drawn,
+            typed,
+            state,
+            mlip,
+            blocked,
+        }
+    }
+
+    fn xtb_card(&self, setup: &Setup<'_>) -> Element<'_, Message> {
+        if let Some(reason) = super::unavailable() {
+            // Stored results stay readable in builds that cannot calculate.
+            return container(text(reason).size(12))
+                .padding(10)
+                .width(WIDE)
+                .into();
+        }
+        let idle = self.tab.xtb.run.is_none();
+        let settings = &setup.settings;
+        // Progress and outcomes come first, where they are seen without scrolling.
+        let mut body = column![].spacing(10);
+        if let Some(run) = &self.tab.xtb.run {
+            body = body.push(progress(run));
+        } else if let Some(outcome) = self.xtb_outcome() {
+            body = body.push(outcome_view(self, outcome));
+        }
+        body = body
+            .push(self.xtb_task_section(settings.task, idle))
+            .push(self.xtb_level_section(setup, idle))
+            .push(self.xtb_electronic_section(setup, idle))
+            .push(self.xtb_geometry_section(setup))
+            .push((settings.task == CalcTask::Optimize).then(|| self.xtb_hold_section(setup, idle)))
+            .push((settings.task == CalcTask::Conformers).then(|| {
+                self.xtb_conformer_fields(idle, setup.numbers.as_deref(), setup.target.as_deref())
+            }))
+            .push(self.xtb_advanced_section(idle, state::electronic(settings.method)));
+        self.inspector_section(
+            Section::Xtb,
+            "Calculation",
+            self.xtb_setup_subtitle(setup),
+            true,
+            body,
+        )
+    }
+
+    /// "GFN2-xTB · C₂H₆O (9 atoms)", or before the 3D model, the drawn
+    /// heavy atoms: hydrogens are only counted once the model adds them.
+    pub(super) fn xtb_setup_subtitle(&self, setup: &Setup<'_>) -> String {
+        let settings = &setup.settings;
+        let method = state::unbroken(setup.mlip.map_or(settings.method.label(), |m| &m.name));
+        match (&setup.target, &setup.numbers) {
             (None, _) => self.xtb_selection_hint().0,
             (Some(_), Some(numbers)) => format!(
-                "{mlabel} · {} ({} atoms)",
-                state::formula(numbers),
+                "{method} · {} ({} atoms)",
+                state::display_formula(numbers),
                 numbers.len()
             ),
-            (Some(atoms), None) => format!(
-                "{mlabel} · {} atom{} drawn",
-                atoms.len(),
-                if atoms.len() == 1 { "" } else { "s" }
+            (Some(atoms), None) => {
+                let heavy = atoms
+                    .iter()
+                    .filter(|&&id| self.tab.doc.atom(id).is_some_and(|a| a.element != "H"))
+                    .count();
+                format!(
+                    "{method} · {heavy} heavy atom{}",
+                    if heavy == 1 { "" } else { "s" }
+                )
+            }
+        }
+    }
+
+    /// The task, three per row.
+    fn xtb_task_section(&self, task: CalcTask, idle: bool) -> Element<'_, Message> {
+        let tasks = track(
+            column(CalcTask::ALL.chunks(3).map(|three| {
+                row(three.iter().map(|&choice| {
+                    Segment::new(
+                        format!("xtb-task-{}", choice.label().to_lowercase()),
+                        choice.label(),
+                        task == choice,
+                        idle.then_some(Message::Xtb(Action::Task(choice))),
+                    )
+                    .view(Fit::Fill)
+                }))
+                .spacing(2)
+                .into()
+            }))
+            .spacing(2),
+            Fit::Fill,
+        );
+        column![label("Task"), tasks].spacing(6).into()
+    }
+
+    /// The drawing's Method and Solvent, once, with what the method is for;
+    /// then the ML potential's model and options.
+    fn xtb_level_section(&self, setup: &Setup<'_>, idle: bool) -> Element<'_, Message> {
+        const MLIP_SETTINGS: &str = "xtb-open-mlip-settings";
+        let settings = &setup.settings;
+        let mlip = &self.appearance.mlip;
+        let ready = mlip.ready_models();
+        let star = |id: &str| {
+            if mlip.default_model.as_deref() == Some(id) {
+                " ★"
+            } else {
+                ""
+            }
+        };
+        let solvent = settings.solvent.is_some()
+            && reshiki_xtb_jobs::method::supports_solvent(settings.method);
+        let purpose: Option<String> = match (settings.method, setup.mlip) {
+            (XtbMethod::Mlip, Some(m)) => Some(format!(
+                "{}{} · {}",
+                m.name,
+                star(&m.id),
+                if m.charge_spin_aware {
+                    "charge & spin aware"
+                } else {
+                    "neutral closed-shell only"
+                }
+            )),
+            (XtbMethod::Mlip, None) if ready.is_empty() => None,
+            (XtbMethod::Mlip, None) => Some("Selected model removed · pick another below".into()),
+            (method, _) => Some(
+                state::method_note(method, solvent)
+                    .unwrap_or(match method {
+                        XtbMethod::GXtb => "Closer to DFT energies",
+                        _ => "Default · most molecules",
+                    })
+                    .into(),
             ),
         };
-        let set = |action: Action| idle.then_some(Message::Xtb(action));
-
-        // Task and method: what the worker runs now, then what comes later.
-        // Three per row, with available tasks first.
-        let segments: Vec<Element<'_, Message>> = CalcTask::ALL
-            .map(|(task, name)| {
-                segment(
-                    format!("xtb-task-{}", name.to_lowercase()),
-                    name,
-                    settings.task == task,
-                    set(Action::Task(task)),
-                    None,
-                )
-            })
-            .into();
-        let mut segments = segments.into_iter();
-        let tasks = column(
-            std::iter::from_fn(|| {
-                let three: Vec<_> = segments.by_ref().take(3).collect();
-                (!three.is_empty()).then(|| row(three).spacing(4).into())
-            })
-            .collect::<Vec<Element<'_, Message>>>(),
-        )
-        .spacing(4);
-        let mlip_ready = self.appearance.mlip.ready_models();
-        let mlip_active = self
-            .appearance
-            .mlip
-            .active_model(settings.mlip_model.as_deref());
-        let methods = column(METHODS.map(|method| {
-            #[cfg(not(target_arch = "wasm32"))]
-            let engine_included = match method {
-                XtbMethod::Mlip => reshiki_xtb_worker::MLIP_INCLUDED,
-                _ => reshiki_xtb_worker::INCLUDED,
+        let missing = purpose.is_none();
+        let mut section = column![molecule_line(
+            Level {
+                method: settings.method,
+                solvent: settings.solvent,
+            },
+            setup
+                .fixed_method
+                .then(|| format!("Set by the {} minimizer", settings.method.label())),
+            purpose.map(|purpose| (purpose, Tone::Muted)),
+            idle && !self.tab.busy,
+        )]
+        .spacing(6)
+        .push(missing.then(|| super::level::mlip_missing_notice(MLIP_SETTINGS)));
+        if settings.method != XtbMethod::Mlip || ready.is_empty() {
+            return section.into();
+        }
+        if ready.len() >= 2 || setup.mlip.is_none() {
+            let active = setup.mlip.map(|m| m.id.as_str());
+            section = section.push(
+                row(ready.iter().map(|m| {
+                    let chosen = active == Some(m.id.as_str());
+                    reshiki::accessibility::button(
+                        format!("xtb-mlip-pick-{}", m.id),
+                        format!("Use {} for this calculation", m.name),
+                        text(format!("{}{}", m.name, star(&m.id))).size(11),
+                    )
+                    .padding([4, 8])
+                    .checked(chosen)
+                    .style(control(chosen))
+                    .on_press_maybe(
+                        idle.then(|| Message::Xtb(Action::MlipModel(Some(m.id.clone())))),
+                    )
+                    .into()
+                }))
+                .spacing(4)
+                .wrap(),
+            );
+        }
+        // A charged or open-shell molecule needs a model that handles it.
+        if setup.mlip.is_some_and(|m| !m.charge_spin_aware)
+            && setup.state != (0, 0)
+            && !ready.iter().any(|m| m.charge_spin_aware)
+        {
+            section = section.push(super::level::mlip_settings_button(MLIP_SETTINGS));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if setup.mlip.is_some() && reshiki_xtb_worker::INCLUDED {
+            let on = mlip.electronic_properties;
+            let hint = match (on, mlip.electronic_method) {
+                (false, _) => "Off: ML potential only (shared with Settings)",
+                (true, crate::appearance::MlipElectronicMethod::Gfn2Xtb) => {
+                    "Single-point GFN2-xTB at the final geometry; energies stay ML (shared with Settings)"
+                }
+                (true, crate::appearance::MlipElectronicMethod::GXtb) => {
+                    "Single-point g-xTB at the final geometry; energies stay ML (shared with Settings)"
+                }
             };
-            #[cfg(target_arch = "wasm32")]
-            let engine_included = false;
-            let (name, purpose): (Cow<'_, str>, Cow<'_, str>) = match method {
-                XtbMethod::Gfn2Xtb => ("GFN2-xTB".into(), "default · most molecules".into()),
-                XtbMethod::GXtb => ("g-xTB".into(), "closer to DFT energies".into()),
-                XtbMethod::GfnFf => ("GFN-FF".into(), "very large molecules, metals".into()),
-                XtbMethod::Mlip => match mlip_active {
-                    Some(m) => {
-                        let star = if self.appearance.mlip.default_model.as_deref()
-                            == Some(m.id.as_str())
-                        {
-                            " ★"
-                        } else {
-                            ""
-                        };
-                        let dom = if m.charge_spin_aware {
-                            "charge & spin aware"
-                        } else {
-                            "neutral closed-shell only"
-                        };
-                        (
-                            "ML potential".into(),
-                            format!("{}{star} · {dom}", m.name).into(),
-                        )
-                    }
-                    None if !mlip_ready.is_empty() => (
-                        "ML potential".into(),
-                        "selected model removed · pick another below".into(),
-                    ),
-                    None => (
-                        "ML potential".into(),
-                        "not set up · Settings → Calculations".into(),
-                    ),
-                },
-            };
-            let active = settings.method == method;
-            let disabled_reason = if !engine_included {
-                Some(if method == XtbMethod::Mlip {
-                    "ML potential engine is not included in this build"
-                } else {
-                    "xTB engine is not included in this build"
-                })
-            } else if fixed_method {
-                Some("The search's minimizer sets the method")
-            } else {
-                None
-            };
-            let button = reshiki::accessibility::button(
-                format!("xtb-method-{}", method.slug()),
-                format!("{name} — {purpose}"),
+            section = section.push(
                 column![
-                    text(name.into_owned()).size(12),
-                    line(purpose.into_owned(), Tone::Muted)
+                    accessible_checkbox(
+                        "xtb-mlip-electronic",
+                        "Orbitals, ESP and bond orders",
+                        on,
+                        idle.then_some(Message::Xtb(Action::MlipElectronic(!on))),
+                    ),
+                    line(hint, Tone::Muted),
                 ]
                 .spacing(2),
-            )
-            .padding([7, 8])
-            .checked(active)
-            .style(control(active))
-            .width(WIDE)
-            .on_press_maybe(set(Action::Method(method)).filter(|_| disabled_reason.is_none()));
-            match disabled_reason {
-                Some(hint) => hover_hint(button, hint, tooltip::Position::Top).into(),
-                None => button.into(),
-            }
-        }))
-        .spacing(4);
-        let electronic = state::electronic(settings.method);
-        let solvent_ok = reshiki_xtb_jobs::method::supports_solvent(settings.method);
+            );
+        }
+        section.into()
+    }
 
-        // Charge and spin, prefilled from the drawing, with the live check.
-        let (drawn, typed, _) = self.xtb_card_charge(first);
-        let (charge_text, unpaired_text) = if typed {
-            (settings.charge.clone(), settings.unpaired.clone())
-        } else {
-            (String::new(), String::new())
+    /// Charge and spin, prefilled from the drawing, with the live check.
+    fn xtb_electronic_section(&self, setup: &Setup<'_>, idle: bool) -> Element<'_, Message> {
+        let settings = &setup.settings;
+        let typed = |id, name, value: &str, drawn: String, on| {
+            let value = if setup.typed { value } else { "" };
+            field(id, name, &drawn, value, idle.then_some(on)).push(line(
+                if value.trim().is_empty() {
+                    "from drawing"
+                } else {
+                    "typed"
+                },
+                Tone::Muted,
+            ))
         };
-        let field = |id: &'static str,
-                     name: &'static str,
-                     value: String,
-                     drawn: String,
-                     on: fn(String) -> Action| {
-            let hint = if value.trim().is_empty() {
-                "from drawing"
-            } else {
-                "typed"
+        let check =
+            match check_electrons(settings, setup.drawn, setup.typed, setup.numbers.as_deref()) {
+                Ok(text) if setup.numbers.is_some() => line(text, Tone::Good),
+                Ok(text) => line(text, Tone::Muted),
+                Err(text) => line(text, Tone::Warning),
             };
-            column![
-                label(name),
-                reshiki::accessibility::text_input(id, name, &drawn, &value)
-                    .on_input_maybe(idle.then_some(move |value| Message::Xtb(on(value))))
-                    .on_submit_maybe(set(Action::Run))
-                    .size(12)
-                    .padding(6),
-                line(hint, Tone::Muted),
+        column![
+            row![
+                typed(
+                    "xtb-charge",
+                    "Charge",
+                    &settings.charge,
+                    setup.drawn.0.to_string(),
+                    Action::Charge as fn(String) -> Action
+                ),
+                typed(
+                    "xtb-unpaired",
+                    "Unpaired electrons",
+                    &settings.unpaired,
+                    setup.drawn.1.to_string(),
+                    Action::Unpaired
+                ),
             ]
-            .spacing(3)
-            .width(WIDE)
-        };
-        let fields = row![
-            field(
-                "xtb-charge",
-                "Charge",
-                charge_text,
-                drawn.0.to_string(),
-                Action::Charge
-            ),
-            field(
-                "xtb-unpaired",
-                "Unpaired electrons",
-                unpaired_text,
-                drawn.1.to_string(),
-                Action::Unpaired
-            ),
+            .spacing(8)
+            // A wrapped label keeps the fields on one line.
+            .align_y(Alignment::End),
+            check,
         ]
-        .spacing(8);
-        let check_line = match check_electrons(settings, drawn, typed, numbers.as_deref()) {
-            Ok(text) if numbers.is_some() => line(text, Tone::Good),
-            Ok(text) => line(text, Tone::Muted),
-            Err(text) => line(text, Tone::Warning),
-        };
+        .spacing(6)
+        .into()
+    }
 
-        // Solvent: the ALPB list, gas phase first.
-        let solvents: Vec<Solvent> = std::iter::once(Solvent(None))
-            .chain(SOLVENTS.map(|name| Solvent(Some(name))))
-            .collect();
-        let solvent = crate::appearance::pick_list(
-            solvents,
-            Some(Solvent(settings.solvent)),
-            |s: Solvent| Message::Xtb(Action::Solvent(s.0)),
-        )
-        .text_size(12)
-        .width(WIDE);
-        let solvent: Element<'_, Message> = if idle && solvent_ok {
-            solvent.into()
-        } else {
-            let shown = Solvent(settings.solvent.filter(|_| solvent_ok));
-            container(text(shown.to_string()).size(12))
-                .padding(6)
-                .into()
-        };
-
-        // A run uses the current model or prepares coordinates from the drawing.
-        let stale = first.is_some_and(|atom| {
+    /// A run uses the current model or prepares coordinates from the drawing.
+    fn xtb_geometry_section(&self, setup: &Setup<'_>) -> Element<'_, Message> {
+        let stale = setup.first.is_some_and(|atom| {
             self.tab
                 .doc
                 .models
                 .iter()
                 .any(|m| m.linked_atoms.contains(&atom))
-        }) && model.is_none();
-        let geometry = if model.is_some() {
+        });
+        let geometry = if setup.model.is_some() {
             line("Current 3D model", Tone::Muted)
         } else if stale {
             line(
@@ -375,311 +561,78 @@ impl App {
                 Tone::Muted,
             )
         };
+        column![label("Starting geometry"), geometry]
+            .spacing(6)
+            .into()
+    }
 
-        // Hold selected atoms fixed (optimization only).
-        let selected = target.as_ref().map_or(0, |atoms| {
+    /// Hold selected atoms fixed, for an optimization.
+    fn xtb_hold_section(&self, setup: &Setup<'_>, idle: bool) -> Element<'_, Message> {
+        let selected = setup.target.as_ref().map_or(0, |atoms| {
             atoms
                 .iter()
                 .filter(|id| self.tab.selected.contains(id))
                 .count()
         });
-        let optimize = settings.task == CalcTask::Optimize;
-        let fix_hint = if !optimize {
-            "Optimize only".to_owned()
-        } else if selected == 0 || self.tab.selected.is_empty() {
-            "Select atoms to hold them fixed".to_owned()
-        } else {
-            format!(
-                "{selected} atom{} selected",
-                if selected == 1 { "" } else { "s" }
-            )
+        let hint = match selected {
+            0 => "Select atoms to hold them fixed".to_owned(),
+            1 => "1 atom selected".to_owned(),
+            n => format!("{n} atoms selected"),
         };
-        let hold = column![
+        let hold = setup.settings.hold_fixed;
+        column![
             accessible_checkbox(
                 "xtb-hold-fixed",
                 "Hold selected atoms fixed",
-                settings.hold_fixed && optimize,
-                (idle && optimize).then_some(Message::Xtb(Action::HoldFixed(!settings.hold_fixed))),
+                hold,
+                idle.then_some(Message::Xtb(Action::HoldFixed(!hold))),
             ),
-            line(fix_hint, Tone::Muted),
+            line(hint, Tone::Muted),
         ]
-        .spacing(3);
-
-        // Progress and outcomes come first, where they are seen without scrolling.
-        let mut body = column![].spacing(6);
-        if let Some(run) = run {
-            body = body.push(progress(run));
-        } else if let Some(outcome) = self.xtb_outcome() {
-            body = body.push(outcome_view(self, outcome));
-        }
-        if let Some(show) = self.xtb_show_results() {
-            body = body.push(show);
-        }
-        body = body.push(column![label("Task"), tasks, label("Method"), methods,].spacing(6));
-        if settings.method == XtbMethod::Mlip {
-            let open_mlip_settings = || {
-                accessible_command(
-                    "xtb-open-mlip-settings",
-                    "Set up ML potential in Settings",
-                    "Set up ML potential…",
-                )
-                .on_press(Message::Settings(
-                    crate::app::settings_page::Action::Open(Some(
-                        crate::app::settings_page::Section::Calculations,
-                    )),
-                ))
-            };
-            if mlip_active.is_none() && mlip_ready.is_empty() {
-                body = body.push(
-                    row![
-                        line("No ML potential installed", Tone::Warning),
-                        open_mlip_settings(),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center)
-                    .wrap()
-                    .vertical_spacing(4),
-                );
-            } else {
-                if mlip_active.is_none() {
-                    body = body.push(line(
-                        "Selected model is no longer installed. Choose another model below.",
-                        Tone::Warning,
-                    ));
-                }
-                if mlip_ready.len() >= 2 || mlip_active.is_none() {
-                    let active_id = mlip_active.map(|m| m.id.as_str());
-                    let chips = row(mlip_ready.iter().map(|m| {
-                        let chosen = active_id == Some(m.id.as_str());
-                        let star = if self.appearance.mlip.default_model.as_deref()
-                            == Some(m.id.as_str())
-                        {
-                            " ★"
-                        } else {
-                            ""
-                        };
-                        reshiki::accessibility::button(
-                            format!("xtb-mlip-pick-{}", m.id),
-                            format!("Use {} for this calculation", m.name),
-                            text(format!("{}{star}", m.name)).size(11),
-                        )
-                        .padding([4, 8])
-                        .checked(chosen)
-                        .style(control(chosen))
-                        .on_press_maybe(set(Action::MlipModel(Some(m.id.clone()))))
-                        .into()
-                    }))
-                    .spacing(4)
-                    .wrap();
-                    body = body.push(chips);
-                }
-                if let Some(m) = mlip_active
-                    && !m.charge_spin_aware
-                {
-                    let (q, unp) = if typed {
-                        settings.state(drawn).unwrap_or(drawn)
-                    } else {
-                        drawn
-                    };
-                    if q != 0 || unp != 0 {
-                        let has_charge_aware = mlip_ready.iter().any(|r| r.charge_spin_aware);
-                        let msg = format!(
-                            "{} handles neutral closed shells only. Choose a charge & spin aware model.",
-                            m.name
-                        );
-                        if has_charge_aware {
-                            body = body.push(line(msg, Tone::Warning));
-                        } else {
-                            body = body.push(
-                                column![line(msg, Tone::Warning), open_mlip_settings()].spacing(4),
-                            );
-                        }
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if mlip_active.is_some() && reshiki_xtb_worker::INCLUDED {
-                    let ep_on = self.appearance.mlip.electronic_properties;
-                    let ep_hint = if !ep_on {
-                        "Off: ML potential only (shared with Settings)"
-                    } else {
-                        match self.appearance.mlip.electronic_method {
-                            crate::appearance::MlipElectronicMethod::Gfn2Xtb => {
-                                "Single-point GFN2-xTB at the final geometry; energies stay ML (shared with Settings)"
-                            }
-                            crate::appearance::MlipElectronicMethod::GXtb => {
-                                "Single-point g-xTB at the final geometry; energies stay ML (shared with Settings)"
-                            }
-                        }
-                    };
-                    body = body.push(
-                        column![
-                            accessible_checkbox(
-                                "xtb-mlip-electronic",
-                                "Orbitals, ESP and bond orders",
-                                ep_on,
-                                set(Action::MlipElectronic(!ep_on)),
-                            ),
-                            line(ep_hint, Tone::Muted),
-                        ]
-                        .spacing(2),
-                    );
-                }
-            }
-        }
-        if let Some(note) =
-            state::method_note(settings.method, settings.solvent.is_some() && solvent_ok)
-        {
-            body = body.push(line(note, Tone::Muted));
-        }
-        body = body.push(
-            column![
-                fields,
-                check_line,
-                crate::app::workspace::hover_hint(
-                    label("Solvent"),
-                    "Analytical linearized Poisson–Boltzmann solvent model (ALPB)",
-                    iced::widget::tooltip::Position::Top,
-                ),
-                solvent,
-                label("Starting geometry"),
-                geometry,
-            ]
-            .spacing(6),
-        );
-        if optimize {
-            body = body.push(hold);
-        }
-        let search = settings.task == CalcTask::Conformers;
-        if search {
-            body =
-                body.push(self.xtb_conformer_fields(idle, numbers.as_deref(), target.as_deref()));
-        }
-        if self.xtb_running() {
-            body = body.push(self.xtb_advanced_toggle());
-        }
-        if self.xtb.settings.advanced {
-            body = body.push(self.xtb_advanced_fields(idle, electronic));
-        }
-        self.inspector_section(Section::Xtb, "Calculation", subtitle, true, body)
+        .spacing(3)
+        .into()
     }
 
-    /// A search whose minimizer is an xTB method runs with it, whatever the level says.
-    fn xtb_method_fixed(&self, card: &Settings, effective: &Settings) -> bool {
-        effective.method != card.method
-            || (effective.task == CalcTask::Conformers
-                && self.xtb.conformers.minimizer.xtb().is_some())
-    }
-
-    /// Keep Run in reach while the calculation settings scroll.
-    pub(in crate::app) fn xtb_run_footer(&self) -> Option<Element<'_, Message>> {
+    /// Run with this Setup, or Cancel while it runs: pinned below the
+    /// inspector's scroll area, never while it shows Results.
+    fn xtb_run_footer(&self, setup: Setup<'_>) -> Option<Element<'_, Message>> {
         if !super::available()
             || self.inspector_tab != InspectorTab::Predict
             || self.xtb.page != Page::Xtb
-            || self.xtb_selected_reaction().is_some()
             || self.xtb_scheme_selection()
             || self.xtb_scheme_selected()
-            || self.xtb_running()
             || self.tube_bend_active()
+            || self.xtb_results_mode()
         {
             return None;
         }
-        let card = self.xtb_card_settings();
-        let settings = &super::conformers::effective(&card, &self.xtb.conformers);
-        let target = self.xtb_target().unwrap_or_default();
-        let first = target.first().copied();
-        let numbers = self
-            .xtb_card_model(first)
-            .and_then(|model| model_numbers(&self.tab.doc, model));
-        let (drawn, typed, _) = self.xtb_card_charge(first);
-        let count = numbers.as_ref().map_or(target.len(), Vec::len);
-        let limit = settings.task.limit();
-        let search_ok = settings.task != CalcTask::Conformers
-            || self
-                .xtb
-                .conformers
-                .config(numbers.as_ref().map(Vec::len))
-                .is_ok();
-        let mlip_ok = if settings.method == XtbMethod::Mlip {
-            #[cfg(not(target_arch = "wasm32"))]
-            let included = reshiki_xtb_worker::MLIP_INCLUDED;
-            #[cfg(target_arch = "wasm32")]
-            let included = false;
-            if included
-                && let Some(m) = self
-                    .appearance
-                    .mlip
-                    .active_model(settings.mlip_model.as_deref())
-            {
-                let (q, unp) = if typed {
-                    settings.state(drawn).unwrap_or(drawn)
-                } else {
-                    drawn
-                };
-                m.charge_spin_aware || (q == 0 && unp == 0)
-            } else {
-                false
-            }
-        } else {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                reshiki_xtb_worker::INCLUDED
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                false
-            }
-        };
-        let ready = first.is_some()
-            && count <= limit
-            && search_ok
-            && mlip_ok
-            && check_electrons(settings, drawn, typed, numbers.as_deref()).is_ok();
-        let keys = super::rerun_keys();
-        let mut footer = column![
-            row![
-                hover_hint(
-                    reshiki::accessibility::button(
-                        "xtb-run",
-                        "Run calculation",
-                        text("Run").size(12)
-                    )
-                    .padding([7, 18])
-                    .style(crate::appearance::primary)
-                    .on_press_maybe(ready.then_some(Message::Xtb(Action::Run))),
-                    format!("Run ({keys})"),
-                    tooltip::Position::Top,
-                ),
-                line(keys, Tone::Muted),
-                first
-                    .is_none()
-                    .then(|| line(self.xtb_selection_hint().1, Tone::Muted)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            // A search's xTB minimizer sets the method; the line shows it, fixed.
-            super::level::molecule_line(
-                super::level::Level {
-                    method: settings.method,
-                    solvent: settings.solvent,
-                },
-                self.xtb_method_fixed(&card, settings)
-                    .then(|| format!("Set by the {} minimizer", settings.method.label())),
-                !self.tab.busy,
-            ),
-            self.xtb_advanced_toggle(),
-        ]
-        .spacing(6);
-        if count > limit {
-            footer = footer.push(line(
-                if settings.task.frequencies() {
-                    format!("Frequencies are limited to {limit} atoms; this molecule has {count}.")
-                } else {
-                    format!("Too many atoms: {count}. The limit is {limit} atoms.")
-                },
-                Tone::Error,
-            ));
+        if self
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .is_some_and(|run| run.ts.is_none())
+        {
+            return Some(
+                reshiki::accessibility::button(
+                    "xtb-cancel",
+                    "Cancel calculation",
+                    text("Cancel").size(12),
+                )
+                .padding([7, 18])
+                .style(crate::appearance::secondary)
+                .on_press(Message::Xtb(Action::Cancel))
+                .into(),
+            );
         }
-        Some(footer.into())
+        let task = setup.settings.task;
+        Some(run_footer(
+            "xtb-run",
+            format!("Run calculation: {}", task.label()),
+            format!("Run · {}", task.label()),
+            (!self.xtb_running() && !self.tab.busy).then_some(Message::Xtb(Action::Run)),
+            setup.blocked,
+        ))
     }
 
     fn xtb_card_model(&self, first: Option<u64>) -> Option<&Model3d> {
@@ -718,67 +671,55 @@ impl App {
         (drawn, typed, None)
     }
 
-    fn xtb_advanced_toggle(&self) -> reshiki::accessibility::Button<'_, Message> {
-        crate::app::workspace::disclosure("xtb-level-more", "Advanced", self.xtb.settings.advanced)
-            .on_press(Message::Xtb(Action::Advanced))
-    }
-
-    fn xtb_advanced_fields(&self, idle: bool, electronic: bool) -> Element<'_, Message> {
+    /// Advanced, inside Setup right above the fields it opens.
+    fn xtb_advanced_section(&self, idle: bool, electronic: bool) -> Element<'_, Message> {
         let settings = &self.xtb.settings;
+        let toggle =
+            crate::app::workspace::disclosure("xtb-level-more", "Advanced", settings.advanced)
+                .on_press(Message::Xtb(Action::Advanced));
+        if !settings.advanced {
+            return toggle.into();
+        }
         let set = |action: Action| idle.then_some(Message::Xtb(action));
-        let convergence = row([(false, "Normal"), (true, "Tight")].map(|(tight, name)| {
-            segment(
-                format!("xtb-convergence-{}", name.to_lowercase()),
-                name,
-                settings.tight == tight,
-                set(Action::Tight(tight)),
-                None,
-            )
-        }))
-        .spacing(4);
+        let convergence = segmented(
+            [(false, "Normal"), (true, "Tight")].map(|(tight, name)| {
+                Segment::new(
+                    format!("xtb-convergence-{}", name.to_lowercase()),
+                    name,
+                    settings.tight == tight,
+                    set(Action::Tight(tight)),
+                )
+            }),
+            Fit::Fill,
+        );
         let auto = Settings::default().threads();
-        let threads = row([
-            (0, format!("Auto ({auto})")),
-            (1, "1".into()),
-            (2, "2".into()),
-            (4, "4".into()),
-        ]
-        .map(|(count, name)| {
-            let active = settings.threads == count;
-            accessible_command(
-                format!("xtb-threads-{count}"),
-                format!("{name} threads"),
-                name,
-            )
-            .checked(active)
-            .style(control(active))
-            .width(WIDE)
-            .on_press_maybe(set(Action::Threads(count)))
-            .into()
-        }))
-        .spacing(4);
+        let threads = segmented(
+            [
+                (0, format!("Auto ({auto})")),
+                (1, "1".into()),
+                (2, "2".into()),
+                (4, "4".into()),
+            ]
+            .map(|(count, name)| {
+                Segment::new(
+                    format!("xtb-threads-{count}"),
+                    name.clone(),
+                    settings.threads == count,
+                    set(Action::Threads(count)),
+                )
+                .name(format!("{name} threads"))
+            }),
+            Fit::Fill,
+        );
         // SCF fields: empty is the method's default, shown greyed.
         let scf_idle = idle && electronic;
-        let default_kelvin = if self.xtb_level().method == reshiki::qcdata::XtbMethod::GXtb {
+        let default_kelvin = if self.xtb_level().method == XtbMethod::GXtb {
             "0"
         } else {
             "300"
         };
-        let field = |id: &'static str,
-                     name: &'static str,
-                     default: &'static str,
-                     value: &str,
-                     on: fn(String) -> Action| {
-            column![
-                label(name),
-                reshiki::accessibility::text_input(id, name, default, value)
-                    .on_input_maybe(scf_idle.then_some(move |value| Message::Xtb(on(value))))
-                    .on_submit_maybe(scf_idle.then_some(Message::Xtb(Action::Run)))
-                    .size(12)
-                    .padding(6),
-            ]
-            .spacing(3)
-            .width(WIDE)
+        let field = |id, name, default, value, on: fn(String) -> Action| {
+            field(id, name, default, value, scf_idle.then_some(on))
         };
         let scf = row![
             field(
@@ -803,19 +744,23 @@ impl App {
                 Action::Iterations
             ),
         ]
-        .spacing(8);
-        let mut advanced = column![scf].spacing(6);
-        if !electronic {
-            advanced = advanced.push(line("No SCF settings with GFN-FF.", Tone::Muted));
-        } else if let Err(reason) = settings.scf() {
-            advanced = advanced.push(line(reason, Tone::Warning));
-        }
-        advanced
+        .spacing(8)
+        .align_y(Alignment::End);
+        let scf_note = if !electronic {
+            Some(line("No SCF settings with GFN-FF.", Tone::Muted))
+        } else {
+            settings
+                .scf()
+                .err()
+                .map(|reason| line(reason, Tone::Warning))
+        };
+        column![toggle, scf]
+            .push(scf_note)
             .push(accessible_checkbox(
                 "xtb-conventions",
                 "xtb 6.8 compatible",
                 settings.xtb68,
-                idle.then_some(Message::Xtb(Action::Xtb68(!settings.xtb68))),
+                set(Action::Xtb68(!settings.xtb68)),
             ))
             .push(line(
                 "Numerical conventions of xtb 6.8 instead of axtb's; recorded with the result.",
@@ -825,8 +770,29 @@ impl App {
             .push(threads)
             .push(label("Optimizer convergence"))
             .push(convergence)
+            .spacing(6)
             .into()
     }
+}
+
+/// A captioned text field; Return runs. No `on` leaves it read-only.
+fn field<'a>(
+    id: &'static str,
+    name: &'static str,
+    placeholder: &str,
+    value: &str,
+    on: Option<fn(String) -> Action>,
+) -> iced::widget::Column<'a, Message> {
+    column![
+        label(name),
+        reshiki::accessibility::text_input(id, name, placeholder, value)
+            .on_input_maybe(on.map(|on| move |value| Message::Xtb(on(value))))
+            .on_submit_maybe(on.map(|_| Message::Xtb(Action::Run)))
+            .size(12)
+            .padding(6),
+    ]
+    .spacing(3)
+    .width(WIDE)
 }
 
 fn check_electrons(
@@ -841,16 +807,6 @@ fn check_electrons(
     };
     let protons = numbers.iter().map(|&z| u32::from(z)).sum();
     state::electrons(protons, config.charge, config.unpaired)
-}
-
-/// A solvent choice for the pick list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Solvent(Option<&'static str>);
-
-impl std::fmt::Display for Solvent {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0.unwrap_or("None (gas phase)"))
-    }
 }
 
 /// The atomic numbers of a model's atoms then its added hydrogens, as a
@@ -876,60 +832,43 @@ pub(super) fn model_numbers(
         .collect()
 }
 
-/// The progress row: text, |ΔE| curve, Cancel and a thin bar.
+/// The progress: text, the |ΔE| curve and a thin bar. Cancel is pinned
+/// below, in Run's place.
 fn progress(run: &super::Run) -> Element<'_, Message> {
-    let cancel =
-        reshiki::accessibility::button("xtb-cancel", "Cancel calculation", text("Cancel").size(12))
-            .padding([6, 12])
-            .style(crate::appearance::secondary)
-            .on_press(Message::Xtb(Action::Cancel));
-    let text_line = line(
-        run.launch.as_ref().map_or_else(
-            || {
-                if run.model_stage.is_some() {
-                    run.status()
-                } else {
-                    "Making the 3D model first (MMFF94s)".into()
-                }
-            },
-            |_| match &run.search {
-                Some(live) => live.line(run.seconds()),
-                None => run
-                    .progress
-                    .line_for(run.config.task, &run.engine_label, run.seconds()),
-            },
-        ),
-        Tone::Muted,
-    );
-    let mut rows = column![text_line].spacing(6);
+    let status = match (&run.launch, &run.search) {
+        (None, _) if run.model_stage.is_some() => run.status(),
+        (None, _) => "Making the 3D model first (MMFF94s)".into(),
+        (Some(_), Some(live)) => live.line(run.seconds()),
+        (Some(_), None) => run
+            .progress
+            .line_for(run.config.task, &run.engine_label, run.seconds()),
+    };
     let optimizing = run.config.task.optimizes() && run.launch.is_some() && !run.progress.hessian;
-    let mut controls = row![].spacing(8).align_y(Alignment::Center);
-    if optimizing {
-        controls = controls.push(
+    column![line(status, Tone::Muted)]
+        .push(optimizing.then(|| {
             canvas(Spark {
                 deltas: run.progress.deltas().map(f64::abs).collect(),
                 threshold: if run.config.tight { 1e-6 } else { 5e-6 },
             })
             .width(170)
-            .height(46),
-        );
-    }
-    controls = controls.push(Space::new().width(Length::Fill)).push(cancel);
-    rows = rows.push(controls);
-    if let Some(live) = run.search.as_ref().filter(|_| run.launch.is_some()) {
+            .height(46)
+        }))
         // Embedding has no count yet: the bar waits at the start.
-        rows = rows.push(progress_bar(0.0..=1.0, live.fraction().unwrap_or(0.)).girth(3));
-    }
-    if optimizing {
-        rows = rows.push(
+        .push(
+            run.search
+                .as_ref()
+                .filter(|_| run.launch.is_some())
+                .map(|live| progress_bar(0.0..=1.0, live.fraction().unwrap_or(0.)).girth(3)),
+        )
+        .push(optimizing.then(|| {
             progress_bar(
                 0.0..=reshiki_optimize_steps() as f32,
                 run.progress.step() as f32,
             )
-            .girth(3),
-        );
-    }
-    rows.into()
+            .girth(3)
+        }))
+        .spacing(6)
+        .into()
 }
 
 /// The optimizer's step limit, which the bar counts against.

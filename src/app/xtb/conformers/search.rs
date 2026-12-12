@@ -44,6 +44,8 @@ impl App {
                     self.xtb_reshow_conformer();
                 }
             }
+            Action::ExportFormat(format) => self.tab.xtb.palette.ensemble.export = format,
+            Action::Details(open) => self.tab.xtb.palette.ensemble.details = open,
             Action::Export(format) => return self.xtb_export_conformers(format),
         }
         Task::none()
@@ -247,7 +249,7 @@ impl App {
         };
         run.label = format!(
             "xTB · conformers · {}",
-            state::formula(&launch.frame.numbers)
+            state::display_formula(&launch.frame.numbers)
         );
         run.launch = Some(launch);
         run.revision = (epoch, revision);

@@ -18,7 +18,7 @@ impl App {
         }
         // A stale Properties action cannot commit the current inline text draft.
         if let Message::IrFigure(
-            super::ir_figure::Action::Apply(target) | super::ir_figure::Action::Edit(target, _),
+            super::ir_figure::Action::Draft(target, ..) | super::ir_figure::Action::Edit(target, _),
         ) = &message
             && self.current_ir_figure(*target).is_none()
         {

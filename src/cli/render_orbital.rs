@@ -47,7 +47,7 @@ pub(super) fn run(
     let (mut doc, result, near_degenerate) = match command.input {
         OrbitalInput::Native { file, result } => (native(&file)?, result, false),
         OrbitalInput::Xyz(calc) => {
-            let (doc, near_degenerate) = calculate(calc, err)?;
+            let (doc, near_degenerate) = calculate(*calc, err)?;
             (doc, Some(0), near_degenerate)
         }
     };

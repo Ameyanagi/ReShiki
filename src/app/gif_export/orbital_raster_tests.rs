@@ -4,16 +4,19 @@ use reshiki::graphics::PathOrbital;
 
 fn fixture(count: usize) -> (Source, Vec<OrbitalPanel>) {
     let (mut app, _, _) = orbital_diagram::tests::surface_app();
-    let _ = app.update(animation::send(animation::Action::Place));
+    let _ = app.update(animation::Action::Place.into());
     let id = app.selected_path_animation().unwrap().0.id;
     let mut panels = Vec::new();
     for i in 0..count {
-        let _ = app.update(animation::send(animation::Action::Edit(
-            id,
-            animation::Edit::Orbital(Some(PathOrbital::Canonical(
-                orbital_diagram::tests::HOMO + i,
-            ))),
-        )));
+        let _ = app.update(
+            animation::Action::Edit(
+                id,
+                animation::Edit::Orbital(Some(PathOrbital::Canonical(
+                    orbital_diagram::tests::HOMO + i,
+                ))),
+            )
+            .into(),
+        );
         let Motion::Path(path) = app.placed_export_source(id).unwrap().motion else {
             panic!("expected saved path")
         };

@@ -543,3 +543,45 @@ fn merged_cluster_sizes_cannot_overflow() {
         .collect();
     assert!(rank(&pair_topology(), candidates, &settings()).is_err());
 }
+
+/// The n-butane carbon chain at C1–C2–C3–C4 dihedral `degrees`: 1.53 Å
+/// bonds and 112° angles.
+fn butane(degrees: f64) -> Vec<[f64; 3]> {
+    let (bond, angle) = (1.53_f64, 112_f64.to_radians());
+    let (sin, cos) = (angle.sin(), angle.cos());
+    let dihedral = degrees.to_radians();
+    let c3 = [bond - bond * cos, bond * sin, 0.0];
+    // C4 in the frame of the C2→C3 bond, turned about it by the dihedral.
+    let axis = [-cos, sin, 0.0];
+    let normal = [0.0, 0.0, 1.0];
+    let across = [sin, cos, 0.0];
+    let local = [
+        -bond * cos,
+        bond * sin * dihedral.cos(),
+        bond * sin * dihedral.sin(),
+    ];
+    let c4 = std::array::from_fn(|k| {
+        c3[k] + local[0] * axis[k] + local[1] * across[k] + local[2] * normal[k]
+    });
+    vec![[0.0; 3], [bond, 0.0, 0.0], c3, c4]
+}
+
+#[test]
+fn fine_diversity_keeps_butane_anti_and_gauche_apart_where_normal_merges_them() {
+    let topology = Topology::new(vec![6; 4], vec![[0, 1], [1, 2], [2, 3]]).unwrap();
+    let (anti, gauche) = (butane(180.), butane(60.));
+    let distance = rmsd(&topology, &topology.automorphisms(128), &anti, &gauche).unwrap();
+    assert!((0.5..0.75).contains(&distance), "{distance} Å");
+    let starts = [anti, gauche].map(|positions| Start {
+        positions,
+        energy_hartree: -1.0,
+    });
+    for (diversity, clusters) in [(Diversity::Fine, 2), (Diversity::Normal, 1)] {
+        let settings = Settings {
+            diversity,
+            ..settings()
+        };
+        let result = cluster(&topology, &starts, &settings).unwrap();
+        assert_eq!(result.clusters.len(), clusters, "{diversity:?}");
+    }
+}

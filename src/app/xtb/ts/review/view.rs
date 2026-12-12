@@ -1,25 +1,24 @@
 //! Review both reaction sides while keeping uncommon calculation settings folded.
-use super::{
-    Action, ENDPOINT_WARNING, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, send, species,
-};
+use super::{Action, ENDPOINT_WARNING, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, species};
 
 /// Beside an enabled scan button.
 const SCAN_HINT: &str = "Orbital symmetry along a rigid approach · no barrier";
-use crate::app::help::{Placement, modal};
+use crate::app::help::{Placement, modal, no_modal};
+use crate::app::widgets::dialog_actions;
 use crate::app::workspace::accessible_command;
 use crate::app::xtb::level::{self, Use};
 use crate::app::{App, Message};
-use iced::widget::{Space, column, container, row, scrollable, text};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use reshiki::qcdata::{MAX_TS_IMAGES, XtbMethod};
 use reshiki::reactions::review::{DEFAULT_PATH_POINTS, MIN_PATH_POINTS};
 
 fn pin(atom: u64) -> Message {
-    send(Action::Pin(atom))
+    Action::Pin(atom).into()
 }
 
 fn pin_hydrogen(donor: Option<u64>) -> Message {
-    send(Action::PinHydrogen(donor))
+    Action::PinHydrogen(donor).into()
 }
 
 impl App {
@@ -31,15 +30,14 @@ impl App {
             let content = column![
                 text(warning.title).size(21),
                 line(ENDPOINT_WARNING, Tone::Warning),
-                row![
+                dialog_actions(
+                    [],
                     accessible_command("ts.review.cancel", "Cancel", "Cancel")
-                        .on_press(send(Action::Cancel)),
-                    Space::new().width(Length::Fill),
+                        .on_press(Action::Cancel.into()),
                     accessible_command("ts.review.accept", "Continue", "Continue")
                         .style(crate::appearance::primary)
-                        .on_press(send(Action::Accept)),
-                ]
-                .spacing(8),
+                        .on_press(Action::Accept.into()),
+                ),
             ]
             .spacing(12);
             return modal(
@@ -48,24 +46,23 @@ impl App {
                 510.,
                 260.,
                 Placement::Fit,
-                send(Action::Cancel),
+                Action::Cancel.into(),
             );
         }
         let Some(dialog) = &self.tab.xtb.ts_review else {
-            return base;
+            return no_modal(base);
         };
         if !dialog.visible() {
-            return base;
+            return no_modal(base);
         }
         let current = dialog.at == self.review_stamp();
-        let mut content = column![
-            text(match &dialog.scheme {
-                Some((index, _)) => format!("Step {} · {}", index + 1, dialog.heading()),
-                None => dialog.heading().to_owned(),
-            })
-            .size(21),
-        ]
-        .spacing(12);
+        // The heading stays above the scrolling review.
+        let heading = text(match &dialog.scheme {
+            Some((index, _)) => format!("Step {} · {}", index + 1, dialog.heading()),
+            None => dialog.heading().to_owned(),
+        })
+        .size(21);
+        let mut content = column![].spacing(12);
         if dialog.endpoint_warning {
             content = content.push(line(ENDPOINT_WARNING, Tone::Warning));
         }
@@ -135,7 +132,7 @@ impl App {
                             label.as_str(),
                         )
                         .on_press_maybe(
-                            pinnable.then(|| send(Action::PinTransfer(*donor, *acceptor))),
+                            pinnable.then(|| Action::PinTransfer(*donor, *acceptor).into()),
                         ),
                     );
                 }
@@ -155,7 +152,7 @@ impl App {
                             format!("{label} ×"),
                         )
                         .style(iced::widget::button::text)
-                        .on_press_maybe(pinnable.then(|| send(Action::UnpinHydrogen(index)))),
+                        .on_press_maybe(pinnable.then(|| Action::UnpinHydrogen(index).into())),
                     );
                 }
                 picture = picture.push(pinned);
@@ -166,9 +163,9 @@ impl App {
                         row![
                             container(line(question, Tone::Error)).width(Length::Fill),
                             accessible_command("ts.review.replace-imported", "Replace", "Replace")
-                                .on_press(send(Action::ReplaceImported)),
+                                .on_press(Action::ReplaceImported.into()),
                             accessible_command("ts.review.keep-imported", "Cancel pin", "Cancel")
-                                .on_press(send(Action::KeepImported)),
+                                .on_press(Action::KeepImported.into()),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
@@ -237,14 +234,13 @@ impl App {
         content = content.push(
             row![
                 container(line(dialog.state_summary(), Tone::Muted)).width(Length::Fill),
-                text("·").size(11),
                 accessible_command(
                     "ts.review.state",
                     "Edit charges and unpaired electrons",
                     if dialog.edit_species { "Done" } else { "Edit" },
                 )
                 .checked(dialog.edit_species)
-                .on_press_maybe(dialog.scheme.is_none().then(|| send(Action::EditSpecies))),
+                .on_press_maybe(dialog.scheme.is_none().then(|| Action::EditSpecies.into())),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -265,7 +261,7 @@ impl App {
                             .size(13)
                             .padding(5)
                             .width(94)
-                            .on_input(move |value| send(action(index, value)))
+                            .on_input(move |value| action(index, value).into())
                         ]
                         .spacing(3)
                     };
@@ -289,7 +285,7 @@ impl App {
                     "Advanced",
                     dialog.advanced,
                 )
-                .on_press(send(Action::Advanced)),
+                .on_press(Action::Advanced.into()),
             );
             if dialog.advanced {
                 content = content.push(
@@ -305,7 +301,7 @@ impl App {
                         .size(13)
                         .padding(5)
                         .width(94)
-                        .on_input(|value| send(Action::PathPoints(value))),
+                        .on_input(|value| Action::PathPoints(value).into()),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -319,11 +315,8 @@ impl App {
             content = content.push(line(free_energy, Tone::Muted));
         }
         if dialog.mode == Mode::Energy {
-            if let Some(reason) = barrier_refusal {
-                content = content.push(line(
-                    format!("Barrier not available: {reason}"),
-                    Tone::Muted,
-                ));
+            if let Some(refusal) = barrier_refusal {
+                content = content.push(line(refusal.to_string(), Tone::Muted));
             } else if let Mapping::Failed(reason) = &dialog.mapping {
                 content = content.push(line(reason, Tone::Muted));
             } else if let Err(reason) = &dialog.changes
@@ -384,7 +377,7 @@ impl App {
                 "Skip barrier for this step",
                 "Skip barrier for this step",
             )
-            .on_press_maybe(current.then(|| send(Action::SkipBarrier)))
+            .on_press_maybe(current.then(|| Action::SkipBarrier.into()))
         } else {
             accessible_command(
                 "ts.review.edit",
@@ -398,22 +391,19 @@ impl App {
             .style(iced::widget::button::text)
             .on_press_maybe(
                 (current && !matches!(dialog.mapping, Mapping::Finding))
-                    .then(|| send(Action::EditMap)),
+                    .then(|| Action::EditMap.into()),
             )
         };
         // The actions stay below the scrolling review, so Run is always
         // in view however long the review grows.
-        let edit_row = row![
-            edit,
-            Space::new().width(Length::Fill),
+        let footer = dialog_actions(
+            [edit.into()],
             accessible_command("ts.review.cancel", "Cancel", "Cancel")
-                .on_press(send(Action::Cancel)),
-        ]
-        .spacing(8);
-        let accept = accessible_command("ts.review.accept", run.clone(), run)
-            .width(Length::Fill)
-            .style(crate::appearance::primary)
-            .on_press_maybe(valid.is_ok().then(|| send(Action::Accept)));
+                .on_press(Action::Cancel.into()),
+            accessible_command("ts.review.accept", run.clone(), run)
+                .style(crate::appearance::primary)
+                .on_press_maybe(valid.is_ok().then(|| Action::Accept.into())),
+        );
         // The second action: an orbital-symmetry scan of the same map.
         let scan = dialog.scan_ready().map(|ready| {
             let level = self.xtb_level();
@@ -436,7 +426,7 @@ impl App {
                 label,
             )
             .style(crate::appearance::secondary)
-            .on_press_maybe(ready.is_ok().then(|| send(Action::Scan)));
+            .on_press_maybe(ready.is_ok().then(|| Action::Scan.into()));
             let mut actions = row![button].spacing(8).align_y(Alignment::Center);
             actions = actions.push(
                 container(line(
@@ -447,20 +437,30 @@ impl App {
             );
             actions
         });
-        let mut actions = column![scrollable(content).height(Length::Fill), edit_row].spacing(12);
+        let mut actions = column![
+            heading,
+            crate::app::widgets::padded_scrollable(content).height(Length::Fill),
+        ]
+        .spacing(12);
+        // The level was chosen in Setup: named here, with its menus only
+        // when it cannot run this task.
         if let Some(level) = level {
-            let mut block = column![level::block(
-                level,
-                task,
-                self.tab.xtb.run.is_none() && !self.tab.busy,
-                Some(self.mlip_level_summary()),
-            )]
-            .spacing(4);
-            // The card's own estimate, for the default method only.
-            if task == Use::Barrier && level.method == XtbMethod::Gfn2Xtb {
-                block = block.push(line("About 5–10 s for small molecules", Tone::Muted));
-            }
-            actions = actions.push(block);
+            actions = actions.push(if task.refusal(level.method).is_some() {
+                level::block(
+                    level,
+                    task,
+                    self.tab.xtb.run.is_none() && !self.tab.busy,
+                    Some(self.mlip_level_summary()),
+                )
+            } else {
+                // The card's own estimate, for the default method only.
+                let estimate = if task == Use::Barrier && level.method == XtbMethod::Gfn2Xtb {
+                    " · about 5–10 s for small molecules"
+                } else {
+                    ""
+                };
+                line(format!("Level: {}{estimate}", level.label()), Tone::Muted)
+            });
         }
         if let Some(scan) = scan {
             actions = actions.push(scan);
@@ -470,11 +470,11 @@ impl App {
             // A fixed height, at most the window's, leaves the review the
             // space the actions do not use. A sheet that fits its content
             // would let the review take that space first.
-            actions.push(accept).into(),
+            actions.push(footer).into(),
             720.,
             700.,
             Placement::Center,
-            send(Action::Cancel),
+            Action::Cancel.into(),
         )
     }
 }

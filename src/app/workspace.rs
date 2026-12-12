@@ -53,6 +53,10 @@ impl App {
         }
         self.tab.keyboard_drawing.marker_point(&self.tab.doc)?;
         Some(match self.tab.keyboard_drawing.target() {
+            // A selected arrow or figure, not the blank spot under the marker.
+            Target::Blank(_) if !self.tab.selected.is_empty() && !self.selection_has_atoms() => {
+                self.selection_summary()
+            }
             Target::Blank(_) => "Empty position".into(),
             Target::Atom(id) => self.tab.doc.atom(id).map_or_else(
                 || "Empty position".into(),
@@ -60,6 +64,10 @@ impl App {
             ),
             Target::Bond(a, b) => format!("Bond {a}–{b}"),
         })
+    }
+
+    fn selection_has_atoms(&self) -> bool {
+        (self.tab.selected.iter()).any(|id| self.tab.doc.atom(*id).is_some())
     }
 
     pub(super) fn selection_summary(&self) -> String {
@@ -160,7 +168,8 @@ impl App {
                 } else if self.tab.doc.annotations.iter().any(|text| text.id == *id) {
                     parts.push("Text".into());
                 } else if self.tab.doc.arrows.iter().any(|arrow| arrow.id == *id) {
-                    parts.push("Arrow".into());
+                    let reaction = self.tab.doc.reactions.iter().any(|r| r.arrow == *id);
+                    parts.push(if reaction { "Reaction arrow" } else { "Arrow" }.into());
                 } else {
                     parts.push("1 other".into());
                 }
@@ -1313,8 +1322,11 @@ impl App {
                     enabled: true,
                 });
             }
-            commands.extend(self.selected_join_commands());
-            commands.extend(self.selected_attach_commands());
+            // Joining and attaching need atoms; an arrow or a figure has none.
+            if self.selection_has_atoms() {
+                commands.extend(self.selected_join_commands());
+                commands.extend(self.selected_attach_commands());
+            }
             commands.extend(self.path_head_commands());
             commands.push(RowCommand {
                 label: "Group",
@@ -1601,9 +1613,10 @@ impl App {
                     context_width
                 };
                 let style_width = (size.width - context_width).clamp(0., 590.);
+                // Scrolls sideways when narrow, without a bar under the fields.
                 let typography = scrollable(self.style_bar())
                     .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new().width(3).scroller_width(3),
+                        scrollable::Scrollbar::hidden(),
                     ))
                     .width(Length::Fill);
                 row![
@@ -2521,12 +2534,11 @@ impl App {
             // The 3D preview is modal: Tab cycles its controls, Cancel and Apply last.
             return self.inspector_frame(reshiki::accessibility::focus_scope(content));
         }
-        // The xTB Path tab's Play and slider stay in view however far it scrolls.
+        // Keep Run or the path transport visible below the scrolling body.
         if let Some(transport) = pinned {
-            content = content.push(container(transport).padding([8, 16]));
-        }
-        if let Some(footer) = self.xtb_run_footer() {
-            content = content.push(container(footer).padding([10, 16]));
+            content = content
+                .push(hairline())
+                .push(container(transport).padding([8, 16]));
         }
         self.inspector_frame(content)
     }
@@ -2611,7 +2623,7 @@ impl App {
             }
             body = body
                 .push(
-                    search.push(
+                    search.extend(self.add_from_calculations()).push(
                         crate::appearance::pick_list(
                             [Filter::All, Filter::Mine, Filter::Favorites],
                             Some(state.filter),
@@ -4353,14 +4365,16 @@ pub(super) fn divider() -> Element<'static, Message> {
     .into()
 }
 pub(super) fn horizontal_line() -> Element<'static, Message> {
-    container(
-        container(Space::new().height(1).width(Length::Fill)).style(|theme| container::Style {
+    container(hairline()).padding([7, 0]).into()
+}
+/// A 1 px rule across the panel in its border color.
+pub(super) fn hairline() -> Element<'static, Message> {
+    container(Space::new().height(1).width(Length::Fill))
+        .style(|theme| container::Style {
             background: Some(crate::appearance::panel_colors(theme).border.into()),
             ..Default::default()
-        }),
-    )
-    .padding([7, 0])
-    .into()
+        })
+        .into()
 }
 /// Theme colors belong on the tile; symbols retain strong interface contrast.
 /// Use the interface's palette lightness when canvas and chrome modes differ.
@@ -4461,8 +4475,9 @@ pub(in crate::app) fn segment(selected: bool) -> impl Fn(&Theme, button::Status)
         };
         button::Style {
             background: background.map(Into::into),
+            // An unchosen disabled option fades below the muted enabled ones.
             text_color: if status == button::Status::Disabled {
-                background.map_or(colors.disabled, |surface| {
+                background.map_or(colors.disabled.scale_alpha(0.55), |surface| {
                     crate::appearance::readable(colors.disabled, &[surface], 3.)
                 })
             } else if selected {

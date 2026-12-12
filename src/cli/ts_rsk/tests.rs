@@ -243,7 +243,10 @@ fn failed_automatic_mapping_allows_an_energy_run() {
     };
     let (_, reviewed) = review_arrow(&doc, &reaction, &command, &mut |_| {}).unwrap();
     assert!(reviewed.search.is_none());
-    assert_eq!(reviewed.barrier_refusal.as_deref(), Some(reason.as_str()));
+    assert_eq!(
+        reviewed.barrier_refusal.as_ref().map(|r| r.reason()),
+        Some(reason.as_str())
+    );
 }
 
 #[tokio::test]

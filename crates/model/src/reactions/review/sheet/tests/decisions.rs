@@ -90,7 +90,10 @@ fn the_barrier_note_explains_energy_fallback_on_open() {
         let sheet = sheet_for(&doc, arrow, true, false);
         assert_eq!(sheet.mode, Mode::Energy);
         // Nitro reduction also has a shape error. The elementary-steps note wins.
-        assert_eq!(sheet.barrier_refusal().as_deref(), Some(note));
+        assert_eq!(
+            sheet.barrier_refusal().as_ref().map(BarrierRefusal::reason),
+            Some(note)
+        );
         assert!(
             sheet
                 .reviewed(false, DEFAULT_PATH_POINTS, PinEdit::Ready)
@@ -119,7 +122,10 @@ fn an_inferred_hydrogenation_falls_back_after_automatic_mapping() {
         .reviewed_launch(false, DEFAULT_PATH_POINTS, PinEdit::Ready, false, false)
         .unwrap();
     assert!(run.search.is_none());
-    assert_eq!(run.barrier_refusal.as_deref(), Some(CATALYST_NOTE));
+    assert_eq!(
+        run.barrier_refusal.as_ref().map(BarrierRefusal::reason),
+        Some(CATALYST_NOTE)
+    );
 }
 
 #[test]
@@ -144,7 +150,13 @@ fn an_oversize_barrier_reports_the_plan_error() {
         }];
     }
     let sheet = sheet_for(&doc, arrow, true, false);
-    assert!(sheet.barrier_refusal().unwrap().contains("up to 120 atoms"));
+    assert!(
+        sheet
+            .barrier_refusal()
+            .unwrap()
+            .reason()
+            .contains("up to 120 atoms")
+    );
 }
 
 #[test]
@@ -168,7 +180,10 @@ fn a_failed_worker_proposal_keeps_its_reason() {
                 .unwrap();
             assert!(run.search.is_none());
             // The worker failure wins over the original unmapped-plan error.
-            assert_eq!(run.barrier_refusal.as_deref(), Some(reason));
+            assert_eq!(
+                run.barrier_refusal.as_ref().map(BarrierRefusal::reason),
+                Some(reason)
+            );
         } else {
             assert_eq!(sheet.mode, Mode::TransitionState);
             assert_eq!(
@@ -320,5 +335,8 @@ fn headless_calculate_explains_the_hydrogenation_barrier() {
     let (doc, arrow) = hydrogenation(true, Some("H₂"), false);
     let (_, run) = accept(review(&doc, arrow, Choices::default())).unwrap();
     assert!(run.search.is_none());
-    assert_eq!(run.barrier_refusal.as_deref(), Some(CATALYST_NOTE));
+    assert_eq!(
+        run.barrier_refusal.as_ref().map(BarrierRefusal::reason),
+        Some(CATALYST_NOTE)
+    );
 }

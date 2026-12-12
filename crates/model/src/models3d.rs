@@ -307,6 +307,12 @@ pub struct Model3d {
     /// Small copies of the model under it, each with one captioned orbital.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<surface::Panel>,
+    /// Whether orbital/cube panel captions under the model are shown.
+    #[serde(
+        default = "default_panel_labels",
+        skip_serializing_if = "is_panel_labels"
+    )]
+    pub show_panel_labels: bool,
     pub force_field: ForceField,
     #[serde(default, skip_serializing_if = "is_original")]
     pub layout: Layout,
@@ -332,6 +338,12 @@ pub struct Model3d {
 }
 fn one_cell() -> [u8; 3] {
     [1; 3]
+}
+fn default_panel_labels() -> bool {
+    true
+}
+fn is_panel_labels(v: &bool) -> bool {
+    *v
 }
 fn is_fifty(probability: &Probability) -> bool {
     *probability == Probability::default()
@@ -783,6 +795,7 @@ impl Model3d {
             surface: None,
             volume: None,
             panels: vec![],
+            show_panel_labels: true,
             force_field,
             layout: Layout::Original,
             drawn: None,
@@ -1635,7 +1648,9 @@ pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Poin
     for (small, caption) in panels(doc, model) {
         let boxes = [
             frame(doc, &small),
-            Some(crate::scene::bounds(std::slice::from_ref(&caption))),
+            model
+                .show_panel_labels
+                .then(|| crate::scene::bounds(std::slice::from_ref(&caption))),
         ];
         for (a, b) in boxes.into_iter().flatten() {
             lo = Point::new(lo.x.min(a.x), lo.y.min(a.y));
@@ -3346,7 +3361,9 @@ pub fn primitives(doc: &Document) -> Vec<Primitive> {
         push_model(doc, model, &mut out);
         for (panel, caption) in panels(doc, model) {
             push_model(doc, &panel, &mut out);
-            out.push(caption);
+            if model.show_panel_labels {
+                out.push(caption);
+            }
         }
     }
     out
@@ -3354,6 +3371,8 @@ pub fn primitives(doc: &Document) -> Vec<Primitive> {
 
 /// Share of the model's frame side each panel takes.
 const PANEL_SCALE: f32 = 0.55;
+/// Panels side by side before the next row starts.
+const PANELS_PER_ROW: usize = 4;
 
 /// The small copy of `model` that draws one panel's `figure`, at the model's
 /// own offset; its view signature is the one the panel's snapshot keeps.
@@ -3384,6 +3403,12 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     let cubes = model.volume.iter().flat_map(|volume| {
         volume.panels.iter().filter_map(|panel| {
             let label = volume.field_label(panel.placement.field)?;
+            // An ESP-mapped density is named for what its colours show.
+            let label = if panel.placement.esp.is_some() {
+                "ESP"
+            } else {
+                label
+            };
             Some((cube_panel_model(model, panel), label))
         })
     });
@@ -3408,36 +3433,44 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     let side = (hi.x - lo.x) * PANEL_SCALE;
     let gap = side * 0.15;
     let size = (model.size / 22.).clamp(7., 14.);
-    // Captions wider than a small model still keep clear space between them.
-    let between = gap.max(size * 1.5);
+    let between = if model.show_panel_labels {
+        gap.max(size * 1.5)
+    } else {
+        gap
+    };
     let style = crate::typography::TextStyle::default();
-    let items: Vec<_> = items
+    let mut items = items
         .map(|(small, caption)| {
-            let width = crate::style::styled_text_width(caption, size, &style);
+            let width = if model.show_panel_labels {
+                crate::style::styled_text_width(caption, size, &style)
+            } else {
+                0.
+            };
             (small, caption, width)
         })
-        .collect();
-    let total = items
-        .iter()
-        .map(|(_, _, width)| width.max(side))
-        .sum::<f32>()
-        + between * (items.len() - 1) as f32;
-    let mut left = (lo.x + hi.x) / 2. - total / 2.;
+        .peekable();
     let centre = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-    items
-        .into_iter()
-        .filter_map(|(mut small, caption, width)| {
+    let mut top = bottom + gap;
+    let mut out = vec![];
+    // Rows of up to `PANELS_PER_ROW`, each centred under the frame.
+    while items.peek().is_some() {
+        let row: Vec<_> = items.by_ref().take(PANELS_PER_ROW).collect();
+        let total = row.iter().map(|(_, _, width)| width.max(side)).sum::<f32>()
+            + between * (row.len() - 1) as f32;
+        let mut left = (lo.x + hi.x) / 2. - total / 2.;
+        let y = top + side / 2.;
+        let mut row_bottom = y + side / 2.;
+        for (mut small, caption, width) in row {
             let slot = width.max(side);
             let x = left + slot / 2.;
             left += slot + between;
-            let y = bottom + gap + side / 2.;
             small.offset = Point::new(model.offset.x + x - centre.x, model.offset.y + y - centre.y);
             // A stale result or another geometry hides the panel and its caption.
             if !surface::draw::figure_ready(doc, &small)
                 && surface::draw::volume_build(doc, &small).is_none()
                 && surface::draw::matching_snapshot(doc, &small).is_none()
             {
-                return None;
+                continue;
             }
             let panel_bottom = if small.volume.is_some() {
                 let legend = cube_legend(
@@ -3456,6 +3489,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
             } else {
                 y + side / 2.
             };
+            row_bottom = row_bottom.max(panel_bottom);
             let caption = Primitive::Text {
                 position: Point::new(x - width / 2., panel_bottom + size * 0.4),
                 text: caption.to_owned(),
@@ -3463,9 +3497,16 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
                 color: doc.canvas_theme.color([24, 24, 24]),
                 style: style.clone(),
             };
-            Some((small, caption))
-        })
-        .collect()
+            out.push((small, caption));
+        }
+        // Clear of this row's captions.
+        top = if model.show_panel_labels {
+            row_bottom + size * 1.6 + gap
+        } else {
+            row_bottom + gap
+        };
+    }
+    out
 }
 
 /// Each bond between two drawn points as a pair of indices into the model's
@@ -4092,19 +4133,44 @@ fn cube_legend_ink(
         (right - positive * 0.5).min(half - positive),
     ];
     let gap = size * 0.25;
-    let (positions, rows) =
+    let drawn: Vec<(f32, f32, String)> =
         if inline[0] + negative + gap <= inline[1] && inline[1] + zero + gap <= inline[2] {
-            (inline, [0.; 3])
+            inline
+                .into_iter()
+                .zip(labels)
+                .map(|(x, text)| (x, 0., text))
+                .collect()
         } else {
-            // Give the zero and unit their own line. Wrap both ends on very narrow panels.
-            let last = if negative + positive + gap <= width {
-                0.
+            // Keep −limit, 0, +limit on one row when they fit, with the unit centered below.
+            let amount = units.amount(limit);
+            let bare_pos = format!("+{amount}");
+            let bare_pos_w = crate::style::styled_text_width(&bare_pos, size, &style);
+            let bare_pos_x = (right - bare_pos_w * 0.5).min(half - bare_pos_w);
+            if inline[0] + negative + gap <= inline[1] && inline[1] + zero + gap <= bare_pos_x {
+                let unit = units.label().to_owned();
+                let unit_w = crate::style::styled_text_width(&unit, size, &style);
+                vec![
+                    (inline[0], 0., labels[0].clone()),
+                    (inline[1], 0., labels[1].clone()),
+                    (bare_pos_x, 0., bare_pos),
+                    (-unit_w * 0.5, 1., unit),
+                ]
             } else {
-                2.
-            };
-            ([-half, inline[1], half - positive], [0., 1., last])
+                // Very narrow panels: give the zero its own line and wrap ends if needed.
+                let last = if negative + positive + gap <= width {
+                    0.
+                } else {
+                    2.
+                };
+                [-half, inline[1], half - positive]
+                    .into_iter()
+                    .zip([0., 1., last])
+                    .zip(labels)
+                    .map(|((x, row), text)| (x, row, text))
+                    .collect()
+            }
         };
-    for ((x, row), text) in positions.into_iter().zip(rows).zip(labels) {
+    for (x, row, text) in drawn {
         result.push(Primitive::Text {
             position: Point::new(x, y + height + size * (0.42 + row * 1.25)),
             text,

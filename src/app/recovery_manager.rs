@@ -2,7 +2,7 @@
 use super::{App, Message};
 use iced::{
     Task,
-    keyboard::{Key, Modifiers, key::Named},
+    keyboard::{Key, Modifiers},
 };
 use reshiki::recovery::{Candidate, Discovery, Draft, Recovery, Replacement, Snapshot};
 use std::{collections::BTreeSet, path::PathBuf};
@@ -121,8 +121,7 @@ impl State {
 }
 
 pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    (modifiers.is_empty() && matches!(key, Key::Named(Named::Escape)))
-        .then_some(Message::Recovery(Action::Close))
+    super::widgets::standard_modal_key(key, modifiers, Message::Recovery(Action::Close), None)
 }
 
 impl App {

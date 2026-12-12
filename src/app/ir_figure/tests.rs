@@ -70,7 +70,7 @@ fn card_syncs_numeric_drafts_and_shows_hidden_peaks_in_order() {
     };
     let mut app = placed(&figure);
     assert!(app.ir_figure_card().is_some());
-    assert_eq!(app.tab.ir_figure.fields, ["3900", "600", "30.5", "0.960"]);
+    assert_eq!(app.tab.ir_figure.fields, ["3900", "600", "0.960"]);
     assert_eq!(
         app.tab.ir_figure.peaks,
         [
@@ -152,25 +152,24 @@ fn discrete_controls_rebuild_in_place_in_one_undo_step() {
 }
 
 #[test]
-fn numeric_apply_validates_each_field_and_commits_the_drafts_together() {
+fn typed_numbers_apply_live_as_one_undo_step_and_invalid_ones_wait() {
     let figure = sample();
     let mut app = placed(&figure);
     let before = app.tab.doc.clone();
-    let key = target(&app);
     for (field, invalid, valid) in [
         (Field::From, "500", "3900"),
         (Field::To, "nan", "480"),
-        (Field::Fwhm, "201", "30"),
         (Field::Scale, "inf", "0.965"),
     ] {
+        let shown = app.tab.doc.clone();
         draft(&mut app, field, invalid);
-        send(&mut app, Action::Apply(key));
         assert!(app.tab.ir_figure.errors[field.index()].is_some());
-        assert_eq!(app.tab.doc, before);
-        assert_eq!(app.tab.history.frames(), 0);
+        assert_eq!(app.tab.doc, shown);
         draft(&mut app, field, valid);
+        assert!(app.tab.ir_figure.errors.iter().all(Option::is_none));
     }
-    send(&mut app, Action::Apply(key));
+    let key = target(&app);
+    send(&mut app, Action::Edit(key, Edit::Fwhm(30.)));
     verify_rebuild(
         &mut app,
         &before,
@@ -182,6 +181,61 @@ fn numeric_apply_validates_each_field_and_commits_the_drafts_together() {
             ..figure
         },
     );
+}
+
+#[test]
+fn label_note_counts_rendered_labels_and_hidden_ones_apart() {
+    let figure = IrFigure {
+        labels: 5,
+        ..sample()
+    };
+    let mut app = placed(&figure);
+    let note = |app: &App| (app.tab.ir_figure).label_note(app.selected_ir_figure().unwrap().0);
+    assert_eq!(
+        note(&app).as_deref(),
+        Some("4 of up to 5 labeled (1 weak or crowded)")
+    );
+    let key = target(&app);
+    send(&mut app, Action::Edit(key, Edit::Peak(1803, false)));
+    assert_eq!(
+        note(&app).as_deref(),
+        Some("3 of up to 5 labeled (1 hidden, 1 weak or crowded)")
+    );
+}
+
+/// The note counts the plotted range only; a hidden label beyond it stays
+/// saved and counts again once the range widens.
+#[test]
+fn label_note_counts_hidden_labels_in_the_plotted_range_only() {
+    let mut figure = sample();
+    figure.bands[0][0] = 3542.;
+    let mut app = placed(&figure);
+    let note = |app: &App| {
+        let (figure, ..) = app.selected_ir_figure().unwrap();
+        (
+            app.tab.ir_figure.label_note(figure),
+            figure.hidden_labels.clone(),
+        )
+    };
+    let key = target(&app);
+    send(&mut app, Action::Edit(key, Edit::Peak(3542, false)));
+    let (shown, hidden) = note(&app);
+    assert!(shown.unwrap().contains("(1 hidden"));
+    assert_eq!(hidden, [3542]);
+
+    draft(&mut app, Field::From, "2000");
+    let (shown, hidden) = note(&app);
+    assert!(
+        shown.as_ref().is_none_or(|shown| !shown.contains("hidden")),
+        "{shown:?}"
+    );
+    assert!(app.tab.ir_figure.peaks.iter().all(|&(key, _)| key != 3542));
+    assert_eq!(hidden, [3542]);
+
+    draft(&mut app, Field::From, "4000");
+    let (shown, hidden) = note(&app);
+    assert!(shown.unwrap().contains("(1 hidden"));
+    assert_eq!(hidden, [3542]);
 }
 
 #[test]
@@ -217,8 +271,6 @@ fn hiding_a_peak_removes_only_its_label_even_after_a_scale_change() {
     let _ = app.update(Message::Redo);
     app.set_selection(hidden.groups[0].members.clone());
     draft(&mut app, Field::Scale, "0.960");
-    let key = target(&app);
-    send(&mut app, Action::Apply(key));
     let actual = app.selected_ir_figure().unwrap().0;
     assert_eq!(actual.scale, 0.96);
     assert_eq!(actual.hidden_labels, [1803]);
@@ -481,4 +533,43 @@ async fn caption_copy_reports_the_clipboard_result() {
     assert_eq!(app.status, "Copied the IR caption");
     assert!(!app.error && !app.copy_as_busy);
     assert_eq!(app.tab.history.frames(), 0);
+}
+
+/// Edits rebuild a placed spectrum's members; the figure keeps its group,
+/// so "Back to results" stays with it through Undo and Redo.
+#[test]
+fn a_spectrum_placed_from_vibrations_leads_back_through_edits_and_undo() {
+    use crate::app::xtb::{Action as XtbAction, View, vibrations};
+    let mut app = crate::app::xtb::vibrations::tests::opened();
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    let _ = app.update(Message::Xtb(XtbAction::Vibrations(
+        vibrations::Action::PlaceSpectrum,
+    )));
+    assert_eq!(app.inspector_tab, crate::app::InspectorTab::Properties);
+    let back = |app: &App| app.xtb_back_target().map(|(_, view)| view);
+    assert_eq!(back(&app), Some(View::Vibrations));
+    let placed = app.tab.selected.clone();
+    for edit in [Edit::Y(YAxis::Absorbance), Edit::Fwhm(32.)] {
+        let key = target(&app);
+        send(&mut app, Action::Edit(key, edit));
+        assert_ne!(app.tab.selected, placed, "{edit:?} rebuilt the members");
+        assert_eq!(back(&app), Some(View::Vibrations), "after {edit:?}");
+    }
+    let group = app.selected_ir_figure().unwrap().1.id;
+    let members = |app: &App| {
+        let group = app.tab.doc.groups.iter().find(|g| g.id == group);
+        group.expect("the figure's group").members.clone()
+    };
+    // Undo and Redo bring back other members; selecting the figure leads back.
+    for message in [Message::Undo, Message::Redo] {
+        let _ = app.update(message.clone());
+        let figure = members(&app);
+        app.set_selection(figure);
+        assert_eq!(back(&app), Some(View::Vibrations), "after {message:?}");
+    }
+    // Selecting something else hides the way back.
+    let atom = app.tab.doc.atoms[0].id;
+    app.set_selection(vec![atom]);
+    assert_eq!(back(&app), None);
 }

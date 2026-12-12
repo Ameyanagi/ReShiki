@@ -3,7 +3,8 @@
 
 use rayon::prelude::*;
 
-use crate::gemm::{Backend, sgemm_nn, sgemm_nt};
+use crate::gemm::{Backend, linear_nn, linear_nt};
+use crate::simd::multiversion;
 use crate::weights::{LinearLayer, Mlp, MlpNorm, RmsNorm};
 
 const PAR_ELEM_THRESHOLD: usize = 32_768;
@@ -29,17 +30,44 @@ pub fn resize_uninit_zero(buf: &mut Vec<f32>, len: usize) {
     }
 }
 
-#[inline]
-pub fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+/// Branchless, auto-vectorizable FP32 `exp(x)` (~1–2 ULP accuracy on `[-87.3, 88.0]`).
+///
+/// Eliminates slow scalar libm `expf` calls (especially on Windows MSVC UCRT) so LLVM
+/// compiles `sigmoid`, `silu`, and `silu_bwd` into packed AVX2/NEON FMA loops.
+#[inline(always)]
+pub(crate) fn fast_exp_f32(x: f32) -> f32 {
+    const LOG2_E: f32 = std::f32::consts::LOG2_E;
+    // Cody-Waite split of ln(2) in f32: LN2_HI + LN2_LO == ln(2) to ~45 bits.
+    const LN2_HI: f32 = 0.693_145_75;
+    const LN2_LO: f32 = 1.428_606_8e-6;
+    // Clamp so k = round(xc * log2(e)) stays in [-126, 127] and 2^k * p(r) never overflows.
+    let xc = x.clamp(-87.336_54, 88.0);
+    let kf = (xc * LOG2_E).round();
+    let r = (xc - kf * LN2_HI) - kf * LN2_LO;
+    // Degree-6 Taylor polynomial for exp(r) on [-ln(2)/2, ln(2)/2] (< 2 ULP).
+    let p = (((((1.0_f32 / 720.0 * r + 1.0_f32 / 120.0) * r + 1.0_f32 / 24.0) * r
+        + 1.0_f32 / 6.0)
+        * r
+        + 0.5)
+        * r
+        + 1.0)
+        * r
+        + 1.0;
+    let exp_bits = ((kf as i32 + 127) as u32) << 23;
+    p * f32::from_bits(exp_bits)
 }
 
-#[inline]
+#[inline(always)]
+pub fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + fast_exp_f32(-x))
+}
+
+#[inline(always)]
 pub fn silu(x: f32) -> f32 {
     x * sigmoid(x)
 }
 
-#[inline]
+#[inline(always)]
 pub fn silu_bwd(x: f32, dy: f32) -> f32 {
     let s = sigmoid(x);
     dy * s * (1.0 + x * (1.0 - s))
@@ -102,36 +130,142 @@ pub fn bias_and_silu_inplace(
         }
     }
 
+    let chunk = rows_per_task(dim) * dim;
     if use_rayon(backend, threads, buf.len()) {
         if let Some(pre) = save_pre {
-            buf.par_chunks_exact_mut(dim)
-                .zip(pre.par_chunks_exact_mut(dim))
-                .for_each(|(row, pre_row)| {
-                    for j in 0..dim {
-                        let v = row[j] + bias[j];
-                        pre_row[j] = v;
-                        row[j] = silu(v);
-                    }
-                });
+            buf.par_chunks_mut(chunk)
+                .zip(pre.par_chunks_mut(chunk))
+                .for_each(|(rows, pre_rows)| bias_silu_rows(rows, bias, Some(pre_rows)));
         } else {
-            buf.par_chunks_exact_mut(dim).for_each(|row| {
-                for j in 0..dim {
-                    row[j] = silu(row[j] + bias[j]);
-                }
-            });
-        }
-    } else if let Some(pre) = save_pre {
-        for (row, pre_row) in buf.chunks_exact_mut(dim).zip(pre.chunks_exact_mut(dim)) {
-            for j in 0..dim {
-                let v = row[j] + bias[j];
-                pre_row[j] = v;
-                row[j] = silu(v);
-            }
+            buf.par_chunks_mut(chunk)
+                .for_each(|rows| bias_silu_rows(rows, bias, None));
         }
     } else {
-        for row in buf.chunks_exact_mut(dim) {
-            for j in 0..dim {
-                row[j] = silu(row[j] + bias[j]);
+        bias_silu_rows(buf, bias, save_pre);
+    }
+}
+
+/// Elements per Rayon task for row-wise elementwise kernels.
+const TASK_ELEMS: usize = 16_384;
+
+#[inline]
+fn rows_per_task(dim: usize) -> usize {
+    (TASK_ELEMS / dim.max(1)).max(1)
+}
+
+multiversion! {
+    fn bias_silu_rows(buf: &mut [f32], bias: &[f32], pre: Option<&mut [f32]>) {
+        let dim = bias.len();
+        match pre {
+            Some(pre) => {
+                for (row, pre_row) in buf.chunks_exact_mut(dim).zip(pre.chunks_exact_mut(dim)) {
+                    for ((y, p), &b) in row.iter_mut().zip(pre_row.iter_mut()).zip(bias) {
+                        let v = *y + b;
+                        *p = v;
+                        *y = silu(v);
+                    }
+                }
+            }
+            None => {
+                for row in buf.chunks_exact_mut(dim) {
+                    for (y, &b) in row.iter_mut().zip(bias) {
+                        *y = silu(*y + b);
+                    }
+                }
+            }
+        }
+    }
+}
+
+multiversion! {
+    fn silu_slice(buf: &mut [f32]) {
+        for v in buf {
+            *v = silu(*v);
+        }
+    }
+}
+
+multiversion! {
+    fn silu_bwd_slice(dx: &mut [f32], pre: &[f32]) {
+        for (g, &p) in dx.iter_mut().zip(pre) {
+            *g = silu_bwd(p, *g);
+        }
+    }
+}
+
+multiversion! {
+    fn add_bias_rows(out: &mut [f32], bias: &[f32]) {
+        for row in out.chunks_exact_mut(bias.len()) {
+            for (y, &b) in row.iter_mut().zip(bias) {
+                *y += b;
+            }
+        }
+    }
+}
+
+multiversion! {
+    /// `dst[i] += src[i]`.
+    pub fn add_assign(dst: &mut [f32], src: &[f32]) {
+        for (a, &b) in dst.iter_mut().zip(src) {
+            *a += b;
+        }
+    }
+}
+
+/// Parallel `dst += src` for large activation buffers.
+pub fn add_assign_par(threads: usize, dst: &mut [f32], src: &[f32]) {
+    assert_eq!(dst.len(), src.len());
+    if threads > 1 && dst.len() >= PAR_ELEM_THRESHOLD {
+        dst.par_chunks_mut(TASK_ELEMS)
+            .zip(src.par_chunks(TASK_ELEMS))
+            .for_each(|(d, s)| add_assign(d, s));
+    } else {
+        add_assign(dst, src);
+    }
+}
+
+multiversion! {
+    fn rms_fwd_rows(x: &[f32], y: &mut [f32], inv: &mut [f32], weight: &[f32], eps: f32) {
+        let d = weight.len();
+        let inv_d = 1.0_f32 / (d as f32);
+        for ((xr, yr), r_out) in x.chunks_exact(d).zip(y.chunks_exact_mut(d)).zip(inv.iter_mut()) {
+            let sq = crate::simd::dot(xr, xr);
+            let r_inv = 1.0_f32 / (sq * inv_d + eps).sqrt();
+            *r_out = r_inv;
+            for ((o, &v), &w) in yr.iter_mut().zip(xr).zip(weight) {
+                *o = w * v * r_inv;
+            }
+        }
+    }
+}
+
+multiversion! {
+    fn rms_bwd_rows(x: &[f32], dy: &[f32], inv: &[f32], dx: &mut [f32], weight: &[f32]) {
+        let d = weight.len();
+        let inv_d = 1.0_f32 / (d as f32);
+        for (((xr, dyr), dxr), &r_inv) in x
+            .chunks_exact(d)
+            .zip(dy.chunks_exact(d))
+            .zip(dx.chunks_exact_mut(d))
+            .zip(inv)
+        {
+            // dot(dy * w, x) with independent lanes so it vectorizes.
+            let mut acc = [0.0_f32; 16];
+            let (xc, xt) = xr.as_chunks::<16>();
+            let (gc, gt) = dyr.as_chunks::<16>();
+            let (wc, wt) = weight.as_chunks::<16>();
+            for ((xv, gv), wv) in xc.iter().zip(gc).zip(wc) {
+                for l in 0..16 {
+                    acc[l] += gv[l] * wv[l] * xv[l];
+                }
+            }
+            let mut dot = crate::simd::reduce16(acc);
+            for ((xv, gv), wv) in xt.iter().zip(gt).zip(wt) {
+                dot += gv * wv * xv;
+            }
+            let coeff = r_inv * r_inv * dot * inv_d;
+            for (((o, &g), &w), &v) in dxr.iter_mut().zip(dyr).zip(weight).zip(xr) {
+                *o = r_inv * (g * w - coeff * v);
             }
         }
     }
@@ -171,15 +305,9 @@ pub fn silu_inplace_with_save(
     }
 
     if use_rayon(backend, threads, buf.len()) {
-        buf.par_chunks_mut(4096).for_each(|chunk| {
-            for v in chunk {
-                *v = silu(*v);
-            }
-        });
+        buf.par_chunks_mut(TASK_ELEMS).for_each(silu_slice);
     } else {
-        for v in buf {
-            *v = silu(*v);
-        }
+        silu_slice(buf);
     }
 }
 
@@ -209,17 +337,11 @@ pub fn silu_bwd_inplace(backend: Backend, threads: usize, dx: &mut [f32], pre: &
     }
 
     if use_rayon(backend, threads, dx.len()) {
-        dx.par_chunks_mut(4096)
-            .zip(pre.par_chunks(4096))
-            .for_each(|(g_chunk, p_chunk)| {
-                for (g, &p) in g_chunk.iter_mut().zip(p_chunk) {
-                    *g = silu_bwd(p, *g);
-                }
-            });
+        dx.par_chunks_mut(TASK_ELEMS)
+            .zip(pre.par_chunks(TASK_ELEMS))
+            .for_each(|(g, p)| silu_bwd_slice(g, p));
     } else {
-        for (g, &p) in dx.iter_mut().zip(pre) {
-            *g = silu_bwd(p, *g);
-        }
+        silu_bwd_slice(dx, pre);
     }
 }
 
@@ -228,17 +350,10 @@ pub fn add_bias_inplace(backend: Backend, threads: usize, out: &mut [f32], bias:
     let dim = bias.len();
     assert_eq!(out.len() % dim, 0);
     if use_rayon(backend, threads, out.len()) {
-        out.par_chunks_exact_mut(dim).for_each(|row| {
-            for (y, &b) in row.iter_mut().zip(bias) {
-                *y += b;
-            }
-        });
+        out.par_chunks_mut(rows_per_task(dim) * dim)
+            .for_each(|rows| add_bias_rows(rows, bias));
     } else {
-        for row in out.chunks_exact_mut(dim) {
-            for (y, &b) in row.iter_mut().zip(bias) {
-                *y += b;
-            }
-        }
+        add_bias_rows(out, bias);
     }
 }
 
@@ -251,15 +366,16 @@ pub fn linear_fwd(
     rows: usize,
     out: &mut [f32],
 ) {
-    sgemm_nt(
+    linear_nt(
         backend,
         threads,
         rows,
         layer.out_dim,
         layer.in_dim,
         x,
-        layer.weight.as_slice(),
+        layer.weight_ref(),
         out,
+        false,
     );
     add_bias_inplace(backend, threads, out, layer.bias.as_slice());
 }
@@ -273,15 +389,16 @@ pub fn linear_bwd(
     rows: usize,
     dx: &mut [f32],
 ) {
-    sgemm_nn(
+    linear_nn(
         backend,
         threads,
         rows,
         layer.in_dim,
         layer.out_dim,
         dy,
-        layer.weight.as_slice(),
+        layer.weight_ref(),
         dx,
+        false,
     );
 }
 
@@ -330,15 +447,16 @@ pub fn mlp_fwd_into(
     // Layer 0: x -> scratch.a
     let l0 = &mlp.layers[0];
     resize_uninit_zero(&mut scratch.a, rows * l0.out_dim);
-    sgemm_nt(
+    linear_nt(
         backend,
         threads,
         rows,
         l0.out_dim,
         l0.in_dim,
         x,
-        l0.weight.as_slice(),
+        l0.weight_ref(),
         &mut scratch.a,
+        false,
     );
     let pre0 = cache.as_deref_mut().map(|c| {
         resize_uninit_zero(&mut c.pre_acts[0], rows * l0.out_dim);
@@ -356,15 +474,16 @@ pub fn mlp_fwd_into(
             linear_fwd(backend, threads, layer, src, rows, out);
         } else if cur_is_a {
             resize_uninit_zero(&mut scratch.b, rows * layer.out_dim);
-            sgemm_nt(
+            linear_nt(
                 backend,
                 threads,
                 rows,
                 layer.out_dim,
                 layer.in_dim,
                 &scratch.a,
-                layer.weight.as_slice(),
+                layer.weight_ref(),
                 &mut scratch.b,
+                false,
             );
             let pre = cache.as_deref_mut().map(|c| {
                 resize_uninit_zero(&mut c.pre_acts[idx], rows * layer.out_dim);
@@ -374,15 +493,16 @@ pub fn mlp_fwd_into(
             cur_is_a = false;
         } else {
             resize_uninit_zero(&mut scratch.a, rows * layer.out_dim);
-            sgemm_nt(
+            linear_nt(
                 backend,
                 threads,
                 rows,
                 layer.out_dim,
                 layer.in_dim,
                 &scratch.b,
-                layer.weight.as_slice(),
+                layer.weight_ref(),
                 &mut scratch.a,
+                false,
             );
             let pre = cache.as_deref_mut().map(|c| {
                 resize_uninit_zero(&mut c.pre_acts[idx], rows * layer.out_dim);
@@ -459,43 +579,20 @@ pub fn rms_norm_fwd_into(
     inv_rms_out: &mut Vec<f32>,
 ) {
     let d = norm.dim;
-    let inv_d = 1.0_f32 / (d as f32);
     resize_uninit_zero(y_out, rows * d);
     resize_uninit_zero(inv_rms_out, rows);
     let weight = norm.weight.as_slice();
     let eps = norm.eps;
 
+    let rows_task = rows_per_task(d);
     if use_rayon(backend, threads, y_out.len()) {
         y_out
-            .par_chunks_exact_mut(d)
-            .zip(inv_rms_out.par_iter_mut())
-            .enumerate()
-            .for_each(|(r, (yr, r_out))| {
-                let xr = &x[r * d..(r + 1) * d];
-                let mut sq = 0.0_f32;
-                for &v in xr {
-                    sq += v * v;
-                }
-                let r_inv = 1.0_f32 / (sq * inv_d + eps).sqrt();
-                *r_out = r_inv;
-                for j in 0..d {
-                    yr[j] = weight[j] * xr[j] * r_inv;
-                }
-            });
+            .par_chunks_mut(rows_task * d)
+            .zip(inv_rms_out.par_chunks_mut(rows_task))
+            .zip(x[..rows * d].par_chunks(rows_task * d))
+            .for_each(|((yr, ir), xr)| rms_fwd_rows(xr, yr, ir, weight, eps));
     } else {
-        for r in 0..rows {
-            let xr = &x[r * d..(r + 1) * d];
-            let yr = &mut y_out[r * d..(r + 1) * d];
-            let mut sq = 0.0_f32;
-            for &v in xr {
-                sq += v * v;
-            }
-            let r_inv = 1.0_f32 / (sq * inv_d + eps).sqrt();
-            inv_rms_out[r] = r_inv;
-            for j in 0..d {
-                yr[j] = weight[j] * xr[j] * r_inv;
-            }
-        }
+        rms_fwd_rows(&x[..rows * d], y_out, inv_rms_out, weight, eps);
     }
 }
 
@@ -512,44 +609,25 @@ pub fn rms_norm_bwd_into(
     dx_out: &mut Vec<f32>,
 ) {
     let d = norm.dim;
-    let inv_d = 1.0_f32 / (d as f32);
     resize_uninit_zero(dx_out, rows * d);
     let weight = norm.weight.as_slice();
 
+    let rows_task = rows_per_task(d);
     if use_rayon(backend, threads, dx_out.len()) {
         dx_out
-            .par_chunks_exact_mut(d)
-            .enumerate()
-            .for_each(|(r, dxr)| {
-                let xr = &x[r * d..(r + 1) * d];
-                let dyr = &dy[r * d..(r + 1) * d];
-                let r_inv = inv_rms[r];
-                let r_inv2 = r_inv * r_inv;
-                let mut dot = 0.0_f32;
-                for j in 0..d {
-                    dot += dyr[j] * weight[j] * xr[j];
-                }
-                let coeff = r_inv2 * dot * inv_d;
-                for j in 0..d {
-                    dxr[j] = r_inv * (dyr[j] * weight[j] - coeff * xr[j]);
-                }
-            });
+            .par_chunks_mut(rows_task * d)
+            .zip(x[..rows * d].par_chunks(rows_task * d))
+            .zip(dy[..rows * d].par_chunks(rows_task * d))
+            .zip(inv_rms[..rows].par_chunks(rows_task))
+            .for_each(|(((dxr, xr), dyr), ir)| rms_bwd_rows(xr, dyr, ir, dxr, weight));
     } else {
-        for r in 0..rows {
-            let xr = &x[r * d..(r + 1) * d];
-            let dyr = &dy[r * d..(r + 1) * d];
-            let dxr = &mut dx_out[r * d..(r + 1) * d];
-            let r_inv = inv_rms[r];
-            let r_inv2 = r_inv * r_inv;
-            let mut dot = 0.0_f32;
-            for j in 0..d {
-                dot += dyr[j] * weight[j] * xr[j];
-            }
-            let coeff = r_inv2 * dot * inv_d;
-            for j in 0..d {
-                dxr[j] = r_inv * (dyr[j] * weight[j] - coeff * xr[j]);
-            }
-        }
+        rms_bwd_rows(
+            &x[..rows * d],
+            &dy[..rows * d],
+            &inv_rms[..rows],
+            dx_out,
+            weight,
+        );
     }
 }
 
@@ -786,4 +864,34 @@ pub fn spherical_harmonics_l3_bwd(x: f32, y: f32, z: f32, d_sh: &[f32; 16]) -> [
     dz += g3_6 * s5_6 * (ds24_dz * z + sh_2_4 - ds20_dz * x);
 
     [dx, dy, dz]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_exp_f32_matches_libm_within_3e_7_relative_error() {
+        let mut max_rel = 0.0_f32;
+        for i in -8000..=8000 {
+            let x = (i as f32) * 0.01;
+            let got = fast_exp_f32(x);
+            let expected = x.exp();
+            let rel = (got - expected).abs() / expected;
+            if rel > max_rel {
+                max_rel = rel;
+            }
+            assert!(
+                rel < 3e-7,
+                "x={x}: fast_exp_f32={got} vs exp={expected} (rel={rel:.2e})"
+            );
+        }
+        assert!(max_rel < 3e-7, "max_rel={max_rel:.2e}");
+        assert!((fast_exp_f32(0.0) - 1.0).abs() < 1e-6);
+        // Sigmoid stays finite and accurate at extreme tails.
+        assert!((sigmoid(100.0) - 1.0).abs() < 1e-6);
+        assert!(sigmoid(-100.0) >= 0.0 && sigmoid(-100.0) < 1e-6);
+        assert!(silu(-100.0).is_finite() && silu(100.0).is_finite());
+        assert!(silu_bwd(-100.0, 1.0).is_finite() && silu_bwd(100.0, 1.0).is_finite());
+    }
 }

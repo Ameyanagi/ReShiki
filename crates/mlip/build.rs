@@ -54,6 +54,5 @@ fn main() {
         println!("cargo:rustc-link-lib=static=orb_metal_bridge");
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=Metal");
-        println!("cargo:rustc-link-lib=framework=MetalPerformanceShaders");
     }
 }

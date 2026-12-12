@@ -41,6 +41,7 @@ pub(crate) fn hello_only_mlip() -> Hello {
 
 pub(crate) struct MlipSession {
     model: OrbModel,
+    model_key: ModelKey,
     open: Open,
     positions_ang: Vec<[f64; 3]>,
     cell_ang: Option<[[f64; 3]; 3]>,
@@ -49,12 +50,53 @@ pub(crate) struct MlipSession {
     uhf: u32,
 }
 
+/// What a loaded model was built from; a re-open with an equal key reuses it.
+#[derive(Clone, PartialEq, Eq)]
+struct ModelKey {
+    weights_path: String,
+    /// Length and modification time of the checkpoint, so a replaced file reloads.
+    file_stamp: Option<(u64, std::time::SystemTime)>,
+    device: MlipDevice,
+    low_memory: bool,
+    threads: u32,
+}
+
+impl ModelKey {
+    fn new(cfg: &protocol::MlipOpen, threads: u32) -> Self {
+        let file_stamp = std::fs::metadata(&cfg.weights_path)
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        Self {
+            weights_path: cfg.weights_path.clone(),
+            file_stamp,
+            device: cfg.device,
+            low_memory: cfg.low_memory,
+            threads,
+        }
+    }
+}
+
 fn map_device(d: MlipDevice) -> ComputeDevice {
     match d {
         MlipDevice::Auto => ComputeDevice::Auto,
         MlipDevice::Gpu => ComputeDevice::Gpu,
         MlipDevice::Cpu => ComputeDevice::Cpu,
     }
+}
+
+/// Choose an even number of displaced geometries from the radius-graph edge count.
+/// Metal targets 6,000 edges with a minimum batch of 16. Other GPUs use 16
+/// geometries, while CPU backends target 2,000 edges to keep activations in cache.
+fn hessian_batch_size(backend: reshiki_mlip::Backend, n_edges: usize) -> usize {
+    let target = if backend.is_metal() {
+        (6_000 / n_edges.max(1)).clamp(16, 64)
+    } else if backend.is_gpu() {
+        16
+    } else {
+        (2_000 / n_edges.max(1)).clamp(2, 16)
+    };
+    // Keep even so each chunk contains complete (+/-) displacement pairs.
+    (target / 2).max(1) * 2
 }
 
 fn to_angstrom(positions: Vec<[f64; 3]>, units: Units) -> Result<Vec<[f64; 3]>, ResponseError> {
@@ -89,7 +131,13 @@ fn orb_error(err: OrbError) -> ResponseError {
 }
 
 impl MlipSession {
-    pub(crate) fn open(open: Open, heap_bytes: usize) -> Result<(Self, Opened), ResponseError> {
+    /// Open a molecule. `previous` is the worker's earlier MLIP session, whose model is
+    /// reused when it was built from the same checkpoint file, device and threads.
+    pub(crate) fn open(
+        open: Open,
+        heap_bytes: usize,
+        previous: Option<Self>,
+    ) -> Result<(Self, Opened), ResponseError> {
         open.admit(None, None, protocol::MAX_ATOMS)?;
         reshiki_process_heap::begin(heap_bytes);
         let mlip_cfg = open.mlip.as_ref().ok_or_else(|| {
@@ -99,44 +147,52 @@ impl MlipSession {
             )
         })?;
 
-        let weights = OrbWeights::load(&mlip_cfg.weights_path).map_err(|e| {
-            ResponseError::new(
-                ErrorKind::Unavailable,
-                format!(
-                    "failed to load MLIP weights `{}`: {e}",
-                    mlip_cfg.weights_path
-                ),
-            )
-        })?;
+        let model_key = ModelKey::new(mlip_cfg, open.threads);
+        let reused = previous
+            .filter(|p| p.model_key.file_stamp.is_some() && p.model_key == model_key)
+            .map(|p| p.model);
+        let model = match reused {
+            Some(model) => model,
+            None => {
+                let weights = OrbWeights::load(&mlip_cfg.weights_path).map_err(|e| {
+                    ResponseError::new(
+                        ErrorKind::Unavailable,
+                        format!(
+                            "failed to load MLIP weights `{}`: {e}",
+                            mlip_cfg.weights_path
+                        ),
+                    )
+                })?;
+                let memory_mode = if mlip_cfg.low_memory {
+                    MemoryMode::Checkpoint
+                } else {
+                    MemoryMode::Fast
+                };
+                OrbModel::from_device(
+                    weights,
+                    map_device(mlip_cfg.device),
+                    open.threads.max(1) as usize,
+                    memory_mode,
+                )
+            }
+        };
         if let Some(expected_sha) = mlip_cfg.weights_sha256.as_deref()
-            && !weights.sha256.eq_ignore_ascii_case(expected_sha)
+            && !model.weights.sha256.eq_ignore_ascii_case(expected_sha)
         {
             return Err(ResponseError::new(
                 ErrorKind::Unavailable,
                 format!(
                     "MLIP checkpoint SHA-256 mismatch for `{}` (expected {expected_sha}, got {})",
-                    mlip_cfg.weights_path, weights.sha256
+                    mlip_cfg.weights_path, model.weights.sha256
                 ),
             ));
         }
-        if !weights.config.conservative {
+        if !model.weights.config.conservative {
             return Err(ResponseError::new(
                 ErrorKind::Unsupported,
                 "direct (non-conservative) MLIP checkpoints are not supported for ReShiki calculations",
             ));
         }
-
-        let memory_mode = if mlip_cfg.low_memory {
-            MemoryMode::Checkpoint
-        } else {
-            MemoryMode::Fast
-        };
-        let model = OrbModel::from_device(
-            weights,
-            map_device(mlip_cfg.device),
-            open.threads.max(1) as usize,
-            memory_mode,
-        );
 
         let electrons: i64 =
             open.numbers.iter().copied().map(i64::from).sum::<i64>() - i64::from(open.charge);
@@ -227,6 +283,7 @@ impl MlipSession {
         Ok((
             Self {
                 model,
+                model_key,
                 open,
                 positions_ang,
                 cell_ang,
@@ -371,6 +428,7 @@ impl MlipSession {
                     .map(|&z| standard_atomic_mass(z))
                     .collect(),
             };
+            let batch_size = hessian_batch_size(self.model.active_backend(), eval.n_edges);
             let hess_out = self
                 .model
                 .hessian_with_dipole_derivatives_batched(
@@ -380,7 +438,7 @@ impl MlipSession {
                     charge_f32,
                     mult_f32,
                     5e-3,
-                    16,
+                    batch_size,
                 )
                 .map_err(orb_error)?;
             resolved_masses = Some(hess_masses);
@@ -656,6 +714,9 @@ impl MlipSession {
         }
 
         let numerics = self.model.device_description();
+        if let Some(mlip) = result_settings.mlip.as_mut() {
+            mlip.backend = Some(numerics.clone());
+        }
         self.positions_ang = pos_ang;
         Ok(Computed {
             method: Method::Mlip,
@@ -741,7 +802,8 @@ mod tests {
             threads: 2,
             heap_bytes: 1 << 34,
         };
-        let (mut session, _) = MlipSession::open(open, 1 << 34).expect("open Orb-v3 OMat");
+        let (mut session, _) =
+            MlipSession::open(open.clone(), 1 << 34, None).expect("open Orb-v3 OMat");
         let gradient = Compute {
             positions: Some(positions.clone()),
             units: Units::Angstrom,
@@ -779,5 +841,48 @@ mod tests {
         // Energy-only requests carry no stress.
         let energy_only = session.compute(Compute::default()).unwrap();
         assert!(energy_only.stress_gpa.is_none());
+
+        // Reuse the checkpoint, but take the cell from the new Open.
+        let mut isolated = open;
+        isolated.mlip.as_mut().unwrap().cell_ang = None;
+        let (mut isolated, _) = MlipSession::open(isolated, 1 << 34, Some(session)).unwrap();
+        let result = isolated
+            .compute(Compute {
+                gradient: true,
+                ..Compute::default()
+            })
+            .unwrap();
+        assert!(result.stress_gpa.is_none());
+        assert_ne!(result.energy, at_open.energy);
+    }
+
+    #[test]
+    fn hessian_batch_size_targets_cache_sized_even_chunks_on_cpu() {
+        let cpu = reshiki_mlip::Backend::Faer;
+        // Water, aspirin, dodecane and a large molecule (radius-graph edge counts).
+        assert_eq!(hessian_batch_size(cpu, 6), 16);
+        assert_eq!(hessian_batch_size(cpu, 366), 4);
+        assert_eq!(hessian_batch_size(cpu, 804), 2);
+        assert_eq!(hessian_batch_size(cpu, 20_000), 2);
+        for edges in [0, 1, 50, 200, 366, 1_000, 5_000] {
+            let b = hessian_batch_size(cpu, edges);
+            assert!(
+                (2..=16).contains(&b) && b.is_multiple_of(2),
+                "edges={edges} -> batch={b}"
+            );
+        }
+        assert_eq!(hessian_batch_size(reshiki_mlip::Backend::WgpuFp32, 60), 16);
+        assert_eq!(
+            hessian_batch_size(reshiki_mlip::Backend::WgpuFp32, 2_000),
+            16
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let metal = reshiki_mlip::Backend::MetalFp32;
+            assert_eq!(hessian_batch_size(metal, 72), 64);
+            assert_eq!(hessian_batch_size(metal, 132), 44);
+            assert_eq!(hessian_batch_size(metal, 366), 16);
+            assert_eq!(hessian_batch_size(metal, 2_000), 16);
+        }
     }
 }

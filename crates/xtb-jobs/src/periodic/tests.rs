@@ -592,6 +592,27 @@ fn worker_cell_opt_and_md_on_orb_v3_omat() {
         smax_gpa: 0.05,
         max_steps: 300,
     };
+    // Alternate ordinary and Studio jobs through the shared MLIP host.
+    let mut single = job.clone();
+    single.optimize = false;
+    let initial = crate::run::run(&executable, single.clone(), &cancel, |_| {}).unwrap();
+    let mut fixed_cell = job.clone();
+    fixed_cell.max_steps = Some(2);
+    let (report, gradients) =
+        crate::run::run_with_step_gradients(&executable, fixed_cell, &cancel, |_| {}).unwrap();
+    assert!(gradients.len() > 1);
+    assert_eq!(gradients.len(), report.energies.len());
+    assert!((initial.energy - report.energies[0]).abs() < 1e-6);
+    assert!(gradients.iter().all(|step| {
+        step.gradient.len() == job.numbers.len() && step.max_projected_gradient.is_finite()
+    }));
+    assert_eq!(
+        &gradients.last().unwrap().gradient,
+        report.computed.gradient.as_ref().unwrap()
+    );
+    let reopened = crate::run::run(&executable, single, &cancel, |_| {}).unwrap();
+    assert!((initial.energy - reopened.energy).abs() < 1e-6);
+
     let report = run_cell_opt(&executable, job.clone(), opts, &cancel, |_| {}).unwrap();
     let (first, last) = (&report.frames[0], report.frames.last().unwrap());
     assert!(first.pressure_gpa > 0.5, "start {} GPa", first.pressure_gpa);

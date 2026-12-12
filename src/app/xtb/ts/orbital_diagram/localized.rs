@@ -1,7 +1,7 @@
 //! Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 //! Each changing track has a sparkline on the shared path axis; the selected
 //! one is shown in 3D.
-use super::{Action, Axes, Chart, Plot, View, send, surfaces};
+use super::{Action, Axes, Chart, Plot, View, surfaces};
 use crate::app::shortcuts::undo_key;
 use crate::app::workspace::{accessible_command, control, muted_text};
 use crate::app::xtb::tone::{Tone, line};
@@ -160,7 +160,7 @@ impl App {
     /// index marked "#", which cannot be mistaken for a map number elsewhere in
     /// the drawing. A repeated map number marks every atom. Cached per result
     /// and drawing revision.
-    pub(super) fn xtb_ibo_names(&self, result: &Arc<CalcResult>) -> Names {
+    pub(in crate::app::xtb::ts) fn xtb_ibo_names(&self, result: &Arc<CalcResult>) -> Names {
         let revision = (self.tab.file_epoch, self.tab.revision);
         let cache = &self.tab.xtb.orbital_diagram.names;
         if let Some((shown, at, names)) = &*cache.borrow()
@@ -284,16 +284,14 @@ impl App {
         }
         let arrows = self.tab.xtb.orbital_diagram.arrow_count(d);
         section = section.push(
-            accessible_command(
+            crate::app::widgets::place_button(
                 "xtb-ibo-arrows",
                 "Draw candidate curly arrows from the orbital tracks on the reactant",
                 "Place curly arrows",
             )
-            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-            .style(crate::appearance::outline)
             .on_press_maybe(
                 (interactive && arrows > 0)
-                    .then(|| send(Action::PlaceArrows(super::Shown(Arc::downgrade(result))))),
+                    .then(|| Action::PlaceArrows(super::Shown(Arc::downgrade(result))).into()),
             ),
         );
         section = section.push(small(CAPTION.into()));
@@ -360,7 +358,7 @@ impl App {
             .checked(selected)
             .style(control(selected))
             .on_press_maybe(
-                interactive.then(|| send(Action::SelectLocalized((!selected).then_some(rank)))),
+                interactive.then(|| Action::SelectLocalized((!selected).then_some(rank)).into()),
             );
             #[cfg(not(target_arch = "wasm32"))]
             let preview = {
@@ -421,7 +419,7 @@ impl App {
             section = section.push(
                 accessible_command("xtb-ibo-more", name, label)
                     .padding([2, 6])
-                    .on_press(send(Action::MoreLocalized(!view.more))),
+                    .on_press(Action::MoreLocalized(!view.more).into()),
             );
         }
         if view.ibo.is_none() {

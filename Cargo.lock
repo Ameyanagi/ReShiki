@@ -4781,6 +4781,7 @@ dependencies = [
  "bytemuck",
  "directories-next",
  "faer",
+ "num_cpus",
  "pollster",
  "rayon",
  "reshiki-optimize",

@@ -36,19 +36,6 @@ pub(super) fn outlined(theme: &Theme, status: button::Status) -> button::Style {
     style.border.width = 1.;
     style
 }
-pub(super) fn segment(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |theme, status| {
-        let mut style = crate::app::workspace::control(selected)(theme, status);
-        style.border.radius = 4.into();
-        if !selected {
-            style.border = Border {
-                radius: 4.into(),
-                ..table_surface(theme).border
-            };
-        }
-        style
-    }
-}
 pub(super) fn result_row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         let mut style = crate::app::workspace::control(selected)(theme, status);

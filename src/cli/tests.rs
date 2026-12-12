@@ -651,7 +651,7 @@ fn render_orbital_reuses_calc_options_for_xyz() {
     else {
         panic!("calc command");
     };
-    assert_eq!(orbital.input, args::OrbitalInput::Xyz(calc));
+    assert_eq!(orbital.input, args::OrbitalInput::Xyz(Box::new(calc)));
 }
 
 #[test]
@@ -951,7 +951,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             solvent: None,
             scf: None,
             thermo_temperature_k: None,
-            threads: 1,
+            threads: None,
             cube: None,
             localize: false,
         }))
@@ -981,7 +981,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             solvent: None,
             scf: None,
             thermo_temperature_k: None,
-            threads: 1,
+            threads: None,
             cube: None,
             localize: false,
         }))
@@ -1007,7 +1007,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             solvent: None,
             scf: None,
             thermo_temperature_k: None,
-            threads: 1,
+            threads: None,
             cube: None,
             localize: false,
         }))
@@ -1110,7 +1110,7 @@ fn calc_parses_tasks_solvent_and_a_repeatable_scf_ladder() {
         })
     );
     assert!(command.gradient && command.bond_orders);
-    assert_eq!(command.threads, 4);
+    assert_eq!(command.threads, Some(4));
     assert!(parsed(&["calc", "--etemp", "300", "--scf-retry", "300", "water.xyz"]).is_ok());
 }
 
@@ -1245,6 +1245,13 @@ fn calc_writes_cubes_only_for_the_orbitals_task() {
             esp: false,
         }))
     );
+    // Without --threads the SCF keeps one thread and the cubes use every CPU.
+    let Ok(Command::Calc(calc)) = parsed(&[
+        "calc", "--task", "orbitals", "--cube", "out", "--esp", "w.xyz",
+    ]) else {
+        panic!("calc command");
+    };
+    assert_eq!(calc.threads, None);
     // --esp alone writes only the density and potential; named orbitals still come.
     assert_eq!(
         cube(&[

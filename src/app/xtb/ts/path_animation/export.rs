@@ -89,7 +89,11 @@ impl App {
             rotation,
             style,
             orbital: None,
+            orbital_label: String::new(),
             surface: None,
+            panels: vec![],
+            include_structure: false,
+            show_labels: true,
             card: false,
             turn: false,
             still_only: false,
@@ -111,11 +115,10 @@ impl App {
             })
             .collect();
         let doc = &self.tab.doc;
+        let title = self.xtb_saved_reaction_title(&result, shown.arrow);
         Ok(Source {
-            name: format!(
-                "{} orbitals",
-                self.xtb_saved_reaction_title(&result, shown.arrow)
-            ),
+            subject: format!("{title} · orbitals along the path"),
+            name: format!("{title} orbitals"),
             doc: Document {
                 canvas_theme: doc.canvas_theme,
                 color_theme: doc.color_theme,
@@ -137,6 +140,82 @@ impl App {
         if let Some(reason) = self.path_animation_unavailable(animation) {
             return Err(reason);
         }
+        let doc = &self.tab.doc;
+        let export_doc = Document {
+            canvas_theme: doc.canvas_theme,
+            color_theme: doc.color_theme,
+            custom_theme: doc.custom_theme.clone(),
+            drawing_style: doc.drawing_style.clone(),
+            ..Document::default()
+        };
+        if animation.is_multi_orbital() {
+            let result = self
+                .path_animation_result(&animation.link)
+                .ok_or("Missing saved reaction path.")?;
+            let path = irc::saved(&result).ok_or("Missing saved orbital samples.")?;
+            let plot = super::super::orbital_diagram::Plot::new(path)
+                .filter(|p| p.diagram.has_coefficients())
+                .ok_or("Orbital animations need full results. Compute path orbitals again.")?;
+            let style = match animation.style {
+                Style::Wireframe | Style::Ellipsoids => Style::BallStick,
+                style => style,
+            };
+            let base = PathAnimation {
+                style,
+                orbital: None,
+                orbital_label: String::new(),
+                surface: None,
+                panels: vec![],
+                include_structure: false,
+                card: false,
+                ..animation.clone()
+            };
+            let appearance = self.path_animation_look(animation);
+            let mut panels = Vec::with_capacity(animation.cell_count());
+            if animation.include_structure {
+                panels.push(OrbitalPanel {
+                    label: if animation.show_labels {
+                        "Structure".into()
+                    } else {
+                        String::new()
+                    },
+                    path: PathSource {
+                        animation: base.clone(),
+                        unit: self.appearance.energy_unit,
+                        orbital: None,
+                        appearance,
+                    },
+                });
+            }
+            for panel in &animation.panels {
+                panels.push(OrbitalPanel {
+                    label: if animation.show_labels {
+                        panel.label.clone()
+                    } else {
+                        String::new()
+                    },
+                    path: PathSource {
+                        animation: PathAnimation {
+                            orbital: Some(panel.orbital),
+                            ..base.clone()
+                        },
+                        unit: self.appearance.energy_unit,
+                        orbital: Some((result.clone(), plot.clone())),
+                        appearance,
+                    },
+                });
+            }
+            let title = self.xtb_saved_reaction_title(&result, None);
+            return Ok(Source {
+                subject: format!("{title} · orbitals along the path"),
+                name: format!("{title} orbitals"),
+                doc: export_doc,
+                model: 0,
+                motion: Motion::Orbitals(panels),
+                speed: self.appearance.playback_speed.factor(),
+                mode: self.appearance.playback_mode,
+            });
+        }
         let orbital = animation.orbital.and_then(|_| {
             if !matches!(
                 animation.style,
@@ -148,17 +227,20 @@ impl App {
             let plot = super::super::orbital_diagram::Plot::new(irc::saved(&result)?)?;
             plot.diagram.has_coefficients().then_some((result, plot))
         });
-        let doc = &self.tab.doc;
+        let subject = (self.path_animation_result(&animation.link)).map_or_else(
+            || "Reaction path".into(),
+            |result| {
+                format!(
+                    "{} · path animation",
+                    self.xtb_saved_reaction_title(&result, None)
+                )
+            },
+        );
         Ok(Source {
+            subject,
             name: "Reaction path".into(),
             // Frame drawing uses only these document preferences.
-            doc: Document {
-                canvas_theme: doc.canvas_theme,
-                color_theme: doc.color_theme,
-                custom_theme: doc.custom_theme.clone(),
-                drawing_style: doc.drawing_style.clone(),
-                ..Document::default()
-            },
+            doc: export_doc,
             model: 0,
             motion: Motion::Path(Box::new(PathSource {
                 animation: animation.clone(),

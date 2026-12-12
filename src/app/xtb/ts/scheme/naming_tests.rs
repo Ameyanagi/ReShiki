@@ -12,7 +12,7 @@ fn open(doc: Document, arrows: Vec<u64>) -> App {
     app.tab.doc = doc;
     app.tab.selected = arrows;
     app.tab.busy = false;
-    let _ = app.update(send(Action::Open));
+    let _ = app.update(Action::Open.into());
     assert!(app.scheme_sheet_visible(), "{}", app.status);
     app
 }
@@ -237,7 +237,7 @@ fn late_names_wait_for_the_drawing_and_update_only_linked_generated_labels() {
     assert!(app.xtb_scheme_current());
     // Hide every scheme surface: an unfinished queue does not keep working
     // just because its arrows remain selected.
-    let _ = app.update(send(Action::Close));
+    let _ = app.update(Action::Close.into());
     app.inspector_open = false;
     assert!(app.xtb_scheme_name_request().is_none());
 }

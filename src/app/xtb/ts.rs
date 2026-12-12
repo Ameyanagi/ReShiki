@@ -1300,7 +1300,7 @@ impl App {
                             request.arrow,
                             species,
                             endpoint_task,
-                            Some(reason),
+                            Some(energy::BarrierRefusal::SearchFailed(reason)),
                             level,
                             (search, None),
                         ),
@@ -1324,7 +1324,7 @@ impl App {
                             request.level(),
                         )
                     });
-                let reason = format!("Barrier search failed: {failure}");
+                let reason = energy::BarrierRefusal::SearchFailed(failure.to_string());
                 let search = live.failed_search.take();
                 self.xtb_fail(failure);
                 if let Some(super::Outcome::Failed(failed)) = &mut self.tab.xtb.outcome {

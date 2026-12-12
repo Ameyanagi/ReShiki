@@ -77,7 +77,7 @@ pub(super) struct PathTurn {
 }
 
 impl PathTurn {
-    fn rotation_at(&self, point: Point, roll: bool) -> [f32; 4] {
+    pub(super) fn rotation_at(&self, point: Point, roll: bool) -> [f32; 4] {
         if !self.moved && point.distance(self.press) < DRAG_SLOP_PX {
             return self.rotation;
         }
@@ -214,15 +214,29 @@ impl MoleculeCanvas<'_> {
             let point = state
                 .cursor
                 .map(|p| Point::new(p.x - bounds.x, p.y - bounds.y))?;
-            let ink = reshiki::graphics::path_animation::frame_primitives(
-                g,
-                animation,
-                view.map_or(&animation.still_geometry, |v| v.geometry),
-                turn.rotation_at(point, state.modifiers.shift()),
-                view.map_or(animation.surface.as_ref(), |v| v.surface),
-                true,
-                self.doc,
-            );
+            let rotation = turn.rotation_at(point, state.modifiers.shift());
+            let geometry = view.map_or(&animation.still_geometry, |v| v.geometry);
+            let ink = if animation.is_multi_orbital() {
+                let still_surfaces: Vec<_> = if view.is_none() {
+                    animation.panels.iter().map(|p| p.surface.clone()).collect()
+                } else {
+                    vec![]
+                };
+                let surfaces = view.map_or(still_surfaces.as_slice(), |v| v.panel_surfaces);
+                reshiki::graphics::path_animation::frame_primitives_multi(
+                    g, animation, geometry, rotation, surfaces, true, self.doc,
+                )
+            } else {
+                reshiki::graphics::path_animation::frame_primitives(
+                    g,
+                    animation,
+                    geometry,
+                    rotation,
+                    view.map_or(animation.surface.as_ref(), |v| v.surface),
+                    true,
+                    self.doc,
+                )
+            };
             return Some((turn.id, Cow::Owned(ink), true));
         }
         // A table cell clips what it holds: there the cached still frame
@@ -328,6 +342,90 @@ impl MoleculeCanvas<'_> {
         }
         // A click picks as for any object: a grouped animation selects its
         // group first, then itself.
+        let clicked = if state.modifiers.shift() || state.modifiers.alt() {
+            vec![turn.id]
+        } else {
+            self.doc
+                .click_selection(self.drawing_selected(), &[turn.id])
+        };
+        let result = self.release_move(
+            state,
+            turn.start,
+            clicked.clone(),
+            clicked,
+            turn.start,
+            bounds,
+        );
+        state.last_click = Some((now, turn.id));
+        result
+    }
+
+    /// A press on an orbital picture inside a placed MO diagram turns every
+    /// orbital picture in that diagram together; double-click resets them.
+    pub(super) fn press_mo_picture(
+        &self,
+        state: &mut State,
+        p: World,
+        point: Point,
+    ) -> Option<Action<Edit>> {
+        if !self.tool.selects() || state.modifiers.alt() || command_held(state.modifiers) {
+            return None;
+        }
+        let (g, mo) = self.mo_picture_at(p)?;
+        let rotation = mo.effective_rotation(self.doc)?;
+        state.gesture = Some(Gesture::TurnMo(PathTurn {
+            id: g.id,
+            start: p,
+            press: point,
+            last: point,
+            rotation,
+            moved: false,
+        }));
+        Some(Action::publish(Edit::Hover(None)).and_capture())
+    }
+
+    pub(super) fn mo_picture_at(
+        &self,
+        p: World,
+    ) -> Option<(&Graphic, &reshiki::graphics::MoDiagram)> {
+        // Hover asks on every move. Only pick the drawing near a diagram,
+        // then lay out pictures only if the diagram owns the hit.
+        let reach = self.camera.world_len(super::pick::PICK_RADIUS_PX);
+        if !self
+            .doc
+            .graphics
+            .iter()
+            .any(|g| g.mo.as_ref().is_some_and(|mo| !mo.pictures.is_empty()) && g.hit(p, reach))
+        {
+            return None;
+        }
+        let hit = super::hit::hit_selection(self.doc, p, reach);
+        let g = self.doc.graphics.iter().find(|g| hit.contains(&g.id))?;
+        let mo = g.mo.as_deref()?;
+        mo.picture_hit(g, &self.doc.drawing_style, p)?;
+        Some((g, mo))
+    }
+
+    pub(super) fn release_mo_turn(
+        &self,
+        state: &mut State,
+        turn: PathTurn,
+        position: Point,
+        bounds: Rectangle,
+    ) -> std::ops::ControlFlow<Action<Edit>, Edit> {
+        use std::ops::ControlFlow;
+        if turn.moved || position.distance(turn.press) >= DRAG_SLOP_PX {
+            state.last_click = None;
+            let rotation = turn.rotation_at(position, state.modifiers.shift());
+            return ControlFlow::Continue(Edit::MoDiagramView(turn.id, Some(rotation)));
+        }
+        let now = Instant::now();
+        if state.last_click.is_some_and(|(time, id)| {
+            id == turn.id && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
+        }) {
+            state.last_click = None;
+            return ControlFlow::Continue(Edit::MoDiagramView(turn.id, None));
+        }
         let clicked = if state.modifiers.shift() || state.modifiers.alt() {
             vec![turn.id]
         } else {
@@ -501,6 +599,7 @@ mod tests {
             ink: &ink,
             geometry: &frames[3],
             surface: None,
+            panel_surfaces: &[],
             frame: 3,
             playing: false,
         });
@@ -546,6 +645,7 @@ mod tests {
             ink: &ink,
             geometry: &frames[3],
             surface: None,
+            panel_surfaces: &[],
             frame: 3,
             playing: true,
         });
@@ -591,6 +691,57 @@ mod tests {
         let canvas = super::super::tests::chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
         let (hit, _) = canvas.path_object_at(World::new(0., 0.)).unwrap();
         assert_eq!(hit.id, top_id);
+    }
+
+    #[test]
+    fn a_covered_mo_picture_yields_hover_and_drag_to_the_top_graphic() {
+        use crate::canvas::tests::{chain_canvas, pointer_gesture};
+        use iced::mouse;
+        use iced::widget::canvas::Program;
+
+        let mut doc = super::super::performance::placed_figures();
+        let scene = reshiki::scene::primitives(&doc);
+        let surface = scene
+            .iter()
+            .find(|p| matches!(p, Primitive::Surface { .. }))
+            .unwrap();
+        let (lo, hi) = reshiki::scene::bounds(std::slice::from_ref(surface));
+        let picture = World::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+        let drag = |doc: &reshiki::document::Document| {
+            let mut canvas = chain_canvas(doc, reshiki::chains::ChainMode::Straight);
+            canvas.tool = crate::canvas::Tool::Select;
+            canvas.camera.center = picture;
+            let bounds = Rectangle::with_size(Size::new(400., 300.));
+            let at = bounds.center();
+            let hover =
+                canvas.mouse_interaction(&State::default(), bounds, mouse::Cursor::Available(at));
+            (
+                hover,
+                pointer_gesture(&canvas, at, at + iced::Vector::new(24., 0.)),
+            )
+        };
+        let (hover, edit) = drag(&doc);
+        assert_eq!(hover, mouse::Interaction::Grab);
+        assert!(matches!(edit, Edit::MoDiagramView(_, Some(_))), "{edit:?}");
+
+        let over = doc.next_id();
+        let mut rectangle = Graphic::dragged(
+            over,
+            GraphicKind::Rectangle,
+            picture.offset(-20., 0.),
+            picture.offset(20., 40.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        rectangle.layer = 1;
+        doc.graphics.push(rectangle);
+        let (hover, edit) = drag(&doc);
+        assert_ne!(hover, mouse::Interaction::Grab);
+        assert!(
+            matches!(&edit, Edit::Move(ids, _, _) if ids == &[over]),
+            "{edit:?}"
+        );
     }
 
     /// A click on a grouped animation selects its group, as for any grouped

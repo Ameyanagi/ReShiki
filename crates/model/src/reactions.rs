@@ -320,7 +320,8 @@ pub fn legacy_species_caption(
 }
 
 struct SpeciesCaptionArea {
-    centre: f32,
+    left: f32,
+    right: f32,
     bottom: f32,
 }
 
@@ -337,18 +338,23 @@ impl SpeciesCaptionArea {
             },
         );
         Some(Self {
-            centre: (left + right) / 2.,
+            left,
+            right,
             bottom,
         })
     }
 
+    /// A caption sits just below the species, centred on it or overlapping
+    /// its width, as a wide name set off to one side does.
     fn distance(&self, text: &crate::document::Annotation, bond: f32) -> Option<(f32, f32)> {
         let gap = text.position.y - self.bottom;
         if !(0.0..=2. * bond).contains(&gap) {
             return None;
         }
-        let horizontal = (text.centre().x - self.centre).abs();
-        (horizontal <= bond).then_some((horizontal, gap))
+        let (top_left, bottom_right) = text.bounds();
+        let overlaps = top_left.x <= self.right && bottom_right.x >= self.left;
+        let horizontal = (text.centre().x - (self.left + self.right) / 2.).abs();
+        (horizontal <= bond || overlaps).then_some((horizontal, gap))
     }
 }
 

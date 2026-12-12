@@ -766,7 +766,7 @@ fn completion(message: &Message) -> Option<Completion> {
         #[cfg(not(target_arch = "wasm32"))]
         Message::Orca(super::files::orca::Action::Cancel(..)) => None,
         Message::Cube(super::cube::Action::Built(..)) => Some(Completion::CubeMesh),
-        Message::Cube(super::cube::Action::Edit(..)) => None,
+        Message::Cube(super::cube::Action::Edit(..) | super::cube::Action::RangeText(..)) => None,
         Message::OfficePrepared(..) => Some(Completion::OfficePrepared),
         #[cfg(any(windows, target_os = "linux"))]
         Message::Desktop(action) => {
@@ -833,6 +833,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Orbital(_)
                 | Action::Format(_)
                 | Action::Size(_)
+                | Action::Fps(_)
                 | Action::Transparent(_)
                 | Action::Plot(_)
                 | Action::Save
@@ -877,6 +878,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Tight(..)
                 | Action::Threads(..)
                 | Action::Advanced
+                | Action::Setup(..)
                 | Action::Method(..)
                 | Action::Accuracy(..)
                 | Action::Temperature(..)

@@ -84,6 +84,19 @@ fn wgpu_matches_cpu_and_metal_fp32() {
             .evaluate(&z, &pos, 0.0, 1.0)
             .expect("wgpu fast eval");
         let dt_fast = t0.elapsed();
+        // Steady state: re-evaluating the same graph creates no new bind groups.
+        let warm_bind_groups = wgpu_fast.wgpu_bind_groups_created();
+        for _ in 0..2 {
+            wgpu_fast
+                .evaluate(&z, &pos, 0.0, 1.0)
+                .expect("wgpu fast re-eval");
+        }
+        assert!(warm_bind_groups.is_some_and(|n| n > 0));
+        assert_eq!(
+            wgpu_fast.wgpu_bind_groups_created(),
+            warm_bind_groups,
+            "steady-state wgpu evaluations must reuse cached bind groups"
+        );
 
         let wgpu_ckpt = OrbModel::with_memory_mode(
             weights.clone(),
@@ -122,6 +135,28 @@ fn wgpu_matches_cpu_and_metal_fp32() {
             df_ckpt < 1e-6,
             "wgpu fast vs checkpoint mismatch: {df_ckpt}"
         );
+    }
+
+    // The Metal backend needs an Apple7+ GPU, i.e. Apple Silicon; Intel Macs skip it.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+    for (backend, mode) in [
+        (Backend::MetalFp32, MemoryMode::Fast),
+        (Backend::MetalFp32, MemoryMode::Checkpoint),
+        (Backend::MetalFp16, MemoryMode::Fast),
+    ] {
+        let metal = OrbModel::with_memory_mode(weights.clone(), backend, 4, mode);
+        metal.init_backend().expect("metal init");
+        let out = metal.evaluate(&z, &pos, 0.0, 1.0).expect("metal eval");
+        let de = (out.energy_ev - out_cpu.energy_ev).abs();
+        let df = out
+            .forces_ev_per_ang
+            .iter()
+            .zip(&out_cpu.forces_ev_per_ang)
+            .flat_map(|(a, b)| [0, 1, 2].map(|k| (a[k] - b[k]).abs()))
+            .fold(0.0_f64, f64::max);
+        eprintln!("{backend:?} {mode:?} vs CPU: |dE|={de:.2e} eV, |dF|_max={df:.2e} eV/A");
+        assert!(de < 2e-5, "{backend:?} {mode:?} energy mismatch: {de}");
+        assert!(df < 5e-5, "{backend:?} {mode:?} force mismatch: {df}");
     }
 
     // Verify ComputeDevice::Auto works cleanly
@@ -246,6 +281,58 @@ fn wgpu_matches_cpu_and_metal_fp32() {
     assert!(ts_res.connects, "IRC should connect HCN and HNC");
 }
 
+/// The compact FP16 checkpoint makes every Metal backend use the half-weight GEMM kernels.
+/// Nudging each GEMM weight off the FP16 grid forces `MetalFp32` onto the float-weight kernels.
+#[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
+#[test]
+fn metal_float_weight_kernels_match_cpu() {
+    use reshiki_mlip::weights::{FloatStorage, LinearLayer};
+
+    let Some(path) = test_weights_path() else {
+        eprintln!("skipping parity test: set RESHIKI_MLIP_TEST_WEIGHTS to a safetensors file");
+        return;
+    };
+    let mut weights = OrbWeights::load(&path).expect("load weights");
+    let nudge = |v: &f32| v * (1.0 + 2.0_f32.powi(-12));
+    let nudge_layers = |layers: &mut [LinearLayer]| {
+        for l in layers {
+            l.weight = FloatStorage::Owned(l.weight.as_slice().iter().map(nudge).collect());
+        }
+    };
+    nudge_layers(&mut weights.encoder_node.mlp.layers);
+    nudge_layers(&mut weights.encoder_edge.mlp.layers);
+    for stack in &mut weights.gnn_stacks {
+        let first = &mut stack.edge_first;
+        for w in [&mut first.w_edge, &mut first.w_send, &mut first.w_recv] {
+            w.iter_mut().for_each(|v| *v = nudge(v));
+        }
+        nudge_layers(&mut stack.edge_tail);
+        nudge_layers(&mut stack.node_mlp.mlp.layers);
+    }
+
+    let (z, pos) = aspirin_geometry();
+    let cpu =
+        OrbModel::with_memory_mode(weights.clone(), Backend::default_cpu(), 4, MemoryMode::Fast);
+    let out_cpu = cpu.evaluate(&z, &pos, 0.0, 1.0).expect("cpu eval");
+    for mode in [MemoryMode::Fast, MemoryMode::Checkpoint] {
+        let metal = OrbModel::with_memory_mode(weights.clone(), Backend::MetalFp32, 4, mode);
+        metal.init_backend().expect("metal init");
+        let out = metal.evaluate(&z, &pos, 0.0, 1.0).expect("metal eval");
+        let de = (out.energy_ev - out_cpu.energy_ev).abs();
+        let df = out
+            .forces_ev_per_ang
+            .iter()
+            .zip(&out_cpu.forces_ev_per_ang)
+            .flat_map(|(a, b)| [0, 1, 2].map(|k| (a[k] - b[k]).abs()))
+            .fold(0.0_f64, f64::max);
+        eprintln!(
+            "MetalFp32 float weights {mode:?} vs CPU: |dE|={de:.2e} eV, |dF|_max={df:.2e} eV/A"
+        );
+        assert!(de < 2e-5, "float-weight {mode:?} energy mismatch: {de}");
+        assert!(df < 5e-5, "float-weight {mode:?} force mismatch: {df}");
+    }
+}
+
 fn load_xyz(path: &str) -> Option<(Vec<u8>, Vec<[f64; 3]>)> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut lines = text.lines();
@@ -311,7 +398,7 @@ fn benchmark_cross_platform_backends() {
     }
 
     let backends: Vec<(&str, Backend)> = vec![
-        #[cfg(all(target_os = "macos", feature = "metal"))]
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "metal"))]
         ("Metal FP32", Backend::MetalFp32),
         #[cfg(feature = "wgpu")]
         ("wgpu FP32", Backend::WgpuFp32),

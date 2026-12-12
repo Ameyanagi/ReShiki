@@ -460,6 +460,34 @@ impl Settings {
     }
 }
 
+/// ReShiki's interface theme, light or dark.
+pub fn theme(dark: bool) -> Theme {
+    if dark {
+        return Theme::custom(
+            "ReShiki Dark",
+            iced::theme::Palette {
+                background: Color::from_rgb8(20, 23, 28),
+                text: Color::from_rgb8(231, 236, 241),
+                primary: Color::from_rgb8(82, 193, 163),
+                success: Color::from_rgb8(82, 193, 163),
+                danger: Color::from_rgb8(239, 119, 111),
+                warning: Color::from_rgb8(225, 176, 86),
+            },
+        );
+    }
+    Theme::custom(
+        "ReShiki",
+        iced::theme::Palette {
+            background: Color::from_rgb8(239, 241, 244),
+            text: Color::from_rgb8(37, 43, 51),
+            primary: Color::from_rgb8(17, 126, 108),
+            success: Color::from_rgb8(17, 126, 108),
+            danger: Color::from_rgb8(182, 66, 61),
+            warning: Color::from_rgb8(174, 120, 42),
+        },
+    )
+}
+
 pub fn is_dark(theme: &Theme) -> bool {
     theme.extended_palette().is_dark
 }
@@ -809,17 +837,26 @@ pub fn editor_style(
 /// The mint button. On the dark theme its label is dark ink, which reads
 /// better on mint than white; disabled, it fades with the button.
 pub fn primary(theme: &Theme, status: iced::widget::button::Status) -> iced::widget::button::Style {
+    use iced::widget::button::Status;
     let mut style = iced::widget::button::primary(theme, status);
     style.border.radius = 6.0.into();
-    if status == iced::widget::button::Status::Disabled {
+    if status == Status::Disabled {
         style.background = Some(panel_colors(theme).raised.into());
         style.text_color = panel_colors(theme).disabled;
-    } else if is_dark(theme) {
-        style.text_color = Color {
-            a: style.text_color.a,
-            ..Color::from_rgb8(14, 42, 32)
-        };
+        return style;
     }
+    // Dark ink on the bright dark-mode teal, white on the deep light-mode one.
+    // Hover moves the fill away from the label (iced's `strong` lightens the
+    // light-mode teal toward white text), so every state keeps AA contrast.
+    let (ink, away) = if is_dark(theme) {
+        (Color::from_rgb8(14, 42, 32), Color::WHITE)
+    } else {
+        (style.text_color, Color::BLACK)
+    };
+    let hover = if status == Status::Hovered { 0.15 } else { 0. };
+    let fill = iced::theme::palette::mix(theme.palette().primary, away, hover);
+    style.background = Some(fill.into());
+    style.text_color = ink;
     style
 }
 /// Final destructive commands use the theme's danger color.

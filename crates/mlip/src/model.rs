@@ -1,5 +1,5 @@
 //! High-speed, low-memory native Rust OrbMol GNS engine with:
-//! - Apple Metal + MPS GPU acceleration (FP32 & FP16 tensor cores, 2 command buffers per eval)
+//! - Apple Metal GPU acceleration (custom simdgroup-matrix GEMMs with fused epilogues, FP16 weight storage)
 //! - Apple Accelerate (AMX) and pure-Rust `faer` CPU backends
 //! - Exact algebraic split of `edge_mlp` first layer (25% fewer FLOPs, zero E x 3D concat)
 //! - Disjoint-supergraph multi-geometry batching (`evaluate_batch`, `evaluate_energy_batch`, `hessian_batched`)
@@ -9,17 +9,19 @@
 
 use std::f32::consts::TAU;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use thiserror::Error;
 
-use crate::gemm::{Backend, ComputeDevice, sgemm_nn, sgemm_nn_beta, sgemm_nt};
+use crate::gemm::{Backend, ComputeDevice, linear_nn, linear_nt, sgemm_nn_beta, sgemm_nt};
+use crate::graph_ops::{self, AttnBwd, Csr, Gates};
 #[cfg(all(target_os = "macos", feature = "metal"))]
 use crate::metal_backend::MetalRunner;
 use crate::ops::{
-    MlpCache, MlpNormCache, MlpScratch, add_bias_inplace, bessel_with_deriv, bias_and_silu_inplace,
-    mlp_bwd_into, mlp_fwd_into, mlp_norm_bwd_into, mlp_norm_fwd_into, poly_cutoff_with_deriv,
-    resize_uninit_zero, rms_norm_bwd_into, rms_norm_fwd_into, sigmoid, silu_bwd_inplace,
-    silu_inplace_with_save, spherical_harmonics_l3, spherical_harmonics_l3_bwd,
+    MlpCache, MlpNormCache, MlpScratch, add_assign_par, add_bias_inplace, bessel_with_deriv,
+    bias_and_silu_inplace, mlp_bwd_into, mlp_fwd_into, mlp_norm_bwd_into, mlp_norm_fwd_into,
+    poly_cutoff_with_deriv, resize_uninit_zero, rms_norm_bwd_into, rms_norm_fwd_into,
+    silu_bwd_inplace, silu_inplace_with_save, spherical_harmonics_l3, spherical_harmonics_l3_bwd,
 };
 use crate::physics::{
     direct_coulomb_fwd_bwd, remove_net_force_and_torque, zbl_energy_and_forces_offset,
@@ -210,6 +212,14 @@ pub struct OrbWorkspace {
     nbrs: Vec<(f64, usize, [f32; 3])>,
     node_offsets: Vec<usize>,
     edge_offsets: Vec<usize>,
+    /// Edges grouped by sender / receiver for deterministic parallel scatter-adds.
+    send_csr: Csr,
+    recv_csr: Csr,
+    /// Per-edge cutoff-weighted attention factors for the current layer.
+    gate_ra: Vec<f32>,
+    gate_sa: Vec<f32>,
+    gate_sig_recv: Vec<f32>,
+    gate_sig_send: Vec<f32>,
 
     // Edge featurization
     edge_in: Vec<f32>,
@@ -273,14 +283,25 @@ pub struct OrbModel {
     pub backend: Backend,
     pub threads: usize,
     pub memory_mode: MemoryMode,
-    /// When true (default in `ComputeDevice::Auto`), graphs with `< 100` edges
-    /// run on CPU to avoid GPU dispatch overhead on tiny molecules.
+    /// When true (default in `ComputeDevice::Auto`), small wgpu graphs run on CPU to
+    /// avoid dispatch overhead and runtime GPU failures fall back to CPU.
     pub auto_route_small_cpu: bool,
+    /// Sticky runtime fallback set if an `Auto` GPU dispatch fails once, preventing
+    /// repeated GPU failures on subsequent optimization steps.
+    runtime_force_cpu: AtomicBool,
     workspace: Mutex<OrbWorkspace>,
+    /// Dedicated pool (one worker per requested thread, capped at physical cores).
+    pool: std::sync::Arc<rayon::ThreadPool>,
     #[cfg(all(target_os = "macos", feature = "metal"))]
     metal: Mutex<Option<MetalRunner>>,
     #[cfg(feature = "wgpu")]
     wgpu: Mutex<Option<WgpuRunner>>,
+}
+
+/// Threads an evaluation actually uses: SMT siblings share the FMA units and memory
+/// bandwidth that bound the GNN, so requests beyond the physical core count only contend.
+fn effective_threads(threads: usize) -> usize {
+    threads.clamp(1, crate::gpu_probe::physical_cores())
 }
 
 impl OrbModel {
@@ -294,13 +315,16 @@ impl OrbModel {
         threads: usize,
         memory_mode: MemoryMode,
     ) -> Self {
+        let threads = effective_threads(threads);
         Self {
             weights,
             backend,
             threads,
             memory_mode,
             auto_route_small_cpu: false,
+            runtime_force_cpu: AtomicBool::new(false),
             workspace: Mutex::new(OrbWorkspace::default()),
+            pool: crate::gemm::mlip_pool(threads),
             #[cfg(all(target_os = "macos", feature = "metal"))]
             metal: Mutex::new(None),
             #[cfg(feature = "wgpu")]
@@ -316,12 +340,17 @@ impl OrbModel {
         threads: usize,
         memory_mode: MemoryMode,
     ) -> Self {
+        #[cfg_attr(
+            not(any(all(target_os = "macos", feature = "metal"), feature = "wgpu")),
+            allow(unused_variables)
+        )]
         let auto_route = device == ComputeDevice::Auto;
+        let threads = effective_threads(threads);
         if device == ComputeDevice::Cpu {
             return Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode);
         }
 
-        // Prefer native Metal (MPS) on macOS for maximum AMX/MPS throughput.
+        // Prefer native Metal on macOS.
         #[cfg(all(target_os = "macos", feature = "metal"))]
         {
             if let Ok(runner) = MetalRunner::new(&weights, false) {
@@ -331,7 +360,9 @@ impl OrbModel {
                     threads,
                     memory_mode,
                     auto_route_small_cpu: auto_route,
+                    runtime_force_cpu: AtomicBool::new(false),
                     workspace: Mutex::new(OrbWorkspace::default()),
+                    pool: crate::gemm::mlip_pool(threads),
                     metal: Mutex::new(Some(runner)),
                     #[cfg(feature = "wgpu")]
                     wgpu: Mutex::new(None),
@@ -340,21 +371,26 @@ impl OrbModel {
         }
 
         // Cross-platform wgpu (DX12 / Vulkan / Metal) for Windows, Linux, and fallback.
+        // In `Auto`, `new_for_device` runs a cached SGEMM micro-probe first and skips
+        // onboard/slow GPUs before compiling full GNN shaders or uploading weights.
+        // A fresh remembered CPU verdict skips creating a `wgpu` instance at all.
         #[cfg(feature = "wgpu")]
+        if !(auto_route && crate::gpu_probe::cached_auto_prefers_cpu(threads))
+            && let Ok(runner) = WgpuRunner::new_for_device(&weights, device, threads)
         {
-            if let Ok(runner) = WgpuRunner::new(&weights) {
-                return Self {
-                    weights,
-                    backend: Backend::WgpuFp32,
-                    threads,
-                    memory_mode,
-                    auto_route_small_cpu: auto_route,
-                    workspace: Mutex::new(OrbWorkspace::default()),
-                    #[cfg(all(target_os = "macos", feature = "metal"))]
-                    metal: Mutex::new(None),
-                    wgpu: Mutex::new(Some(runner)),
-                };
-            }
+            return Self {
+                weights,
+                backend: Backend::WgpuFp32,
+                threads,
+                memory_mode,
+                auto_route_small_cpu: auto_route,
+                runtime_force_cpu: AtomicBool::new(false),
+                workspace: Mutex::new(OrbWorkspace::default()),
+                pool: crate::gemm::mlip_pool(threads),
+                #[cfg(all(target_os = "macos", feature = "metal"))]
+                metal: Mutex::new(None),
+                wgpu: Mutex::new(Some(runner)),
+            };
         }
 
         Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode)
@@ -382,7 +418,19 @@ impl OrbModel {
         Ok(())
     }
 
+    /// Backend currently used for evaluations, accounting for sticky runtime CPU fallback.
+    pub fn active_backend(&self) -> Backend {
+        if self.runtime_force_cpu.load(Ordering::Relaxed) {
+            self.backend.cpu_fallback()
+        } else {
+            self.backend
+        }
+    }
+
     pub fn device_description(&self) -> String {
+        if self.runtime_force_cpu.load(Ordering::Relaxed) {
+            return self.backend.cpu_fallback().display_label().to_owned();
+        }
         #[cfg(all(target_os = "macos", feature = "metal"))]
         if self.backend.is_metal()
             && let Some(ref runner) = *self.metal.lock().unwrap()
@@ -396,6 +444,17 @@ impl OrbModel {
             return format!("{} ({} FP32)", runner.device_name(), runner.backend_name());
         }
         self.backend.display_label().to_owned()
+    }
+
+    /// Bind groups the `wgpu` runner has created so far (`None` before it exists).
+    /// Repeated evaluations of the same graph size reuse cached bind groups.
+    #[doc(hidden)]
+    pub fn wgpu_bind_groups_created(&self) -> Option<u64> {
+        #[cfg(feature = "wgpu")]
+        if let Some(ref runner) = *self.wgpu.lock().unwrap() {
+            return Some(runner.bind_groups_created());
+        }
+        None
     }
 
     pub fn metal_device_name(&self) -> Option<String> {
@@ -766,56 +825,71 @@ impl OrbModel {
 
         resize_uninit_zero(p_send, n * h);
         resize_uninit_zero(p_recv, n * h);
-        sgemm_nt(
+        linear_nt(
             backend,
             threads,
             n,
             h,
             d,
             nodes_c,
-            &layer.edge_first.w_send,
+            layer.edge_first.send_ref(),
             p_send,
+            false,
         );
-        sgemm_nt(
+        linear_nt(
             backend,
             threads,
             n,
             h,
             d,
             nodes_c,
-            &layer.edge_first.w_recv,
+            layer.edge_first.recv_ref(),
             p_recv,
+            false,
         );
 
         resize_uninit_zero(&mut scratch.a, n_edges * h);
-        sgemm_nt(
+        linear_nt(
             backend,
             threads,
             n_edges,
             h,
             d,
             edges_in,
-            &layer.edge_first.w_edge,
+            layer.edge_first.edge_ref(),
             &mut scratch.a,
+            false,
         );
 
         let bias = layer.edge_first.bias.as_slice();
-        for e in 0..n_edges {
-            let ps = &p_send[senders[e] * h..(senders[e] + 1) * h];
-            let pr = &p_recv[receivers[e] * h..(receivers[e] + 1) * h];
-            let dst = &mut scratch.a[e * h..(e + 1) * h];
-            for j in 0..h {
-                dst[j] += bias[j] + ps[j] + pr[j];
-            }
-        }
-
         let pre0_opt = if save_cache {
             resize_uninit_zero(&mut cache.pre0, n_edges * h);
             Some(cache.pre0.as_mut_slice())
         } else {
             None
         };
-        silu_inplace_with_save(backend, threads, &mut scratch.a, pre0_opt);
+        if matches!(backend.cpu_fallback(), Backend::Faer) {
+            graph_ops::edge_first_act(
+                threads,
+                &mut scratch.a,
+                pre0_opt,
+                bias,
+                p_send,
+                p_recv,
+                senders,
+                receivers,
+            );
+        } else {
+            for e in 0..n_edges {
+                let ps = &p_send[senders[e] * h..(senders[e] + 1) * h];
+                let pr = &p_recv[receivers[e] * h..(receivers[e] + 1) * h];
+                let dst = &mut scratch.a[e * h..(e + 1) * h];
+                for j in 0..h {
+                    dst[j] += bias[j] + ps[j] + pr[j];
+                }
+            }
+            silu_inplace_with_save(backend, threads, &mut scratch.a, pre0_opt);
+        }
 
         let n_tail = layer.edge_tail.len();
         assert!(n_tail >= 1);
@@ -829,28 +903,30 @@ impl OrbModel {
             if is_last {
                 resize_uninit_zero(&mut cache.norm_in, n_edges * lin.out_dim);
                 let src = if cur_is_a { &scratch.a } else { &scratch.b };
-                sgemm_nt(
+                linear_nt(
                     backend,
                     threads,
                     n_edges,
                     lin.out_dim,
                     lin.in_dim,
                     src,
-                    lin.weight.as_slice(),
+                    lin.weight_ref(),
                     &mut cache.norm_in,
+                    false,
                 );
                 add_bias_inplace(backend, threads, &mut cache.norm_in, lin.bias.as_slice());
             } else if cur_is_a {
                 resize_uninit_zero(&mut scratch.b, n_edges * lin.out_dim);
-                sgemm_nt(
+                linear_nt(
                     backend,
                     threads,
                     n_edges,
                     lin.out_dim,
                     lin.in_dim,
                     &scratch.a,
-                    lin.weight.as_slice(),
+                    lin.weight_ref(),
                     &mut scratch.b,
+                    false,
                 );
                 let pre = if save_cache {
                     resize_uninit_zero(&mut cache.tail_pre[idx], n_edges * lin.out_dim);
@@ -862,15 +938,16 @@ impl OrbModel {
                 cur_is_a = false;
             } else {
                 resize_uninit_zero(&mut scratch.a, n_edges * lin.out_dim);
-                sgemm_nt(
+                linear_nt(
                     backend,
                     threads,
                     n_edges,
                     lin.out_dim,
                     lin.in_dim,
                     &scratch.b,
-                    lin.weight.as_slice(),
+                    lin.weight_ref(),
                     &mut scratch.a,
+                    false,
                 );
                 let pre = if save_cache {
                     resize_uninit_zero(&mut cache.tail_pre[idx], n_edges * lin.out_dim);
@@ -903,8 +980,7 @@ impl OrbModel {
         layer: &InteractionWeights,
         cache: &EdgeMlpCache,
         d_updated_edges: &[f32],
-        senders: &[usize],
-        receivers: &[usize],
+        graph: (&Csr, &Csr),
         n: usize,
         n_edges: usize,
         d_norm_tmp: &mut Vec<f32>,
@@ -935,29 +1011,31 @@ impl OrbModel {
         let dh0_is_a: bool = if n_tail == 1 {
             let lin = &layer.edge_tail[0];
             resize_uninit_zero(&mut scratch.a, n_edges * h);
-            sgemm_nn(
+            linear_nn(
                 backend,
                 threads,
                 n_edges,
                 lin.in_dim,
                 lin.out_dim,
                 d_norm_tmp,
-                lin.weight.as_slice(),
+                lin.weight_ref(),
                 &mut scratch.a,
+                false,
             );
             true
         } else {
             let last = &layer.edge_tail[n_tail - 1];
             resize_uninit_zero(&mut scratch.a, n_edges * last.in_dim);
-            sgemm_nn(
+            linear_nn(
                 backend,
                 threads,
                 n_edges,
                 last.in_dim,
                 last.out_dim,
                 d_norm_tmp,
-                last.weight.as_slice(),
+                last.weight_ref(),
                 &mut scratch.a,
+                false,
             );
             silu_bwd_inplace(
                 backend,
@@ -971,15 +1049,16 @@ impl OrbModel {
                 let lin = &layer.edge_tail[idx];
                 if cur_is_a {
                     resize_uninit_zero(&mut scratch.b, n_edges * lin.in_dim);
-                    sgemm_nn(
+                    linear_nn(
                         backend,
                         threads,
                         n_edges,
                         lin.in_dim,
                         lin.out_dim,
                         &scratch.a,
-                        lin.weight.as_slice(),
+                        lin.weight_ref(),
                         &mut scratch.b,
+                        false,
                     );
                     if idx > 0 {
                         silu_bwd_inplace(
@@ -992,15 +1071,16 @@ impl OrbModel {
                     cur_is_a = false;
                 } else {
                     resize_uninit_zero(&mut scratch.a, n_edges * lin.in_dim);
-                    sgemm_nn(
+                    linear_nn(
                         backend,
                         threads,
                         n_edges,
                         lin.in_dim,
                         lin.out_dim,
                         &scratch.b,
-                        lin.weight.as_slice(),
+                        lin.weight_ref(),
                         &mut scratch.a,
+                        false,
                     );
                     if idx > 0 {
                         silu_bwd_inplace(
@@ -1023,55 +1103,43 @@ impl OrbModel {
         };
         silu_bwd_inplace(backend, threads, d_h0, &cache.pre0);
 
-        sgemm_nn_beta(
+        linear_nn(
             backend,
             threads,
             n_edges,
             d,
             h,
             d_h0,
-            &layer.edge_first.w_edge,
+            layer.edge_first.edge_ref(),
             d_edges,
-            1.0,
+            true,
         );
 
         resize_uninit_zero(d_hs, n * h);
         resize_uninit_zero(d_hr, n * h);
-        d_hs.fill(0.0);
-        d_hr.fill(0.0);
-        for e in 0..n_edges {
-            let s = senders[e];
-            let r = receivers[e];
-            let src = &d_h0[e * h..(e + 1) * h];
-            let ds = &mut d_hs[s * h..(s + 1) * h];
-            let dr = &mut d_hr[r * h..(r + 1) * h];
-            for j in 0..h {
-                let v = src[j];
-                ds[j] += v;
-                dr[j] += v;
-            }
-        }
-        sgemm_nn_beta(
+        graph_ops::gather(threads, d_hs, &d_h0[..n_edges * h], None, graph.0);
+        graph_ops::gather(threads, d_hr, &d_h0[..n_edges * h], None, graph.1);
+        linear_nn(
             backend,
             threads,
             n,
             d,
             h,
             d_hs,
-            &layer.edge_first.w_send,
+            layer.edge_first.send_ref(),
             d_nodes,
-            1.0,
+            true,
         );
-        sgemm_nn_beta(
+        linear_nn(
             backend,
             threads,
             n,
             d,
             h,
             d_hr,
-            &layer.edge_first.w_recv,
+            layer.edge_first.recv_ref(),
             d_nodes,
-            1.0,
+            true,
         );
     }
 
@@ -1259,13 +1327,19 @@ impl OrbModel {
         items: &[BatchItem<'_>],
         compute_forces: bool,
     ) -> Result<Vec<EvalOutput>, OrbError> {
-        match self.evaluate_batch_with_mode(items, compute_forces, false) {
-            Ok(out) => Ok(out),
-            Err(OrbError::Gpu(_) | OrbError::Metal(_)) if self.auto_route_small_cpu => {
-                self.evaluate_batch_with_mode(items, compute_forces, true)
+        self.pool.install(|| {
+            let force_cpu = self.runtime_force_cpu.load(Ordering::Relaxed);
+            match self.evaluate_batch_with_mode(items, compute_forces, force_cpu) {
+                Ok(out) => Ok(out),
+                Err(OrbError::Gpu(_) | OrbError::Metal(_))
+                    if self.auto_route_small_cpu && !force_cpu =>
+                {
+                    self.runtime_force_cpu.store(true, Ordering::Relaxed);
+                    self.evaluate_batch_with_mode(items, compute_forces, true)
+                }
+                Err(err) => Err(err),
             }
-            Err(err) => Err(err),
-        }
+        })
     }
 
     fn evaluate_batch_with_mode(
@@ -1313,10 +1387,13 @@ impl OrbModel {
         self.build_graph_batch(items, ws)?;
         let n_tot = *ws.node_offsets.last().unwrap();
         let n_edges = ws.senders.len();
+        ws.send_csr.build(n_tot, &ws.senders);
+        ws.recv_csr.build(n_tot, &ws.receivers);
 
-        // Automatically switch to Checkpoint mode above 6,000 edges (~300 MiB Fast cache budget)
-        // so large batched workloads stay within bounded memory.
-        const AUTO_CHECKPOINT_EDGE_LIMIT: usize = 6_000;
+        // Automatically switch to Checkpoint mode above 12,000 edges (~600 MiB Fast cache
+        // budget) so large batched workloads stay within bounded memory while typical
+        // drug-sized molecules keep the faster cached backward pass.
+        const AUTO_CHECKPOINT_EDGE_LIMIT: usize = 12_000;
         let effective_memory_mode = if need_bwd && n_edges > AUTO_CHECKPOINT_EDGE_LIMIT {
             MemoryMode::Checkpoint
         } else {
@@ -1384,9 +1461,11 @@ impl OrbModel {
         let (cond_biases, cond_per_node) = self.build_cond_biases(items, &ws.node_offsets);
 
         // 4. Encoder + 5x AttentionInteractionNetwork (Metal GPU, wgpu GPU, OR CPU)
-        const AUTO_CPU_EDGE_THRESHOLD: usize = 100;
+        // Native Metal wins even for water. In Auto mode, wgpu needs at least 64
+        // edges to amortize GPU submission and readback on DX12 and Vulkan.
+        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 64 } else { 0 };
         let prefer_cpu_small =
-            force_cpu || (self.auto_route_small_cpu && n_edges < AUTO_CPU_EDGE_THRESHOLD);
+            force_cpu || (self.auto_route_small_cpu && n_edges < small_cpu_edge_threshold);
         let use_metal = !prefer_cpu_small && self.backend.is_metal();
         let use_wgpu = !prefer_cpu_small && !use_metal && self.backend.is_wgpu();
         let use_gpu = use_metal || use_wgpu;
@@ -1515,187 +1594,116 @@ impl OrbModel {
                     );
                 }
 
-                if need_bwd && !use_checkpoint {
-                    let fc = &mut ws.fast_caches[layer_idx];
-                    resize_uninit_zero(&mut fc.sig_recv, n_edges);
-                    resize_uninit_zero(&mut fc.sig_send, n_edges);
-                    for e in 0..n_edges {
-                        fc.sig_recv[e] = sigmoid(ws.attn_logits[2 * e] + layer.attn_bias[0]);
-                        fc.sig_send[e] = sigmoid(ws.attn_logits[2 * e + 1] + layer.attn_bias[1]);
-                    }
-                    Self::run_edge_mlp_fwd(
-                        self.backend,
-                        self.threads,
-                        layer,
-                        &ws.nodes,
-                        &ws.edges,
-                        &ws.senders,
-                        &ws.receivers,
-                        n_tot,
-                        n_edges,
-                        &mut ws.p_send,
-                        &mut ws.p_recv,
-                        &mut ws.mlp_scratch,
-                        &mut fc.updated_edges,
-                        &mut fc.edge_mlp,
-                        true,
-                    );
-
-                    resize_uninit_zero(&mut ws.sent_agg, n_tot * d);
-                    resize_uninit_zero(&mut ws.recv_agg, n_tot * d);
-                    ws.sent_agg.fill(0.0);
-                    ws.recv_agg.fill(0.0);
-                    for e in 0..n_edges {
-                        let s = ws.senders[e];
-                        let r = ws.receivers[e];
-                        let c = ws.cutoffs[e];
-                        let sa = fc.sig_send[e] * c;
-                        let ra = fc.sig_recv[e] * c;
-                        let ue = &fc.updated_edges[e * d..(e + 1) * d];
-                        let s_dst = &mut ws.sent_agg[s * d..(s + 1) * d];
-                        let r_dst = &mut ws.recv_agg[r * d..(r + 1) * d];
-                        for j in 0..d {
-                            let v = ue[j];
-                            s_dst[j] += v * sa;
-                            r_dst[j] += v * ra;
-                        }
-                    }
-
-                    resize_uninit_zero(&mut ws.node_mlp_in, n_tot * 3 * d);
-                    for i in 0..n_tot {
-                        let dst = &mut ws.node_mlp_in[i * 3 * d..(i + 1) * 3 * d];
-                        dst[0..d].copy_from_slice(&ws.nodes[i * d..(i + 1) * d]);
-                        dst[d..2 * d].copy_from_slice(&ws.recv_agg[i * d..(i + 1) * d]);
-                        dst[2 * d..3 * d].copy_from_slice(&ws.sent_agg[i * d..(i + 1) * d]);
-                    }
-
-                    mlp_norm_fwd_into(
-                        self.backend,
-                        self.threads,
-                        &layer.node_mlp,
-                        &ws.node_mlp_in,
-                        n_tot,
-                        &mut ws.updated_nodes,
-                        &mut ws.mlp_scratch,
-                        &mut fc.node_mlp,
-                        true,
-                    );
-
-                    for (a, &b) in ws.nodes.iter_mut().zip(&ws.updated_nodes) {
-                        *a += b;
-                    }
-                    for (a, &b) in ws.edges.iter_mut().zip(&fc.updated_edges) {
-                        *a += b;
-                    }
-                } else {
-                    Self::run_edge_mlp_fwd(
-                        self.backend,
-                        self.threads,
-                        layer,
-                        &ws.nodes,
-                        &ws.edges,
-                        &ws.senders,
-                        &ws.receivers,
-                        n_tot,
-                        n_edges,
-                        &mut ws.p_send,
-                        &mut ws.p_recv,
-                        &mut ws.mlp_scratch,
-                        &mut ws.updated_edges,
-                        &mut ws.recompute_edge_cache,
-                        false,
-                    );
-
-                    resize_uninit_zero(&mut ws.sent_agg, n_tot * d);
-                    resize_uninit_zero(&mut ws.recv_agg, n_tot * d);
-                    ws.sent_agg.fill(0.0);
-                    ws.recv_agg.fill(0.0);
-
-                    if use_checkpoint {
+                // Attention gates: saved for backward (Fast cache or checkpoint) or transient.
+                let save_fast = need_bwd && !use_checkpoint;
+                resize_uninit_zero(&mut ws.gate_ra, n_edges);
+                resize_uninit_zero(&mut ws.gate_sa, n_edges);
+                {
+                    let (sig_recv, sig_send) = if save_fast {
+                        let fc = &mut ws.fast_caches[layer_idx];
+                        (&mut fc.sig_recv, &mut fc.sig_send)
+                    } else if use_checkpoint {
                         let ckpt = &mut ws.checkpoints[layer_idx];
-                        resize_uninit_zero(&mut ckpt.sig_recv, n_edges);
-                        resize_uninit_zero(&mut ckpt.sig_send, n_edges);
-                        for e in 0..n_edges {
-                            let sr = sigmoid(ws.attn_logits[2 * e] + layer.attn_bias[0]);
-                            let ss = sigmoid(ws.attn_logits[2 * e + 1] + layer.attn_bias[1]);
-                            ckpt.sig_recv[e] = sr;
-                            ckpt.sig_send[e] = ss;
-                            let c = ws.cutoffs[e];
-                            let ra = sr * c;
-                            let sa = ss * c;
-                            let s = ws.senders[e];
-                            let r = ws.receivers[e];
-                            let ue = &ws.updated_edges[e * d..(e + 1) * d];
-                            let s_dst = &mut ws.sent_agg[s * d..(s + 1) * d];
-                            let r_dst = &mut ws.recv_agg[r * d..(r + 1) * d];
-                            for j in 0..d {
-                                let v = ue[j];
-                                s_dst[j] += v * sa;
-                                r_dst[j] += v * ra;
-                            }
-                        }
+                        (&mut ckpt.sig_recv, &mut ckpt.sig_send)
                     } else {
-                        for e in 0..n_edges {
-                            let sr = sigmoid(ws.attn_logits[2 * e] + layer.attn_bias[0]);
-                            let ss = sigmoid(ws.attn_logits[2 * e + 1] + layer.attn_bias[1]);
-                            let c = ws.cutoffs[e];
-                            let ra = sr * c;
-                            let sa = ss * c;
-                            let s = ws.senders[e];
-                            let r = ws.receivers[e];
-                            let ue = &ws.updated_edges[e * d..(e + 1) * d];
-                            let s_dst = &mut ws.sent_agg[s * d..(s + 1) * d];
-                            let r_dst = &mut ws.recv_agg[r * d..(r + 1) * d];
-                            for j in 0..d {
-                                let v = ue[j];
-                                s_dst[j] += v * sa;
-                                r_dst[j] += v * ra;
-                            }
-                        }
-                    }
-
-                    resize_uninit_zero(&mut ws.node_mlp_in, n_tot * 3 * d);
-                    for i in 0..n_tot {
-                        let dst = &mut ws.node_mlp_in[i * 3 * d..(i + 1) * 3 * d];
-                        dst[0..d].copy_from_slice(&ws.nodes[i * d..(i + 1) * d]);
-                        dst[d..2 * d].copy_from_slice(&ws.recv_agg[i * d..(i + 1) * d]);
-                        dst[2 * d..3 * d].copy_from_slice(&ws.sent_agg[i * d..(i + 1) * d]);
-                    }
-
-                    if use_checkpoint {
-                        let ckpt = &mut ws.checkpoints[layer_idx];
-                        mlp_norm_fwd_into(
-                            self.backend,
-                            self.threads,
-                            &layer.node_mlp,
-                            &ws.node_mlp_in,
-                            n_tot,
-                            &mut ws.updated_nodes,
-                            &mut ws.mlp_scratch,
-                            &mut ckpt.node_mlp,
-                            true,
-                        );
-                    } else {
-                        mlp_norm_fwd_into(
-                            self.backend,
-                            self.threads,
-                            &layer.node_mlp,
-                            &ws.node_mlp_in,
-                            n_tot,
-                            &mut ws.updated_nodes,
-                            &mut ws.mlp_scratch,
-                            &mut ws.enc_node_cache,
-                            false,
-                        );
-                    }
-
-                    for (a, &b) in ws.nodes.iter_mut().zip(&ws.updated_nodes) {
-                        *a += b;
-                    }
-                    for (a, &b) in ws.edges.iter_mut().zip(&ws.updated_edges) {
-                        *a += b;
-                    }
+                        (&mut ws.gate_sig_recv, &mut ws.gate_sig_send)
+                    };
+                    resize_uninit_zero(sig_recv, n_edges);
+                    resize_uninit_zero(sig_send, n_edges);
+                    graph_ops::attention_gates(
+                        &ws.attn_logits,
+                        layer.attn_bias,
+                        &ws.cutoffs,
+                        Gates {
+                            sig_recv,
+                            sig_send,
+                            ra: &mut ws.gate_ra,
+                            sa: &mut ws.gate_sa,
+                        },
+                    );
                 }
+
+                let (updated_edges, edge_cache, save_edge_cache) = if save_fast {
+                    let fc = &mut ws.fast_caches[layer_idx];
+                    (&mut fc.updated_edges, &mut fc.edge_mlp, true)
+                } else {
+                    (&mut ws.updated_edges, &mut ws.recompute_edge_cache, false)
+                };
+                Self::run_edge_mlp_fwd(
+                    self.backend,
+                    self.threads,
+                    layer,
+                    &ws.nodes,
+                    &ws.edges,
+                    &ws.senders,
+                    &ws.receivers,
+                    n_tot,
+                    n_edges,
+                    &mut ws.p_send,
+                    &mut ws.p_recv,
+                    &mut ws.mlp_scratch,
+                    updated_edges,
+                    edge_cache,
+                    save_edge_cache,
+                );
+                let updated_edges: &[f32] = if save_fast {
+                    &ws.fast_caches[layer_idx].updated_edges
+                } else {
+                    &ws.updated_edges
+                };
+
+                resize_uninit_zero(&mut ws.sent_agg, n_tot * d);
+                resize_uninit_zero(&mut ws.recv_agg, n_tot * d);
+                let ue = &updated_edges[..n_edges * d];
+                graph_ops::gather(
+                    self.threads,
+                    &mut ws.sent_agg,
+                    ue,
+                    Some(&ws.gate_sa),
+                    &ws.send_csr,
+                );
+                graph_ops::gather(
+                    self.threads,
+                    &mut ws.recv_agg,
+                    ue,
+                    Some(&ws.gate_ra),
+                    &ws.recv_csr,
+                );
+
+                resize_uninit_zero(&mut ws.node_mlp_in, n_tot * 3 * d);
+                for i in 0..n_tot {
+                    let dst = &mut ws.node_mlp_in[i * 3 * d..(i + 1) * 3 * d];
+                    dst[0..d].copy_from_slice(&ws.nodes[i * d..(i + 1) * d]);
+                    dst[d..2 * d].copy_from_slice(&ws.recv_agg[i * d..(i + 1) * d]);
+                    dst[2 * d..3 * d].copy_from_slice(&ws.sent_agg[i * d..(i + 1) * d]);
+                }
+
+                let (node_cache, save_node_cache) = if save_fast {
+                    (&mut ws.fast_caches[layer_idx].node_mlp, true)
+                } else if use_checkpoint {
+                    (&mut ws.checkpoints[layer_idx].node_mlp, true)
+                } else {
+                    (&mut ws.enc_node_cache, false)
+                };
+                mlp_norm_fwd_into(
+                    self.backend,
+                    self.threads,
+                    &layer.node_mlp,
+                    &ws.node_mlp_in,
+                    n_tot,
+                    &mut ws.updated_nodes,
+                    &mut ws.mlp_scratch,
+                    node_cache,
+                    save_node_cache,
+                );
+
+                add_assign_par(self.threads, &mut ws.nodes, &ws.updated_nodes);
+                let updated_edges: &[f32] = if save_fast {
+                    &ws.fast_caches[layer_idx].updated_edges
+                } else {
+                    &ws.updated_edges
+                };
+                add_assign_par(self.threads, &mut ws.edges, &updated_edges[..n_edges * d]);
             }
         }
 
@@ -2147,33 +2155,22 @@ impl OrbModel {
                         )
                     };
 
-                    for e in 0..n_edges {
-                        let s = ws.senders[e];
-                        let r = ws.receivers[e];
-                        let c = ws.cutoffs[e];
-                        let sr = sig_recv_ref[e];
-                        let ss = sig_send_ref[e];
-                        let ra = sr * c;
-                        let sa = ss * c;
-                        let ue = &updated_edges_ref[e * d..(e + 1) * d];
-                        let due = &mut ws.d_updated_edges[e * d..(e + 1) * d];
-                        let dra = &ws.d_recv_agg[r * d..(r + 1) * d];
-                        let dsa = &ws.d_sent_agg[s * d..(s + 1) * d];
-
-                        let mut gr = 0.0_f32;
-                        let mut gs = 0.0_f32;
-                        for j in 0..d {
-                            let drj = dra[j];
-                            let dsj = dsa[j];
-                            let uej = ue[j];
-                            due[j] += drj * ra + dsj * sa;
-                            gr += drj * uej;
-                            gs += dsj * uej;
-                        }
-                        ws.d_cutoffs[e] += gr * sr + gs * ss;
-                        ws.d_attn_logits[2 * e] = gr * c * sr * (1.0 - sr);
-                        ws.d_attn_logits[2 * e + 1] = gs * c * ss * (1.0 - ss);
-                    }
+                    graph_ops::attention_bwd(
+                        self.threads,
+                        &AttnBwd {
+                            senders: &ws.senders[..n_edges],
+                            receivers: &ws.receivers[..n_edges],
+                            cutoffs: &ws.cutoffs[..n_edges],
+                            sig_recv: &sig_recv_ref[..n_edges],
+                            sig_send: &sig_send_ref[..n_edges],
+                            updated_edges: &updated_edges_ref[..n_edges * d],
+                            d_recv_agg: &ws.d_recv_agg[..n_tot * d],
+                            d_sent_agg: &ws.d_sent_agg[..n_tot * d],
+                        },
+                        &mut ws.d_updated_edges[..n_edges * d],
+                        &mut ws.d_cutoffs[..n_edges],
+                        &mut ws.d_attn_logits[..n_edges * 2],
+                    );
 
                     sgemm_nn_beta(
                         self.backend,
@@ -2198,8 +2195,7 @@ impl OrbModel {
                         layer,
                         edge_cache_ref,
                         &ws.d_updated_edges,
-                        &ws.senders,
-                        &ws.receivers,
+                        (&ws.send_csr, &ws.recv_csr),
                         n_tot,
                         n_edges,
                         &mut ws.d_norm_tmp,

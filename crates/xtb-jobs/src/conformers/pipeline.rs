@@ -1,7 +1,7 @@
 //! Conformer sampling, clustering and xTB ranking.
 
 use super::{Config, Diversity, Minimizer, Phase};
-use crate::{Failure, method, run};
+use crate::{Failure, method, run, warm::WarmWorker};
 use reshiki_io::geometry::{self, Client, Conformer, Ensemble, ForceField, Prepared};
 use reshiki_model::{
     document::Document,
@@ -627,6 +627,8 @@ fn optimize_all(
             let worker = thread::Builder::new()
                 .name("conformer-xtb".into())
                 .spawn_scoped(scope, move || {
+                    // One ML Potential worker (and loaded model) serves every start.
+                    let mut warm = is_mlip.then(|| WarmWorker::new(executable));
                     while !cancel.is_cancelled() {
                         let slot = next.fetch_add(1, Ordering::Relaxed);
                         let Some(xyz) = positions.get(slot) else {
@@ -636,15 +638,15 @@ fn optimize_all(
                         job.positions = xyz.to_vec();
                         job.optimize = true;
                         job.fixed.clear();
-                        job.threads = if is_mlip {
-                            template.threads.clamp(1, 4)
-                        } else {
-                            1
-                        };
+                        job.threads = if is_mlip { template.threads.max(1) } else { 1 };
                         if let Some(mlip) = &mut job.mlip {
                             mlip.electronic_properties = None;
                         }
-                        let result = run::run(executable, job, cancel, |_| {}).map(Arc::new);
+                        let result = match &mut warm {
+                            Some(warm) => warm.run(job, cancel, |_| {}).map(|(report, _)| report),
+                            None => run::run(executable, job, cancel, |_| {}),
+                        }
+                        .map(Arc::new);
                         if completed_tx.send((slot, result)).is_err() {
                             break;
                         }

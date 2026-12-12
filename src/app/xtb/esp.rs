@@ -53,9 +53,7 @@ pub(crate) enum Output {
     Rebuild([Arc<Field>; 2]),
 }
 
-pub(super) fn send(action: Action) -> Message {
-    Message::Xtb(super::Action::Esp(action))
-}
+message_from!(Action, |action| Message::Xtb(super::Action::Esp(action)));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Progress {
@@ -388,7 +386,18 @@ impl App {
         (volume, orbitals): (Volume, Option<Orbitals>),
     ) {
         let before = self.tab.doc.clone();
+        // A new surface joins the Fixed scale the others share.
+        let scale = crate::app::cube::computed_limit(&before);
         if self.attach_volume(index, volume) {
+            if let Some(volume) = self
+                .tab
+                .doc
+                .models
+                .get_mut(index)
+                .and_then(|model| model.volume.as_mut())
+            {
+                crate::app::cube::set_computed_limit(volume, scale);
+            }
             if let Some(orbitals) = orbitals
                 && let Some(stored) = self.tab.doc.science.results.get_mut(result)
             {
@@ -474,7 +483,7 @@ impl App {
                     .await
                     .map(Output::Rebuild)
                 },
-                move |outcome| send(Action::Done(serial, outcome)),
+                move |outcome| Action::Done(serial, outcome).into(),
             )
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -513,7 +522,7 @@ impl App {
                 }
                 rx
             });
-            Task::run(events.flatten(), send)
+            Task::run(events.flatten(), Message::from)
         }
     }
 
@@ -606,7 +615,7 @@ impl App {
                         .xtb
                         .esp
                         .is_none()
-                        .then_some(send(Action::Rebuild(index))),
+                        .then_some(Action::Rebuild(index).into()),
                 )
         });
         Some(
@@ -650,7 +659,7 @@ impl App {
                     },
                     "Cancel"
                 )
-                .on_press(send(Action::Cancel)),
+                .on_press(Action::Cancel.into()),
             ]
             .spacing(8)
             .align_y(Alignment::Center)

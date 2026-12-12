@@ -747,8 +747,7 @@ fn the_spectrum_sits_beside_the_drawing_not_the_playing_mode() {
     let bond = app.tab.doc.drawing_style.bond_length_world;
     assert!(farthest_x > initial_hi.x + bond);
 
-    // The mode moves only in the dock's box: the canvas keeps the drawn
-    // model, so the spectrum needs no room for the mode's widest phase.
+    // The spectrum goes beside the drawn model, not the mode's widest phase.
     vibrations(&mut app, Action::PlaceSpectrum);
     assert!(!app.error, "{}", app.status);
     let (lo, _) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
@@ -1113,11 +1112,14 @@ fn peak_labels_clear_labels_leaders_and_curve() {
     check_peak_label_layouts(acetic_acid(), |case, peaks| {
         let mut peaks = peaks.to_vec();
         peaks.sort_unstable();
-        assert_eq!(
-            peaks,
-            [657, 1159, 1243, 1381, 1436, 1803, 3082, 3448],
-            "{case}"
-        );
+        // One column of vertical labels leaves 1436 only a leader that
+        // grazes the 1381 band's tip, so it goes unlabelled there.
+        let grazing = case.starts_with("One ") && case.ends_with("vertical=true");
+        let expected: Vec<u32> = [657, 1159, 1243, 1381, 1436, 1803, 3082, 3448]
+            .into_iter()
+            .filter(|&peak| !(grazing && peak == 1436))
+            .collect();
+        assert_eq!(peaks, expected, "{case}");
     });
 }
 
@@ -1137,6 +1139,51 @@ fn aspirin_peak_labels_clear_labels_leaders_and_curve() {
             "{case}: missing C–H stretch label"
         );
     });
+}
+
+/// A leader never grazes another band's tip: past its own tip it keeps
+/// 1.5 pt from every other outward extreme of the curve.
+#[test]
+fn peak_label_leaders_clear_neighbouring_peak_tips() {
+    let doc = Document::default();
+    let gap = doc.drawing_style.world(1.5) * 0.99;
+    for mut ir in [aspirin(), acetic_acid()] {
+        for (columns, y, vertical) in [Columns::One, Columns::Two].into_iter().flat_map(|c| {
+            [YAxis::Transmittance, YAxis::Absorbance]
+                .into_iter()
+                .flat_map(move |y| [false, true].map(|v| (c, y, v)))
+        }) {
+            (ir.columns, ir.y, ir.vertical_labels) = (columns, y, vertical);
+            let case = format!("{} {columns:?} {y:?} vertical={vertical}", ir.name);
+            let chart = figure::spectrum(&doc, &ir, Point::default());
+            let curve: Vec<_> = (chart.graphics[0].commands().iter())
+                .map(|command| command.points()[0])
+                .collect();
+            let outward = |p: Point| if y == YAxis::Transmittance { p.y } else { -p.y };
+            let tips: Vec<_> = (1..curve.len() - 1)
+                .filter(|&i| {
+                    outward(curve[i]) > outward(curve[i - 1])
+                        && outward(curve[i]) >= outward(curve[i + 1])
+                })
+                .map(|i| curve[i])
+                .collect();
+            let leaders = &chart.graphics[chart.graphics.len() - chart.labelled_peaks.len()..];
+            for leader in leaders {
+                let a = leader.origin;
+                let b = a.offset(leader.axis_x.x, leader.axis_x.y);
+                let own = (tips.iter().copied())
+                    .min_by(|p, q| p.distance(a).total_cmp(&q.distance(a)))
+                    .unwrap();
+                let clear_start = a.lerp(b, doc.drawing_style.world(0.7) / a.distance(b));
+                for &tip in tips.iter().filter(|&&tip| tip != own) {
+                    assert!(
+                        figure::segment_distance(tip, clear_start, b) >= gap,
+                        "{case}: a leader passes {tip:?} too closely"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn check_peak_label_layouts(mut ir: IrFigure, check_peaks: impl Fn(&str, &[u32])) {
@@ -1844,10 +1891,10 @@ fn without_the_engine_a_light_result_does_not_recompute() {
     assert!(app.xtb_modes(&light).is_none());
 }
 
-/// A playing mode moves in the dock's own 3D box, with its arrows there;
-/// the canvas keeps showing the drawing itself, unchanged.
+/// A playing mode moves on the canvas and in the inspector's box, with its
+/// arrows; the drawing itself never changes.
 #[test]
-fn a_mode_plays_in_the_dock_box_and_never_changes_the_drawing() {
+fn a_mode_plays_on_the_canvas_and_never_changes_the_drawing() {
     use reshiki::scene::Primitive;
     let mut app = opened();
     let drawing = app.tab.doc.clone();
@@ -1865,8 +1912,8 @@ fn a_mode_plays_in_the_dock_box_and_never_changes_the_drawing() {
     for _ in 0..8 {
         vibrations(&mut app, Action::Tick);
         assert!(
-            std::ptr::eq(app.display_document(), &app.tab.doc),
-            "the canvas shows the drawing itself"
+            std::ptr::eq(app.display_document(), animated(&app)),
+            "the canvas shows the playing phase"
         );
         assert_eq!(app.tab.doc, drawing, "no model takes the vibration");
         seen.push(oxygen(&app));
@@ -2033,17 +2080,18 @@ fn a_box_reopens_and_resets_to_its_own_opening_view() {
     assert_eq!(view(&app), opening, "Reset returns to A's opening");
 }
 
-/// A mode scrolled out of view holds its phase: no ticks until it shows.
+/// The canvas plays the mode, so a box scrolled out of view does not stop
+/// it; the scrubber shows one phase, paused.
 #[test]
-fn a_box_out_of_view_holds_its_phase() {
+fn a_mode_plays_with_its_box_out_of_view_and_seeks_a_phase() {
     use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
     let mut app = opened();
     vibrations(&mut app, Action::Play(true));
-    assert!(app.xtb_vibrations_ticking());
     send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(false))));
-    assert!(!app.xtb_vibrations_ticking());
-    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(true))));
     assert!(app.xtb_vibrations_ticking());
+    vibrations(&mut app, Action::Seek(6));
+    assert!(!app.tab.xtb.vibrations.playing);
+    assert_eq!(app.xtb_vibration_phase(), 6);
 }
 
 /// The box turns and zooms in the Vibrations tab; its view is the result's.
@@ -2289,29 +2337,6 @@ fn arrows_added_at_the_smallest_bond_length_keep_valid_heads() {
     }
 }
 
-/// A tick queued before the box scrolled away keeps its phase; once the
-/// box shows again, the mode plays on.
-#[test]
-fn a_tick_for_a_hidden_box_keeps_its_phase() {
-    use crate::app::xtb::ts::{Action as Ts, irc::viewer::Action as Box};
-    let mut app = opened();
-    vibrations(&mut app, Action::Play(true));
-    for _ in 0..3 {
-        vibrations(&mut app, Action::Tick);
-    }
-    let phase = app.xtb_vibration_phase();
-    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(false))));
-    for _ in 0..4 {
-        vibrations(&mut app, Action::Tick);
-    }
-    assert_eq!(app.xtb_vibration_phase(), phase, "hidden, it holds");
-    send(&mut app, XtbAction::Ts(Ts::IrcView(Box::Shown(true))));
-    for _ in 0..4 {
-        vibrations(&mut app, Action::Tick);
-    }
-    assert_ne!(app.xtb_vibration_phase(), phase, "shown, it plays on");
-}
-
 /// The whole window while a mode plays and the pointer drags across the
 /// drawing: each frame applies a playback tick, sends the drag to every
 /// widget and draws the window. One frame must fit 16 ms. Run with
@@ -2390,11 +2415,11 @@ async fn manual_canvas_drag_while_a_mode_plays_fits_a_frame() {
     assert!(median < 16., "a frame takes {median:.2} ms");
 }
 
-/// Around the 1280 px window width, and wider, both playback sliders keep a
-/// usable track whichever way the dock lays out its box and controls.
+/// Around the 1280 px window width, and wider, the pinned amplitude slider
+/// keeps a usable track.
 #[tokio::test]
 #[ignore = "Opt-in renderer layout check"]
-async fn the_playback_sliders_keep_a_usable_track_beside_the_box() {
+async fn the_amplitude_slider_keeps_a_usable_track() {
     use iced::advanced::{renderer::Headless, widget::Id, widget::Operation};
     use iced::{Rectangle, Size};
     #[derive(Default)]
@@ -2404,10 +2429,9 @@ async fn the_playback_sliders_keep_a_usable_track_beside_the_box() {
             operate(self);
         }
         fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-            for track in ["xtb-vibration-amplitude-track", "xtb-vibration-speed-track"] {
-                if id == Some(&Id::new(track)) {
-                    self.0.push((track.into(), bounds));
-                }
+            let track = "xtb-vibration-amplitude-track";
+            if id == Some(&Id::new(track)) {
+                self.0.push((track.into(), bounds));
             }
         }
     }
@@ -2427,7 +2451,7 @@ async fn the_playback_sliders_keep_a_usable_track_beside_the_box() {
             iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
         let mut tracks = Tracks::default();
         ui.operate(&renderer, &mut tracks);
-        assert_eq!(tracks.0.len(), 2, "both tracks at {width} px");
+        assert_eq!(tracks.0.len(), 1, "the track at {width} px");
         for (track, bounds) in tracks.0 {
             assert!(
                 bounds.width >= 120.,
@@ -2464,7 +2488,7 @@ async fn manual_vibration_box_loop_allocations() {
     .unwrap();
     let bounds = iced::Rectangle::with_size(iced::Size::new(240., 180.));
     let pointer = Pointer::default();
-    let ticks = (1. / (app.tab.xtb.vibrations.speed * TICK.as_secs_f32())).ceil() as usize;
+    let ticks = (1. / (app.tab.xtb.vibrations.speed.factor() * TICK.as_secs_f32())).ceil() as usize;
     let run = |app: &mut App, label: &str, turn: bool| {
         let mut times = Vec::with_capacity(ticks);
         // Allocations in the tick (with any turn), the viewer and its draw.
@@ -2559,4 +2583,36 @@ async fn manual_vibration_dock_captures() {
             );
         }
     }
+}
+
+/// Export's "Export animation…" follows the shown result, not the inspector
+/// tab: switching straight from Vibrations to Export keeps the selected mode.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn export_offers_the_selected_mode_after_the_inspector_switches_to_export() {
+    use crate::app::gif_export::Action as Gif;
+    let mut app = opened();
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    vibrations(&mut app, Action::Mode(1));
+    assert!(app.xtb_vibration_preview().is_some());
+    let _ = app.update(Message::Inspector(InspectorTab::Export));
+    assert!(
+        app.xtb_vibration_preview().is_none(),
+        "Vibrations is out of view"
+    );
+    let (animation, _) = app.xtb_export_shortcuts();
+    assert!(matches!(animation, Some(Message::GifExport(Gif::OpenMode))));
+    let source = app.xtb_vibration_gif_source().expect("the selected mode");
+    assert!(source.name.ends_with("-mode-2"), "{}", source.name);
+
+    // A changed molecule offers nothing to animate, here or in the command.
+    let before = app.tab.doc.clone();
+    let oxygen = app.tab.doc.atoms[0].id;
+    let carbon = app.tab.doc.add_atom("C", Point::new(1000., -200.));
+    app.tab.doc.add_bond(oxygen, carbon, 1, "plain");
+    app.changed(before);
+    assert!(app.xtb_shown().unwrap().stale);
+    assert!(app.xtb_export_shortcuts().0.is_none());
+    assert!(app.xtb_vibration_gif_source().is_none());
 }

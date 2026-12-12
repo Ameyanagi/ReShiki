@@ -454,7 +454,7 @@ async fn play_and_the_slider_stay_in_view_in_the_inspector_and_short_docks() {
         let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
         ui.operate(&renderer, &mut operation::black_box(&mut collect));
         let snapshot = collect.snapshot();
-        for id in ["xtb-animate-irc", "xtb-animate-irc-place"] {
+        for id in ["xtb-animate-irc-play", "xtb-animate-irc-place"] {
             let node = snapshot
                 .nodes
                 .iter()
@@ -1104,4 +1104,55 @@ fn a_reset_tab_leaves_no_pixels_behind() {
     let owner = drawn_vibration(&app);
     app.reset_tab();
     assert_eq!(crate::canvas::model_images_of(owner), 0);
+}
+
+/// In the default 1280 × 852 pt window the right-docked 320 pt Path tab
+/// shows the whole IRC curve, both ends and its axis, above the pinned
+/// transport, without scrolling.
+#[tokio::test]
+async fn the_inspector_irc_curve_sits_whole_above_the_pinned_transport() {
+    use iced::Size;
+    use iced::advanced::{renderer::Headless, widget::operation};
+    let size = Size::new(1280., 852.);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("Headless renderer");
+    let (mut app, _) = super::super::super::tests::irc_profile::finished();
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        crate::app::xtb::palette::Action::Show,
+    )));
+    let _ = app.update(Message::WindowSize(size));
+    app.xtb.dock.inspector = true;
+    app.inspector_open = true;
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = crate::app::xtb::Page::Xtb;
+    app.tab.xtb.palette.view = crate::app::xtb::results::View::Path;
+    assert_eq!(app.inspector_width(), 320.);
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+    ui.operate(&renderer, &mut operation::black_box(&mut collect));
+    let snapshot = collect.snapshot();
+    let node = |id: &str| {
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    let curve = node("xtb-ts-path-profile");
+    let transport = node("xtb-animate-irc-play").bounds;
+    let visible = curve.visible_bounds.expect("the IRC curve is in view");
+    assert!(
+        (visible.height - curve.bounds.height).abs() < 0.5,
+        "the whole IRC curve is in view: {curve:?}"
+    );
+    assert!(
+        curve.bounds.y + curve.bounds.height <= transport.y,
+        "{curve:?} above {transport:?}"
+    );
 }

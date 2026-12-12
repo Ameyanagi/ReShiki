@@ -714,3 +714,47 @@ async fn help_renderer_evidence() {
         }
     }
 }
+
+/// Opening a dialog keeps every widget state of the workspace under it, the
+/// inspector's scroll offset among them, and closing it again does too.
+#[test]
+fn dialogs_keep_the_workspace_widget_state() {
+    use iced::advanced::widget::{Tree, tree};
+    fn states(tree: &Tree, found: &mut Vec<*const ()>) {
+        if let tree::State::Some(state) = &tree.state {
+            found.push(&**state as *const dyn std::any::Any as *const ());
+        }
+        tree.children.iter().for_each(|child| states(child, found));
+    }
+    let (mut app, _) = App::new();
+    let mut tree = Tree::new(app.view().as_widget());
+    let mut workspace = Vec::new();
+    states(&tree, &mut workspace);
+    type Toggle = fn(&mut App, bool);
+    let toggles: [(&str, Toggle); 3] = [
+        ("Updates", |app, open| app.updates.open = open),
+        ("Settings", |app, open| app.settings.open = open),
+        ("QC export", |app, open| {
+            app.qc_export =
+                open.then(|| super::super::qc_export::Dialog::new(vec![], "m".into(), 0, 1))
+        }),
+    ];
+    for (name, toggle) in toggles {
+        for open in [true, false] {
+            toggle(&mut app, open);
+            tree.diff(app.view().as_widget());
+            let mut kept = Vec::new();
+            states(&tree, &mut kept);
+            let lost = workspace
+                .iter()
+                .filter(|state| !kept.contains(state))
+                .count();
+            assert_eq!(
+                lost,
+                0,
+                "{name} open={open} dropped {lost} of {} workspace states",
+                workspace.len()
+            );
+        }
+    }
+}

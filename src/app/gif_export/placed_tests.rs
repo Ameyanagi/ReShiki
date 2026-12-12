@@ -25,7 +25,7 @@ fn dialog(real: bool) -> App {
     let _ = app.update(Message::Xtb(xtb::Action::Palette(
         xtb::palette::Action::Show,
     )));
-    let _ = app.update(animation::send(animation::Action::Place));
+    let _ = app.update(animation::Action::Place.into());
     let (_, open, enabled) = app
         .path_animation_menu()
         .unwrap()
@@ -314,12 +314,15 @@ async fn manual_placed_export_dialog() {
 fn orbital_app() -> (App, u64) {
     use reshiki::graphics::PathOrbital;
     let (mut app, _, _) = orbital_diagram::tests::surface_app();
-    let _ = app.update(animation::send(animation::Action::Place));
+    let _ = app.update(animation::Action::Place.into());
     let id = app.selected_path_animation().unwrap().0.id;
-    let _ = app.update(animation::send(animation::Action::Edit(
-        id,
-        animation::Edit::Orbital(Some(PathOrbital::Canonical(orbital_diagram::tests::HOMO))),
-    )));
+    let _ = app.update(
+        animation::Action::Edit(
+            id,
+            animation::Edit::Orbital(Some(PathOrbital::Canonical(orbital_diagram::tests::HOMO))),
+        )
+        .into(),
+    );
     (app, id)
 }
 
@@ -389,10 +392,13 @@ fn manual_claisen_orbital_video() {
     let plot = orbital_diagram::Plot::new(path).unwrap();
     let track = plot.track_at(plot.ts, plot.homo(plot.ts).unwrap()).unwrap();
     let id = app.selected_path_animation().unwrap().0.id;
-    let _ = app.update(animation::send(animation::Action::Edit(
-        id,
-        animation::Edit::Orbital(Some(reshiki::graphics::PathOrbital::Canonical(track))),
-    )));
+    let _ = app.update(
+        animation::Action::Edit(
+            id,
+            animation::Edit::Orbital(Some(reshiki::graphics::PathOrbital::Canonical(track))),
+        )
+        .into(),
+    );
     let source = app.placed_export_source(id).unwrap();
     let options = Options {
         size: 480,
@@ -595,8 +601,6 @@ async fn missing_ffmpeg_keeps_the_mp4_choice_visible_and_disabled() {
                 .any(|node| node.id == id && node.enabled)
         );
     }
-    assert_eq!(Format::available(true), [Format::Gif]);
-    assert_eq!(Format::available(false), [Format::Gif]);
 }
 
 #[cfg(target_os = "linux")]

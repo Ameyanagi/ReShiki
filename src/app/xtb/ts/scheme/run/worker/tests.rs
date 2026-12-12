@@ -1400,14 +1400,14 @@ fn cancellation_publishes_discovered_minima_and_gaps_before_stopping_the_queue()
 }
 
 fn running_scheme_app() -> (crate::app::App, Plan) {
-    use crate::app::xtb::ts::scheme::{self, Action};
+    use crate::app::xtb::ts::scheme::Action;
 
     let (doc, plan) = plan::example();
     let (mut app, _) = crate::app::App::new();
     app.tab.doc = doc;
     app.tab.selected = plan.arrows.clone();
     app.tab.busy = false;
-    let _ = app.update(scheme::send(Action::Open));
+    let _ = app.update(Action::Open.into());
     let work = &mut app.tab.xtb.scheme.as_mut().unwrap().work;
     work.serial = 14;
     work.running = true;
@@ -1419,7 +1419,7 @@ fn running_scheme_app() -> (crate::app::App, Plan) {
 
 #[test]
 fn cancel_action_drains_the_current_arrows_partial_discoveries() {
-    use crate::app::xtb::ts::scheme::{self, Action};
+    use crate::app::xtb::ts::scheme::Action;
 
     let (mut app, plan) = running_scheme_app();
     let mut value = StepValue::empty(plan.steps[0].arrow, Level::gas(XtbMethod::Gfn2Xtb));
@@ -1437,10 +1437,10 @@ fn cancel_action_drains_the_current_arrows_partial_discoveries() {
         serial: 14,
         kind: EventKind::Step { index: 0, value },
     };
-    let _ = app.update(scheme::send(Action::Cancel));
+    let _ = app.update(Action::Cancel.into());
     assert!(!app.xtb_scheme_running());
     assert!(app.status.contains("canceled"));
-    let _ = app.update(scheme::send(Action::Event(Box::new(partial.clone()))));
+    let _ = app.update(Action::Event(Box::new(partial.clone())).into());
     let work = &app.tab.xtb.scheme.as_ref().unwrap().work;
     let discovered = work.step(0).unwrap().discovered.as_ref().unwrap();
     assert_eq!(discovered.minima.len(), 3);
@@ -1459,10 +1459,13 @@ fn cancel_action_drains_the_current_arrows_partial_discoveries() {
         }),
     }));
     app.status = "The user's next action".into();
-    let _ = app.update(scheme::send(Action::Event(Box::new(Event {
-        serial: 14,
-        kind: EventKind::Finished(Err("Scheme calculation canceled".into())),
-    }))));
+    let _ = app.update(
+        Action::Event(Box::new(Event {
+            serial: 14,
+            kind: EventKind::Finished(Err("Scheme calculation canceled".into())),
+        }))
+        .into(),
+    );
     let work = &app.tab.xtb.scheme.as_ref().unwrap().work;
     assert!(work.step(0).unwrap().discovered.is_some());
     assert!(
@@ -1506,7 +1509,7 @@ fn a_new_run_invalidates_the_canceled_runs_pending_results() {
 
 #[test]
 fn a_chemistry_edit_rejects_the_cancel_drain_without_replacing_the_users_status() {
-    use crate::app::xtb::ts::scheme::{self, Action};
+    use crate::app::xtb::ts::scheme::Action;
 
     let (mut app, plan) = running_scheme_app();
     let mut value = StepValue::empty(plan.steps[0].arrow, Level::gas(XtbMethod::Gfn2Xtb));
@@ -1515,11 +1518,11 @@ fn a_chemistry_edit_rejects_the_cancel_drain_without_replacing_the_users_status(
         serial: 14,
         kind: EventKind::Step { index: 0, value },
     };
-    let _ = app.update(scheme::send(Action::Cancel));
+    let _ = app.update(Action::Cancel.into());
     app.tab.doc.atoms[0].charge += 1;
     app.tab.revision += 1;
     app.status = "The user's next action".into();
-    let _ = app.update(scheme::send(Action::Event(Box::new(partial.clone()))));
+    let _ = app.update(Action::Event(Box::new(partial.clone())).into());
     let work = &app.tab.xtb.scheme.as_ref().unwrap().work;
     assert!(work.step(0).is_none());
     assert!(!work.accepts(&partial));
@@ -1593,7 +1596,7 @@ fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle()
     use crate::app::Message;
     use crate::app::xtb::ts::{
         profile,
-        scheme::{self, Action, PathSource, Quantity},
+        scheme::{Action, PathSource, Quantity},
     };
     use iced::Task;
 
@@ -1642,13 +1645,13 @@ fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle()
     let _ = app.update(entry.message);
     assert!(app.scheme_sheet_visible(), "{}", app.status);
     for index in 0..3 {
-        let _ = app.update(scheme::send(Action::Toggle(index, Quantity::Barrier)));
+        let _ = app.update(Action::Toggle(index, Quantity::Barrier).into());
     }
     FAKE_RUN.set(Some(Fake {
         energies: vec![-1., -1.02, -0.98],
         ..Default::default()
     }));
-    let task = app.update(scheme::send(Action::Run));
+    let task = app.update(Action::Run.into());
     iced::futures::executor::block_on(async {
         let mut pending: Vec<Task<Message>> = vec![task];
         while let Some(task) = pending.pop() {
@@ -1686,7 +1689,7 @@ fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle()
     app.viewport = iced::Size::new(850., 460.);
     app.guides.rulers = true;
     app.tab.camera.zoom = 2.;
-    let _ = app.update(scheme::send(Action::Place(PathSource::Scheme)));
+    let _ = app.update(Action::Place(PathSource::Scheme).into());
     assert!(app.inspector_open);
     assert_eq!(app.viewport.width, 850. - app.inspector_width());
     assert!(app.tab.camera.zoom < 2.);
