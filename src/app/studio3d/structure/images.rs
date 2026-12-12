@@ -325,8 +325,7 @@ impl Structure {
         let Some(reciprocal) = cell.reciprocal() else {
             return ionic;
         };
-        let mut molecular = HashSet::new();
-        let mut first_hydrogen = HashMap::new();
+        let mut light_neighbors: HashMap<usize, HashSet<usize>> = HashMap::new();
         let mut contacts = Vec::new();
         for bond in pairs {
             let (i, j) = (bond.a, bond.b);
@@ -336,23 +335,39 @@ impl Structure {
             match (is_metal_element(&a.element), is_metal_element(&b.element)) {
                 (true, false) => contacts.push((i, j, a, b)),
                 (false, true) => contacts.push((j, i, b, a)),
-                (true, true) => {}
-                (false, false) => {
-                    let (oxygen, hydrogen) = match (a.element.as_str(), b.element.as_str()) {
-                        ("O", "H") => (i, j),
-                        ("H", "O") => (j, i),
-                        ("H" | "C" | "N" | "O", "H" | "C" | "N" | "O") => {
-                            molecular.extend([i, j]);
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    // A single O–H may be a lattice hydroxide. Water has
-                    // two distinct hydrogen sites even across a cell face.
-                    if *first_hydrogen.entry(oxygen).or_insert(hydrogen) != hydrogen {
-                        molecular.insert(oxygen);
+                (false, false)
+                    if super::is_template_element(&a.element)
+                        && super::is_template_element(&b.element) =>
+                {
+                    light_neighbors.entry(i).or_default().insert(j);
+                    light_neighbors.entry(j).or_default().insert(i);
+                }
+                _ => {}
+            }
+        }
+        // Distinct atom indices avoid counting a second periodic copy as
+        // the other hydrogen of water. Keep hydroxide and oxyanion oxygen
+        // available for cation coordination, even without charge labels.
+        let element = |i: &usize| self.atoms.get(*i).map(|a| a.element.as_str());
+        let mut molecular = HashSet::new();
+        for (&i, neighbors) in &light_neighbors {
+            match element(&i) {
+                Some("O") if neighbors.iter().filter(|j| element(j) == Some("H")).count() >= 2 => {
+                    molecular.insert(i);
+                }
+                Some(center @ ("C" | "N")) => {
+                    molecular.insert(i);
+                    let oxygens = neighbors.iter().filter(|j| element(j) == Some("O"));
+                    let count = oxygens.clone().count();
+                    // Carbonates, nitrates and carboxylates retain their
+                    // oxygen contacts. A two-coordinate O=C=O is solvent.
+                    let oxyanion =
+                        count >= 3 || (count == 2 && (center == "N" || neighbors.len() > 2));
+                    if !oxyanion {
+                        molecular.extend(oxygens);
                     }
                 }
+                _ => {}
             }
         }
         let mut coordinated = HashSet::new();

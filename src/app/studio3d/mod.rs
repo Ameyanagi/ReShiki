@@ -758,6 +758,14 @@ impl Studio {
         }
     }
 
+    fn adsorbate_inputs(&self) -> Result<(f64, f64), &'static str> {
+        let finite = |value: &str| value.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let height =
+            finite(&self.adsorbate_height_input).ok_or("Enter a finite adsorbate height.")?;
+        let tilt = finite(&self.adsorbate_tilt_input).ok_or("Enter a finite adsorbate tilt.")?;
+        Ok((height.clamp(0.8, 5.), tilt.clamp(-75., 75.)))
+    }
+
     fn sync_cell_inputs(&mut self) {
         self.cell_inputs = format_cell_inputs(self.structure.cell.as_ref());
     }
@@ -3296,16 +3304,13 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::SetAdsorbateHeight(v) => studio.adsorbate_height_input = v,
         Action::SetAdsorbateTilt(v) => studio.adsorbate_tilt_input = v,
         Action::PlaceAdsorbate => {
-            let h = studio
-                .adsorbate_height_input
-                .trim()
-                .parse::<f64>()
-                .unwrap_or(1.95);
-            let tilt = studio
-                .adsorbate_tilt_input
-                .trim()
-                .parse::<f64>()
-                .unwrap_or(0.0);
+            let (h, tilt) = match studio.adsorbate_inputs() {
+                Ok(inputs) => inputs,
+                Err(reason) => {
+                    studio.status = reason.into();
+                    return;
+                }
+            };
             let mut next = studio.structure.clone();
             match next.place_adsorbate_on_slab(
                 studio.adsorbate_site,
@@ -3332,11 +3337,14 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::ToggleAdsorptionSites => {
             studio.show_adsorption_sites = !studio.show_adsorption_sites;
             if studio.show_adsorption_sites {
-                let h = studio
-                    .adsorbate_height_input
-                    .trim()
-                    .parse::<f64>()
-                    .unwrap_or(1.95);
+                let h = match studio.adsorbate_inputs() {
+                    Ok((h, _)) => h,
+                    Err(reason) => {
+                        studio.show_adsorption_sites = false;
+                        studio.status = reason.into();
+                        return;
+                    }
+                };
                 let sites = studio.structure.enumerated_adsorption_sites(h);
                 let free = sites.iter().filter(|s| !s.occupied).count();
                 studio.status = format!(
@@ -3995,20 +4003,13 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
             }
         },
         ViewportEvent::ClickAdsorptionSite(site_idx) => {
-            let h = studio
-                .adsorbate_height_input
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite())
-                .unwrap_or(1.95);
-            let tilt = studio
-                .adsorbate_tilt_input
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite())
-                .unwrap_or(0.0);
+            let (h, tilt) = match studio.adsorbate_inputs() {
+                Ok(inputs) => inputs,
+                Err(reason) => {
+                    studio.status = reason.into();
+                    return;
+                }
+            };
             let sites = studio.structure.enumerated_adsorption_sites(h);
             if let Some(site) = sites.get(site_idx)
                 && !site.occupied

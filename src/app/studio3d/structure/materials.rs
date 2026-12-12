@@ -342,18 +342,17 @@ impl Structure {
 
     // Match the automatic placement convention for light adsorbates.
     fn substrate_positions(surface: &[(&str, [f64; 3])]) -> impl Iterator<Item = [f64; 3]> + Clone {
-        let heavy = |el: &str| !matches!(el, "H" | "C" | "N" | "O");
-        let all_light = !surface.iter().any(|(el, _)| heavy(el));
+        let all_light = surface.iter().all(|(el, _)| super::is_template_element(el));
         surface
             .iter()
-            .filter(move |(el, _)| all_light || heavy(el))
+            .filter(move |(el, _)| all_light || !super::is_template_element(el))
             .map(|(_, p)| *p)
     }
 
     /// Read the slab as one continuous stack, with the exposed surface
     /// in its displayed image. Move by whole c vectors, including their
     /// in-plane component for a tilted cell. Never move the source atoms.
-    fn surface_atoms(&self, cell: Lattice) -> Vec<(&str, [f64; 3])> {
+    pub(super) fn surface_atoms(&self, cell: Lattice) -> Vec<(&str, [f64; 3])> {
         let mut atoms: Vec<_> = self
             .atoms
             .iter()
@@ -394,17 +393,8 @@ impl Structure {
         if self.atoms.is_empty() {
             return Err("Slab has no surface atoms.".into());
         }
-        // Oriented surface frame: n_hat = normalize(a × b) oriented along +c (toward vacuum).
-        let (va, vb, vc) = (cell.vectors[0], cell.vectors[1], cell.vectors[2]);
-        let raw_n = cross3(va, vb);
-        let n_len = len3(raw_n);
-        if n_len < 1e-6 {
-            return Err("Degenerate slab surface vectors a × b.".into());
-        }
-        let mut n_hat = scale3(raw_n, 1.0 / n_len);
-        if dot3(n_hat, vc) < 0.0 {
-            n_hat = scale3(n_hat, -1.0);
-        }
+        let n_hat = cell.surface_normal()?;
+        let va = cell.vectors[0];
         let a_len = len3(va);
         let t1 = if a_len > 1e-6 {
             let proj = sub3(va, scale3(n_hat, dot3(va, n_hat)));
@@ -699,17 +689,31 @@ impl Structure {
             return Vec::new();
         }
         let (elements, positions): (Vec<_>, Vec<_>) = self.surface_atoms(cell).into_iter().unzip();
-        let adsorbates: Vec<_> = self
-            .surface_co(cell)
-            .into_iter()
-            .flat_map(|b| [b.a, b.b])
-            .collect();
+        // On a primitive metal surface even one adsorbate can outnumber
+        // the substrate. Use the same light-atom convention as placement.
+        // Preserve lattice oxygen on ionic substrates.
+        let adsorbates: Vec<_> = if self.has_metals()
+            && self
+                .ionic_metals(self.bonded_images().map(|(b, _)| b))
+                .is_empty()
+        {
+            elements
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &el)| super::is_template_element(el).then_some(i))
+                .collect()
+        } else {
+            self.surface_co(cell)
+                .into_iter()
+                .flat_map(|b| [b.a, b.b])
+                .collect()
+        };
         reshiki::materials3d::enumerate_adsorption_sites(
             &elements,
             &positions,
             &adsorbates,
             cell.vectors,
-            height_ang.clamp(0.8, 4.5),
+            height_ang.clamp(0.8, 5.),
         )
     }
 

@@ -174,9 +174,15 @@ Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
 **Apply cell** keeps fractional positions and bond orders. **Vacuum**
 cuts the bonds across the faces you separate. For an existing slab, it
 opens the widest gap, keeping the slab together even when it crosses a
-cell boundary. Adsorption markers, automatic placement and interface
-stacking use the same gap to find the exposed face. **Bake supercell** copies
-atoms, frozen atom flags and bonds into the enlarged cell. Internal
+cell boundary. Adsorption markers, automatic placement, interface
+stacking and layer selection use the same gap to find the exposed face.
+On a metal surface, markers stay on the substrate even when a single
+adsorbate has more atoms than the surface cell. Enter a finite height
+and tilt for placement. The preview and the placed molecule use the
+same limits of 0.8 to 5 Å and −75° to 75°.
+
+**Bake supercell** copies atoms, frozen atom flags and bonds into the
+enlarged cell. Internal
 coordinate freezes and scans still refer to the original atoms only.
 Use **Update 2D model** to return the result to the drawing.
 
@@ -204,15 +210,17 @@ only between cells with the same vacuum thickness.
 each atom's own copies, including in crystals larger than 400 atoms.
 Studio skips bonds between two metal sites that each have at least two
 nearby anion contacts, counting periodic copies. One contact suffices
-for an alkali metal or an oppositely charged pair. This local check lets
-a metal cluster retain its bonds on an oxide support.
+for an alkali metal or an oppositely charged pair. Auto-bond skips pairs
+involving potassium or caesium altogether. Local coordination lets a
+metal cluster retain its bonds on an oxide support.
 
 Studio excludes neutral atoms in molecular groups such as water or CO
 from the anion count. It identifies water by two distinct hydrogen
 neighbors on oxygen. A single O–H bond still allows the oxygen to count
-toward metal coordination in a hydroxide such as Mg(OH)₂. Check
-inferred bonds at defects and densely covered surfaces, where local
-coordination can be ambiguous.
+toward metal coordination in a hydroxide such as Mg(OH)₂. Oxygen in
+carbonate and nitrate groups also counts, even in files without charge
+labels. Check inferred bonds at defects and densely covered surfaces,
+where local coordination can be ambiguous.
 
 When importing periodic coordinates from extXYZ or POSCAR, Studio restores
 missing metal–metal contacts even if solvent fills the vacuum gap. It

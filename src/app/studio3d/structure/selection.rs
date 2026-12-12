@@ -1,8 +1,5 @@
 //! Smart selection by connectivity, chemistry and slab layers.
-use super::{
-    Lattice, SmartSelectKind, Structure, bfs_component, cross3, dot3, is_metal_element, len3,
-    scale3,
-};
+use super::{Lattice, SmartSelectKind, Structure, bfs_component, dot3, is_metal_element};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 impl Structure {
@@ -54,12 +51,18 @@ impl Structure {
                 let Some(cell) = self.cell else {
                     return Err("Adsorbate selection requires a periodic slab".into());
                 };
-                let (n_hat, max_sub_h, _) = self.slab_layer_info(&cell)?;
+                let n_hat = cell.surface_normal()?;
+                let surface = self.surface_atoms(cell);
+                let max_sub_h = surface
+                    .iter()
+                    .filter(|(el, _)| is_metal_element(el))
+                    .map(|(_, p)| dot3(*p, n_hat))
+                    .reduce(f64::max)
+                    .ok_or("No metal substrate found")?;
                 let mut set = HashSet::new();
                 let mut queue = VecDeque::new();
-                for (i, atom) in self.atoms.iter().enumerate() {
-                    if !is_metal_element(&atom.element) && dot3(atom.xyz, n_hat) > max_sub_h + 0.55
-                    {
+                for (i, &(el, pos)) in surface.iter().enumerate() {
+                    if !is_metal_element(el) && dot3(pos, n_hat) > max_sub_h + 0.55 {
                         set.insert(i);
                         queue.push_back(i);
                     }
@@ -93,7 +96,7 @@ impl Structure {
                 let Some(&anchor) = valid_seed.last() else {
                     return Err("Pick a slab atom first to select its layer".into());
                 };
-                let (_, _, layers) = self.slab_layer_info(&cell)?;
+                let layers = self.slab_layers(cell)?;
                 let Some(layer_idx) = layers.iter().position(|lay| lay.contains(&anchor)) else {
                     return Err("Selected atom is not in a substrate layer".into());
                 };
@@ -441,64 +444,17 @@ impl Structure {
     }
 
     /// Cluster substrate atoms of a periodic slab into bottom-to-top atomic layers along `a × b`.
-    #[allow(clippy::type_complexity)]
-    fn slab_layer_info(&self, cell: &Lattice) -> Result<([f64; 3], f64, Vec<Vec<usize>>), String> {
-        let (va, vb, vc) = (cell.vectors[0], cell.vectors[1], cell.vectors[2]);
-        let raw_n = cross3(va, vb);
-        let nl = len3(raw_n);
-        if nl < 1e-6 {
-            return Err("Degenerate slab surface vectors".into());
-        }
-        let mut n_hat = scale3(raw_n, 1.0 / nl);
-        if dot3(n_hat, vc) < 0.0 {
-            n_hat = scale3(n_hat, -1.0);
-        }
-        let c_height = dot3(vc, n_hat).abs().max(1.0);
+    fn slab_layers(&self, cell: Lattice) -> Result<Vec<Vec<usize>>, String> {
+        let n_hat = cell.surface_normal()?;
         let has_metal = self.has_metals();
-        let mut sub_heights: Vec<(usize, f64)> = self
-            .atoms
-            .iter()
+        let mut ordered: Vec<_> = self
+            .surface_atoms(cell)
+            .into_iter()
             .enumerate()
-            .filter(|(_, a)| !has_metal || is_metal_element(&a.element))
-            .map(|(i, a)| {
-                let h = dot3(a.xyz, n_hat).rem_euclid(c_height);
-                (i, h)
-            })
+            .filter(|(_, (el, _))| !has_metal || is_metal_element(el))
+            .map(|(i, (_, p))| (i, dot3(p, n_hat)))
             .collect();
-        if sub_heights.is_empty() {
-            return Err("No substrate atoms found".into());
-        }
-        sub_heights.sort_by(|a, b| a.1.total_cmp(&b.1));
-        // Find the largest circular gap (vacuum) to unwrap any boundary-crossing slab.
-        let mut best_gap = -1.0_f64;
-        let mut start_k = 0usize;
-        for (k, &(_, h1)) in sub_heights.iter().enumerate() {
-            let next_k = (k + 1) % sub_heights.len();
-            let Some(&(_, next_h)) = sub_heights.get(next_k) else {
-                continue;
-            };
-            let h2 = next_h + if next_k == 0 { c_height } else { 0.0 };
-            let gap = h2 - h1;
-            if gap > best_gap {
-                best_gap = gap;
-                start_k = next_k;
-            }
-        }
-        let Some(&(_, base_h)) = sub_heights.get(start_k) else {
-            return Err("No substrate atoms found".into());
-        };
-        let mut ordered: Vec<(usize, f64)> = Vec::with_capacity(sub_heights.len());
-        for off in 0..sub_heights.len() {
-            let Some(&(idx, h)) = sub_heights.get((start_k + off) % sub_heights.len()) else {
-                continue;
-            };
-            let unwrapped = if h < base_h {
-                h + c_height - base_h
-            } else {
-                h - base_h
-            };
-            ordered.push((idx, unwrapped));
-        }
+        ordered.sort_by(|a, b| a.1.total_cmp(&b.1));
         let mut layers: Vec<Vec<usize>> = Vec::new();
         let mut prev_h = f64::NEG_INFINITY;
         for (idx, h) in ordered {
@@ -509,13 +465,7 @@ impl Structure {
             }
             prev_h = h;
         }
-        let max_sub_h = self
-            .atoms
-            .iter()
-            .filter(|a| !has_metal || is_metal_element(&a.element))
-            .map(|a| dot3(a.xyz, n_hat))
-            .fold(f64::NEG_INFINITY, f64::max);
-        Ok((n_hat, max_sub_h, layers))
+        Ok(layers)
     }
 }
 

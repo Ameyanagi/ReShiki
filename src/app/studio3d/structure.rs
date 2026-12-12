@@ -209,6 +209,12 @@ impl Lattice {
         ])
     }
 
+    /// Unit normal to the a–b plane pointing toward positive c.
+    fn surface_normal(&self) -> Result<[f64; 3], String> {
+        let [_, _, n] = self.reciprocal().ok_or("Degenerate slab surface vectors")?;
+        Ok(scale3(n, 1. / len3(n)))
+    }
+
     pub(super) fn center(&self) -> [f64; 3] {
         self.cartesian([0.5, 0.5, 0.5])
     }
@@ -2137,6 +2143,11 @@ fn element_electronegativity(sym: &str) -> f32 {
         "F" => 3.98,
         _ => 2.00,
     }
+}
+
+/// Elements used by Studio's molecular solvent and adsorbate templates.
+fn is_template_element(element: &str) -> bool {
+    matches!(element, "H" | "C" | "N" | "O")
 }
 
 fn should_skip_ionic_pair(e1: &str, e2: &str) -> bool {

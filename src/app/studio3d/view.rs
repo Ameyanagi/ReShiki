@@ -340,16 +340,7 @@ pub(super) fn viewport(
     .flatten();
     let adsorbate_preview = (studio.page == InspectorPage::Cell && studio.structure.is_slab())
         .then(|| {
-            let h = studio
-                .adsorbate_height_input
-                .trim()
-                .parse::<f64>()
-                .unwrap_or(1.95);
-            let tilt = studio
-                .adsorbate_tilt_input
-                .trim()
-                .parse::<f64>()
-                .unwrap_or(0.0);
+            let (h, tilt) = studio.adsorbate_inputs().ok()?;
             let (surf, base, _) = studio
                 .structure
                 .resolve_adsorbate_site(studio.adsorbate_site, studio.adsorbate_kind, h, tilt)
@@ -367,12 +358,10 @@ pub(super) fn viewport(
         .flatten();
     let adsorption_sites =
         if studio.show_adsorption_sites && studio.structure.is_slab() && preview_coords.is_none() {
-            let h = studio
-                .adsorbate_height_input
-                .trim()
-                .parse::<f64>()
-                .unwrap_or(1.95);
-            studio.structure.enumerated_adsorption_sites(h)
+            studio
+                .adsorbate_inputs()
+                .map(|(h, _)| studio.structure.enumerated_adsorption_sites(h))
+                .unwrap_or_default()
         } else {
             Vec::new()
         };

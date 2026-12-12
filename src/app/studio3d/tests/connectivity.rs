@@ -152,6 +152,12 @@ fn wrapped_slab_uses_the_exposed_terrace_for_markers_and_placement() {
     slab.cell = Lattice::from_parameters(2.775, 2.775, 20., 90., 90., 120.);
     slab.add_atom("Pt", [0., 0., 19.], None);
     slab.add_atom("Pt", [0., 0., 1.], None);
+    assert_eq!(
+        slab.smart_select(&[0], SmartSelectKind::LayersBelow)
+            .unwrap()
+            .0,
+        [0]
+    );
     let sites = slab.enumerated_adsorption_sites(1.86);
     assert!(!sites.is_empty());
     for site in sites {
@@ -163,10 +169,55 @@ fn wrapped_slab_uses_the_exposed_terrace_for_markers_and_placement() {
         .unwrap();
     assert!((slab.atoms[added[0]].xyz[2] - 2.86).abs() < 1e-9);
     assert_eq!(slab.atoms[0].xyz[2], 19.);
+    assert_eq!(
+        slab.smart_select(&[], SmartSelectKind::Adsorbate)
+            .unwrap()
+            .0,
+        added
+    );
     assert!(
         slab.place_adsorbate_on_slab(AdsorbateSite::Top, AdsorbateKind::Co, 1.86, 0.)
             .is_err()
     );
+}
+
+#[test]
+fn invalid_adsorption_inputs_do_not_place_atoms_or_create_undo_entries() {
+    use super::super::{Action, Studio, handle_studio_local_action, viewport::ViewportEvent};
+    let slab = Structure::preset(Preset::Pt111Slab);
+    for (height, tilt) in [("NaN", "0"), ("1.95", "inf"), ("", "0")] {
+        let mut studio = Studio::new(None, slab.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut studio, Action::SetAdsorbateHeight(height.into()));
+        handle_studio_local_action(&mut studio, Action::SetAdsorbateTilt(tilt.into()));
+        for action in [
+            Action::PlaceAdsorbate,
+            Action::Viewport(ViewportEvent::ClickAdsorptionSite(0)),
+        ] {
+            handle_studio_local_action(&mut studio, action);
+            assert!(studio.status.contains("finite"), "{}", studio.status);
+            assert_eq!(studio.structure, slab);
+            assert!(!studio.can_undo());
+        }
+    }
+}
+
+#[test]
+fn primitive_surface_markers_stay_on_platinum_for_every_template() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    for kind in AdsorbateKind::ALL {
+        let mut slab = Structure::empty();
+        slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+        slab.add_atom("Pt", [0.; 3], None);
+        slab.detect_bonds();
+        slab.place_adsorbate_on_slab(AdsorbateSite::Top, kind, 2.1, 0.)
+            .unwrap();
+        let sites = slab.enumerated_adsorption_sites(2.3);
+        assert!(sites.iter().any(|s| s.occupied), "{kind}");
+        for site in sites {
+            assert_eq!(site.anchor_atoms, [0], "{kind}");
+            assert!((site.position[2] - 2.3).abs() < 1e-9, "{kind}");
+        }
+    }
 }
 
 #[test]
@@ -270,6 +321,52 @@ fn solvent_does_not_remove_platinum_contacts_on_import_or_auto_bond() {
                 .count(),
             60
         );
+    }
+}
+
+#[test]
+fn neutral_carbonate_and_nitrate_oxygens_coordinate_the_metal() {
+    // Calcite-type cells without formal charges. Each oxygen belongs to
+    // a planar oxyanion and must still count toward cation coordination.
+    for (metal, center, a, c, radius) in [
+        ("Ca", "C", 4.99, 17.062, 1.286),
+        ("Na", "N", 4.9, 16.2, 1.23),
+    ] {
+        let mut crystal = Structure::empty();
+        let cell = Lattice::from_parameters(a, a, c, 90., 90., 120.).unwrap();
+        crystal.cell = Some(cell);
+        for [x, y, z] in [
+            [0., 0., 0.],
+            [2. / 3., 1. / 3., 1. / 3.],
+            [1. / 3., 2. / 3., 2. / 3.],
+        ] {
+            for (shift, direction) in [(0., 1.), (0.5, -1.)] {
+                crystal.add_atom(metal, cell.cartesian([x, y, z + shift]), None);
+                let layer = z + shift + 0.25;
+                crystal.add_atom(center, cell.cartesian([x, y, layer]), None);
+                let u = direction * radius / a;
+                for [dx, dy] in [[u, 0.], [0., u], [-u, -u]] {
+                    crystal.add_atom("O", cell.cartesian([x + dx, y + dy, layer]), None);
+                }
+            }
+        }
+        let text = super::super::input::write_extxyz(&crystal);
+        let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+        let mut imported = Structure::from_document_model(&doc, 0).unwrap();
+        imported.restore_imported_metal_contacts();
+        crystal.detect_bonds();
+        crystal.store_periodic_bonds();
+        for s in [crystal, imported] {
+            let mut contacts = 0;
+            for (b, _) in s.bonded_images() {
+                let (left, right) = (&s.atoms[b.a].element, &s.atoms[b.b].element);
+                assert!(!(left == metal && right == metal), "{metal}–{metal}");
+                if (left == metal && right == "O") || (right == metal && left == "O") {
+                    contacts += 1;
+                }
+            }
+            assert_eq!(contacts, 36, "{metal}–O");
+        }
     }
 }
 
