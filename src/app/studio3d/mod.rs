@@ -2868,7 +2868,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 } else if !(0.4..=12.0).contains(&target) {
                     studio.status = "Distance must be between 0.4 and 12.0 Å".into();
                 } else if studio.structure.cell.is_some() {
-                    studio.status = "Cannot set this distance. Check frozen atoms or choose a shorter distance within the nearest periodic image.".into();
+                    studio.status = "Check frozen atoms or try a shorter periodic distance".into();
                 } else {
                     studio.status = "Cannot move frozen atoms — unfreeze or hold that side".into();
                 }
@@ -3267,15 +3267,15 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                     studio
                         .camera
                         .fit(&studio.structure, studio.repeat, studio.viewport_size);
-                    studio.status = format!(
-                        "Cleaved ({h}{k}{l}) slab ({}, {} frozen)",
-                        plural(n, "atom", "atoms"),
-                        studio.structure.frozen_count()
-                    );
-                    if had_constraints {
-                        studio.status.push(' ');
-                        studio.status.push_str(structure::CLEAVE_CONSTRAINT_NOTICE);
-                    }
+                    studio.status = if had_constraints {
+                        "Slab cleaved. Cleared internal freezes and scans".into()
+                    } else {
+                        format!(
+                            "Cleaved ({h}{k}{l}) slab ({}, {} frozen)",
+                            plural(n, "atom", "atoms"),
+                            studio.structure.frozen_count()
+                        )
+                    };
                 }
                 Err(err) => {
                     studio.rollback_last_undo();

@@ -8,8 +8,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Maximum atoms allowed when baking a supercell or slab in the POC.
 pub(super) const MAX_STUDIO_ATOMS: usize = 2_000;
-pub(super) const CLEAVE_CONSTRAINT_NOTICE: &str =
-    "Cleared internal freezes and scans because cleaving changed the slab sites.";
 
 /// Elements shown in the Periodic Table picker popover.
 pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [
@@ -3641,7 +3639,10 @@ impl Structure {
         // Replication, deduplication and the new vacuum gap break bulk site mappings.
         if !self.constraints.is_empty() {
             self.constraints.clear();
-            self.notes.push(CLEAVE_CONSTRAINT_NOTICE.into());
+            self.notes.push(
+                "Cleared internal freezes and scans because cleaving changed the slab sites."
+                    .into(),
+            );
         }
         self.atoms = slab_atoms;
         self.display_formula = None;
