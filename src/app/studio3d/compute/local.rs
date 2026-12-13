@@ -403,17 +403,11 @@ pub(in super::super) fn run_local_calculation_cancellable(
         energy_ev: Some(energy),
         delta_e_ev: Some(0.0),
         fmax_ev_a: Some(fmax),
-        fmax_comp_ev_a: None,
         pressure: local_pressure(&work, virial, is_slab, config.task),
-        stress_max_gpa: None,
-        temperature_k: None,
-        time_fs: None,
-        scan_value: None,
-        scan_unit: None,
-        point_converged: None,
         coords: work.atoms.iter().map(|a| a.xyz).collect(),
         cell: work.cell,
         forces: forces.clone(),
+        ..TrajectoryFrame::default()
     }];
 
     if matches!(config.task, ComputeTask::GeometryOpt | ComputeTask::CellOpt) {
@@ -468,17 +462,11 @@ pub(in super::super) fn run_local_calculation_cancellable(
                 energy_ev: Some(energy),
                 delta_e_ev: Some(energy - e0),
                 fmax_ev_a: Some(fmax),
-                fmax_comp_ev_a: None,
                 pressure: local_pressure(&work, virial, is_slab, config.task),
-                stress_max_gpa: None,
-                temperature_k: None,
-                time_fs: None,
-                scan_value: None,
-                scan_unit: None,
-                point_converged: None,
                 coords: wrap_frame_coords(&work),
                 cell: work.cell,
                 forces: forces.clone(),
+                ..TrajectoryFrame::default()
             });
         }
     }
@@ -544,17 +532,11 @@ pub(in super::super) async fn run_local_calculation_async(
         energy_ev: Some(energy),
         delta_e_ev: Some(0.0),
         fmax_ev_a: Some(fmax),
-        fmax_comp_ev_a: None,
         pressure: local_pressure(&work, virial, is_slab, config.task),
-        stress_max_gpa: None,
-        temperature_k: None,
-        time_fs: None,
-        scan_value: None,
-        scan_unit: None,
-        point_converged: None,
         coords: work.atoms.iter().map(|a| a.xyz).collect(),
         cell: work.cell,
         forces: forces.clone(),
+        ..TrajectoryFrame::default()
     }];
 
     if matches!(config.task, ComputeTask::GeometryOpt | ComputeTask::CellOpt) {
@@ -606,17 +588,11 @@ pub(in super::super) async fn run_local_calculation_async(
                 energy_ev: Some(energy),
                 delta_e_ev: Some(energy - e0),
                 fmax_ev_a: Some(fmax),
-                fmax_comp_ev_a: None,
                 pressure: local_pressure(&work, virial, is_slab, config.task),
-                stress_max_gpa: None,
-                temperature_k: None,
-                time_fs: None,
-                scan_value: None,
-                scan_unit: None,
-                point_converged: None,
                 coords: wrap_frame_coords(&work),
                 cell: work.cell,
                 forces: forces.clone(),
+                ..TrajectoryFrame::default()
             });
             crate::web::yield_now().await;
         }

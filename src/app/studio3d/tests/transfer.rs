@@ -535,7 +535,7 @@ fn invalid_trajectory_geometry_preserves_the_open_document() {
     let _ = app.studio3d_action(Action::OpenNewTab);
     let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
     let studio = app.tab.studio3d.as_mut().unwrap();
-    studio.compute_running = true;
+    studio.compute_job.start();
     let before = studio.structure.clone();
     for (name, comment, atom) in [
         ("broken.XYZ", "", "H NaN 0 0"),
@@ -564,7 +564,7 @@ fn invalid_trajectory_geometry_preserves_the_open_document() {
             studio.status
         );
         assert_eq!(studio.structure, before);
-        assert!(studio.compute_running && studio.compute_result.is_none());
+        assert!(studio.compute_job.running() && studio.compute_result.is_none());
     }
 }
 
@@ -586,7 +586,7 @@ fn rejected_trajectory_does_not_replace_the_active_structure_or_cancel_computati
     let _ = app.studio3d_action(Action::OpenNewTab);
     let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
     let studio = app.tab.studio3d.as_mut().unwrap();
-    studio.compute_running = true;
+    studio.compute_job.start();
     let before = studio.structure.clone();
     let state = studio.state_id;
     let name = "long.ExtXYZ";
@@ -606,7 +606,7 @@ fn rejected_trajectory_does_not_replace_the_active_structure_or_cancel_computati
     );
     assert_eq!(studio.structure, before);
     assert_eq!(studio.state_id, state);
-    assert!(studio.compute_running && studio.compute_result.is_none());
+    assert!(studio.compute_job.running() && studio.compute_result.is_none());
 }
 
 #[test]

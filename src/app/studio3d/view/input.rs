@@ -3,10 +3,10 @@ use super::super::compute::ComputeTask;
 use super::super::input::{InputFormat, generate_files, vasp_potcar_order};
 use super::super::{Action, InputField, Studio};
 use super::{
-    code_surface, labeled_input, labeled_input_with_hint, notice_surface, section_card,
-    segmented_pair_fill, slim_scrollbar,
+    code_surface, full_button, labeled_input, labeled_input_with_hint, notice_surface,
+    section_card, segmented_pair_fill, slim_scrollbar, tab_row,
 };
-use crate::app::workspace::{error_text, muted_text, segment, segment_track};
+use crate::app::workspace::{error_text, muted_text};
 use crate::appearance::{primary, secondary};
 use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length};
@@ -17,43 +17,8 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
     let is_periodic = studio.structure.cell.is_some();
     let mut col = column![].spacing(10);
 
-    let mol_track = container(
-        row(InputFormat::MOLECULAR.into_iter().map(|fmt| {
-            button(
-                text(fmt.label())
-                    .size(11)
-                    .center()
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .padding([5, 2])
-            .style(segment(inp.format == fmt))
-            .on_press(Action::SetInputFormat(fmt))
-            .into()
-        }))
-        .spacing(2),
-    )
-    .padding(2)
-    .style(segment_track);
-
-    let per_track = container(
-        row(InputFormat::PERIODIC_AND_MLIP.into_iter().map(|fmt| {
-            button(
-                text(fmt.label())
-                    .size(11)
-                    .center()
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .padding([5, 2])
-            .style(segment(inp.format == fmt))
-            .on_press(Action::SetInputFormat(fmt))
-            .into()
-        }))
-        .spacing(2),
-    )
-    .padding(2)
-    .style(segment_track);
+    let format_tabs =
+        |fmt: InputFormat| (fmt.label(), inp.format == fmt, Action::SetInputFormat(fmt));
 
     // Keep format groups in a fixed order for muscle memory; mark the matching group.
     let mol_hdr = if is_periodic {
@@ -68,9 +33,13 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
     };
     let mut cfg_col = column![
         text(mol_hdr).size(10.5).style(muted_text),
-        mol_track,
+        tab_row(InputFormat::MOLECULAR.map(format_tabs), 11.0, [5, 2]),
         text(per_hdr).size(10.5).style(muted_text),
-        per_track,
+        tab_row(
+            InputFormat::PERIODIC_AND_MLIP.map(format_tabs),
+            11.0,
+            [5, 2]
+        ),
     ]
     .spacing(4);
 
@@ -131,27 +100,12 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
 
     match inp.format {
         InputFormat::Gaussian | InputFormat::Orca | InputFormat::Gamess => {
-            let job_track = container(
-                row(
-                    [QcJob::SinglePoint, QcJob::Optimize, QcJob::OptFreq].map(|job| {
-                        button(
-                            text(job.label())
-                                .size(10.5)
-                                .center()
-                                .wrapping(text::Wrapping::None),
-                        )
-                        .width(Length::Fill)
-                        .padding([4, 2])
-                        .style(segment(inp.qc_job == job))
-                        .on_press(Action::SetQcJob(job))
-                        .into()
-                    }),
-                )
-                .spacing(2),
-            )
-            .padding(2)
-            .style(segment_track);
-            cfg_col = cfg_col.push(job_track);
+            cfg_col = cfg_col.push(tab_row(
+                [QcJob::SinglePoint, QcJob::Optimize, QcJob::OptFreq]
+                    .map(|job| (job.label(), inp.qc_job == job, Action::SetQcJob(job))),
+                10.5,
+                [4, 2],
+            ));
             cfg_col = cfg_col.push(
                 row![
                     labeled_input("Method", &inp.method, |v| {
@@ -252,25 +206,13 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
                 prev_col = prev_col.push(text(warning.clone()).size(10.5).style(muted_text));
             }
             if files.len() > 1 {
-                let file_track = container(
-                    row(files.iter().enumerate().map(|(i, f)| {
-                        button(
-                            text(f.name.clone())
-                                .size(11)
-                                .center()
-                                .wrapping(text::Wrapping::None),
-                        )
-                        .width(Length::Fill)
-                        .padding([4, 4])
-                        .style(segment(i == active_idx))
-                        .on_press(Action::SelectInputFile(i))
-                        .into()
-                    }))
-                    .spacing(2),
-                )
-                .padding(2)
-                .style(segment_track);
-                prev_col = prev_col.push(file_track);
+                prev_col = prev_col.push(tab_row(
+                    files.iter().enumerate().map(|(i, f)| {
+                        (f.name.clone(), i == active_idx, Action::SelectInputFile(i))
+                    }),
+                    11.0,
+                    [4, 4],
+                ));
             }
             if let Some(active) = files.get(active_idx) {
                 let code_lines = column(active.text.lines().enumerate().map(|(i, line)| {
@@ -326,36 +268,20 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
                 }
 
                 let mut btn_row = row![
-                    button(
-                        text(format!("Copy {}", active.name))
-                            .size(12)
-                            .width(Length::Fill)
-                            .center(),
-                    )
-                    .width(Length::Fill)
-                    .padding([6, 10])
-                    .style(secondary)
-                    .on_press(Action::CopyActiveInput),
+                    full_button(format!("Copy {}", active.name), 12.0, [6, 10])
+                        .style(secondary)
+                        .on_press(Action::CopyActiveInput),
                 ]
                 .spacing(6);
                 if files.len() > 1 {
                     btn_row = btn_row.push(
-                        button(
-                            text(format!("Save bundle ({})", files.len()))
-                                .size(12)
-                                .width(Length::Fill)
-                                .center(),
-                        )
-                        .width(Length::Fill)
-                        .padding([6, 10])
-                        .style(primary)
-                        .on_press(Action::SaveInputBundle),
+                        full_button(format!("Save bundle ({})", files.len()), 12.0, [6, 10])
+                            .style(primary)
+                            .on_press(Action::SaveInputBundle),
                     );
                 } else {
                     btn_row = btn_row.push(
-                        button(text("Save file…").size(12).width(Length::Fill).center())
-                            .width(Length::Fill)
-                            .padding([6, 10])
+                        full_button("Save file…", 12.0, [6, 10])
                             .style(primary)
                             .on_press(Action::SaveActiveInput),
                     );

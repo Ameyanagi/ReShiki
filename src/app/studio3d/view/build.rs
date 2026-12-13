@@ -7,8 +7,9 @@ use super::super::{Action, BuildPalette, Studio};
 #[cfg(not(target_arch = "wasm32"))]
 use super::run_scan_button;
 use super::{
-    blue_pill_surface, destructive_button, labeled_input, neutral_pill_surface, notice_surface,
-    section_card, segmented_pair, segmented_pair_fill, stepper_capsule, studio_hint,
+    blue_pill_surface, destructive_button, full_button, labeled_input, neutral_pill_surface,
+    notice_surface, section_card, segmented_pair, segmented_pair_fill, semibold, stepper_capsule,
+    studio_hint, toggle_button,
 };
 use crate::app::workspace::{control, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
@@ -38,9 +39,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             let geom_track = container(
                 row(geom_options.iter().copied().map(|g| {
                     let active = studio.active_geometry == g;
-                    let btn = button(text(g.short_label()).size(11).width(Length::Fill).center())
-                        .width(Length::Fill)
-                        .padding([4, 4])
+                    let btn = full_button(g.short_label(), 11.0, [4, 4])
                         .style(segment(active))
                         .on_press(Action::SetElementGeometry(g));
                     studio_hint(btn, g.full_label(), tooltip::Position::Top)
@@ -64,10 +63,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                             studio.active_element
                         ))
                         .size(12.5)
-                        .font(Font {
-                            weight: iced::font::Weight::Semibold,
-                            ..Font::with_name(reshiki::style::ui_font_family())
-                        }),
+                        .font(semibold()),
                         Space::new().width(Length::Fill),
                         button(text("Add valence (+H)").size(10.5))
                             .padding([3, 7])
@@ -86,9 +82,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
         BuildPalette::FunctionalGroup => {
             let cat_track = container(
                 row(FragmentCategory::ALL.into_iter().map(|cat| {
-                    button(text(cat.label()).size(10.5).width(Length::Fill).center())
-                        .width(Length::Fill)
-                        .padding([3, 4])
+                    full_button(cat.label(), 10.5, [3, 4])
                         .style(segment(studio.fragment_category == cat))
                         .on_press(Action::SelectFragmentCategory(cat))
                         .into()
@@ -103,9 +97,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 let mut r = row![].spacing(2);
                 for &kind in chunk {
                     let active = studio.active_fragment == kind;
-                    let btn = button(text(kind.label()).size(11.5).width(Length::Fill).center())
-                        .width(Length::Fill)
-                        .padding([5, 4])
+                    let btn = full_button(kind.label(), 11.5, [5, 4])
                         .style(segment(active))
                         .on_press(Action::SelectFragmentKind(kind));
                     r = r.push(studio_hint(btn, kind.full_label(), tooltip::Position::Top));
@@ -117,10 +109,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 .push(
                     text(studio.active_fragment.full_label())
                         .size(12)
-                        .font(Font {
-                            weight: iced::font::Weight::Semibold,
-                            ..Font::with_name(reshiki::style::ui_font_family())
-                        }),
+                        .font(semibold()),
                 )
                 .push(
                     container(tray)
@@ -128,8 +117,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                         .padding(3)
                         .style(segment_track),
                 );
-            if studio.selection.len() == 1
-                && let Some(&idx) = studio.selection.first()
+            if let &[idx] = studio.selection.as_slice()
                 && let Some(atom) = studio.structure.atoms.get(idx)
             {
                 let error = studio
@@ -152,9 +140,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                     )
                 };
                 build_card = build_card.push(
-                    button(text(action_label).size(11.5).width(Length::Fill).center())
-                        .width(Length::Fill)
-                        .padding([6, 10])
+                    full_button(action_label, 11.5, [6, 10])
                         .style(secondary)
                         .on_press_maybe(
                             error
@@ -177,6 +163,13 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     }
 
     // 1. Selection & Internal Coordinates card (GaussView-style Bond / Angle / Dihedral editor).
+    let element = |i: usize| {
+        studio
+            .structure
+            .atoms
+            .get(i)
+            .map_or("?", |a| a.element.as_str())
+    };
     let mut sel_col = column![].spacing(8);
     if studio.selection.is_empty() {
         sel_col = sel_col.push(
@@ -184,8 +177,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 .size(11.5)
                 .style(muted_text),
         );
-    } else if studio.selection.len() == 1
-        && let Some(&idx) = studio.selection.first()
+    } else if let &[idx] = studio.selection.as_slice()
         && let Some(atom) = studio.structure.atoms.get(idx)
     {
         let status_badge = container(
@@ -204,10 +196,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             row![
                 text(format!("{} #{}", atom.element, idx + 1))
                     .size(13)
-                    .font(Font {
-                        weight: iced::font::Weight::Semibold,
-                        ..Font::with_name(reshiki::style::ui_font_family())
-                    }),
+                    .font(semibold()),
                 Space::new().width(Length::Fill),
                 status_badge,
             ]
@@ -262,9 +251,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             let mut r = row![].spacing(2);
             for &sym in row_syms {
                 r = r.push(
-                    button(text(sym).size(11.5).width(Length::Fill).center())
-                        .width(Length::Fill)
-                        .padding([4, 2])
+                    full_button(sym, 11.5, [4, 2])
                         .style(segment(atom.element == sym))
                         .on_press(Action::SubstituteSelected(sym.into())),
                 );
@@ -370,48 +357,22 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
         );
         if studio.structure.is_tetrahedral_stereocenter(idx) {
             sel_col = sel_col.push(
-                button(
-                    text("Invert stereocenter (R/S)")
-                        .size(11.5)
-                        .width(Length::Fill)
-                        .center(),
-                )
-                .width(Length::Fill)
-                .padding([5, 8])
-                .style(secondary)
-                .on_press(Action::InvertStereocenter),
+                full_button("Invert stereocenter (R/S)", 11.5, [5, 8])
+                    .style(secondary)
+                    .on_press(Action::InvertStereocenter),
             );
         }
-    } else if studio.selection.len() == 2
-        && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+    } else if let &[a, b] = studio.selection.as_slice()
         && let Some(dist) = studio.structure.measure_distance(a, b)
     {
-        let el_a = studio
-            .structure
-            .atoms
-            .get(a)
-            .map_or("?", |x| x.element.as_str());
-        let el_b = studio
-            .structure
-            .atoms
-            .get(b)
-            .map_or("?", |x| x.element.as_str());
+        let el_a = element(a);
+        let el_b = element(b);
         sel_col = sel_col.push(
-            row![
+            coord_header(
                 text(format!("Bond {el_a} #{} – {el_b} #{}", a + 1, b + 1)).size(12),
-                Space::new().width(Length::Fill),
-                text(format!("{dist:.3} Å")).size(12).font(Font::MONOSPACE),
-                studio_hint(
-                    button(text("Swap").size(10))
-                        .padding([2, 6])
-                        .style(control(false))
-                        .on_press(Action::ReverseSelection),
-                    "Reverse atom pick order",
-                    tooltip::Position::Top,
-                ),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
+                format!("{dist:.3} Å"),
+            )
+            .spacing(5),
         );
         sel_col = sel_col.push(
             slider(
@@ -423,28 +384,20 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             .on_release(Action::EndSliderDrag),
         );
         let bond_order_bar = container(
-            row![
-                button(text("1").size(11).center())
-                    .width(26)
-                    .padding([4, 0])
-                    .style(control(false))
-                    .on_press(Action::SetSelectedBond(1)),
-                button(text("2").size(11).center())
-                    .width(26)
-                    .padding([4, 0])
-                    .style(control(false))
-                    .on_press(Action::SetSelectedBond(2)),
-                button(text("3").size(11).center())
-                    .width(26)
-                    .padding([4, 0])
-                    .style(control(false))
-                    .on_press(Action::SetSelectedBond(3)),
-                button(text("×").size(11).center())
-                    .width(26)
-                    .padding([4, 0])
-                    .style(control(false))
-                    .on_press(Action::RemoveSelectedBond),
+            row([
+                ("1", Action::SetSelectedBond(1)),
+                ("2", Action::SetSelectedBond(2)),
+                ("3", Action::SetSelectedBond(3)),
+                ("×", Action::RemoveSelectedBond),
             ]
+            .map(|(label, action)| {
+                button(text(label).size(11).center())
+                    .width(26)
+                    .padding([4, 0])
+                    .style(control(false))
+                    .on_press(action)
+                    .into()
+            }))
             .spacing(2),
         )
         .padding(2)
@@ -474,40 +427,17 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             format!("{el_a} #{}", a + 1),
             format!("{el_b} #{}", b + 1),
         ));
-    } else if studio.selection.len() == 3
-        && let (Some(&a), Some(&b), Some(&c)) = (
-            studio.selection.first(),
-            studio.selection.get(1),
-            studio.selection.get(2),
-        )
+    } else if let &[a, b, c] = studio.selection.as_slice()
         && let Some(ang) = studio.structure.measure_angle_deg(a, b, c)
     {
-        let el_a = studio
-            .structure
-            .atoms
-            .get(a)
-            .map_or("?", |x| x.element.as_str());
-        let el_c = studio
-            .structure
-            .atoms
-            .get(c)
-            .map_or("?", |x| x.element.as_str());
+        let el_a = element(a);
+        let el_c = element(c);
         sel_col = sel_col.push(
-            row![
+            coord_header(
                 text(format!("Angle #{}–#{}–#{}", a + 1, b + 1, c + 1)).size(12),
-                Space::new().width(Length::Fill),
-                text(format!("{ang:.1}°")).size(12).font(Font::MONOSPACE),
-                studio_hint(
-                    button(text("Swap").size(10))
-                        .padding([2, 6])
-                        .style(control(false))
-                        .on_press(Action::ReverseSelection),
-                    "Reverse atom pick order",
-                    tooltip::Position::Top,
-                ),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
+                format!("{ang:.1}°"),
+            )
+            .spacing(5),
         );
         sel_col = sel_col.push(
             slider(
@@ -518,59 +448,25 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             .step(0.5_f32)
             .on_release(Action::EndSliderDrag),
         );
-        sel_col = sel_col.push(
-            row![
-                text_input("deg", &studio.bond_angle_input)
-                    .on_input(Action::BondAngleInput)
-                    .on_submit(Action::ApplyBondAngle)
-                    .style(crate::appearance::input_style)
-                    .width(84)
-                    .size(12)
-                    .padding(5),
-                button(text("Set °").size(11.5))
-                    .padding([5, 10])
-                    .style(primary)
-                    .on_press(Action::ApplyBondAngle),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
+        sel_col = sel_col.push(angle_input(
+            &studio.bond_angle_input,
+            Action::BondAngleInput,
+            Action::ApplyBondAngle,
+        ));
         sel_col = sel_col.push(coord_end_controls(
             studio,
             format!("{el_a} #{}", a + 1),
             format!("{el_c} #{}", c + 1),
         ));
-    } else if studio.selection.len() == 4
-        && let (Some(&a), Some(&b), Some(&c), Some(&d)) = (
-            studio.selection.first(),
-            studio.selection.get(1),
-            studio.selection.get(2),
-            studio.selection.get(3),
-        )
+    } else if let &[a, b, c, d] = studio.selection.as_slice()
         && let Some(dih) = studio.structure.measure_dihedral_deg(a, b, c, d)
     {
-        let el_a = studio
-            .structure
-            .atoms
-            .get(a)
-            .map_or("?", |x| x.element.as_str());
-        let el_d = studio
-            .structure
-            .atoms
-            .get(d)
-            .map_or("?", |x| x.element.as_str());
-        let el_b = studio
-            .structure
-            .atoms
-            .get(b)
-            .map_or("?", |x| x.element.as_str());
-        let el_c = studio
-            .structure
-            .atoms
-            .get(c)
-            .map_or("?", |x| x.element.as_str());
+        let el_a = element(a);
+        let el_d = element(d);
+        let el_b = element(b);
+        let el_c = element(c);
         sel_col = sel_col.push(
-            row![
+            coord_header(
                 text(format!(
                     "Dihedral {el_a}#{}–{el_b}#{}–{el_c}#{}–{el_d}#{}",
                     a + 1,
@@ -579,19 +475,9 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                     d + 1
                 ))
                 .size(11.5),
-                Space::new().width(Length::Fill),
-                text(format!("{dih:+.1}°")).size(12).font(Font::MONOSPACE),
-                studio_hint(
-                    button(text("Swap").size(10))
-                        .padding([2, 6])
-                        .style(control(false))
-                        .on_press(Action::ReverseSelection),
-                    "Reverse atom pick order",
-                    tooltip::Position::Top,
-                ),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
+                format!("{dih:+.1}°"),
+            )
+            .spacing(4),
         );
         sel_col = sel_col.push(
             slider(
@@ -602,23 +488,11 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             .step(1.0_f32)
             .on_release(Action::EndSliderDrag),
         );
-        sel_col = sel_col.push(
-            row![
-                text_input("deg", &studio.dihedral_input)
-                    .on_input(Action::DihedralInput)
-                    .on_submit(Action::ApplyDihedral)
-                    .style(crate::appearance::input_style)
-                    .width(84)
-                    .size(12)
-                    .padding(5),
-                button(text("Set °").size(11.5))
-                    .padding([5, 10])
-                    .style(primary)
-                    .on_press(Action::ApplyDihedral),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
+        sel_col = sel_col.push(angle_input(
+            &studio.dihedral_input,
+            Action::DihedralInput,
+            Action::ApplyDihedral,
+        ));
         sel_col = sel_col.push(coord_end_controls(
             studio,
             format!("{el_a} #{}", a + 1),
@@ -628,41 +502,24 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
 
     if (2..=4).contains(&studio.selection.len()) {
         let relax_active = studio.relax_after_edit;
-        let relax_now_btn = if studio.clean_running {
-            button(text("Cancel").size(11).width(Length::Fill).center())
-                .width(Length::Fill)
-                .padding([5, 6])
+        let relax_now_btn = if studio.clean_job.running() {
+            full_button("Cancel", 11.0, [5, 6])
                 .style(destructive_button)
                 .on_press(Action::CancelClean)
         } else {
-            button(text("Relax now").size(11).width(Length::Fill).center())
-                .width(Length::Fill)
-                .padding([5, 6])
+            full_button("Relax now", 11.0, [5, 6])
                 .style(secondary)
                 .on_press(Action::RelaxNow)
         };
         sel_col = sel_col.push(
             row![
                 studio_hint(
-                    button(
-                        text(if relax_active {
+                    full_button(if relax_active {
                             "Relax after edit: On"
                         } else {
                             "Relax after edit"
-                        })
-                        .size(11)
-                        .width(Length::Fill)
-                        .center(),
-                    )
-                    .width(Length::Fill)
-                    .padding([5, 6])
-                    .style(move |theme, status| {
-                        if relax_active {
-                            control(true)(theme, status)
-                        } else {
-                            secondary(theme, status)
-                        }
-                    })
+                        }, 11.0, [5, 6])
+                    .style(toggle_button(relax_active))
                     .on_press(Action::ToggleRelaxAfterEdit),
                     "After editing, relax surrounding atoms while holding this coordinate, frozen coordinates and frozen atoms",
                     tooltip::Position::Top,
@@ -697,13 +554,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                     text("Constraint").size(10).style(muted_text),
                     button(text(freeze_lbl).size(11))
                         .padding([5, 8])
-                        .style(move |theme, status| {
-                            if is_coord_frozen {
-                                control(true)(theme, status)
-                            } else {
-                                secondary(theme, status)
-                            }
-                        })
+                        .style(toggle_button(is_coord_frozen))
                         .on_press(Action::ToggleInternalFreeze),
                 ]
                 .spacing(3),
@@ -729,9 +580,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 .spacing(3),
                 column![
                     text(" ").size(10),
-                    button(text("Add scan").size(11).width(Length::Fill).center())
-                        .width(Length::Fill)
-                        .padding([5, 6])
+                    full_button("Add scan", 11.0, [5, 6])
                         .style(secondary)
                         .on_press(Action::AddInternalScan),
                 ]
@@ -775,7 +624,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 constraint_row.push(run_scan_button(
                     ci,
                     "Run scan".into(),
-                    studio.compute_running,
+                    studio.compute_job.running(),
                 ))
             } else {
                 constraint_row
@@ -822,9 +671,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
 
     if !studio.selection.is_empty() {
         let smart_btn = |kind: SmartSelectKind| {
-            button(text(kind.label()).size(10.5).width(Length::Fill).center())
-                .width(Length::Fill)
-                .padding([4, 3])
+            full_button(kind.label(), 10.5, [4, 3])
                 .style(secondary)
                 .on_press(Action::SmartSelect(kind))
         };
@@ -880,29 +727,16 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
         };
         sel_col = sel_col.push(
             row![
-                button(
-                    text(freeze_atom_lbl)
-                        .size(11.5)
-                        .width(Length::Fill)
-                        .center(),
-                )
-                .width(Length::Fill)
-                .padding([6, 4])
-                .style(secondary)
-                .on_press(Action::ToggleFreezeSelected),
-                button(text("Duplicate").size(11.5).width(Length::Fill).center())
-                    .width(Length::Fill)
-                    .padding([6, 4])
+                full_button(freeze_atom_lbl, 11.5, [6, 4])
+                    .style(secondary)
+                    .on_press(Action::ToggleFreezeSelected),
+                full_button("Duplicate", 11.5, [6, 4])
                     .style(secondary)
                     .on_press(Action::DuplicateSelected),
-                button(text("Deselect").size(11.5).width(Length::Fill).center())
-                    .width(Length::Fill)
-                    .padding([6, 4])
+                full_button("Deselect", 11.5, [6, 4])
                     .style(secondary)
                     .on_press(Action::ClearSelection),
-                button(text("Delete").size(11.5).width(Length::Fill).center())
-                    .width(Length::Fill)
-                    .padding([6, 4])
+                full_button("Delete", 11.5, [6, 4])
                     .style(destructive_button)
                     .on_press(Action::DeleteSelected),
             ]
@@ -932,11 +766,9 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     } else {
         "Symmetrize".into()
     };
-    let clean_btn = if studio.clean_running {
+    let clean_btn = if studio.clean_job.running() {
         studio_hint(
-            button(text("Cancel clean").size(11.5).width(Length::Fill).center())
-                .width(Length::Fill)
-                .padding([6, 4])
+            full_button("Cancel clean", 11.5, [6, 4])
                 .style(destructive_button)
                 .on_press(Action::CancelClean),
             "Cancel running MLIP/FF geometry cleanup",
@@ -944,9 +776,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
         )
     } else {
         studio_hint(
-            button(text("Clean").size(11.5).width(Length::Fill).center())
-                .width(Length::Fill)
-                .padding([6, 4])
+            full_button("Clean", 11.5, [6, 4])
                 .style(secondary)
                 .on_press_maybe(has_atoms.then_some(Action::QuickCleanGeometry)),
             "Clean geometry with the best available engine while preserving frozen atoms and internal coordinates",
@@ -955,32 +785,22 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     };
     let row1 = row![
         clean_btn,
-        button(text("+H").size(11.5).width(Length::Fill).center())
-            .width(Length::Fill)
-            .padding([6, 4])
+        full_button("+H", 11.5, [6, 4])
             .style(secondary)
             .on_press_maybe(has_atoms.then_some(Action::AddHydrogens)),
-        button(text("−H").size(11.5).width(Length::Fill).center())
-            .width(Length::Fill)
-            .padding([6, 4])
+        full_button("−H", 11.5, [6, 4])
             .style(secondary)
             .on_press_maybe(has_atoms.then_some(Action::RemoveHydrogens)),
     ]
     .spacing(5);
     let row2 = row![
-        button(text("Auto-bond").size(11.5).width(Length::Fill).center())
-            .width(Length::Fill)
-            .padding([6, 4])
+        full_button("Auto-bond", 11.5, [6, 4])
             .style(secondary)
             .on_press_maybe(has_atoms.then_some(Action::DetectBonds)),
-        button(text("Center").size(11.5).width(Length::Fill).center())
-            .width(Length::Fill)
-            .padding([6, 4])
+        full_button("Center", 11.5, [6, 4])
             .style(secondary)
             .on_press_maybe(has_atoms.then_some(Action::CenterStructure)),
-        button(text(sym_label).size(11.5).width(Length::Fill).center())
-            .width(Length::Fill)
-            .padding([6, 4])
+        full_button(sym_label, 11.5, [6, 4])
             .style(secondary)
             .on_press_maybe(can_sym.then_some(Action::SymmetrizeStructure)),
     ]
@@ -1107,18 +927,15 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     let mut atom_card = column![table_controls, table_header, rows].spacing(6);
     if filter.is_empty() && total_matching > 8 {
         atom_card = atom_card.push(
-            button(
-                text(if studio.show_all_atoms {
+            full_button(
+                if studio.show_all_atoms {
                     "Show fewer atoms".to_owned()
                 } else {
                     format!("Show all {total_matching} atoms")
-                })
-                .size(11.5)
-                .width(Length::Fill)
-                .center(),
+                },
+                11.5,
+                [5, 8],
             )
-            .width(Length::Fill)
-            .padding([5, 8])
             .style(control(false))
             .on_press(Action::ToggleShowAllAtoms),
         );
@@ -1128,6 +945,42 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     }
 
     col.into()
+}
+
+fn coord_header<'a>(title: iced::widget::Text<'a>, value: String) -> iced::widget::Row<'a, Action> {
+    row![
+        title,
+        Space::new().width(Length::Fill),
+        text(value).size(12).font(Font::MONOSPACE),
+        studio_hint(
+            button(text("Swap").size(10))
+                .padding([2, 6])
+                .style(control(false))
+                .on_press(Action::ReverseSelection),
+            "Reverse atom pick order",
+            tooltip::Position::Top,
+        ),
+    ]
+    .align_y(Alignment::Center)
+}
+
+fn angle_input(value: &str, on_input: fn(String) -> Action, apply: Action) -> Element<'_, Action> {
+    row![
+        text_input("deg", value)
+            .on_input(on_input)
+            .on_submit(apply.clone())
+            .style(crate::appearance::input_style)
+            .width(84)
+            .size(12)
+            .padding(5),
+        button(text("Set °").size(11.5))
+            .padding([5, 10])
+            .style(primary)
+            .on_press(apply),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// GaussView-style endpoint movement controls (`Fixed | Group | Atom`) for Bond / Angle / Dihedral editing.
@@ -1147,9 +1000,7 @@ fn coord_end_controls<'a>(
                     CoordMoveMode::Group => "Move this atom together with its attached substituent",
                     CoordMoveMode::Atom => "Move only this single atom",
                 };
-                let btn = button(text(m.label()).size(10.5).width(Length::Fill).center())
-                    .width(Length::Fill)
-                    .padding([3, 4])
+                let btn = full_button(m.label(), 10.5, [3, 4])
                     .style(segment(active == m))
                     .on_press(on_pick(m));
                 studio_hint(btn, tip, tooltip::Position::Top)
@@ -1200,9 +1051,7 @@ fn coord_input<'a>(
 }
 
 fn nudge_btn(label: &'static str, delta: [f64; 3]) -> Element<'static, Action> {
-    button(text(label).size(11).width(Length::Fill).center())
-        .width(Length::Fill)
-        .padding([4, 2])
+    full_button(label, 11.0, [4, 2])
         .style(control(false))
         .on_press(Action::NudgeSelected(delta))
         .into()

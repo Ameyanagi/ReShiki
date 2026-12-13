@@ -5,10 +5,7 @@ mod local;
 mod worker;
 pub(super) use chart::ConvergenceChart;
 pub(super) use constrained::run_constrained_opt_cancellable;
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) use constrained::run_relax_after_edit as run_relax_after_edit_cancellable;
-#[cfg(target_arch = "wasm32")]
-pub(super) use constrained::run_relax_after_edit as run_relax_after_edit_wasm;
+pub(super) use constrained::run_relax_after_edit;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use constrained::run_relaxed_scan_cancellable;
 #[cfg(test)]
@@ -85,9 +82,7 @@ impl MlipModel {
 
     pub(super) fn catalog_id(self) -> Option<&'static str> {
         match self {
-            Self::OrbMolV2Fp16 => Some("orbmol-v2-fp16"),
-            Self::OrbMolV2Fp32 => Some("orbmol-v2"),
-            Self::OrbV3Omat => Some("orb-v3-conservative-20-omat"),
+            Self::OrbMolV2Fp16 | Self::OrbMolV2Fp32 | Self::OrbV3Omat => Some(self.short_id()),
             _ => None,
         }
     }
@@ -111,15 +106,10 @@ impl MlipModel {
         if !reshiki_xtb_worker::MLIP_INCLUDED {
             return None;
         }
-        if periodic {
-            [Self::OrbV3Omat]
-                .into_iter()
-                .find(|m| m.installed_checkpoint().is_some())
-        } else {
-            [Self::OrbMolV2Fp16, Self::OrbMolV2Fp32, Self::OrbV3Omat]
-                .into_iter()
-                .find(|m| m.installed_checkpoint().is_some())
-        }
+        Self::options_for(periodic)
+            .iter()
+            .copied()
+            .find(|m| m.installed_checkpoint().is_some())
     }
 
     pub(super) fn label(self) -> &'static str {
@@ -369,6 +359,41 @@ impl ComputeConfig {
             self.worker_status =
                 format!("Ready · Native {} ({domain}) installed", entry.short_label);
         }
+    }
+
+    /// Native engines in cleanup order for both free and constrained relaxation.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn native_clean_engines(&self, periodic: bool) -> Vec<Self> {
+        let preferred = if periodic {
+            self.periodic_mlip_model
+        } else {
+            self.molecular_mlip_model
+        };
+        let model = (reshiki_xtb_worker::MLIP_INCLUDED
+            && (!periodic || preferred.supports_periodic())
+            && preferred.installed_checkpoint().is_some())
+        .then_some(preferred)
+        .or_else(|| MlipModel::preferred_installed_native_for(periodic));
+        let mut engines = Vec::new();
+        if let Some(mlip_model) = model {
+            engines.push(ComputeConfig {
+                family: BackendFamily::Mlip,
+                mlip_model,
+                task: ComputeTask::GeometryOpt,
+                ..self.clone()
+            });
+        }
+        if !periodic && reshiki_xtb_worker::INCLUDED {
+            engines.extend([XtbMethod::Gfn2Xtb, XtbMethod::GfnFf].map(|xtb_method| {
+                ComputeConfig {
+                    family: BackendFamily::Xtb,
+                    xtb_method,
+                    task: ComputeTask::GeometryOpt,
+                    ..self.clone()
+                }
+            }));
+        }
+        engines
     }
 
     pub(super) fn native_engine_ready(&self, is_periodic: bool) -> bool {
@@ -642,7 +667,7 @@ pub(super) enum Pressure {
 }
 
 /// Complete immutable snapshot of one optimization step (coordinates + cell + forces + scalars).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct TrajectoryFrame {
     /// Physical energy (eV), when reported by the engine or input file.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -802,138 +827,49 @@ pub(super) fn run_native_forcefield(
     if n_atoms == 0 {
         return Err("Structure has no atoms.".into());
     }
-    let req = forcefield_request(original, config);
+    let mut req = forcefield_request(original, config);
     let is_opt = req.operation == reshiki_geometry::Operation::Relax;
-    let coords0 = req.coordinates.clone();
-    let field = req.field;
     let resp = reshiki_geometry::solve(&req)?;
     let e0 = resp.initial_energy * EV_PER_KCAL;
     let e_end = resp.energy * EV_PER_KCAL;
-    let final_coords = if resp.coordinates.len() >= n_atoms {
-        resp.coordinates.get(..n_atoms).unwrap_or(&coords0).to_vec()
-    } else {
-        coords0.clone()
-    };
-    let mut final_forces = vec![[0.0; 3]; n_atoms];
-    let mut fmax_end: Option<f64> = None;
-    if let Some(grad) = resp.gradient {
-        let mut max_f = 0.0_f64;
-        for (i, g) in grad.into_iter().take(n_atoms).enumerate() {
-            let frozen = original.atoms.get(i).is_some_and(|a| a.frozen);
-            let f = if frozen {
-                [0.0, 0.0, 0.0]
-            } else {
-                [
-                    -g[0] * EV_PER_KCAL,
-                    -g[1] * EV_PER_KCAL,
-                    -g[2] * EV_PER_KCAL,
-                ]
-            };
-            max_f = max_f.max(len3(f));
-            if let Some(slot) = final_forces.get_mut(i) {
-                *slot = f;
-            }
-        }
-        fmax_end = Some(max_f);
-    }
-    let mut frames = Vec::new();
-    if is_opt {
-        let mut f0 = vec![[0.0; 3]; n_atoms];
-        let mut fmax0: Option<f64> = None;
-        let eval_req = reshiki_geometry::Request {
-            relaxed: true,
-            rough: false,
-            atoms: req.atoms,
-            bonds: req.bonds,
-            field,
-            operation: reshiki_geometry::Operation::Evaluate,
-            ensemble: None,
-            coordinates: coords0.clone(),
-            fixed_atoms: Vec::new(),
-            conformers: 1,
-            seed: 1,
-            max_iterations: 1,
+    let final_coords = resp
+        .coordinates
+        .get(..n_atoms)
+        .unwrap_or(&req.coordinates)
+        .to_vec();
+
+    let frame = |coords, energy, delta, gradient: Option<Vec<[f64; 3]>>| {
+        let mut frame = TrajectoryFrame {
+            coords,
+            energy_ev: Some(energy),
+            delta_e_ev: Some(delta),
+            ..TrajectoryFrame::default()
         };
-        if let Ok(eval_resp) = reshiki_geometry::solve(&eval_req)
-            && let Some(grad0) = eval_resp.gradient
-        {
-            let mut max_f0 = 0.0_f64;
-            for (i, g) in grad0.into_iter().take(n_atoms).enumerate() {
-                let frozen = original.atoms.get(i).is_some_and(|a| a.frozen);
-                let fv = if frozen {
-                    [0.0, 0.0, 0.0]
-                } else {
-                    [
-                        -g[0] * EV_PER_KCAL,
-                        -g[1] * EV_PER_KCAL,
-                        -g[2] * EV_PER_KCAL,
-                    ]
-                };
-                max_f0 = max_f0.max(len3(fv));
-                if let Some(slot) = f0.get_mut(i) {
-                    *slot = fv;
+        if let Some(gradient) = gradient {
+            // Keep one slot per original atom, excluding any appended hydrogens.
+            frame.forces.resize(n_atoms, [0.0; 3]);
+            let mut fmax = 0.0_f64;
+            for ((atom, force), g) in original.atoms.iter().zip(&mut frame.forces).zip(gradient) {
+                if !atom.frozen {
+                    *force = scale3(g, -EV_PER_KCAL);
+                    fmax = fmax.max(len3(*force));
                 }
             }
-            fmax0 = Some(max_f0);
+            frame.fmax_ev_a = Some(fmax);
         }
-        frames.push(TrajectoryFrame {
-            energy_ev: Some(e0),
-            delta_e_ev: Some(0.0),
-            fmax_ev_a: fmax0,
-            fmax_comp_ev_a: None,
-            pressure: None,
-            stress_max_gpa: None,
-            temperature_k: None,
-            time_fs: None,
-            scan_value: None,
-            scan_unit: None,
-            point_converged: None,
-            coords: coords0,
-            cell: None,
-            forces: if fmax0.is_some() { f0 } else { Vec::new() },
-        });
-        frames.push(TrajectoryFrame {
-            energy_ev: Some(e_end),
-            delta_e_ev: Some(e_end - e0),
-            fmax_ev_a: fmax_end,
-            fmax_comp_ev_a: None,
-            pressure: None,
-            stress_max_gpa: None,
-            temperature_k: None,
-            time_fs: None,
-            scan_value: None,
-            scan_unit: None,
-            point_converged: None,
-            coords: final_coords,
-            cell: None,
-            forces: if fmax_end.is_some() {
-                final_forces
-            } else {
-                Vec::new()
-            },
-        });
-    } else {
-        frames.push(TrajectoryFrame {
-            energy_ev: Some(e_end),
-            delta_e_ev: Some(0.0),
-            fmax_ev_a: fmax_end,
-            fmax_comp_ev_a: None,
-            pressure: None,
-            stress_max_gpa: None,
-            temperature_k: None,
-            time_fs: None,
-            scan_value: None,
-            scan_unit: None,
-            point_converged: None,
-            coords: final_coords,
-            cell: None,
-            forces: if fmax_end.is_some() {
-                final_forces
-            } else {
-                Vec::new()
-            },
-        });
+        frame
+    };
+
+    let mut frames = Vec::new();
+    if is_opt {
+        req.operation = reshiki_geometry::Operation::Evaluate;
+        req.fixed_atoms.clear();
+        req.max_iterations = 1;
+        let gradient = reshiki_geometry::solve(&req).ok().and_then(|r| r.gradient);
+        frames.push(frame(req.coordinates, e0, 0.0, gradient));
     }
+    let delta = if is_opt { e_end - e0 } else { 0.0 };
+    frames.push(frame(final_coords, e_end, delta, resp.gradient));
     let active_frame = frames.len().saturating_sub(1);
     let label = config.force_field.label();
     Ok(ComputeResult {
@@ -1075,17 +1011,6 @@ impl InternalConstraint {
     }
 }
 
-fn validate_clean_result(
-    original: &Structure,
-    res: &ComputeResult,
-    max_jump_ang: f64,
-) -> Result<(Vec<[f64; 3]>, f64), String> {
-    let Some(final_f) = res.final_frame() else {
-        return Err("engine returned no trajectory frames".into());
-    };
-    validate_clean_frame(original, final_f, max_jump_ang)
-}
-
 fn check_frozen_position(original: [f64; 3], xyz: [f64; 3]) -> Result<(), String> {
     let drift = len3(sub3(xyz, original));
     if drift > 1e-3 {
@@ -1130,29 +1055,21 @@ fn validate_clean_frame(
     Ok((out, delta))
 }
 
-/// Async MLIP-first Clean cascade:
-/// - Molecules: Native MLIP (`OrbMol-v2` / active molecular MLIP) → native `GFN2-xTB` →
-///   `GFN-FF` → native COSMolKit `MMFF94s` → `UFF` → Local Harmonic+LJ.
-/// - Periodic crystals/slabs: Native periodic MLIP (`Orb-v3 OMat` with full 3D PBC) →
-///   configured external periodic MLIP worker → Local fixed-cell Harmonic+LJ.
-///
-/// When MLIP is available, it runs directly from step 1 with no mandatory force-field pre-clean.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn run_clean_cascade_cancellable(
+/// Desktop tries native MLIP first, then molecular xTB or a periodic external worker.
+/// Both platforms fall back to MMFF94s and UFF for molecules, then fixed-cell Local Preview.
+pub(super) fn run_clean_cascade(
     structure: &Structure,
     config: &ComputeConfig,
     max_steps: usize,
     max_jump_ang: f64,
-    cancel: &reshiki_xtb_worker::client::Cancel,
-    cancel_flag: &std::sync::atomic::AtomicBool,
+    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
+    #[cfg(not(target_arch = "wasm32"))] cancel_flag: &std::sync::atomic::AtomicBool,
 ) -> Result<CleanOutcome, String> {
-    use std::sync::atomic::Ordering;
-
     if structure.atoms.is_empty() {
         return Err("Nothing to clean".into());
     }
     structure.validate_elements()?;
-    let held_frozen = structure.atoms.iter().filter(|a| a.frozen).count();
+    let held_frozen = structure.frozen_count();
     if held_frozen >= structure.atoms.len() {
         return Err("All atoms are frozen — unfreeze atoms to clean".into());
     }
@@ -1163,139 +1080,86 @@ pub(super) fn run_clean_cascade_cancellable(
             config,
             max_steps,
             max_jump_ang,
+            #[cfg(not(target_arch = "wasm32"))]
             cancel,
+            #[cfg(not(target_arch = "wasm32"))]
             cancel_flag,
         );
     }
 
-    let is_periodic = structure.cell.is_some();
-    let mut fallback_reasons: Vec<String> = Vec::new();
+    let periodic = structure.cell.is_some();
+    let mut reasons = Vec::new();
+    let finish = |res: ComputeResult, reasons: &[String]| -> Result<CleanOutcome, String> {
+        let final_frame = res
+            .final_frame()
+            .ok_or("engine returned no trajectory frames")?;
+        let (coords, delta_e_ev) = validate_clean_frame(structure, final_frame, max_jump_ang)?;
+        Ok(CleanOutcome {
+            coords,
+            engine_label: res.executed_backend,
+            delta_e_ev,
+            fallback_note: (!cfg!(target_arch = "wasm32") && !reasons.is_empty())
+                .then(|| reasons.join("; ")),
+            internal_constraint_count: 0,
+            held_frozen,
+        })
+    };
     let check_cancelled = || -> Result<(), String> {
-        if cancel.is_cancelled() || cancel_flag.load(Ordering::Relaxed) {
-            Err("Canceled".into())
-        } else {
-            Ok(())
+        #[cfg(not(target_arch = "wasm32"))]
+        if cancel.is_cancelled() || local::is_canceled(Some(cancel_flag)) {
+            return Err("Canceled".into());
         }
+        Ok(())
     };
 
-    // 1. Direct native MLIP first (OrbMol-v2 for molecules, Orb-v3 OMat for periodic PBC)
-    let preferred_mlip = if is_periodic {
-        if config.periodic_mlip_model.supports_periodic()
-            && config.periodic_mlip_model.installed_checkpoint().is_some()
-        {
-            Some(config.periodic_mlip_model)
-        } else {
-            MlipModel::preferred_installed_native_for(true)
-        }
-    } else if config.molecular_mlip_model.installed_checkpoint().is_some() {
-        Some(config.molecular_mlip_model)
-    } else {
-        MlipModel::preferred_installed_native_for(false)
-    };
-
-    if reshiki_xtb_worker::MLIP_INCLUDED
-        && let Some(mlip_model) = preferred_mlip
-    {
-        check_cancelled()?;
-        let mlip_cfg = ComputeConfig {
-            family: BackendFamily::Mlip,
-            mlip_model,
-            task: ComputeTask::GeometryOpt,
-            device: config.device,
-            native_tight: false,
-            steps_input: max_steps.to_string(),
-            ..config.clone()
-        };
-        match run_native_xtb_or_mlip(structure, &mlip_cfg, cancel) {
-            Ok(res) => match validate_clean_result(structure, &res, max_jump_ang) {
-                Ok((coords, delta_e_ev)) => {
-                    return Ok(CleanOutcome {
-                        coords,
-                        engine_label: res.executed_backend,
-                        delta_e_ev,
-                        fallback_note: None,
-                        internal_constraint_count: 0,
-                        held_frozen,
-                    });
-                }
-                Err(why) => fallback_reasons.push(format!("{}: {why}", mlip_model.short_id())),
-            },
-            Err(err) => {
-                check_cancelled()?;
-                fallback_reasons.push(format!("{}: {err}", mlip_model.short_id()));
-            }
-        }
-    }
-
-    // 2. For periodic cells, try configured external MLIP worker if present before Local fallback
-    if is_periodic && !config.worker_cmd.trim().is_empty() && config.worker_is_available() {
-        check_cancelled()?;
-        let ext_cfg = ComputeConfig {
-            family: BackendFamily::Mlip,
-            mlip_model: config.periodic_mlip_model,
-            task: ComputeTask::GeometryOpt,
-            steps_input: max_steps.to_string(),
-            ..config.clone()
-        };
-        match try_run_stdio_worker_cancellable(structure, &ext_cfg, cancel_flag) {
-            Ok(res) => match validate_clean_result(structure, &res, max_jump_ang) {
-                Ok((coords, delta_e_ev)) => {
-                    return Ok(CleanOutcome {
-                        coords,
-                        engine_label: res.executed_backend,
-                        delta_e_ev,
-                        fallback_note: (!fallback_reasons.is_empty())
-                            .then(|| fallback_reasons.join("; ")),
-                        internal_constraint_count: 0,
-                        held_frozen,
-                    });
-                }
-                Err(why) => fallback_reasons.push(format!("external MLIP: {why}")),
-            },
-            Err(err) => {
-                check_cancelled()?;
-                fallback_reasons.push(format!("external MLIP: {err}"));
-            }
-        }
-    }
-
-    // 3. For molecules: native GFN2-xTB → GFN-FF if MLIP wasn't available or failed
-    if !is_periodic && reshiki_xtb_worker::INCLUDED {
-        for xtb in [XtbMethod::Gfn2Xtb, XtbMethod::GfnFf] {
+    let mut try_engine = |label: &str,
+                          result: Result<ComputeResult, String>|
+     -> Result<Option<CleanOutcome>, String> {
+        if result.is_err() {
             check_cancelled()?;
-            let xtb_cfg = ComputeConfig {
-                family: BackendFamily::Xtb,
-                xtb_method: xtb,
+        }
+        match result.and_then(|res| finish(res, &reasons)) {
+            Ok(outcome) => Ok(Some(outcome)),
+            Err(error) => {
+                reasons.push(format!("{label}: {error}"));
+                Ok(None)
+            }
+        }
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        for mut engine in config.native_clean_engines(periodic) {
+            check_cancelled()?;
+            engine.native_tight = false;
+            engine.steps_input = max_steps.to_string();
+            let label = if engine.family == BackendFamily::Mlip {
+                engine.mlip_model.short_id()
+            } else {
+                engine.xtb_method.label()
+            };
+            let result = run_native_xtb_or_mlip(structure, &engine, cancel);
+            if let Some(outcome) = try_engine(label, result)? {
+                return Ok(outcome);
+            }
+        }
+        if periodic && !config.worker_cmd.trim().is_empty() && config.worker_is_available() {
+            check_cancelled()?;
+            let engine = ComputeConfig {
+                family: BackendFamily::Mlip,
+                mlip_model: config.periodic_mlip_model,
                 task: ComputeTask::GeometryOpt,
-                native_tight: false,
                 steps_input: max_steps.to_string(),
                 ..config.clone()
             };
-            match run_native_xtb_or_mlip(structure, &xtb_cfg, cancel) {
-                Ok(res) => match validate_clean_result(structure, &res, max_jump_ang) {
-                    Ok((coords, delta_e_ev)) => {
-                        return Ok(CleanOutcome {
-                            coords,
-                            engine_label: res.executed_backend,
-                            delta_e_ev,
-                            fallback_note: (!fallback_reasons.is_empty())
-                                .then(|| fallback_reasons.join("; ")),
-                            internal_constraint_count: 0,
-                            held_frozen,
-                        });
-                    }
-                    Err(why) => fallback_reasons.push(format!("{}: {why}", xtb.label())),
-                },
-                Err(err) => {
-                    check_cancelled()?;
-                    fallback_reasons.push(format!("{}: {err}", xtb.label()));
-                }
+            let result = try_run_stdio_worker_cancellable(structure, &engine, cancel_flag);
+            if let Some(outcome) = try_engine("external MLIP", result)? {
+                return Ok(outcome);
             }
         }
     }
 
-    // 4. For molecules: native COSMolKit MMFF94s → UFF
-    if !is_periodic {
+    if !periodic {
         for ff in [ForceFieldKind::Mmff94s, ForceFieldKind::Uff] {
             check_cancelled()?;
             let ff_cfg = ComputeConfig {
@@ -1305,26 +1169,15 @@ pub(super) fn run_clean_cascade_cancellable(
                 steps_input: max_steps.max(60).to_string(),
                 ..config.clone()
             };
-            if let Ok(res) = run_native_forcefield(structure, &ff_cfg) {
-                match validate_clean_result(structure, &res, max_jump_ang) {
-                    Ok((coords, delta_e_ev)) => {
-                        return Ok(CleanOutcome {
-                            coords,
-                            engine_label: ff.label().to_owned(),
-                            delta_e_ev,
-                            fallback_note: (!fallback_reasons.is_empty())
-                                .then(|| fallback_reasons.join("; ")),
-                            internal_constraint_count: 0,
-                            held_frozen,
-                        });
-                    }
-                    Err(why) => fallback_reasons.push(format!("{}: {why}", ff.label())),
+            if let Ok(mut res) = run_native_forcefield(structure, &ff_cfg) {
+                res.executed_backend = ff.label().to_owned();
+                if let Some(outcome) = try_engine(ff.label(), Ok(res))? {
+                    return Ok(outcome);
                 }
             }
         }
     }
 
-    // 5. Final fallback: Local Harmonic+LJ relaxer (fixed-cell for periodic)
     check_cancelled()?;
     let local_cfg = ComputeConfig {
         family: BackendFamily::Mlip,
@@ -1333,84 +1186,12 @@ pub(super) fn run_clean_cascade_cancellable(
         steps_input: max_steps.min(35).to_string(),
         ..config.clone()
     };
-    let res = run_local_calculation_cancellable(structure, &local_cfg, Some(cancel_flag))?;
-    let (coords, delta_e_ev) = validate_clean_result(structure, &res, max_jump_ang)?;
-    Ok(CleanOutcome {
-        coords,
-        engine_label: "Local Preview (Harmonic+LJ)".into(),
-        delta_e_ev,
-        fallback_note: (!fallback_reasons.is_empty()).then(|| fallback_reasons.join("; ")),
-        internal_constraint_count: 0,
-        held_frozen,
-    })
-}
-
-/// Wasm fallback clean cascade (COSMolKit MMFF94s/UFF → Local Preview).
-#[cfg(target_arch = "wasm32")]
-pub(super) fn run_clean_cascade_wasm(
-    structure: &Structure,
-    config: &ComputeConfig,
-    max_steps: usize,
-    max_jump_ang: f64,
-) -> Result<CleanOutcome, String> {
-    if structure.atoms.is_empty() {
-        return Err("Nothing to clean".into());
-    }
-    structure.validate_elements()?;
-    let held_frozen = structure.atoms.iter().filter(|a| a.frozen).count();
-    if held_frozen >= structure.atoms.len() {
-        return Err("All atoms are frozen — unfreeze atoms to clean".into());
-    }
-    if has_frozen_internal(structure) {
-        return constrained::run_constrained_clean(
-            structure,
-            None,
-            config,
-            max_steps,
-            max_jump_ang,
-        );
-    }
-    if structure.cell.is_none() {
-        for ff in [ForceFieldKind::Mmff94s, ForceFieldKind::Uff] {
-            let ff_cfg = ComputeConfig {
-                family: BackendFamily::ForceField,
-                force_field: ff,
-                task: ComputeTask::GeometryOpt,
-                steps_input: max_steps.max(60).to_string(),
-                ..config.clone()
-            };
-            if let Ok(res) = run_native_forcefield(structure, &ff_cfg)
-                && let Ok((coords, delta_e_ev)) =
-                    validate_clean_result(structure, &res, max_jump_ang)
-            {
-                return Ok(CleanOutcome {
-                    coords,
-                    engine_label: ff.label().to_owned(),
-                    delta_e_ev,
-                    fallback_note: None,
-                    internal_constraint_count: 0,
-                    held_frozen,
-                });
-            }
-        }
-    }
-    let local_cfg = ComputeConfig {
-        family: BackendFamily::Mlip,
-        mlip_model: MlipModel::LocalDemo,
-        task: ComputeTask::GeometryOpt,
-        steps_input: max_steps.min(35).to_string(),
-        ..config.clone()
-    };
-    let res = run_local_calculation_cancellable(structure, &local_cfg, None)?;
-    let (coords, delta_e_ev) = validate_clean_result(structure, &res, max_jump_ang)?;
-    Ok(CleanOutcome {
-        coords,
-        engine_label: "Local Preview (Harmonic+LJ)".into(),
-        delta_e_ev,
-        fallback_note: None,
-        internal_constraint_count: 0,
-        held_frozen,
-    })
+    #[cfg(not(target_arch = "wasm32"))]
+    let flag = Some(cancel_flag);
+    #[cfg(target_arch = "wasm32")]
+    let flag = None;
+    let res = run_local_calculation_cancellable(structure, &local_cfg, flag)?;
+    finish(res, &reasons)
 }
 
 /// Synchronous geometry cleanup helper (used in unit tests).
@@ -1557,19 +1338,14 @@ pub(super) fn run_native_worker(
                 energy_ev: Some(f.energy_ev),
                 delta_e_ev: Some(f.energy_ev - e0_ev),
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
-                fmax_comp_ev_a: None,
                 pressure: Some(Pressure::CellGpa(f.pressure_gpa)),
                 stress_max_gpa: Some(f.stress_max_gpa),
-                temperature_k: None,
-                time_fs: None,
-                scan_value: None,
-                scan_unit: None,
-                point_converged: None,
                 coords: f.positions_ang,
                 cell: Some(Lattice {
                     vectors: f.cell_ang,
                 }),
                 forces: movable_forces(original, f.forces_ev_per_ang),
+                ..TrajectoryFrame::default()
             })
             .collect();
         if frames.is_empty() {
@@ -1618,17 +1394,13 @@ pub(super) fn run_native_worker(
                 energy_ev: Some(f.potential_ev),
                 delta_e_ev: Some(f.potential_ev - e0_ev),
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
-                fmax_comp_ev_a: None,
                 pressure: f.pressure_gpa.map(Pressure::CellGpa),
-                stress_max_gpa: None,
                 temperature_k: Some(f.temperature_k),
                 time_fs: Some(f.time_fs),
-                scan_value: None,
-                scan_unit: None,
-                point_converged: None,
                 coords: f.positions_ang,
                 cell: original.cell,
                 forces: movable_forces(original, f.forces_ev_per_ang),
+                ..TrajectoryFrame::default()
             })
             .collect();
         if frames.is_empty() {
@@ -1710,15 +1482,10 @@ pub(super) fn run_native_worker(
                 fmax_ev_a: fmax,
                 fmax_comp_ev_a: opt_proj_comp,
                 pressure: if is_last { final_pressure } else { None },
-                stress_max_gpa: None,
-                temperature_k: None,
-                time_fs: None,
-                scan_value: None,
-                scan_unit: None,
-                point_converged: None,
                 coords,
                 cell: original.cell,
                 forces,
+                ..TrajectoryFrame::default()
             });
         }
     } else {
@@ -1732,17 +1499,11 @@ pub(super) fn run_native_worker(
             energy_ev: Some(e_ev),
             delta_e_ev: Some(0.0),
             fmax_ev_a: final_fmax,
-            fmax_comp_ev_a: None,
             pressure: final_pressure,
-            stress_max_gpa: None,
-            temperature_k: None,
-            time_fs: None,
-            scan_value: None,
-            scan_unit: None,
-            point_converged: None,
             coords,
             cell: original.cell,
             forces: final_forces,
+            ..TrajectoryFrame::default()
         });
     }
 
@@ -1886,10 +1647,11 @@ fn native_job(
             if !reshiki_xtb_worker::INCLUDED {
                 return Err("Native xTB engine requires a build with --features xtb.".into());
             }
-            let (m, lbl) = match config.xtb_method {
-                XtbMethod::Gfn2Xtb => (Method::Gfn2, "GFN2-xTB"),
-                XtbMethod::GfnFf => (Method::Gfnff, "GFN-FF"),
+            let m = match config.xtb_method {
+                XtbMethod::Gfn2Xtb => Method::Gfn2,
+                XtbMethod::GfnFf => Method::Gfnff,
             };
+            let lbl = config.xtb_method.label();
             (m, None, format!("Native {lbl} (axtb)"), lbl.to_owned())
         }
         BackendFamily::ForceField => {

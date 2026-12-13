@@ -1,7 +1,10 @@
 //! Cell inspector for lattice parameters, periodic structures and surface preparation.
 use super::super::structure::{AdsorbateKind, AdsorbateSite, Preset, SolventKind};
 use super::super::{Action, CellField, Studio};
-use super::{labeled_input, notice_surface, section_card, stepper_capsule, studio_hint};
+use super::{
+    full_button, labeled_input, notice_surface, section_card, stepper_capsule, studio_hint,
+    toggle_button,
+};
 use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
 use iced::widget::{Space, button, column, container, row, slider, text, tooltip};
@@ -65,9 +68,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             ]
             .spacing(6),
             row![
-                button(text("Apply cell").size(12).width(Length::Fill).center(),)
-                    .width(Length::Fill)
-                    .padding([6, 8])
+                full_button("Apply cell", 12.0, [6, 8])
                     .style(secondary)
                     .on_press(Action::ApplyCellParameters),
                 studio_hint(
@@ -122,9 +123,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                     .padding([6, 10])
                     .style(secondary)
                     .on_press_maybe((rep != [1, 1, 1]).then_some(Action::ResetRepeat)),
-                button(text("Bake supercell").size(12).width(Length::Fill).center(),)
-                    .width(Length::Fill)
-                    .padding([6, 10])
+                full_button("Bake supercell", 12.0, [6, 10])
                     .style(primary)
                     .on_press_maybe((factor > 1).then_some(Action::BakeSupercell)),
             ]
@@ -154,9 +153,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
         let miller_track = container(
             row(presets_hkl.into_iter().map(|(lbl, h, k, l)| {
                 let active = !is_slab && cur_hkl == Some((h, k, l));
-                button(text(lbl).size(11).width(Length::Fill).center())
-                    .width(Length::Fill)
-                    .padding([4, 4])
+                full_button(lbl, 11.0, [4, 4])
                     .style(segment(active))
                     .on_press_maybe((!is_slab).then_some(Action::SetMillerPreset(h, k, l)))
                     .into()
@@ -208,28 +205,12 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             miller_track,
             miller_inputs_row,
             row![
-                button(
-                    text("Cleave (hkl) slab")
-                        .size(12)
-                        .width(Length::Fill)
-                        .center(),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(secondary)
-                .on_press_maybe((!is_slab).then_some(Action::CleaveMillerSlab)),
+                full_button("Cleave (hkl) slab", 12.0, [6, 10])
+                    .style(secondary)
+                    .on_press_maybe((!is_slab).then_some(Action::CleaveMillerSlab)),
                 button(text("Plane").size(12))
                     .padding([6, 8])
-                    .style({
-                        let plane_active = studio.show_miller_preview && !is_slab;
-                        move |theme, status| {
-                            if plane_active {
-                                control(true)(theme, status)
-                            } else {
-                                secondary(theme, status)
-                            }
-                        }
-                    })
+                    .style(toggle_button(studio.show_miller_preview && !is_slab))
                     .on_press_maybe((!is_slab).then_some(Action::ToggleMillerPreview)),
                 button(text("Vacuum").size(12))
                     .padding([6, 8])
@@ -248,9 +229,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
         if is_slab {
             let site_track = container(
                 row(AdsorbateSite::ALL.into_iter().map(|s| {
-                    button(text(s.label()).size(11).width(Length::Fill).center())
-                        .width(Length::Fill)
-                        .padding([4, 4])
+                    full_button(s.label(), 11.0, [4, 4])
                         .style(segment(studio.adsorbate_site == s))
                         .on_press(Action::SetAdsorbateSite(s))
                         .into()
@@ -289,18 +268,11 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 .spacing(5)
                 .align_y(Alignment::End),
                 row![
-                    button(
-                        text(format!(
+                    full_button(format!(
                             "Place {} ({})",
                             studio.adsorbate_kind.label(),
                             studio.adsorbate_site.label()
-                        ))
-                        .size(12)
-                        .width(Length::Fill)
-                        .center(),
-                    )
-                    .width(Length::Fill)
-                    .padding([6, 8])
+                        ), 12.0, [6, 8])
                     .style(secondary)
                     .on_press(Action::PlaceAdsorbate),
                     studio_hint(
@@ -314,13 +286,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                             .wrapping(text::Wrapping::None),
                         )
                         .padding([6, 9])
-                        .style(move |theme, status| {
-                            if studio.show_adsorption_sites {
-                                control(true)(theme, status)
-                            } else {
-                                secondary(theme, status)
-                            }
-                        })
+                        .style(toggle_button(studio.show_adsorption_sites))
                         .on_press(Action::ToggleAdsorptionSites),
                         "Show top, bridge and hollow sites. Use Select to click a free marker and place the adsorbate.",
                         tooltip::Position::Top,
@@ -380,20 +346,13 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 .spacing(6)
                 .align_y(Alignment::End),
                 iface_match_note,
-                button(
-                    text("Stack strain-matched interface")
-                        .size(12)
-                        .width(Length::Fill)
-                        .center(),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(secondary)
-                .on_press_maybe(
-                    iface_preview
-                        .is_some()
-                        .then_some(Action::BuildInterfaceSlab)
-                ),
+                full_button("Stack strain-matched interface", 12.0, [6, 10])
+                    .style(secondary)
+                    .on_press_maybe(
+                        iface_preview
+                            .is_some()
+                            .then_some(Action::BuildInterfaceSlab)
+                    ),
             ]
             .spacing(7);
             col = col.push(section_card("Heterojunction Interface", iface_card.into()));
@@ -482,14 +441,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             text("Enable a periodic unit cell box around this molecule, or pick a crystal preset from the top bar.")
                 .size(11)
                 .style(muted_text),
-            button(
-                text("Enable periodic unit cell")
-                    .size(12)
-                    .width(Length::Fill)
-                    .center(),
-            )
-            .width(Length::Fill)
-            .padding([7, 10])
+            full_button("Enable periodic unit cell", 12.0, [7, 10])
             .style(primary)
             .on_press(Action::SetPeriodic(true)),
         ]

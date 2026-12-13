@@ -195,10 +195,10 @@ fn all_fragment_controls_respect_ammonium_valence() {
         let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
         handle_studio_local_action(&mut tab, Action::SelectAtomFromList(n));
         handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Methyl));
-        tab.compute_running = true;
+        tab.compute_job.start();
         handle_studio_local_action(&mut tab, action);
         assert_eq!(tab.structure.atoms.len(), 5);
-        assert!(!tab.can_undo() && tab.compute_running);
+        assert!(!tab.can_undo() && tab.compute_job.running());
         assert!(tab.status.contains("valence"));
     }
 }

@@ -436,10 +436,7 @@ fn viewport_area(
 
     let mut hud_left_row = if n_atoms == 0 {
         row![
-            text(studio.title_name()).size(12).font(Font {
-                weight: iced::font::Weight::Semibold,
-                ..Font::with_name(reshiki::style::ui_font_family())
-            }),
+            text(studio.title_name()).size(12).font(semibold()),
             text("· Empty").size(11.5).style(muted_text),
         ]
         .spacing(6)
@@ -448,10 +445,7 @@ fn viewport_area(
         row![
             text(studio.structure.formula_unicode())
                 .size(12.5)
-                .font(Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Font::with_name(reshiki::style::ui_font_family())
-                }),
+                .font(semibold()),
             text(format!("· {}", subtitle_parts.join(" · ")))
                 .size(11.5)
                 .style(muted_text),
@@ -489,20 +483,18 @@ fn viewport_area(
 
     if matches!(studio.tool, Tool::Select | Tool::BoxSelect | Tool::Lasso) {
         let sel_mode = container(
-            row![
-                button(text("Rotate").size(10.5).wrapping(text::Wrapping::None))
-                    .padding([2, 6])
-                    .style(segment(studio.tool == Tool::Select))
-                    .on_press(Action::SetTool(Tool::Select)),
-                button(text("Box").size(10.5).wrapping(text::Wrapping::None))
-                    .padding([2, 6])
-                    .style(segment(studio.tool == Tool::BoxSelect))
-                    .on_press(Action::SetTool(Tool::BoxSelect)),
-                button(text("Lasso").size(10.5).wrapping(text::Wrapping::None))
-                    .padding([2, 6])
-                    .style(segment(studio.tool == Tool::Lasso))
-                    .on_press(Action::SetTool(Tool::Lasso)),
+            row([
+                ("Rotate", Tool::Select),
+                ("Box", Tool::BoxSelect),
+                ("Lasso", Tool::Lasso),
             ]
+            .map(|(label, tool)| {
+                button(text(label).size(10.5).wrapping(text::Wrapping::None))
+                    .padding([2, 6])
+                    .style(segment(studio.tool == tool))
+                    .on_press(Action::SetTool(tool))
+                    .into()
+            }))
             .spacing(2),
         )
         .padding(2)
@@ -719,16 +711,7 @@ fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Eleme
             format!("{sel_len} atoms selected")
         };
         items = items.push(
-            container(
-                text(header)
-                    .size(10.5)
-                    .font(Font {
-                        weight: iced::font::Weight::Semibold,
-                        ..Font::with_name(reshiki::style::ui_font_family())
-                    })
-                    .style(muted_text),
-            )
-            .padding([3, 8]),
+            container(text(header).size(10.5).font(semibold()).style(muted_text)).padding([3, 8]),
         );
         items = items.push(context_menu_item(
             "Copy XYZ",
@@ -873,10 +856,7 @@ fn context_menu_item(
 fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
     let mut grid = column![
         row![
-            text("Select Element").size(12).font(Font {
-                weight: iced::font::Weight::Semibold,
-                ..Font::with_name(reshiki::style::ui_font_family())
-            }),
+            text("Select Element").size(12).font(semibold()),
             Space::new().width(Length::Fill),
             button(text("×").size(14))
                 .padding([1, 6])
@@ -911,25 +891,13 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
 }
 
 fn inspector_panel<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
-    let tabs = container(
-        row(InspectorPage::ALL.into_iter().map(|page| {
-            let active = studio.page == page;
-            button(
-                text(page.label())
-                    .size(12)
-                    .center()
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .padding([6, 4])
-            .style(segment(active))
-            .on_press(Action::SelectPage(page))
-            .into()
-        }))
-        .spacing(2),
+    let tabs = tab_row(
+        InspectorPage::ALL
+            .map(|page| (page.label(), studio.page == page, Action::SelectPage(page))),
+        12.0,
+        [6, 4],
     )
-    .padding(3)
-    .style(segment_track);
+    .padding(3);
 
     let body: Element<'_, Action> = match studio.page {
         InspectorPage::Build => build_page(studio),
@@ -1068,52 +1036,74 @@ fn studio_hint<'a>(
     .into()
 }
 
+fn semibold() -> Font {
+    Font {
+        weight: iced::font::Weight::Semibold,
+        ..Font::with_name(reshiki::style::ui_font_family())
+    }
+}
+
+fn full_button<'a>(
+    label: impl text::IntoFragment<'a>,
+    size: f32,
+    padding: [u16; 2],
+) -> button::Button<'a, Action> {
+    button(text(label).size(size).width(Length::Fill).center())
+        .width(Length::Fill)
+        .padding(padding)
+}
+
+fn toggle_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        if active {
+            control(true)(theme, status)
+        } else {
+            secondary(theme, status)
+        }
+    }
+}
+
+fn tab_row<'a, Label: text::IntoFragment<'a>>(
+    tabs: impl IntoIterator<Item = (Label, bool, Action)>,
+    size: f32,
+    padding: [u16; 2],
+) -> container::Container<'a, Action> {
+    container(
+        row(tabs.into_iter().map(|(label, selected, action)| {
+            button(
+                text(label)
+                    .size(size)
+                    .center()
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .padding(padding)
+            .style(segment(selected))
+            .on_press(action)
+            .into()
+        }))
+        .spacing(2),
+    )
+    .padding(2)
+    .style(segment_track)
+}
+
 fn segmented_pair_fill<'a>(
     left: (&'static str, bool, Action),
     right: (&'static str, bool, Action),
 ) -> Element<'a, Action> {
-    container(
-        row![
-            button(
-                text(left.0)
-                    .size(11.5)
-                    .width(Length::Fill)
-                    .center()
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .padding([4, 6])
-            .style(segment(left.1))
-            .on_press(left.2),
-            button(
-                text(right.0)
-                    .size(11.5)
-                    .width(Length::Fill)
-                    .center()
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .padding([4, 6])
-            .style(segment(right.1))
-            .on_press(right.2),
-        ]
-        .spacing(2),
-    )
-    .width(Length::Fill)
-    .padding(2)
-    .style(segment_track)
-    .into()
+    segmented_pair(left, right, Length::Fill)
 }
 
 fn segmented_pair<'a>(
     left: (&'static str, bool, Action),
     right: (&'static str, bool, Action),
-    width: f32,
+    width: impl Into<Length>,
 ) -> Element<'a, Action> {
     container(
-        row![
+        row([left, right].map(|(label, selected, action)| {
             button(
-                text(left.0)
+                text(label)
                     .size(11.5)
                     .width(Length::Fill)
                     .center()
@@ -1121,20 +1111,10 @@ fn segmented_pair<'a>(
             )
             .width(Length::Fill)
             .padding([4, 6])
-            .style(segment(left.1))
-            .on_press(left.2),
-            button(
-                text(right.0)
-                    .size(11.5)
-                    .width(Length::Fill)
-                    .center()
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .padding([4, 6])
-            .style(segment(right.1))
-            .on_press(right.2),
-        ]
+            .style(segment(selected))
+            .on_press(action)
+            .into()
+        }))
         .spacing(2),
     )
     .width(width)
@@ -1146,13 +1126,7 @@ fn segmented_pair<'a>(
 fn section_card<'a>(title: &'static str, content: Element<'a, Action>) -> Element<'a, Action> {
     container(
         column![
-            text(title)
-                .size(12)
-                .font(Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Font::with_name(reshiki::style::ui_font_family())
-                })
-                .style(muted_text),
+            text(title).size(12).font(semibold()).style(muted_text),
             content,
         ]
         .spacing(8),
@@ -1294,234 +1268,151 @@ fn slim_scrollbar(theme: &Theme, status: scrollable::Status) -> scrollable::Styl
     }
 }
 
-fn stepper_capsule(theme: &Theme) -> container::Style {
-    let dark = crate::appearance::is_dark(theme);
+fn bordered_surface(background: Color, border: Color, radius: f32) -> container::Style {
     container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(32, 38, 45)
-            } else {
-                Color::WHITE
-            }
-            .into(),
-        ),
+        background: Some(background.into()),
         border: Border {
-            color: if dark {
-                Color::from_rgb8(56, 65, 76)
-            } else {
-                Color::from_rgb8(212, 218, 225)
-            },
+            color: border,
             width: 1.0,
-            radius: 6.0.into(),
+            radius: radius.into(),
         },
         ..Default::default()
     }
+}
+
+fn stepper_capsule(theme: &Theme) -> container::Style {
+    let dark = crate::appearance::is_dark(theme);
+    let (background, border) = if dark {
+        (Color::from_rgb8(32, 38, 45), Color::from_rgb8(56, 65, 76))
+    } else {
+        (Color::WHITE, Color::from_rgb8(212, 218, 225))
+    };
+    bordered_surface(background, border, 6.0)
 }
 
 fn card_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
-    container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(26, 30, 36)
-            } else {
-                Color::WHITE
-            }
-            .into(),
-        ),
-        border: Border {
-            color: if dark {
-                Color::from_rgb8(46, 53, 62)
-            } else {
-                Color::from_rgb8(224, 229, 235)
-            },
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        ..Default::default()
-    }
+    let (background, border) = if dark {
+        (Color::from_rgb8(26, 30, 36), Color::from_rgb8(46, 53, 62))
+    } else {
+        (Color::WHITE, Color::from_rgb8(224, 229, 235))
+    };
+    bordered_surface(background, border, 8.0)
 }
 
 fn notice_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
-    container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(32, 37, 44)
-            } else {
-                Color::from_rgb8(245, 247, 250)
-            }
-            .into(),
-        ),
-        border: Border {
-            color: if dark {
-                Color::from_rgb8(54, 62, 72)
-            } else {
-                Color::from_rgb8(222, 228, 234)
-            },
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        ..Default::default()
-    }
+    let (background, border) = if dark {
+        (Color::from_rgb8(32, 37, 44), Color::from_rgb8(54, 62, 72))
+    } else {
+        (
+            Color::from_rgb8(245, 247, 250),
+            Color::from_rgb8(222, 228, 234),
+        )
+    };
+    bordered_surface(background, border, 6.0)
 }
 
 fn context_menu_card(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
+    let (background, border) = if dark {
+        (Color::from_rgb8(26, 31, 39), Color::from_rgb8(64, 74, 88))
+    } else {
+        (
+            Color::from_rgb8(255, 255, 255),
+            Color::from_rgb8(208, 215, 224),
+        )
+    };
     container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(26, 31, 39)
-            } else {
-                Color::from_rgb8(255, 255, 255)
-            }
-            .into(),
-        ),
-        border: Border {
-            color: if dark {
-                Color::from_rgb8(64, 74, 88)
-            } else {
-                Color::from_rgb8(208, 215, 224)
-            },
-            width: 1.0,
-            radius: 8.0.into(),
-        },
         shadow: crate::appearance::surface_shadow(Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, if dark { 0.42 } else { 0.16 }),
             offset: Vector::new(0.0, 4.0),
             blur_radius: 14.0,
         }),
-        ..Default::default()
+        ..bordered_surface(background, border, 8.0)
     }
 }
 
 fn hud_card(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
+    let (background, border) = if dark {
+        (
+            Color::from_rgba(0.10, 0.12, 0.15, 0.92),
+            Color::from_rgba(0.32, 0.38, 0.44, 0.7),
+        )
+    } else {
+        (
+            Color::from_rgba(1.0, 1.0, 1.0, 0.94),
+            Color::from_rgba(0.84, 0.87, 0.90, 0.9),
+        )
+    };
     container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgba(0.10, 0.12, 0.15, 0.92)
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.94)
-            }
-            .into(),
-        ),
-        border: Border {
-            color: if dark {
-                Color::from_rgba(0.32, 0.38, 0.44, 0.7)
-            } else {
-                Color::from_rgba(0.84, 0.87, 0.90, 0.9)
-            },
-            width: 1.0,
-            radius: 8.0.into(),
-        },
         shadow: crate::appearance::surface_shadow(Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.05),
             offset: Vector::new(0.0, 1.5),
             blur_radius: 4.0,
         }),
-        ..Default::default()
+        ..bordered_surface(background, border, 8.0)
     }
 }
 
 fn neutral_pill_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
-    container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(34, 40, 48)
-            } else {
-                Color::from_rgb8(242, 245, 248)
-            }
-            .into(),
-        ),
-        border: Border {
-            color: if dark {
-                Color::from_rgb8(62, 72, 84)
-            } else {
-                Color::from_rgb8(216, 222, 229)
-            },
-            width: 1.0,
-            radius: 12.0.into(),
-        },
-        ..Default::default()
-    }
+    let (background, border) = if dark {
+        (Color::from_rgb8(34, 40, 48), Color::from_rgb8(62, 72, 84))
+    } else {
+        (
+            Color::from_rgb8(242, 245, 248),
+            Color::from_rgb8(216, 222, 229),
+        )
+    };
+    bordered_surface(background, border, 12.0)
 }
 
 fn blue_pill_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
-    container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(26, 46, 68)
-            } else {
-                Color::from_rgb8(232, 243, 255)
-            }
-            .into(),
-        ),
-        border: Border {
-            color: if dark {
-                Color::from_rgb8(76, 138, 206)
-            } else {
-                Color::from_rgb8(152, 192, 236)
-            },
-            width: 1.0,
-            radius: 12.0.into(),
-        },
-        ..Default::default()
-    }
+    let (background, border) = if dark {
+        (Color::from_rgb8(26, 46, 68), Color::from_rgb8(76, 138, 206))
+    } else {
+        (
+            Color::from_rgb8(232, 243, 255),
+            Color::from_rgb8(152, 192, 236),
+        )
+    };
+    bordered_surface(background, border, 12.0)
 }
 
 fn amber_pill_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
     let p = theme.palette();
     let surface = if dark { p.background } else { Color::WHITE };
-    container::Style {
-        background: Some(mix_color(surface, p.warning, if dark { 0.22 } else { 0.16 }).into()),
-        border: Border {
-            color: mix_color(surface, p.warning, if dark { 0.65 } else { 0.55 }),
-            width: 1.0,
-            radius: 12.0.into(),
-        },
-        ..Default::default()
-    }
+    bordered_surface(
+        mix_color(surface, p.warning, if dark { 0.22 } else { 0.16 }),
+        mix_color(surface, p.warning, if dark { 0.65 } else { 0.55 }),
+        12.0,
+    )
 }
 
 fn amber_notice_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
     let p = theme.palette();
     let surface = if dark { p.background } else { Color::WHITE };
-    container::Style {
-        background: Some(mix_color(surface, p.warning, if dark { 0.18 } else { 0.11 }).into()),
-        border: Border {
-            color: mix_color(surface, p.warning, if dark { 0.58 } else { 0.48 }),
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        ..Default::default()
-    }
+    bordered_surface(
+        mix_color(surface, p.warning, if dark { 0.18 } else { 0.11 }),
+        mix_color(surface, p.warning, if dark { 0.58 } else { 0.48 }),
+        6.0,
+    )
 }
 
 fn code_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
-    container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(17, 20, 24)
-            } else {
-                Color::from_rgb8(245, 247, 250)
-            }
-            .into(),
-        ),
-        border: Border {
-            color: if dark {
-                Color::from_rgb8(42, 48, 56)
-            } else {
-                Color::from_rgb8(218, 224, 230)
-            },
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        ..Default::default()
-    }
+    let (background, border) = if dark {
+        (Color::from_rgb8(17, 20, 24), Color::from_rgb8(42, 48, 56))
+    } else {
+        (
+            Color::from_rgb8(245, 247, 250),
+            Color::from_rgb8(218, 224, 230),
+        )
+    };
+    bordered_surface(background, border, 6.0)
 }

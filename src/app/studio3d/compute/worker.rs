@@ -429,20 +429,14 @@ fn parse_worker_output(
             energy_ev: Some(wf.energy_ev),
             delta_e_ev: Some(wf.energy_ev - e0),
             fmax_ev_a: Some(fmax),
-            fmax_comp_ev_a: None,
             pressure: wf
                 .pressure_gpa
                 .filter(|p| p.is_finite())
                 .map(super::Pressure::CellGpa),
-            stress_max_gpa: None,
-            temperature_k: None,
-            time_fs: None,
-            scan_value: None,
-            scan_unit: None,
-            point_converged: None,
             coords,
             cell,
             forces,
+            ..TrajectoryFrame::default()
         });
     }
     let final_fmax = frames.last().and_then(|f| f.fmax_ev_a).unwrap_or(0.0);

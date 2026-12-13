@@ -7,8 +7,9 @@ use super::super::{Action, Studio};
 #[cfg(not(target_arch = "wasm32"))]
 use super::run_scan_button;
 use super::{
-    amber_notice_surface, code_surface, destructive_button, labeled_input, notice_surface,
-    section_card, segmented_pair_fill, slim_scrollbar, studio_hint,
+    amber_notice_surface, code_surface, destructive_button, full_button, labeled_input,
+    notice_surface, section_card, segmented_pair_fill, semibold, slim_scrollbar, studio_hint,
+    tab_row, toggle_button,
 };
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
@@ -29,24 +30,18 @@ pub(super) fn compute_page<'a>(
 
     let mut col = column![].spacing(10);
 
-    let family_track = container(
-        row(BackendFamily::ALL.into_iter().map(|fam| {
-            button(
-                text(fam.label())
-                    .size(11.5)
-                    .center()
-                    .wrapping(text::Wrapping::None),
+    let family_track = tab_row(
+        BackendFamily::ALL.map(|fam| {
+            (
+                fam.label(),
+                cfg.family == fam,
+                Action::SetBackendFamily(fam),
             )
-            .width(Length::Fill)
-            .padding([5, 4])
-            .style(segment(cfg.family == fam))
-            .on_press(Action::SetBackendFamily(fam))
-            .into()
-        }))
-        .spacing(2),
+        }),
+        11.5,
+        [5, 4],
     )
-    .padding(3)
-    .style(segment_track);
+    .padding(3);
 
     // Model and Device pickers on one row.
     let engine_picker: Element<'_, Action> = match cfg.family {
@@ -271,11 +266,11 @@ pub(super) fn compute_page<'a>(
         .as_ref()
         .is_some_and(|r| r.frames.len() > 1 && r.applied_frame != Some(r.active_frame));
     let worker_ready = cfg.worker_is_available();
-    if studio.compute_running {
+    if studio.compute_job.running() {
         engine_card = engine_card.push(
             row![
-                button(
-                    text(if studio.compute_is_scan {
+                full_button(
+                    if studio.compute_is_scan {
                         "Running relaxed scan…"
                     } else if native_ready {
                         "Running native engine…"
@@ -283,13 +278,10 @@ pub(super) fn compute_page<'a>(
                         "Running worker…"
                     } else {
                         "Running local preview…"
-                    })
-                    .size(12)
-                    .width(Length::Fill)
-                    .center(),
+                    },
+                    12.0,
+                    [7, 10]
                 )
-                .width(Length::Fill)
-                .padding([7, 10])
                 .style(secondary),
                 button(text("Cancel").size(12))
                     .padding([7, 12])
@@ -301,32 +293,22 @@ pub(super) fn compute_page<'a>(
     } else if native_ready {
         let engine_lbl = cfg.target_engine_label(&studio.structure);
         engine_card = engine_card.push(
-            button(
-                text(format!("Run {engine_lbl} · {}", cfg.task.label()))
-                    .size(12)
-                    .width(Length::Fill)
-                    .center(),
+            full_button(
+                format!("Run {engine_lbl} · {}", cfg.task.label()),
+                12.0,
+                [7, 10],
             )
-            .width(Length::Fill)
-            .padding([7, 10])
             .style(primary)
             .on_press_maybe(unavailable.is_none().then_some(Action::RunCompute)),
         );
     } else if worker_ready {
         engine_card = engine_card.push(
             row![
-                button(
-                    text(format!(
-                        "Run {} · {}",
-                        cfg.mlip_model.label(),
-                        cfg.task.label()
-                    ))
-                    .size(12)
-                    .width(Length::Fill)
-                    .center(),
+                full_button(
+                    format!("Run {} · {}", cfg.mlip_model.label(), cfg.task.label()),
+                    12.0,
+                    [7, 10]
                 )
-                .width(Length::Fill)
-                .padding([7, 10])
                 .style(if has_unapplied_traj {
                     secondary
                 } else {
@@ -346,14 +328,11 @@ pub(super) fn compute_page<'a>(
         );
     } else if !missing_checkpoint && cfg.task != ComputeTask::Frequencies {
         engine_card = engine_card.push(
-            button(
-                text(format!("Run local preview · {}", cfg.task.label()))
-                    .size(12)
-                    .width(Length::Fill)
-                    .center(),
+            full_button(
+                format!("Run local preview · {}", cfg.task.label()),
+                12.0,
+                [7, 10],
             )
-            .width(Length::Fill)
-            .padding([7, 10])
             .style(if has_unapplied_traj {
                 secondary
             } else {
@@ -393,7 +372,7 @@ pub(super) fn compute_page<'a>(
             engine_card = engine_card.push(run_scan_button(
                 i,
                 format!("Run scan · {kind} {atoms} · {steps} × {inc_str}"),
-                studio.compute_running,
+                studio.compute_job.running(),
             ));
         }
     }
@@ -526,10 +505,7 @@ pub(super) fn compute_page<'a>(
         let mut res_col = column![
             container(
                 column![
-                    text(banner_title).size(11.5).font(Font {
-                        weight: iced::font::Weight::Semibold,
-                        ..Font::with_name(reshiki::style::ui_font_family())
-                    }),
+                    text(banner_title).size(11.5).font(semibold()),
                     text(banner_detail).size(10.5).style(muted_text),
                 ]
                 .spacing(2),
@@ -691,13 +667,7 @@ pub(super) fn compute_page<'a>(
                 Space::new().width(Length::Fill),
                 button(text("Forces").size(11))
                     .padding([4, 8])
-                    .style(move |theme, status| {
-                        if forces_active {
-                            control(true)(theme, status)
-                        } else {
-                            secondary(theme, status)
-                        }
-                    })
+                    .style(toggle_button(forces_active))
                     .on_press_maybe(has_forces.then_some(Action::ToggleForceVectors)),
                 button(
                     text(if is_applied { "Applied" } else { "Apply" })
@@ -745,13 +715,7 @@ pub(super) fn compute_page<'a>(
                         .size(11)
                     )
                     .padding([4, 10])
-                    .style(move |theme, status| {
-                        if forces_active {
-                            control(true)(theme, status)
-                        } else {
-                            secondary(theme, status)
-                        }
-                    })
+                    .style(toggle_button(forces_active))
                     .on_press(Action::ToggleForceVectors),
                 ]
                 .align_y(Alignment::Center),
@@ -789,18 +753,15 @@ pub(super) fn compute_page<'a>(
             ]
             .spacing(5)
             .align_y(Alignment::Center),
-            button(
-                text(if cfg.show_protocol {
+            full_button(
+                if cfg.show_protocol {
                     "Hide JSONL request payload"
                 } else {
                     "Inspect JSONL request payload"
-                })
-                .size(11.5)
-                .width(Length::Fill)
-                .center(),
+                },
+                11.5,
+                [6, 10]
             )
-            .width(Length::Fill)
-            .padding([6, 10])
             .style(secondary)
             .on_press(Action::ToggleProtocolPreview),
         ]

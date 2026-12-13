@@ -809,10 +809,7 @@ fn cell_edits_refresh_the_selected_atom_before_setting_a_single_axis() {
 
 #[test]
 fn rejected_structure_edits_preserve_redo_and_calculations() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::atomic::Ordering;
     let mut tab = super::Studio::new(None, boundary_pair(0.7, 9.3), None, None, [1; 3]);
     handle_studio_local_action(&mut tab, Action::CenterStructure);
     let edited = tab.structure.clone();
@@ -820,9 +817,7 @@ fn rejected_structure_edits_preserve_redo_and_calculations() {
     let initial = tab.structure.clone();
     let rev = tab.geometry_state_id;
     tab.compute_result = Some(run_local_calculation(&initial, &ComputeConfig::default()));
-    let canceled = Arc::new(AtomicBool::new(false));
-    tab.compute_running = true;
-    tab.compute_cancel = Some(canceled.clone());
+    let canceled = tab.compute_job.start().flag;
     tab.selection = vec![0, 1];
     tab.miller_inputs = ["0".into(), "0".into(), "0".into()];
     tab.vacuum_input = "12".into();
@@ -841,7 +836,7 @@ fn rejected_structure_edits_preserve_redo_and_calculations() {
         assert!(!tab.can_undo());
         assert_eq!(tab.geometry_state_id, rev);
         assert_eq!(tab.structure, initial);
-        assert!(tab.compute_result.is_some() && tab.compute_running);
+        assert!(tab.compute_result.is_some() && tab.compute_job.running());
         assert!(!canceled.load(Ordering::Relaxed));
     }
     for (steps, size) in [("", "0.5"), ("0", "1"), ("10", "bad")] {
@@ -925,11 +920,11 @@ fn unchanged_bond_hydrogen_and_wrap_actions_keep_redo_and_active_jobs() {
         handle_studio_local_action(&mut tab, Action::CenterStructure);
         handle_studio_local_action(&mut tab, Action::Undo);
         tab.selection = vec![0, 1];
-        tab.compute_running = true;
+        tab.compute_job.start();
         for action in actions {
             handle_studio_local_action(&mut tab, action);
             assert!(
-                tab.compute_running && tab.can_redo() && !tab.can_undo(),
+                tab.compute_job.running() && tab.can_redo() && !tab.can_undo(),
                 "{}",
                 tab.status
             );
@@ -937,10 +932,10 @@ fn unchanged_bond_hydrogen_and_wrap_actions_keep_redo_and_active_jobs() {
             assert_eq!(tab.selection, [0, 1]);
         }
         handle_studio_local_action(&mut tab, Action::RemoveSelectedBond);
-        assert!(tab.can_undo() && !tab.can_redo() && !tab.compute_running);
-        tab.compute_running = true;
+        assert!(tab.can_undo() && !tab.can_redo() && !tab.compute_job.running());
+        tab.compute_job.start();
         handle_studio_local_action(&mut tab, Action::RemoveSelectedBond);
-        assert!(tab.compute_running);
+        assert!(tab.compute_job.running());
         handle_studio_local_action(&mut tab, Action::Undo);
         assert_eq!(tab.structure, s);
     }
@@ -954,7 +949,7 @@ fn invalid_counts_and_interface_gaps_never_apply_a_substitute_value() {
     tab.dope_from_input = "Pt".into();
     tab.dope_to_input = "Ni".into();
     tab.interface_top_preset = Preset::Pt111Slab;
-    tab.compute_running = true;
+    tab.compute_job.start();
     for (field, action, message) in [
         (
             Action::SetDopeCount("".into()),
@@ -996,7 +991,7 @@ fn invalid_counts_and_interface_gaps_never_apply_a_substitute_value() {
         handle_studio_local_action(&mut tab, field);
         handle_studio_local_action(&mut tab, action);
         assert!(
-            tab.compute_running && !tab.can_undo() && tab.status.contains(message),
+            tab.compute_job.running() && !tab.can_undo() && tab.status.contains(message),
             "{}",
             tab.status
         );
@@ -1009,7 +1004,7 @@ fn defect_tools_validate_the_entire_element_symbol_before_editing() {
     use super::{Preset, Studio};
     let original = Structure::preset(Preset::Pt111Slab);
     let mut tab = Studio::new(None, original.clone(), None, None, [1; 3]);
-    tab.compute_running = true;
+    tab.compute_job.start();
     for invalid in ["", " * ", "Carbon", "C1", "Xx"] {
         for action in [
             Action::ApplyDoping,
@@ -1024,7 +1019,11 @@ fn defect_tools_validate_the_entire_element_symbol_before_editing() {
             tab.dope_to_input = invalid.into();
             tab.interstitial_element_input = invalid.into();
             handle_studio_local_action(&mut tab, action);
-            assert!(tab.compute_running && !tab.can_undo(), "{}", tab.status);
+            assert!(
+                tab.compute_job.running() && !tab.can_undo(),
+                "{}",
+                tab.status
+            );
             assert_eq!(tab.structure, original);
         }
     }
@@ -1039,7 +1038,7 @@ fn defect_tools_validate_the_entire_element_symbol_before_editing() {
             .count(),
         1
     );
-    assert!(tab.can_undo() && !tab.compute_running);
+    assert!(tab.can_undo() && !tab.compute_job.running());
 }
 
 #[test]
@@ -1061,11 +1060,11 @@ fn undo_discards_bond_anchor_and_same_element_keeps_redo() {
     handle_studio_local_action(&mut tab, click(last));
     assert_eq!(tab.bond_anchor, Some(last));
     handle_studio_local_action(&mut tab, Action::Undo);
-    tab.compute_running = true;
+    tab.compute_job.start();
     handle_studio_local_action(&mut tab, click(0));
     assert_eq!(tab.bond_anchor, Some(0));
     handle_studio_local_action(&mut tab, Action::SubstituteSelected("C".into()));
-    assert!(tab.compute_running && tab.can_redo());
+    assert!(tab.compute_job.running() && tab.can_redo());
 }
 
 #[test]
@@ -1076,10 +1075,10 @@ fn applying_untouched_cell_preserves_symmetry_precision_and_jobs() {
     handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
     handle_studio_local_action(&mut tab, Action::NudgeSelected([0.2, 0., 0.]));
     handle_studio_local_action(&mut tab, Action::Undo);
-    tab.compute_running = true;
+    tab.compute_job.start();
     handle_studio_local_action(&mut tab, Action::ApplyCellParameters);
     assert!(
-        tab.can_redo() && tab.compute_running && !tab.can_undo(),
+        tab.can_redo() && tab.compute_job.running() && !tab.can_undo(),
         "{}",
         tab.status
     );

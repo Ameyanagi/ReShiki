@@ -133,10 +133,8 @@ fn clean_and_relax_hold_each_frozen_coordinate_once() {
     let config = ComputeConfig::default();
     let cancel = reshiki_xtb_worker::client::Cancel::default();
     let flag = AtomicBool::new(false);
-    let clean =
-        compute::run_clean_cascade_cancellable(&structure, &config, 20, 3.5, &cancel, &flag)
-            .unwrap();
-    let relax = compute::run_relax_after_edit_cancellable(
+    let clean = compute::run_clean_cascade(&structure, &config, 20, 3.5, &cancel, &flag).unwrap();
+    let relax = compute::run_relax_after_edit(
         &structure,
         InternalConstraint::Bond { a: 1, b: 0 },
         &config,

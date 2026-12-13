@@ -181,46 +181,16 @@ impl Structure {
         {
             return false;
         }
-        let mut frag1 = match end1 {
-            CoordMoveMode::Fixed => Vec::new(),
-            CoordMoveMode::Atom => vec![a],
-            CoordMoveMode::Group => self.connected_fragment(a, b),
-        };
-        let mut frag2 = match end2 {
-            CoordMoveMode::Fixed => Vec::new(),
-            CoordMoveMode::Atom => vec![b],
-            CoordMoveMode::Group => self.connected_fragment(b, a),
-        };
-        // Honor Cartesian frozen locks: hold any side that contains a frozen atom so
-        // frozen groups stay strictly immovable during internal-coordinate edits.
-        if frag1
-            .iter()
-            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
-        {
-            frag1.clear();
-        }
-        if frag2
-            .iter()
-            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
-        {
-            frag2.clear();
-        }
-        let move1 = !frag1.is_empty();
-        let move2 = !frag2.is_empty();
-        if !move1 && !move2 {
+        let ends = [self.edit_end(a, b, end1), self.edit_end(b, a, end2)];
+        let Some(moves) = self.movable_ends(ends) else {
             return false;
-        }
-        let share = if move1 && move2 { 0.5 } else { 1.0 };
-        let d1 = scale3(delta, -share);
-        let d2 = scale3(delta, share);
-        for idx in frag1 {
-            if let Some(atom) = self.atoms.get_mut(idx) {
-                atom.xyz = add3(atom.xyz, d1);
-            }
-        }
-        for idx in frag2 {
-            if let Some(atom) = self.atoms.get_mut(idx) {
-                atom.xyz = add3(atom.xyz, d2);
+        };
+        for (indices, share) in moves {
+            let translation = scale3(delta, share);
+            for index in indices {
+                if let Some(atom) = self.atoms.get_mut(index) {
+                    atom.xyz = add3(atom.xyz, translation);
+                }
             }
         }
         true
@@ -257,54 +227,16 @@ impl Structure {
         }
         let axis_u = scale3(axis, 1.0 / axis_len);
         let delta_rad = (target_deg - cur_deg).to_radians();
-        let mut frag1 = match end1 {
-            CoordMoveMode::Fixed => Vec::new(),
-            CoordMoveMode::Atom => vec![a],
-            CoordMoveMode::Group => self.connected_fragment(a, b),
-        };
-        let mut frag2 = match end2 {
-            CoordMoveMode::Fixed => Vec::new(),
-            CoordMoveMode::Atom => vec![c],
-            CoordMoveMode::Group => self.connected_fragment(c, b),
-        };
-        // If a and c are connected around a ring not through b, keep ends cleanly disjoint.
-        if frag1.contains(&c) {
-            frag1 = vec![a];
+        let mut left = self.edit_end(a, b, end1);
+        let mut right = self.edit_end(c, b, end2);
+        // When a ring connects the ends around b, move only the selected atoms.
+        if left.contains(&c) {
+            left = vec![a];
         }
-        if frag2.contains(&a) {
-            frag2 = vec![c];
+        if right.contains(&a) {
+            right = vec![c];
         }
-        if frag1
-            .iter()
-            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
-        {
-            frag1.clear();
-        }
-        if frag2
-            .iter()
-            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
-        {
-            frag2.clear();
-        }
-        let move1 = !frag1.is_empty();
-        let move2 = !frag2.is_empty();
-        if !move1 && !move2 {
-            return false;
-        }
-        let share = if move1 && move2 { 0.5 } else { 1.0 };
-        for idx in frag1 {
-            if let Some(atom) = self.atoms.get_mut(idx) {
-                let rel = sub3(atom.xyz, pb);
-                atom.xyz = add3(pb, rotate_around_axis(rel, axis_u, -delta_rad * share));
-            }
-        }
-        for idx in frag2 {
-            if let Some(atom) = self.atoms.get_mut(idx) {
-                let rel = sub3(atom.xyz, pb);
-                atom.xyz = add3(pb, rotate_around_axis(rel, axis_u, delta_rad * share));
-            }
-        }
-        true
+        self.rotate_ends([left, right], [pb, pb], axis_u, delta_rad)
     }
 
     pub(in super::super) fn set_dihedral_deg_with_modes(
@@ -335,72 +267,73 @@ impl Structure {
         let axis_u = scale3(axis, 1.0 / axis_len);
         let delta_rad = (target_deg - cur_deg).to_radians();
 
-        // GaussView dihedral convention: Group rotates the entire substituent attached to B (end1)
-        // or C (end2) around the B–C axis. When B–C is part of a ring, preserve any exocyclic
-        // substituent attached to A or D (e.g., an entire –CH3 group) rather than detaching A / D
-        // from its hydrogens; fall back to single atom only if A / D is also in the same ring.
-        let mut frag1 = match end1 {
+        let left = self.dihedral_end([a, b, c, d], end1);
+        let right = self.dihedral_end([d, c, b, a], end2);
+        self.rotate_ends([left, right], [pb, pc], axis_u, delta_rad)
+    }
+
+    fn edit_end(&self, atom: usize, pivot: usize, mode: CoordMoveMode) -> Vec<usize> {
+        match mode {
             CoordMoveMode::Fixed => Vec::new(),
-            CoordMoveMode::Atom => vec![a],
-            CoordMoveMode::Group => {
-                let f = self.connected_fragment(b, c);
-                if f.contains(&a) && !f.contains(&d) {
-                    f
-                } else {
-                    let sub = self.connected_fragment(a, b);
-                    if !sub.contains(&b) && !sub.contains(&c) && !sub.contains(&d) {
-                        sub
-                    } else {
-                        vec![a]
-                    }
-                }
-            }
-        };
-        let mut frag2 = match end2 {
-            CoordMoveMode::Fixed => Vec::new(),
-            CoordMoveMode::Atom => vec![d],
-            CoordMoveMode::Group => {
-                let f = self.connected_fragment(c, b);
-                if f.contains(&d) && !f.contains(&a) {
-                    f
-                } else {
-                    let sub = self.connected_fragment(d, c);
-                    if !sub.contains(&a) && !sub.contains(&b) && !sub.contains(&c) {
-                        sub
-                    } else {
-                        vec![d]
-                    }
-                }
-            }
-        };
-        if frag1
-            .iter()
-            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
-        {
-            frag1.clear();
+            CoordMoveMode::Atom => vec![atom],
+            CoordMoveMode::Group => self.connected_fragment(atom, pivot),
         }
-        if frag2
-            .iter()
-            .any(|&i| self.atoms.get(i).is_some_and(|x| x.frozen))
-        {
-            frag2.clear();
+    }
+
+    fn dihedral_end(&self, [a, b, c, d]: [usize; 4], mode: CoordMoveMode) -> Vec<usize> {
+        if mode != CoordMoveMode::Group {
+            return self.edit_end(a, b, mode);
         }
-        let move1 = !frag1.is_empty();
-        let move2 = !frag2.is_empty();
-        if !move1 && !move2 {
+        // Rotate the whole side about b–c. For a ring, keep the exocyclic
+        // substituent together unless it reaches the axis or the opposite end.
+        let side = self.connected_fragment(b, c);
+        if side.contains(&a) && !side.contains(&d) {
+            return side;
+        }
+        let branch = self.connected_fragment(a, b);
+        if branch.iter().any(|i| [b, c, d].contains(i)) {
+            vec![a]
+        } else {
+            branch
+        }
+    }
+
+    // Hold a whole group if any member is frozen. Two mobile ends split
+    // the displacement equally, otherwise the free end takes it all.
+    fn movable_ends(&self, mut ends: [Vec<usize>; 2]) -> Option<[(Vec<usize>, f64); 2]> {
+        for end in &mut ends {
+            if end
+                .iter()
+                .any(|&i| self.atoms.get(i).is_some_and(|a| a.frozen))
+            {
+                end.clear();
+            }
+        }
+        let [left, right] = ends;
+        let share = match (left.is_empty(), right.is_empty()) {
+            (true, true) => return None,
+            (false, false) => 0.5,
+            _ => 1.0,
+        };
+        Some([(left, -share), (right, share)])
+    }
+
+    fn rotate_ends(
+        &mut self,
+        ends: [Vec<usize>; 2],
+        pivots: [[f64; 3]; 2],
+        axis: [f64; 3],
+        delta_rad: f64,
+    ) -> bool {
+        let Some(moves) = self.movable_ends(ends) else {
             return false;
-        }
-        let share = if move1 && move2 { 0.5 } else { 1.0 };
-        for idx in frag1 {
-            if let Some(atom) = self.atoms.get_mut(idx) {
-                let rel = sub3(atom.xyz, pb);
-                atom.xyz = add3(pb, rotate_around_axis(rel, axis_u, -delta_rad * share));
-            }
-        }
-        for idx in frag2 {
-            if let Some(atom) = self.atoms.get_mut(idx) {
-                let rel = sub3(atom.xyz, pc);
-                atom.xyz = add3(pc, rotate_around_axis(rel, axis_u, delta_rad * share));
+        };
+        for ((indices, share), pivot) in moves.into_iter().zip(pivots) {
+            for index in indices {
+                if let Some(atom) = self.atoms.get_mut(index) {
+                    let relative = sub3(atom.xyz, pivot);
+                    atom.xyz = add3(pivot, rotate_around_axis(relative, axis, delta_rad * share));
+                }
             }
         }
         true

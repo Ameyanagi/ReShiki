@@ -438,24 +438,28 @@ fn stale_compute_results_are_discarded_and_refused_after_edits() {
             ..ComputeConfig::default()
         },
     );
-    if let Some(studio) = &mut app.tab.studio3d {
-        studio.compute_job_id = 7;
-        studio.compute_running = true;
-        studio.compute_source_state_id = Some(initial_state);
-        studio.selection = vec![0];
-    }
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.compute_job.start();
+    let job_id = studio.compute_job.id;
+    studio.compute_source_state_id = Some(initial_state);
+    studio.selection = vec![0];
     // User edits an atom while compute is in flight.
     let _ = app.studio3d_action(super::Action::NudgeSelected([0.5, 0.0, 0.0]));
-    let edited_x = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz[0];
-    // Late worker completion from `initial_state` must be discarded.
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let edited_x = studio.structure.atoms[0].xyz[0];
+    assert!(!studio.compute_job.running());
+    studio.compute_job.start();
+    // A late completion for the canceled job must leave its replacement active.
     let _ = app.studio3d_action(super::Action::ComputeFinished(
         tab_id,
-        7,
+        job_id,
         initial_state,
         true,
         Ok(fake_res.clone()),
     ));
-    assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_none());
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(studio.compute_result.is_none());
+    assert!(studio.compute_job.running());
     // Even if a stale result were somehow present, Apply must refuse to overwrite newer edits.
     if let Some(studio) = &mut app.tab.studio3d {
         studio.compute_result = Some(fake_res);
@@ -757,8 +761,8 @@ fn display_setting_changes_do_not_discard_valid_calculations() {
         &app.tab.studio3d.as_ref().unwrap().compute,
     );
     let _ = app.studio3d_action(super::Action::RunLocalPreview);
-    let job_id = app.tab.studio3d.as_ref().unwrap().compute_job_id;
-    assert!(app.tab.studio3d.as_ref().unwrap().compute_running);
+    let job_id = app.tab.studio3d.as_ref().unwrap().compute_job.id;
+    assert!(app.tab.studio3d.as_ref().unwrap().compute_job.running());
     assert!(!app.tab.studio3d.as_ref().unwrap().compute_is_worker);
     let _ = app.studio3d_action(super::Action::ComputeFinished(
         tab_id,
@@ -803,17 +807,16 @@ fn display_setting_changes_do_not_discard_valid_calculations() {
             ..ComputeConfig::default()
         },
     );
-    if let Some(studio) = &mut app.tab.studio3d {
-        studio.compute_result = None;
-        studio.compute_job_id = 42;
-        studio.compute_running = true;
-        studio.compute_is_worker = true;
-        studio.compute_source_state_id = Some(geom_id);
-    }
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.compute_result = None;
+    studio.compute_job.start();
+    let job_id = studio.compute_job.id;
+    studio.compute_is_worker = true;
+    studio.compute_source_state_id = Some(geom_id);
     let _ = app.studio3d_action(super::Action::SetRepeat(1, 3));
     let _ = app.studio3d_action(super::Action::ComputeFinished(
         tab_id,
-        42,
+        job_id,
         geom_id,
         true,
         Ok(fake_res),
@@ -902,7 +905,7 @@ fn md_local_preview_is_rejected_even_when_worker_is_configured() {
     }
     let _ = app.studio3d_action(super::Action::RunLocalPreview);
     let studio = app.tab.studio3d.as_ref().unwrap();
-    assert!(!studio.compute_running);
+    assert!(!studio.compute_job.running());
     assert!(studio.compute_result.is_none());
     assert!(studio.status.contains("NVT MD"));
 }
@@ -923,14 +926,13 @@ fn local_preview_runs_in_background_and_respects_cancellation() {
     let _ = app.studio3d_action(super::Action::RunLocalPreview);
     {
         let studio = app.tab.studio3d.as_ref().unwrap();
-        assert!(studio.compute_running);
+        assert!(studio.compute_job.running());
         assert!(!studio.compute_is_worker);
-        assert!(studio.compute_cancel.is_some());
     }
     let _ = app.studio3d_action(super::Action::CancelCompute);
     {
         let studio = app.tab.studio3d.as_ref().unwrap();
-        assert!(!studio.compute_running);
+        assert!(!studio.compute_job.running());
         assert_eq!(studio.compute.worker_status, initial_worker_status);
         assert_eq!(studio.status, "Local preview canceled");
     }
@@ -1798,10 +1800,10 @@ fn clean_under_updates_is_undoable_in_front_and_background_studio_tabs() {
         let original = coords[0];
         coords[0][0] += 0.1;
         let edited = coords[0];
-        studio.clean_running = true;
+        studio.clean_job.start();
         let result = Message::Studio3d(super::Action::CleanFinished(
             id,
-            studio.clean_job_id,
+            studio.clean_job.id,
             studio.geometry_state_id,
             false,
             Ok(super::CleanOutcome {
@@ -1823,7 +1825,7 @@ fn clean_under_updates_is_undoable_in_front_and_background_studio_tabs() {
         app.in_tab(id, |app| {
             assert_eq!(app.tab.revision, revision + 1);
             let studio = app.tab.studio3d.as_ref().unwrap();
-            assert!(!studio.clean_running && studio.is_dirty());
+            assert!(!studio.clean_job.running() && studio.is_dirty());
             assert_eq!(studio.structure.atoms[0].xyz, edited);
         })
         .unwrap();
@@ -1908,10 +1910,10 @@ fn background_clean_and_compute_reach_studio_without_switching_tabs() {
     let _ = app.studio3d_action(super::Action::OpenNewTab);
     let id = app.tab.id;
     let studio = app.tab.studio3d.as_mut().unwrap();
-    studio.clean_running = true;
+    studio.clean_job.start();
     let result = Message::Studio3d(super::Action::CleanFinished(
         id,
-        studio.clean_job_id,
+        studio.clean_job.id,
         studio.geometry_state_id,
         false,
         Err("Canceled".into()),
@@ -1929,12 +1931,12 @@ fn background_clean_and_compute_reach_studio_without_switching_tabs() {
     let _ = app.update(Message::Tab(id, Box::new(result)));
     assert_eq!(app.tab.id, drawing);
     let studio = app.studio3d_for_tab_mut(id).unwrap();
-    assert!(!studio.clean_running);
+    assert!(!studio.clean_job.running());
 
-    studio.compute_running = true;
+    studio.compute_job.start();
     let result = Message::Studio3d(super::Action::ComputeFinished(
         id,
-        studio.compute_job_id,
+        studio.compute_job.id,
         studio.geometry_state_id,
         false,
         Err("Calculation canceled".into()),
@@ -1942,7 +1944,7 @@ fn background_clean_and_compute_reach_studio_without_switching_tabs() {
     let _ = app.update(Message::Tab(id, Box::new(result)));
     assert_eq!(app.tab.id, drawing);
     let studio = app.studio3d_for_tab_mut(id).unwrap();
-    assert!(!studio.compute_running);
+    assert!(!studio.compute_job.running());
     assert_eq!(studio.status, "Calculation canceled");
 }
 
@@ -2327,7 +2329,7 @@ fn relax_after_edit_holds_the_bond_and_moves_its_defining_atoms() {
         force_field: super::compute::ForceFieldKind::Mmff94s,
         ..ComputeConfig::default()
     };
-    let outcome = super::compute::run_relax_after_edit_cancellable(
+    let outcome = super::compute::run_relax_after_edit(
         &caf,
         super::compute::InternalConstraint::Bond { a, b },
         &cfg,
@@ -2742,30 +2744,15 @@ fn reloading_the_same_preset_preserves_the_dirty_tab() {
 
 #[test]
 fn closing_studio_cancels_clean_and_compute_workers() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    use std::sync::atomic::Ordering;
     let (mut app, _) = crate::app::App::new();
     let _ = app.studio3d_action(super::Action::OpenNewTab);
-    let compute = Arc::new(AtomicBool::new(false));
-    let clean = Arc::new(AtomicBool::new(false));
     let studio = app.tab.studio3d.as_mut().unwrap();
-    studio.compute_running = true;
-    studio.compute_cancel = Some(compute.clone());
-    studio.clean_running = true;
-    studio.clean_cancel = Some(clean.clone());
-    #[cfg(not(target_arch = "wasm32"))]
-    let native = {
-        let compute = reshiki_xtb_worker::client::Cancel::default();
-        let clean = reshiki_xtb_worker::client::Cancel::default();
-        studio.compute_xtb_cancel = Some(compute.clone());
-        studio.clean_xtb_cancel = Some(clean.clone());
-        (compute, clean)
-    };
+    let compute = studio.compute_job.start();
+    let clean = studio.clean_job.start();
     let _ = app.close_active_tab();
-    assert!(compute.load(Ordering::Relaxed));
-    assert!(clean.load(Ordering::Relaxed));
+    assert!(compute.flag.load(Ordering::Relaxed));
+    assert!(clean.flag.load(Ordering::Relaxed));
     #[cfg(not(target_arch = "wasm32"))]
-    assert!(native.0.is_cancelled() && native.1.is_cancelled());
+    assert!(compute.xtb.is_cancelled() && clean.xtb.is_cancelled());
 }

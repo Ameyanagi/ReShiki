@@ -3,14 +3,14 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::structure::{self, CoordMoveMode};
 use super::local::{CellMotion, evaluate_potential_cancellable, is_canceled, working_copy};
+#[cfg(not(target_arch = "wasm32"))]
+use super::native_job;
 use super::{
     ANGSTROM_PER_BOHR, BackendFamily, CleanOutcome, ComputeConfig, ComputeTask,
     EV_PER_ANG_PER_HA_BOHR, EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint,
     MlipModel, Structure, TrajectoryFrame, element_info, forcefield_request, scale3,
     validate_clean_frame,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{XtbMethod, native_job};
 use reshiki_optimize::{Accuracy, EvalError, Level, Options, Potential, Status};
 use std::{ops::ControlFlow, sync::atomic::AtomicBool};
 
@@ -223,16 +223,10 @@ fn relax_point_with_trace(
             delta_e_ev: Some((energy - initial) * HARTREE_TO_EV),
             fmax_ev_a,
             fmax_comp_ev_a: Some(projected),
-            pressure: None,
-            stress_max_gpa: None,
-            temperature_k: None,
-            time_fs: None,
-            scan_value: None,
-            scan_unit: None,
-            point_converged: None,
             coords,
             cell: structure.cell,
             forces,
+            ..TrajectoryFrame::default()
         }
     };
     let mut initial = 0.0;
@@ -600,40 +594,11 @@ fn with_best_potential<T>(
     cancel_flag: &AtomicBool,
     mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
 ) -> Result<(T, String, Option<String>), String> {
-    let periodic = structure.cell.is_some();
-    let preferred = if periodic {
-        config.periodic_mlip_model
-    } else {
-        config.molecular_mlip_model
-    };
-    let model = (reshiki_xtb_worker::MLIP_INCLUDED
-        && (!periodic || preferred.supports_periodic())
-        && preferred.installed_checkpoint().is_some())
-    .then_some(preferred)
-    .or_else(|| MlipModel::preferred_installed_native_for(periodic));
-    let mut engines = Vec::new();
-    if let Some(mlip_model) = model {
-        engines.push(ComputeConfig {
-            family: BackendFamily::Mlip,
-            mlip_model,
-            ..config.clone()
-        });
-    }
-    if !periodic && reshiki_xtb_worker::INCLUDED {
-        engines.extend(
-            [XtbMethod::Gfn2Xtb, XtbMethod::GfnFf].map(|xtb_method| ComputeConfig {
-                family: BackendFamily::Xtb,
-                xtb_method,
-                ..config.clone()
-            }),
-        );
-    }
     let mut reasons = Vec::new();
-    for mut engine in engines {
+    for engine in config.native_clean_engines(structure.cell.is_some()) {
         if cancel.is_cancelled() || is_canceled(Some(cancel_flag)) {
             return Err("Canceled".into());
         }
-        engine.task = ComputeTask::GeometryOpt;
         match with_worker(structure, &engine, cancel, &mut operation) {
             Ok((result, label)) => {
                 return Ok((
