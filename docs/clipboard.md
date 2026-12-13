@@ -99,7 +99,7 @@ MOL text copied from a chat or web page imports even when the copy drops leading
 
 ## Editable ligand copying
 
-Use ordinary **Cmd/Ctrl+C** and **Cmd/Ctrl+V** in both directions. Cp and arene examples retain editable ring atoms, aromatic bond orders, perspective edges and multicenter attachment targets. Cp’s hidden −1 charge is carried by an invisible attached charge symbol; it is not removed from the chemical data. Metal charges remain as entered. Returning these drawings to ReShiki reconstructs one aromatic ellipse per ring, without extra C/H labels or a duplicate curve.
+Use ordinary **Cmd/Ctrl+C** and **Cmd/Ctrl+V** in both directions. Cp and arene examples retain editable ring atoms, aromatic bond orders, perspective edges and multicenter attachment targets. The **j** shortcut adds a neutral Cp ring. If a drawing already has a hidden −1 charge on a Cp ring, CDX preserves it as an invisible charge symbol attached to the atom. Metal charges remain as entered. Returning these drawings to ReShiki reconstructs one aromatic ellipse per ring, without extra C/H labels or a duplicate curve.
 
 The shortcut gallery is supplied as editable CDX on the clipboard even when its high-resolution PNG would be too large. Keep the `.rsk` original for complete projection depth and ReShiki-specific editing metadata.
 
