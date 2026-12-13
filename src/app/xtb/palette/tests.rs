@@ -498,7 +498,7 @@ async fn docking_keeps_labeled_commands_together_above_the_tabs() {
             dock.name
                 .contains(if inspector { "bottom" } else { "right" })
         );
-        assert_eq!(close.name, "Close the xTB results");
+        assert_eq!(close.name, "Close the calculation results");
         for button in [dock, close] {
             let visible = button.visible_bounds.unwrap();
             assert!((visible.width - button.bounds.width).abs() < 0.01);
@@ -848,7 +848,7 @@ fn a_reopened_light_optfreq_result_shows_the_vibrations_tab() {
         ("Frequencies", "lowest 1590 cm⁻¹"),
         ("ZPVE", "0.019453 Eh (12.21 kcal/mol)"),
         ("G (298.15 K)", "−5.068407 Eh"),
-        ("Point group", "C2v"),
+        ("Point group", "C₂v"),
     ] {
         assert!(
             rows.iter().any(|(l, v)| l == label && v == value),
@@ -1497,4 +1497,60 @@ async fn compact_inspector_leaves_bottom_dock_buttons_clickable() {
             "{id} at {position:?}: {messages:?}",
         );
     }
+}
+
+/// Results replace Setup rather than stacking on it: Edit setup and Back to
+/// results switch between them, Run is pinned below Setup only, and each
+/// switch opens at the top of the inspector.
+#[test]
+fn setup_and_results_take_turns_and_each_opens_at_its_top() {
+    let (mut app, _) = water(CalcTask::Optimize);
+    app.inspector_open = true;
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = super::super::Page::Xtb;
+    // A molecule run's progress and Cancel stay in Setup.
+    assert!(!app.xtb_results_mode());
+    let can_run = super::super::available();
+    assert_eq!(
+        app.predict_inspector_parts().1.is_some(),
+        can_run,
+        "Cancel replaces Run when the calculation engine is available"
+    );
+    let serial = app.tab.xtb.run.as_ref().expect("a run").serial;
+    let finished = app.xtb_action(XtbAction::Event(serial, optimized(&START, &MOVED)));
+    assert!(app.xtb_results_mode());
+    assert!(finished.units() > 0, "the new results open at their top");
+    assert!(
+        app.predict_inspector_parts().1.is_none(),
+        "no Run footer over Results"
+    );
+
+    assert_eq!(app.xtb_action(XtbAction::Setup(true)).units(), 1);
+    assert!(!app.xtb_results_mode());
+    assert!(
+        app.xtb_palette_visible(),
+        "Edit setup keeps the results open"
+    );
+    assert_eq!(app.predict_inspector_parts().1.is_some(), can_run);
+    // Advanced opens in place inside Setup, with no jump to the end.
+    assert_eq!(app.xtb_action(XtbAction::Advanced).units(), 0);
+    assert!(app.xtb.settings.advanced);
+
+    assert_eq!(app.xtb_action(XtbAction::Setup(false)).units(), 1);
+    assert!(app.xtb_results_mode());
+    assert!(app.predict_inspector_parts().1.is_none());
+
+    // A new run leaves Edit setup; its results replace Setup again.
+    send(&mut app, XtbAction::Setup(true));
+    send(&mut app, XtbAction::Run);
+    assert!(app.tab.xtb.editing_setup.is_none());
+    assert!(!app.xtb_results_mode());
+    event(&mut app, optimized(&MOVED, &MOVED));
+    assert!(app.xtb_results_mode());
+
+    // Back to results reopens a closed dock.
+    palette(&mut app, Action::Close);
+    assert!(!app.xtb_results_mode());
+    send(&mut app, XtbAction::Setup(false));
+    assert!(app.xtb_results_mode());
 }

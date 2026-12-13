@@ -1,0 +1,62 @@
+---
+title: Machine learning potentials
+description: Install OrbMol or Orb-v3, optimize a molecule, and use xTB to see orbitals and electrostatic potential at the optimized geometry.
+---
+
+import Screenshot from "../../../components/Screenshot.astro";
+
+A machine learning interatomic potential (MLIP) predicts energies and forces from a 3D structure. In the desktop app you can use one to optimize a molecule, rank conformers or search for a transition state. The calculation runs on your computer. The model weights are a separate download.
+
+## Choose a model
+
+Open **Settings → Calculations**. Under **ML potentials · Models**, choose **Download** next to a model.
+
+- **OrbMol-v2 · Compact FP16 weights** is the recommended starting point for molecules and organometallics. It accepts charge and spin and uses about 52 MB on disk.
+- **OrbMol-v2 · Full FP32 weights** keeps the weights at full precision and takes about 104 MB. Both OrbMol variants compute in FP32.
+- **Orb-v3 Conservative · OMat** accepts neutral, closed-shell molecules only. Choose OrbMol-v2 for an ion or radical.
+
+<Screenshot
+  src="/manual/mlip-settings.webp"
+  alt="Settings open to Calculations, with download buttons for both OrbMol-v2 variants and Orb-v3 Conservative. The compact variant is marked Recommended."
+/>
+
+ReShiki verifies the download against the catalog’s SHA-256 checksum and stars the new model as the default. Click the star beside another installed model to switch the default. If you already have a conservative OrbMol or Orb-v3 checkpoint, choose **+ Add local .safetensors…** and keep the file in its original location.
+
+## Optimize a molecule
+
+To follow this example, open a blank drawing. Open **Add** in the right-hand inspector, type `acetic acid` in **Name, SMILES or template** and press **Enter**.
+
+1. Select the molecule and open **Predict → Calculations**. If results are showing, click **Edit setup**.
+2. Choose **Optimize**, then select **ML potential** under **Level**. If you have several models, click a model name in the row below **Level** to use it for this run. The star marks the default.
+3. Check **Charge** and **Unpaired electrons**. ML potentials run in the gas phase.
+4. Click **Run · Optimize**. Check the model name and the source of the reported properties in **Summary**.
+
+<Screenshot
+  src="/manual/mlip-ready.webp"
+  alt="Acetic acid ready to optimize with OrbMol-v2. The Level menu shows ML potential, and Orbitals, ESP and bond orders is checked for a final GFN2-xTB calculation."
+/>
+
+If you see **No ML potential installed**, click **Set up ML potential…** to open the catalog. If you moved a local checkpoint, use **Locate…** in Settings to select it again.
+
+## Where the orbitals come from
+
+The potential supplies the energy, forces, vibrational frequencies and reaction barriers. OrbMol-v2 also predicts [IR intensities](/guide/calculation-frequencies/) from its charge model.
+
+To see [orbitals and electrostatic potential](/guide/calculation-orbitals/), leave **Orbitals, ESP and bond orders** on. ReShiki runs a single xTB calculation at the final geometry for the electronic properties, including Mulliken charges and the dipole. The reported energy remains the MLIP energy. If the xTB calculation fails to converge, ReShiki keeps the MLIP result without the orbitals.
+
+In this example, OrbMol-v2 optimized acetic acid in five steps. **Summary** reports the OrbMol-v2 energy of −229.106689 Eh and the GFN2-xTB orbital gap of 5.17 eV.
+
+<Screenshot
+  src="/manual/mlip-results.webp"
+  alt="Acetic acid after five optimization steps. Summary identifies OrbMol-v2 as the energy model and GFN2-xTB as the source of the orbitals, charges, dipole and bond orders."
+/>
+
+The switch is shared with **Settings → Calculations → ML potentials · Electronic properties**. Choose **GFN2-xTB** (default) or **g-xTB** there. If you ran the calculation with the switch off, enable it and run again to obtain orbital data.
+
+For publication, choose **Summary → Copy methods text**. [Cite the model you ran](/guide/calculation-citing/#orbmol-and-orb-v3) and include the xTB method if you used it for electronic properties.
+
+## Compute settings
+
+You can run these models on the CPU without a dedicated graphics card. The hardware line in **Settings → Calculations** shows the available device. GPU speed depends on the hardware and molecule size.
+
+Under **ML potentials · Compute**, leave **Compute device** on **Auto** or choose **CPU** or **GPU**. If gradient calculations use too much memory, turn on **Low-memory gradients**. ReShiki then recomputes intermediate values to reduce memory use.

@@ -68,6 +68,7 @@ pub fn check_relocated_app(source: &Path) {
                     solvent: None,
                     scf: Default::default(),
                     gfnff: None,
+                    mlip: None,
                     threads: 1,
                     heap_bytes: Limits::default().heap_bytes,
                 },

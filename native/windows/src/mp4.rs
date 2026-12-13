@@ -153,7 +153,7 @@ pub fn encode(
                 return Ok(false);
             }
             let sample = foundation.sample()?;
-            sample.AddBuffer(buffer)?;
+            sample.AddBuffer(&*buffer)?;
             sample.SetSampleTime(timestamp(i))?;
             sample.SetSampleDuration(timestamp(i + 1) - timestamp(i))?;
             sink.WriteSample(stream, &sample)?;

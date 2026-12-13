@@ -54,6 +54,7 @@ fn fixture() -> (Frame, CalcResult) {
             max_iterations: None,
             scf_retries: vec![],
             gfnff: None,
+            mlip: None,
             threads: Some(1),
             convergence: None,
             fixed_atoms: vec![],

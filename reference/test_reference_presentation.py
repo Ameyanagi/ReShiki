@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from reference_presentation import compare
 
-from engine.cdx_exchange import PROPERTIES, to_cdx
+from engine import worker
+from engine.cdx_exchange import BY_NAME, OBJECTS, PROPERTIES, to_cdx
 
 
 class ReferencePresentationTests(unittest.TestCase):
@@ -424,6 +425,90 @@ class ReferencePresentationTests(unittest.TestCase):
         changed = deepcopy(source)
         changed["bonds"][1]["a"], changed["bonds"][1]["b"] = 4, 81
         self.assert_dative_pair(actual, expected, changed, False)
+
+    def test_cdxml_map_origin_requires_the_exact_input_atom(self):
+        legacy = '<CDXML><page><fragment><n id="3"/><n id="4"/></fragment></page></CDXML>'
+        for origin in ("imported", "automatic", "user"):
+            atoms = [{"map_num": 0}, {"map_num": 4, "map_origin": origin}]
+            current = legacy.replace('id="4"', f'id="4" ReShikiMapOrigin="{origin}"')
+            compare(current, legacy, "cdxml", atoms)
+            with self.assertRaises(ValueError):
+                compare(legacy, legacy, "cdxml", atoms)
+            for invalid in (atoms[::-1], [{}, {"map_num": 0, "map_origin": origin}], None):
+                with self.assertRaises(ValueError):
+                    compare(current, legacy, "cdxml", invalid)
+
+    def test_reaction_step_preserves_frozen_participants_and_requires_source_roles(self):
+        source = worker.handle(
+            dict(protocol=1, operation="import", format="rsmi", text="CCO.O>O>CC=O.O")
+        )["document"]
+        legacy = worker.export_cdxml(source)
+        root = ET.fromstring(legacy)
+        page = root.find("page")
+        fragment = page.find("fragment")
+        atoms, bonds = fragment.findall("n"), fragment.findall("b")
+        fragment[:] = atoms[:3] + bonds[:2]
+        ET.SubElement(page, "fragment", id="19", Z="1").append(atoms[3])
+        ET.SubElement(page, "fragment", id="20", Z="1").append(atoms[4])
+        ET.SubElement(page, "fragment", id="21", Z="1").extend(atoms[5:8] + bonds[2:])
+        ET.SubElement(page, "fragment", id="22", Z="1").append(atoms[8])
+        page.append(
+            ET.fromstring(
+                '<scheme id="23"><step id="24" ReactionStepReactants="2 19" '
+                'ReactionStepProducts="21 22" ReactionStepPlusses="16 17" '
+                'ReactionStepArrows="18" ReactionStepObjectsAboveArrow="20"/></scheme>'
+            )
+        )
+        for sign in page.findall("t"):
+            sign.set("InterpretChemically", "no")
+        wrong_roles = deepcopy(source)
+        wrong_roles["reactions"][0]["agents"][0]["atoms"] = [4]
+        wrong_roles["reactions"][0]["reactants"][1]["atoms"] = [6]
+        agent_below = deepcopy(source)
+        agent_below["atoms"][4]["position"]["y"] = 110.5
+        for format in ("cdxml", "cdx"):
+            if format == "cdx":
+                for sign in page.findall("t"):
+                    sign.set("CaptionLineHeight", "240")
+            current = ET.tostring(root, encoding="unicode")
+
+            def encode(xml):
+                if format == "cdxml":
+                    return xml
+                # Current CDX writes an explicit false for caption interpretation.
+                with (
+                    patch.dict(OBJECTS, {0x8021: "arrow", 0x800D: "scheme", 0x800E: "step"}),
+                    patch.dict(BY_NAME, {"InterpretChemically": (0x708, "CDXBoolean", {})}),
+                ):
+                    return base64.b64encode(to_cdx(xml)).decode()
+
+            actual = encode(current)
+            expected = legacy if format == "cdxml" else base64.b64encode(to_cdx(legacy)).decode()
+            self.assertTrue(compare(actual, expected, format, source_document=source))
+            for invalid in (None, wrong_roles, agent_below):
+                with self.assertRaises(ValueError):
+                    compare(actual, expected, format, source_document=invalid)
+            for before, after in (
+                ('ReactionStepReactants="2 19"', 'ReactionStepReactants="2 20"'),
+                ('ReactionStepProducts="21 22"', 'ReactionStepProducts="22 21"'),
+                ('ReactionStepPlusses="16 17"', 'ReactionStepPlusses="17"'),
+                ('ReactionStepArrows="18"', 'ReactionStepArrows="19"'),
+                ("ReactionStepObjectsAboveArrow", "ReactionStepObjectsBelowArrow"),
+                ('id="21"', 'id="31"'),
+                ('id="24"', 'id="32"'),
+                ('B="9"', 'B="8"'),
+                ('Order="2"', 'Order="1"'),
+                ('Element="8"', 'Element="7"'),
+                ('id="7" p="', 'id="7" p="1'),
+                ('id="11" p="', 'id="11" p="1'),
+                ("OH</s>", "NH</s>"),
+                ('<t p="', '<t id="47" p="'),
+            ):
+                with self.subTest(format=format, field=before):
+                    self.assertIn(before, current)
+                    changed = encode(current.replace(before, after, 1))
+                    with self.assertRaises(ValueError):
+                        compare(changed, expected, format, source_document=source)
 
     def test_only_captured_arrow_tag_and_fill_codes_are_adjusted(self):
         text = '<CDXML><page id="1"><arrow id="2" Head3D="30 0 0" Tail3D="0 0 0" FillType="None"/><graphic id="3" GraphicType="Rectangle" FillType="Solid" BoundingBox="1 2 3 4"/></page></CDXML>'

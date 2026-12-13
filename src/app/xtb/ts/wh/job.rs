@@ -18,11 +18,9 @@ pub(crate) enum Action {
     Cancel,
 }
 
-pub(crate) fn send(action: Action) -> Message {
-    Message::Xtb(crate::app::xtb::Action::Ts(super::super::Action::Scan(
-        action,
-    )))
-}
+message_from!(Action, |action| Message::Xtb(crate::app::xtb::Action::Ts(
+    super::super::Action::Scan(action)
+)));
 
 pub(in crate::app::xtb) struct Active {
     pub(super) serial: u64,
@@ -106,7 +104,7 @@ impl App {
             }
             rx
         }));
-        Task::run(events, send)
+        Task::run(events, Message::from)
     }
 
     pub(in crate::app::xtb) fn xtb_scan_action(&mut self, action: Action) -> Task<Message> {
@@ -226,7 +224,7 @@ impl App {
                     // The text wraps first: Cancel keeps its whole label.
                     text(status).size(12).width(iced::Length::Fill),
                     accessible_command("xtb-scan-cancel", "Cancel following the path", "Cancel")
-                        .on_press(send(Action::Cancel)),
+                        .on_press(Action::Cancel.into()),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),

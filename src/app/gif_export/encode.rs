@@ -1,9 +1,7 @@
-use super::{CANCELED, FPS, Options, PATH_FRAME_SECONDS, PlaybackMode, RENDERING, SAVING, Work};
+use super::{CANCELED, Options, PATH_FRAME_SECONDS, PlaybackMode, RENDERING, SAVING, Work};
 use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
-
-const FRAME_DELAY: u16 = 100 / FPS as u16;
 
 pub(super) fn file_name(stem: &str, extension: &str) -> String {
     let mut name = String::new();
@@ -24,15 +22,6 @@ pub(super) fn file_name(stem: &str, extension: &str) -> String {
 
 pub(super) fn orbital_file_name(label: &str, extension: &str) -> String {
     file_name(&label.replace('π', "pi").replace('σ', "sigma"), extension)
-}
-
-pub(super) fn irc_frames(
-    len: usize,
-    ts_index: usize,
-    mode: PlaybackMode,
-    speed: f32,
-) -> Vec<usize> {
-    irc_frames_at_rate(len, ts_index, mode, speed, FPS)
 }
 
 /// Sample this path at the requested rate; encoders still play it at the movie FPS.
@@ -134,6 +123,8 @@ fn encode(
             let mut rgba = render(i, index)?;
             quantize(options, &mut rgba)
         })?;
+        // A reused geometry still takes this slot's own delay.
+        frame.delay = delay(i, options.fps);
         if work.state.load(Relaxed) == CANCELED {
             return Ok(None);
         }
@@ -156,11 +147,21 @@ fn quantize(options: Options, rgba: &mut [u8]) -> Result<gif::Frame<'static>, St
         }
     }
     let mut frame = gif::Frame::from_rgba_speed(side, side, rgba, 20);
-    frame.delay = FRAME_DELAY;
     if options.background == super::Background::Transparent {
         frame.dispose = gif::DisposalMethod::Background;
     }
     Ok(frame)
+}
+
+/// The playing time of `frames` at `fps`, in the whole centiseconds GIF
+/// delays use: the running time rounds, so 15 frames at 15 fps last 1.00 s.
+pub(super) fn centiseconds(frames: usize, fps: usize) -> usize {
+    (200 * frames + fps) / (2 * fps)
+}
+
+/// Output frame `i`'s delay: 7, 6, 7 … at 15 fps; 3, 4, 3 … at 30 fps.
+fn delay(i: usize, fps: usize) -> u16 {
+    (centiseconds(i + 1, fps) - centiseconds(i, fps)) as u16
 }
 
 fn encoding_error(error: gif::EncodingError) -> String {
@@ -174,11 +175,16 @@ mod tests {
     const SMALL: Options = Options {
         multi: super::super::multi::Settings::DEFAULT,
         size: 2,
+        fps: super::super::FPS,
         background: super::super::Background::Transparent,
         turntable: false,
         orbital: false,
         plot: false,
     };
+
+    fn irc_frames(len: usize, ts_index: usize, mode: PlaybackMode, speed: f32) -> Vec<usize> {
+        irc_frames_at_rate(len, ts_index, mode, speed, super::super::FPS)
+    }
 
     fn pixels(_: usize, frame: usize) -> Result<Vec<u8>, String> {
         let opaque = if frame == 0 {
@@ -248,6 +254,36 @@ mod tests {
                     usize::from(reverse)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn gif_delays_add_up_to_the_advertised_time_at_every_rate() {
+        for (fps, first) in [(15, [7, 6, 7]), (20, [5, 5, 5]), (30, [3, 4, 3])] {
+            let options = Options { fps, ..SMALL };
+            // Two seconds over two geometries: reused frames get their own delays.
+            let sequence: Vec<_> = (0..2 * fps).map(|i| i % 2).collect();
+            let bytes = encode(
+                options,
+                PlaybackMode::Loop,
+                &sequence,
+                &Work::default(),
+                pixels,
+            )
+            .unwrap()
+            .unwrap();
+            let mut decoded = gif::DecodeOptions::new()
+                .read_info(bytes.as_slice())
+                .unwrap();
+            let mut delays = vec![];
+            while let Some(frame) = decoded.read_next_frame().unwrap() {
+                delays.push(frame.delay);
+            }
+            assert_eq!(delays.len(), sequence.len());
+            assert_eq!(delays[..3], first, "{fps} fps");
+            let total: u16 = delays.iter().sum();
+            assert_eq!(total, 200, "{fps} fps");
+            assert_eq!(centiseconds(sequence.len(), fps), 200);
         }
     }
 
@@ -333,7 +369,7 @@ mod tests {
         for key in sequence {
             let frame = movie.read_next_frame().unwrap().unwrap();
             assert_eq!(frame.buffer.as_ref(), pixels(0, key).unwrap());
-            assert_eq!(frame.delay, FRAME_DELAY);
+            assert_eq!(frame.delay, 5);
         }
         assert!(movie.read_next_frame().unwrap().is_none());
     }

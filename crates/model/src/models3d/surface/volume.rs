@@ -888,8 +888,8 @@ pub fn esp_labels(limit: f32, units: EspUnits) -> [String; 3] {
     let amount = units.amount(limit);
     [
         format!("−{amount}"),
-        format!("0 {}", units.label()),
-        format!("+{amount}"),
+        "0".into(),
+        format!("+{amount} {}", units.label()),
     ]
 }
 

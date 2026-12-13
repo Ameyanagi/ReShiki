@@ -284,6 +284,13 @@ pub(super) enum Placement {
     Fit,
 }
 
+/// `base` with no dialog over it, at the child position [`modal`] keeps it
+/// in: opening or closing a dialog then keeps the workspace's widget state,
+/// such as the inspector's scroll offset.
+pub(super) fn no_modal(base: Element<'_, Message>) -> Element<'_, Message> {
+    stack![base].into()
+}
+
 /// A dialog over a dimmed, inert workspace; clicking outside it sends
 /// `dismiss`. Top placement also lets the dialog shrink to its content.
 pub(super) fn modal<'a>(

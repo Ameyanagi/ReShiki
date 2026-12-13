@@ -8,7 +8,7 @@ Linux x86_64 and aarch64. On Windows the wheel supplies `reshiki-xtb-worker.exe`
 The wheel carries the complete `COPYING` and `COPYING.LESSER` license texts,
 axtb's `NOTICE`, `CHANGES-reshiki.md`, and `SOURCE` in its consolidated notices.
 The complete corresponding source is `reshiki-<version>-source.tar.gz` on the
-[GitHub release of the same version](https://github.com/Ameyanagi/ReShiki/releases/tag/v0.17.1).
+[GitHub release of the same version](https://github.com/Ameyanagi/ReShiki/releases/tag/v0.18.0).
 For version `<version>`, the release address is
 `https://github.com/Ameyanagi/ReShiki/releases/tag/v<version>`.
 The archive includes ReShiki, the pinned axtb fork, every locked Cargo dependency,

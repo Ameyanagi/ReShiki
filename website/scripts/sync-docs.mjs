@@ -70,7 +70,9 @@ function rewriteLinks(body, directory) {
     if (path.dirname(resolved) === source && file.endsWith(".md")) {
       const topic = path.basename(file, ".md");
       const route = guideCopies[topic] ? `guide/${guideCopies[topic]}` : `developer/${topic}`;
-      return `](/${route}/${fragment}${suffix})`;
+      // Starlight collapses repeated hyphens in headings such as "reshiki --cli".
+      const section = fragment.replace(/-{2,}/g, "-");
+      return `](/${route}/${section}${suffix})`;
     }
     const relative = path.relative(root, resolved).split(path.sep).join("/");
     if (relative === "assets/examples/shortcut-examples.rsk") {
@@ -106,6 +108,8 @@ for (const name of (await readdir(source))
   body = body.replace(/^# .+\r?\n/m, "");
   body = rewriteLinks(body, source);
   const topic = path.basename(name, ".md");
+  // The source guides use relative paths so the same images open on GitHub.
+  if (guideCopies[topic]) body = body.replaceAll('"../website/public/manual/', '"/manual/');
   if (topic === "contextual-shortcuts") {
     await writeFile(
       path.join(content, "guide/shortcuts.md"),

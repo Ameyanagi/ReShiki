@@ -94,6 +94,7 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-agent", "headless"): 0,
     ("reshiki-mcp", "panic_hook"): 0,
     ("reshiki-mcp", "transcripts"): 0,
+    ("reshiki-mlip", "backend_parity"): 0,
     ("reshiki-process-heap", "global_allocator_unwind"): 0,
     ("reshiki-python", "bitmap_budget"): 0,
     ("reshiki-qcdata", "file_size"): 0,
@@ -102,6 +103,16 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-qcdata", "irc_path"): 0,
     ("reshiki-qcdata", "json_round_trip"): 0,
     ("reshiki-qcdata", "uv_vis"): 0,
+    ("reshiki-xtb-jobs", "organometallic_sampling"): 0,
+    ("reshiki-xtb-worker", "mlip_hybrid"): 0,
+    ("reshiki-xtb-worker", "mlip_reopen"): 0,
+}
+
+
+WORKSPACE_TARGET_FEATURES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("reshiki-mlip", "backend_parity"): ("engine",),
+    ("reshiki-xtb-worker", "mlip_hybrid"): ("engine", "mlip"),
+    ("reshiki-xtb-worker", "mlip_reopen"): ("engine", "mlip"),
 }
 
 
@@ -171,15 +182,36 @@ def commands_for(targets: list[str], index: int) -> list[list[str]]:
     common = ["cargo", "test", "--locked", "--features", "rdkit-reference", "--no-fail-fast"]
     integration = common + ["--package", "reshiki"]
     for name in targets:
-        integration.extend(["--test", name])
-    commands = [integration]
+        if name != "xtb_packaged":
+            integration.extend(["--test", name])
+    commands = [integration] if "--test" in integration else []
     if index == 0:
         commands.extend(
             [common + ["--workspace", "--lib", "--bins"], common + ["--workspace", "--doc"]]
         )
     for (package, target), assigned in WORKSPACE_TARGET_SHARDS.items():
         if index == assigned:
-            commands.append(["cargo", "test", "--locked", "--package", package, "--test", target])
+            features = WORKSPACE_TARGET_FEATURES.get((package, target), ())
+            feature_args = ["--features", ",".join(features)] if features else []
+            commands.append(
+                ["cargo", "test", "--locked", "--package", package, *feature_args, "--test", target]
+            )
+    # Build the packaged-app test last. Its xTB-enabled executable replaces
+    # the reference-only naming helper used by the workspace tests above.
+    if "xtb_packaged" in targets:
+        commands.append(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "--package",
+                "reshiki",
+                "--features",
+                "xtb",
+                "--test",
+                "xtb_packaged",
+            ]
+        )
     return commands
 
 

@@ -2,7 +2,9 @@ use super::*;
 use crate::worker::Worker;
 
 fn raw_frame(body: &str) -> Vec<u8> {
-    let mut frame = Vec::from(*b"RSHXTBWK\x02\x00\x00\x00");
+    let mut frame = Vec::from(*b"RSHXTBWK");
+    frame.extend_from_slice(&VERSION.to_le_bytes());
+    frame.extend_from_slice(&[0u8, 0]);
     frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
     frame.extend_from_slice(body.as_bytes());
     frame
@@ -133,6 +135,7 @@ fn computed() -> Computed {
             solvent: None,
             scf: ScfSettings::default(),
             gfnff: None,
+            mlip: None,
             threads: 1,
         },
         energy: -1.0,
@@ -142,6 +145,7 @@ fn computed() -> Computed {
             scheme: reshiki_qcdata::ChargeScheme::Mulliken,
             values: vec![0.0; 2],
         }),
+        extra_charges: vec![],
         dipole_e_bohr: Some([0.0; 3]),
         quadrupole_e_bohr2: None,
         bond_orders: Some(vec![BondOrder {
@@ -343,6 +347,7 @@ fn open(method: Method, atoms: usize) -> Open {
         solvent: None,
         scf: ScfSettings::default(),
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: 1 << 20,
     }

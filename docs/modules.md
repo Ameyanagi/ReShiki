@@ -25,6 +25,7 @@ explains how the crates and modules fit together.
 - `src/app/agent.rs`: Answers attached agents' requests on the UI thread.
 - `src/app/agent/view.rs`: The attached agent's status-bar pill, consent banner and access list.
 - `src/app/animation.rs`: Frame-by-frame playback and reaction-coordinate readouts.
+- `src/app/animation/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
 - `src/app/arcs.rs`
 - `src/app/arrow_labels.rs`: Contextual controls for attached reaction-condition clearances.
 - `src/app/arrows.rs`
@@ -142,12 +143,13 @@ explains how the crates and modules fit together.
 - `src/app/inspector/identity.rs`: One-click molecular identity, using the Properties analysis and naming caches.
 - `src/app/inspector_pages.rs`: Chemical names and Assistant are pages within the ordinary inspector tabs.
 - `src/app/ir_figure.rs`: Properties for an infrared figure placed as a group of drawing objects.
-- `src/app/ir_figure/view.rs`: Properties for a placed IR figure, with explicit numeric drafts.
+- `src/app/ir_figure/view.rs`: Properties for a placed IR figure; every edit applies as it is made.
 - `src/app/joining.rs`
 - `src/app/keyboard_drawing.rs`: Application routing for the pointer-independent drawing hotspot.
 - `src/app/label_refresh.rs`: A single label calculation in flight, with exact snapshot identity checks.
 - `src/app/linked_properties.rs`: Property captions shown from the Properties panel pins and the right-click "Show properties" menu.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
+- `src/app/mlip.rs`: Machine Learning Potential (OrbMol / Orb-v3) management for Settings
 - `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
 - `src/app/models3d/refine.rs`: Drive a starting-geometry refinement and keep its progress attached to the model job.
@@ -227,6 +229,7 @@ explains how the crates and modules fit together.
 - `src/app/updates.rs`
 - `src/app/view_settings.rs`: Window, camera and view-aid preferences.
 - `src/app/wayland_qa.rs`: Observation only
+- `src/app/widgets.rs`: The panels' shared controls
 - `src/app/windows_libreoffice_save.rs`: A LibreOffice watcher briefly opens the edit file while checking for saves.
 - `src/app/workspace.rs`
 - `src/app/workspace/inspector_divider.rs`: The inspector's leading edge captures a drag across both sides of the divider.
@@ -240,7 +243,7 @@ explains how the crates and modules fit together.
 - `src/app/workspace/model_controls_qa.rs`: Opt-in real-renderer captures at the issue's 1600 × 1000 logical pixels.
 - `src/app/workspace/model_face_qa.rs`: Matched real-renderer and pointer evidence for model faces, frames and hints.
 - `src/app/workspace/selection_canvas_qa.rs`: Opt-in renderer/input regression, also used for matched visual evidence.
-- `src/app/xtb.rs`: Predict → xTB
+- `src/app/xtb.rs`: Predict → Calculations
 - `src/app/xtb/conformers.rs`: Conformer search
 - `src/app/xtb/conformers/bench.rs`: Developer-only command for timing the desktop app's conformer search.
 - `src/app/xtb/conformers/export.rs`: Conformer ensembles as files
@@ -256,11 +259,17 @@ explains how the crates and modules fit together.
 - `src/app/xtb/orbitals/levels.rs`: The Orbitals tab's visible range and level diagram.
 - `src/app/xtb/orbitals/localized.rs`: The Orbitals tab's localized orbitals of the shown xTB result
 - `src/app/xtb/orbitals/view.rs`: The Orbitals tab's widgets
-- `src/app/xtb/palette.rs`: The xTB results palette
+- `src/app/xtb/palette.rs`: The calculation results palette
 - `src/app/xtb/palette/hover.rs`: Summary row feedback uses the drawing's existing palette highlight paint.
 - `src/app/xtb/palette/sizing.rs`: The bottom dock's window budget and short-window collapse behavior.
 - `src/app/xtb/palette/status.rs`
-- `src/app/xtb/palette/view.rs`: The results palette's widgets
+- `src/app/xtb/palette/view.rs`: The calculation results palette's shell around the header, the tab body and the footer, in the bottom dock or the inspector.
+- `src/app/xtb/palette/view/failure.rs`: A failed run's card with its retry actions, the previous result, the stale banner and the inline alert card.
+- `src/app/xtb/palette/view/footer.rs`: The palette footer with each tab's commands, the Keep full results toggle and the storage details.
+- `src/app/xtb/palette/view/header.rs`: The palette header with its title and dock commands, the method caveat, the result tabs and the path switch.
+- `src/app/xtb/palette/view/shortcuts.rs`: The current result's figures for Add and its shortcuts for Export, through the Results' own messages.
+- `src/app/xtb/palette/view/steps.rs`: The Steps tab's energy chart, its step list and the controls that use a previewed step.
+- `src/app/xtb/palette/view/summary.rs`: The Summary and Reaction tabs' key numbers, label and value rows, bond and orbital tables, and the ESP surface's controls.
 - `src/app/xtb/results.rs`: The results palette's content, kept free of iced
 - `src/app/xtb/results/methods.rs`: The methods paragraph Copy methods text writes for a stored result, citing the BibTeX keys of docs/references/xtb.bib for what actually ran.
 - `src/app/xtb/run.rs`: Stream the shared xTB job's progress to the Calculate card.
@@ -273,8 +282,6 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/energy.rs`: Reaction energies are ordinary, sequential molecule calculations.
 - `src/app/xtb/ts/export.rs`: Feed the existing input-export dialog from the saved TS, without depending on the current drawing or the geometry temporarily previewed on the canvas.
 - `src/app/xtb/ts/irc.rs`: Select the saved reaction path, preview its geometries, and export its XYZ trajectory.
-- `src/app/xtb/ts/irc/controls.rs`: Reusable transport controls for reaction-path animations.
-- `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
 - `src/app/xtb/ts/irc/viewer.rs`: The dock's own 3D box
 - `src/app/xtb/ts/job.rs`: Adapt the blocking TS search to the app's iced task stream.
 - `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
@@ -316,7 +323,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/vibrations/mode_list.rs`
 - `src/app/xtb/vibrations/motion.rs`: Geometric descriptions of normal modes, from internal-coordinate motion.
 - `src/app/xtb/vibrations/view.rs`: The Vibrations tab's widgets
-- `src/app/xtb/view.rs`: The Predict tab's NMR · xTB switch and the Calculate card.
+- `src/app/xtb/view.rs`: The Predict tab's NMR · Calculations switch, and Calculations' Setup or Results
 - `src/appearance.rs`: Interface preferences and defaults for new drawings.
 - `src/assistant/codex.rs`: Small JSONL app-server client using the user's existing Codex sign-in.
 - `src/assistant/codex/connection.rs`: Setup failures are classified at their source, never by matching provider text.
@@ -837,7 +844,10 @@ explains how the crates and modules fit together.
 - `crates/io/src/formats.rs`: Drawings read from and written to named formats, as the CLI and the MCP tools exchange them.
 - `crates/io/src/geometry.rs`: Detached molecular geometry, stable drawing identities and isolated solving.
 - `crates/io/src/geometry/client.rs`: One immutable native request per disposable process.
-- `crates/io/src/geometry/metal_cluster.rs`: Topology-based starts for fixed η5 Cp/Cp\* diruthenium hydride drawings.
+- `crates/io/src/geometry/coordination_seed.rs`: General 3D template seeder for fixed multi-center haptic complexes (`Kind::MultiCenter`) and hypervalent VSEPR / coordination polyhedra.
+- `crates/io/src/geometry/metal_cluster.rs`: Topology-based starts for fixed η5 cyclopentadienyl diruthenium drawings.
+- `crates/io/src/geometry/metal_cluster/bridged.rs`: Shared bridges must be placed relative to \*both\* metal centres.
+- `crates/io/src/geometry/metal_cluster/ligand.rs`: Local η5-ring coordinates from connectivity.
 - `crates/io/src/geometry/view.rs`: Proper rigid view transforms.
 - `crates/io/src/geometry/wire.rs`: Byte-bounded, versioned frames; native memory layouts never cross the pipe.
 - `crates/io/src/geometry/worker.rs`: Framed self-executable worker.
@@ -901,6 +911,24 @@ explains how the crates and modules fit together.
 ## reshiki-metafile
 
 - `crates/metafile/src/lib.rs`: Validate EMF framing before retaining or passing a picture to native playback.
+
+## reshiki-mlip
+
+- `crates/mlip/src/catalog.rs`: Curated MLIP model catalog, local app-data storage paths, and SHA-256 verification.
+- `crates/mlip/src/gemm.rs`: Dense SGEMM and compute-backend selection across macOS Metal/Accelerate, cross-platform wgpu (DX12 / Vulkan / Metal) GPUs, and multi-threaded faer CPU.
+- `crates/mlip/src/gpu_probe.rs`: Cached one-shot SGEMM micro-probe for `ComputeDevice::Auto` on `wgpu` adapters.
+- `crates/mlip/src/graph_ops.rs`: Parallel, vectorized message-passing kernels over the molecular graph.
+- `crates/mlip/src/lib.rs`: Native Rust OrbMol / Orb-v3 machine learning interatomic potential engine.
+- `crates/mlip/src/metal_backend.rs`: Native Apple Metal GNN backend for `orb-rs`.
+- `crates/mlip/src/model.rs`: High-speed, low-memory native Rust OrbMol GNS engine with
+- `crates/mlip/src/ops.rs`: Forward and analytical reverse-mode primitives with zero-allocation buffer reuse, fused bias + SiLU + pre-activation save, and runtime-checked vForce / Rayon dispatch.
+- `crates/mlip/src/physics.rs`: Analytical physics terms
+- `crates/mlip/src/potential.rs`: Bridge connecting `OrbModel` to ReShiki's `reshiki_optimize::Potential` trait, including batched central-difference Cartesian Hessians for `Task::Hessian` and `Task::TransitionState` (`reshiki_optimize::ts`).
+- `crates/mlip/src/simd.rs`: Runtime CPU feature dispatch.
+- `crates/mlip/src/small_gemm.rs`: Weight-streaming SGEMM for few-row activations (`m <= SMALL_M_MAX`).
+- `crates/mlip/src/vibrational.rs`: Harmonic vibrational analysis (Eckart projection + mass-weighted Hessian diagonalization) and RRHO thermochemistry for MLIP Hessians.
+- `crates/mlip/src/weights.rs`: Safe safetensors loader with fail-closed config & layer-shape validation, cryptographic SHA-256 hashing of loaded bytes, and pre-split edge-MLP first-layer weights for exact algebraic acceleration.
+- `crates/mlip/src/wgpu_backend.rs`: Cross-platform `wgpu` GPU compute backend for OrbMol / Orb-v3 MLIPs.
 
 ## reshiki-model
 
@@ -1180,6 +1208,9 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/conformers.rs`: Cluster minimized starts by molecular symmetry and rank the reoptimized representatives.
 - `crates/optimize/src/conformers/alignment.rs`: Heavy-atom RMSD under a proper rotation using Horn's quaternion matrix.
 - `crates/optimize/src/conformers/clustering.rs`: Select diverse low-energy representatives from minimized starts with Butina clustering.
+- `crates/optimize/src/conformers/metadynamics.rs`: Independent implementation of RMSD metadynamics and torsional recombination.
+- `crates/optimize/src/conformers/metadynamics/geometry.rs`: Connectivity from the drawing and the initial 3D coordination environment.
+- `crates/optimize/src/conformers/metadynamics/schedule.rs`: ReShiki's bounded trajectory schedule.
 - `crates/optimize/src/conformers/ranking.rs`: Deduplicate optimized candidates, compute thermal populations, and save aligned geometries.
 - `crates/optimize/src/conformers/topology.rs`: Validate molecular connectivity and enumerate heavy-atom graph automorphisms.
 - `crates/optimize/src/lib.rs`: Geometry optimization and conformer ranking for any energy-and-gradient potential.
@@ -1300,6 +1331,7 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
+- `crates/xtb-jobs/src/warm.rs`: Warm ML Potential workers reused across consecutive jobs.
 - `crates/xtb-jobs/src/wh.rs`: Rigid Woodward–Hoffmann teaching scans from a mapped drawing.
 - `crates/xtb-jobs/src/wh/endpoints.rs`: Retain the drawing-to-geometry correspondence while generating and optimizing each species.
 - `crates/xtb-jobs/src/wh/geometry.rs`: Mapped least-squares rigid fits, face selection and Cartesian endpoint placement.
@@ -1312,7 +1344,8 @@ explains how the crates and modules fit together.
 - `crates/xtb-worker/src/client.rs`: Persistent, synchronous supervision of one bounded xTB worker.
 - `crates/xtb-worker/src/engine.rs`: Warm-started calculations through the pinned axtb driver.
 - `crates/xtb-worker/src/lib.rs`: The xTB protocol, client and engine-backed worker.
-- `crates/xtb-worker/src/protocol.rs`: Version 2 of the ReShiki xTB worker wire format.
+- `crates/xtb-worker/src/mlip_engine.rs`: Native OrbMol / Orb-v3 MLIP worker session with optional single-point xTB electronic properties (orbitals, Wiberg–Mayer bond orders, dipole, Mulliken charges) while strictly preserving MLIP energies, gradients, Hessians, and frequencies.
+- `crates/xtb-worker/src/protocol.rs`: Version 3 of the ReShiki xTB / MLIP worker wire format.
 - `crates/xtb-worker/src/protocol/wire_orbitals.rs`: Orbital metadata on the wire.
 - `crates/xtb-worker/src/worker.rs`: Request dispatch and error responses for the xTB worker.
 

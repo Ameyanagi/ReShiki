@@ -463,8 +463,8 @@ to 9 decimal places to remove floating-point noise. This is
     "analyzed_atoms": ["1", "2", "3", "4", "5", "6", "7"]
   },
   "versions": {
-    "app": "0.17.1",
-    "document": 42,
+    "app": "0.18.0",
+    "document": 59,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -529,8 +529,8 @@ lines with the long text fields cut:
     "solvent": "CDCl3"
   },
   "versions": {
-    "app": "0.17.1",
-    "document": 42,
+    "app": "0.18.0",
+    "document": 59,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -801,8 +801,8 @@ This is `name --smiles 'CC(=NN)C' --json`, shown on several lines:
     "status": "not_preferred"
   },
   "versions": {
-    "app": "0.17.1",
-    "document": 42,
+    "app": "0.18.0",
+    "document": 59,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -872,7 +872,7 @@ command line reads and writes. `grants` and `files` describe the file tools of
 the MCP server; the command line uses neither.
 
 `reshiki --version` (or `reshiki --cli --version`) prints the application
-version, such as `reshiki 0.17.1`, followed by an xTB status line, and exits
+version, such as `reshiki 0.18.0`, followed by an xTB status line, and exits
 without opening a window. The second line is `xTB: not included in this build`
 or `xTB: included (axtb VERSION, LICENSE, source URL)`, with the engine version,
 license and pinned fork source URL. See [xTB licensing and packaging](xtb-licensing.md)
@@ -988,8 +988,8 @@ for the builds that include it.
     "stability": "experimental"
   },
   "versions": {
-    "app": "0.17.1",
-    "document": 42,
+    "app": "0.18.0",
+    "document": 59,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -1112,7 +1112,10 @@ message. The options and output are described in
 The `--esp` potential is the solute's own, with no solvent reaction field.
 With `--alpb` or `--gbsa`, GFN2-xTB's density is polarized by the solvent
 through the SCF; g-xTB's is the gas-phase electronic structure, since only the
-GFN2-xTB correction adds solvent to its energies. See
+GFN2-xTB correction adds solvent to its energies. `esp.cube` is exact around
+and inside the 0.0005 bohr^-3 density surface and interpolated further out;
+the JSON's `esp_cube.exact_density_min` says so. The potential runs on every
+CPU unless `--threads` caps it, and the SCF keeps one thread by default. See
 [the worker's command line](xtb-worker.md#command-line) for the grid and units.
 
 It prints the worker's `Computed` JSON plus `engine`, with binary arrays as

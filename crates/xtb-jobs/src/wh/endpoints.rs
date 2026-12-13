@@ -185,6 +185,7 @@ pub(super) fn load(
             fixed: vec![],
             tight: true,
             topology: None,
+            mlip: None,
             max_steps: None,
             thermo: Default::default(),
             properties: Some(Properties {

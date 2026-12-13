@@ -267,7 +267,7 @@ fn reaction_calculation_row_command_uses_one_selected_arrow_when_xtb_is_availabl
                 .iter()
                 .map(|command| command.label)
                 .collect::<Vec<_>>(),
-            ["Calculate (xTB)"]
+            ["Calculate"]
         );
         assert!(commands.iter().all(|command| command.enabled));
         assert!(matches!(

@@ -1,6 +1,7 @@
 //! Detached molecular geometry, stable drawing identities and isolated solving.
 //! The editor's graph is never reconstructed from the native force field.
 mod client;
+mod coordination_seed;
 mod metal_cluster;
 mod view;
 mod wire;
@@ -11,6 +12,7 @@ use crate::{
     document::{AtomStereo, Document},
 };
 pub use client::{Client, Limits};
+pub use coordination_seed::{starting_model as coordination_start, vsepr_start};
 pub use metal_cluster::starting_model as metal_cluster_start;
 pub use reshiki_geometry::Ensemble;
 use serde::{Deserialize, Serialize};

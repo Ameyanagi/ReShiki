@@ -52,8 +52,7 @@ The same confirmation flow is available in the Chemical names inspector.
 2. Choose **Hide chemical name** in the same menu to remove it.
 
 The name is the first line of the molecule's property caption: **Show
-chemical name** is the same as **Show properties › Name**, and the pin beside
-**Name** in **Molecular properties** does the same. Add Mol. Wt. or Exact Mass
+chemical name** is the same as **Show properties › Name**, and the **Identity** section also offers **Generate** followed by **Add name below**. Add Mol. Wt. or Exact Mass
 from the same list and they appear below the name, in one caption that moves
 with the molecule. Show and Hide are each one Undo step. The clicked molecule
 is named even when other molecules are selected or grouped with it.
@@ -65,7 +64,7 @@ the same Undo step as the edit.
 
 To use your own name, such as `Compound 3a`:
 
-- type it in the **Name** field at the top of **Molecular properties** and
+- type it in the **Name** field under **Properties → Identity → Name options** and
   press Return. The field's placeholder shows the automatic name; or
 - double-click the name on the canvas. The name line opens selected; type the
   new name and press ⌘Return (Ctrl+Enter), or click elsewhere.
@@ -102,14 +101,12 @@ or **Insert caption**.
 
 1. In **Import → Name**, type a name and open **▸ Details**. If Details is
    already open, choose **Resolve name**.
-2. **CURATED ALIASES · OFFLINE** lists other names for the same structure, each
-   with its source and license.
+2. **Aliases** lists other names for the same structure. Hover over a name to see its source.
 3. Choose **Copy** to copy an alias, or **Use below** to use it as the caption of
    the next insertion. **Use original name below** switches back to the typed
    name.
 4. To name a drawn molecule, select it and choose **Generate selected name** in
-   the same Details area. **GENERATED SYSTEMATIC NAME** shows the
-   result with **Copy name** and **Insert caption**.
+   the same Details area. Use **Copy name**, **Copy formatted name** or **Insert caption**.
 
 Opening Details does not open the preview or insert anything. Changing the
 typed name clears the alias choice. An alias caption replaces the molecule's
@@ -118,7 +115,7 @@ existing name caption instead of adding a second one.
 ### Chemical names inspector
 
 Right-click a molecule and choose **Chemical names…**. ReShiki selects that
-molecule and opens the **Chemical names** inspector. It has two parts:
+molecule and opens the **Chemical names** inspector. **Structure → name** appears first when a structure is selected.
 
 - **NAME → STRUCTURE**: enter a name and choose **Parse name**. Drag atoms in
   the preview to arrange the layout, or edit its SMILES and choose **Update**;
@@ -132,8 +129,7 @@ molecule and opens the **Chemical names** inspector. It has two parts:
   [preferred IUPAC name status](#preferred-iupac-name-status). Curated aliases
   for the molecule appear below the generated name.
 
-**‹ Properties** returns to the Properties inspector, and **Import** opens the
-Import tab.
+Changing the selection returns to **Properties**. **Import** opens the Import tab.
 
 ## Limits
 
@@ -175,8 +171,7 @@ Import tab.
   instead of a name.
 - Generated names are systematic. They are not always the preferred IUPAC name.
 - The alias catalog matches the exact structure, so stereo, charge and
-  isotopes count. **No curated aliases available in the bundled catalog.** only
-  means the catalog has no entry, not that the molecule has no other names.
+  isotopes count. The list appears only for a matching catalog entry.
 - Other formats keep a caption's text but not its link to the molecule.
 
 ## Implementation notes
@@ -553,10 +548,9 @@ convention, so an older reader may save the caption as ordinary text.
 
 ### Alias catalog
 
-The bundled catalog contains 97 retained or functional-class names for 85
+The bundled catalog contains 99 retained or functional-class names for 87
 identities, including amino acids, explicit sugar anomers and nucleobase
-tautomers, as well as `ethyl alcohol` for ethanol. Each alias displays its
-source, version, record and license. The
+tautomers, as well as `ethyl alcohol` for ethanol. Hover over an alias to see its source details. The
 [complete catalog and provenance](../src/naming/catalog/README.md) record the
 selected OPSIN data (MIT license) and one ChEBI equivalence (CC BY 4.0). The S,
 R and unspecified lactic acid graphs have separate entries. Biochemical names

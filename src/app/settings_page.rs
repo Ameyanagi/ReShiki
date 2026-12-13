@@ -2,8 +2,9 @@
 //! preference as its control elsewhere in the app, and saves at once.
 use super::{
     App, Message,
-    help::{Placement, modal},
-    workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment_track},
+    help::{Placement, modal, no_modal},
+    widgets::{Fit, Segment, segmented, track},
+    workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment},
 };
 use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Settings};
 use iced::keyboard::{Key, Modifiers, key::Named};
@@ -76,7 +77,7 @@ impl Section {
                 "Pictures and ChemDraw files that Copy, Copy image, Copy as and file export write."
             }
             Self::Names => "Chemical names, molecular weight and Check drawing.",
-            Self::Calculations => "Units in calculation results.",
+            Self::Calculations => "Units and machine learning potentials.",
             Self::Assistant => "The model, and how its edits reach the drawing.",
             Self::Updates => "How ReShiki finds new versions.",
         }
@@ -115,6 +116,9 @@ pub enum Action {
     CloseUps(CloseUpKey, Result<Vec<image::Handle>, String>),
     /// Put the section's preferences back to the built-in ones.
     Restore(Section),
+    /// Machine learning potential model setup, download, and device preferences.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Mlip(super::mlip::Action),
 }
 
 /// A drawing at a revision: its tab, file epoch, revision and label
@@ -291,7 +295,13 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.iupac_style_notes = d.iupac_style_notes;
             a.write_unknown_stereo = d.write_unknown_stereo;
         }
-        Section::Calculations => a.energy_unit = d.energy_unit,
+        Section::Calculations => {
+            a.energy_unit = d.energy_unit;
+            a.mlip.device = d.mlip.device;
+            a.mlip.low_memory = d.mlip.low_memory;
+            a.mlip.electronic_properties = d.mlip.electronic_properties;
+            a.mlip.electronic_method = d.mlip.electronic_method;
+        }
         Section::Assistant | Section::Updates => {}
     }
     a
@@ -340,6 +350,8 @@ pub(super) struct State {
     rendering_close_ups: Option<CloseUpKey>,
     /// The last failed save of a preference, and the section it shows in.
     save_error: Option<(Section, String)>,
+    /// Live MLIP downloader, hardware probe, and setup feedback.
+    pub(super) mlip: super::mlip::State,
 }
 
 /// Command+, (Ctrl+, on Windows and Linux).
@@ -366,7 +378,10 @@ impl App {
                 self.commands.open = false;
                 self.palette = None;
                 self.context_menu = None;
-                return iced::widget::operation::focus(SEARCH);
+                return Task::batch([
+                    iced::widget::operation::focus(SEARCH),
+                    self.mlip_probe_hardware_if_needed(),
+                ]);
             }
             Action::Close => {
                 settings.open = false;
@@ -377,11 +392,16 @@ impl App {
             Action::Section(section) => {
                 settings.section = section;
                 settings.query.clear();
-                return iced::widget::operation::snap_to(
+                let snap = iced::widget::operation::snap_to(
                     PANE,
                     iced::widget::operation::RelativeOffset::START,
                 );
+                if section == Section::Calculations {
+                    return Task::batch([snap, self.mlip_probe_hardware_if_needed()]);
+                }
+                return snap;
             }
+            Action::Mlip(action) => return self.mlip_settings_action(action),
             Action::Query(query) => settings.query = query,
             Action::ClearQuery => {
                 settings.query.clear();
@@ -487,7 +507,11 @@ impl App {
     /// Puts the section's preferences back to the built-in ones. Saved colors
     /// stay. A changed energy unit also updates linked figures.
     fn restore_defaults(&mut self, section: Section) -> Task<Message> {
-        self.status = format!("{} restored to defaults", section.label());
+        self.status = if section == Section::Calculations {
+            "Calculations restored to defaults (downloaded models kept)".into()
+        } else {
+            format!("{} restored to defaults", section.label())
+        };
         self.error = false;
         match section {
             #[cfg(not(target_arch = "wasm32"))]
@@ -639,8 +663,7 @@ impl App {
 
     pub(super) fn with_settings<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         if !self.settings.open {
-            // The workspace keeps its child position, as with Help.
-            return stack![base].into();
+            return no_modal(base);
         }
         let state = &self.settings;
         let words: Vec<String> = state
@@ -750,7 +773,7 @@ impl App {
         }
         if !words.is_empty() && !found_any {
             pane = pane.push(
-                text("No setting matches. Try background, units or channel.")
+                text("No setting matches. Try background, units, GPU or channel.")
                     .size(12)
                     .style(muted_text),
             );
@@ -861,19 +884,82 @@ impl App {
                     ),
                 ],
             )],
-            Section::Calculations => vec![(
-                None,
-                vec![Item::choice(
-                    "Energy unit",
-                    "Relative energies in xTB results and exports.",
-                    choices(
-                        "settings-energy-unit",
-                        &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
-                        a.energy_unit,
-                        |unit| Message::Settings(Action::EnergyUnit(unit)),
-                    ),
-                )],
-            )],
+            Section::Calculations => {
+                #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+                let mut groups = vec![(
+                    None,
+                    vec![Item::choice(
+                        "Energy unit",
+                        "Relative energies in calculation results and exports.",
+                        choices(
+                            "settings-energy-unit",
+                            &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
+                            a.energy_unit,
+                            |unit| Message::Settings(Action::EnergyUnit(unit)),
+                        ),
+                    )],
+                )];
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    use super::mlip::Action as MlipAction;
+                    use crate::appearance::{MlipDevicePref, MlipElectronicMethod};
+                    let mlip_msg = |act| Message::Settings(Action::Mlip(act));
+                    groups.push((
+                        Some("ML potentials · Models"),
+                        vec![Item::wide(
+                            "Default model",
+                            "OrbMol / Orb-v3 weights (MLIP) used by Calculate, TS search and energy profiles.",
+                            self.mlip_model_list(),
+                        )],
+                    ));
+                    groups.push((
+                        Some("ML potentials · Compute"),
+                        vec![
+                            Item::choice(
+                                "Compute device",
+                                self.mlip_hardware_detail(),
+                                choices(
+                                    "settings-mlip-device",
+                                    &MlipDevicePref::ALL
+                                        .map(|dev| (dev, dev.label().to_owned())),
+                                    a.mlip.device,
+                                    |dev| mlip_msg(MlipAction::Device(dev)),
+                                ),
+                            ),
+                            Item::check(
+                                "settings-mlip-low-memory",
+                                "Low-memory gradients",
+                                "Always use gradient checkpointing. Otherwise automatic above 6,000 edges.",
+                                a.mlip.low_memory,
+                                mlip_msg(MlipAction::LowMemory(!a.mlip.low_memory)),
+                            ),
+                        ],
+                    ));
+                    let mut ep_items = vec![Item::check(
+                        "settings-mlip-electronic-props",
+                        "Orbitals, ESP & bond orders from xTB",
+                        "Runs one xTB single-point pass at the final MLIP geometry. Energies, forces, frequencies and barriers stay strictly MLIP.",
+                        a.mlip.electronic_properties,
+                        mlip_msg(MlipAction::ElectronicProperties(
+                            !a.mlip.electronic_properties,
+                        )),
+                    )];
+                    if a.mlip.electronic_properties {
+                        ep_items.push(Item::choice(
+                            "xTB method",
+                            "Used only for orbitals, ESP and bond orders.",
+                            choices(
+                                "settings-mlip-ep-method",
+                                &MlipElectronicMethod::ALL.map(|m| (m, m.label().to_owned())),
+                                a.mlip.electronic_method,
+                                |m| mlip_msg(MlipAction::ElectronicMethod(m)),
+                            ),
+                        ));
+                    }
+                    groups.push((Some("ML potentials · Electronic properties"), ep_items));
+                }
+                groups
+            }
             Section::CopyExport => vec![
                 (
                     Some("Background · PNG, SVG, PDF and EMF"),
@@ -1344,29 +1430,26 @@ impl App {
         use super::updates::Action;
         use reshiki::updates::Channel;
         let state = &self.updates;
-        let mut channel = row![].spacing(2);
-        for option in Channel::ALL {
-            let current = option == state.channel;
-            channel = channel.push(
-                reshiki::accessibility::button(
+        let channel = segmented(
+            Channel::ALL.map(|option| {
+                Segment::new(
                     format!("settings-channel-{}", option.to_string().to_lowercase()),
-                    format!("{option} update channel"),
-                    text(option.to_string()).size(12),
-                )
-                .checked(current)
-                .padding([5, 11])
-                .style(control(current))
-                .on_press_maybe(
+                    option.to_string(),
+                    option == state.channel,
                     state
                         .idle()
                         .then_some(Message::Updates(Action::Channel(option))),
-                ),
-            );
-        }
+                )
+                .name(format!("{option} update channel"))
+            }),
+            Fit::Compact,
+        );
         vec![
             Item {
                 name: "Check for updates automatically",
-                detail: "Once a day. Stable updates are verified before installation.",
+                detail: std::borrow::Cow::Borrowed(
+                    "Once a day. Stable updates are verified before installation.",
+                ),
                 kind: Kind::Check(
                     accessible_checkbox(
                         "settings-update-check",
@@ -1381,7 +1464,7 @@ impl App {
             Item::choice(
                 "Channel",
                 "Nightly builds have the newest changes and are installed by hand.",
-                segmented(channel),
+                channel,
             ),
         ]
     }
@@ -1390,7 +1473,7 @@ impl App {
 /// One setting: its name, a line on what it does, and its control.
 struct Item<'a> {
     name: &'static str,
-    detail: &'static str,
+    detail: std::borrow::Cow<'a, str>,
     kind: Kind<'a>,
 }
 
@@ -1408,41 +1491,39 @@ impl<'a> Item<'a> {
     fn check(
         id: &'static str,
         name: &'static str,
-        detail: &'static str,
+        detail: impl Into<std::borrow::Cow<'a, str>>,
         checked: bool,
         toggle: impl Into<Option<Message>>,
     ) -> Self {
         Self {
             name,
-            detail,
+            detail: detail.into(),
             kind: Kind::Check(accessible_checkbox(id, name, checked, toggle.into()).into()),
         }
     }
     fn choice(
         name: &'static str,
-        detail: &'static str,
+        detail: impl Into<std::borrow::Cow<'a, str>>,
         control: impl Into<Element<'a, Message>>,
     ) -> Self {
         Self {
             name,
-            detail,
+            detail: detail.into(),
             kind: Kind::Choice(control.into()),
         }
     }
     fn wide(
         name: &'static str,
-        detail: &'static str,
+        detail: impl Into<std::borrow::Cow<'a, str>>,
         control: impl Into<Element<'a, Message>>,
     ) -> Self {
         Self {
             name,
-            detail,
+            detail: detail.into(),
             kind: Kind::Wide(control.into()),
         }
     }
     fn view(self) -> Element<'a, Message> {
-        let detail = text(self.detail).size(11).style(muted_text);
-        let label = column![text(self.name).size(13), detail].spacing(3);
         match self.kind {
             // The detail lines up with the checkbox's label.
             Kind::Check(check) => column![
@@ -1454,11 +1535,19 @@ impl<'a> Item<'a> {
             ]
             .spacing(3)
             .into(),
-            Kind::Choice(control) => row![label.width(Length::Fill), control]
-                .spacing(16)
-                .align_y(Alignment::Center)
-                .into(),
-            Kind::Wide(control) => column![label, control].spacing(9).into(),
+            Kind::Choice(control) => {
+                let detail = text(self.detail).size(11).style(muted_text);
+                let label = column![text(self.name).size(13), detail].spacing(3);
+                row![label.width(Length::Fill), control]
+                    .spacing(16)
+                    .align_y(Alignment::Center)
+                    .into()
+            }
+            Kind::Wide(control) => {
+                let detail = text(self.detail).size(11).style(muted_text);
+                let label = column![text(self.name).size(13), detail].spacing(3);
+                column![label, control].spacing(9).into()
+            }
         }
     }
 }
@@ -1537,14 +1626,6 @@ pub(super) fn text_button<'a>(
         .into()
 }
 
-/// Options in one rounded strip; the chosen one is highlighted.
-fn segmented<'a>(options: iced::widget::Row<'a, Message>) -> Element<'a, Message> {
-    container(options.align_y(Alignment::Center))
-        .padding(3)
-        .style(segment_track)
-        .into()
-}
-
 /// A segmented choice between labeled values.
 pub(super) fn choices<'a, T: Clone + PartialEq + 'a, M: Into<Option<Message>>>(
     id: &str,
@@ -1552,22 +1633,17 @@ pub(super) fn choices<'a, T: Clone + PartialEq + 'a, M: Into<Option<Message>>>(
     selected: T,
     message: impl Fn(T) -> M,
 ) -> Element<'a, Message> {
-    let mut strip = row![].spacing(2);
-    for (value, label) in options {
-        let current = *value == selected;
-        strip = strip.push(
-            reshiki::accessibility::button(
+    segmented(
+        options.iter().map(|(value, label)| {
+            Segment::new(
                 format!("{id}-{}", label.to_lowercase().replace(' ', "-")),
                 label.clone(),
-                text(label.clone()).size(12),
+                *value == selected,
+                message(value.clone()).into(),
             )
-            .checked(current)
-            .padding([5, 11])
-            .style(control(current))
-            .on_press_maybe(message(value.clone()).into()),
-        );
-    }
-    segmented(strip)
+        }),
+        Fit::Compact,
+    )
 }
 
 /// The PNG resolution presets, as in a segmented choice.
@@ -1587,7 +1663,7 @@ pub(super) fn background_choices<'a>(
     tiles: bool,
 ) -> Element<'a, Message> {
     let selected = selected.into();
-    let mut strip = row![].spacing(if tiles { 4 } else { 2 });
+    let mut strip = row![].spacing(2).align_y(Alignment::Center);
     for background in [
         Background::Transparent,
         Background::Canvas,
@@ -1603,8 +1679,10 @@ pub(super) fn background_choices<'a>(
         };
         let paper = background.paper(custom);
         let content: Element<'a, Message> = if tiles {
-            container(swatch(paper, 26., 18.))
-                .center_x(Length::Fill)
+            column![swatch(paper, 26., 18.), text(label).size(10)]
+                .spacing(2)
+                .align_x(Alignment::Center)
+                .width(Length::Fill)
                 .into()
         } else {
             row![swatch(paper, 12., 12.), text(label).size(12)]
@@ -1616,8 +1694,16 @@ pub(super) fn background_choices<'a>(
         let item =
             reshiki::accessibility::button(format!("{id}-{}", label.to_lowercase()), name, content)
                 .checked(current)
-                .padding(if tiles { [7, 0] } else { [5, 10] })
-                .style(control(current))
+                .padding(if tiles { [6, 0] } else { [4, 10] })
+                .style(move |theme: &iced::Theme, status| {
+                    // The chosen swatch is ringed in the accent color.
+                    let mut style = segment(current)(theme, status);
+                    if current {
+                        style.border.color = theme.palette().primary;
+                        style.border.width = 1.5;
+                    }
+                    style
+                })
                 .on_press(message(background));
         let item: Element<'a, Message> = if tiles {
             super::workspace::hover_hint(
@@ -1632,9 +1718,9 @@ pub(super) fn background_choices<'a>(
         strip = strip.push(item);
     }
     if tiles {
-        strip.width(Length::Fill).into()
+        track(strip.width(Length::Fill), Fit::Fill)
     } else {
-        segmented(strip)
+        track(strip, Fit::Compact)
     }
 }
 

@@ -1,6 +1,7 @@
 //! Transition-state path profile and the saved saddle's details.
 use super::irc::Profile;
 use super::{Action, Session, irc};
+use crate::app::widgets::{Fit, Segment, back_link, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, panel};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line};
@@ -22,6 +23,8 @@ use reshiki::xtb_data::ts::{
 
 pub(super) const OPTIMIZED_COMPLEX: &str = "optimized complex";
 const RELOAD_NOTE: &str = "Run the search again to inspect structures along the saved path.";
+/// Why a path's end can differ from the reaction energy of separate molecules.
+const ENDPOINT_BASIS: &str = "the path's own end (the reaction energy uses separated species)";
 
 pub(super) fn is_gfn2(result: &CalcResult) -> bool {
     method_name(result) == XtbMethod::Gfn2Xtb.label()
@@ -68,7 +71,7 @@ impl Recovery {
         let command: Element<'static, Message> = accessible_command(id, label, label)
             .style(crate::appearance::primary)
             .on_press_maybe(arrow.filter(|_| enabled && !missing_endpoint).map(|arrow| {
-                send(match self {
+                Message::from(match self {
                     Self::CheckMap => Action::ReviewMap(arrow),
                     Self::RefineHighest => Action::Retry(arrow, super::Retry::RefineHighest),
                     Self::ShowWhere => show_where,
@@ -357,9 +360,7 @@ pub(in crate::app::xtb) fn search_log(
     lines.join("\n")
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Ts(action))
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Ts(action)));
 
 fn climbing_image(energies: &[f64], remembered: Option<usize>) -> usize {
     remembered
@@ -675,13 +676,14 @@ impl App {
         let path = irc::saved(result);
         let refinement =
             super::saved_search(result).is_some_and(|search| search.refined_from.is_some());
-        let tab = |id, label, choice, enabled: bool| {
-            accessible_command(id, label, label)
-                .checked(profile == choice)
-                .style(control(profile == choice))
-                .on_press_maybe(enabled.then(|| send(Action::Profile(choice))))
+        let tab = |id: &'static str, label: &'static str, choice, enabled: bool| {
+            Segment::new(
+                id,
+                label,
+                profile == choice,
+                enabled.then(|| Action::Profile(choice).into()),
+            )
         };
-        let irc_tab = tab("xtb-path-irc", "IRC", Profile::Irc, path.is_some());
         let hint = match path {
             None => "No IRC energies were saved with this result",
             Some(path) if !path.has_frames() => "Open the full file to animate the IRC",
@@ -692,56 +694,73 @@ impl App {
                 "ΔE is relative to the optimized reactant. Gray dots show NEB images matched by mass-weighted arc length on each side of the saddle."
             }
         };
-        let mut tabs = row![hover_hint(irc_tab, hint, tooltip::Position::Top)].spacing(1);
+        let mut tabs = vec![tab("xtb-path-irc", "IRC", Profile::Irc, path.is_some()).hint(hint)];
         if !refinement {
-            tabs = tabs.push(tab(
+            tabs.push(tab(
                 "xtb-path-neb",
                 "NEB band",
                 Profile::Neb,
                 !super::path_energies(result).is_empty(),
             ));
         }
-        let mut controls = row![].spacing(6);
+        // The path switch shares this row, so Path stacks no extra switch row.
+        let mut controls = row![].spacing(6).extend(self.xtb_path_switch(shown));
         if let Some(pair) = self.xtb_ts_linked_pair(result) {
-            controls =
-                controls.push(
-                    row(pair.into_iter().map(|saved| {
-                        let active = std::sync::Arc::ptr_eq(saved, result);
-                        accessible_command(
-                            if is_gfn2(saved) {
-                                "xtb-path-method-gfn2"
-                            } else {
-                                "xtb-path-method-gxtb"
-                            },
-                            method_name(saved).to_owned(),
-                            method_name(saved).to_owned(),
-                        )
-                        .checked(active)
-                        .style(control(active))
-                        .on_press_maybe((!self.xtb_running()).then(|| {
-                            send(Action::Card(super::card::Action::Result(saved.clone())))
-                        }))
-                        .into()
-                    }))
-                    .spacing(1),
-                );
+            controls = controls.push(segmented(
+                pair.into_iter().map(|saved| {
+                    Segment::new(
+                        if is_gfn2(saved) {
+                            "xtb-path-method-gfn2"
+                        } else {
+                            "xtb-path-method-gxtb"
+                        },
+                        method_name(saved).to_owned(),
+                        std::sync::Arc::ptr_eq(saved, result),
+                        (!self.xtb_running()).then(|| {
+                            Action::Card(super::card::Action::Result(saved.clone())).into()
+                        }),
+                    )
+                }),
+                Fit::Compact,
+            ));
         }
-        controls = controls.push(tabs);
+        controls = controls.push(segmented(tabs, Fit::Compact));
         if profile == Profile::Irc && path.is_some_and(|p| p.has_frames()) {
             controls = controls.push(
                 accessible_command("xtb-export-irc", "Export IRC (XYZ)", "Export IRC (XYZ)…")
-                    .on_press(send(Action::ExportIrc)),
+                    .on_press(Action::ExportIrc.into()),
             );
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                controls = controls.push(crate::app::gif_export::button(
-                    "xtb-irc-export-gif",
-                    crate::app::gif_export::Action::OpenIrc,
-                    !shown.stale && !self.xtb_running(),
-                ));
-            }
         }
         controls.wrap().vertical_spacing(4).into()
+    }
+
+    /// The label for placing or showing `arrow`'s energy figure.
+    pub(in crate::app::xtb) fn xtb_place_profile_label(&self, arrow: u64) -> &'static str {
+        let placed = self.tab.doc.graphics.iter().any(|graphic| {
+            (graphic.energy_profile.as_deref())
+                .is_some_and(|profile| profile.linked && profile.source == Some(arrow))
+        });
+        // Without a reliable path profile, placing draws the endpoints alone.
+        if placed {
+            "Show energy profile"
+        } else if !self.xtb_arrow_places_path_profile(arrow) {
+            "Place endpoint energies"
+        } else {
+            "Place energy profile"
+        }
+    }
+
+    /// Results' energy profile command beside the barrier. Once placed, the
+    /// same message selects the placed figure.
+    pub(in crate::app::xtb) fn xtb_place_profile_button(
+        &self,
+        arrow: u64,
+        enabled: bool,
+    ) -> Element<'static, Message> {
+        let label = self.xtb_place_profile_label(arrow);
+        crate::app::widgets::place_button("xtb-results-place-energy-profile", label, label)
+            .on_press_maybe(enabled.then(|| Action::PlaceEnergyProfile(Some(arrow)).into()))
+            .into()
     }
 
     /// The IRC's readout, frame slider and Play row, which the dock and the
@@ -756,31 +775,54 @@ impl App {
         let reference = super::optimized_reactant_energy(result)?;
         let frame = self.xtb_irc_shown_frame()?;
         let sample = crate::app::animation::PathSample::from_irc(path, reference, frame)?;
-        Some(irc::controls::view(
-            "xtb-animate-irc",
-            irc::controls::State {
+        let (len, playing) = (path.steps(), self.xtb_irc_playing());
+        let enabled = !self.xtb_running() && !shown.stale;
+        let place = crate::app::widgets::place_button(
+            "xtb-animate-irc-place",
+            "Place the path animation on the drawing",
+            "Place path animation",
+        )
+        .on_press_maybe(
+            enabled.then(|| Action::Animation(super::path_animation::Action::Place).into()),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let export = Some(crate::app::gif_export::button(
+            "xtb-irc-export-animation",
+            crate::app::gif_export::Action::OpenIrc,
+            enabled,
+        ));
+        #[cfg(target_arch = "wasm32")]
+        let export = None;
+        Some(
+            crate::app::widgets::Transport {
+                id: "xtb-animate-irc",
+                label: if playing {
+                    "Pause"
+                } else if self.xtb_irc_preview().is_some() {
+                    "Play"
+                } else {
+                    "Animate IRC"
+                },
+                toggle: enabled.then(|| Action::PlayIrc.into()),
+                playing,
+                readout: sample.frame_label(frame, len),
+                detail: Some(sample.readout(self.appearance.energy_unit, frame, len)),
                 frame,
-                len: path.steps(),
-                playing: self.xtb_irc_playing(),
-                active: self.xtb_irc_preview().is_some(),
-                enabled: !self.xtb_running() && !shown.stale,
-                initial_label: "Animate IRC",
-                mode: self.appearance.playback_mode,
-                speed: self.appearance.playback_speed,
-            },
-            sample,
-            self.appearance.energy_unit,
-            irc::controls::Actions {
-                toggle: send(Action::PlayIrc),
-                place: Some(send(Action::Animation(
-                    super::path_animation::Action::Place,
-                ))),
-                seek: |frame| send(Action::IrcSeek(frame)),
-                step: |direction| send(Action::IrcStep(direction)),
-                mode: |mode| send(Action::IrcMode(mode)),
-                speed: |speed| send(Action::IrcSpeed(speed)),
-            },
-        ))
+                len,
+                seek: Some(Box::new(|frame| Action::IrcSeek(frame).into())),
+                step: Some(|direction| Action::IrcStep(direction).into()),
+                repeat: Some((self.appearance.playback_mode, |mode| {
+                    Action::IrcMode(mode).into()
+                })),
+                speed: (self.appearance.playback_speed, |speed| {
+                    Action::IrcSpeed(speed).into()
+                }),
+                place: Some(place.into()),
+                export,
+                more: None,
+            }
+            .view(),
+        )
     }
 
     pub(in crate::app::xtb) fn xtb_ts_path<'a>(
@@ -807,17 +849,29 @@ impl App {
                     .all(|image| image.len() == shown.frame.numbers.len())
         });
         let mut profile = column![].spacing(6);
+        // The inspector places the profile under its header, above the
+        // plots and the 3D box; the dock's card beside the plot has it.
+        // A search without a reliable saddle has no profile worth placing.
+        let mut place_profile = (shown.arrow)
+            .filter(|_| !shown.unverified_path())
+            .map(|arrow| self.xtb_place_profile_button(arrow, interactive && !shown.stale));
         if inspector {
-            profile = profile.push(self.xtb_profile_controls(shown));
+            profile = profile
+                .push(self.xtb_profile_controls(shown))
+                .extend(place_profile.take());
         }
         let has_models = !chart.thumbnails.is_empty();
-        // Narrow figures place TS above R/P. The extra model row is 76 px.
-        // Below about 780 px window width the dock's 3:2 columns also need it.
+        // Narrow dock figures place TS above R/P. The extra model row is
+        // 76 px. Below about 780 px window width the dock's 3:2 columns need it.
         let narrow_models = has_models
             && chart.refined_delta.is_some()
-            && (inspector || self.canvas_column_width() < 780.);
+            && !inspector
+            && self.canvas_column_width() < 780.;
         let height = if inspector && has_models {
-            320.
+            // Under the profile's 316 px stacking height R, TS and P share
+            // one row, so the whole curve and its axis stay above the
+            // pinned transport of a 320 × 852 pt window.
+            312.
         } else if inspector {
             232.
         } else if has_models {
@@ -845,10 +899,10 @@ impl App {
         // Clicking the plots focuses them: then Left and Right step the paused
         // path. The box beside them is outside this scope, with its own keys.
         if is_irc {
-            chart = irc::focus::scope(
+            chart = crate::app::animation::focus::scope(
                 "xtb-animate-irc-plots",
                 !self.xtb_irc_playing() && interactive && !shown.stale,
-                |direction| send(Action::IrcStep(direction)),
+                |direction| Action::IrcStep(direction).into(),
                 chart,
             );
         }
@@ -879,10 +933,12 @@ impl App {
         }
         profile = profile.push(chart);
         if !is_irc && let Some(delta) = selected.and_then(|index| deltas.get(index).copied()) {
-            profile = profile.push(text(selection_label(delta, unit)).size(12));
+            let shown = super::super::state::energy(unit, delta);
+            profile = profile.push(text(format!("ΔE {shown}")).size(12));
         }
         if !is_irc && !deltas.is_empty() {
             // The buttons also make every canvas point keyboard accessible.
+            // They share one line, so P never wraps alone.
             let images = row(deltas.iter().enumerate().map(|(index, &delta)| {
                 reshiki::accessibility::button(
                     format!("xtb-ts-image-{index}"),
@@ -894,17 +950,20 @@ impl App {
                     } else {
                         "•"
                     })
-                    .size(11),
+                    .size(11)
+                    .width(Length::Fill)
+                    .center(),
                 )
-                .padding([3, 6])
+                .padding([3, 0])
+                .width(Length::Fill)
                 .checked(selected == Some(index))
                 .style(control(selected == Some(index)))
-                .on_press_maybe(interactive.then(|| send(Action::Image(index))))
+                .on_press_maybe(interactive.then(|| Action::Image(index).into()))
                 .into()
             }))
-            .spacing(2)
-            .wrap();
-            profile = profile.push(images);
+            .spacing(2);
+            // At most 30 pt per image, so a wide dock keeps them small.
+            profile = profile.push(container(images).max_width(deltas.len() as f32 * 30.));
         } else if deltas.is_empty() {
             profile = profile.push(line("No path energy profile was saved.", Tone::Muted));
         }
@@ -923,7 +982,7 @@ impl App {
                 .checked(reached)
                 .style(control(reached))
                 .on_press_maybe(
-                    (interactive && !shown.stale).then(|| send(Action::ReachedEndpoint)),
+                    (interactive && !shown.stale).then(|| Action::ReachedEndpoint.into()),
                 ),
             );
         } else if presentation.recovery == Recovery::ShowWhere {
@@ -934,12 +993,8 @@ impl App {
         }
         if (!is_irc && selected.is_some()) || reached {
             profile = profile.push(
-                accessible_command(
-                    "xtb-ts-back",
-                    "Return to the transition state result",
-                    "Back to result",
-                )
-                .on_press(Message::Xtb(XtbAction::Palette(PaletteAction::StepBack))),
+                back_link("xtb-ts-back", "Back to results")
+                    .on_press(Message::Xtb(XtbAction::Palette(PaletteAction::StepBack))),
             );
         }
         if !is_irc
@@ -964,6 +1019,7 @@ impl App {
             .size(14),
             line(method_name(result).to_owned(), Tone::Muted),
         ]
+        .push(place_profile)
         .spacing(7);
         if let Some(reason) = &presentation.reason {
             details = details.push(line(reason.clone(), Tone::Warning));
@@ -992,7 +1048,7 @@ impl App {
                     shown
                         .arrow
                         .filter(|_| !shown.stale && interactive)
-                        .map(|arrow| send(Action::RefineGxtb(arrow, result.clone()))),
+                        .map(|arrow| Action::RefineGxtb(arrow, result.clone()).into()),
                 ),
             );
         }
@@ -1064,11 +1120,12 @@ impl App {
                         "Orbitals along the path",
                     )
                     .style(crate::appearance::secondary)
-                    .on_press_maybe(interactive.then(|| send(Action::FollowOrbitals(arrow)))),
+                    .on_press_maybe(interactive.then(|| Action::FollowOrbitals(arrow).into())),
                 );
         }
-        if !presentation.reliable() && crate::app::xtb::available() {
-            let command = presentation
+        // A failed search leads with its recovery, above the plot.
+        let recovery = (!presentation.reliable() && crate::app::xtb::available()).then(|| {
+            presentation
                 .recovery
                 .button(
                     self,
@@ -1079,28 +1136,25 @@ impl App {
                     has_reached_endpoint(result),
                     Action::ReachedEndpoint,
                 )
-                .unwrap_or_else(|| line(finer_path_limit_note(), Tone::Muted));
-            details = details.push(command);
-        }
+                .unwrap_or_else(|| line(finer_path_limit_note(), Tone::Muted))
+        });
         details = details.push(line(
             "Semi-empirical barriers are rough estimates. Refine with DFT before quoting them.",
             Tone::Muted,
         ));
         details = details.push(
-            reshiki::accessibility::button(
+            accessible_command(
                 "xtb-ts-path-export-input",
                 "Export TS input",
-                text("Export TS input…").size(12),
+                "Export TS input…",
             )
-            .padding([6, 10])
-            .style(control(false))
-            .on_press(send(Action::Export)),
+            .on_press(Action::Export.into()),
         );
         let card = container(details)
             .padding(12)
             .width(Length::Fill)
             .style(panel);
-        if inspector {
+        let body: Element<'_, Message> = if inspector {
             column![profile, card].spacing(12).into()
         } else {
             row![
@@ -1109,7 +1163,8 @@ impl App {
             ]
             .spacing(18)
             .into()
-        }
+        };
+        column![recovery, body].spacing(12).into()
     }
 
     /// Compare the saved optimized endpoints, so reopened results use the same
@@ -1284,7 +1339,11 @@ impl PathChart {
                         note: None,
                         thumbnail: (self.thumbnails.len() > thumbnail).then_some(thumbnail),
                         connector_from: relaxed.map(|_| Sample { x, energy }),
-                        tooltip: relaxed.map(|_| "relaxed IRC end".into()),
+                        // The product end can differ from separated species.
+                        tooltip: match relaxed {
+                            Some(_) => Some("relaxed IRC end".into()),
+                            None => (index > 0).then(|| format!("{label}, {ENDPOINT_BASIS}")),
+                        },
                     });
                 }
             }
@@ -1462,7 +1521,7 @@ impl canvas::Program<Message> for PathChart {
             self.nearest(point.x, bounds)
         }?;
         Some(
-            canvas::Action::publish(send(if self.irc {
+            canvas::Action::publish(Message::from(if self.irc {
                 Action::IrcSeek(image)
             } else {
                 Action::Image(image)

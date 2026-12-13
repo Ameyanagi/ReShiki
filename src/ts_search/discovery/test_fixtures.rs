@@ -46,6 +46,7 @@ pub fn ordinary_single_arrow() -> Report {
 pub(super) fn request() -> Request {
     Request {
         level: super::super::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
+        mlip: None,
         free_energy: false,
         drawings: Default::default(),
         plan: TsPlan {

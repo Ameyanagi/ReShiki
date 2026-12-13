@@ -4,11 +4,12 @@
 use super::{
     App, Message,
     document_tab::TabId,
-    help::{Placement, modal},
-    workspace::{control, muted_text},
+    help::{Placement, modal, no_modal},
+    widgets::{Fit, Segment, segmented},
+    workspace::{accessible_command, control, muted_text},
     xtb::Source,
 };
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers};
 use iced::widget::{
     Space, checkbox, column, container, rich_text, row, scrollable, span, text, tooltip,
 };
@@ -222,11 +223,12 @@ pub(super) struct Dialog {
 }
 
 pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    match key {
-        Key::Named(Named::Escape) if modifiers.is_empty() => Some(Message::QcExport(Action::Close)),
-        Key::Named(Named::Enter) if modifiers.command() => Some(Message::QcExport(Action::Save)),
-        _ => None,
-    }
+    super::widgets::standard_modal_key(
+        key,
+        modifiers,
+        Message::QcExport(Action::Close),
+        Some(Message::QcExport(Action::Save)),
+    )
 }
 
 /// A file stem from a molecule name: letters, digits, `-` and `_`.
@@ -1285,16 +1287,9 @@ impl App {
 
     pub(super) fn with_qc_export<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         let Some(dialog) = &self.qc_export else {
-            return base;
+            return no_modal(base);
         };
         let send = |action: Action| Message::QcExport(action);
-        let segment = |id: String, label: &'static str, active: bool, message: Option<Message>| {
-            reshiki::accessibility::button(id, label, text(label).size(12))
-                .checked(active)
-                .padding([6, 10])
-                .style(control(active))
-                .on_press_maybe(message)
-        };
         let input =
             |id: &'static str, label: &'static str, field: Field, value: &str, enabled: bool| {
                 let mut input = reshiki::accessibility::text_input(id, label, "", value)
@@ -1354,26 +1349,29 @@ impl App {
         });
 
         // Program
-        let mut programs = row![caption("Program")]
-            .spacing(4)
-            .align_y(Alignment::Center);
-        for program in Program::ALL {
-            programs = programs.push(segment(
-                format!("qc-export-program-{}", program.label().to_lowercase()),
-                program.label(),
-                dialog.program == program,
-                Some(send(Action::Program(program))),
-            ));
-        }
-        for later in ["Q-Chem", "Turbomole"] {
-            programs = programs.push(segment(
-                format!("qc-export-program-{later}"),
-                later,
-                false,
-                None,
-            ));
-        }
-        programs = programs.push(text("coming later").size(11).style(muted_text));
+        let programs = row![
+            caption("Program"),
+            segmented(
+                Program::ALL
+                    .map(|program| {
+                        Segment::new(
+                            format!("qc-export-program-{}", program.label().to_lowercase()),
+                            program.label(),
+                            dialog.program == program,
+                            Some(send(Action::Program(program))),
+                        )
+                    })
+                    .into_iter()
+                    .chain(["Q-Chem", "Turbomole"].map(|later| {
+                        Segment::new(format!("qc-export-program-{later}"), later, false, None)
+                            .hint("Coming later")
+                    })),
+                Fit::Compact,
+            ),
+            text("coming later").size(11).style(muted_text),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
 
         // Template
         let choices: Vec<Choice> = self
@@ -1767,12 +1765,12 @@ impl App {
                         .size(12)
                         .style(crate::appearance::text_color(ERROR)),
                     fix.map(|field| {
-                        segment(
-                            "qc-export-gaussian-b3lyp".into(),
+                        accessible_command(
+                            "qc-export-gaussian-b3lyp",
                             "Use Gaussian B3LYP-D3(BJ)",
-                            false,
-                            Some(send(Action::Field(field, GAUSSIAN_B3LYP_D3BJ.into()))),
+                            "Use Gaussian B3LYP-D3(BJ)",
                         )
+                        .on_press(send(Action::Field(field, GAUSSIAN_B3LYP_D3BJ.into())))
                     }),
                 ]
                 .spacing(6)
@@ -1886,23 +1884,27 @@ impl App {
             n => format!("Save .{extension} + {n} files…"),
         };
         let cancel = if dialog.saved { "Close" } else { "Cancel" };
-        let footer = row![
-            text(dialog.message.clone())
-                .size(12)
-                .style(muted_text)
-                .width(Length::Fill),
+        let footer = super::widgets::dialog_actions(
+            [
+                reshiki::accessibility::button(
+                    "qc-export-copy",
+                    "Copy the file text",
+                    text("Copy").size(12),
+                )
+                .padding([7, 12])
+                .style(control(false))
+                .on_press_maybe(ready.then(|| send(Action::Copy)))
+                .into(),
+                text(dialog.message.clone())
+                    .size(12)
+                    .style(muted_text)
+                    .width(Length::Fill)
+                    .into(),
+            ],
             reshiki::accessibility::button("qc-export-cancel", cancel, text(cancel).size(12))
                 .padding([7, 12])
                 .style(control(false))
                 .on_press(send(Action::Close)),
-            reshiki::accessibility::button(
-                "qc-export-copy",
-                "Copy the file text",
-                text("Copy").size(12)
-            )
-            .padding([7, 12])
-            .style(control(false))
-            .on_press_maybe(ready.then(|| send(Action::Copy))),
             super::workspace::hover_hint(
                 reshiki::accessibility::button(
                     "qc-export-save",
@@ -1915,9 +1917,7 @@ impl App {
                 format!("Save {file_name}…"),
                 tooltip::Position::Top,
             ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+        );
 
         let content = column![
             column![

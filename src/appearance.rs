@@ -111,6 +111,203 @@ impl From<Dpi> for u32 {
     }
 }
 
+/// Compute device preference for Machine Learning Interatomic Potentials.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MlipDevicePref {
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+impl MlipDevicePref {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Gpu, Self::Cpu];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Gpu => "GPU",
+            Self::Cpu => "CPU",
+        }
+    }
+}
+
+/// xTB method used for single-point electronic properties (orbitals, ESP & bond orders)
+/// when running an MLIP calculation while preserving the MLIP energy.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MlipElectronicMethod {
+    #[default]
+    Gfn2Xtb,
+    GXtb,
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+impl MlipElectronicMethod {
+    pub const ALL: [Self; 2] = [Self::Gfn2Xtb, Self::GXtb];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Gfn2Xtb => "GFN2-xTB",
+            Self::GXtb => "g-xTB",
+        }
+    }
+
+    pub const fn xtb_method(self) -> reshiki::qcdata::XtbMethod {
+        match self {
+            Self::Gfn2Xtb => reshiki::qcdata::XtbMethod::Gfn2Xtb,
+            Self::GXtb => reshiki::qcdata::XtbMethod::GXtb,
+        }
+    }
+}
+
+/// An installed catalog or user-selected local `.safetensors` MLIP checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MlipLocalModel {
+    /// Catalog entry ID (e.g. `"orbmol-v2-fp16"`) or unique local ID (e.g. `"local-1"`).
+    pub id: String,
+    /// Display name shown in Settings, Calculate, TS, and Results.
+    pub name: String,
+    /// Absolute path to the `.safetensors` checkpoint on disk.
+    pub path: String,
+    /// Whether this entry came from the curated catalog (vs user-picked local file).
+    #[serde(default)]
+    pub from_catalog: bool,
+    /// Verified or recorded lowercase hex SHA-256 digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// Whether the checkpoint supports non-zero charge and open-shell spin states.
+    #[serde(default)]
+    pub charge_spin_aware: bool,
+    /// Whether weights are stored as compact FP16 (upcast to FP32 at load).
+    #[serde(default)]
+    pub compact_fp16: bool,
+    /// Checkpoint file size in bytes.
+    #[serde(default)]
+    pub file_bytes: u64,
+}
+
+/// Persisted Machine Learning Potential configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MlipPrefs {
+    /// ID of the ★ starred default model used by Calculate, TS search, and Energy Profiles.
+    pub default_model: Option<String>,
+    /// Installed catalog models and user-selected local `.safetensors` checkpoints.
+    pub models: Vec<MlipLocalModel>,
+    /// Compute device routing preference.
+    pub device: MlipDevicePref,
+    /// Always use gradient checkpointing instead of auto (> 6,000 edges).
+    pub low_memory: bool,
+    /// Run a single-point xTB pass at the final MLIP geometry for orbitals, ESP & bond orders,
+    /// keeping MLIP energy/forces/frequencies strictly unchanged.
+    pub electronic_properties: bool,
+    /// Electronic-properties xTB method (`GFN2-xTB` or `g-xTB`).
+    pub electronic_method: MlipElectronicMethod,
+}
+
+impl Default for MlipPrefs {
+    fn default() -> Self {
+        Self {
+            default_model: None,
+            models: Vec::new(),
+            device: MlipDevicePref::Auto,
+            low_memory: false,
+            electronic_properties: true,
+            electronic_method: MlipElectronicMethod::Gfn2Xtb,
+        }
+    }
+}
+
+impl MlipPrefs {
+    /// Installed models whose checkpoint files currently exist on disk.
+    pub fn ready_models(&self) -> Vec<&MlipLocalModel> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.models
+                .iter()
+                .filter(|m| std::path::Path::new(&m.path).is_file())
+                .collect()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = self;
+            Vec::new()
+        }
+    }
+
+    /// Return the explicitly requested model if `override_id` is `Some` (never silently
+    /// substituting a different model if it is missing), otherwise the ★ starred default
+    /// model or the first ready model.
+    pub fn active_model(&self, override_id: Option<&str>) -> Option<&MlipLocalModel> {
+        let ready = self.ready_models();
+        if let Some(id) = override_id {
+            return ready.into_iter().find(|m| m.id == id);
+        }
+        if let Some(default_id) = &self.default_model
+            && let Some(found) = ready.iter().copied().find(|m| m.id == *default_id)
+        {
+            return Some(found);
+        }
+        ready.into_iter().next()
+    }
+
+    /// Ensure `default_model` points to a ready model when any exists.
+    pub fn reconcile_default(&mut self) {
+        let valid = self.default_model.as_deref().is_some_and(|id| {
+            self.models
+                .iter()
+                .any(|m| m.id == id && std::path::Path::new(&m.path).is_file())
+        });
+        if !valid {
+            self.default_model = self
+                .models
+                .iter()
+                .find(|m| std::path::Path::new(&m.path).is_file())
+                .map(|m| m.id.clone());
+        }
+    }
+
+    /// Build the worker's `MlipOpen` payload for the active (or overridden) model.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn to_worker_open(
+        &self,
+        override_id: Option<&str>,
+        electronic_override: reshiki::calculation_result::MlipElectronicOverride,
+    ) -> Option<reshiki_xtb_worker::protocol::MlipOpen> {
+        use reshiki::calculation_result::MlipElectronicOverride;
+
+        let model = self.active_model(override_id)?;
+        let device = match self.device {
+            MlipDevicePref::Auto => reshiki_xtb_worker::protocol::MlipDevice::Auto,
+            MlipDevicePref::Gpu => reshiki_xtb_worker::protocol::MlipDevice::Gpu,
+            MlipDevicePref::Cpu => reshiki_xtb_worker::protocol::MlipDevice::Cpu,
+        };
+        let electronic_properties = if !reshiki_xtb_worker::INCLUDED {
+            None
+        } else {
+            match electronic_override {
+                MlipElectronicOverride::FollowPreference => self
+                    .electronic_properties
+                    .then(|| self.electronic_method.xtb_method()),
+                MlipElectronicOverride::Disabled => None,
+                MlipElectronicOverride::Method(method) => Some(method),
+            }
+        };
+        Some(reshiki_xtb_worker::protocol::MlipOpen {
+            weights_path: model.path.clone(),
+            model_id: model.id.clone(),
+            model_name: model.name.clone(),
+            weights_sha256: model.sha256.clone(),
+            device,
+            low_memory: self.low_memory,
+            electronic_properties,
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -162,6 +359,8 @@ pub struct Settings {
     pub recent_symbols: Vec<String>,
     /// The user's templates for Export input for Gaussian, ORCA and GAMESS.
     pub input_templates: Vec<reshiki::qc_input::Template>,
+    /// Machine learning interatomic potential models, default ★, device & xTB electronic fallback.
+    pub mlip: MlipPrefs,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -192,6 +391,7 @@ impl Default for Settings {
             chemdraw_format: ChemDrawFormat::Cdxml,
             recent_symbols: Vec::new(),
             input_templates: Vec::new(),
+            mlip: MlipPrefs::default(),
         }
     }
 }
@@ -257,6 +457,34 @@ impl Settings {
         }
         reshiki::storage::write_atomic(path, &serde_json::to_vec(self).map_err(|e| e.to_string())?)
     }
+}
+
+/// ReShiki's interface theme, light or dark.
+pub fn theme(dark: bool) -> Theme {
+    if dark {
+        return Theme::custom(
+            "ReShiki Dark",
+            iced::theme::Palette {
+                background: Color::from_rgb8(20, 23, 28),
+                text: Color::from_rgb8(231, 236, 241),
+                primary: Color::from_rgb8(82, 193, 163),
+                success: Color::from_rgb8(82, 193, 163),
+                danger: Color::from_rgb8(239, 119, 111),
+                warning: Color::from_rgb8(225, 176, 86),
+            },
+        );
+    }
+    Theme::custom(
+        "ReShiki",
+        iced::theme::Palette {
+            background: Color::from_rgb8(239, 241, 244),
+            text: Color::from_rgb8(37, 43, 51),
+            primary: Color::from_rgb8(17, 126, 108),
+            success: Color::from_rgb8(17, 126, 108),
+            danger: Color::from_rgb8(182, 66, 61),
+            warning: Color::from_rgb8(174, 120, 42),
+        },
+    )
 }
 
 pub fn is_dark(theme: &Theme) -> bool {
@@ -608,17 +836,26 @@ pub fn editor_style(
 /// The mint button. On the dark theme its label is dark ink, which reads
 /// better on mint than white; disabled, it fades with the button.
 pub fn primary(theme: &Theme, status: iced::widget::button::Status) -> iced::widget::button::Style {
+    use iced::widget::button::Status;
     let mut style = iced::widget::button::primary(theme, status);
     style.border.radius = 6.0.into();
-    if status == iced::widget::button::Status::Disabled {
+    if status == Status::Disabled {
         style.background = Some(panel_colors(theme).raised.into());
         style.text_color = panel_colors(theme).disabled;
-    } else if is_dark(theme) {
-        style.text_color = Color {
-            a: style.text_color.a,
-            ..Color::from_rgb8(14, 42, 32)
-        };
+        return style;
     }
+    // Dark ink on the bright dark-mode teal, white on the deep light-mode one.
+    // Hover moves the fill away from the label (iced's `strong` lightens the
+    // light-mode teal toward white text), so every state keeps AA contrast.
+    let (ink, away) = if is_dark(theme) {
+        (Color::from_rgb8(14, 42, 32), Color::WHITE)
+    } else {
+        (style.text_color, Color::BLACK)
+    };
+    let hover = if status == Status::Hovered { 0.15 } else { 0. };
+    let fill = iced::theme::palette::mix(theme.palette().primary, away, hover);
+    style.background = Some(fill.into());
+    style.text_color = ink;
     style
 }
 /// Final destructive commands use the theme's danger color.

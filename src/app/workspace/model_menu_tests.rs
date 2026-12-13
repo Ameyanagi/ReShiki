@@ -102,10 +102,10 @@ fn model_menu_actions_keep_order_and_wait_for_busy_work() {
     assert_eq!(
         commands.iter().map(|c| c.menu).collect::<Vec<_>>(),
         [
-            "Optimize with xTB (quantum, GFN2)",
-            "Opt + freq (xTB)",
+            "Optimize with GFN2-xTB",
+            "Opt + freq",
             "Force-field 3D model (MMFF94s)…",
-            "More xTB settings…",
+            "Calculation settings…",
         ]
     );
     assert!(matches!(

@@ -114,13 +114,13 @@ In Help, choose **Open shortcut examples**. This opens **one editable drawing** 
 [Download the shortcut examples (.rsk)](../assets/examples/shortcut-examples.rsk). This is a single document, not a template collection. Open it with **Open**, or double-click the downloaded file. The gallery uses the normal unbounded canvas, without print pages or a page-navigation panel.
 
 1. Scroll vertically or sideways to pan. **Cmd/Ctrl+scroll** zooms at the pointer; +/− and **Fit** also work.
-2. Double-click a structure to select its molecule. Its caption stays separate.
+2. Double-click a structure to select its molecule. Its caption stays separate. Shift-double-click another molecule’s atom, bond or ring to add that molecule.
 3. **Cmd/Ctrl+C**, switch to your drawing, then **Cmd/Ctrl+V**.
 4. Edit the pasted atoms and bonds normally. **Save as** keeps your own copy of the reference.
 
 The sections cover common groups; elements, variables and charges; atom growth; ring attachment; bond styles and double-line placement; ring fusion; ligands and typed labels; drawing tools; and selection transforms. The structures are editable molecular objects, not embedded pictures. Group and template definitions are the current implementation and may be extended or revised in future releases.
 
-![The editable shortcut reference on the normal canvas](images/shortcut-help/gallery.png)
+<a class="manual-shot" aria-label="The Shortcut examples tab shows 01 Common groups with twelve editable structures and their shortcut keys. Open full-size screenshot." href="../website/public/manual/shortcut-examples.webp"><img src="../website/public/manual/shortcut-examples.webp" alt="The Shortcut examples tab shows 01 Common groups with twelve editable structures and their shortcut keys." width="2560" height="1704" loading="lazy" /></a>
 
 [View all nine example sections and the drawing gestures](changes/shortcut-help.md).
 
@@ -157,8 +157,9 @@ does not steal its new target.
 | ----------------------------- | ---------------------------------------------------------------------------- |
 | Arrow                         | Navigate atom → bond → atom in the chosen direction                          |
 | Shift+arrow                   | Navigate atom → atom or bond → bond, skipping the other kind                 |
-| 1 at an atom                  | Extend a chain; the new endpoint becomes active                              |
-| 0 at an atom                  | Add a branch; its origin remains active                                      |
+| 0 at an atom                  | Turn at a chain end or extend from a secondary or tertiary carbon            |
+| 1 at an atom                  | Extend the zigzag and advance to the new carbon                              |
+| Comma (,) at an atom          | Add a carbon branch and keep the original atom active                        |
 | v                             | Attach/fuse a three-member ring, or seed one at an empty hotspot             |
 | l                             | Enter Cl at an atom or empty hotspot; place the double line left at a bond   |
 | Enter at an atom              | Edit its label, including after a ring selected several atoms                |
@@ -169,11 +170,12 @@ does not steal its new target.
 | Escape                        | Ordinary cancel/return to Select; preserve this tab's on/off choice          |
 
 The existing atom and bond tables below apply to the hotspot. On empty canvas,
-an atom letter creates the first atom, **1** creates a C–C bond, and **3 / 6 / 7**
-starts phenyl / a six-member / a five-member ring. On a new blank drawing,
-**n → 1 → 1** makes an N–C–C chain without F8. Ring attachment keeps its
-attachment hotspot; use arrows to choose a bond before changing its order or
-fusing a ring. Navigation does not edit the drawing.
+an atom letter creates the first atom. **0**, **1** and **comma** each start a
+C–C bond. **0** and **1** move to the new carbon. **Comma** keeps the first
+carbon active. **3 / 6 / 7** starts phenyl / a six-member / a five-member ring.
+On a new blank drawing, **n → 1 → 1** makes an N–C–C chain without F8.
+Ring attachment keeps its attachment hotspot. Use arrows to choose a bond
+before changing its order or fusing a ring. Navigation does not edit the drawing.
 
 With hotspot drawing on, contextual chemistry takes priority: **v** draws a
 three-member ring, and **l** enters Cl at an atom or empty hotspot (or positions
@@ -187,10 +189,46 @@ contract a multi-atom selection. Turn keyboard drawing off with F8 to use
 classic Enter for **Abbreviate selection**, or to edit the label of a fully
 selected existing abbreviation.
 
-For a branch, navigate back to the desired atom and press **0**. For closure,
-press **[** at one endpoint, navigate to the other, and press **]**. Rejected
-connections do not change the drawing. Committed edits are Undo steps, and
-Undo/Redo restore their hotspot and mark.
+### Draw a ring with the keyboard
+
+Start on a blank drawing with **Keyboard** or **Keys** on (**F8**). Keep the
+pointer still. Use **0** to turn in the same direction as the last bend and
+**1** to alternate turns. Both keys move to the new carbon.
+
+If the active carbon already bonds to two or three other carbons, **0**
+draws one single bond at **1.75×** the current length. Try it on a
+cyclohexane vertex to leave room for a substituent. Undo and press **1**
+at the same vertex for a standard-length bond. This changes only the 2D
+spacing. The next **1** uses the regular length in either case.
+
+- For [**cyclohexane**](images/keyboard-ring-growth/keyboard-cyclohexane.png), type `000000`.
+- For an [**open heptane chain**](images/keyboard-ring-growth/keyboard-heptane.png), type `111111`.
+- For [**18-crown-6**](images/keyboard-ring-growth/keyboard-18-crown-6.png), type `0o11` six times.
+  The second key is lowercase **o**. It changes the new carbon to oxygen.
+  The two **1** keys continue the chain.
+
+[Download 18-crown-6 (.rsk)](images/keyboard-ring-growth/keyboard-18-crown-6.rsk)
+or [open the editable bond comparison (.rsk)](images/keyboard-ring-growth/bond-length-examples.rsk).
+In the [comparison figure](images/keyboard-ring-growth/bond-length-examples.png),
+teal marks the bond added by **1**, **0** or **comma**.
+
+When the next bond reaches the atom where you started, it closes the ring.
+An element key such as **o** keeps that starting point. Adding a branch,
+moving the hotspot away or pressing **Escape** ends the sequence. **Undo** and
+**Redo** restore the sequence, hotspot and any marked atom.
+
+To choose the endpoints yourself, press **[** at one atom, navigate to the
+other and press **]**. Rejected connections leave the drawing unchanged.
+For a branch, press **comma** (`,`) at the atom that should stay active.
+Comma replaces the old **0** branch shortcut even when keyboard drawing is
+off. In that mode, hover over an atom to grow a chain. Automatic closure
+requires keyboard drawing to be on. Over a bond, **0** still fuses a chair.
+
+To insert the editable template, press **:** on a blank canvas, type `18` and
+press **Enter** on **18-Crown-6**. For other sizes, search for `12-crown-4`
+or `15-crown-5`.
+
+### Switch keyboard drawing on or off
 
 F8/Off is a per-tab opt-out that survives tool and tab changes; new tabs start
 on. Other drawing tools suspend the hotspot and clear a pending mark. Returning
@@ -240,7 +278,8 @@ Choose an element in **Atoms**, then drag from an existing atom to add it with a
 | N / O / Q                 | NO₂ / OMe / Fmoc                                            |
 | M / Z                     | MgBr / N₃                                                   |
 | j / J                     | Add Cp / arene with a multi-center attachment               |
-| 0 / 1                     | Add branch / extend chain                                   |
+| 0 / 1                     | Turn or add a longer bond / extend the zigzag               |
+| Comma (,)                 | Add a branch and keep the original atom active              |
 | 2                         | Add carbonyl: a terminal acetyl group or an internal ketone |
 | 4 / 5                     | Grow through a wedge / hashed wedge                         |
 | 8 / 9                     | Add =CH₂ / dimethyl                                         |
@@ -262,7 +301,11 @@ H to spare, they add a single bond and the group in one Undo step, using the sam
 placement as **1** followed by the group key. Non-endpoints without a free H and
 atoms inside a group refuse the edit.
 
-Defined groups keep their underlying atoms and bonds, so molecular properties include their composition. Variable R/X labels do not define a complete molecular formula. **j** and **J** retain the metal as the target for repeated ligand insertion; chemical charges are retained. The initial ligand uses a 60° perspective tilt with tapered front edges and the metal contact behind the ring. Its X/Y/Z coordinates are retained, so the 3D Tilt tool can rotate it further and update the thick/tapered perspective edges. Crossing clearance is recalculated from depth as you drag or tilt the ligand; the contact can pass in front of the far ring edge and ellipse. Cp carries −1 in the chemical data; arene is neutral. Cp’s minus sign is hidden by default in the drawing. Charge display can be changed in Atoms → Show charge without changing that data. Native documents retain the 3D model. Tested Cp/arene ligands also copy as editable CDX, including aromatic ellipses, perspective edges, hidden ligand charges and multi-center targets. Other unsupported appearances are converted only in the external copy, or use a reported picture fallback; see the [compatibility table](clipboard.md#changes-made-for-an-external-copy).
+Defined groups keep their underlying atoms and bonds, so molecular properties include their composition. Variable R/X labels do not define a complete molecular formula.
+
+**j** adds a Cp ring and **J** adds an arene. Both shortcuts leave the ring atoms neutral and preserve the metal’s formal charge. The metal stays active so you can add another ligand. The initial ligand uses a 60° perspective tilt with tapered front edges and the metal contact behind the ring. Its X/Y/Z coordinates are retained, so the 3D Tilt tool can rotate it further and update the thick/tapered perspective edges. Crossing clearance is recalculated from depth as you drag or tilt the ligand; the contact can pass in front of the far ring edge and ellipse.
+
+Older drawings can contain Cp rings with a hidden −1 charge. **Atoms → Show charge** changes the visibility of that charge without changing its value. Native documents retain the 3D model. Tested Cp/arene ligands also copy as editable CDX, including aromatic ellipses, perspective edges, hidden ligand charges and multi-center targets. Other unsupported appearances are converted only in the external copy, or use a reported picture fallback; see the [compatibility table](clipboard.md#changes-made-for-an-external-copy).
 
 **9** adds two methyl groups directly to an atom with available valence. At
 aniline's NH₂, it gives N,N-dimethylaniline; at toluene's terminal carbon, it
@@ -341,27 +384,27 @@ bond and tool actions. Ring palette hover hints show one tool-selection key.
 
 ## Files, clipboard and help
 
-| Keys                      | Action                                                                      |
-| ------------------------- | --------------------------------------------------------------------------- |
-| ? / F1 / Cmd/Ctrl+Shift+/ | Searchable shortcut finder and editable examples                            |
-| ⌘K / Ctrl+K / :           | Open the command palette                                                    |
-| Cmd/Ctrl+,                | Settings. Esc or Cmd/Ctrl+, closes them.                                    |
-| Cmd/Ctrl+N / O / S        | New / open, each in a new tab / save                                        |
-| Cmd/Ctrl+Shift+S          | Save as…                                                                    |
-| Cmd/Ctrl+W                | Close tab                                                                   |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab                                                         |
-| Cmd/Ctrl+1–8 / 9          | Tab 1–8 / last tab                                                          |
-| Cmd/Ctrl+P                | Print                                                                       |
-| Cmd/Ctrl+I                | Import                                                                      |
-| Cmd/Ctrl+Shift+E          | Open Export                                                                 |
-| Cmd/Ctrl+R                | Run the last xTB calculation on the selected molecule (requires xTB)        |
-| Cmd/Ctrl+C / X / V        | Copy / cut / paste editable selection                                       |
-| Cmd/Ctrl+Shift+C          | Copy as an image                                                            |
-| Cmd/Ctrl+D                | Copy CDXML text                                                             |
-| Cmd/Ctrl+Alt+C / O        | Copy chemical text (SMILES, or ChemDoodle JSON for one reaction) / MOL text |
-| Cmd/Ctrl+Alt+P            | Paste                                                                       |
-| Cmd/Ctrl+Z / Shift+Z      | Undo / redo; Windows also supports Ctrl+Y                                   |
-| Cmd/Ctrl+Enter            | Finish editing a label or caption                                           |
+| Keys                      | Action                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| ? / F1 / Cmd/Ctrl+Shift+/ | Searchable shortcut finder and editable examples                                                           |
+| ⌘K / Ctrl+K / :           | Open the command palette                                                                                   |
+| Cmd/Ctrl+,                | Settings. Esc or Cmd/Ctrl+, closes them.                                                                   |
+| Cmd/Ctrl+N / O / S        | New / open, each in a new tab / save                                                                       |
+| Cmd/Ctrl+Shift+S          | Save as…                                                                                                   |
+| Cmd/Ctrl+W                | Close tab                                                                                                  |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab                                                                                        |
+| Cmd/Ctrl+1–8 / 9          | Tab 1–8 / last tab                                                                                         |
+| Cmd/Ctrl+P                | Print                                                                                                      |
+| Cmd/Ctrl+I                | Import                                                                                                     |
+| Cmd/Ctrl+Shift+E          | Open Export                                                                                                |
+| Cmd/Ctrl+R                | Run the selected molecule with the current [calculation settings](https://reshiki.com/guide/calculations/) |
+| Cmd/Ctrl+C / X / V        | Copy / cut / paste editable selection                                                                      |
+| Cmd/Ctrl+Shift+C          | Copy as an image                                                                                           |
+| Cmd/Ctrl+D                | Copy CDXML text                                                                                            |
+| Cmd/Ctrl+Alt+C / O        | Copy chemical text (SMILES, or ChemDoodle JSON for one reaction) / MOL text                                |
+| Cmd/Ctrl+Alt+P            | Paste                                                                                                      |
+| Cmd/Ctrl+Z / Shift+Z      | Undo / redo; Windows also supports Ctrl+Y                                                                  |
+| Cmd/Ctrl+Enter            | Finish editing a label or caption                                                                          |
 
 In the browser editor, **Cmd** is Command on a Mac as in the desktop app, and
 the other keys are the same, except three that browsers keep for their own
@@ -392,7 +435,7 @@ With nothing selected, these keys format the whole label. Chemical abbreviations
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | Cmd/Ctrl+A / Shift+A                       | Select all / invert selection                                                                  |
 | Cmd/Ctrl+G / Shift+G                       | Group / ungroup                                                                                |
-| Cmd/Ctrl+Shift+D                           | Start 3D optimization (MMFF94, MMFF94s, or UFF); preview before Apply                          |
+| Cmd/Ctrl+Shift+D                           | Open the force-field 3D preview (MMFF94, MMFF94s or UFF)                                       |
 | Cmd/Ctrl+Shift+Right                       | Add a reaction arrow and a copy of the selected molecule to its right                          |
 | Space with Select active                   | Select the whole most recently edited molecule                                                 |
 | Cmd/Ctrl+J                                 | Join two fragments, merge three or more atoms, or connect selected donors to a metal           |
@@ -412,6 +455,7 @@ With nothing selected, these keys format the whole label. Chemical abbreviations
 | Delete or Backspace                        | Delete the selection, or the hovered atom/bond; [heteroatoms first become carbon](#at-an-atom) |
 | Arrow / Shift+arrow (keyboard drawing off) | Nudge 1 / 10 drawing units; nudges never snap                                                  |
 | Double-click an atom                       | Select its molecule                                                                            |
+| Shift-double-click an atom, bond or ring   | Add its whole molecule to the selection                                                        |
 | Shift-click                                | Add to or toggle the selection                                                                 |
 | Side handle / corner handle                | Resize one axis / resize proportionally                                                        |
 

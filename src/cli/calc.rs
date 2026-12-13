@@ -144,12 +144,14 @@ pub(super) fn run(
             reshiki_xtb_worker::protocol::Method::Gfn2 => "GFN2-xTB",
             reshiki_xtb_worker::protocol::Method::Gxtb => "g-xTB",
             reshiki_xtb_worker::protocol::Method::Gfnff => "GFN-FF",
+            reshiki_xtb_worker::protocol::Method::Mlip => "ML Potential",
         };
         let (cubes, grid) = super::cube::write(
             request,
             &frame,
             orbitals,
-            command.threads as usize,
+            // Each node is independent, so every CPU gives the same cube.
+            command.threads.map_or(usize::MAX, |n| n as usize),
             method,
             err,
         )
@@ -174,15 +176,25 @@ pub(super) fn run(
                 ("density_cube", super::cube::DENSITY_FILE, "bohr^-3"),
                 ("esp_cube", super::cube::ESP_FILE, "hartree/e"),
             ] {
-                result.insert(
-                    key.into(),
-                    json!({
-                        "file": request.dir.join(file).to_string_lossy(),
-                        "unit": unit,
-                        "spacing_bohr": grid.spacing_bohr,
-                        "points": grid.points,
-                    }),
-                );
+                let mut entry = json!({
+                    "file": request.dir.join(file).to_string_lossy(),
+                    "unit": unit,
+                    "spacing_bohr": grid.spacing_bohr,
+                    "points": grid.points,
+                });
+                if file == super::cube::ESP_FILE
+                    && let Some(entry) = entry.as_object_mut()
+                {
+                    entry.extend([
+                        (
+                            "exact_density_min".into(),
+                            json!(super::cube::EXACT_DENSITY),
+                        ),
+                        ("fill".into(), json!("interpolated")),
+                        ("exact_nodes".into(), json!(grid.exact_nodes)),
+                    ]);
+                }
+                result.insert(key.into(), entry);
             }
         }
     }
@@ -287,7 +299,8 @@ pub(super) fn compute(
         solvent: command.solvent.clone(),
         scf: command.scf.clone().unwrap_or_default(),
         gfnff: None,
-        threads: command.threads,
+        mlip: None,
+        threads: command.threads.unwrap_or(1),
         heap_bytes: limits.heap_bytes,
     };
     fn calculation_error(error: reshiki_xtb_worker::client::Error) -> CliError {
@@ -300,6 +313,14 @@ pub(super) fn compute(
     let (mut session, hello) =
         Session::start(&executable, limits, &cancel).map_err(calculation_error)?;
     let opened = session.open(&open, &cancel).map_err(calculation_error)?;
+    if let Some(warning) = crate::xtb_data::valence_spin_warning(
+        open.method.xtb_method(),
+        &open.numbers,
+        &opened.core_electrons,
+        opened.uhf,
+    ) {
+        let _ = writeln!(err, "reshiki: {warning}");
+    }
     if let Some(request) = &command.cube {
         // The worker's resolved spin, which decides the cube names; its
         // valence electron count need not share the total count's parity.

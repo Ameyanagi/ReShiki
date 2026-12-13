@@ -77,6 +77,9 @@ impl MoleculeCanvas<'_> {
         if let Some(Gesture::TurnPath(turn)) = &mut state.gesture {
             turn.track(point?, state.modifiers.shift());
         }
+        if let Some(Gesture::TurnMo(turn)) = &mut state.gesture {
+            turn.track(point?, state.modifiers.shift());
+        }
         if let Some(Gesture::ScrubPath { id }) = state.gesture {
             return Some(
                 self.scrub_path_animation(id, point?, bounds)

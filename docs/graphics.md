@@ -614,7 +614,7 @@ lists what changed. Outline text in the drawing program before importing it.
 
 ### Start from a figure layout
 
-**Templates → Figure layouts** has a single-row TOC with a title bar, previous
+**Add → Figure layouts** has a single-row TOC with a title bar, previous
 work beside this work, a scheme beside an evidence panel, and two matched
 scheme rows, each listed by name. Choose one, then click **Place** and click
 the canvas: a layout is placed once and never joins an atom. Its benzene rings

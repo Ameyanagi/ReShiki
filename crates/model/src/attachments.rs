@@ -259,13 +259,45 @@ pub fn composition(doc: &Document) -> Result<crate::chemistry::Properties, Strin
         .filter(|b| ids.contains(&b.a) && ids.contains(&b.b))
         .cloned()
         .collect();
-    let molecule = crate::chemistry::document::prepare(&Document {
+    let stripped = Document {
         atoms,
         bonds,
         ..Document::default()
+    };
+    let facts = match crate::chemistry::document::prepare(&stripped) {
+        Ok(molecule) => molecule.state.graph.atom_facts()?,
+        Err(crate::chemistry::document::Error::Sanitization(err))
+            if err.stage == crate::chemistry::sanitize::Stage::Kekulize
+                && has_odd_haptic_aromatic_ring(doc) =>
+        {
+            // Neutral L2X/odd-membered haptic aromatic ligands (e.g., neutral
+            // η5-Cp C5H5 or η3-allyl) cannot take integer Kekulé bonds without
+            // introducing artificial formal charges, while their bond orders
+            // and explicit hydrogens already give exact valences and formula.
+            let graph =
+                crate::chemistry::document::drawing_graph(&stripped).map_err(|e| e.to_string())?;
+            let graph = crate::chemistry::normalize::functional_groups(&graph)?;
+            graph.atom_facts()?
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+    crate::chemistry::properties(&facts)
+}
+
+/// Whether the drawing contains an odd-membered aromatic ring attached via a
+/// fixed multi-center anchor (e.g., neutral L2X η5-Cp or η3-allyl), which
+/// cannot take integer Kekulé bonds without artificial formal charges.
+pub fn has_odd_haptic_aromatic_ring(doc: &Document) -> bool {
+    doc.atoms.iter().any(|anchor| {
+        anchor.attachment == Some(Kind::MultiCenter)
+            && anchor.centroid.len() >= 3
+            && anchor.centroid.len() % 2 == 1
+            && anchor
+                .centroid
+                .iter()
+                .filter_map(|id| doc.atom(*id))
+                .all(|atom| atom.aromatic)
     })
-    .map_err(|e| e.to_string())?;
-    crate::chemistry::properties(&molecule.state.graph.atom_facts()?)
 }
 
 pub const ANALYSIS_NOTICE: &str = "Attachment targets retained. Complex identifiers and coordination-valence analysis are unavailable. Formula, when shown, counts the defined atoms and ligands with charges as entered.";

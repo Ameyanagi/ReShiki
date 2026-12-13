@@ -259,7 +259,7 @@ impl Prepared {
             async move {
                 let title = match self.kind {
                     Kind::Nmr => "Export predicted NMR shifts".into(),
-                    Kind::Xtb => "Export xTB results".into(),
+                    Kind::Xtb => "Export calculation results".into(),
                     Kind::Ir => "Export IR spectrum".into(),
                     Kind::Uv => "Export UV-Vis spectrum".into(),
                     Kind::Irc => "Export IRC (XYZ)".into(),

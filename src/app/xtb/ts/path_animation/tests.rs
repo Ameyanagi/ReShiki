@@ -6,7 +6,7 @@ use crate::app::xtb::ts::orbital_diagram::tests::{
 use reshiki::graphics::GraphicKind;
 
 fn place(app: &mut App) -> u64 {
-    let _ = app.update(send(Action::Place));
+    let _ = app.update(Action::Place.into());
     let g = app
         .tab
         .doc
@@ -86,18 +86,18 @@ fn playback_ticks_change_only_the_overlay() {
     let id = place(&mut app);
     let doc = app.tab.doc.clone();
     let revision = app.tab.revision;
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     let view = app.path_animation_overlay().expect("playing overlay");
     assert!(view.playing && !view.ink.is_empty());
     let start = view.frame;
     assert_eq!(start, animation(&app, id).ts);
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Tick.into());
     let next = app.path_animation_overlay().unwrap().frame;
     assert_ne!(next, start);
     assert_eq!(app.tab.doc, doc, "ticks never edit the drawing");
     assert_eq!(app.tab.revision, revision);
     // Scrubbing pauses at the chosen frame.
-    let _ = app.update(send(Action::Seek(id, 0)));
+    let _ = app.update(Action::Seek(id, 0).into());
     let view = app.path_animation_overlay().unwrap();
     assert_eq!((view.frame, view.playing), (0, false));
     assert!(app.path_animation_readout(id).0.contains("frame 1 of 3"));
@@ -119,9 +119,9 @@ fn a_default_light_save_reopens_current_and_plays_from_its_own_frames() {
         "the default save is light"
     );
     assert!(app.outdated_figures().is_empty(), "saving is not a change");
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     let start = app.path_animation_overlay().expect("plays").frame;
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Tick.into());
     assert_ne!(app.path_animation_overlay().unwrap().frame, start);
     assert!(app.path_animation_readout(id).1.unwrap().contains("ΔE"));
 }
@@ -130,15 +130,15 @@ fn a_default_light_save_reopens_current_and_plays_from_its_own_frames() {
 fn an_outdated_object_stops_and_does_not_start() {
     let (mut app, _) = shown_app();
     let id = place(&mut app);
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     assert!(app.path_animation_overlay().is_some());
     let before = app.tab.doc.clone();
     let atom = app.tab.doc.reactions[0].reactants[0].atoms[0];
     app.tab.doc.atom_mut(atom).unwrap().charge += 1;
     app.changed(before);
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Tick.into());
     assert!(app.path_animation_overlay().is_none(), "the session ended");
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     assert!(app.path_animation_overlay().is_none());
     assert_eq!(app.status, OUTDATED);
 }
@@ -147,7 +147,7 @@ fn an_outdated_object_stops_and_does_not_start() {
 fn the_live_frame_also_shows_over_the_irc_preview() {
     let (mut app, _) = super::super::tests::irc_profile::finished();
     let id = place(&mut app);
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     // Back to the xTB panel's Path tab, where Animate IRC is.
     app.inspector_tab = crate::app::InspectorTab::Predict;
     let _ = app.update(Message::Xtb(XtbAction::Ts(super::super::Action::PlayIrc)));
@@ -157,7 +157,7 @@ fn the_live_frame_also_shows_over_the_irc_preview() {
         "Animate IRC plays in the Path tab's box, not in the drawing"
     );
     let frame = app.path_animation_overlay().expect("live frame").frame;
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Tick.into());
     assert_ne!(app.path_animation_overlay().unwrap().frame, frame);
 }
 
@@ -166,12 +166,12 @@ fn arrow_keys_step_and_a_minimized_window_holds_the_timer() {
     let (mut app, _) = shown_app();
     let id = place(&mut app);
     let ts = animation(&app, id).ts;
-    let _ = app.update(send(Action::Step(-1)));
+    let _ = app.update(Action::Step(-1).into());
     assert_eq!(app.path_animation_frame(id), Some((ts - 1, false)));
-    let _ = app.update(send(Action::Toggle(id)));
-    let _ = app.update(send(Action::Hidden(true)));
+    let _ = app.update(Action::Toggle(id).into());
+    let _ = app.update(Action::Hidden(true).into());
     assert!(app.path_animation.as_ref().unwrap().hidden);
-    let _ = app.update(send(Action::Hidden(false)));
+    let _ = app.update(Action::Hidden(false).into());
     assert!(!app.path_animation.as_ref().unwrap().hidden);
 }
 
@@ -183,10 +183,7 @@ fn an_orbital_chosen_with_a_cold_cache_is_kept_and_built_on_demand() {
     with_coefficients(&mut d);
     path.orbitals.publish(Arc::new(d));
     let id = place(&mut app);
-    let _ = app.update(send(Action::Edit(
-        id,
-        Edit::Orbital(Some(PathOrbital::Canonical(HOMO))),
-    )));
+    let _ = app.update(Action::Edit(id, Edit::Orbital(Some(PathOrbital::Canonical(HOMO)))).into());
     let a = animation(&app, id);
     let iso = app.tab.xtb.orbitals.appearance().0;
     let key = sample_key(&path.orbitals.get().unwrap(), path, HOMO, a.ts, iso);
@@ -237,11 +234,8 @@ fn a_full_save_keeps_the_still_frames_orbital() {
     with_coefficients(&mut d);
     path.orbitals.publish(Arc::new(d));
     let id = place(&mut app);
-    let _ = app.update(send(Action::Edit(id, Edit::Still(StillFrame::Reactant))));
-    let _ = app.update(send(Action::Edit(
-        id,
-        Edit::Orbital(Some(PathOrbital::Canonical(HOMO))),
-    )));
+    let _ = app.update(Action::Edit(id, Edit::Still(StillFrame::Reactant)).into());
+    let _ = app.update(Action::Edit(id, Edit::Orbital(Some(PathOrbital::Canonical(HOMO)))).into());
     let chosen = animation(&app, id).surface.expect("still orbital");
     app.tab.doc.science.results[0].keep_full = true;
     let json = app.tab.doc.file_json().unwrap();
@@ -285,7 +279,7 @@ fn frames_that_differ_from_the_result_read_outdated() {
     assert!(app.tab.doc.validate().is_ok());
     app.changed(before);
     assert_eq!(app.outdated_figures(), vec![id]);
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     assert!(app.path_animation_overlay().is_none());
 }
 
@@ -320,7 +314,7 @@ fn a_file_with_damaged_frames_opens_with_a_warning_and_does_not_play() {
     app.tab.selected = vec![id];
     let menu = app.path_animation_menu().unwrap();
     assert_eq!((menu[0].0, menu[0].2), ("Play", false));
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     assert!(app.path_animation_overlay().is_none());
     assert_eq!(app.status, NOT_LINKED);
 }
@@ -333,10 +327,7 @@ fn a_repaired_still_offers_and_draws_no_orbital() {
     with_coefficients(&mut d);
     path.orbitals.publish(Arc::new(d));
     let id = place(&mut app);
-    let _ = app.update(send(Action::Edit(
-        id,
-        Edit::Orbital(Some(PathOrbital::Canonical(HOMO))),
-    )));
+    let _ = app.update(Action::Edit(id, Edit::Orbital(Some(PathOrbital::Canonical(HOMO)))).into());
     let placed = animation(&app, id);
     assert!(placed.orbital.is_some() && placed.surface.is_some());
     let mut json: serde_json::Value =
@@ -356,10 +347,7 @@ fn a_repaired_still_offers_and_draws_no_orbital() {
     assert_eq!((a.ts, a.still_index()), (placed.ts, placed.still_index()));
     assert_eq!((a.orbital, a.surface.as_ref()), (None, None));
     assert!(app.path_animation_orbitals(id).is_none(), "no selector");
-    let _ = app.update(send(Action::Edit(
-        id,
-        Edit::Orbital(Some(PathOrbital::Canonical(HOMO))),
-    )));
+    let _ = app.update(Action::Edit(id, Edit::Orbital(Some(PathOrbital::Canonical(HOMO)))).into());
     // With no orbital, the mesh builder has nothing to build for it.
     assert_eq!(animation(&app, id).orbital, None);
 }
@@ -370,10 +358,10 @@ fn turning_and_resetting_the_view_are_undoable_edits() {
     let id = place(&mut app);
     let opening = animation(&app, id).rotation;
     let turned = reshiki::models3d::turn(opening, 40., 10., false);
-    let _ = app.update(send(Action::Edit(id, Edit::View(turned))));
+    let _ = app.update(Action::Edit(id, Edit::View(turned)).into());
     assert_eq!(animation(&app, id).rotation, turned);
     // Reset view turns it to the saddle's broadest side.
-    let _ = app.update(send(Action::Edit(id, Edit::ResetView)));
+    let _ = app.update(Action::Edit(id, Edit::ResetView).into());
     let a = animation(&app, id);
     assert_eq!(a.rotation, opening_view(&a.still_geometry));
     let _ = app.update(Message::Undo);
@@ -385,7 +373,7 @@ fn still_frame_is_what_export_and_save_show() {
     let (mut app, result) = shown_app();
     let id = place(&mut app);
     let path = irc::saved(&result).unwrap();
-    let _ = app.update(send(Action::Edit(id, Edit::Still(StillFrame::Reactant))));
+    let _ = app.update(Action::Edit(id, Edit::Still(StillFrame::Reactant)).into());
     let a = animation(&app, id);
     assert_eq!(a.still, StillFrame::Reactant);
     assert_eq!(
@@ -406,8 +394,8 @@ fn still_frame_is_what_export_and_save_show() {
     assert_eq!(inside, a.still_geometry.frame.numbers.len());
     // A playing frame never reaches export.
     let still = reshiki::export::drawing(&app.tab.doc, "svg").unwrap();
-    let _ = app.update(send(Action::Toggle(id)));
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Toggle(id).into());
+    let _ = app.update(Action::Tick.into());
     assert_eq!(
         reshiki::export::drawing(&app.tab.doc, "svg").unwrap(),
         still
@@ -443,7 +431,7 @@ fn clicking_a_diagram_line_shows_it_on_the_path_animation() {
         animation(&app, id).orbital,
         Some(PathOrbital::Canonical(HOMO))
     );
-    let _ = app.update(send(Action::Edit(id, Edit::Orbital(None))));
+    let _ = app.update(Action::Edit(id, Edit::Orbital(None)).into());
     assert_eq!(animation(&app, id).orbital, None);
 }
 
@@ -486,7 +474,11 @@ async fn manual_path_animation_evidence() {
         still_geometry: still,
         style: Style::default(),
         orbital: None,
+        orbital_label: String::new(),
         surface: None,
+        panels: vec![],
+        include_structure: false,
+        show_labels: true,
         card: true,
         turn: false,
         still_only: false,
@@ -565,6 +557,7 @@ async fn manual_path_animation_evidence() {
             ink: &ink,
             geometry: &frames[frame],
             surface: None,
+            panel_surfaces: &[],
             frame,
             playing: true,
         }),
@@ -629,7 +622,7 @@ fn a_path_and_a_profile_animation_never_play_at_once() {
     };
     play_profile(&mut app);
     assert!(app.profile_animation_overlay().is_some());
-    let _ = app.update(send(Action::Toggle(path)));
+    let _ = app.update(Action::Toggle(path).into());
     assert!(app.path_animation_overlay().is_some());
     assert!(
         app.profile_animation_overlay().is_none(),
@@ -659,5 +652,188 @@ async fn placed_path_play_exposes_the_frame_details_to_assistive_technology() {
     assert_eq!(
         play.value.as_deref(),
         Some(format!("{summary}. {}", detail.unwrap()).as_str())
+    );
+}
+
+#[test]
+fn multi_orbital_view_modes_include_structure_labels_and_export_parity() {
+    use crate::app::gif_export::Motion;
+    let (mut app, result) = app_with_diagram();
+    let path = irc::saved(&result).unwrap();
+    let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
+    with_coefficients(&mut d);
+    path.orbitals.publish(Arc::new(d));
+    let id = place(&mut app);
+    let initial = animation(&app, id);
+    assert!(!initial.is_multi_orbital());
+    assert!(initial.show_labels);
+
+    // Switch to Multi MO: seeds HOMO + LUMO synced panels.
+    let _ = app.update(Action::Edit(id, Edit::ViewMode(ViewMode::Multi)).into());
+    let multi = animation(&app, id);
+    assert!(multi.is_multi_orbital());
+    assert!(multi.panels.len() >= 2, "expected frontier orbitals seeded");
+    assert!(multi.orbital.is_none());
+    assert!(!multi.include_structure);
+    let panel_count = multi.panels.len();
+
+    // Include structure alongside the orbitals.
+    let _ = app.update(Action::Edit(id, Edit::IncludeStructure(true)).into());
+    let with_struct = animation(&app, id);
+    assert!(with_struct.include_structure);
+    assert_eq!(with_struct.cell_count(), panel_count + 1);
+
+    // Export of a placed multi-orbital animation preserves Structure + orbitals + labels.
+    let source = app.placed_export_source(id).expect("multi export source");
+    match &source.motion {
+        Motion::Orbitals(panels) => {
+            assert_eq!(panels.len(), panel_count + 1);
+            assert_eq!(panels[0].label, "Structure");
+            assert!(panels[0].path.animation.orbital.is_none());
+            assert!(panels[1].path.animation.orbital.is_some());
+            assert!(!panels[1].label.is_empty());
+        }
+        _ => panic!("expected Motion::Orbitals for multi-orbital path animation"),
+    }
+
+    // Hide labels and verify export reflects show_labels = false.
+    let _ = app.update(Action::Edit(id, Edit::ShowLabels(false)).into());
+    assert!(!animation(&app, id).show_labels);
+    let source_hidden = app.placed_export_source(id).expect("hidden labels export");
+    if let Motion::Orbitals(panels) = &source_hidden.motion {
+        assert!(panels.iter().all(|p| p.label.is_empty()));
+    } else {
+        panic!("expected Motion::Orbitals");
+    }
+
+    // Switch back to Single MO and then Structure-only.
+    let _ = app.update(Action::Edit(id, Edit::ViewMode(ViewMode::Single)).into());
+    let single = animation(&app, id);
+    assert!(!single.is_multi_orbital());
+    assert!(single.orbital.is_some());
+    assert!(!single.orbital_label.is_empty());
+
+    let _ = app.update(Action::Edit(id, Edit::ViewMode(ViewMode::Structure)).into());
+    let plain = animation(&app, id);
+    assert!(!plain.is_multi_orbital());
+    assert!(plain.orbital.is_none());
+    assert!(!plain.include_structure);
+}
+
+#[test]
+fn copied_stills_share_one_slot_per_mesh_before_the_window_is_capped() {
+    let (_, result) = app_with_diagram();
+    let path = irc::saved(&result).unwrap();
+    let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
+    with_coefficients(&mut d);
+    path.orbitals.publish(Arc::new(d));
+    let plot = super::super::orbital_diagram::Plot::new(path).unwrap();
+    let still = |track, iso| MeshSource {
+        result: result.clone(),
+        plot: plot.clone(),
+        orbitals: vec![PathOrbital::Canonical(track)],
+        iso,
+        still: 1,
+        nearby: vec![],
+    };
+    let sources = [
+        still(HOMO, 0.05),
+        still(HOMO, 0.05),
+        still(HOMO, 0.05),
+        still(HOMO + 1, 0.05),
+        still(HOMO, 0.08),
+        still(HOMO - 1, 0.05),
+    ];
+    let wanted: Vec<_> = mesh_window(&sources, 3)
+        .map(|request| (request.orbital, request.iso))
+        .collect();
+    assert_eq!(
+        wanted,
+        [
+            (PathOrbital::Canonical(HOMO), 0.05),
+            (PathOrbital::Canonical(HOMO + 1), 0.05),
+            (PathOrbital::Canonical(HOMO), 0.08),
+        ]
+    );
+}
+
+#[test]
+fn multi_orbital_prefetch_settles_and_follows_the_scrubbed_frame() {
+    use reshiki::models3d::surface::draw::PATH_LIMIT;
+    use reshiki::qcdata::walsh::MAX_SAMPLES;
+    use std::collections::HashSet;
+
+    let (app, result) = app_with_diagram();
+    let path = irc::saved(&result).unwrap();
+    let mut plot = super::super::orbital_diagram::Plot::new(path).unwrap();
+    // Give every sample a distinct mesh key using the same three test geometries.
+    let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
+    with_coefficients(&mut d);
+    d.frames = d.frames.iter().cycle().take(MAX_SAMPLES).cloned().collect();
+    for (k, frame) in d.frames.iter_mut().enumerate() {
+        frame.basis.as_mut().unwrap().shells[0].exponents_per_bohr2[0] += k as f64;
+    }
+    for track in &mut d.tracks {
+        track.levels.resize(MAX_SAMPLES, track.levels[0]);
+    }
+    plot.diagram = Arc::new(d);
+    let orbitals = [HOMO - 1, HOMO, HOMO + 1].map(PathOrbital::Canonical);
+    let mut sources = [
+        MeshSource {
+            result: result.clone(),
+            plot: plot.clone(),
+            orbitals: vec![PathOrbital::Canonical(0)],
+            iso: 0.05,
+            still: 2,
+            nearby: vec![],
+        },
+        MeshSource {
+            result,
+            plot,
+            orbitals: orbitals.to_vec(),
+            iso: 0.05,
+            still: MAX_SAMPLES / 2,
+            nearby: (0..MAX_SAMPLES).collect(),
+        },
+    ];
+    assert!(MAX_SAMPLES * orbitals.len() > PATH_LIMIT);
+    let window = |sources: &[MeshSource], capacity| {
+        mesh_window(sources, capacity)
+            .map(|request| (request.sample, request.orbital))
+            .collect::<Vec<_>>()
+    };
+    for capacity in [PATH_LIMIT, PATH_LIMIT - MAX_SAMPLES] {
+        let wanted = window(&sources, capacity);
+        assert_eq!(wanted.len(), capacity);
+        assert_eq!(&wanted[..3], &orbitals.map(|o| (0, o)));
+        assert_eq!(wanted[3], (2, PathOrbital::Canonical(0)));
+        assert_eq!(&wanted[4..7], &orbitals.map(|o| (MAX_SAMPLES / 2, o)));
+        let cached: HashSet<_> = wanted.into_iter().collect();
+        assert_eq!(cached.len(), capacity);
+        assert!(
+            window(&sources, capacity)
+                .iter()
+                .all(|key| cached.contains(key))
+        );
+        assert!(!cached.contains(&(MAX_SAMPLES - 1, orbitals[0])));
+    }
+    sources[1].nearby.reverse();
+    assert_eq!(
+        &window(&sources, PATH_LIMIT)[..3],
+        &orbitals.map(|o| (MAX_SAMPLES - 1, o))
+    );
+
+    // A paused session settles, but seeking again must invalidate the idle check.
+    let mut app = app;
+    let id = place(&mut app);
+    let _ = app.update(Action::Seek(id, 0).into());
+    assert_eq!(
+        app.tab.xtb.path_surfaces.placed.as_ref().unwrap().session,
+        Some((id, 0))
+    );
+    let _ = app.update(Action::Seek(id, 2).into());
+    assert_eq!(
+        app.tab.xtb.path_surfaces.placed.as_ref().unwrap().session,
+        Some((id, 2))
     );
 }

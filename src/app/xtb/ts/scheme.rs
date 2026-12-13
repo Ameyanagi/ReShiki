@@ -11,7 +11,7 @@ use crate::app::xtb::level::Level;
 use crate::app::xtb::{self, Page};
 use crate::app::{App, InspectorTab, Message};
 use iced::Task;
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -69,20 +69,21 @@ pub(crate) enum Action {
     Event(Box<run::Event>),
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(xtb::Action::Ts(TsAction::Scheme(action)))
-}
+message_from!(Action, |action| Message::Xtb(xtb::Action::Ts(
+    TsAction::Scheme(action)
+)));
 
 pub(in crate::app) fn open_message() -> Message {
-    send(Action::Open)
+    Action::Open.into()
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    match key {
-        Key::Named(Named::Escape) if modifiers.is_empty() => Some(send(Action::Close)),
-        Key::Named(Named::Enter) if modifiers.command() => Some(send(Action::Run)),
-        _ => None,
-    }
+    crate::app::widgets::standard_modal_key(
+        key,
+        modifiers,
+        Action::Close.into(),
+        Some(Action::Run.into()),
+    )
 }
 
 struct MapReviews {
@@ -109,6 +110,10 @@ pub(in crate::app::xtb) struct State {
     options: Vec<StepOptions>,
     /// The level of the run shown; the sheet runs at the drawing's.
     level: Level,
+    /// The exact MLIP model and weights digest pinned for this scheme run so
+    /// retries never mix energies from a newly starred default model.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
     sheet: bool,
     original: Option<Vec<StepOptions>>,
     reviews: Option<MapReviews>,
@@ -265,6 +270,8 @@ impl App {
             name_requests: vec![],
             refresh_names: false,
             level,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            mlip: None,
             sheet: false,
             original: None,
             reviews: None,
@@ -734,6 +741,8 @@ impl App {
                 name_requests,
                 refresh_names: false,
                 level,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                mlip: None,
                 sheet: true,
                 reviews: None,
                 work: run::State::default(),
@@ -822,6 +831,7 @@ impl App {
                     *flag = !*flag;
                 }
             }
+
             Action::Cancel if state.busy() => {
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 let calculating = state.work.running();
@@ -898,6 +908,26 @@ impl App {
             return Task::none();
         };
         if !state.options.iter().any(|step| step.any()) || retry.is_none() && !state.sheet {
+            return Task::none();
+        }
+        if retry.is_none()
+            && method == reshiki::qcdata::XtbMethod::Mlip
+            && self.appearance.mlip.active_model(None).is_none()
+        {
+            self.status = "Install an ML model in Settings → Calculations first.".into();
+            self.error = true;
+            return Task::none();
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if retry.is_some()
+            && state.level.method == reshiki::qcdata::XtbMethod::Mlip
+            && !state
+                .mlip
+                .as_ref()
+                .is_some_and(|m| std::path::Path::new(&m.weights_path).exists())
+        {
+            self.status = "Scheme ML weights are missing. Reinstall or rerun.".into();
+            self.error = true;
             return Task::none();
         }
         if let Some(index) = retry
@@ -985,13 +1015,53 @@ impl App {
                     }
                 }
             }
-            // A retried step keeps its run's level, so it matches the others.
-            if reviews.retry.is_none() {
+            // A retried step keeps its run's level and MLIP weights identity, so
+            // it never mixes energies with a newly starred default model.
+            let mlip = if reviews.retry.is_none() {
                 state.level = level;
+                let mut open = (state.level.method == reshiki::qcdata::XtbMethod::Mlip)
+                    .then(|| {
+                        self.appearance.mlip.to_worker_open(
+                            None,
+                            reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
+                        )
+                    })
+                    .flatten();
+                if let Some(open) = &mut open
+                    && open.weights_sha256.is_none()
+                {
+                    open.weights_sha256 = reshiki_mlip::file_sha256(&open.weights_path).ok();
+                }
+                state.mlip = open.clone();
+                open
+            } else {
+                state.mlip.clone()
+            };
+            if state.level.method == reshiki::qcdata::XtbMethod::Mlip {
+                let Some(open) = &mlip else {
+                    self.status = if reviews.retry.is_some() {
+                        "Scheme ML model unavailable. Start a new scheme run."
+                    } else {
+                        "Install an ML model in Settings → Calculations first."
+                    }
+                    .into();
+                    self.error = true;
+                    return Task::none();
+                };
+                if !std::path::Path::new(&open.weights_path).exists() {
+                    self.status = "Scheme ML weights are missing. Reinstall or rerun.".into();
+                    self.error = true;
+                    return Task::none();
+                }
             }
-            state
-                .work
-                .seed(&self.tab.doc, &state.plan, state.level, &effective);
+            let mlip_identity = mlip.as_ref().map(run::MlipIdentity::from_open);
+            state.work.seed(
+                &self.tab.doc,
+                &state.plan,
+                state.level,
+                mlip_identity.as_ref(),
+                &effective,
+            );
             let events = state.work.start(
                 (&state.plan, &self.tab.doc),
                 &effective,
@@ -999,6 +1069,7 @@ impl App {
                 reviews.inputs,
                 self.xtb.settings.threads(),
                 reviews.retry,
+                mlip,
             );
             let palette = &mut self.tab.xtb.palette;
             palette.open = true;
@@ -1012,7 +1083,7 @@ impl App {
             .into();
             self.xtb_reveal_results_dock();
             self.error = false;
-            return Task::run(events, |event| send(Action::Event(Box::new(event))));
+            return Task::run(events, |event| Action::Event(Box::new(event)).into());
         }
         state.reviews = None;
         Task::none()
@@ -1096,7 +1167,7 @@ impl App {
             return self.xtb_scheme_action(Action::Cancel);
         };
         *entry = input;
-        Task::done(send(Action::Next(reviews.id)))
+        Task::done(Action::Next(reviews.id).into())
     }
 }
 

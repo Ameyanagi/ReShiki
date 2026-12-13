@@ -146,6 +146,23 @@ impl MoleculeCanvas<'_> {
                 "Drag to rotate · Shift-drag to roll · Double-click to reset".into(),
                 true,
             ));
+        } else if let (Some(Gesture::TurnMo(turn)), Some(p)) = (&state.gesture, state.cursor) {
+            let point = Point::new(p.x - bounds.x, p.y - bounds.y);
+            let rotation = turn.rotation_at(point, state.modifiers.shift());
+            if let Some(g) = preview
+                .to_mut()
+                .graphics
+                .iter_mut()
+                .find(|g| g.id == turn.id)
+                && let Some(mo) = g.mo.as_deref_mut()
+            {
+                mo.rotation = Some(rotation);
+                mo.turning = true;
+            }
+            *template_notice = Some((
+                "Drag to rotate orbitals · Shift-drag to roll · Double-click to reset".into(),
+                true,
+            ));
         } else if state.gesture.is_none()
             && self.tool.selects()
             && state.cursor.is_some_and(|p| bounds.contains(p))

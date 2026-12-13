@@ -10,8 +10,8 @@ use reshiki_qcdata::{XtbMethod, vibrational::rotational_symmetry_number};
 use reshiki_xtb_worker::{
     client::{Cancel, Error, Limits, Session},
     protocol::{
-        self, Compute, Computed, Conventions, Engine, ErrorKind, HessianRequest, Method, Open,
-        OrbitalOutput, ScfSettings, Solvent, Units,
+        self, Compute, Computed, Conventions, Engine, ErrorKind, Hello, HessianRequest, Method,
+        Open, OrbitalOutput, ScfSettings, Solvent, Units,
     },
 };
 use std::{
@@ -46,6 +46,8 @@ pub struct Job {
     /// GFN-FF only: the geometry (Å) its topology comes from, when it is not
     /// `positions` (a conformer search keeps one topology for every start).
     pub topology: Option<Vec<[f64; 3]>>,
+    /// ML Potential only: checkpoint path, model provenance, compute device & optional xTB electronic properties.
+    pub mlip: Option<protocol::MlipOpen>,
     pub max_steps: Option<usize>,
     /// Override the final electronic properties, which otherwise follow the method.
     pub properties: Option<Properties>,
@@ -57,6 +59,7 @@ pub fn worker_method(method: XtbMethod) -> Method {
         XtbMethod::Gfn2Xtb => Method::Gfn2,
         XtbMethod::GfnFf => Method::Gfnff,
         XtbMethod::GXtb => Method::Gxtb,
+        XtbMethod::Mlip => Method::Mlip,
     }
 }
 
@@ -114,18 +117,94 @@ impl From<&Computed> for Evaluation {
     }
 }
 
+/// Opens `open` on `session`. An odd core (GFN2 keeps Ce's 4f electron)
+/// gives the valence electrons the other parity from the molecule's full
+/// count, so the worker refuses `open.uhf`: the nearest valence spin, one
+/// fewer unpaired or 1 for 0, then opens on a fresh worker. Over an even core
+/// the first refusal stands, and the session is spent. The caller warns with
+/// the returned core electrons and spin.
+pub fn open_valence(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    open: &mut Open,
+    cancel: &Cancel,
+) -> Result<protocol::Opened, Error> {
+    match session.open(open, cancel) {
+        Err(Error::Engine {
+            kind: ErrorKind::Input,
+            message,
+        }) if message.contains("same parity as the valence electron count") => {
+            let asked = open.uhf;
+            open.uhf = asked.map(|uhf| uhf.checked_sub(1).unwrap_or(1));
+            (*session, _) = Session::start(executable, limits, cancel)?;
+            let opened = session.open(open, cancel)?;
+            // Only an odd core splits the parities; an even one means the
+            // spin asked for was wrong, and stays refused.
+            if opened.core_electrons.iter().sum::<u32>() % 2 == 0 {
+                open.uhf = asked;
+                return Err(Error::Engine {
+                    kind: ErrorKind::Input,
+                    message,
+                });
+            }
+            Ok(opened)
+        }
+        opened => opened,
+    }
+}
+
 pub fn run(
     executable: &Path,
     job: Job,
     cancel: &Cancel,
-    mut on_event: impl FnMut(Event),
+    on_event: impl FnMut(Event),
 ) -> Result<Report, Failure> {
+    run_with_spin(executable, job, cancel, on_event).map(|(report, _)| report)
+}
+
+/// [`run`], with [`crate::method::valence_spin_warning`] for the spin the worker ran at.
+///
+/// ML Potential jobs run on a process-wide warm worker when it is free, so the
+/// second and later jobs skip the worker start and the checkpoint load.
+pub fn run_with_spin(
+    executable: &Path,
+    job: Job,
+    cancel: &Cancel,
+    mut on_event: impl FnMut(Event),
+) -> Result<(Report, Option<String>), Failure> {
+    let job = if job.method == Method::Mlip {
+        match crate::warm::run_hosted(executable, job, cancel, &mut on_event) {
+            Ok(outcome) => return outcome,
+            Err(job) => *job,
+        }
+    } else {
+        job
+    };
     let limits = Limits::default();
     let (mut session, hello) =
         Session::start(executable, limits, cancel).map_err(worker_failure)?;
-    let engine = hello
-        .engine
-        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+    let outcome = run_on(
+        executable,
+        limits,
+        &mut session,
+        &hello,
+        job,
+        cancel,
+        &mut on_event,
+    )?;
+    // The result is complete; a worker that fails to exit cleanly is reaped.
+    let _ = session.close(cancel);
+    Ok(outcome)
+}
+
+fn open_job(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    job: &Job,
+    cancel: &Cancel,
+) -> Result<(Open, Option<String>), Failure> {
     let solvent = job.solvent.clone().map(|mut solvent| {
         solvent.correction = crate::method::solvent_correction(job.method.xtb_method());
         solvent
@@ -144,37 +223,68 @@ pub fn run(
             reference_positions: Some(positions),
             fragment_charges: None,
         }),
+        mlip: job.mlip.clone(),
         threads: job.threads,
         heap_bytes: limits.heap_bytes,
     };
-    match session.open(&open, cancel) {
-        Ok(_) => {}
-        Err(Error::Engine {
-            kind: ErrorKind::Input,
-            message,
-        }) if message.contains("same parity as the valence electron count") => {
-            drop(session);
-            let probe = || {
-                let (mut session, _) = Session::start(executable, limits, cancel)?;
-                let opened = session.open(&Open { uhf: None, ..open }, cancel)?;
-                session.close(cancel)?;
-                Ok::<_, Error>(opened.uhf)
-            };
-            let reason = match probe() {
-                Ok(valence) if valence % 2 != job.uhf % 2 => Failure::Spin { valence },
-                _ => Failure::Other(message.clone()),
-            };
-            return Err(with_worker_error(
-                Error::Engine {
-                    kind: ErrorKind::Input,
-                    message,
-                },
-                reason,
-            ));
-        }
-        Err(error) => return Err(worker_failure(error)),
-    }
+    let mut open = open;
+    let opened =
+        open_valence(executable, limits, session, &mut open, cancel).map_err(worker_failure)?;
+    let spin_warning = crate::method::valence_spin_warning(
+        job.method.xtb_method(),
+        &open.numbers,
+        &opened.core_electrons,
+        opened.uhf,
+    );
 
+    Ok((open, spin_warning))
+}
+
+/// One open molecule and model for the entire dynamics trajectory, retaining
+/// the same valence spin, solvent, GFN-FF topology and worker error handling
+/// as an ordinary optimization.
+pub(crate) fn with_potential<T>(
+    executable: &Path,
+    job: &Job,
+    cancel: &Cancel,
+    sample: impl FnOnce(&mut dyn Potential) -> Result<T, EvalError>,
+) -> Result<(T, Option<String>), Failure> {
+    let limits = Limits::default();
+    let (mut session, _) = Session::start(executable, limits, cancel).map_err(worker_failure)?;
+    let (_, warning) = open_job(executable, limits, &mut session, job, cancel)?;
+    let mut potential = Xtb {
+        session: &mut session,
+        cancel,
+        evaluations: &mut Vec::new(),
+        failure: None,
+    };
+    let result = sample(&mut potential).map_err(|error| {
+        potential.failure.unwrap_or_else(|| match error {
+            EvalError::Cancelled => canceled(),
+            EvalError::Failed(message) => Failure::Other(message),
+            EvalError::Scf(message) => Failure::Scf(message),
+        })
+    })?;
+    let _ = session.close(cancel);
+    Ok((result, warning))
+}
+
+/// Runs `job` on an started worker `session`, opening the job's molecule. The
+/// session stays open for the caller to close or reuse.
+pub(crate) fn run_on(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    hello: &Hello,
+    job: Job,
+    cancel: &Cancel,
+    on_event: &mut impl FnMut(Event),
+) -> Result<(Report, Option<String>), Failure> {
+    let engine = hello
+        .engine
+        .clone()
+        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+    let (open, spin_warning) = open_job(executable, limits, session, &job, cancel)?;
     let mut path = Vec::new();
     let mut evaluations = Vec::new();
     let outcome = if job.optimize {
@@ -182,7 +292,7 @@ pub fn run(
         let positions: Vec<_> = xyz.iter().map(|x| x / ANGSTROM_PER_BOHR).collect();
         let options = options(&job);
         let mut xtb = Xtb {
-            session: &mut session,
+            session,
             cancel,
             evaluations: &mut evaluations,
             failure: None,
@@ -229,8 +339,6 @@ pub fn run(
     let computed = session
         .compute(&final_request, cancel)
         .map_err(worker_failure)?;
-    // The result is complete; a worker that fails to exit cleanly is reaped.
-    let _ = session.close(cancel);
     evaluations.push(Evaluation::from(&computed));
     let energy = computed.energy;
     let positions = final_xyz.map_or_else(|| open.positions, angstroms);
@@ -245,7 +353,7 @@ pub fn run(
         Some(last) => *last = energy,
         None => energies.push(energy),
     }
-    Ok(Report {
+    let report = Report {
         engine,
         computed,
         energy,
@@ -256,7 +364,8 @@ pub fn run(
         energies,
         path,
         evaluations,
-    })
+    };
+    Ok((report, spin_warning))
 }
 
 /// Keep optimizer provenance in the existing saved method text.
@@ -298,10 +407,15 @@ fn options(job: &Job) -> Options {
 
 fn final_request(job: &Job, positions: Option<&[f64]>) -> Compute {
     let capabilities = job.method.xtb_method().capabilities();
+    let hybrid_electronic = job
+        .mlip
+        .as_ref()
+        .and_then(|m| m.electronic_properties)
+        .is_some();
     let properties = job.properties.clone().unwrap_or_else(|| Properties {
         gradient: positions.is_some(),
-        bond_orders: capabilities.bond_orders,
-        orbitals: if capabilities.orbitals {
+        bond_orders: capabilities.bond_orders || hybrid_electronic,
+        orbitals: if capabilities.orbitals || hybrid_electronic {
             OrbitalOutput::Levels
         } else {
             OrbitalOutput::None
@@ -410,7 +524,7 @@ fn with_worker_error(error: Error, reason: Failure) -> Failure {
     }
 }
 
-fn worker_failure(error: Error) -> Failure {
+pub(crate) fn worker_failure(error: Error) -> Failure {
     let reason = worker_failure_reason(&error);
     with_worker_error(error, reason)
 }
@@ -557,6 +671,7 @@ mod tests {
             max_steps: None,
             properties: None,
             thermo: Default::default(),
+            mlip: None,
         }
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "reshiki"
-version = "0.17.1"
+version = "0.18.0"
 edition = "2024"
 default-run = "reshiki"
 # The [[test]] targets below list every integration test binary.
@@ -20,8 +20,10 @@ rdkit-reference = [
 ]
 # Opt-in state observation for disposable compositor integration tests.
 wayland-qa = ["reshiki-linux/wayland-qa"]
-# Off by default. Native desktop releases enable it. Library crates never enable it.
-xtb = ["reshiki-xtb-worker/engine"]
+# Off by default. Native desktop releases enable it (includes both xTB and MLIP). Library crates never enable it.
+xtb = ["reshiki-xtb-worker/engine", "reshiki-xtb-worker/mlip"]
+# Machine learning interatomic potentials (OrbMol / Orb-v3, zero bundled weights).
+mlip = ["reshiki-xtb-worker/mlip"]
 test-fixtures = ["reshiki-xtb-jobs/test-fixtures"]
 # Developer-only: `reshiki --conformer-bench` times the app's conformer search (docs/benchmarks/xtb-timings.md).
 conformer-bench = ["xtb"]
@@ -48,6 +50,7 @@ members = [
   "crates/python",
   "crates/xtb-worker",
   "crates/xtb-jobs",
+  "crates/mlip",
 ]
 default-members = [
   ".",
@@ -60,7 +63,7 @@ default-members = [
 
 # Public language packages follow the application release version.
 [workspace.package]
-version = "0.17.1"
+version = "0.18.0"
 
 [workspace.dependencies]
 # Pin axtb only here. The dependency audit checks the recorded copies.
@@ -179,6 +182,7 @@ gif = "0.14.2"
 reshiki-process = { path = "native/process" }
 reshiki-agent = { path = "crates/agent" }
 reshiki-mcp = { path = "crates/mcp" }
+reshiki-mlip = { path = "crates/mlip" }
 reshiki-xtb-worker = { path = "crates/xtb-worker" }
 tokio = { version = "1", features = [
   "process",
@@ -283,11 +287,8 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# Published builds only (scripts/build_release.py): the whole program as one
-# optimized unit. It makes a smaller executable and a much slower build, so
-# tests and local runs keep the release profile. release.yml uses thin LTO on
-# macOS and no LTO across crates (lto = false) with 16 codegen units on Linux
-# and Windows x64, whose runners have less memory than the fat-LTO link needs.
+# The packaging profile keeps symbols separate from local builds. CI uses
+# parallel codegen and no cross-crate LTO on all six targets.
 [profile.dist]
 inherits = "release"
 lto = "fat"
@@ -422,7 +423,7 @@ window_clipboard = { path = "vendor/window_clipboard" }
 
 # Every other file under tests/ is a module of `it`. release.yml builds
 # agent_api_windows_pipes alone in the release profile, metafile_worker has its
-# own main and picture_memory its own global allocator.
+# own main, picture_memory its own global allocator, and xtb_packaged needs xtb.
 [[test]]
 name = "it"
 path = "tests/it.rs"

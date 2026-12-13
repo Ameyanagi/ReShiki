@@ -78,7 +78,7 @@ async fn drain(app: &mut App, task: Task<Message>) {
 }
 
 async fn act(app: &mut App, action: Action) {
-    let task = app.update(send(action));
+    let task = app.update(action.into());
     tokio::time::timeout(std::time::Duration::from_secs(600), drain(app, task))
         .await
         .expect("the pictures are built in time");
@@ -333,7 +333,7 @@ async fn pictures_are_built_off_the_ui_thread_and_kept_per_orbital() {
     assert_eq!(pictures.picture_count(), 4);
 
     // Another state needs only HOMO and LUMO, which are kept: nothing is built.
-    let task = app.update(send(Action::Select(1)));
+    let task = app.update(Action::Select(1).into());
     assert_eq!(app.tab.xtb.uv_vis.pictures.building(), None);
     drain(&mut app, task).await;
     assert_eq!(app.tab.xtb.uv_vis.pictures.picture_count(), 4);
@@ -436,7 +436,7 @@ async fn the_model_follows_a_new_isovalue_and_replies_go_to_their_drawing() {
         Action::Surface("k".into(), Err("x".into())),
         Action::Drawn(Err("x".into())),
     ] {
-        assert_eq!(async_result(&send(action)), Some(Owner::Document));
+        assert_eq!(async_result(&action.into()), Some(Owner::Document));
     }
 }
 
@@ -740,7 +740,7 @@ async fn a_stick_click_scrolls_its_row_into_view_however_rows_wrap() {
     app.xtb.page = crate::app::xtb::Page::Xtb;
     app.resize_inspector(260.);
     for target in [10, 12, 14, 17] {
-        let task = app.update(send(Action::Pick(target)));
+        let task = app.update(Action::Pick(target).into());
         let controls = operated(&app, task, size).await;
         let id = format!("xtb-uv-state-{target}");
         let (_, visible, bounds) = controls

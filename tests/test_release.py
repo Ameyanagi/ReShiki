@@ -491,7 +491,7 @@ class ReleaseTests(unittest.TestCase):
         # The app recovers from panics with catch_unwind, so panics must unwind.
         self.assertNotIn("panic", profile)
 
-    def test_published_builds_use_one_optimized_unit_and_the_release_symbol_settings(self):
+    def test_published_builds_use_target_codegen_and_release_symbol_settings(self):
         root = Path(__file__).resolve().parents[1]
         manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
         self.assertEqual(
@@ -510,18 +510,16 @@ class ReleaseTests(unittest.TestCase):
             "${{ startsWith(matrix.artifact, 'macos') && 'symbols' || 'none' }}",
             "CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: "
             "${{ startsWith(matrix.artifact, 'linux') && 'off' || 'packed' }}",
-            # A fat-LTO link needs more memory than the macOS, Linux and
-            # Windows x64 runners have. Linux and Windows x64 build without LTO
-            # across crates, with the release profile's 16 codegen units;
-            # "false" is a non-empty string, so the expression yields it. Only
-            # Windows arm64 keeps fat LTO.
-            "CARGO_PROFILE_DIST_LTO: ${{ startsWith(matrix.artifact, 'macos') && 'thin' || "
-            "matrix.artifact == 'windows-arm64' && 'fat' || 'false' }}",
-            "CARGO_PROFILE_DIST_CODEGEN_UNITS: "
-            "${{ startsWith(matrix.artifact, 'linux') && '16' || "
-            "matrix.artifact == 'windows-x64' && '16' || '1' }}",
         ):
             self.assertEqual(workflow.count(setting), 1, setting)
+        checks = (root / ".github/workflows/checks.yml").read_text(encoding="utf-8")
+        windows = checks.split("  xtb-windows-packages:", 1)[1].split("    steps:", 1)[0]
+        for setting in (
+            'CARGO_PROFILE_DIST_LTO: "false"',
+            'CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"',
+        ):
+            self.assertEqual(workflow.count(setting), 1, setting)
+            self.assertIn(setting, windows)
         for path in (
             "target/${{ matrix.target }}/dist/reshiki.dSYM",
             "target/${{ matrix.target }}/dist/reshiki.pdb",
@@ -696,7 +694,7 @@ while data := sys.stdin.buffer.read(header.size):
     with open(config["requests"], "a") as stream:
         stream.write(json.dumps(request) + "\n")
     response = json.dumps({"id": request["id"], "ok": config["replies"][request["op"]]}).encode()
-    sys.stdout.buffer.write(header.pack(b"RSHXTBWK", 2, 0, len(response)) + response)
+    sys.stdout.buffer.write(header.pack(b"RSHXTBWK", 3, 0, len(response)) + response)
     sys.stdout.buffer.flush()
     if request["op"] == "close":
         break
@@ -708,7 +706,7 @@ while data := sys.stdin.buffer.read(header.size):
 
         return {
             "hello": {
-                "protocol": 2,
+                "protocol": 3,
                 "engine": {"name": "axtb", "version": "0.2.0", "rev": AXTB_REV},
                 "methods": ["gfn2"],
             },
@@ -817,7 +815,7 @@ while data := sys.stdin.buffer.read(header.size):
         replies["hello"].update(engine=None, methods=[])
         requests, summary = self.verify_fixture(replies=replies, included=False)
         self.assertEqual([request["op"] for request in requests], ["hello"])
-        self.assertEqual(summary, "xTB worker protocol 2 verified with no engine.\n")
+        self.assertEqual(summary, "xTB worker protocol 3 verified with no engine.\n")
 
     def test_worker_ignores_external_lapack_overrides_and_preserves_other_environment(self):
         environment = {
@@ -865,12 +863,12 @@ while data := sys.stdin.buffer.read(header.size):
     def test_timeout_keeps_reader_from_reaping_during_group_signal(self):
         import build_release
 
-        body = json.dumps(dict(id=1, ok=dict(protocol=2, engine=None, methods=[]))).encode()
+        body = json.dumps(dict(id=1, ok=dict(protocol=3, engine=None, methods=[]))).encode()
         process = SimpleNamespace(
             pid=12345,
             returncode=None,
             stdin=io.BytesIO(),
-            stdout=io.BytesIO(build_release.XTB_HEADER.pack(b"RSHXTBWK", 2, 0, len(body)) + body),
+            stdout=io.BytesIO(build_release.XTB_HEADER.pack(b"RSHXTBWK", 3, 0, len(body)) + body),
         )
         exit_requested = threading.Event()
         reader_waiting = threading.Event()

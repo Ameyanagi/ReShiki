@@ -100,7 +100,7 @@ fn ignored_conditions_keep_the_catalyst_and_the_hydrogen_addition() {
         doc.annotations[0].text = text.into();
         assert_eq!(
             species::ignored(&doc, &doc.reactions[0], Some(1)).unwrap(),
-            format!("Balanced by adding H₂\nNot calculated: {catalyst}")
+            format!("Balanced by adding H₂\nTreated as conditions, not calculated: {catalyst}")
         );
     }
 }

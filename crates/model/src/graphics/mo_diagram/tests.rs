@@ -369,44 +369,32 @@ fn assert_crowded_degenerate_arrows(mode: MoLayout) {
         let (parts, _) = layout.ink(&graphic, &mo);
         for c in &layout.columns {
             let group = c.groups.iter().find(|g| g.levels == (1..=2)).unwrap();
-            assert!(group.above.min(group.below) * 0.35 < em * 0.12);
-            let label_right = layout
-                .labels
-                .iter()
-                .filter(|l| {
-                    l.orbital
-                        .is_some_and(|(col, i)| col == c.index && group.levels.contains(&i))
-                })
-                .map(|label| layout.world(&graphic, label.left).x + label.width)
-                .max_by(f32::total_cmp)
-                .unwrap();
-            let row = layout.world(&graphic, Point::new(c.left, group.label_y));
-            let column_right = layout
-                .world(
-                    &graphic,
-                    Point::new(c.left + c.bar_space + c.label_space + em * 2.4, 0.),
-                )
-                .x;
-            let mut shafts: Vec<_> = parts
-                .iter()
-                .map(|(_, part)| part)
-                .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
-                .filter_map(|p| match p.commands.as_slice() {
-                    [PathCommand::Move(tail), PathCommand::Line(tip)]
-                        if tail.x == tip.x
-                            && label_right < tail.x
-                            && tail.x < column_right
-                            && ((tail.y + tip.y) / 2. - row.y).abs() < 0.001 =>
-                    {
-                        assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
-                        Some((tail.x, tip.y > tail.y))
-                    }
-                    _ => None,
-                })
-                .collect();
-            shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
-            assert!(shafts.windows(2).all(|s| s[1].0 - s[0].0 > em * 0.25));
-            let directions: Vec<_> = shafts.into_iter().map(|(_, down)| down).collect();
+            let mut directions = vec![];
+            for (index, left, right) in c.bars(group, em) {
+                let bar_lo = layout.world(&graphic, Point::new(left, group.bar_y(index)));
+                let bar_hi = layout.world(&graphic, Point::new(right, group.bar_y(index)));
+                let mut shafts: Vec<_> = parts
+                    .iter()
+                    .filter(|(level, _)| *level == Some((c.index, index)))
+                    .map(|(_, part)| part)
+                    .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.78)
+                    .filter_map(|p| match p.commands.as_slice() {
+                        [PathCommand::Move(tail), PathCommand::Line(tip)]
+                            if tail.x == tip.x
+                                && bar_lo.x < tail.x
+                                && tail.x < bar_hi.x
+                                && tail.y.min(tip.y) < bar_lo.y
+                                && tail.y.max(tip.y) > bar_lo.y =>
+                        {
+                            assert!((tail.y - tip.y).abs() >= em * 0.25);
+                            Some((tail.x, tip.y > tail.y))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                directions.extend(shafts.into_iter().map(|(_, down)| down));
+            }
             let expected = if layout.closed {
                 vec![false, true, false, true]
             } else {
@@ -513,7 +501,7 @@ fn aligned_gap_label_uses_the_open_space_between_frontier_bars() {
 }
 
 #[test]
-fn grouped_arrows_stay_full_height_at_the_edge_of_a_cluster() {
+fn grouped_arrows_stay_above_bar_in_a_cluster() {
     let mut mo = MoDiagram::new(
         1,
         "crowded-cluster".into(),
@@ -530,41 +518,38 @@ fn grouped_arrows_stay_full_height_at_the_edge_of_a_cluster() {
     let em = layout.font.size();
     let column = &layout.columns[0];
     let group = column.groups.iter().find(|g| g.levels == (2..=2)).unwrap();
-    let row = group.cluster_label_y.unwrap();
-    assert!(group.arrow_half(em) < em * 0.12);
-    let label = layout
-        .labels
-        .iter()
-        .find(|label| label.orbital == Some((0, 2)))
-        .unwrap();
+    assert!(group.cluster_label_y.is_some());
+    let (_, left, right) = column.bars(group, em).next().unwrap();
     let graphic = placed(mo.clone(), &style::DEFAULT);
     let (parts, _) = layout.ink(&graphic, &mo);
-    let left = layout.world(&graphic, label.left).x + label.width;
-    let right = left + em;
-    let y = layout.world(&graphic, Point::new(0., row)).y;
-    let shafts: Vec<_> = parts
+    let bar_lo = layout.world(&graphic, Point::new(left, group.bar_y(2)));
+    let bar_hi = layout.world(&graphic, Point::new(right, group.bar_y(2)));
+    let mut shafts: Vec<_> = parts
         .iter()
         .filter(|(level, _)| *level == Some((0, 2)))
         .map(|(_, part)| part)
-        .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
+        .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.78)
         .filter_map(|p| match p.commands.as_slice() {
             [PathCommand::Move(tail), PathCommand::Line(tip)]
                 if tail.x == tip.x
-                    && left < tail.x
-                    && tail.x < right
-                    && ((tail.y + tip.y) / 2. - y).abs() < 0.001 =>
+                    && bar_lo.x < tail.x
+                    && tail.x < bar_hi.x
+                    && tail.y.min(tip.y) < bar_lo.y
+                    && tail.y.max(tip.y) > bar_lo.y =>
             {
-                assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
-                Some(tip.y > tail.y)
+                assert!((tail.y - tip.y).abs() >= em * 0.25);
+                Some((tail.x, tip.y > tail.y))
             }
             _ => None,
         })
         .collect();
-    assert_eq!(shafts, [false, true]);
+    shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let directions: Vec<_> = shafts.into_iter().map(|(_, down)| down).collect();
+    assert_eq!(directions, [false, true]);
 }
 
 #[test]
-fn frontier_labels_keep_arrows_and_a_short_leader_for_a_hidden_group() {
+fn frontier_labels_keep_arrows_above_bars_for_a_hidden_group() {
     let mut mo = MoDiagram::new(
         1,
         "hidden-degenerate".into(),
@@ -582,43 +567,36 @@ fn frontier_labels_keep_arrows_and_a_short_leader_for_a_hidden_group() {
     let c = &layout.columns[0];
     let group = c.groups.iter().find(|g| g.levels == (1..=2)).unwrap();
     assert!(group.labels.is_empty());
-    assert!(group.arrow_half(em) < em * 0.12);
-    let (_, _, anchor) = layout
-        .side_electrons
-        .iter()
-        .find(|&&(column, index, _)| (column, index) == (0, 1))
-        .copied()
-        .unwrap();
-    assert!(
-        layout
-            .label_leaders
-            .iter()
-            .zip(&layout.leader_levels)
-            .any(|(leader, &level)| level == (0, 2)
-                && leader.last().is_some_and(|end| {
-                    end.y == anchor.y && ((anchor.x - end.x) / em - 0.30).abs() < 0.001
-                }))
-    );
     let graphic = placed(mo.clone(), &style::DEFAULT);
     let (parts, _) = layout.ink(&graphic, &mo);
-    let anchor = layout.world(&graphic, anchor);
-    let shafts: Vec<_> = parts
-        .iter()
-        .filter(|(_, p)| p.style.width_pt == graphic.style.width_pt * 0.75)
-        .filter_map(|(level, p)| match p.commands.as_slice() {
-            [PathCommand::Move(tail), PathCommand::Line(tip)]
-                if tail.x == tip.x
-                    && (anchor.x - em * 0.2..anchor.x + em * 0.82).contains(&tail.x)
-                    && ((tail.y + tip.y) / 2. - anchor.y).abs() < 0.001 =>
-            {
-                assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
-                Some((level.unwrap(), tip.y > tail.y))
-            }
-            _ => None,
-        })
-        .collect();
+    let mut found = vec![];
+    for (index, left, right) in c.bars(group, em) {
+        let bar_lo = layout.world(&graphic, Point::new(left, group.bar_y(index)));
+        let bar_hi = layout.world(&graphic, Point::new(right, group.bar_y(index)));
+        let mut shafts: Vec<_> = parts
+            .iter()
+            .filter(|(level, _)| *level == Some((0, index)))
+            .map(|(_, part)| part)
+            .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.78)
+            .filter_map(|p| match p.commands.as_slice() {
+                [PathCommand::Move(tail), PathCommand::Line(tip)]
+                    if tail.x == tip.x
+                        && bar_lo.x < tail.x
+                        && tail.x < bar_hi.x
+                        && tail.y.min(tip.y) < bar_lo.y
+                        && tail.y.max(tip.y) > bar_lo.y =>
+                {
+                    assert!((tail.y - tip.y).abs() >= em * 0.25);
+                    Some((tail.x, (0_u8, index), tip.y > tail.y))
+                }
+                _ => None,
+            })
+            .collect();
+        shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.extend(shafts.into_iter().map(|(_, lvl, down)| (lvl, down)));
+    }
     assert_eq!(
-        shafts,
+        found,
         [
             ((0, 1), false),
             ((0, 1), true),
@@ -1515,17 +1493,12 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
             let heads: Vec<_> = parts
                 .iter()
                 .filter_map(|part| match part.commands.as_slice() {
-                    [
-                        PathCommand::Move(a),
-                        PathCommand::Line(tip),
-                        PathCommand::Line(b),
-                    ] => {
-                        let (a, tip, b) = (local(*a), local(*tip), local(*b));
-                        ((a.y - b.y).abs() < 1e-3
-                            && (a.y - tip.y).abs() > 1e-3
-                            && a.x < tip.x
-                            && tip.x < b.x)
-                            .then_some((a, tip, b))
+                    [PathCommand::Move(barb), PathCommand::Line(tip)] => {
+                        let (barb, tip) = (local(*barb), local(*tip));
+                        ((barb.x - tip.x).abs() > 1e-3
+                            && (barb.y - tip.y).abs() > 1e-3
+                            && bars.iter().any(|(l, r)| tip.x > l.x && tip.x < r.x))
+                        .then_some((barb, tip))
                     }
                     _ => None,
                 })
@@ -1567,7 +1540,7 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                         assert_eq!(
                             heads
                                 .iter()
-                                .filter(|(_, tip, _)| on.iter().any(|(_, end)| same(*tip, *end)))
+                                .filter(|(_, tip)| on.iter().any(|(_, end)| same(*tip, *end)))
                                 .count(),
                             expected,
                             "{context}: heads on this bar"
@@ -1584,7 +1557,7 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                             } else {
                                 c.index == 1
                             };
-                            // Local screen y grows downward: ↑ has its tip above its tail.
+                            // Local screen y grows downward: ↿ has its tip above its tail.
                             assert_eq!(tip.y > tail.y, down, "{context}: arrow direction");
                             if expected == 1 {
                                 assert!(
@@ -1596,25 +1569,20 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                             }
                             let attached: Vec<_> = heads
                                 .iter()
-                                .filter(|(_, head_tip, _)| same(*head_tip, *tip))
+                                .filter(|(_, head_tip)| same(*head_tip, *tip))
                                 .collect();
-                            assert_eq!(attached.len(), 1, "{context}: one head at each shaft tip");
-                            let (a, _, b) = attached[0];
+                            assert_eq!(attached.len(), 1, "{context}: one barb at each shaft tip");
+                            let (barb, _) = attached[0];
                             assert!(
-                                left < a.x && a.x < tip.x && tip.x < b.x && b.x < right,
-                                "{context}: head flanks its shaft inside the bar"
+                                left < barb.x && barb.x < right,
+                                "{context}: barb stays inside the bar"
                             );
-                            assert!((a.y - b.y).abs() < 1e-3, "{context}: level head wings");
+                            // Up-spin harpoon barb points left; down-spin barb points right.
+                            assert_eq!(barb.x > tip.x, down, "{context}: outward harpoon barb");
                             assert!(
-                                ((a.x + b.x) / 2. - tip.x).abs() < 1e-3,
-                                "{context}: symmetric head"
+                                barb.y > tail.y.min(tip.y) && barb.y < tail.y.max(tip.y),
+                                "{context}: barb points back along the shaft"
                             );
-                            for wing in [a, b] {
-                                assert!(
-                                    wing.y > tail.y.min(tip.y) && wing.y < tail.y.max(tip.y),
-                                    "{context}: head wings point back along the shaft"
-                                );
-                            }
                         }
                         if let [(up_tail, _), (down_tail, _)] = on.as_slice() {
                             assert!(
@@ -2398,4 +2366,173 @@ fn svg_marks_each_level_with_the_orbital_a_viewer_shows() {
     );
     assert!(svg.contains("aria-label=\"α HOMO, \u{2212}9.01 eV\""));
     assert!(svg.contains("data-label=\"α HOMO\" data-energy-ev=\"-9.01\" data-occupation=\"1\""));
+}
+
+#[test]
+fn mo_diagram_rotation_overrides_model_rotation_and_hits_pictures() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::new(0., 0.));
+    let b = doc.add_atom("C", Point::new(30., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    let model = models3d::Model3d::new(
+        &doc,
+        vec![
+            models3d::Placed {
+                id: a,
+                xyz: [-0.7, 0., 0.],
+            },
+            models3d::Placed {
+                id: b,
+                xyz: [0.7, 0., 0.],
+            },
+        ],
+        vec![],
+        models3d::ForceField::Mmff94s,
+    );
+    doc.models.push(model);
+    let mut mo = benzene();
+    mo.molecule = Some(a);
+    mo.pictures.push(MoPicture {
+        column: 0,
+        figure: Figure {
+            orbital: crate::models3d::surface::OrbitalRef {
+                result: "old".into(),
+                spin: Spin::Alpha,
+                index: 2,
+                localized: false,
+            },
+            iso: 0.04,
+            look: Default::default(),
+            snapshot: None,
+        },
+    });
+    let g = placed(mo.clone(), &style::DEFAULT);
+    assert!(mo.validate(&g).is_ok());
+    assert_eq!(mo.effective_rotation(&doc), Some(doc.models[0].rotation));
+    let turned = [0.70710677, 0.70710677, 0., 0.];
+    mo.rotation = Some(turned);
+    assert!(mo.validate(&g).is_ok());
+    assert_eq!(mo.effective_rotation(&doc), Some(turned));
+    let pic_model = mo.picture_model(&doc, 0).unwrap();
+    assert_eq!(pic_model.rotation, turned);
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let centre = layout.world(&g, layout.pictures[0].centre);
+    assert_eq!(mo.picture_hit(&g, &style::DEFAULT, centre), Some(0));
+    assert_eq!(
+        mo.picture_hit(&g, &style::DEFAULT, Point::new(-500., -500.)),
+        None
+    );
+    // Reject non-unit quaternion.
+    mo.rotation = Some([2., 0., 0., 0.]);
+    assert!(mo.validate(&g).is_err());
+}
+
+#[test]
+fn crowded_aligned_electron_arrows_never_overlap_each_other() {
+    let mut mo = MoDiagram::new(
+        1,
+        "crowded-aligned".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-10.90, -10.70, -10.35, -8.91, 1.63, 7.34, 7.78],
+            4,
+        )],
+    );
+    mo.below = 3;
+    let graphic = placed(mo.clone(), &style::DEFAULT);
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let em = layout.font.size();
+    let (parts, _) = layout.ink(&graphic, &mo);
+    let shafts: Vec<_> = parts
+        .iter()
+        .filter(|(_, p)| p.style.width_pt == graphic.style.width_pt * 0.78)
+        .filter_map(|(level, p)| match p.commands.as_slice() {
+            [PathCommand::Move(a), PathCommand::Line(b)] if (a.x - b.x).abs() < 1e-3 => {
+                Some((level.unwrap(), a.x, a.y.min(b.y), a.y.max(b.y)))
+            }
+            _ => None,
+        })
+        .collect();
+    // 4 occupied levels × 2 electrons = 8 arrows.
+    assert_eq!(shafts.len(), 8);
+    // No two shafts from different levels overlap in both x and y.
+    for (i, &(lvl_a, xa, ya0, ya1)) in shafts.iter().enumerate() {
+        for &(lvl_b, xb, yb0, yb1) in &shafts[i + 1..] {
+            if lvl_a == lvl_b {
+                continue;
+            }
+            let y_overlap = ya0 < yb1 && yb0 < ya1;
+            if y_overlap {
+                assert!(
+                    (xa - xb).abs() > em * 0.25,
+                    "arrows from {lvl_a:?} and {lvl_b:?} overlap: xa={xa}, xb={xb}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn centered_degenerate_bars_and_dotted_bridges_keep_harpoons_clear() {
+    // Scenario 1: 2-fold HOMO & LUMO+1 with close 1-fold HOMO-2 & LUMO.
+    let two_fold = MoDiagram::new(
+        1,
+        "two-fold".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-11.34, -11.13, -11.13, 2.53, 2.78, 2.78],
+            3,
+        )],
+    );
+    let layout = Layout::new(&two_fold, &style::DEFAULT);
+    let em = layout.font.size();
+    let c = &layout.columns[0];
+    let homo_group = c.groups.iter().find(|g| g.levels == (1..=2)).unwrap();
+    let homo2_group = c.groups.iter().find(|g| g.levels == (0..=0)).unwrap();
+    let (_, h_left0, h_right0) = c.bars(homo_group, em).next().unwrap();
+    let (_, h_left1, h_right1) = c.bars(homo_group, em).nth(1).unwrap();
+    let (_, s_left, s_right) = c.bars(homo2_group, em).next().unwrap();
+    // Generous 1.00 em degenerate gap and centered 1-fold bar.
+    assert!(((h_left1 - h_right0) - em * 1.00).abs() < 1e-3);
+    let pair_mid = (h_left0 + h_right1) / 2.;
+    let single_mid = (s_left + s_right) / 2.;
+    assert!((pair_mid - single_mid).abs() < 1e-3);
+    // All three occupied bars stay centred at 50% (no collision inside the 1.0 em gap).
+    assert_eq!(homo_group.arrow_x_frac(1), 0.5);
+    assert_eq!(homo_group.arrow_x_frac(2), 0.5);
+    assert_eq!(homo2_group.arrow_x_frac(0), 0.5);
+
+    // Scenario 3: 3-fold HOMO + close 1-fold HOMO-3 + 2-fold LUMO + 1-fold LUMO+2.
+    let mut three_fold = MoDiagram::new(
+        1,
+        "three-fold".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-12.25, -11.95, -11.95, -11.95, -7.10, -7.10, -4.60],
+            4,
+        )],
+    );
+    three_fold.below = 3;
+    let g3 = placed(three_fold.clone(), &style::DEFAULT);
+    let layout3 = Layout::new(&three_fold, &style::DEFAULT);
+    let c3 = &layout3.columns[0];
+    // Centered same-y indented bars (LUMO+2, LUMO) use dotted bridges instead of solid lines.
+    assert!(
+        layout3.leader_dotted.iter().any(|&d| d),
+        "indented same-y levels should use dotted bridge hairlines"
+    );
+    let (parts3, _) = layout3.ink(&g3, &three_fold);
+    assert!(
+        parts3
+            .iter()
+            .any(|(_, p)| p.style.pattern == LinePattern::Dotted),
+        "expected dotted bridge part in ink output"
+    );
+    // Middle 3-fold HOMO bar (index 2) and centered HOMO-3 (index 0) stagger horizontally.
+    let t2g = c3.groups.iter().find(|g| g.levels == (1..=3)).unwrap();
+    let a1g = c3.groups.iter().find(|g| g.levels == (0..=0)).unwrap();
+    assert!((t2g.arrow_x_frac(2) - a1g.arrow_x_frac(0)).abs() > 0.4);
 }

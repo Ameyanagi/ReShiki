@@ -10,9 +10,9 @@ The agent API is experimental. It is in ReShiki 0.12.0 and later. Its tools, res
 > **Which one do I need?**
 >
 > - [Draw with the assistant](/guide/assistant/): ReShiki asks Codex for drawings inside the app.
-> - [Connect AI agents](/guide/agents/): an agent you already use (Claude Code, Claude Desktop, Codex) drives ReShiki without opening it.
+> - [Connect AI agents](/guide/agents/): an agent you already use (Claude Code, Claude Desktop, Codex) can work in the background or [connect to a shared drawing](#share-an-open-drawing).
 
-ReShiki can run without its window as an [MCP](https://modelcontextprotocol.io/) server: a background process that AI clients such as Claude Code, Claude Desktop and Codex start and give tools to. The same operations are available from a terminal with `reshiki --cli`.
+ReShiki can run without its window as an [MCP](https://modelcontextprotocol.io/) server: a background process that AI clients such as Claude Code, Claude Desktop and Codex start and give tools to. For one-off commands and scripts, use [the command line](#use-the-command-line).
 
 ## What an agent can do
 
@@ -20,14 +20,12 @@ ReShiki can run without its window as an [MCP](https://modelcontextprotocol.io/)
 - Report the formula, mass, logP, TPSA, InChI, InChIKey and other properties.
 - Render a preview it can look at.
 - Lay out molecules and reaction schemes from SMILES, as ReShiki’s assistant does, then insert or delete structures and undo or redo.
+- Change individual atoms, bonds and text. The [apply tool](/developer/agent-reference/#apply) accepts up to 200 distinct targets in one `set` edit. The changes succeed together as one Undo step.
+- [Predict NMR shifts and label atoms](/guide/nmr/#show-the-results-on-the-drawing), or run [calculations](/guide/calculation-scripts/#ai-agents-mcp) in builds with the calculation tool.
 - Export SVG, PDF, PNG, CDXML, CDX, MOL, RXN, SMILES, reaction SMILES or InChI, or save `.rsk` drawings and those formats into a folder you granted.
 - Name a structure, or read a chemical name, offline with the app's [Chemical names](/guide/names/).
 
-Limits in this version:
-
-- The agent composes at the SMILES level: molecules, reactions and whole schemes. It does not edit individual atoms, bonds or styles.
-- It cannot see or change drawings open in the ReShiki app. Its drawings live in the server until it saves them; open a saved `.rsk` file in ReShiki to keep editing.
-- It reads and writes files only in folders you grant.
+The setup below starts a separate server. Its drawings stay in memory until you save them, and it can only open and save files in folders you grant. To work on a tab in the app, use [live sharing](#share-an-open-drawing).
 
 ## 1. Find the ReShiki executable
 
@@ -146,18 +144,23 @@ startup_timeout_sec = 20
 tool_timeout_sec = 120
 ```
 
-You can instead run `codex mcp add reshiki -- /Applications/ReShiki.app/Contents/MacOS/reshiki --mcp --allow-write /Users/you/ReShiki-Agent`, then add the two timeouts to the entry it writes. Codex waits 10 s for a server to start and 60 s for a tool call by default ([Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)). ReShiki allows each call up to 120 s, so a large layout or render can outlast Codex’s default.
+You can instead run `codex mcp add reshiki -- /Applications/ReShiki.app/Contents/MacOS/reshiki --mcp --allow-write /Users/you/ReShiki-Agent`, then add the two timeouts to the entry it writes. Codex waits 10 s for a server to start and 60 s for a tool call by default ([Codex MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)). ReShiki allows ordinary calls up to 120 s and calculations up to 30 minutes. For a long calculation, raise `tool_timeout_sec` to 1800.
 
 ### Approvals
 
-`file_save`, `apply` and `document_close` are marked destructive: they write a file, change a drawing or discard one. Your client can ask you before it runs them. These settings are optional.
+`file_save`, `apply`, `label_atoms` and `document_close` are marked destructive: they write a file, change a drawing or discard one. Your client can ask you before it runs them. These settings are optional.
 
 **Claude Code:** add ask rules to `~/.claude/settings.json`. The rules use the server name from `claude mcp add`, and `/permissions` shows them ([Claude Code permissions](https://code.claude.com/docs/en/permissions)).
 
 ```json
 {
   "permissions": {
-    "ask": ["mcp__reshiki__file_save", "mcp__reshiki__apply", "mcp__reshiki__document_close"]
+    "ask": [
+      "mcp__reshiki__file_save",
+      "mcp__reshiki__apply",
+      "mcp__reshiki__label_atoms",
+      "mcp__reshiki__document_close"
+    ]
   }
 }
 ```
@@ -195,6 +198,17 @@ mkdir -p ~/.claude/skills
 ```
 
 For Codex, use `~/.agents/skills`. Read the files before you install a skill. [Agent skill](/developer/agent-skill/) covers Windows, claude.ai and updates.
+
+## Share an open drawing
+
+Live sharing is optional and starts off. On macOS or Linux, you can let one agent work in a running ReShiki window.
+
+1. Start a new window from a terminal with `RESHIKI_ATTACH=1 reshiki`, using the executable path from step 1. Open the drawing you want to share.
+2. In your client's configuration, keep the same executable and replace the server arguments with `["--mcp", "--attach"]`. Restart the client. If several windows are listening, add `"--instance"` and the window ID listed in the error. Attached agents have no file access through ReShiki.
+3. When the agent first requests a drawing, choose **This tab** or **All tabs** (the tabs currently open), then **Read**, **Allow edits** or **Deny**. Sharing covers the entire tab, including objects outside the selection.
+4. Review an edit on the canvas. **Undo** reverses an **Agent edit**. Save the drawing yourself to keep the changes.
+
+Click the agent's name in the status bar to **Revoke** access to one tab or **Disconnect** the agent. [Connection details and troubleshooting](/developer/agent-api/#attaching-to-the-open-window).
 
 ## Use the command line
 
@@ -245,7 +259,7 @@ When the server stops, the client reports that it failed or closed. Its exit cod
 | Files in Documents or Desktop are refused | macOS checks the client app’s privacy permissions, not ReShiki’s. Allow the client in **System Settings → Privacy & Security**, or grant a folder outside Documents, Desktop and iCloud Drive. |
 | The server fails to start                 | [Check the server by hand](#check-the-server-by-hand), and look up its [exit code](#exit-codes).                                                                                               |
 | `path_not_granted`                        | The file is outside the granted folders. Add the folder to the client’s configuration, then restart the client.                                                                                |
-| Codex reports a timeout                   | Set `tool_timeout_sec = 120` and `startup_timeout_sec = 20` for ReShiki.                                                                                                                       |
+| Codex reports a timeout                   | Set `startup_timeout_sec = 20` and `tool_timeout_sec = 120` for ordinary calls, or 1800 for long calculations.                                                                                 |
 | Claude Code cuts off a result             | Raise `MAX_MCP_OUTPUT_TOKENS`, or ask for a smaller render or part of the drawing.                                                                                                             |
 | Updating ReShiki on Windows               | Quit MCP clients first, so no `reshiki.exe --mcp` is running while the installer replaces ReShiki.                                                                                             |
 | The agent still sees the old version      | Restart the client after any ReShiki update, so it starts the new executable. If you installed the skill, [write it again](/developer/agent-skill/#keep-it-current).                           |
@@ -280,4 +294,4 @@ The documentation is also published as plain text for language models:
 
 ## Privacy
 
-The agent API runs only when you or a client you configured start it. It opens no network connection: no update checks, downloads or telemetry. Your MCP client, and the model service it uses, receive what the tools return, including structures, rendered images and text from the drawings the agent works on, and the client’s own privacy terms apply. ReShiki cannot see drawings open in the app, and files are read and written only in the folders you grant. The command line uses your own permissions. Read the [privacy policy](/developer/privacy-policy/#optional-agent-api-and-command-line-experimental) for details, and [runtime safety](/developer/runtime-safety/#agent-api-p1-experimental) for limits and remaining risks.
+The agent API runs only when you or a client you configured start it. It opens no network connection: no update checks, downloads or telemetry. Your MCP client, and the model service it uses, receive what the tools return, including structures, rendered images and text from the drawings the agent works on, and the client’s own privacy terms apply. A standalone server sees only its own drawings and uses the folders you grant. Live sharing gives the agent access to the tabs you share for that connection. The command line uses your own permissions. Read the [privacy policy](/developer/privacy-policy/#optional-agent-api-and-command-line-experimental) for details, and [runtime safety](/developer/runtime-safety/#agent-api-p1-experimental) for limits and remaining risks.

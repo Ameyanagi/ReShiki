@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::{
-    help::{Placement, modal},
+    help::{Placement, modal, no_modal},
+    widgets::dialog_actions,
     workspace::{control, muted_text},
 };
 use crate::appearance::{outline, primary};
@@ -148,7 +149,7 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let Some(dialog) = self.recovery_manager.dialog else {
-            return iced::widget::stack![base].into();
+            return no_modal(base);
         };
         let busy = self.recovery_manager.pending.is_some();
         let count = self.recovered.len();
@@ -216,31 +217,29 @@ impl App {
                             .style(control(checked)),
                         );
                 }
-                let mut buttons = row![
-                    action(
+                let buttons = dialog_actions(
+                    [action(
                         "Discard all…",
                         "recovery-discard-all",
                         Action::Discard,
                         outline,
-                        count > 0 && !busy
-                    ),
-                    Space::new().width(Length::Fill),
+                        count > 0 && !busy,
+                    )],
                     action(
                         "Restore all",
                         "recovery-restore-all",
                         Action::RestoreAll,
                         outline,
-                        count > 0 && !busy
-                    )
-                ]
-                .spacing(8);
-                buttons = buttons.push(action(
-                    "Restore selected",
-                    "recovery-restore-selected",
-                    Action::RestoreSelected,
-                    primary,
-                    !self.recovery_manager.selected.is_empty() && !busy,
-                ));
+                        count > 0 && !busy,
+                    ),
+                    action(
+                        "Restore selected",
+                        "recovery-restore-selected",
+                        Action::RestoreSelected,
+                        primary,
+                        !self.recovery_manager.selected.is_empty() && !busy,
+                    ),
+                );
                 column![
                     header(format!(
                         "Review {count} recovery {}",
@@ -294,24 +293,23 @@ impl App {
                         Element::from(Space::new())
                     },
                     Space::new().height(Length::Fill),
-                    row![
+                    dialog_actions(
+                        [],
                         action(
                             "Cancel",
                             "recovery-discard-cancel",
                             Action::Close,
                             button::text,
-                            !busy
+                            !busy,
                         ),
-                        Space::new().width(Length::Fill),
                         action(
                             label,
                             "recovery-discard-confirm",
                             Action::ConfirmDiscard,
                             crate::appearance::destructive,
-                            !busy
-                        )
-                    ]
-                    .spacing(8),
+                            !busy,
+                        ),
+                    ),
                 ]
                 .spacing(14)
                 .into()

@@ -148,11 +148,12 @@ fn renderer_for_sequence<'a>(
         .zip(&slots)
         .map(|(panel, slot)| {
             let prepared = placed::prepare_artwork(&panel.path, sequence, work)?;
+            let show_orbital = panel.path.has_orbital() && panel.path.animation.orbital.is_some();
             Ok(placed::artwork_prepared(
                 &panel.path,
                 doc.clone(),
                 Options {
-                    orbital: true,
+                    orbital: show_orbital,
                     ..options
                 },
                 format,
@@ -166,7 +167,9 @@ fn renderer_for_sequence<'a>(
         .collect::<Result<Vec<_>, String>>()?;
     let mut labels = String::new();
     for (panel, slot) in panels.iter().zip(&slots) {
-        labels.push_str(&label_svg(&panel.label, slot, options.background));
+        if panel.path.animation.show_labels && !panel.label.is_empty() {
+            labels.push_str(&label_svg(&panel.label, slot, options.background));
+        }
     }
     Ok(move |ordinal, index| {
         if work.state.load(Relaxed) == CANCELED {

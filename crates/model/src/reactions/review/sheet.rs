@@ -66,15 +66,47 @@ impl Mapping {
     }
 }
 
+/// Why a reaction run calculates no barrier.
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[doc(hidden)]
-pub fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<String> {
+pub enum BarrierRefusal {
+    /// A review note that names the barrier itself, such as [`super::CATALYST_NOTE`].
+    Note(&'static str),
+    /// Why the reaction cannot have a barrier search.
+    Unavailable(String),
+    /// Why the search that ran found no reliable transition state.
+    SearchFailed(String),
+}
+
+impl BarrierRefusal {
+    /// The reason without the sentence around it.
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Note(note) => note,
+            Self::Unavailable(reason) | Self::SearchFailed(reason) => reason,
+        }
+    }
+}
+
+impl std::fmt::Display for BarrierRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Note(note) => f.write_str(note),
+            Self::Unavailable(reason) => write!(f, "Barrier not available: {reason}"),
+            Self::SearchFailed(reason) => write!(f, "Barrier search failed: {reason}"),
+        }
+    }
+}
+
+#[doc(hidden)]
+pub fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<BarrierRefusal> {
     let error = plan.as_ref().err()?;
     match error {
         TsPlanError::NotReaction
         | TsPlanError::Unmapped { .. }
         | TsPlanError::UnmappedHydrogen
         | TsPlanError::UnmappedIsotopeHydrogen => None,
-        _ => Some(error.to_string()),
+        _ => Some(BarrierRefusal::Unavailable(error.to_string())),
     }
 }
 
@@ -282,16 +314,15 @@ impl Sheet {
             && self.plan == Err(TsPlanError::NoChange)
     }
     #[doc(hidden)]
-    pub fn barrier_refusal(&self) -> Option<String> {
+    pub fn barrier_refusal(&self) -> Option<BarrierRefusal> {
         if !self.energy_fallback || self.mode != Mode::Energy {
             return None;
         }
         match &self.mapping {
-            Mapping::Failed(error) => Some(error.clone()),
-            _ => self
-                .barrier_note
-                .map(str::to_owned)
-                .or_else(|| self.plan.as_ref().err().map(ToString::to_string)),
+            Mapping::Failed(error) => Some(BarrierRefusal::Unavailable(error.clone())),
+            _ => self.barrier_note.map(BarrierRefusal::Note).or_else(|| {
+                (self.plan.as_ref().err()).map(|e| BarrierRefusal::Unavailable(e.to_string()))
+            }),
         }
     }
 
@@ -427,7 +458,7 @@ impl Sheet {
             free_energy,
             automatic: !energy_alone && self.mapping.proposal().is_some(),
             barrier_refusal: if self.energy_only(scheme) {
-                self.plan.as_ref().err().map(ToString::to_string)
+                (self.plan.as_ref().err()).map(|e| BarrierRefusal::Unavailable(e.to_string()))
             } else {
                 self.barrier_refusal()
             },

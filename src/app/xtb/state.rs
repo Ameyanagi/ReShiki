@@ -13,7 +13,12 @@ pub(crate) use reshiki::calculation_result::CalcTask as Task;
 
 /// Shown disabled, each with the reason, until their tabs arrive.
 /// The methods in the card's order; GFN2-xTB is the default.
-pub(crate) const METHODS: [XtbMethod; 3] = [XtbMethod::Gfn2Xtb, XtbMethod::GXtb, XtbMethod::GfnFf];
+pub(crate) const METHODS: [XtbMethod; 4] = [
+    XtbMethod::Gfn2Xtb,
+    XtbMethod::GXtb,
+    XtbMethod::GfnFf,
+    XtbMethod::Mlip,
+];
 #[cfg(test)]
 pub(crate) use reshiki::calculation_result::RETRY_TEMPERATURE_K;
 /// The default when Max SCF iterations is left blank.
@@ -31,6 +36,7 @@ pub(crate) fn method_note(method: XtbMethod, solvent: bool) -> Option<&'static s
         XtbMethod::GXtb if solvent => Some(
             "g-xTB in solvent: the GFN2-xTB solvation energy (ALPB) is added to the gas-phase g-xTB energy.",
         ),
+        XtbMethod::Mlip => Some("Gas phase only. Orbitals and charges need the xTB option above."),
         _ => None,
     }
 }
@@ -87,13 +93,6 @@ impl FailureDetails for Failure {
                 "The calculation stopped unexpectedly. Your drawing is safe.".into(),
                 "Run again, or copy the details for a bug report.".into(),
             ),
-            Self::Spin { valence } => (
-                format!(
-                    "xTB's valence model gives {valence} unpaired electron{} for this molecule, which its full electron count cannot have.",
-                    if *valence == 1 { "" } else { "s" }
-                ),
-                "GFN2-xTB keeps the lanthanides' f electrons in the core. Use g-xTB, or GFN-FF for a closed shell.".into(),
-            ),
             Self::Other(message) => (capitalized(message), String::new()),
         }
     }
@@ -133,6 +132,8 @@ pub(crate) struct Settings {
     pub xtb68: bool,
     /// The molecule the typed values belong to: tab, file epoch, first atom.
     pub molecule: Option<[u64; 3]>,
+    /// Per-run MLIP model override (None follows ★ default in Settings).
+    pub mlip_model: Option<String>,
 }
 
 impl Default for Settings {
@@ -152,6 +153,7 @@ impl Default for Settings {
             iterations: String::new(),
             xtb68: false,
             molecule: None,
+            mlip_model: None,
         }
     }
 }
@@ -221,6 +223,8 @@ impl Settings {
             } else {
                 vec![]
             },
+            mlip_model: self.mlip_model.clone(),
+            mlip_electronic: reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
         })
     }
 
@@ -281,7 +285,12 @@ pub(crate) fn formula(numbers: &[u8]) -> String {
     text
 }
 
-/// "−2.1 × 10⁻⁵", with a real minus sign.
+/// [`formula`] as shown in the app, with subscript counts: "C₈H₁₀N₄O₂".
+pub(crate) fn display_formula(numbers: &[u8]) -> String {
+    reshiki::xtb_data::species::display_formula(&formula(numbers))
+}
+
+/// "−2.1 × 10⁻⁵", with a real minus sign, never broken across lines.
 pub(crate) fn scientific(value: f64) -> String {
     if value == 0.0 || !value.is_finite() {
         return "0".into();
@@ -306,12 +315,50 @@ pub(crate) fn scientific(value: f64) -> String {
                 .unwrap_or(digit),
         })
         .collect();
-    format!("{:.1} × 10{superscript}", mantissa).replace('-', "−")
+    format!("{:.1}\u{a0}×\u{a0}10{superscript}", mantissa).replace('-', "−")
 }
 
 /// Signed decimal with a real minus sign.
 pub(crate) fn signed(value: f64, places: usize) -> String {
     format!("{value:.places$}").replace('-', "−")
+}
+
+/// A unit as shown, held together by a word joiner after its slash
+/// ("kcal/mol", "Eh/bohr").
+pub(crate) fn unit(label: &str) -> String {
+    label.replace('/', "/\u{2060}")
+}
+
+/// `value` and its [`unit`] as one unbreakable quantity, "0.8 kcal/mol".
+pub(crate) fn quantity(value: impl std::fmt::Display, label: &str) -> String {
+    format!("{value}\u{a0}{}", unit(label))
+}
+
+/// A relative energy in `unit`, as one [`quantity`].
+pub(crate) fn energy(unit: crate::appearance::EnergyUnit, kcal: f64) -> String {
+    quantity(unit.number(kcal), unit.label())
+}
+
+/// A method or orbital name as shown, its words never parted: a word hyphen
+/// holds ("GFN2‑xTB"), σ, π or n keeps its atoms and count ("σ C1–C2",
+/// "n O3 (2)") and a bond dash its ends; a minus before a digit stays a
+/// minus. Copied, saved and spoken text stays plain.
+pub(crate) fn unbroken(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 8);
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        let word_start = out.is_empty() || out.ends_with(' ');
+        match c {
+            '-' if chars.peek().is_some_and(char::is_ascii_alphabetic) => out.push('\u{2011}'),
+            '–' => out.extend(['\u{2060}', c, '\u{2060}']),
+            ' ' if chars.peek() == Some(&'(') => out.push('\u{a0}'),
+            'σ' | 'π' | 'n' if word_start && chars.next_if_eq(&' ').is_some() => {
+                out.extend([c, '\u{a0}']);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// What has arrived from a running job.
@@ -341,8 +388,9 @@ impl Progress {
             .map(|(before, after)| after - before)
     }
 
-    /// "Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s".
-    pub(crate) fn line(&self, task: Task, seconds: f64) -> String {
+    /// "Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s", naming the active
+    /// calculation engine (e.g. `"OrbMol-v2"` or `"xTB"`).
+    pub(crate) fn line_for(&self, task: Task, engine: &str, seconds: f64) -> String {
         let time = format!("{seconds:.1} s");
         match task {
             Task::Energy => format!("Computing energy · {time}"),
@@ -355,7 +403,7 @@ impl Progress {
                     self.step(),
                     scientific(delta)
                 ),
-                None if self.energies.is_empty() => format!("Starting xTB · {time}"),
+                None if self.energies.is_empty() => format!("Starting {engine} · {time}"),
                 None => format!("Optimizing · step 0 · {time}"),
             },
         }

@@ -26,7 +26,6 @@ pub struct Target {
 pub enum Field {
     From,
     To,
-    Fwhm,
     Scale,
 }
 
@@ -42,6 +41,7 @@ pub enum Edit {
     MinorTicks(bool),
     Frame(Frame),
     Shape(BandShape),
+    Fwhm(f32),
     Labels(u8),
     VerticalLabels(bool),
     Peak(u32, bool),
@@ -52,8 +52,8 @@ pub enum Edit {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    /// A typed number, applied with the others once all are valid.
     Draft(Target, Field, String),
-    Apply(Target),
     Edit(Target, Edit),
     CopyCaption(Target),
     CaptionCopied(u64, Result<(), String>),
@@ -64,23 +64,54 @@ pub(super) struct State {
     target: Option<Target>,
     parameters: Option<IrFigure>,
     member_count: usize,
-    fields: [String; 4],
-    errors: [Option<&'static str>; 4],
+    fields: [String; 3],
+    errors: [Option<&'static str>; 3],
     peaks: Vec<(u32, u32)>,
+    /// The revision a typed number or FWHM left; the next such edit
+    /// continues its Undo step.
+    live: Option<u64>,
 }
 
 impl State {
+    /// While fewer labels show than `figure` allows: how many show, then
+    /// how many are hidden by hand and how many the layout left out.
+    fn label_note(&self, figure: &IrFigure) -> Option<String> {
+        let hidden = (self.peaks.iter())
+            .filter(|(key, _)| figure.hidden_labels.contains(key))
+            .count();
+        let shown = self.peaks.len() - hidden;
+        let limit = usize::from(figure.labels);
+        if shown >= limit {
+            return None;
+        }
+        let reasons: Vec<_> = [
+            (hidden, "hidden"),
+            (limit.saturating_sub(self.peaks.len()), "weak or crowded"),
+        ]
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, why)| format!("{count} {why}"))
+        .collect();
+        Some(format!(
+            "{shown} of up to {limit} labeled ({})",
+            reasons.join(", ")
+        ))
+    }
+
     fn new(
         target: Target,
         figure: &IrFigure,
         member_count: usize,
         mut peaks: Vec<(u32, u32)>,
     ) -> Self {
+        // Hidden labels outside the plotted range stay saved for a wider
+        // range, but neither list nor count here.
+        let (low, high) = (figure.from.min(figure.to), figure.from.max(figure.to));
         peaks.extend(
-            figure
-                .hidden_labels
-                .iter()
-                .map(|&key| (key, (f64::from(key) * figure.scale).round() as u32)),
+            (figure.hidden_labels.iter())
+                .map(|&key| (key, f64::from(key) * figure.scale))
+                .filter(|(_, printed)| (low..=high).contains(printed))
+                .map(|(key, printed)| (key, printed.round() as u32)),
         );
         peaks.sort_by_key(|&(key, _)| Reverse(key));
         peaks.dedup_by_key(|(key, _)| *key);
@@ -89,24 +120,24 @@ impl State {
             parameters: Some(figure.clone()),
             member_count,
             fields: Self::displayed(figure),
-            errors: [None; 4],
+            errors: [None; 3],
             peaks,
+            live: None,
         }
     }
 
-    fn displayed(figure: &IrFigure) -> [String; 4] {
+    fn displayed(figure: &IrFigure) -> [String; 3] {
         [
             figure.from.to_string(),
             figure.to.to_string(),
-            figure.fwhm.to_string(),
             format!("{:.3}", figure.scale),
         ]
     }
 
     fn apply(&mut self, figure: &mut IrFigure) -> bool {
         let displayed = Self::displayed(figure);
-        let original = [figure.from, figure.to, figure.fwhm, figure.scale];
-        let mut input = [None; 4];
+        let original = [figure.from, figure.to, figure.scale];
+        let mut input = [None; 3];
         for (((parsed, draft), displayed), original) in input
             .iter_mut()
             .zip(&self.fields)
@@ -120,19 +151,20 @@ impl State {
                 text.parse().ok()
             };
         }
-        let [from, to, fwhm, scale] = input;
+        let [from, to, scale] = input;
         let range_value = |n: &f64| (0. ..=10_000.).contains(n);
-        let [from, to, fwhm, scale] = [
+        let [from, to, scale] = [
             from.filter(range_value),
             to.filter(range_value),
-            fwhm.filter(|n| IrFigure::FWHM_RANGE.contains(n)),
             scale.filter(|n| IrFigure::SCALE_RANGE.contains(n)),
         ];
         self.errors = [
-            from.is_none().then_some("Enter a number from 0 to 10000"),
-            to.is_none().then_some("Enter a number from 0 to 10000"),
-            fwhm.is_none().then_some("Enter a number from 1 to 200"),
-            scale.is_none().then_some("Enter a number from 0.5 to 1.5"),
+            from.is_none()
+                .then_some("From: enter a number from 0 to 10000"),
+            to.is_none().then_some("To: enter a number from 0 to 10000"),
+            scale
+                .is_none()
+                .then_some("Scale: enter a number from 0.5 to 1.5"),
         ];
         if let (Some(from), Some(to)) = (from, to)
             && !IrFigure::valid_range(from, to)
@@ -144,10 +176,10 @@ impl State {
                 self.errors[1] = Some("To must be at least 200 below From");
             }
         }
-        if let [Some(from), Some(to), Some(fwhm), Some(scale)] = [from, to, fwhm, scale]
+        if let [Some(from), Some(to), Some(scale)] = [from, to, scale]
             && self.errors.iter().all(Option::is_none)
         {
-            (figure.from, figure.to, figure.fwhm, figure.scale) = (from, to, fwhm, scale);
+            (figure.from, figure.to, figure.scale) = (from, to, scale);
             true
         } else {
             false
@@ -253,10 +285,9 @@ impl App {
 
     pub(super) fn ir_figure_action(&mut self, action: Action) -> Task<Message> {
         let target = match action {
-            Action::Draft(target, ..)
-            | Action::Apply(target)
-            | Action::Edit(target, _)
-            | Action::CopyCaption(target) => target,
+            Action::Draft(target, ..) | Action::Edit(target, _) | Action::CopyCaption(target) => {
+                target
+            }
             Action::CaptionCopied(epoch, result) => {
                 self.copy_as_busy = false;
                 if self.tab.file_epoch == epoch {
@@ -272,19 +303,18 @@ impl App {
         let Some((stored, group)) = self.current_ir_figure(target) else {
             return Task::none();
         };
-        let mut figure = match action {
+        let mut figure = stored.clone();
+        let (group_id, members) = (group.id, group.members.clone());
+        let live = matches!(action, Action::Draft(..) | Action::Edit(_, Edit::Fwhm(_)));
+        let continuing = live && self.tab.ir_figure.live == Some(self.tab.revision);
+        match action {
             Action::Draft(_, field, value) => {
-                if let Some((input, error)) = self
-                    .tab
-                    .ir_figure
-                    .fields
-                    .get_mut(field.index())
-                    .zip(self.tab.ir_figure.errors.get_mut(field.index()))
-                {
+                if let Some(input) = self.tab.ir_figure.fields.get_mut(field.index()) {
                     *input = value;
-                    *error = None;
                 }
-                return Task::none();
+                if !self.tab.ir_figure.apply(&mut figure) {
+                    return Task::none();
+                }
             }
             Action::CopyCaption(_) => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -293,21 +323,12 @@ impl App {
                 let write = crate::web::write_text;
                 return self.copy_ir_caption_with(write);
             }
-            _ => stored.clone(),
-        };
-        let (group_id, members) = (group.id, group.members.clone());
-        match action {
-            Action::Apply(_) => {
-                if !self.tab.ir_figure.apply(&mut figure) {
-                    return Task::none();
-                }
-                self.tab.ir_figure.fields = State::displayed(&figure);
-            }
             Action::Edit(_, edit) => match edit {
                 Edit::Y(y) => figure.y = y,
                 Edit::MinorTicks(on) => figure.minor_ticks = on,
                 Edit::Frame(frame) => figure.frame = frame,
                 Edit::Shape(shape) => figure.shape = shape,
+                Edit::Fwhm(fwhm) => figure.fwhm = f64::from(fwhm),
                 Edit::Labels(count) => figure.labels = count.min(IrFigure::MAX_LABELS),
                 Edit::VerticalLabels(on) => figure.vertical_labels = on,
                 Edit::Peak(key, visible) => {
@@ -340,12 +361,19 @@ impl App {
             .selected_ir_figure()
             .is_some_and(|(old, ..)| *old != figure)
         {
-            self.rebuild_ir_figure(group_id, &members, &figure);
+            self.rebuild_ir_figure(group_id, &members, &figure, continuing);
+            self.tab.ir_figure.live = live.then_some(self.tab.revision);
         }
         Task::none()
     }
 
-    fn rebuild_ir_figure(&mut self, group: u64, members: &[u64], figure: &IrFigure) {
+    fn rebuild_ir_figure(
+        &mut self,
+        group: u64,
+        members: &[u64],
+        figure: &IrFigure,
+        continuing: bool,
+    ) {
         let doc = &mut self.tab.doc;
         let Some((at, _)) = selection_bounds(doc, members) else {
             return;
@@ -383,7 +411,7 @@ impl App {
         self.tab.ir_figure = state;
         self.set_selection(ids);
         self.tab.erase_stroke = false;
-        self.changed_continuing_anchored(before, false, Some(curve));
+        self.changed_continuing_anchored(before, continuing, Some(curve));
     }
 
     fn copy_ir_caption_with<Write, Pending>(&mut self, write: Write) -> Task<Message>

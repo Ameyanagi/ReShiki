@@ -210,12 +210,12 @@ impl App {
         let idle = model && !self.xtb_running();
         [
             (
-                "Optimize with xTB (quantum, GFN2)",
+                "Optimize with GFN2-xTB",
                 Message::Xtb(Action::Entry(Entry::OptimizeGfn2)),
                 idle,
             ),
             (
-                "Opt + freq (xTB)",
+                "Opt + freq",
                 Message::Xtb(Action::Entry(Entry::Task(CalcTask::OptFreq))),
                 idle,
             ),
@@ -225,7 +225,7 @@ impl App {
                 model,
             ),
             (
-                "More xTB settings…",
+                "Calculation settings…",
                 Message::ContextMenu(self::Action::XtbSettings),
                 true,
             ),
@@ -345,8 +345,12 @@ impl App {
                 use super::xtb::{Action, CalcTask, Entry};
                 let idle = !self.tab.busy && !self.xtb_running();
                 CalcTask::ALL
-                    .map(|(task, label)| {
-                        command(label, Message::Xtb(Action::Entry(Entry::Task(task))), idle)
+                    .map(|task| {
+                        command(
+                            task.label(),
+                            Message::Xtb(Action::Entry(Entry::Task(task))),
+                            idle,
+                        )
                     })
                     .into()
             }
@@ -543,7 +547,7 @@ impl App {
             .into_iter()
             .chain(super::xtb::available().then(|| {
                 Entry::command(
-                    "Calculate (xTB)",
+                    "Calculate cycle…",
                     super::xtb::ts::scheme::open_message(),
                     self.xtb_can_open_scheme(),
                 )
@@ -937,7 +941,7 @@ impl App {
             }
             if let Some(arrow) = self.context_calculate_reaction_arrow() {
                 entries.push(command(
-                    "Calculate (xTB)",
+                    "Calculate",
                     Message::Xtb(super::xtb::Action::Ts(super::xtb::ts::Action::Calculate(
                         arrow,
                     ))),
@@ -946,7 +950,7 @@ impl App {
             } else if reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
                 .is_some()
             {
-                entries.push(submenu("Calculate (xTB)", Page::Calculate));
+                entries.push(submenu("Calculate", Page::Calculate));
             }
         }
         if self

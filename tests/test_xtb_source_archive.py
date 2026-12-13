@@ -521,8 +521,11 @@ directory = "vendored-crates"
                 changed = workflow.replace(original, f"      CARGO_PROFILE_DIST_LTO: {value}", 1)
                 environment = workflow_environment(workflow_job(changed, "build"), 6, "macos-arm64")
                 self.assertEqual(environment["CARGO_PROFILE_DIST_LTO"], shlex.split(value)[0])
-                with self.assertRaises(AssertionError):
+                if value == "false":
                     self.assert_dist_environment_matches_release_workflow(changed)
+                else:
+                    with self.assertRaises(AssertionError):
+                        self.assert_dist_environment_matches_release_workflow(changed)
 
     def test_dist_environment_applies_step_deployment_target_over_literal_job_value(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")

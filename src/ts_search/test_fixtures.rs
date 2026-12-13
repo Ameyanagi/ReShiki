@@ -91,6 +91,7 @@ pub(super) fn completion() -> (Launch, Completion) {
         checked: Ok(checked),
         endpoint_thermo: None,
         method: qcdata::XtbMethod::Gfn2Xtb,
+        mlip: None,
         solvent: None,
         engine: reshiki_xtb_jobs::run::example_engine(),
         changes: Changes {

@@ -94,6 +94,7 @@ fn optimized(full: bool) -> CalcResult {
             threads: Some(4),
             convergence: Some(Convergence::Tight),
             fixed_atoms: vec![0],
+            mlip: None,
         }),
         provenance: Provenance {
             program: "axtb".into(),
@@ -192,7 +193,7 @@ fn the_headline_names_the_outcome_medium_and_electronic_state() {
     let mut output = frame(&END);
     assert_eq!(
         headline(&result, &output),
-        "Converged in 2 steps · GFN2-xTB · in water (ALPB) · neutral singlet"
+        "Converged in 2 steps · GFN2\u{2011}xTB · in water (ALPB) · neutral singlet"
     );
     result.trajectory.as_mut().unwrap().energies_hartree.pop();
     assert!(headline(&result, &output).starts_with("Converged in 1 step ·"));
@@ -224,7 +225,7 @@ fn the_headline_names_the_outcome_medium_and_electronic_state() {
         output.multiplicity = multiplicity;
         assert_eq!(
             headline(&result, &output),
-            format!("Single-point energy · GFN2-xTB · gas phase · {state}")
+            format!("Single-point energy · GFN2\u{2011}xTB · gas phase · {state}")
         );
     }
 }
@@ -240,7 +241,7 @@ fn unverified_gxtb_candidates_are_not_named_found_transition_states() {
     result.provenance.method = Some("GFN2-xTB".into());
     assert!(
         headline(&result, &frame(&END))
-            .starts_with("Transition-state search · no reliable saddle · g-xTB")
+            .starts_with("Transition-state search · no reliable saddle · g\u{2011}xTB")
     );
     assert!(method_line(&result, &frame(&END)).starts_with("g-xTB ·"));
     assert!(previous_result(&result).ends_with("g-xTB transition-state candidate"));
@@ -290,8 +291,8 @@ fn methods_text_describes_a_gas_phase_optimization() {
     assert_eq!(
         methods_text(&result, &frame(&END)),
         concat!(
-            "Geometries were optimized with GFN2-xTB [Bannwarth2019GFN2] as implemented in ",
-            "ReShiki [ReShiki] (axtb 0.2.0 [Axtb]) in the gas phase to the normal convergence criteria using the TRIC optimizer ",
+            "Geometries were optimized with GFN2-xTB [Bannwarth2019GFN2] using ",
+            "axtb 0.2.0 [Axtb] in the gas phase to the normal convergence criteria using the TRIC optimizer ",
             "[Wang2016TRIC; Baker1996DLC; Lindh1995Hessian; Banerjee1985PRFO] with 1 atom held fixed.",
         )
     );
@@ -306,11 +307,61 @@ fn methods_text_credits_the_recorded_axtb_version_and_counts_held_atoms() {
     };
     settings.fixed_atoms = vec![0, 2];
     let text = methods_text(&result, &frame(&END));
+    assert!(text.contains("using axtb 0.1.3 [Axtb]"), "{text}");
+    assert!(text.ends_with(" with 2 atoms held fixed."), "{text}");
+}
+
+#[test]
+fn methods_text_credits_the_model_and_only_completed_xtb_properties() {
+    let mut result = optimized(false);
+    result.provenance.program = "Orb".into();
+    result.provenance.program_version = None;
+    let Settings::Xtb(settings) = &mut result.settings else {
+        unreachable!()
+    };
+    settings.solvent = None;
+    settings.method = qcdata::XtbMethod::Mlip;
+    settings.mlip = Some(Box::new(qcdata::MlipSettings {
+        model_id: "orbmol-v2-fp16".into(),
+        model_name: "OrbMol-v2".into(),
+        weights_sha256: None,
+        backend: None,
+        electronic_properties: Some(qcdata::XtbMethod::Gfn2Xtb),
+    }));
+    let text = methods_text(&result, &frame(&END));
     assert!(
-        text.contains("ReShiki [ReShiki] (axtb 0.1.3 [Axtb])"),
+        text.contains("OrbMol-v2 [OrbMolV2; Rhodes2025OrbV3]"),
         "{text}"
     );
-    assert!(text.ends_with(" with 2 atoms held fixed."), "{text}");
+    assert!(
+        !text.contains("[ReShiki") && !text.contains("[Axtb]") && !text.contains("Bannwarth2019")
+    );
+
+    result.bond_orders.push(qcdata::BondOrder {
+        a: 0,
+        b: 1,
+        order: 1.0,
+    });
+    let text = methods_text(&result, &frame(&END));
+    assert!(
+        text.contains("OrbMolV2")
+            && text.contains("GFN2-xTB [Bannwarth2019GFN2]")
+            && text.contains("[Axtb]"),
+        "{text}"
+    );
+
+    for (id, expected) in [
+        ("orb-v3-conservative-20-omat", true),
+        ("local-custom", false),
+    ] {
+        let Settings::Xtb(settings) = &mut result.settings else {
+            unreachable!()
+        };
+        settings.mlip.as_mut().unwrap().model_id = id.into();
+        let text = methods_text(&result, &frame(&END));
+        assert_eq!(text.contains("Rhodes2025OrbV3"), expected, "{text}");
+        assert!(!text.contains("OrbMolV2"), "{text}");
+    }
 }
 
 #[test]
@@ -361,6 +412,52 @@ fn methods_text_cites_embedding_minimization_and_clustering_for_conformers() {
         "Wang2016TRIC; Baker1996DLC; Lindh1995Hessian; Banerjee1985PRFO",
     ] {
         assert!(text.contains(phrase), "{text}");
+    }
+}
+
+#[test]
+fn methods_text_distinguishes_metadynamics_from_embedding() {
+    let mut result = optimized(false);
+    result.task = Task::Conformers;
+    result.provenance.method =
+        Some("GFN2-xTB metadynamics 12 starts · Butina 0.5 Å · optimizer TRIC".into());
+    let text = methods_text(&result, &frame(&END));
+    assert!(text.contains(
+        "RMSD-biased metadynamics [Grimme2019Metadynamics; Pracht2020Exploration; Pracht2024CREST]"
+    ));
+    assert!(text.contains("Conformer starts were optimized with GFN2-xTB"));
+    assert!(text.contains("clustered by heavy-atom RMSD [Butina1999Clustering]"));
+    assert!(!text.contains("ETKDG") && !text.contains("MMFF"));
+}
+
+#[test]
+fn methods_text_uses_the_saved_metadynamics_effort_and_handles_a_single_start() {
+    use crate::app::xtb::conformers::{Effort, Sampler, Settings};
+
+    let mut result = optimized(false);
+    result.task = Task::Conformers;
+    let mut search = Settings {
+        sampler: Sampler::Metadynamics,
+        ..Settings::default()
+    }
+    .config(None)
+    .unwrap();
+    for effort in [Effort::Standard, Effort::Thorough] {
+        search.effort = effort;
+        result.provenance.method = Some(search.describe(qcdata::XtbMethod::Gfn2Xtb));
+        let text = methods_text(&result, &frame(&END));
+        assert!(text.contains(&format!("the {effort} preset")), "{text}");
+        assert!(text.contains("RMSD-biased metadynamics"));
+    }
+    search.starts = 1;
+    result.provenance.method = Some(search.describe(qcdata::XtbMethod::Gfn2Xtb));
+    let text = methods_text(&result, &frame(&END));
+    assert!(
+        text.starts_with("The input 3D model was optimized with GFN2-xTB"),
+        "{text}"
+    );
+    for absent in ["metadynamics", "ETKDG", "Butina", "preset"] {
+        assert!(!text.contains(absent), "{text}");
     }
 }
 
@@ -540,6 +637,7 @@ fn imported_methods_describe_an_unknown_molden_writer_as_a_file_source() {
     );
     assert!(text.contains("MoldenFormat; Schaftenaar2000Molden"));
     assert!(!text.contains("computed with Molden"));
+    assert!(!text.contains("[ReShiki"));
     let mut result = job.result.as_ref().unwrap().clone();
     result.energy_hartree = Some(-75.);
     assert!(
@@ -572,7 +670,7 @@ fn imported_methods_credit_a_named_molden_writer_as_the_exporter() {
         text.contains("read from water.molden (Molden format, written by Multiwfn)"),
         "{text}"
     );
-    assert!(text.contains("imported into ReShiki [ReShiki; MoldenFormat; Schaftenaar2000Molden]"));
+    assert!(text.contains("[MoldenFormat; Schaftenaar2000Molden]"));
     assert!(!text.contains("computed with"));
 }
 
@@ -609,7 +707,7 @@ fn the_summary_shows_what_the_run_returned_and_hides_the_rest() {
         convergence.starts_with("converged in 2 steps · RMSD from start 0.0"),
         "{convergence}"
     );
-    assert_eq!(molecule, "H2O · 3 atoms");
+    assert_eq!(molecule, "H₂O · 3 atoms");
     assert_eq!(run_time, "1.2 s · 2 SCF calculations");
 
     // The saved run summary survives reopening, and missing properties are omitted.
@@ -750,19 +848,22 @@ fn stored_properties_show_without_run_information() {
     let (input, output) = (frame(&START), frame(&END));
     let rows = summary_rows(&result, &input, &output, None);
     assert_eq!(
-        key_numbers(&result, None),
+        key_numbers(&result, None)
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.numeric))
+            .collect::<Vec<_>>(),
         [
-            ("Energy", "−5.070176 Eh".into()),
-            ("Gap", "14.01 eV".into()),
-            ("Dipole", "2.16 D".into()),
+            ("Energy", "−5.070176\u{a0}Eh", true),
+            ("Gap", "14.01\u{a0}eV", true),
+            ("Dipole", "2.16\u{a0}D", true),
         ]
     );
     assert!(
         summary_grid_rows(&result, &input, &output)
             .iter()
-            .all(|(label, _)| {
+            .all(|row| {
                 !matches!(
-                    label.as_str(),
+                    row.label.as_str(),
                     "Total energy" | "HOMO–LUMO gap" | "Dipole" | "Run time"
                 )
             })
@@ -777,7 +878,7 @@ fn stored_properties_show_without_run_information() {
     assert_eq!(row("Dipole"), Some("2.16 D"));
     assert_eq!(
         row("Charges"),
-        Some("O −0.561 · H +0.281 · H +0.281 (mulliken)")
+        Some("O −0.561 · H +0.281 · H +0.281 (Mulliken)")
     );
     assert_eq!(
         bond_orders(&result, &output),
@@ -944,6 +1045,27 @@ fn the_summary_and_log_show_imaginary_modes_and_stored_thermochemistry() {
     );
     assert_eq!(row("H (350.00 K)"), Some("−5.046946 Eh"));
     assert_eq!(row("Point group"), Some("D∞h"));
+    assert_eq!(row("ZPVE"), Some("0.019453 Eh (12.21 kcal/mol)"));
+    // The Summary shows the conversion on its own quiet line, not in the value.
+    let grid = summary_grid_rows(&result, &frame(&START), &output);
+    let zpve = grid.iter().find(|row| row.label == "ZPVE").unwrap();
+    assert_eq!(
+        (zpve.value.as_str(), zpve.secondary.as_deref(), zpve.numeric),
+        (
+            "0.019453\u{a0}Eh",
+            Some("12.21\u{a0}kcal/\u{2060}mol"),
+            true
+        )
+    );
+    let gradient = grid.iter().find(|row| row.label == "RMS gradient");
+    assert!(gradient.is_none_or(|row| row.numeric && row.secondary.is_none()));
+    assert!(
+        !grid
+            .iter()
+            .find(|row| row.label == "Frequencies")
+            .unwrap()
+            .numeric
+    );
     let status =
         super::super::state::summary(report.energy, None, None, result.vibrations.as_ref());
     assert!(status.ends_with(" · 1 imaginary frequency"));
@@ -1079,6 +1201,8 @@ fn recalculate_reads_the_settings_the_result_stored() {
             threads: 3,
             tight: false,
             fixed: vec![],
+            mlip_model: None,
+            mlip_electronic: reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
         })
     );
     // GBSA, a solvent the card does not list, or an imported job: no rerun.
@@ -1118,5 +1242,74 @@ fn recalculate_reads_the_settings_the_result_stored() {
     assert_eq!(
         config(&conformers, &frame, &[], 3).unwrap().task,
         CardTask::Conformers
+    );
+}
+
+#[test]
+fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
+    let mut res = optimized(false);
+    assert_eq!(title(None), "Results");
+    assert_eq!(title(Some("HCN -> HNC")), "Results · HCN -> HNC");
+    assert_eq!(limitations(&res), Caveat::Standing(LIMITATIONS));
+
+    if let Settings::Xtb(settings) = &mut res.settings {
+        settings.method = qcdata::XtbMethod::Mlip;
+        settings.mlip = Some(Box::new(qcdata::MlipSettings {
+            model_id: "orbmol-v2-compact".into(),
+            model_name: "OrbMol-v2 Compact".into(),
+            weights_sha256: None,
+            backend: Some("metal-fp32".into()),
+            electronic_properties: None,
+        }));
+    }
+    let Caveat::Provenance(plain) = limitations(&res) else {
+        panic!("an ML potential names its sources");
+    };
+    assert!(plain.contains("ML potential"), "{plain}");
+    assert!(plain.contains("enable hybrid xTB"), "{plain}");
+
+    if let Settings::Xtb(settings) = &mut res.settings
+        && let Some(mlip) = settings.mlip.as_deref_mut()
+    {
+        mlip.electronic_properties = Some(qcdata::XtbMethod::Gfn2Xtb);
+    }
+    let Caveat::Provenance(hybrid) = limitations(&res) else {
+        panic!("an ML potential names its sources");
+    };
+    assert!(hybrid.contains("GFN2-xTB"), "{hybrid}");
+    assert!(hybrid.contains("ML energy kept"), "{hybrid}");
+
+    // Recalculate preserves the exact saved hybrid method (and Disabled for pure MLIP).
+    use reshiki::calculation_result::MlipElectronicOverride;
+    let frame = qcdata::Frame {
+        numbers: vec![8, 1, 1],
+        positions_angstrom: vec![[0.; 3], [0.96, 0., 0.], [-0.24, 0.93, 0.]],
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: vec![],
+    };
+    assert_eq!(
+        config(&res, &frame, &[], 4).unwrap().mlip_electronic,
+        MlipElectronicOverride::Method(qcdata::XtbMethod::Gfn2Xtb)
+    );
+    if let Settings::Xtb(settings) = &mut res.settings
+        && let Some(mlip) = settings.mlip.as_deref_mut()
+    {
+        mlip.electronic_properties = Some(qcdata::XtbMethod::GXtb);
+    }
+    assert_eq!(
+        config(&res, &frame, &[], 4).unwrap().mlip_electronic,
+        MlipElectronicOverride::Method(qcdata::XtbMethod::GXtb)
+    );
+    if let Settings::Xtb(settings) = &mut res.settings
+        && let Some(mlip) = settings.mlip.as_deref_mut()
+    {
+        mlip.electronic_properties = None;
+    }
+    assert_eq!(
+        config(&res, &frame, &[], 4).unwrap().mlip_electronic,
+        MlipElectronicOverride::Disabled
     );
 }

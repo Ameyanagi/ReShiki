@@ -269,3 +269,38 @@ fn calculation_reports_missing_sample_geometry_before_starting_a_worker() {
         Err("Missing sampled path geometry".into()),
     );
 }
+
+#[test]
+fn pure_mlip_and_gfnff_paths_skip_orbitals_while_hybrid_mlip_allows_them() {
+    use crate::qcdata::{MlipSettings, XtbMethod};
+
+    let doc = stored_document();
+    let mut pure_mlip = (*doc.science.results[0].result).clone();
+    if let Settings::Xtb(settings) = &mut pure_mlip.settings {
+        settings.method = XtbMethod::Mlip;
+        settings.mlip = Some(Box::new(MlipSettings {
+            model_id: "orbmol-v2-fp16".into(),
+            model_name: "OrbMol-v2".into(),
+            weights_sha256: None,
+            backend: None,
+            electronic_properties: None,
+        }));
+    }
+    assert!(!supports_orbitals(&pure_mlip));
+    assert!(needs_calculation(&pure_mlip).is_none());
+
+    let mut hybrid_mlip = pure_mlip.clone();
+    if let Settings::Xtb(settings) = &mut hybrid_mlip.settings {
+        settings.mlip.as_mut().unwrap().electronic_properties = Some(XtbMethod::Gfn2Xtb);
+    }
+    assert!(supports_orbitals(&hybrid_mlip));
+    assert!(needs_calculation(&hybrid_mlip).is_some());
+
+    let mut gfnff = pure_mlip;
+    if let Settings::Xtb(settings) = &mut gfnff.settings {
+        settings.method = XtbMethod::GfnFf;
+        settings.mlip = None;
+    }
+    assert!(!supports_orbitals(&gfnff));
+    assert!(needs_calculation(&gfnff).is_none());
+}

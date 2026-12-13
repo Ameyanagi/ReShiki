@@ -108,6 +108,49 @@ fn find_transition_state_uses_retries_at_the_selected_level() {
 }
 
 #[test]
+fn mlip_worker_open_skips_scf_retries_and_passes_admission() {
+    let level = Level::gas(qcdata::XtbMethod::Mlip);
+    let frame = launch().frame;
+    let open = worker_open(&frame, level, Limits::default());
+    assert_eq!(open.method, reshiki_xtb_worker::protocol::Method::Mlip);
+    assert!(
+        open.scf.retries.is_empty(),
+        "MLIP must not populate SCF retry ladder"
+    );
+    assert!(open.solvent.is_none());
+    let settings = qcdata::XtbSettings {
+        method: open.method.xtb_method(),
+        conventions: open.conventions,
+        solvent: open.solvent.clone(),
+        electronic_temperature_k: open.scf.electronic_temperature_k,
+        accuracy: open.scf.accuracy,
+        max_iterations: open.scf.max_iterations,
+        scf_retries: open.scf.retries.clone(),
+        gfnff: None,
+        mlip: Some(Box::new(qcdata::MlipSettings {
+            model_id: "orbmol-v2-fp16".into(),
+            model_name: "OrbMol-v2".into(),
+            weights_sha256: None,
+            backend: None,
+            electronic_properties: None,
+        })),
+        threads: Some(open.threads),
+        convergence: None,
+        fixed_atoms: vec![],
+    };
+    let check = qcdata::check_calculation(
+        qcdata::Task::TransitionState,
+        &settings,
+        &frame,
+        qcdata::OrbitalRequest::None,
+    );
+    assert!(
+        check.is_ok(),
+        "MLIP TS worker_open must pass calculation admission: {check:?}"
+    );
+}
+
+#[test]
 fn endpoint_collapse_suggests_a_different_starting_complex_on_desktop() {
     for (moved, action) in [
         (

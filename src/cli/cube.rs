@@ -33,11 +33,19 @@ pub(super) const ESP_FILE: &str = "esp.cube";
 /// drops about 3e-6 of the electrons (8e-5 of benzene's 30), a tenth of what a
 /// 0.25 bohr grid misses anyway.
 const DENSITY_FLOOR: f32 = 1e-6;
+/// `esp.cube` is exact at every node of each cell with a corner at or above this
+/// density (bohr⁻³), and one node beyond: half the app's 0.001 default, the floor
+/// of its own ESP slider. A surface at any isovalue from here up reads only exact
+/// nodes.
+pub(super) const EXACT_DENSITY: f64 = 5e-4;
 
 /// The lattice `density.cube` and `esp.cube` share.
 pub(super) struct EspGrid {
     pub(super) spacing_bohr: f64,
     pub(super) points: [usize; 3],
+    /// Nodes calculated exactly: the cells at [`EXACT_DENSITY`] and every second
+    /// node per axis elsewhere, which the rest interpolate.
+    pub(super) exact_nodes: usize,
 }
 
 /// One orbital's cube file.
@@ -241,7 +249,8 @@ fn stage_and_publish(
     let grid = esp
         .then(|| {
             let spacing = spacing.unwrap_or(SPACING);
-            let (lattice, density, potential) = esp_cubes(frame, orbitals, spacing, threads, err)?;
+            let (lattice, density, potential, exact_nodes) =
+                esp_cubes(frame, orbitals, spacing, threads, err)?;
             // The second line must not say "density" in esp.cube: readers name the
             // field from it first.
             for (file, what, unit, values) in [
@@ -253,10 +262,15 @@ fn stage_and_publish(
                     potential,
                 ),
             ] {
+                let note = if file == ESP_FILE {
+                    "; ESP exact where rho >= 0.0005 bohr^-3, interpolated elsewhere"
+                } else {
+                    ""
+                };
                 let text = cube::write_scalar(
                     [
                         &format!("ReShiki {method} {what}"),
-                        &format!("{unit} spin-summed valence electrons"),
+                        &format!("{unit} spin-summed valence electrons{note}"),
                     ],
                     atoms,
                     &lattice,
@@ -268,6 +282,7 @@ fn stage_and_publish(
             Ok::<_, String>(EspGrid {
                 spacing_bohr: spacing,
                 points: lattice.size,
+                exact_nodes,
             })
         })
         .transpose()?;
@@ -287,10 +302,13 @@ fn stage_and_publish(
     Ok((cubes, grid))
 }
 
-/// The spin-summed density and its electrostatic potential at every node of one
-/// lattice, `spacing` bohr apart, over the box where the density reaches
-/// [`DENSITY_FLOOR`]. Each node is calculated directly, nothing interpolated. Progress
-/// goes to `err` in tenths.
+/// The spin-summed density and its electrostatic potential on one lattice,
+/// `spacing` bohr apart, over the box where the density reaches [`DENSITY_FLOOR`],
+/// and the number of nodes calculated exactly. The potential is exact around
+/// [`EXACT_DENSITY`] and above; elsewhere, outside the molecule where it is smooth,
+/// every second node per axis is exact and the rest are trilinear between them.
+/// Progress goes to `err` in tenths.
+#[allow(clippy::indexing_slicing)] // Node indices come from the lattice size.
 fn esp_cubes(
     frame: &Frame,
     orbitals: &Orbitals,
@@ -302,6 +320,7 @@ fn esp_cubes(
         crate::models3d::surface::volume::Lattice,
         Vec<f32>,
         Vec<f32>,
+        usize,
     ),
     String,
 > {
@@ -324,17 +343,25 @@ fn esp_cubes(
     let potential =
         Potential::new(frame, orbitals, &canceled).map_err(|error| error.to_string())?;
     let [nx, ny, nz] = lattice.size;
-    let points: Vec<[f64; 3]> = (0..density.len())
-        .map(|i| {
+    let node = |i: usize| [i % nx, i / nx % ny, i / (nx * ny)];
+    let near = near_dense(lattice.size, &density);
+    let exact: Vec<usize> = (0..density.len())
+        .filter(|&i| near[i] || (0..3).all(|axis| coarse(node(i)[axis], lattice.size[axis])))
+        .collect();
+    let points: Vec<[f64; 3]> = exact
+        .iter()
+        .map(|&i| {
             lattice
-                .point([i % nx, i / nx % ny, i / (nx * ny)].map(|n| n as f64))
+                .point(node(i).map(|n| n as f64))
                 .map(|v| v / ANGSTROM_PER_BOHR)
         })
         .collect();
     let _ = writeln!(
         err,
-        "reshiki: electrostatic potential at {} points ({nx}×{ny}×{nz})",
-        points.len()
+        "reshiki: electrostatic potential at {} of {} points ({nx}×{ny}×{nz}); \
+         the rest interpolated",
+        points.len(),
+        density.len()
     );
     // Workers report out of order from their own threads; this thread prints.
     let (sender, receiver) = mpsc::channel();
@@ -366,11 +393,71 @@ fn esp_cubes(
                 .into(),
         );
     }
+    let mut potential = vec![f64::NAN; density.len()];
+    for (&i, value) in exact.iter().zip(values) {
+        potential[i] = value;
+    }
+    // Every axis of a filled node is either on the coarse lattice or halfway
+    // between two of its nodes, so its corners are all exact.
+    let stride = [1, nx, nx * ny];
+    for i in 0..potential.len() {
+        if potential[i].is_nan() {
+            let corners = |axis: usize| {
+                let c = node(i)[axis];
+                let s = stride[axis] as isize;
+                if coarse(c, lattice.size[axis]) {
+                    [(0, 1.), (0, 0.)]
+                } else {
+                    [(-s, 0.5), (s, 0.5)]
+                }
+            };
+            let mut sum = 0.;
+            for (dx, wx) in corners(0) {
+                for (dy, wy) in corners(1) {
+                    for (dz, wz) in corners(2) {
+                        let weight = wx * wy * wz;
+                        if weight != 0. {
+                            sum += weight * potential[(i as isize + dx + dy + dz) as usize];
+                        }
+                    }
+                }
+            }
+            potential[i] = sum;
+        }
+    }
     Ok((
         lattice,
         density,
-        values.into_iter().map(|v| v as f32).collect(),
+        potential.into_iter().map(|v| v as f32).collect(),
+        exact.len(),
     ))
+}
+
+/// Whether lattice coordinate `c` of `n` is on the coarse lattice the fill reads:
+/// even, or the last, so every filled node has both neighbours.
+fn coarse(c: usize, n: usize) -> bool {
+    c.is_multiple_of(2) || c + 1 == n
+}
+
+/// Nodes within two of a dense node along each axis, diagonals included: every
+/// corner of each cell with a corner at [`EXACT_DENSITY`] or above, and one node
+/// beyond for renderers that move vertices slightly (single precision, mesh
+/// simplification). The seed allows for the six digits the cube keeps.
+#[allow(clippy::indexing_slicing)] // Node indices come from the lattice size.
+fn near_dense(size: [usize; 3], density: &[f32]) -> Vec<bool> {
+    let seed = EXACT_DENSITY * (1. - 1e-5);
+    let mut near: Vec<bool> = density.iter().map(|&v| f64::from(v) >= seed).collect();
+    let stride = [1, size[0], size[0] * size[1]];
+    for axis in (0..3).flat_map(|axis| [axis, axis]) {
+        let before = near.clone();
+        for (i, near) in near.iter_mut().enumerate() {
+            let c = i / stride[axis] % size[axis];
+            *near = before[i]
+                || (c > 0 && before[i - stride[axis]])
+                || (c + 1 < size[axis] && before[i + stride[axis]]);
+        }
+    }
+    near
 }
 
 /// Puts the staged `files` into `dir` without replacing a file. `link` fails where a

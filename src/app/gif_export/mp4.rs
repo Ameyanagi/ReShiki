@@ -1,6 +1,6 @@
 //! Safe, cancellable MP4 export with atomic destination replacement.
 
-use super::{CANCELED, FPS, Options, RENDERING, SAVING, Work};
+use super::{CANCELED, Options, RENDERING, SAVING, Work};
 #[cfg(target_os = "linux")]
 use reshiki_linux::mp4 as native;
 #[cfg(target_os = "macos")]
@@ -41,7 +41,7 @@ pub(super) fn save(
         &movie,
         native::Settings {
             size: options.size,
-            fps: FPS as u16,
+            fps: options.fps as u16,
             per_frame: options.plot,
             background: options.background.rgb().unwrap_or([255; 3]),
         },

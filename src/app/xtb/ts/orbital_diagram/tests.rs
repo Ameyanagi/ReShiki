@@ -104,7 +104,7 @@ pub(in crate::app::xtb) fn app_with_diagram() -> (App, Arc<CalcResult>) {
 }
 
 pub(in crate::app::xtb) fn act(app: &mut App, action: Action) {
-    let _ = app.update(send(action));
+    let _ = app.update(action.into());
 }
 
 fn chart(app: &App, result: &CalcResult) -> Chart {
@@ -916,32 +916,35 @@ async fn the_selected_orbital_follows_the_path_animation_and_fills_the_thumbnail
             .is_none()
     );
     // The thumbnail scenes are drawn off the UI thread.
-    let task = app.update(send(Action::Surface(keys[1].clone(), {
-        let frame = path.orbital_frame(1).unwrap();
-        let points: Vec<_> = frame
-            .positions_angstrom
-            .iter()
-            .map(|p| p.map(|x| x as f32))
-            .collect();
-        let row: Vec<f64> = diagram
-            .point(&diagram.tracks[HOMO], 1)
-            .unwrap()
-            .coefficients
-            .unwrap()
-            .iter()
-            .map(|&c| f64::from(c))
-            .collect();
-        Ok(surfaces::Built(
-            crate::app::xtb::orbitals::compute::meshes(
-                diagram.frames[1].basis.as_ref().unwrap(),
-                &row,
-                &points,
-                iso,
-            )
-            .unwrap()
-            .0,
-        ))
-    })));
+    let task = app.update(
+        Action::Surface(keys[1].clone(), {
+            let frame = path.orbital_frame(1).unwrap();
+            let points: Vec<_> = frame
+                .positions_angstrom
+                .iter()
+                .map(|p| p.map(|x| x as f32))
+                .collect();
+            let row: Vec<f64> = diagram
+                .point(&diagram.tracks[HOMO], 1)
+                .unwrap()
+                .coefficients
+                .unwrap()
+                .iter()
+                .map(|&c| f64::from(c))
+                .collect();
+            Ok(surfaces::Built(
+                crate::app::xtb::orbitals::compute::meshes(
+                    diagram.frames[1].basis.as_ref().unwrap(),
+                    &row,
+                    &points,
+                    iso,
+                )
+                .unwrap()
+                .0,
+            ))
+        })
+        .into(),
+    );
     assert!(
         app.tab
             .xtb
@@ -1269,7 +1272,7 @@ fn mesh_completions_reach_their_own_tab_in_the_background() {
     assert_ne!(app.tab.id, origin);
     let _ = app.update(Message::Tab(
         origin,
-        Box::new(send(Action::Surface(key.clone(), Err("failed".into())))),
+        Box::new(Action::Surface(key.clone(), Err("failed".into())).into()),
     ));
     let background = app.tabs.background.iter().find(|t| t.id == origin).unwrap();
     assert_ne!(

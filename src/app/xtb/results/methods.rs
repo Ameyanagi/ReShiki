@@ -25,14 +25,30 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         .as_deref()
         .and_then(|method| method.split_once(" ETKDG "))
         .map(|(field, _)| field);
-    let xtb_starts = matches!(start_minimizer, Some("GFN-FF" | "GFN2-xTB"));
+    let metadynamics = provenance
+        .method
+        .as_deref()
+        .and_then(|method| method.split_once(" metadynamics "))
+        .map(|(_, search)| search);
+    // Older results recorded a single input as "1 starts".
+    let single = metadynamics.is_some_and(|search| search.starts_with("1 start"));
+    let xtb_starts =
+        metadynamics.is_some() || matches!(start_minimizer, Some("GFN-FF" | "GFN2-xTB"));
     let field = match start_minimizer {
         Some("MMFF94s") => Some(("MMFF94s", "Halgren1999MMFF94s")),
         Some("MMFF94") => Some(("MMFF94", "Halgren1996MMFF")),
         Some("UFF") => Some(("UFF", "Rappe1992UFF")),
         _ => None,
     };
-    if result.task == Task::Conformers {
+    if result.task == Task::Conformers
+        && let Some(search) = metadynamics
+        && !single
+    {
+        text.push_str("Conformers were sampled from a 3D model by RMSD-biased metadynamics [Grimme2019Metadynamics; Pracht2020Exploration; Pracht2024CREST]. ");
+        if let Some(effort @ ("Standard" | "Thorough")) = search.split(" · ").nth(1) {
+            text.push_str(&format!("The search used the {effort} preset. "));
+        }
+    } else if result.task == Task::Conformers && metadynamics.is_none() {
         text.push_str("Conformers were generated with ETKDG [Riniker2015ETKDG; Wang2020ETKDGv3]");
         if let Some((field, citation)) = field {
             text.push_str(&format!(
@@ -61,6 +77,7 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         Task::Hessian if thermochemistry.is_some() => "Harmonic frequencies and",
         Task::Hessian => "Harmonic frequencies were calculated",
         Task::Gradient => "Energy gradients were computed",
+        Task::Conformers if single => "The input 3D model was optimized",
         Task::Conformers if field.is_some() => "Cluster representatives were re-optimized",
         Task::Conformers if xtb_starts => "Conformer starts were optimized",
         Task::Conformers => "Conformer geometries were optimized",
@@ -74,21 +91,58 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         text.push_str(&format!(" {thermo} were calculated"));
     }
     let method = settings.method;
-    let citation = method_citation(method);
+    let citation = match &settings.mlip {
+        Some(model) if model.model_id.starts_with("orbmol-v2") => " [OrbMolV2; Rhodes2025OrbV3]",
+        Some(model) if model.model_id.starts_with("orb-v3-") => " [Rhodes2025OrbV3]",
+        // A local weights file can have an arbitrary name and training history.
+        _ => method_citation(method),
+    };
     let extension = if method == qcdata::XtbMethod::GfnFf
         && frame
             .numbers
             .iter()
             .any(|z| matches!(z, 57..=71 | 89..=103))
     {
-        "; Rose2024GFNFFLnAn"
+        " [Rose2024GFNFFLnAn]"
     } else {
         ""
     };
+    let method_name = settings
+        .mlip
+        .as_ref()
+        .map(|m| m.model_name.as_str())
+        .unwrap_or_else(|| method.label());
+    let engine_text = if method == qcdata::XtbMethod::Mlip {
+        program.clone()
+    } else {
+        format!("{program} [Axtb]")
+    };
     text.push_str(&format!(
-        " with {} [{citation}{extension}] as implemented in ReShiki [ReShiki] ({program} [Axtb])",
-        method.label(),
+        " with {method_name}{citation}{extension} using {engine_text}",
     ));
+    if let Some(ep) = settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
+        if result.orbitals.is_some() || !result.bond_orders.is_empty() {
+            text.push_str(&format!(
+                ", with single-point {}{} electronic properties from axtb [Axtb] at the final geometry while retaining MLIP energies",
+                ep.label(),
+                method_citation(ep)
+            ));
+        } else if result.task == Task::TransitionState
+            && result
+                .run
+                .as_ref()
+                .and_then(|r| r.transition_state.as_ref())
+                .and_then(|ts| ts.irc.as_ref())
+                .and_then(|irc| irc.orbitals.get())
+                .is_some()
+        {
+            text.push_str(&format!(
+                ", with {}{} orbitals from axtb [Axtb] sampled along the reaction path while retaining MLIP energies",
+                ep.label(),
+                method_citation(ep)
+            ));
+        }
+    }
     if let Some(solvent) = &settings.solvent {
         let model = solvent_model(solvent.model);
         let correction = if solvent.correction.is_some() {
@@ -122,7 +176,7 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         text.push_str(&format!(", at an electronic temperature of {kelvin} K"));
     }
     text.push('.');
-    if result.task == Task::Conformers && xtb_starts {
+    if result.task == Task::Conformers && xtb_starts && !single {
         text.push_str(
             " The optimized starts were clustered by heavy-atom RMSD [Butina1999Clustering].",
         );
@@ -172,7 +226,7 @@ fn imported_methods(result: &CalcResult, program: &str) -> String {
                 format!(", written by {program}")
             };
             let citation = if format.eq_ignore_ascii_case("Molden") {
-                "; MoldenFormat; Schaftenaar2000Molden"
+                " [MoldenFormat; Schaftenaar2000Molden]"
             } else {
                 ""
             };
@@ -187,7 +241,7 @@ fn imported_methods(result: &CalcResult, program: &str) -> String {
                 ""
             };
             return format!(
-                "Geometries{energies} were read from {file_name} ({format} format{writer}){method} and imported into ReShiki [ReShiki{citation}]."
+                "Geometries{energies} were read from {file_name} ({format} format{writer}){citation}{method}."
             );
         }
     }
@@ -203,9 +257,7 @@ fn imported_methods(result: &CalcResult, program: &str) -> String {
     } else {
         ""
     };
-    format!(
-        "Results computed with {program}{citation}{method} were imported into ReShiki [ReShiki]."
-    )
+    format!("Results were computed with {program}{citation}{method}.")
 }
 
 fn optimization_details(
@@ -288,8 +340,9 @@ fn optimization_details(
 
 fn method_citation(method: qcdata::XtbMethod) -> &'static str {
     match method {
-        qcdata::XtbMethod::Gfn2Xtb => "Bannwarth2019GFN2",
-        qcdata::XtbMethod::GfnFf => "Spicher2020GFNFF",
-        qcdata::XtbMethod::GXtb => "Froitzheim2025gxTB",
+        qcdata::XtbMethod::Gfn2Xtb => " [Bannwarth2019GFN2]",
+        qcdata::XtbMethod::GfnFf => " [Spicher2020GFNFF]",
+        qcdata::XtbMethod::GXtb => " [Froitzheim2025gxTB]",
+        qcdata::XtbMethod::Mlip => "",
     }
 }

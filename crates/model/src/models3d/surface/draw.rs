@@ -235,7 +235,7 @@ pub const PATH_ORBITAL: &str = "path:";
 static PATH_REGISTERED: Mutex<Vec<(String, Meshes)>> = Mutex::new(Vec::new());
 /// Every sample of one path (at most `walsh::MAX_SAMPLES`), twice over, so
 /// scrubbing and a second selected orbital never evict each other.
-const PATH_LIMIT: usize = 64;
+pub const PATH_LIMIT: usize = 64;
 
 /// Registers drawing and turning meshes of a path orbital, in that order.
 pub fn register_path(key: String, meshes: Meshes) {

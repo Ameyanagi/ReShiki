@@ -208,7 +208,16 @@ fn water_uses_the_desktop_frame_and_gas_phase_job() {
     assert_eq!(job.scf, Default::default());
     assert!(job.optimize && !job.frequencies && !job.tight);
     assert!(job.solvent.is_none() && job.masses.is_none() && job.topology.is_none());
-    assert!(job.max_steps.is_none() && job.properties.is_none());
+    assert!(job.max_steps.is_none());
+    let props = job
+        .properties
+        .as_ref()
+        .expect("refinement disables orbital and bond-order output");
+    assert!(
+        !props.gradient
+            && !props.bond_orders
+            && props.orbitals == reshiki_xtb_worker::protocol::OrbitalOutput::None
+    );
     assert!(job.isotope_labels.is_empty() && job.fixed.is_empty());
 }
 

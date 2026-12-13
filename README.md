@@ -9,16 +9,16 @@
 
 **ReShiki (リシキ)** means “REinvention of the wheel for drawing chemical structure.” _Shiki_ is 式, as in chemical equation.
 
-[Download](https://github.com/Ameyanagi/ReShiki/releases/latest) · [User guide](https://reshiki.com/guide/first-molecule/) · [Release notes](https://reshiki.com/developer/changes-0.17.1/) · [Try it in your browser](https://reshiki.com/demo/)
+[Download](https://github.com/Ameyanagi/ReShiki/releases/latest) · [User guide](https://reshiki.com/guide/first-molecule/) · [Release notes](https://reshiki.com/developer/changes-0.18/) · [Try it in your browser](https://reshiki.com/demo/)
 
 [![Sponsor this work](website/public/badges/sponsor.svg)](https://github.com/sponsors/Ameyanagi)
 [![Star on GitHub](website/public/badges/star.svg)](https://github.com/Ameyanagi/ReShiki)
 
-[![Watch the ReShiki tour](website/public/media/reshiki-promo-poster.png)](https://reshiki.com/#promo-video)
+[![Compare two orbital panels on the same drawing](website/public/manual/xtb-orbitals-frontier.webp)](https://reshiki.com/guide/calculation-orbitals/#homo-and-lumo-side-by-side)
 
-## What's new in 0.17.1
+## What's new in 0.18.0
 
-Bend stainless compression tubing at a point and extend a straight tube to snap it into a fitting. ReShiki offers a matching reducer for unequal sizes. The equipment library adds braided hoses, hose connectors, four-way joints, sample cylinders and air-actuated shutoff valves. [Patch notes and file compatibility](docs/changes-0.17.1.md) · [Changes in 0.17.0](docs/changes-0.17.md)
+Run a calculation from the inspector, compare several molecular orbitals on one drawing, and animate a reaction path. Use xTB on macOS, Windows or Linux, or download OrbMol to optimize structures with a machine learning potential. [Release notes and file compatibility](docs/changes-0.18.md) · [Changes in 0.17.1](docs/changes-0.17.1.md)
 
 ## Install
 
@@ -34,9 +34,11 @@ The optional AI assistant uses your own [Codex sign-in](https://reshiki.com/guid
 
 ## Acknowledging ReShiki
 
-No citation is required. If you want to acknowledge it:
+A ReShiki citation is optional. Authors who want to credit the software can use this entry or the `ReShiki` entry in the [BibTeX file](docs/references/xtb.bib). Use the version you ran.
 
-> Chemical structures and reaction schemes were drawn using ReShiki (https://reshiki.com/).
+> ReShiki contributors. _ReShiki_, version 0.18.0 (2026). [Release archive](https://github.com/Ameyanagi/ReShiki/releases/tag/v0.18.0).
+
+For calculated results, [cite the methods and models you used](https://reshiki.com/guide/calculation-citing/), including both OrbMol and xTB when they contributed to the same result.
 
 ## Contribute
 

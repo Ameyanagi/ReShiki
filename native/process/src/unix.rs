@@ -49,9 +49,17 @@ pub(super) fn spawn(command: &mut Command, limits: Limits, _persistent: bool) ->
                 (libc::RLIMIT_FSIZE, limits.file_bytes),
                 (libc::RLIMIT_CORE, 0),
             ] {
+                let mut current = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::getrlimit(resource, &mut current) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let capped = (value as libc::rlim_t).min(current.rlim_max);
                 let limit = libc::rlimit {
-                    rlim_cur: value as libc::rlim_t,
-                    rlim_max: value as libc::rlim_t,
+                    rlim_cur: capped,
+                    rlim_max: capped,
                 };
                 if libc::setrlimit(resource, &limit) != 0 {
                     return Err(io::Error::last_os_error());

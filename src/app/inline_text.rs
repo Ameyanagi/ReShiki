@@ -1056,7 +1056,7 @@ pub(super) fn commits_draft(message: &Message) -> bool {
                     | super::tlc::Action::DeleteSpot(..)
             )
             | Message::IrFigure(
-                super::ir_figure::Action::Apply(_) | super::ir_figure::Action::Edit(..)
+                super::ir_figure::Action::Draft(..) | super::ir_figure::Action::Edit(..)
             )
             | Message::Graphics(
                 super::graphics::Action::Style(_)

@@ -1,13 +1,14 @@
-# References for xTB features
+# References for xTB and machine learning potentials
 
-The methods and algorithms behind ReShiki's xTB calculations, optimizer, conformer search,
+The methods and algorithms behind ReShiki's xTB and ML calculations, optimizer, conformer search,
 vibrations, orbital surfaces and transition-state search, with what each is used for and
 where it lives in the code. Code comments name a source by a short author–year mention and
 its key in brackets, for example `(Wang & Song 2016) [Wang2016TRIC]` (written `\[Key\]` in
 Rust doc comments so rustdoc does not treat it as a link); the key is the BibTeX key in
 [xtb.bib](xtb.bib).
 
-DOI metadata was checked against Crossref records on 26 November 2026
+DOI metadata was checked against Crossref records on 26 November 2026 and, for the three
+metadynamics papers, 13 December 2026
 (authors, title, journal, volume, first page or article number, year), with the publisher
 as the source for Young2021autodE and DataCite for RDKit. Books without a Crossref record for the
 cited edition were checked by ISBN on Open Library, the thesis on HAL; software and format
@@ -16,11 +17,22 @@ be checked.
 
 ## What to cite
 
-For every calculation ReShiki runs, cite ReShiki (`ReShiki`), axtb (`Axtb`) and the method:
-GFN2-xTB is `Bannwarth2019GFN2`, GFN-FF is `Spicher2020GFNFF` (plus `Rose2024GFNFFLnAn` for
-lanthanides and actinides) and g-xTB is `Froitzheim2025gxTB`. `Bannwarth2021Xtb` covers the
-xtb program whose conventions axtb reproduces. For results opened from another program's
-files, cite ReShiki and that program and method instead of axtb. Then add:
+Cite the methods and models behind the results you report. **Copy methods text**
+in the results panel includes keys from the [BibTeX file](xtb.bib).
+
+- For xTB, cite the engine (`Axtb`) and the method you ran. Use `Bannwarth2019GFN2`
+  for GFN2-xTB, `Spicher2020GFNFF` for GFN-FF (add `Rose2024GFNFFLnAn` for
+  lanthanides and actinides), or `Froitzheim2025gxTB` for g-xTB. Cite
+  `Bannwarth2021Xtb` when you use **xtb 6.8 compatible** conventions.
+- For OrbMol-v2, cite the model (`OrbMolV2`) and the architecture
+  (`Rhodes2025OrbV3`). For Orb-v3, use `Rhodes2025OrbV3`. Identify the weights
+  you used. For a custom model, use its authors' citation.
+- If an ML potential supplied the energy and xTB supplied electronic properties,
+  cite both and say which results came from each.
+- For imported results, cite the program and method that produced them.
+
+A ReShiki citation is optional. To include one, use `ReShiki` from the BibTeX
+file and specify the release you used.
 
 | Feature                                                            | Also cite                                                                                                                                                                                                   |
 | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -28,23 +40,28 @@ files, cite ReShiki and that program and method instead of axtb. Then add:
 | Geometry optimization, default (TRIC with rational-function steps) | Wang2016TRIC, Baker1996DLC, Lindh1995Hessian, Banerjee1985PRFO                                                                                                                                              |
 | Geometry optimization, ANC                                         | Grimme2017ANCopt, Lindh1995Hessian (with the default model Hessian), Banerjee1985PRFO                                                                                                                       |
 | Geometry optimization, L-BFGS                                      | Liu1989LBFGS, Armijo1966LineSearch                                                                                                                                                                          |
-| Conformer search                                                   | Riniker2015ETKDG, Wang2020ETKDGv3, Butina1999Clustering, and what minimized the starts: Halgren1999MMFF94s (default), Halgren1996MMFF, Rappe1992UFF, or the GFN-FF or GFN2-xTB method paper                 |
+| Conformer search (ETKDG)                                           | Riniker2015ETKDG, Wang2020ETKDGv3, Butina1999Clustering, and what minimized the starts: Halgren1999MMFF94s (default), Halgren1996MMFF, Rappe1992UFF, or the GFN-FF or GFN2-xTB method paper                 |
+| Conformer search (metadynamics)                                    | Grimme2019Metadynamics, Pracht2020Exploration, Pracht2024CREST, Butina1999Clustering, and the selected method                                                                                               |
 | Frequencies and thermochemistry                                    | Grimme2012QRRHO, FernandezRamos2007Symmetry                                                                                                                                                                 |
 | IR spectrum                                                        | nothing beyond the method                                                                                                                                                                                   |
 | Orbital energies and coefficients                                  | nothing beyond the method                                                                                                                                                                                   |
 | Orbital surfaces in a figure                                       | Lorensen1987MarchingCubes, Doi1991MarchingTetrahedra (unverified), Taubin1995Smoothing, Garland1997Simplification; Schneider1990CurveFit for vector outlines                                                |
-| Transition-state search (GFN2-xTB only)                            | Smidstrup2014IDPP, Henkelman2000CINEB, Henkelman2000Tangent, Bitzek2006FIRE, Banerjee1985PRFO, Baker1986PRFO, Bofill1994Update, PageMcIver1988IRC, Kolsbjerg2016AutoNEB, McIver1972TS, Heidrich1986IndexTwo |
-| Results read from another program's files                          | ReShiki and that program (for ORCA 6, Neese2025ORCA6)                                                                                                                                                       |
+| Transition-state search                                            | Smidstrup2014IDPP, Henkelman2000CINEB, Henkelman2000Tangent, Bitzek2006FIRE, Banerjee1985PRFO, Baker1986PRFO, Bofill1994Update, PageMcIver1988IRC, Kolsbjerg2016AutoNEB, McIver1972TS, Heidrich1986IndexTwo |
+| Results read from another program's files                          | The program and method used (for ORCA 6, Neese2025ORCA6)                                                                                                                                                    |
 
 ## Calculation methods
 
-All three methods are computed by the axtb fork, linked into the desktop app under the `xtb`
+- **OrbMolV2**. Orbital Materials, [OrbMol-v2 model card](https://huggingface.co/Orbital-Materials/orbmol-v2)
+  (2026). The model card identifies the checkpoint and describes its electrostatics.
+- **Rhodes2025OrbV3**. Rhodes et al., [Orb-v3, atomistic simulation at scale](https://arxiv.org/abs/2504.06231)
+  (2025). Orb-v3 and OrbMol-v2 share this architecture.
+
+The three xTB methods use the axtb fork, linked into the desktop app under the `xtb`
 feature and run in the `reshiki --xtb-worker` child process (`crates/xtb-worker`). Method
 labels and capabilities: `crates/qcdata/src/capabilities.rs`.
 
 - **Bannwarth2019GFN2**: Bannwarth, Ehlert & Grimme, J. Chem. Theory Comput. 15, 1652
-  (2019), doi:10.1021/acs.jctc.8b01176. GFN2-xTB, the default method and the only one for
-  transition states.
+  (2019), doi:10.1021/acs.jctc.8b01176. GFN2-xTB, the default xTB method.
 - **Spicher2020GFNFF**: Spicher & Grimme, Angew. Chem. Int. Ed. 59, 15665 (2020),
   doi:10.1002/anie.202004239. GFN-FF, used alone and for minimizing conformer starts.
 - **Rose2024GFNFFLnAn**: Rose et al., Inorg. Chem. 63, 19364 (2024),
@@ -179,13 +196,28 @@ Paths below are relative to `crates/optimize/src`.
 
 ## Conformer search
 
-The geometry worker (`native/geometry`, COSMolKit) embeds the starts. With MMFF94s, MMFF94
-or UFF it also minimizes them; with GFN-FF or GFN2-xTB selected, xTB minimizes them instead.
-`crates/optimize/src/conformers` and `src/app/xtb/conformers/pipeline.rs` cluster the
-minimized starts and re-rank the representatives. Graph automorphisms for symmetry-aware RMSD
-(`conformers/topology.rs`) and Boltzmann populations (`conformers/ranking.rs`) follow no
-specific paper.
+For ETKDG, the geometry worker (`native/geometry`, COSMolKit) embeds the starts. With MMFF94s,
+MMFF94 or UFF it also minimizes them. With GFN-FF or GFN2-xTB selected, xTB minimizes them.
 
+Metadynamics begins with the 3D model. ReShiki implements the RMSD bias and torsional
+recombination in `crates/optimize/src/conformers/metadynamics.rs`. It uses its own sampling
+[trajectory schedule](../plans/conformer-sampling.md), Langevin integration, restart selection and geometry checks. The bias is removed for optimization
+and ranking. The selected potential supplies the gradients throughout.
+
+`crates/xtb-jobs/src/conformers/pipeline.rs` calls `crates/optimize/src/conformers` for
+clustering. Only ETKDG starts minimized with MMFF or UFF need a separate re-ranking step.
+Graph automorphisms for symmetry-aware RMSD (`conformers/topology.rs`) and Boltzmann
+populations (`conformers/ranking.rs`) follow no specific paper.
+
+- **Grimme2019Metadynamics**. Grimme, J. Chem. Theory Comput. 15, 2847 (2019),
+  [doi:10.1021/acs.jctc.9b00143](https://doi.org/10.1021/acs.jctc.9b00143).
+  RMSD-based metadynamics.
+- **Pracht2020Exploration**. Pracht, Bohle & Grimme, Phys. Chem. Chem. Phys. 22, 7169 (2020),
+  [doi:10.1039/C9CP06869D](https://doi.org/10.1039/C9CP06869D).
+  Combining metadynamics with conformer recombination.
+- **Pracht2024CREST**. Pracht et al., J. Chem. Phys. 160, 114110 (2024),
+  [doi:10.1063/5.0197592](https://doi.org/10.1063/5.0197592).
+  Equations 15–16 describe the bias and its derivative.
 - **Riniker2015ETKDG**: Riniker & Landrum, J. Chem. Inf. Model. 55, 2562 (2015),
   doi:10.1021/acs.jcim.5b00654, and **Wang2020ETKDGv3**: Wang et al., J. Chem. Inf. Model.
   60, 2044 (2020), doi:10.1021/acs.jcim.0c00025. ETKDGv3 embedding of the starts.
@@ -259,8 +291,7 @@ Orbital coefficients and the basis come from axtb (`crates/xtb-worker/src/ao.rs`
 
 ## Transition states
 
-The transition-state engine (`crates/optimize/src/ts/`, GFN2-xTB only; on the
-`xtb/w2-ts-engine` branch until it merges). Keys match its code comments.
+The transition-state engine lives in `crates/optimize/src/ts/`. Cite the energy method used for the search and the algorithms used to find and verify the saddle point. Keys match the code comments.
 
 - **Young2021autodE** motivates preparing a pre-reaction conformer for single-structure searches. [Young et al., Angew. Chem. Int. Ed. 60, 4266–4274 (2021)](https://doi.org/10.1002/anie.202011941).
 - **Smidstrup2014IDPP**: Smidstrup, Pedersen, Stokbro & Jónsson, J. Chem. Phys. 140, 214106
@@ -324,8 +355,7 @@ Readers in `crates/io/src/qcread/`.
 
 ## Software
 
-- **ReShiki**: <https://github.com/Ameyanagi/ReShiki>, MIT OR Apache-2.0. Cite the release
-  you used.
+- **ReShiki**: <https://github.com/Ameyanagi/ReShiki>, MIT OR Apache-2.0. Optional software citation.
 - **Axtb**: axtb, <https://github.com/atomsforhumanity/axtb>, LGPL-3.0-or-later. ReShiki
   links the fork <https://github.com/Ameyanagi/axtb> at the revision in `AXTB_REV`
   (`crates/xtb-worker/src/lib.rs`).

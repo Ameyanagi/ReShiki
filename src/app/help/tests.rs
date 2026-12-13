@@ -231,6 +231,23 @@ fn search_ranks_names_keys_and_synonyms() {
 }
 
 #[test]
+fn growth_shortcuts_distinguish_turns_zigzags_and_branches() {
+    assert_eq!(top("0").name, "Turn a chain or add a long bond");
+    assert_eq!(top("extend zigzag").keys, "1");
+    assert_eq!(top(",").name, "Add branch");
+    assert_eq!(top("comma").keys, ",");
+    assert_eq!(top("cmd ,").name, "Settings");
+    assert_eq!(top("turn").keys, "0");
+    for query in ["0o11", "0o11 × 6", "0o11 ×6", "0o11 x6", "0o11 x 6"] {
+        assert_eq!(
+            top(query).scope,
+            registry::Scope::KeyboardDrawing,
+            "{query}"
+        );
+    }
+}
+
+#[test]
 fn command_palette_aliases_are_discoverable_without_hiding_shorter_chords() {
     use iced::keyboard::Modifiers;
     for query in ["cmd k", "ctrl k", ":", "cmd shift p", "ctrl shift p"] {
@@ -391,6 +408,9 @@ fn rows_that_name_a_palette_command_run_it() {
         "Delete",
         "Fit drawing",
         "Lasso tool",
+        "Turn a chain or add a long bond",
+        "Extend chain",
+        "Add branch",
     ] {
         assert!(app.help.command(index(name)).is_some(), "{name} runs");
     }
@@ -711,6 +731,50 @@ async fn help_renderer_evidence() {
                 image::ColorType::Rgba8,
             )
             .unwrap();
+        }
+    }
+}
+
+/// Opening a dialog keeps every widget state of the workspace under it, the
+/// inspector's scroll offset among them, and closing it again does too.
+#[test]
+fn dialogs_keep_the_workspace_widget_state() {
+    use iced::advanced::widget::{Tree, tree};
+    fn states(tree: &Tree, found: &mut Vec<*const ()>) {
+        if let tree::State::Some(state) = &tree.state {
+            found.push(&**state as *const dyn std::any::Any as *const ());
+        }
+        tree.children.iter().for_each(|child| states(child, found));
+    }
+    let (mut app, _) = App::new();
+    let mut tree = Tree::new(app.view().as_widget());
+    let mut workspace = Vec::new();
+    states(&tree, &mut workspace);
+    type Toggle = fn(&mut App, bool);
+    let toggles: [(&str, Toggle); 3] = [
+        ("Updates", |app, open| app.updates.open = open),
+        ("Settings", |app, open| app.settings.open = open),
+        ("QC export", |app, open| {
+            app.qc_export =
+                open.then(|| super::super::qc_export::Dialog::new(vec![], "m".into(), 0, 1))
+        }),
+    ];
+    for (name, toggle) in toggles {
+        for open in [true, false] {
+            toggle(&mut app, open);
+            tree.diff(app.view().as_widget());
+            let mut kept = Vec::new();
+            states(&tree, &mut kept);
+            let lost = workspace
+                .iter()
+                .filter(|state| !kept.contains(state))
+                .count();
+            assert_eq!(
+                lost,
+                0,
+                "{name} open={open} dropped {lost} of {} workspace states",
+                workspace.len()
+            );
         }
     }
 }

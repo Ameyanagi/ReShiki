@@ -4,7 +4,7 @@ use super::energy_plot::{EnergyPlot, Layout};
 use super::{
     App, Message,
     files::Prepared,
-    help::{Placement, modal},
+    help::{Placement, modal, no_modal},
     workspace::{accessible_checkbox, accessible_command, control, muted_text},
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
@@ -159,10 +159,17 @@ pub(super) fn detect(path: &std::path::Path, contents: &[u8]) -> Option<File> {
 /// Esc cancels, ⌘Return imports (Return stays with the focused control),
 /// ↑/↓ pick the frame above or below.
 pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
+    let standard = super::widgets::standard_modal_key(
+        key,
+        modifiers,
+        Message::FramesImport(Action::Close),
+        Some(Message::FramesImport(Action::Import)),
+    );
+    if standard.is_some() {
+        return standard;
+    }
     let action = match key {
-        Key::Named(Named::Enter) if modifiers.command() => Action::Import,
         _ if !modifiers.is_empty() => return None,
-        Key::Named(Named::Escape) => Action::Close,
         Key::Named(Named::ArrowUp) => Action::Move(-1),
         Key::Named(Named::ArrowDown) => Action::Move(1),
         _ => return None,
@@ -601,7 +608,7 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let Some(dialog) = &self.frames_import else {
-            return base;
+            return no_modal(base);
         };
         let send = Message::FramesImport;
         let file = &dialog.file;
@@ -762,19 +769,18 @@ impl App {
                 }
             )
         };
-        let footer = row![
-            rich_text(super::shortcuts::spans(&message))
+        let footer = super::widgets::dialog_actions(
+            [rich_text(super::shortcuts::spans(&message))
                 .size(12)
                 .style(muted_text)
-                .width(Length::Fill),
+                .width(Length::Fill)
+                .into()],
             accessible_command("frames-cancel", "Cancel", "Cancel").on_press(send(Action::Close)),
             reshiki::accessibility::button("frames-import", "Import", text("Import").size(12))
                 .padding([7, 18])
                 .style(crate::appearance::primary)
                 .on_press(send(Action::Import)),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+        );
         // Right: the chosen frame in 3D, then the energy diagram.
         let preview: Element<'_, Message> = match &dialog.preview {
             Some(doc) => iced::widget::canvas(FramePreview(doc))
@@ -866,7 +872,7 @@ impl App {
         }
         modal(
             base,
-            sheet_content(content.into(), footer.into()),
+            sheet_content(content.into(), footer),
             SHEET_WIDTH,
             SHEET_HEIGHT,
             Placement::Fit,

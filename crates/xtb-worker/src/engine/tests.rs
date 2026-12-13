@@ -836,14 +836,29 @@ fn cef3_resolves_spin_from_valence_electrons() {
         let (mut session, opened) =
             Session::open(open.clone(), open.heap_budget().unwrap()).unwrap();
         assert_eq!(opened.uhf, 0);
+        assert_eq!(opened.core_electrons, [55, 2, 2, 2]);
         assert_eq!(session.settings.uhf, 0);
+        // Without orbitals nothing shows the odd core, so the spins must agree.
         let computed = session.compute(Compute::default()).unwrap();
         assert!(matches!(
             computed.to_calc_result(&frame, reshiki_qcdata::Task::Energy, &engine, None),
             Err(reshiki_qcdata::Error::Unsupported(message))
                 if message == "the xTB valence spin (uhf 0) differs from the frame multiplicity 2; this cannot be stored yet"
         ));
+        // The orbitals' odd core lets the all-electron doublet store a
+        // closed valence shell.
+        let computed = session
+            .compute(Compute {
+                orbitals: OrbitalOutput::All,
+                ..Compute::default()
+            })
+            .unwrap();
+        let result = computed
+            .to_calc_result(&frame, reshiki_qcdata::Task::Energy, &engine, None)
+            .unwrap();
+        result.validate(&frame).unwrap();
     }
+    assert_eq!(frame.multiplicity, 2);
 }
 
 #[test]

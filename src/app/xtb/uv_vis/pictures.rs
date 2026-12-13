@@ -5,7 +5,7 @@
 //! registry (`surface::draw::register_path`), which the Path tab's pictures
 //! share; the pictures are drawn off the UI thread too and kept per orbital.
 #[cfg(not(target_arch = "wasm32"))]
-use super::{Action, send};
+use super::Action;
 use crate::app::models3d::thumbnail::{Parts, Thumbnail};
 use crate::app::xtb::orbitals::compute;
 use crate::app::xtb::results::View;
@@ -234,6 +234,21 @@ impl App {
         (stamp.revision == (self.tab.file_epoch, self.tab.revision)).then_some(doc.as_ref())
     }
 
+    /// UV-Vis pictures use the same mesh registry as placed path orbitals.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::xtb) fn xtb_uv_mesh_count(&self) -> usize {
+        if !self.xtb_uv_visible() {
+            return 0;
+        }
+        self.tab
+            .xtb
+            .uv_vis
+            .pictures
+            .wanted
+            .as_ref()
+            .map_or(0, |(_, keys)| keys.len())
+    }
+
     /// The pictures the chosen state needs, worked out again only when the
     /// result, the state or the isovalue changes.
     fn xtb_uv_wanted(&mut self) -> Option<Rc<[Wanted]>> {
@@ -319,7 +334,7 @@ impl App {
             crate::app::xtb::orbitals::off_thread(move || {
                 compute::meshes_on(&basis, &row, &points, iso, THREADS)
             }),
-            move |built| Message::Tab(tab, Box::new(send(Action::Surface(key.clone(), built)))),
+            move |built| Message::Tab(tab, Box::new(Action::Surface(key.clone(), built).into())),
         ))
     }
 
@@ -369,7 +384,7 @@ impl App {
                     .collect();
                 Ok(Drawn(Arc::new(Mutex::new(Some(parts)))))
             }),
-            move |drawn| Message::Tab(tab, Box::new(send(Action::Drawn(drawn)))),
+            move |drawn| Message::Tab(tab, Box::new(Action::Drawn(drawn).into())),
         ))
     }
 

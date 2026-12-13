@@ -37,7 +37,7 @@ impl<T> FrameCache<T> {
         i: usize,
         key: usize,
         paint: impl FnOnce() -> Result<T, E>,
-    ) -> Result<&T, E> {
+    ) -> Result<&mut T, E> {
         if let Some(key) = self.release.take() {
             self.frames.remove(&key);
         }
@@ -71,7 +71,7 @@ mod tests {
         let keys: Vec<_> = forward.clone().chain(forward.rev()).collect();
         let mut cache = FrameCache::new(&keys, false);
         for (i, &key) in keys.iter().enumerate() {
-            assert_eq!(cache.frame(i, key, || Ok::<_, ()>(key)), Ok(&key));
+            assert_eq!(cache.frame(i, key, || Ok::<_, ()>(key)).copied(), Ok(key));
             assert!(cache.frames.len() <= CAPACITY);
         }
     }

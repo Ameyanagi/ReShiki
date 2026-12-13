@@ -41,7 +41,7 @@ const BOTTOM: f32 = 16.;
 
 impl EnergyPlot {
     fn axis_title(&self) -> String {
-        format!("ΔE, {}", self.unit.label())
+        format!("ΔE ({})", self.unit.label())
     }
 
     fn axis_top(&self) -> String {
@@ -187,8 +187,17 @@ impl canvas::Program<Message> for EnergyPlot {
                 .with_color(Color { a: 0.5, ..muted })
                 .with_width(1.),
         );
-        label(&mut frame, self.axis_top(), Point::new(4., TOP - 6.), muted);
-        label(&mut frame, "0".into(), Point::new(4., bottom - 6.), muted);
+        // Ticks end just left of the axis line.
+        for (tick, y) in [(self.axis_top(), TOP), ("0".into(), bottom)] {
+            frame.fill_text(Text {
+                content: tick,
+                position: Point::new(LEFT - 7., y - 6.),
+                color: muted,
+                size: 10.0.into(),
+                align_x: iced::alignment::Horizontal::Right.into(),
+                ..Text::default()
+            });
+        }
         label(&mut frame, self.axis_title(), Point::new(LEFT, 0.), muted);
         let order = self.order();
         match self.layout {
@@ -296,7 +305,7 @@ mod tests {
         let mut levels = plot(vec![0., 2.], Layout::Levels);
         let position = levels.point(1, 1, bounds);
         levels.unit = EnergyUnit::KjPerMol;
-        assert_eq!(levels.axis_title(), "ΔE, kJ/mol");
+        assert_eq!(levels.axis_title(), "ΔE (kJ/mol)");
         assert_eq!(levels.point(1, 1, bounds), position);
         assert_eq!(levels.axis_top(), "8.4");
         levels.unit = EnergyUnit::Ev;

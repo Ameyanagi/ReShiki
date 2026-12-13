@@ -1,9 +1,26 @@
-% References for the methods and algorithms used by ReShiki's xTB features.
+% References for the methods and algorithms used by ReShiki's calculations.
 % See docs/references/xtb.md for what each entry is used for and where.
 % DOI entries were checked against Crossref on 2026-11-26 (RDKit's DOI against DataCite).
 % UTF-8 with @software entries: use BibLaTeX with Biber.
 
 % ---- Calculation methods ----
+
+@misc{OrbMolV2,
+  author = {{Orbital Materials}},
+  title = {{OrbMol-v2}},
+  year = {2026},
+  url = {https://huggingface.co/Orbital-Materials/orbmol-v2},
+  note = {Model card and weights},
+}
+
+@misc{Rhodes2025OrbV3,
+  author = {Rhodes, Benjamin and Vandenhaute, Sander and Šimkus, Vaidotas and Gin, James and Godwin, Jonathan and Duignan, Tim and Neumann, Mark},
+  title = {{Orb-v3}: atomistic simulation at scale},
+  year = {2025},
+  eprint = {2504.06231},
+  archivePrefix = {arXiv},
+  url = {https://arxiv.org/abs/2504.06231},
+}
 
 @article{Bannwarth2019GFN2,
   author = {Bannwarth, Christoph and Ehlert, Sebastian and Grimme, Stefan},
@@ -34,6 +51,16 @@
   howpublished = {ChemRxiv},
   note = {Preprint},
   doi = {10.26434/chemrxiv-2025-bjxvt},
+}
+
+@misc{OrbModels,
+  author = {Neumann, Mark and Gin, James and Rhodes, Benjamin and Bennett, Steven and Li, Zhiyi and Choubisa, Hitarth and Hussey, Arthur and Godwin, Jonathan},
+  title = {{Orb: A Fast, Scalable Neural Network Potential}},
+  year = {2024},
+  eprint = {2410.22570},
+  archivePrefix = {arXiv},
+  primaryClass = {cond-mat.mtrl-sci},
+  url = {https://github.com/orbital-materials/orb-models},
 }
 
 @article{Bannwarth2021Xtb,
@@ -495,6 +522,40 @@
 
 % ---- Conformer search and 3D geometry ----
 
+% Metadynamics entries checked against Crossref on 2026-12-13.
+@article{Grimme2019Metadynamics,
+  author = {Grimme, Stefan},
+  title = {{Exploration of Chemical Compound, Conformer, and Reaction Space with Meta-Dynamics Simulations Based on Tight-Binding Quantum Chemical Calculations}},
+  journal = {Journal of Chemical Theory and Computation},
+  volume = {15},
+  number = {5},
+  pages = {2847--2862},
+  year = {2019},
+  doi = {10.1021/acs.jctc.9b00143},
+}
+
+@article{Pracht2020Exploration,
+  author = {Pracht, Philipp and Bohle, Fabian and Grimme, Stefan},
+  title = {{Automated exploration of the low-energy chemical space with fast quantum chemical methods}},
+  journal = {Physical Chemistry Chemical Physics},
+  volume = {22},
+  number = {14},
+  pages = {7169--7192},
+  year = {2020},
+  doi = {10.1039/C9CP06869D},
+}
+
+@article{Pracht2024CREST,
+  author = {Pracht, Philipp and Grimme, Stefan and Bannwarth, Christoph and Bohle, Fabian and Ehlert, Sebastian and Feldmann, Gereon and Gorges, Johannes and Müller, Marcel and Neudecker, Tim and Plett, Christoph and Spicher, Sebastian and Steinbach, Pit and Wesołowski, Patryk A. and Zeller, Felix},
+  title = {{CREST—A program for the exploration of low-energy molecular chemical space}},
+  journal = {The Journal of Chemical Physics},
+  volume = {160},
+  number = {11},
+  pages = {114110},
+  year = {2024},
+  doi = {10.1063/5.0197592},
+}
+
 @article{Butina1999Clustering,
   author = {Butina, Darko},
   title = {{Unsupervised Data Base Clustering Based on Daylight's Fingerprint and Tanimoto Similarity: A Fast and Automated Way To Cluster Small and Large Data Sets}},
@@ -893,7 +954,8 @@
   title = {{ReShiki}},
   url = {https://github.com/Ameyanagi/ReShiki},
   license = {MIT OR Apache-2.0},
-  note = {Cite the release you used},
+  version = {0.18.0},
+  year = {2026},
 }
 
 @software{Axtb,

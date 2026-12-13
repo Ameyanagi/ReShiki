@@ -26,6 +26,7 @@ of adaptations, copyright notices, and license texts are recorded in:
   licenses/liberation-fonts/ Liberation Sans, the bundled Arial fallback (OFL-1.1)
   licenses/dejavu-fonts/   Interface symbols from DejaVu Sans in the browser build (Bitstream Vera)
   licenses/axtb/           xTB engine in builds with the `xtb` feature (LGPL-3.0-or-later)
+  licenses/orb-models/     OrbMol / Orb-v3 architecture & optional weights (Apache-2.0)
   licenses/nmrshiftdb2/    Observed-shift derivative database (separate data license)
   data/nmr/               Offline index, provenance and held-out validation
   licenses/name-aliases/   Offline retained-name catalog (OPSIN MIT; ChEBI CC BY 4.0)
@@ -75,6 +76,13 @@ axtb's NOTICE there records the upstream projects it reproduces, including
 the g-xTB authors' permission for its g-xTB parts. Each such release also
 publishes reshiki-<version>-source.tar.gz with the complete corresponding
 source and rebuild steps. Other builds and packages do not contain axtb.
+
+ReShiki's optional machine learning interatomic potential (MLIP) engine
+implements the OrbMol / Orb-v3 inference architectures derived from Orbital
+Materials' orb-models (Apache-2.0, Copyright 2024 Orbital Materials, Inc.).
+Model weights are not bundled in application distributions; optional
+checkpoints downloaded on demand from the mlip-models-v1 release retain
+Apache-2.0 terms as documented in licenses/orb-models/.
 
 On Linux, the MIT crates wayland-protocols-plasma and wayland-protocols-misc
 generate Wayland bindings from KDE protocol descriptions licensed

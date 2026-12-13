@@ -23,6 +23,8 @@ impl App {
     pub(in crate::app::xtb) fn xtb_conformers(&mut self, action: Action) -> Task<Message> {
         let settings = &mut self.xtb.conformers;
         match action {
+            Action::Sampler(sampler) => settings.sampler = sampler,
+            Action::Effort(effort) => settings.effort = effort,
             Action::Starts(text) => settings.starts = text,
             Action::Minimizer(minimizer) => settings.minimizer = minimizer,
             Action::Diversity(diversity) => settings.diversity = diversity,
@@ -44,6 +46,8 @@ impl App {
                     self.xtb_reshow_conformer();
                 }
             }
+            Action::ExportFormat(format) => self.tab.xtb.palette.ensemble.export = format,
+            Action::Details(open) => self.tab.xtb.palette.ensemble.details = open,
             Action::Export(format) => return self.xtb_export_conformers(format),
         }
         Task::none()
@@ -195,24 +199,43 @@ impl App {
         &mut self,
         launch: reshiki::science::Launch,
     ) -> Task<Message> {
-        let count = launch.frame.numbers.len();
         let Some(run) = self.tab.xtb.run.as_ref() else {
             return Task::none();
         };
         let Some(live) = run.search.as_ref() else {
             return Task::none();
         };
-        if let Err(failure) = live.config.check_atoms(count) {
-            self.xtb_fail(failure);
+        let mlip = (run.config.method == reshiki::qcdata::XtbMethod::Mlip)
+            .then(|| {
+                self.appearance.mlip.to_worker_open(
+                    run.config.mlip_model.as_deref(),
+                    reshiki::calculation_result::MlipElectronicOverride::Disabled,
+                )
+            })
+            .flatten();
+        if run.config.method == reshiki::qcdata::XtbMethod::Mlip && mlip.is_none() {
+            self.xtb_fail(state::Failure::Other(
+                "Install an ML model in Settings → Calculations first.".into(),
+            ));
             return Task::none();
         }
-        let mut search = match search_for(
-            &self.tab.doc,
-            &run.atoms,
-            &launch,
-            &live.config,
-            &run.config,
-        ) {
+        // A staged coordination model supplies the launch frame's atom links
+        // and hydrogen parents, but belongs in the drawing only on success.
+        let mut staged;
+        let doc = if let Some(model) = &run.generated {
+            staged = self.tab.doc.clone();
+            if !model.apply(&mut staged) {
+                self.xtb_fail(state::Failure::Other(
+                    science::ScienceError::StaleModel.to_string(),
+                ));
+                return Task::none();
+            }
+            &staged
+        } else {
+            &self.tab.doc
+        };
+        let mut search = match search_for(doc, &run.atoms, &launch, &live.config, &run.config, mlip)
+        {
             Ok(search) => search,
             Err(failure) => {
                 self.xtb_fail(failure);
@@ -232,7 +255,7 @@ impl App {
         };
         run.label = format!(
             "xTB · conformers · {}",
-            state::formula(&launch.frame.numbers)
+            state::display_formula(&launch.frame.numbers)
         );
         run.launch = Some(launch);
         run.revision = (epoch, revision);
@@ -298,20 +321,26 @@ pub(super) fn search_for(
     launch: &Launch,
     search: &super::Config,
     calc: &state::Config,
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
 ) -> Result<super::Search, state::Failure> {
+    let mut job = crate::app::xtb::job(calc, &launch.frame, vec![]);
+    job.mlip = mlip;
     super::Search::from_launch(
         doc,
         run_atoms,
         launch,
         search.clone(),
-        crate::app::xtb::job(calc, &launch.frame, vec![]),
+        job,
         reshiki::geometry::Client::default(),
         None,
     )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn pending(run: &crate::app::xtb::Run, found: &super::Found) -> Result<Pending, state::Failure> {
+fn pending(
+    run: &mut crate::app::xtb::Run,
+    found: &super::Found,
+) -> Result<Pending, state::Failure> {
     let launch = run
         .launch
         .as_ref()
@@ -322,6 +351,8 @@ fn pending(run: &crate::app::xtb::Run, found: &super::Found) -> Result<Pending, 
         .ok_or_else(|| state::Failure::Other("not a conformer search".into()))?;
     let mut pending = pending_for(launch, &run.config, &live.config, run.keep_full, found)?;
     pending.notes.extend(run.model_notes.iter().cloned());
+    pending.source_epoch = run.generated.is_some().then_some(run.revision.0);
+    pending.generated = run.generated.take();
     Ok(pending)
 }
 

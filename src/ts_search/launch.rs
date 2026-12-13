@@ -58,6 +58,7 @@ pub fn prepare(
         display_title: label.title(),
         search: Request {
             level: options.level.effective(),
+            mlip: None,
             plan,
             drawings: Drawings::new(doc),
             free_energy: options.free_energy,

@@ -3,10 +3,6 @@ title: xTB from scripts
 description: Run xTB calculations from the command line, AI agents and Python, and where to find the engine's licence and source.
 ---
 
-:::caution[Not released yet]
-The command line and agent tools below are in nightly builds and not in a released version of ReShiki yet. Nightlies have no Python wheels: until the next PyPI release, [build the Python packages from source](/guide/calculation-python/#build-from-source).
-:::
-
 ## Command line
 
 Desktop builds with xTB calculate one molecule from the first frame of an XYZ file (ångströms) and print the result as one JSON line:
@@ -18,9 +14,24 @@ reshiki --cli calculate --task opt+freq --solvent water water.xyz
 reshiki --cli calculate --method gxtb --task frequencies water.xyz
 ```
 
-`--task` is `energy` (default), `optimize`, `frequencies` or `opt+freq`; `--method` is `gfn2` (default), `gxtb` or `gfnff`. Set the charge with `--charge`, unpaired electrons with `--uhf`, an ALPB solvent with `--solvent`, held atoms with `--fix`. The result has the energy (hartree), gap, dipole and charges; optimizations add the final XYZ, and frequency tasks add the frequencies, IR intensities, the number of imaginary modes, and the zero-point correction, H and G at 298.15 K.
+`--task` is `energy` (default), `optimize`, `frequencies` or `opt+freq`; `--method` is `gfn2` (default), `gxtb` or `gfnff`. Set the charge with `--charge`, unpaired electrons with `--uhf`, an ALPB solvent with `--solvent`, held atoms with `--fix`. The JSON line contains a `value` object with the energy in hartree and the available electronic properties, such as the gap, dipole and charges. Optimizations add the final XYZ, and frequency tasks add the frequencies, IR intensities, the number of imaginary modes, and the zero-point correction, H and G at 298.15 K.
 
-Two more commands handle files from other programs:
+## Conformers and reaction paths
+
+For a [conformer search](/guide/calculation-conformers/), start with SMILES or a drawing that includes bonds. Open the resulting multi-frame XYZ in ReShiki to [compare the conformers](/guide/calculation-files/#open-a-file-with-several-frames).
+
+```sh
+reshiki --cli conformers --smiles CCCC -o butane.xyz --json butane.json
+```
+
+For a [transition-state search](/guide/calculation-transition-states/#from-the-command-line), give the two endpoints in matching atom order. Once the search writes `irc-path.json`, `path-orbitals` can follow orbitals along the intrinsic reaction coordinate (IRC) at the same method and solvent.
+
+```sh
+reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
+reshiki --cli path-orbitals --from results --svg orbitals.svg --json orbitals.json
+```
+
+## Input and output files
 
 ```sh
 reshiki --cli export-input water.xyz --program orca           # write an ORCA input (also gaussian, gamess)
@@ -38,11 +49,13 @@ xTB: included (axtb 0.2.0, LGPL-3.0-or-later, source https://github.com/Ameyanag
 
 ## AI agents (MCP)
 
-The MCP server (`reshiki --mcp`) offers the same three tools, `calculate`, `export_input` and `read_output`, so an agent can optimize a structure, read its frequencies, get a DFT input as text and read the program's log back. `calculate` is listed only by builds that include xTB; it reports progress at each optimization step when the client asks for progress, and stops the calculation when the agent cancels. Calculations may run for up to 30 minutes. See [Connect AI agents](/guide/agents/) and the [tool reference](/developer/agent-reference/).
+The MCP server (`reshiki --mcp`) offers `calculate`, `export_input` and `read_output`, so an agent can optimize a structure, read its frequencies, get a DFT input as text and read the program's log back. `calculate` is listed only by builds that include xTB; it reports progress at each optimization step when the client asks for progress, and stops the calculation when the agent cancels. Calculations may run for up to 30 minutes. See [Connect AI agents](/guide/agents/) and the [tool reference](/developer/agent-reference/).
 
 ## Python
 
 `reshiki.xtb` runs energies, optimizations, frequencies and conformer searches from Python, `reshiki.qc` reads Gaussian, ORCA, Molden and fchk files and writes DFT inputs. Calculations need the separate `reshiki-xtb` package, which holds the engine. See [xTB from Python](/guide/calculation-python/).
+
+For published results, [cite the xTB method you used](/guide/calculation-citing/#xtb).
 
 ## Licence and source
 

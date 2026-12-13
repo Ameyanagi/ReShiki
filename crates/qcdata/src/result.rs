@@ -678,6 +678,9 @@ pub struct XtbSettings {
     /// Required topology reference for GFN-FF.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gfnff: Option<GfnFfTopology>,
+    /// Required model provenance and optional xTB electronic-properties pass for MLIPs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlip: Option<Box<MlipSettings>>,
     /// Worker threads the calculation used; `None` in results saved before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads: Option<u32>,
@@ -712,13 +715,32 @@ pub enum XtbConventions {
 }
 
 impl XtbSettings {
+    /// The xTB method that provides molecular orbitals for these settings, if any.
+    ///
+    /// For `XtbMethod::Mlip`, this returns the configured hybrid
+    /// `electronic_properties` method (`GFN2-xTB` or `g-xTB`), or `None` when
+    /// hybrid xTB is disabled.
+    pub fn orbital_method(&self) -> Option<XtbMethod> {
+        if self.method == XtbMethod::Mlip {
+            self.mlip
+                .as_ref()
+                .and_then(|m| m.electronic_properties)
+                .filter(|m| m.capabilities().orbitals)
+        } else if self.method.capabilities().orbitals {
+            Some(self.method)
+        } else {
+            None
+        }
+    }
+
     /// The SCF's primitive-pair overlap screening: a pair of Gaussians with
     /// exponents a, b at distance r is skipped when ab·r²/(a+b) exceeds it.
     /// As axtb sets it: `integral_cutoff_xtb` for axtb conventions, tblite's
     /// `integral_cutoff` for xtb 6.8, the fixed `INTCUT` for g-xTB.
     pub fn primitive_cutoff(&self) -> f64 {
         let accuracy = self.accuracy.unwrap_or(1.);
-        match (self.method, self.conventions) {
+        let method = self.orbital_method().unwrap_or(self.method);
+        match (method, self.conventions) {
             (XtbMethod::GXtb, _) => 25.,
             (_, XtbConventions::Axtb) => (25. - 10. * accuracy.log10()).max(20.),
             (_, XtbConventions::Xtb68) => {
@@ -805,6 +827,26 @@ pub struct GfnFfTopology {
     pub fragment_charges: Vec<i32>,
 }
 
+/// Model identity, backend provenance, and optional xTB electronic-properties pass for MLIPs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MlipSettings {
+    /// Curated catalog identifier (e.g. `"orbmol-v2-fp16"`) or `"local"`.
+    pub model_id: String,
+    /// Human-readable model name (e.g. `"OrbMol-v2"`).
+    pub model_name: String,
+    /// Lowercase hex SHA-256 of the weights file, when verified or recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights_sha256: Option<String>,
+    /// Compute backend that produced the result (e.g. `"Apple M4 (Metal FP32)"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Optional xTB method used for a single-point electronic-properties pass
+    /// (orbitals, bond orders, dipole, Mulliken charges) at the final MLIP geometry,
+    /// keeping MLIP energy/forces/frequencies strictly unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electronic_properties: Option<XtbMethod>,
+}
+
 /// Producer metadata and origin of a result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Provenance {
@@ -884,10 +926,15 @@ impl CalcResult {
                 OrbitalRequest::None
             };
             check_calculation(self.task, settings, frame, request)?;
-            if !settings.method.capabilities().bond_orders && !self.bond_orders.is_empty() {
-                return Err(Error::Unsupported(
-                    "GFN-FF does not provide bond orders".into(),
-                ));
+            let provides_bond_orders = settings.method.capabilities().bond_orders
+                || settings
+                    .orbital_method()
+                    .is_some_and(|m| m.capabilities().bond_orders);
+            if !provides_bond_orders && !self.bond_orders.is_empty() {
+                return Err(Error::Unsupported(format!(
+                    "{} does not provide bond orders",
+                    settings.method.label()
+                )));
             }
         } else {
             frame.validate()?;
@@ -1349,6 +1396,12 @@ impl CalcResult {
                         .gfnff
                         .as_ref()
                         .map_or(0, |g| size_of_val(g.fragment_charges.as_slice()))
+                    + settings.mlip.as_ref().map_or(0, |m| {
+                        m.model_id.len()
+                            + m.model_name.len()
+                            + m.weights_sha256.as_ref().map_or(0, String::len)
+                            + m.backend.as_ref().map_or(0, String::len)
+                    })
             }
         };
         bytes += self.provenance.program.len()

@@ -116,9 +116,10 @@ async fn exported_cp_retains_charge_and_closed_curve_without_forced_carbon_label
     Ok(())
 }
 
-/// Issue #317: the shortcut's hidden Fe²⁺ survives editable CDX export.
+/// Shortcut `j` builds neutral L2X Cp rings and leaves neutral Fe uncharged
+/// across editable CDX export and re-import.
 #[tokio::test]
-async fn shortcut_ferrocene_exports_hidden_metal_charge() -> anyhow::Result<()> {
+async fn shortcut_ferrocene_exports_neutral_l2x_ligands() -> anyhow::Result<()> {
     let mut source = Document::default();
     let iron = source.add_atom("Fe", Default::default());
     for _ in 0..2 {
@@ -133,14 +134,7 @@ async fn shortcut_ferrocene_exports_hidden_metal_charge() -> anyhow::Result<()> 
         .descendants()
         .find(|n| n.has_tag_name("n") && n.attribute("Element") == Some("26"))
         .context("Fe node")?;
-    ensure!(fe.attribute("Charge") == Some("2"));
-    ensure!(tree.descendants().any(|n| {
-        n.has_tag_name("graphic")
-            && n.attribute("SymbolType") == Some("Plus")
-            && n.attribute("Visible") == Some("no")
-            && n.children()
-                .any(|r| r.has_tag_name("represent") && r.attribute("object") == fe.attribute("id"))
-    }));
+    ensure!(fe.attribute("Charge").is_none());
     let bytes = reshiki::exchange::to_cdx(&xml).map_err(anyhow::Error::msg)?;
     let response = LocalEngine::default()
         .request(Request::import("cdx", &STANDARD.encode(bytes)))
@@ -148,13 +142,10 @@ async fn shortcut_ferrocene_exports_hidden_metal_charge() -> anyhow::Result<()> 
         .map_err(anyhow::Error::msg)?;
     let doc = response.document.context("Imported ferrocene")?;
     let fe = doc.atoms.iter().find(|a| a.element == "Fe").context("Fe")?;
-    ensure!(fe.charge == 2 && fe.display.hide_charge);
-    let cp = doc
-        .atoms
-        .iter()
-        .filter(|a| a.charge == -1 && a.display.hide_charge);
-    ensure!(cp.count() == 2);
-    ensure!(doc.atoms.iter().map(|a| a.charge).sum::<i32>() == 0);
+    ensure!(fe.charge == 0 && !fe.display.hide_charge);
+    ensure!(doc.atoms.iter().all(|a| a.charge == 0));
+    ensure!(doc.atoms.iter().filter(|a| a.attachment.is_some()).count() == 2);
+    ensure!(doc.bonds.iter().filter(|b| b.order == 4).count() == 10);
     Ok(())
 }
 

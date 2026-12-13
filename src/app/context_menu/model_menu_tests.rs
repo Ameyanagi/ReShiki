@@ -30,10 +30,10 @@ fn model_menu_separates_xtb_from_force_field_and_uses_the_shared_actions() {
     assert_eq!(
         entries.iter().map(|(label, ..)| *label).collect::<Vec<_>>(),
         [
-            "Optimize with xTB (quantum, GFN2)",
-            "Opt + freq (xTB)",
+            "Optimize with GFN2-xTB",
+            "Opt + freq",
             "Force-field 3D model (MMFF94s)…",
-            "More xTB settings…",
+            "Calculation settings…",
         ]
     );
     assert!(matches!(
@@ -127,7 +127,7 @@ fn folded_model_menu_lists_four_ordinary_commands_in_place() {
     }
     let all = model_entries(&app, Page::More(2));
     assert_eq!(all[0].0, "Keyboard drawing");
-    assert_eq!(all[1].0, "Optimize with xTB (quantum, GFN2)");
+    assert_eq!(all[1].0, "Optimize with GFN2-xTB");
 }
 
 /// Apply the emitted widget operations to a focused control, as the runtime does.

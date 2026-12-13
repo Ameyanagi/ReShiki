@@ -62,7 +62,7 @@ fn main() -> anyhow::Result<()> {
             ));
         }
     }
-    for key in ["0", "1", "2", "4", "5", "8", "9", "z", "K", "k"] {
+    for key in [",", "0", "1", "2", "4", "5", "8", "9", "z", "K", "k"] {
         for count in [2, 3] {
             if key == "z" && count == 3 {
                 continue;

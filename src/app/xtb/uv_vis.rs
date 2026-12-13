@@ -36,9 +36,7 @@ const MAX_PAIRS: usize = 6;
 /// NTO pairs shown for a state.
 const MAX_NTOS: usize = 3;
 
-fn send(action: Action) -> Message {
-    Message::Xtb(super::Action::UvVis(action))
-}
+message_from!(Action, |action| Message::Xtb(super::Action::UvVis(action)));
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -83,12 +81,13 @@ pub(crate) enum Action {
 pub(crate) enum FigureEdit {
     Energy(bool),
     Shape(LineShape),
+    /// Half-width in eV.
+    Width(f32),
     /// Rebuild from the newest calculation of the same molecule.
     Update,
-    /// The range fields, as typed, and Apply.
+    /// The range fields as typed, applied once both make a valid range.
     From(String),
     To(String),
-    Range,
     /// Fit the range to the transitions again.
     Fit,
 }
@@ -105,6 +104,8 @@ pub(crate) struct State {
     pub selected: Option<usize>,
     /// A placed figure's range fields as typed: its curve ID, From and To.
     pub card: (u64, String, String),
+    /// Only live edits to the same rebuilt curve and revision share Undo.
+    live: Option<(u64, u64)>,
     /// What an opened output said about its orbital companions, this session.
     companions: Vec<(Weak<CalcResult>, Vec<String>)>,
     pub(crate) keys: Keys,
@@ -122,6 +123,7 @@ impl Default for State {
             to: String::new(),
             selected: None,
             card: (0, String::new(), String::new()),
+            live: None,
             companions: Vec::new(),
             keys: Keys::default(),
             pictures: pictures::Pictures::default(),
@@ -172,6 +174,14 @@ pub(crate) struct Chart {
 const OWNERSHIP_ERROR: &str = "Spectrum objects changed · place a new spectrum";
 const RANGE_ERROR: &str = "Use 50–2000 nm with To at least 20 nm above From.";
 
+/// A typed range in nm, if it is a valid one.
+pub(crate) fn card_range(from: &str, to: &str) -> Result<(f64, f64), &'static str> {
+    match (from.trim().parse::<f64>(), to.trim().parse::<f64>()) {
+        (Ok(from), Ok(to)) if UvFigure::valid_range(from, to) => Ok((from, to)),
+        _ => Err(RANGE_ERROR),
+    }
+}
+
 impl State {
     /// Keep an opened output's companion notes for its result.
     pub(crate) fn remember_companions(&mut self, result: &Arc<CalcResult>, warnings: &[String]) {
@@ -192,10 +202,7 @@ impl State {
         if from.is_empty() && to.is_empty() {
             return Ok(None);
         }
-        match (from.parse::<f64>(), to.parse::<f64>()) {
-            (Ok(from), Ok(to)) if UvFigure::valid_range(from, to) => Ok(Some((from, to))),
-            _ => Err(RANGE_ERROR),
-        }
+        card_range(from, to).map(Some)
     }
 
     pub(crate) fn chart(&self, result: &Arc<CalcResult>, columns: &[Column]) -> Arc<Chart> {
@@ -807,7 +814,9 @@ impl App {
     /// The tab's figure with the drawing's name and the result's method.
     /// The figure to place, export or copy as a picture, with at most
     /// [`UvFigure::MAX_BANDS`] of the transitions; the table keeps them all.
-    fn xtb_uv_figure(&self) -> Option<(Shown<'_>, UvFigure, Option<String>)> {
+    pub(in crate::app::xtb) fn xtb_uv_figure(
+        &self,
+    ) -> Option<(Shown<'_>, UvFigure, Option<String>)> {
         let shown = self.xtb_shown()?;
         let chart = self.xtb_uv_chart(&shown.stored.result);
         if chart.figure.bands.is_empty() || chart.range_error.is_some() {
@@ -1017,7 +1026,7 @@ impl App {
                 self.copy_pictures(None),
                 text,
             ),
-            move |result| send(Action::Copied(epoch, note.clone(), result)),
+            move |result| Action::Copied(epoch, note.clone(), result).into(),
         )
     }
 
@@ -1169,32 +1178,33 @@ impl App {
         let stored = stored.clone();
         let mut figure = stored.clone();
         let mut from = None;
+        let typed = matches!(edit, FigureEdit::From(_) | FigureEdit::To(_));
+        let live = typed || matches!(edit, FigureEdit::Width(_));
+        let continuing = live && self.tab.xtb.uv_vis.live == Some((curve, self.tab.revision));
         match edit {
             FigureEdit::Energy(on) => figure.energy_axis = on,
             FigureEdit::Shape(shape) => figure.shape = shape,
-            FigureEdit::From(text) => {
-                let to = self.uv_card_fields(id, &figure).1;
-                self.tab.xtb.uv_vis.card = (id, text, to);
-                return;
-            }
-            FigureEdit::To(text) => {
-                let from = self.uv_card_fields(id, &figure).0;
-                self.tab.xtb.uv_vis.card = (id, from, text);
-                return;
-            }
-            FigureEdit::Range => {
-                let (low, high) = self.uv_card_fields(id, &figure);
-                match (low.trim().parse(), high.trim().parse()) {
-                    (Ok(low), Ok(high)) if UvFigure::valid_range(low, high) => {
-                        (figure.from_nm, figure.to_nm) = (low, high);
-                        figure.auto_range = false;
-                    }
-                    _ => {
-                        self.status = RANGE_ERROR.into();
-                        self.error = true;
-                        return;
-                    }
+            FigureEdit::Width(width) => {
+                figure.width_ev = f64::from(width);
+                if figure.auto_range {
+                    (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
                 }
+            }
+            FigureEdit::From(_) | FigureEdit::To(_) => {
+                let (mut low, mut high) = self.uv_card_fields(id, &figure);
+                match edit {
+                    FigureEdit::From(text) => low = text,
+                    FigureEdit::To(text) => high = text,
+                    _ => {}
+                }
+                // The card says why a range is not used yet.
+                let range = card_range(&low, &high);
+                self.tab.xtb.uv_vis.card = (id, low, high);
+                let Ok((low, high)) = range else {
+                    return;
+                };
+                (figure.from_nm, figure.to_nm) = (low, high);
+                figure.auto_range = false;
             }
             FigureEdit::Fit => {
                 figure.auto_range = true;
@@ -1218,13 +1228,24 @@ impl App {
                 from = Some(describe(&newer.result));
             }
         }
-        self.tab.xtb.uv_vis.card.0 = 0;
+        if !typed {
+            self.tab.xtb.uv_vis.card.0 = 0;
+        }
         if figure == stored {
             return;
         }
-        self.rebuild_uv_figure(&members, &figure);
+        let before = self.tab.doc.clone();
+        self.rebuild_uv_figure_from(before, &members, &figure, continuing);
         if self.error {
             return;
+        }
+        // Rebuilding assigns a new curve ID even within the same drag.
+        self.tab.xtb.uv_vis.live = None;
+        if live && let Some((curve, ..)) = self.selected_uv_figure() {
+            self.tab.xtb.uv_vis.live = Some((curve, self.tab.revision));
+            if typed {
+                self.tab.xtb.uv_vis.card.0 = curve;
+            }
         }
         if let Some(from) = from {
             self.status = format!(
@@ -1273,7 +1294,7 @@ impl App {
                 .map_err(|e| e.to_string())?
                 .map(|update| Some(Box::new(update)))
             },
-            move |update| Message::Tab(tab, Box::new(send(Action::FileChosen(request, update)))),
+            move |update| Message::Tab(tab, Box::new(Action::FileChosen(request, update).into())),
         )
     }
 
@@ -1322,7 +1343,7 @@ impl App {
                 (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
             }
             figure.bands = kept(std::mem::take(&mut figure.bands)).0;
-            self.rebuild_uv_figure_from(before, &members, &figure);
+            self.rebuild_uv_figure_from(before, &members, &figure, false);
             if !self.error {
                 self.status = format!(
                     "Updated from {} · not linked to a molecule",
@@ -1366,7 +1387,7 @@ impl App {
             (figure.from_nm, figure.to_nm) = auto_range(&figure.bands, figure.width_ev);
         }
         figure.bands = kept(std::mem::take(&mut figure.bands)).0;
-        self.rebuild_uv_figure_from(before, &members, &figure);
+        self.rebuild_uv_figure_from(before, &members, &figure, false);
         if !self.error {
             self.status = format!(
                 "Updated the UV-Vis spectrum from {} · {} undoes",
@@ -1393,14 +1414,16 @@ impl App {
         }
     }
 
-    /// Replace the figure's own objects in place, keeping its groups and position.
-    fn rebuild_uv_figure(&mut self, members: &[u64], figure: &UvFigure) {
-        let before = self.tab.doc.clone();
-        self.rebuild_uv_figure_from(before, members, figure);
-    }
-
-    /// The rebuild as one Undo step with the changes already made since `before`.
-    fn rebuild_uv_figure_from(&mut self, before: Document, members: &[u64], figure: &UvFigure) {
+    /// Replace the figure's own objects in place, keeping its groups and
+    /// position: one Undo step with the changes already made since `before`,
+    /// or `continuing` the previous one.
+    fn rebuild_uv_figure_from(
+        &mut self,
+        before: Document,
+        members: &[u64],
+        figure: &UvFigure,
+        continuing: bool,
+    ) {
         let doc = &self.tab.doc;
         let Some((at, _)) = reshiki::scene::selection_bounds(doc, members) else {
             return;
@@ -1424,7 +1447,8 @@ impl App {
             doc.translate(&ids, at.x - lo.x, at.y - lo.y);
         }
         self.set_selection(ids);
-        self.changed(before);
+        self.tab.erase_stroke = false;
+        self.reconcile_edit(before, continuing, None);
     }
 }
 

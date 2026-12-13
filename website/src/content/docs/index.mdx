@@ -1,22 +1,28 @@
 ---
-title: Chemical drawing, reinvented.
-description: Chemical drawing, reinvented. Draw molecules, build reaction schemes, and prepare figures with ReShiki.
+title: ReShiki chemical drawing software
+description: Draw chemical structures and reaction schemes in ReShiki. Export editable figures from the free desktop app or start drawing in your browser.
 template: splash
 hero:
-  title: Chemical drawing,<br /><span class="hero-accent">reinvented.</span>
-  tagline: An editable canvas for your chemistry, from the first bond to the finished figure.
+  title: Draw molecules.<br /><span class="hero-accent">Build reactions.</span>
+  tagline: ReShiki is a free chemical drawing app for macOS, Windows and Linux. Sketch structures, arrange reaction schemes and export figures for papers and presentations.
+  image:
+    html: |
+      <figure class="reaction-example">
+        <a href="/guide/reactions/">
+          <img src="/examples/diels-alder.svg" alt="Diels–Alder reaction of 1,3-butadiene and maleic anhydride. Teal bonds trace the diene into the new six-membered ring. Open the reaction drawing guide." width="933" height="400" fetchpriority="high" />
+        </a>
+        <figcaption>
+          <strong>Diels–Alder reaction</strong>
+          <a href="/examples/diels-alder.rsk" download aria-label="Download drawing (.rsk) — Diels–Alder reaction">Download drawing (.rsk)</a>
+        </figcaption>
+      </figure>
   actions:
-    - text: Download stable
-      link: https://github.com/Ameyanagi/ReShiki/releases/latest
+    - text: Download for desktop
+      link: /guide/install/
       icon: download
-    - text: Open the visual manual
-      link: /guide/first-molecule/
-      icon: right-arrow
-      variant: secondary
-    - text: Try the browser preview
+    - text: Draw in your browser
       link: /demo/
-      icon: external
-      variant: minimal
+      variant: secondary
 ---
 
 import Home from "../../components/Home.astro";

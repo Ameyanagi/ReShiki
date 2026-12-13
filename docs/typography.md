@@ -60,7 +60,7 @@ Drawing styles default to Arial. Where Arial is not installed, such as the brows
 
 The symbol picker's ⁺ ⁻ ↺ ↻ ⇄ ⇌ ⇒ ∝ ⊕ ⊖ ✓ ✗ ⟶ are not in Liberation Sans. Every build bundles them in a small DejaVu Sans subset, ReShiki Symbols, which is used only when no installed font has the glyph, as in the browser. It never appears in font lists. Source and license: [licenses/dejavu-fonts](../licenses/dejavu-fonts/NOTICE).
 
-SVG files draw text as outlines by default, so other programs show the same glyphs as the PNG: the app's **Export → SVG**, the agent tools (`export`, `file_save` and `render`), `reshiki --cli` and the Python package. **Keep text editable** in **Export → Figure**, `svg_text: "live"`, `--svg-text live` and `text="live"` keep `<text>` elements. **SVG for Office** and every SVG that ReShiki puts on the clipboard always outline it.
+SVG files draw text as outlines by default, so other programs show the same glyphs as the PNG: the app's **Export → SVG**, the agent tools (`export`, `file_save` and `render`), `reshiki --cli` and the Python package. **Keep text editable** in **Export → Picture**, `svg_text: "live"`, `--svg-text live` and `text="live"` keep `<text>` elements. **SVG for Office** and every SVG that ReShiki puts on the clipboard always outline it.
 
 ## Canvas editing verification
 

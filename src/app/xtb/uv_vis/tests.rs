@@ -456,6 +456,25 @@ fn placed(app: &mut App) -> (u64, UvFigure) {
 }
 
 #[test]
+fn width_drags_on_different_spectra_undo_separately() {
+    let mut app = opened();
+    let (first, _) = placed(&mut app);
+    app.duplicate_selection();
+    let second = app.tab.selected.clone();
+    app.set_selection(app.uv_figure(first).unwrap().1);
+    uv(&mut app, Action::Figure(first, FigureEdit::Width(0.21)));
+    let after_first = app.tab.doc.clone();
+    app.set_selection(second);
+    for width in [0.26, 0.28] {
+        let (curve, ..) = app.selected_uv_figure().unwrap();
+        uv(&mut app, Action::Figure(curve, FigureEdit::Width(width)));
+    }
+    assert_ne!(app.tab.doc, after_first);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, after_first);
+}
+
+#[test]
 fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     let mut app = opened();
     let before = app.tab.doc.clone();
@@ -810,16 +829,19 @@ fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
         Link::Current(None)
     ));
 
-    // A typed range is kept, with a warning when the strongest state leaves it.
+    // A typed range applies as it is typed, as one Undo step, with a warning
+    // when the strongest state leaves it.
+    let frames = app.tab.history.frames();
     uv(
         &mut app,
         Action::Figure(curve, FigureEdit::From("120".into())),
     );
+    let (curve, ..) = app.selected_uv_figure().unwrap();
     uv(
         &mut app,
         Action::Figure(curve, FigureEdit::To("200".into())),
     );
-    uv(&mut app, Action::Figure(curve, FigureEdit::Range));
+    assert_eq!(app.tab.history.frames(), frames + 1);
     let (curve, fixed, _) = app.selected_uv_figure().unwrap();
     assert!(!fixed.auto_range);
     assert_eq!((fixed.from_nm, fixed.to_nm), (120., 200.));
@@ -831,13 +853,14 @@ fn update_refits_an_automatic_range_and_warns_about_a_fixed_one() {
         "The strongest state (248 nm) is outside 120–200 nm"
     );
     assert!(app.uv_figure_card().is_some());
+    // A range too narrow waits, and the card says why.
     uv(
         &mut app,
         Action::Figure(curve, FigureEdit::To("130".into())),
     );
-    uv(&mut app, Action::Figure(curve, FigureEdit::Range));
-    assert!(app.error);
-    let (curve, ..) = app.selected_uv_figure().unwrap();
+    let (curve, kept, _) = app.selected_uv_figure().unwrap();
+    assert_eq!((kept.from_nm, kept.to_nm), (120., 200.));
+    assert_eq!(app.tab.xtb.uv_vis.card, (curve, "120".into(), "130".into()));
     uv(&mut app, Action::Figure(curve, FigureEdit::Fit));
     let (_, fitted, _) = app.selected_uv_figure().unwrap();
     assert!(fitted.auto_range);
@@ -2103,11 +2126,11 @@ fn a_range_edit_on_a_large_placed_figure_keeps_its_bands_and_link() {
         &mut app,
         Action::Figure(curve, FigureEdit::From("150".into())),
     );
+    let (curve, ..) = app.selected_uv_figure().unwrap();
     uv(
         &mut app,
         Action::Figure(curve, FigureEdit::To("190".into())),
     );
-    uv(&mut app, Action::Figure(curve, FigureEdit::Range));
     let (_, figure, _) = app.selected_uv_figure().unwrap();
     assert_eq!((figure.from_nm, figure.to_nm), (150., 190.));
     assert_eq!(figure.bands.len(), 1200, "every transition stays stored");

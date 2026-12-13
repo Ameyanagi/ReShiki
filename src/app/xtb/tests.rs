@@ -6,8 +6,9 @@ use reshiki::science::isotope_masses;
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn native_calculation_availability_follows_the_bundled_engine() {
-    assert_eq!(available(), reshiki_xtb_worker::INCLUDED);
-    assert_eq!(unavailable().is_none(), reshiki_xtb_worker::INCLUDED);
+    let included = reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED;
+    assert_eq!(available(), included);
+    assert_eq!(unavailable().is_none(), included);
 }
 use reshiki::document::Point;
 use reshiki::geometry::Point3;
@@ -50,7 +51,7 @@ pub(super) fn water(task: CalcTask) -> (App, u64) {
     (app, o)
 }
 
-fn metal_cluster_drawing() -> App {
+pub(super) fn metal_cluster_drawing() -> App {
     let xyz = include_str!("../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -124,6 +125,56 @@ fn conformers_on_an_opened_complex_say_it_needs_one_molecule() {
         matches!(&failed.failure, state::Failure::Other(text) if text == "Conformers needs a model of one molecule"),
         "{:?}",
         failed.failure
+    );
+}
+
+#[test]
+fn metadynamics_keeps_the_entire_imported_organometallic_model() {
+    // Include a separate solvent molecule in the same XYZ model.
+    let complex = include_str!("../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
+    let xyz = format!(
+        "59\n\n{}\nO 7 0 0\nH 7.96 0 0\nH 6.76 0.93 0\n",
+        complex.lines().skip(2).collect::<Vec<_>>().join("\n")
+    );
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", &xyz).unwrap().0;
+    let metal = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .find(|a| a.element == "Ru")
+        .unwrap()
+        .id;
+    let opened = app.tab.doc.models[0].frame_positions();
+    assert!(
+        reshiki::molecule_names::component(&app.tab.doc, metal).len() < app.tab.doc.atoms.len()
+    );
+    app.tab.selected = vec![metal];
+    app.xtb.settings.task = CalcTask::Conformers;
+    send(
+        &mut app,
+        Action::Conformers(conformers::Action::Sampler(
+            conformers::Sampler::Metadynamics,
+        )),
+    );
+    send(&mut app, Action::Run);
+
+    assert!(!app.error, "{}", app.status);
+    assert!(app.tab.model_job.is_none());
+    let run = app.tab.xtb.run.as_ref().expect("metadynamics search");
+    assert!(run.generated.is_none());
+    let launch = run.launch.as_ref().expect("imported geometry");
+    assert_eq!(launch.frame.numbers.len(), 59);
+    assert_eq!(launch.frame.numbers.iter().filter(|&&z| z == 44).count(), 2);
+    assert!(launch.frame.numbers.contains(&8));
+    assert_eq!(
+        launch.frame.positions_angstrom,
+        opened
+            .into_iter()
+            .map(|xyz| xyz.map(f64::from))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -526,7 +577,7 @@ fn optfreq_stores_the_vibrations_and_applies_geometry_as_one_undo_step() {
     assert_eq!(row("Frequencies"), Some("lowest 1590 cm⁻¹"));
     assert_eq!(row("ZPVE"), Some("0.019453 Eh (12.21 kcal/mol)"));
     assert_eq!(row("G (298.15 K)"), Some("−5.068407 Eh"));
-    assert_eq!(row("Point group"), Some("C2v"));
+    assert_eq!(row("Point group"), Some("C₂v"));
 
     let _ = app.update(Message::Undo);
     assert_eq!(model(&app.tab.doc), f32s(&START));
@@ -679,6 +730,195 @@ fn an_energy_stores_the_worker_charges_bond_orders_and_orbital_levels() {
     assert_eq!(settings.accuracy, Some(0.5));
     assert_eq!(settings.electronic_temperature_k, Some(500.));
     assert_eq!(settings.max_iterations, Some(400));
+    assert!(matches!(
+        &app.tab.xtb.outcome,
+        Some(Outcome::Done { notes, .. }) if !notes.iter().any(|note| note.contains("in its core"))
+    ));
+    let frame = app.tab.doc.science.frame(&stored.frame).unwrap();
+    assert!(!results::method_line(stored, frame).contains("valence"));
+}
+
+/// Neutral CeF₃ as drawn has 85 electrons, a doublet. GFN2 keeps Ce's 4f
+/// electron in its core, so its closed valence shell (uhf 0) is stored on the
+/// doublet frame, and the run warns about the valence count.
+#[cfg(feature = "xtb")]
+#[test]
+fn an_odd_core_energy_stores_the_doublet_and_warns() {
+    use crate::app::models3d::{self, refine_tests};
+    if !available() {
+        return;
+    }
+    let (mut app, _) = refine_tests::cerium();
+    app.xtb.settings.task = CalcTask::Energy;
+    send(&mut app, Action::Run);
+    let key = refine_tests::finish_cerium_generation(&mut app, true);
+    let _ = app.update(Message::Models3d(models3d::Action::Refined(
+        key,
+        Event::Done(Ok(Arc::new(refine_tests::report()))),
+    )));
+    let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");
+    let launch = run.launch.clone().expect("the refined model launched");
+    assert_eq!(run.config.method, qcdata::XtbMethod::Gfn2Xtb);
+    assert_eq!(
+        (launch.frame.numbers.as_slice(), launch.frame.multiplicity),
+        ([58, 9, 9, 9].as_slice(), 2)
+    );
+    assert_eq!(
+        app.xtb_job().unwrap().uhf,
+        1,
+        "the card's all-electron spin goes to the worker"
+    );
+
+    finish_cerium(&mut app);
+    let stored = &app
+        .tab
+        .doc
+        .science
+        .results
+        .first()
+        .unwrap_or_else(|| panic!("stored: {}", app.status))
+        .result;
+    let frame = app.tab.doc.science.frame(&stored.frame).unwrap();
+    assert_eq!(frame.multiplicity, 2);
+    assert!(
+        results::method_line(stored, frame)
+            .contains("multiplicity 2 · 0 unpaired valence electrons (xTB)"),
+        "{}",
+        results::method_line(stored, frame)
+    );
+    // The valence warning replaces the all-electron spin note.
+    assert_eq!(spin_notes(&app), [CERIUM_WARNING]);
+}
+
+#[cfg(feature = "xtb")]
+const CERIUM_WARNING: &str =
+    "GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons.";
+
+/// Answers the launched CeF₃ run with GFN2-xTB's restricted orbitals over
+/// Ce's odd 55-electron core.
+#[cfg(feature = "xtb")]
+fn finish_cerium(app: &mut App) {
+    let launch = app
+        .tab
+        .xtb
+        .run
+        .as_ref()
+        .and_then(|run| run.launch.clone())
+        .expect("the model launched");
+    let mut computed = run::example_computed(-30.2, 4.1);
+    let occupied = [2.; 12];
+    computed.orbitals = Some(
+        serde_json::from_value(serde_json::json!({
+            "core_electrons": [55, 2, 2, 2],
+            "alpha": {
+                "energies_hartree": (0..14).map(|i| -0.8 + 0.06 * f64::from(i)).collect::<Vec<_>>(),
+                "occupations": occupied.iter().chain(&[0., 0.]).collect::<Vec<_>>()
+            },
+            "beta": "restricted"
+        }))
+        .expect("orbital levels"),
+    );
+    event(
+        app,
+        Event::Done(Ok(Arc::new(Report {
+            engine: run::example_engine(),
+            energy: computed.energy,
+            computed,
+            converged: true,
+            positions: launch.frame.positions_angstrom.clone(),
+            steps: 0,
+            optimizers: vec![],
+            energies: vec![-30.2],
+            path: vec![],
+            evaluations: vec![],
+        }))),
+    );
+}
+
+/// The finished run's notes about unpaired electrons.
+#[cfg(feature = "xtb")]
+fn spin_notes(app: &App) -> Vec<&str> {
+    let Some(Outcome::Done { notes, .. }) = &app.tab.xtb.outcome else {
+        panic!("a finished run: {}", app.status);
+    };
+    notes
+        .iter()
+        .map(String::as_str)
+        .filter(|note| note.contains("unpaired"))
+        .collect()
+}
+
+/// An opened XYZ with its first atom selected and Energy chosen.
+#[cfg(feature = "xtb")]
+fn opened(xyz: &str) -> App {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    app.xtb.settings.task = CalcTask::Energy;
+    app
+}
+
+/// The card's spin for the opened model: (charge, unpaired), the note, and
+/// whether its electron check lets Run start.
+#[cfg(feature = "xtb")]
+fn card_spin(app: &App) -> ((i32, u32), Option<String>, bool) {
+    let (drawn, typed, note) = app.xtb_card_charge(app.tab.selected.first().copied());
+    let config = app.xtb.settings.config(drawn, typed, vec![]).unwrap();
+    let numbers = super::view::model_numbers(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    let protons = numbers.iter().map(|&z| u32::from(z)).sum();
+    let ready = state::electrons(protons, config.charge, config.unpaired).is_ok();
+    ((config.charge, config.unpaired), note, ready)
+}
+
+/// An opened odd-electron model runs in one click: a blank Unpaired follows
+/// the model's electron count and says so; a typed value is kept.
+#[test]
+#[cfg(feature = "xtb")]
+fn an_opened_odd_electron_model_runs_as_a_doublet_with_a_note() {
+    const NO2: &str = "3\nNO2\nN 0 0 0\nO 1.19 0 0\nO -0.47 1.09 0\n";
+    let note = reshiki::calculation_model::refine::spin_note(1);
+    let mut app = opened(NO2);
+    assert_eq!(card_spin(&app), ((0, 1), Some(note.clone()), true));
+    send(&mut app, Action::Run);
+    assert!(!app.error, "{}", app.status);
+    let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");
+    let launch = run.launch.as_ref().expect("the opened model launched");
+    assert_eq!((launch.frame.charge, launch.frame.multiplicity), (0, 2));
+    assert!(run.model_notes.contains(&note), "{:?}", run.model_notes);
+
+    let mut typed = opened(NO2);
+    send(&mut typed, Action::Unpaired("0".into()));
+    assert_eq!(card_spin(&typed), ((0, 0), None, false));
+    // A typed charge with Unpaired blank: the cation is a singlet.
+    let mut cation = opened(NO2);
+    send(&mut cation, Action::Charge("1".into()));
+    assert_eq!(card_spin(&cation), ((1, 0), None, true));
+}
+
+/// An opened CeF₃ runs in one click as a doublet; GFN2-xTB's valence warning
+/// takes the place of the spin note on the result.
+#[test]
+#[cfg(feature = "xtb")]
+fn an_opened_odd_core_model_runs_in_one_click_and_warns() {
+    const CEF3: &str = "4\nCeF3\nCe 0 0 0\nF 2.15 0 0\nF -1.075 1.862 0\nF -1.075 -1.862 0\n";
+    if !available() {
+        return;
+    }
+    let mut app = opened(CEF3);
+    let note = reshiki::calculation_model::refine::spin_note(1);
+    assert_eq!(card_spin(&app), ((0, 1), Some(note.clone()), true));
+    send(&mut app, Action::Run);
+    let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");
+    let launch = run.launch.as_ref().expect("the opened model launched");
+    assert_eq!(run.config.method, qcdata::XtbMethod::Gfn2Xtb);
+    assert_eq!(
+        (launch.frame.numbers.as_slice(), launch.frame.multiplicity),
+        ([58, 9, 9, 9].as_slice(), 2)
+    );
+    assert!(run.model_notes.contains(&note), "{:?}", run.model_notes);
+    finish_cerium(&mut app);
+    assert_eq!(spin_notes(&app), [CERIUM_WARNING]);
 }
 
 #[test]
@@ -1652,7 +1892,7 @@ fn a_reopened_optimization_keeps_its_run_summary_and_recalculate_settings() {
     );
     assert_eq!(
         results::headline(result, shown.frame),
-        "Converged in 1 step · GFN2-xTB · gas phase · neutral singlet"
+        "Converged in 1 step · GFN2\u{2011}xTB · gas phase · neutral singlet"
     );
     let run = result.run.as_ref().expect("saved run summary");
     assert!(run.seconds >= 1.);
@@ -1730,7 +1970,7 @@ fn a_reopened_legacy_optimization_recalculates_with_defaults() {
     assert_eq!(result.provenance.method.as_deref(), Some("GFN2-xTB"));
     assert_eq!(
         results::headline(result, shown.frame),
-        "Converged in 1 step · GFN2-xTB · gas phase · neutral singlet"
+        "Converged in 1 step · GFN2\u{2011}xTB · gas phase · neutral singlet"
     );
     let method = shown.method();
     assert_eq!(
@@ -2041,4 +2281,36 @@ fn history_omits_the_model_clause_when_the_result_has_no_model() {
     assert_eq!(app.status, "Undid xTB energy");
     let _ = app.update(Message::Redo);
     assert_eq!(app.status, "Redid xTB energy");
+}
+
+#[test]
+fn mlip_electronic_toggle_stays_in_sync_between_predict_and_settings() {
+    let (mut app, _) = App::new();
+    assert!(app.appearance.mlip.electronic_properties);
+
+    // Unchecking the Predict checkbox updates the shared preference directly.
+    send(&mut app, Action::MlipElectronic(false));
+    assert!(!app.appearance.mlip.electronic_properties);
+
+    // Settings updates the exact same preference.
+    let _ = app.update(Message::Settings(crate::app::settings_page::Action::Mlip(
+        crate::app::mlip::Action::ElectronicProperties(true),
+    )));
+    assert!(app.appearance.mlip.electronic_properties);
+}
+
+/// Before the 3D model adds hydrogens, Setup counts the drawn heavy atoms,
+/// so ethanol never reads "3 atoms" beside its 9-atom result.
+#[test]
+fn setup_counts_drawn_heavy_atoms_before_the_model() {
+    let (mut app, _) = App::new();
+    let [c1, c2, o] = [("C", 0.), ("C", 30.), ("O", 60.)]
+        .map(|(element, x)| app.tab.doc.add_atom(element, Point::new(x, 0.)));
+    app.tab.doc.add_bond(c1, c2, 1, "plain");
+    app.tab.doc.add_bond(c2, o, 1, "plain");
+    let setup = app.xtb_setup();
+    assert_eq!(
+        app.xtb_setup_subtitle(&setup),
+        "GFN2\u{2011}xTB · 3 heavy atoms"
+    );
 }

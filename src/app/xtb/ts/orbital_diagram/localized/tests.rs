@@ -516,7 +516,7 @@ async fn manual_claisen_localized_panel_and_arrows() {
         draw::register_path(key, meshes.0);
     }
     eprintln!("three localized meshes: {:?}", started.elapsed());
-    let task = app.update(send(Action::SelectLocalized(Some(1))));
+    let task = app.update(Action::SelectLocalized(Some(1)).into());
     let ready = |app: &App| {
         app.tab
             .xtb
@@ -1220,6 +1220,7 @@ async fn a_long_result_title_never_overlaps_the_dock_commands_in_the_inspector()
     let width = 288.;
     let mut view: Element<'_, Message> = iced::widget::container(app.xtb_palette_header(
         title.into(),
+        None,
         vec![crate::app::xtb::View::Path],
         crate::app::xtb::View::Path,
         true,
@@ -1249,15 +1250,26 @@ async fn a_long_result_title_never_overlaps_the_dock_commands_in_the_inspector()
     let mut texts = Texts::default();
     view.as_widget_mut()
         .operate(&mut tree, Layout::new(&node), &renderer, &mut texts);
-    let find = |name: &str| texts.0.iter().find(|(t, _)| t == name).unwrap().1;
-    let heading = find(title);
-    // The title has the full inspector width, clear of the commands' row.
-    assert!(heading.width >= width - 1., "{heading:?}");
-    for command in ["Dock bottom", "Close"] {
-        let bounds = find(command);
+    let heading = texts.0.iter().find(|(t, _)| t == title).unwrap().1;
+    // The title wraps beside the icon-only commands, never under them.
+    let mut commands = reshiki::accessibility::Collect::new(Rectangle::with_size(node.size()));
+    view.as_widget_mut().operate(
+        &mut tree,
+        Layout::new(&node),
+        &renderer,
+        &mut iced::advanced::widget::operation::black_box(&mut commands),
+    );
+    for id in ["xtb-results-dock", "xtb-results-close"] {
+        let snapshot = commands.snapshot();
+        let bounds = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap()
+            .bounds;
         assert!(
-            bounds.y + bounds.height <= heading.y || heading.y + heading.height <= bounds.y,
-            "{command}: {bounds:?} vs {heading:?}"
+            heading.x + heading.width <= bounds.x,
+            "{id}: {bounds:?} vs {heading:?}"
         );
     }
     let Some(dir) = std::env::var_os("RESHIKI_ORBITAL_EVIDENCE_DIR") else {
@@ -1312,7 +1324,7 @@ async fn manual_irc_box_drag_with_a_real_orbital() {
         .collect();
     let meshes = crate::app::xtb::orbitals::compute::meshes(basis, &row, &points, iso).unwrap();
     draw::register_path(key, meshes.0);
-    let _ = app.update(send(Action::SelectLocalized(Some(1))));
+    let _ = app.update(Action::SelectLocalized(Some(1)).into());
     assert_eq!(app.xtb_irc_frame(), Some(path.ts_index));
     assert!(path_surface(&mut app).is_some(), "the box has the orbital");
     let renderer = <Renderer as Headless>::new(

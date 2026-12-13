@@ -4,6 +4,27 @@ use std::collections::HashMap;
 
 use crate::Frame;
 
+/// Cosine of the dihedral between two substituents around a double bond.
+/// Supply the four positions in chain order. Positive means same side,
+/// negative means opposite sides. An axial substituent gives no plane.
+pub fn double_bond_cosine([left, a, b, right]: [[f64; 3]; 4]) -> Option<f64> {
+    let axis = std::array::from_fn(|i| b[i] - a[i]);
+    let norm = |[x, y, z]: [f64; 3]| x.hypot(y).hypot(z);
+    // A substituent within about 0.06° of the axis, as after rounding to f32,
+    // gives no plane.
+    let normal = |[x, y, z]: [f64; 3]| {
+        let [u, v, w] = axis;
+        let cross = [v * z - w * y, w * x - u * z, u * y - v * x];
+        let length = norm(cross);
+        (length > 1e-3 * norm(axis) * norm([x, y, z]))
+            .then(|| cross.map(|component| component / length))
+    };
+    let p = normal(std::array::from_fn(|i| left[i] - a[i]))?;
+    let q = normal(std::array::from_fn(|i| right[i] - b[i]))?;
+    let cosine = p.into_iter().zip(q).map(|(l, r)| l * r).sum::<f64>();
+    Some(cosine.clamp(-1.0, 1.0))
+}
+
 /// Hydrogens that clearly lost or gained at least one metal partner while
 /// bridging two or more d-block metals. A partner exchange counts in both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

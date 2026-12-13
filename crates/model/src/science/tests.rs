@@ -210,6 +210,7 @@ fn result(frame: &Frame, task: Task, full: bool) -> CalcResult {
             threads: None,
             convergence: Default::default(),
             fixed_atoms: vec![],
+            mlip: None,
         }),
         provenance: Provenance {
             program: "axtb".into(),

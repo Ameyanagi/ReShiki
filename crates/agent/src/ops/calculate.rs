@@ -131,6 +131,7 @@ pub const fn method_name(method: XtbMethod) -> &'static str {
         XtbMethod::Gfn2Xtb => "gfn2",
         XtbMethod::GXtb => "gxtb",
         XtbMethod::GfnFf => "gfnff",
+        XtbMethod::Mlip => "mlip",
     }
 }
 
@@ -264,6 +265,7 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<CalcRequest, OpEr
             reference: frame.hash(),
             fragment_charges: Vec::new(),
         }),
+        mlip: None,
         threads: args.threads,
         convergence: tasks
             .contains(&Task::Optimize)

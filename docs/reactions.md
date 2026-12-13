@@ -5,7 +5,7 @@ Reaction roles connect editable molecules to a drawing arrow. They stay attached
 ## Define a reaction
 
 1. Draw or import the molecules and a reaction arrow.
-2. Select the arrow and choose **Reaction roles…** at the top of its properties. **Properties → Labels & chemistry → Reaction roles…** and **Export → Reaction roles & export…** open it too.
+2. Select the arrow and choose **Reaction roles…** at the top of its properties. **Properties → Labels & chemistry → Reaction roles…** and **Export → Reaction roles…** open it too.
 3. Choose the arrow for this step. For several steps, each arrow has its own roles. An arrow inside a titled panel is listed by that title, for example `Arrow 2 · This work`.
 4. Select a molecule on the canvas and choose **Assign selected molecules** under Reactants, Products, or Reagents / catalysts. Selecting one atom assigns its complete connected molecule. You can assign several selected molecules together.
 5. Click a structure thumbnail in the inspector to select that participant on the canvas. Reassigning it moves it to the chosen role. **Clear selected roles** removes its membership without deleting the molecule.
@@ -167,6 +167,8 @@ Choose one arrow in the reaction inspector to export it. Export controls remain 
 Coefficients greater than one export as repeated chemical participants. Repeated mapped participants need distinct atom maps; the exporter rejects duplicate map numbers on one side. Query atoms, enhanced stereo groups, hydrogen interactions, partial and quadruple bonds are not supported by this reaction-exchange workflow and produce an error rather than a flattened structure. The expanded export is limited to 10,000 atoms.
 
 CDXML and CDX files keep reaction roles the way ChemDraw does: each arrow with a reaction becomes a reaction step that lists its reactants, products, plus signs, reagents and conditions above and below the arrow, and atom maps. An arrow without roles set by hand gets the roles **Preview reaction** shows. Opening a CDXML or CDX file turns the steps ReShiki can represent back into reaction roles. Coefficients, and reactions on arrows that ChemDraw gets as shapes, are not kept; export says so. Molecular MOL/SMILES/InChI do not retain reaction roles. The native clipboard representation preserves them when pasting a complete reaction into ReShiki. Save `.rsk` alongside an exchange file to retain the full scheme.
+
+For calculations, select the reaction arrow and open **Predict → Calculations**. The barrier review lets you correct the atom map and resolve ambiguous hydrogen transfers before running the search. If the only missing element is hydrogen, the calculation can include H₂ from the arrow conditions. This does not add a drawn reactant for exchange. See [Calculate a reaction](https://reshiki.com/guide/reactions/#calculate-a-reaction).
 
 ## Atom mapping and label placement
 

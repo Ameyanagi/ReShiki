@@ -11,10 +11,10 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let Some(source) = &self.assistant.viewed_image else {
-            return base;
+            return crate::app::help::no_modal(base);
         };
         let Some(handle) = source.handle(false) else {
-            return base;
+            return crate::app::help::no_modal(base);
         };
         let base = reshiki::accessibility::inert(base);
         let close = Message::Assistant(Action::ViewImage(None));

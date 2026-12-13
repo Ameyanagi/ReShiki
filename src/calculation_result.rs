@@ -28,13 +28,24 @@ pub enum CalcTask {
 }
 
 impl CalcTask {
-    pub const ALL: [(Self, &'static str); 5] = [
-        (Self::Energy, "Energy"),
-        (Self::Optimize, "Optimize"),
-        (Self::OptFreq, "Opt + freq"),
-        (Self::Frequencies, "Frequencies"),
-        (Self::Conformers, "Conformers"),
+    pub const ALL: [Self; 5] = [
+        Self::Energy,
+        Self::Optimize,
+        Self::OptFreq,
+        Self::Frequencies,
+        Self::Conformers,
     ];
+
+    /// Its name: "Opt+freq" keeps three Task segments on a 260 pt row.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Energy => "Energy",
+            Self::Optimize => "Optimize",
+            Self::OptFreq => "Opt+freq",
+            Self::Frequencies => "Frequencies",
+            Self::Conformers => "Conformers",
+        }
+    }
 
     pub fn optimizes(self) -> bool {
         matches!(self, Self::Optimize | Self::OptFreq)
@@ -56,8 +67,20 @@ impl CalcTask {
 /// The electronic temperature "Retry at 1000 K" uses.
 pub const RETRY_TEMPERATURE_K: f64 = 1000.;
 
+/// How an MLIP job resolves optional single-point xTB electronic properties.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MlipElectronicOverride {
+    /// Follow the user's current preference in Settings / Predict.
+    #[default]
+    FollowPreference,
+    /// Explicitly disable hybrid xTB (pure MLIP only).
+    Disabled,
+    /// Explicitly run hybrid xTB with this saved method (`GFN2-xTB` or `g-xTB`).
+    Method(XtbMethod),
+}
+
 /// Settings shared by ordinary xTB launches and report conversion.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct JobConfig {
     pub task: CalcTask,
     pub method: XtbMethod,
@@ -75,6 +98,35 @@ pub struct JobConfig {
     pub tight: bool,
     /// Drawing atoms the optimizer holds fixed.
     pub fixed: Vec<u64>,
+    /// Optional ML potential model ID override (`None` uses the ★ default model).
+    pub mlip_model: Option<String>,
+    /// Override for computing xTB electronic properties on MLIP geometries.
+    pub mlip_electronic: MlipElectronicOverride,
+}
+
+impl std::fmt::Debug for JobConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("JobConfig");
+        s.field("task", &self.task)
+            .field("method", &self.method)
+            .field("charge", &self.charge)
+            .field("unpaired", &self.unpaired)
+            .field("solvent", &self.solvent)
+            .field("xtb68", &self.xtb68)
+            .field("accuracy", &self.accuracy)
+            .field("temperature_k", &self.temperature_k)
+            .field("max_iterations", &self.max_iterations)
+            .field("threads", &self.threads)
+            .field("tight", &self.tight)
+            .field("fixed", &self.fixed);
+        if self.mlip_model.is_some() {
+            s.field("mlip_model", &self.mlip_model);
+        }
+        if self.mlip_electronic != MlipElectronicOverride::FollowPreference {
+            s.field("mlip_electronic", &self.mlip_electronic);
+        }
+        s.finish()
+    }
 }
 
 impl JobConfig {

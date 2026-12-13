@@ -248,7 +248,7 @@ fn selected_scheme() -> App {
         doc.reactions.push(reaction);
         app.tab.selected.push(arrow);
     }
-    let _ = app.update(send(Action::Open));
+    let _ = app.update(Action::Open.into());
     app
 }
 

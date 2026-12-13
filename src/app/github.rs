@@ -2736,11 +2736,11 @@ impl App {
     /// status chip instead.
     pub(super) fn with_github<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
         let Some(dialog) = &self.github.dialog else {
-            return content;
+            return super::help::no_modal(content);
         };
         let close = Message::GitHub(Action::Close);
         let (body, width, height, placement): (_, f32, f32, _) = match dialog {
-            Dialog::Send(_) if self.send_on_chip() => return content,
+            Dialog::Send(_) if self.send_on_chip() => return super::help::no_modal(content),
             Dialog::Send(draft) => (
                 self.send_view(draft),
                 360.,

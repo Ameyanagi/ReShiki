@@ -330,7 +330,12 @@ impl MoleculeCanvas<'_> {
         }
         if matches!(
             state.gesture,
-            Some(Gesture::ArrowHandle { .. } | Gesture::Turn(_) | Gesture::TurnPath(_))
+            Some(
+                Gesture::ArrowHandle { .. }
+                    | Gesture::Turn(_)
+                    | Gesture::TurnPath(_)
+                    | Gesture::TurnMo(_)
+            )
         ) {
             return mouse::Interaction::Grabbing;
         }
@@ -447,7 +452,11 @@ impl MoleculeCanvas<'_> {
                             mouse::Interaction::Move
                         };
                     }
-                    if self.turn_target(state, p).is_some() {
+                    if self.turn_target(state, p).is_some()
+                        || (!state.modifiers.alt()
+                            && !super::command_held(state.modifiers)
+                            && self.mo_picture_at(p).is_some())
+                    {
                         return mouse::Interaction::Grab;
                     }
                 }

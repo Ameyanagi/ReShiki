@@ -1,5 +1,5 @@
 use super::Message;
-use super::xtb::ts::irc::focus::{Timelines, pointer_press, step_direction};
+use super::animation::focus::{Timelines, pointer_press, step_direction};
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer,
     widget::{

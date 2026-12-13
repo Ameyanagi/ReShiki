@@ -360,6 +360,11 @@ impl App {
         let value = self.identity_text(field);
         let enabled = value.is_some();
         let full = value.unwrap_or_else(|| "Unavailable".into());
+        // The analysis reads with subscripts; copying keeps plain digits.
+        let display = (enabled && field == IdentityField::Analysis)
+            .then(|| self.elemental_analysis(self.property_analysis()?))
+            .flatten()
+            .unwrap_or_else(|| full.clone());
         let wrap = matches!(
             field,
             IdentityField::Analysis | IdentityField::Inchi | IdentityField::InchiKey
@@ -370,7 +375,7 @@ impl App {
                 column![
                     label.then(|| text(field.label()).size(11).style(muted_text)),
                     container(
-                        text(full.clone())
+                        text(display.clone())
                             .size(11)
                             .line_height(text::LineHeight::Absolute(LINE_HEIGHT.into()))
                             .wrapping(text::Wrapping::WordOrGlyph)
@@ -386,7 +391,7 @@ impl App {
             .align_y(Alignment::Center)
             .into()
         } else {
-            let shown = full.clone();
+            let shown = display.clone();
             // Responsive fills by default. Set a height so the measured text
             // does not depend on the presence of a neighboring property pin.
             let height = text::LineHeight::default()
@@ -444,7 +449,7 @@ impl App {
                     _ => Message::InspectorAction(Action::CopyIdentity(field)),
                 }),
             ),
-            full,
+            display,
             tooltip::Position::Top,
         )
         .into()

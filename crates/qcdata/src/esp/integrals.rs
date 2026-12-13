@@ -1,6 +1,6 @@
 //! McMurchie–Davidson nuclear-attraction integrals for contracted Gaussians.
 
-use std::f64::consts::PI;
+use std::{f64::consts::PI, sync::OnceLock};
 
 use crate::{
     BasisSet, Error, axial_norm_ratio, canonical_cartesian_order,
@@ -240,8 +240,44 @@ impl Pair {
     }
 }
 
+/// Table rows every `STEP` in T below `ASYMPTOTIC`, each holding F_0 to F_{ORDER+6}.
+const STEP: f64 = 0.05;
+const ASYMPTOTIC: f64 = 40.;
+const WIDTH: usize = ORDER + 7;
+
+/// F_0(T) to F_n(T), the rest zero. Below 40 a 7-term Taylor step from the
+/// nearest table row (|ΔT| ≤ 0.025, remainder under 2e-15 relative) replaces
+/// the series, which needs up to a hundred terms there.
 pub(super) fn boys(n: usize, t: f64) -> [f64; ORDER + 1] {
+    static TABLE: OnceLock<Vec<[f64; WIDTH]>> = OnceLock::new();
+    // The last row is 39.95: at 40 the series gives way to the asymptotic
+    // form, which is too rough for the table's high orders.
+    if !(0. ..ASYMPTOTIC - STEP / 2.).contains(&t) {
+        return series(n, t);
+    }
+    let table = TABLE.get_or_init(|| {
+        (0..(ASYMPTOTIC / STEP) as usize)
+            .map(|i| series(WIDTH - 1, i as f64 * STEP))
+            .collect()
+    });
+    let row = (t / STEP).round() as usize;
+    let delta = row as f64 * STEP - t;
     let mut f = [0.; ORDER + 1];
+    // F_n(T) = Σ_k F_{n+k}(T_i) (T_i − T)^k / k!, by Horner.
+    f[n] = (0..7).rev().fold(0., |sum, k| {
+        table[row][n + k] + sum * delta / (k + 1) as f64
+    });
+    let exp = (-t).exp();
+    for k in (0..n).rev() {
+        f[k] = (2. * t * f[k + 1] + exp) / (2 * k + 1) as f64;
+    }
+    f
+}
+
+/// F_0(T) to F_n(T) of N orders by the series (or the asymptotic form from 40),
+/// then downward recursion.
+pub(super) fn series<const N: usize>(n: usize, t: f64) -> [f64; N] {
+    let mut f = [0.; N];
     if !t.is_finite() {
         return f;
     }

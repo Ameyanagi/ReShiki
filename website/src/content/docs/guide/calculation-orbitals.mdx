@@ -1,64 +1,82 @@
 ---
 title: Molecular orbitals
-description: Show orbital levels and orbital surfaces from xTB, Molden and Gaussian fchk results, and place them in the drawing as vector figures.
+description: Compare canonical and localized orbitals, place MO diagrams, and map electrostatic potential on a 3D model.
 ---
 
 import Screenshot from "../../../components/Screenshot.astro";
 
-:::caution[Not released yet]
-Orbitals are in nightly builds and not in a released version of ReShiki yet.
-:::
-
-xTB orbitals come from a minimal basis. Use them to see the shape and node structure of frontier orbitals, not for quantitative orbital energies.
+xTB orbitals come from a minimal basis. Use them to compare the shapes and nodes of frontier orbitals. Treat their energies as qualitative estimates.
 
 ## Show an orbital
 
-Every GFN2-xTB and g-xTB run has orbitals (GFN-FF has none). After a [calculation](/guide/calculations/), open the **Orbitals** tab of the results palette.
+After an [energy calculation or optimization](/guide/calculations/) with GFN2-xTB or g-xTB, open **Orbitals**. For an [ML potential](/guide/calculation-mlip/), enable the xTB electronic properties before running. GFN-FF has no orbitals.
+
+Select **HOMO**, **LUMO** or a row in the list to preview that orbital on the 3D model. With nothing selected on the canvas, press ↑ or ↓ to move through nearby levels. Use **Dock bottom** for a wider view.
 
 <Screenshot
   src="/manual/xtb-orbitals.webp"
-  alt="Benzene after a GFN2-xTB optimization. The Orbitals tab of the xTB results palette shows a level diagram with HOMO, LUMO and a 4.93 eV gap and degenerate pairs side by side, the list of levels with the HOMO chosen, the buttons Place HOMO + LUMO figure and Place this orbital, the line HOMO is 2 of 2 (degenerate) with Show partner, and the folded Appearance settings. The HOMO is drawn as blue and orange lobes on the 3D model."
+  alt="Benzene with a frontier orbital on its 3D model and the Orbitals tab showing the level diagram, gap and canonical orbital list."
 />
 
-- The **level diagram** shows occupied levels with ↑↓, marks HOMO, LUMO and the gap, and puts degenerate levels side by side.
-- The **list** shows the levels around the gap with their energies in eV. Degenerate levels are marked, for example `HOMO · 2-fold`. **HOMO** and **LUMO** jump to the frontier orbitals.
-- For a degenerate level the tab reads, for example, `HOMO is 2 of 2 (degenerate)`; **Show partner** shows the other orbital of the set.
-- Click a level to show that orbital on the molecule's 3D model. After you click one, ↑ and ↓ move through the levels while nothing on the canvas is selected.
-- Open shells show α and β columns, and a switch between them.
+- The level diagram marks occupied levels with electron arrows. Levels with equal energies appear side by side. **Show partner** previews the other member of a degenerate pair.
+- Open shells have separate α and β columns. Choose a spin before selecting a level or placing frontier orbitals.
+- For xTB results, **Canonical** lists the energies in eV and shows the contributions to occupied levels. **Localized** groups the occupied orbitals into lone pairs, π bonds and σ bonds. Point at a localized orbital to highlight its atoms or click it to preview its shape.
 
 <Screenshot
-  src="/manual/xtb-orbitals-open-shell.webp"
-  alt="Triplet O2 (unpaired electrons 2, multiplicity 3). The Orbitals tab shows α and β columns in the level diagram and the α/β switch set to β. The β HOMO is drawn on the model, and the HOMO + LUMO figure under it is captioned β HOMO (−17.37 eV) and β LUMO (−12.05 eV)."
+  src="/manual/xtb-orbitals-localized.webp"
+  alt="The Localized list groups benzene’s occupied orbitals into π and σ bonds. The HOMO and LUMO panels stay on the canvas."
 />
 
-For xTB results, ReShiki recomputes the orbital when you show it (about 0.1 s for small molecules), so files stay small. A surface usually appears within a second.
+ReShiki recomputes the xTB orbital when you show it (about 0.1 s for small molecules), so files stay small. A surface usually appears within a second.
 
 ## Adjust the surface
 
-The surface settings are folded under **Appearance**; click it to show them.
+Open **Appearance** to adjust the surface.
 
-- **Isovalue**: 0.01 to 0.10 a.u. on the slider, with presets 0.02, 0.05 (default) and 0.10. If no surface is found, the tab says `No surface at this isovalue: lower it.`
-- **Look**: **Solid**, **Shaded**, **Outline** or **Mesh**, plus **Mesh lines**.
-- **Opacity**: 20 to 100 %.
-- **Phases**: the two lobe colors follow the canvas theme.
+- Set **Isovalue** between 0.01 and 0.10 a.u. or choose a preset of 0.02, 0.05 (default) or 0.10. If no surface is found, the tab says `No surface at this isovalue: lower it.`
+- Under **Look**, choose **Solid**, **Shaded**, **Outline** or **Mesh**. You can also turn on **Mesh lines**.
+- Set **Opacity** between 20% and 100%.
+- Under **Phases**, the two lobe colors follow the canvas theme.
 
 ## Place it in the drawing
 
-A shown orbital is a preview: it is not saved and adds no Undo step. **Place this orbital** puts it in the drawing as a figure attached to the 3D model, in one Undo step. Changes to a placed figure, including moving to another level, are Undo steps too, and **Remove** takes it out.
+A preview leaves your drawing unchanged. Under **Appearance**, choose **Pin to model** to keep the selected orbital on the molecule. Previewing other levels preserves that choice until you click **Replace on model** or **Remove**.
 
 <Screenshot
   src="/manual/xtb-orbital-placed.webp"
-  alt="The benzene LUMO placed on the 3D model, above the HOMO + LUMO figure. The status bar reads Placed LUMO on the canvas · ⌘Z removes it, and the tab shows Placed on the model and Remove."
+  alt="Benzene with the LUMO pinned on its 3D model."
 />
 
 ### HOMO and LUMO side by side
 
-**Place HOMO + LUMO figure** puts two small copies of the 3D model under it, the HOMO on the left and the LUMO on the right, each captioned with its energy, for example `HOMO (−10.95 eV)`. For an open shell it uses the α or β column you chose, and the captions say which. The figure is one Undo step; **Remove HOMO + LUMO figure** takes it out. It moves with the model and is saved, printed and exported like a placed orbital.
+**Place HOMO + LUMO** adds two captioned panels below the molecule. To add other canonical or localized orbitals, tick their boxes in the list. The panels wrap four to a row. You can preview another level without changing the panels.
 
-<Screenshot
-  src="/manual/xtb-orbitals-frontier.webp"
-  alt="Benzene after a GFN2-xTB optimization with Place HOMO + LUMO figure used. Under the 3D model two small copies show the HOMO and the LUMO, captioned HOMO (−10.95 eV) and LUMO (−6.02 eV). The status bar reads Placed HOMO and LUMO under the molecule · ⌘Z removes them, and the tab offers Remove HOMO + LUMO figure."
-/>
+<figure class="frontier-example not-content">
+  <a href="/manual/xtb-orbitals-frontier.webp" class="manual-shot">
+    <img
+      src="/manual/xtb-frontier-detail.webp"
+      width="1584"
+      height="944"
+      loading="lazy"
+      alt="Benzene HOMO (−10.95 eV) and LUMO (−6.02 eV) placed side by side."
+    />
+    <span class="frontier-list">
+      <img
+        src="/manual/xtb-orbitals-frontier.webp"
+        width="2560"
+        height="2340"
+        loading="lazy"
+        alt="In the Canonical list, both HOMO and LUMO are checked. LUMO is highlighted. Open the full screenshot."
+      />
+    </span>
+  </a>
+  <figcaption>
+    The highlighted row controls the preview. The two checkmarks show which orbitals are on the
+    canvas. Select either image to see the full window.
+  </figcaption>
+</figure>
+
+Clear a tick to remove an individual panel. In the model’s **Properties**, use **Show labels** to toggle captions, **Clear panels** to remove the set or **Open in Orbitals** to return to the list. Each placement or removal is one Undo step.
 
 A placed orbital is a vector figure. It turns with the model, hides correctly behind atoms and bonds, and exports sharp to SVG and PDF without raster images.
 
@@ -67,41 +85,49 @@ A placed orbital is a vector figure. It turns with the model, hides correctly be
   alt="A PDF exported from ReShiki with the benzene LUMO placed on its 3D model, next to the 2D structure."
 />
 
-The file keeps what the figure needs, so it reopens with the same orbital and the same signs, even in builds without xTB and in `reshiki --cli convert`. A figure is drawn only while its result belongs to the molecule and the model shows that result's geometry; after an edit or on an earlier optimization step it is hidden.
+The file keeps what the figure needs, so it reopens with the same orbital and the same signs, even in builds without xTB and in `reshiki --cli convert`. A figure is visible only while its result belongs to the molecule and the model shows that result's geometry. It disappears after an edit or while you preview an earlier optimization step.
 
 ## MO diagram
 
-**Place MO diagram** (in the Orbitals tab, or ⌘K) puts the molecule's orbital energy diagram in the drawing as one object, beside the molecule and clear of other objects. It shows:
-
-- an energy axis in eV;
-- the levels from HOMO−2 to LUMO+2 as bars, with degenerate levels side by side;
-- electrons as ↑↓ on occupied levels;
-- each level's name and energy, and the HOMO–LUMO gap;
-- small orbital pictures of the HOMO and LUMO beside their levels.
-
-An open shell gets α and β columns.
+In **Orbitals**, click **Place MO diagram** to add a linked energy diagram beside the molecule. The diagram starts with the levels from HOMO−2 to LUMO+2, electron arrows, the gap and pictures of the frontier orbitals. Open shells have α and β columns.
 
 <Screenshot
   src="/manual/xtb-mo-diagram.webp"
-  alt="Benzene after a GFN2-xTB optimization with its MO diagram placed beside the molecule and selected. The diagram shows an eV axis, the levels LUMO+2 −2.45 eV, LUMO −6.02 eV · 2-fold, HOMO −10.95 eV · 2-fold and HOMO−2 −11.47 eV · 2-fold with electron arrows, a gap 4.93 eV bracket, and small orbital pictures beside LUMO+2, LUMO and HOMO. The inspector shows the MO diagram card with Levels below HOMO, Levels above LUMO, Linked to the calculation with Unlink, and Remove pictures."
+  alt="Benzene and its MO diagram with orbital pictures, electron arrows, a HOMO–LUMO gap and a vertical energy axis in eV."
 />
 
-- **Pictures:** select the diagram, then click a level to add or remove its picture. With a level chosen in the Orbitals tab, **Add to MO diagram** and **Remove from MO diagram** do the same.
-- **Range:** with the diagram selected, the inspector's MO diagram card sets how many levels show below the HOMO and above the LUMO.
-- **Linked:** a new calculation of the same molecule updates the levels and pictures in place, and Undo takes back the calculation and the update together. The diagram's size and the pictures you chose are kept. **Unlink** keeps the diagram as it is.
+Select the diagram to adjust **Levels below HOMO** and **Levels above LUMO** in **Properties**. Click a level in the selected diagram to add or remove its picture. A linked diagram updates when you recalculate the molecule. Choose **Unlink** to keep the current values and pictures.
 
-Placing, every change and removing are each one Undo step. The diagram is saved with the file. It is printed and exported to PDF, SVG and PNG with the drawing. Copied together with its molecule, it keeps its pictures. Copied alone, it keeps its levels but not its pictures, and is no longer linked. ChemDraw files get its lines and labels, without the pictures.
+Use **Layout** to choose how the levels and labels fit together. Older diagrams offer **Restyle** first.
+
+- **Aligned** positions each level at its measured energy.
+- **Grouped** puts nearby levels side by side while preserving their energies.
+- **Frontier labels** keeps labels on just the HOMO and LUMO. You can still inspect every displayed level in **Properties**.
+
+You can undo each change to the diagram. It is saved, printed and exported to PDF, SVG and PNG with the drawing. Copied together with its molecule, it keeps its pictures. Copied alone, it keeps its levels but not its pictures, and is no longer linked. ChemDraw files get its lines and labels, without the pictures.
+
+## Electrostatic potential
+
+In **Summary → Surfaces**, click **Place ESP surface**. ReShiki maps the electrostatic potential (ESP) onto an electron-density surface. Red indicates negative potential, blue indicates positive potential and grey marks zero. Treat xTB surfaces as qualitative.
+
+<Screenshot
+  src="/manual/xtb-esp.webp"
+  alt="The electrostatic potential surface of acetic acid with a red-to-blue scale and ESP controls in Summary."
+/>
+
+In this acetic acid example the surface covers the atoms. The deepest red region is near the carbonyl oxygen.
+
+Open **ESP controls** to change the density isovalue or color scale. **Auto** uses each surface’s own range. To compare molecules, choose **Fixed** and enter a range in kcal/mol or use a preset of ±25, ±50 or ±75. This updates all editable computed ESP surfaces and their panels in the drawing in one Undo step. **Place as panel** adds a separate view below the model.
+
+The calculation must include orbital data, and the model must show the corresponding geometry. If you edited the molecule, recalculate it first. For imported results that lack coefficients, open the original orbital file.
 
 ## Orbitals from other programs
 
-Opening a Molden or Gaussian fchk file attaches its results to the molecule and opens the results palette. The palette identifies the file and the program. The **Orbitals** tab uses the file's coefficients to draw surfaces. When a file's basis uses conventions ReShiki does not support yet (for example Cartesian d shells in fchk), it brings the levels without shapes and the import warnings say why. Gaussian logs and ORCA outputs bring orbital energies but no shapes.
-
-<Screenshot
-  src="/manual/qc-open-molden.webp"
-  alt="A PySCF formaldehyde Molden file opened in ReShiki. The Calculation results palette shows PySCF · imported · charge 0 · multiplicity 1, the Orbitals tab with the HOMO at −12.00 eV and the LUMO at 3.08 eV, and the HOMO drawn on the model. The note reads Orbitals from the opened file; a placed orbital is saved with the file."
-/>
+Opening a Molden or Gaussian fchk file attaches its results to the molecule and opens the Results panel. The panel identifies the file and the program. The **Orbitals** tab uses the file's coefficients to draw surfaces. When a file's basis uses conventions ReShiki does not support yet (for example Cartesian d shells in fchk), it brings the levels without shapes and the import warnings say why. A Gaussian log or ORCA output can supply orbital energies on its own. To see shapes, open a matching orbital file or keep the matching companion alongside the output.
 
 ### ORCA HOMO and LUMO as a transparent PNG
+
+If [ORCA is installed](/guide/calculation-files/), open the `.gbw` file directly in the desktop app and skip to step 3. To prepare a Molden file on the computer where the calculation ran, follow steps 1 and 2.
 
 1. From the directory containing the completed ORCA job's `job.gbw`, run ORCA's conversion utility. Use the basename without the `.gbw` extension. [ORCA manual](https://www.faccts.de/docs/orca/6.1/manual/contents/utilitiesvisualization/utilities.html#orca-2mkl-old-molekel-as-well-as-molden-inputs)
 
@@ -109,15 +135,10 @@ Opening a Molden or Gaussian fchk file attaches its results to the molecule and 
    orca_2mkl job -molden
    ```
 
-2. In desktop ReShiki Nightly, **Open** the generated `job.molden.input`. Keep its original ORCA header. The file supplies the geometry, basis, and coefficients for the surfaces.
-3. In the results palette, open **Orbitals** and click **HOMO** or **LUMO** to preview it. Use **Appearance** to adjust isovalue, mesh lines, and opacity.
-4. Click **Place HOMO + LUMO figure** to save a pair in the drawing, or **Place this orbital** to place the current level. Export uses the figures placed in the drawing.
+2. In desktop ReShiki, **Open** the generated `job.molden.input`. Keep its original ORCA header. The file supplies the geometry, basis, and coefficients for the surfaces.
+3. In the Results panel, open **Orbitals** and click **HOMO** or **LUMO** to preview it. Use **Appearance** to adjust isovalue, mesh lines, and opacity.
+4. Click **Place HOMO + LUMO** to save a pair in the drawing, or **Pin to model** to place the current level. Export uses the figures placed in the drawing.
 5. In the **Export** tab, set **Picture** to **PNG**. Under **Background**, select the checkerboard swatch labeled **Transparent**. Choose a **Resolution**. Click **Export…** for the full drawing, or select the figure and click **Export selection…**. Save an `.rsk` copy to keep the orbitals editable. [Picture export controls](/guide/sharing/#choose-an-export)
-
-<Screenshot
-  src="/doc-images/orca-exports/orca-homo-preview.webp"
-  alt="Before placement, the ReShiki Orbitals tab previews the formaldehyde HOMO and shows a 6.06 eV gap."
-/>
 
 <Screenshot
   src="/doc-images/orca-exports/orca-homo-lumo.png"
@@ -128,10 +149,9 @@ The pictured formaldehyde pair comes from an ORCA 6.1.1 Molden export. [Example 
 
 ## File size
 
-By default, orbital coefficients and surfaces are not saved with xTB results; ReShiki recomputes them. A placed orbital saves its own coefficients and a drawing of its surface (up to about 300 KB). Imported results keep their orbitals while the imported data take no more than 2 MB per molecule. **Keep full results in this file** keeps everything.
+By default, orbital coefficients and surfaces are not saved with xTB results. ReShiki recomputes them. Placed orbitals keep the required coefficients. A localized orbital needs every occupied row, so placing one can increase the file size. Imported results keep their orbitals while the imported data take no more than 2 MB per molecule. **Keep full results in this file** keeps everything.
 
 ## Limits
 
-- A very thin lobe in a large molecule can fall between grid points and vanish; lower the isovalue.
+- A very thin lobe in a large molecule can fall between grid points and vanish. Try lowering the isovalue.
 - The editable copy of the drawing inside an exported PNG, SVG or PDF leaves calculation data out, so a placed orbital does not come back when you re-import the picture. The picture itself shows it.
-- Still to come: a floating orbital viewer, nodal planes and your own phase colors.

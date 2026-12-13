@@ -1,4 +1,4 @@
-//! Predict → xTB: the Calculate card, one running job per document and its finish.
+//! Predict → Calculations: the Calculation card, one running job per document and its finish.
 //!
 //! A run takes the molecule's 3D model (made first when missing or
 //! out of date), streams optimizer steps from a worker thread and moves a
@@ -46,8 +46,6 @@ pub(crate) mod uv_vis;
 pub(crate) mod vibrations;
 mod view;
 
-pub(super) const PLACE_BUTTON_PADDING: [u16; 2] = [4, 8];
-
 #[cfg(test)]
 pub(super) use results::{Evaluation, headline, method_line};
 pub(super) use results::{View, size as result_size};
@@ -70,6 +68,9 @@ pub(crate) enum Action {
     Page(Page),
     Task(CalcTask),
     Method(qcdata::XtbMethod),
+    MlipModel(Option<String>),
+    /// Toggle hybrid xTB electronic properties (updates the shared MLIP preference).
+    MlipElectronic(bool),
     Charge(String),
     Unpaired(String),
     Solvent(Option<&'static str>),
@@ -79,6 +80,8 @@ pub(crate) enum Action {
     Tight(bool),
     Threads(u32),
     Advanced,
+    /// Setup over this target's Results (true), or back to them.
+    Setup(bool),
     Accuracy(String),
     Temperature(String),
     Iterations(String),
@@ -174,11 +177,16 @@ pub(crate) struct Window {
 pub(crate) struct State {
     pub(super) run: Option<Run>,
     pub(super) outcome: Option<Outcome>,
+    /// The target whose Setup shows over its Results, after Edit setup.
+    editing_setup: Option<SetupKey>,
     selection_hint: Option<String>,
     serial: u64,
     pub(super) palette: palette::Palette,
     pub(super) esp: Option<esp::Active>,
     pub(super) esp_notes: Vec<(esp::Rebuild, String)>,
+    /// The Fixed ESP range field's text, with the shared range it was typed
+    /// at: shown only while the document still holds that range.
+    pub(super) esp_range_draft: Option<(String, Option<f32>)>,
     conformer_stereo: std::cell::RefCell<conformers::CardStereo>,
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,
@@ -224,6 +232,9 @@ impl State {
         self.infos.push((Arc::downgrade(result), info));
     }
 }
+
+/// What Edit setup applies to: the card's molecule and the selected reaction.
+pub(super) type SetupKey = (Option<[u64; 3]>, Option<u64>);
 
 /// Whether `weak` is the live allocation `result`: a live weak at the same
 /// address is the same allocation.
@@ -282,6 +293,8 @@ pub(crate) struct Run {
     /// The document state the run started from; edits stop the preview.
     revision: (u64, u64),
     preview: Option<Box<Document>>,
+    /// Short engine name for status/progress lines ("xTB" or active ML model name).
+    engine_label: String,
     label: String,
     #[cfg(not(target_arch = "wasm32"))]
     cancel: reshiki_xtb_worker::client::Cancel,
@@ -367,7 +380,7 @@ impl Failed {
     /// The error card's sentence and its second line.
     fn explain(&self, retry: bool) -> (String, String) {
         if let state::Failure::Other(message) = self.failure.reason()
-            && message.starts_with("xTB not started")
+            && message.contains(" not started")
         {
             return (message.clone(), String::new());
         }
@@ -503,13 +516,35 @@ pub(super) fn is_progress(message: &Message) -> bool {
 /// Why this build cannot calculate, if it cannot.
 pub(super) fn unavailable() -> Option<&'static str> {
     #[cfg(target_arch = "wasm32")]
-    return Some("xTB calculations run in the desktop app.");
+    return Some("xTB and ML potential calculations run in the desktop app.");
     #[cfg(not(target_arch = "wasm32"))]
-    (!reshiki_xtb_worker::INCLUDED).then_some("This build does not include the xTB engine.")
+    (!(reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED))
+        .then_some("This build does not include a calculation engine.")
 }
 
 impl App {
+    /// Setup and Results each open at their top, whatever moved between them:
+    /// a finished run, Edit setup or Back to results.
     pub(super) fn xtb_action(&mut self, action: Action) -> Task<Message> {
+        let results = self.xtb_results_mode();
+        let task = self.xtb_update(action);
+        if results != self.xtb_results_mode()
+            && self.inspector_open
+            && self.inspector_tab == super::InspectorTab::Predict
+            && self.xtb.page == Page::Xtb
+        {
+            return Task::batch([
+                task,
+                iced::widget::operation::snap_to(
+                    "inspector-content",
+                    iced::widget::operation::RelativeOffset::START,
+                ),
+            ]);
+        }
+        task
+    }
+
+    fn xtb_update(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Run => return self.xtb_run(),
             Action::Entry(entry) => return self.xtb_entry(entry),
@@ -592,6 +627,17 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             Action::Event(serial, event) => return self.xtb_event(serial, event),
             Action::Page(page) => self.xtb.page = page,
+            Action::Setup(editing) => {
+                self.tab.xtb.editing_setup = editing.then(|| self.xtb_setup_key());
+                // Setup plays no vibration, so it shows no "animating" status.
+                self.xtb_vibrations_sync();
+                if !self.xtb_vibrations_visible() {
+                    self.xtb_clear_palette_status(Some(palette::StatusKind::Mode));
+                }
+                if !editing && !self.xtb_results_mode() && self.xtb_can_show() {
+                    return self.xtb_action(Action::Palette(palette::Action::Show));
+                }
+            }
             Action::Palette(action) => {
                 let opened = matches!(action, palette::Action::View(results::View::Vibrations));
                 let was_visible = self.xtb_vibrations_visible();
@@ -623,6 +669,13 @@ impl App {
                 ..self.xtb_level()
             }),
             Action::Level(level) => self.xtb_set_level(level),
+            Action::MlipElectronic(enabled) => {
+                self.appearance.mlip.electronic_properties = enabled;
+                self.save_preference(
+                    super::settings_page::Section::Calculations,
+                    "ML electronic properties",
+                );
+            }
             setting => {
                 let target = self.xtb_key();
                 let settings = &mut self.xtb.settings;
@@ -639,12 +692,8 @@ impl App {
                     Action::HoldFixed(hold) => settings.hold_fixed = hold,
                     Action::Tight(tight) => settings.tight = tight,
                     Action::Threads(threads) => settings.threads = threads,
-                    Action::Advanced => {
-                        settings.advanced = !settings.advanced;
-                        if settings.advanced {
-                            return iced::widget::operation::snap_to_end("inspector-content");
-                        }
-                    }
+                    Action::Advanced => settings.advanced = !settings.advanced,
+                    Action::MlipModel(model) => settings.mlip_model = model,
                     Action::Accuracy(value) => settings.accuracy = value,
                     Action::Temperature(value) => settings.temperature = value,
                     Action::Iterations(value) => settings.iterations = value,
@@ -761,12 +810,14 @@ impl App {
     }
 
     /// The model preview while a run is current, else a previewed step,
-    /// else a vibration or orbital preview, or row feedback. Animate IRC
-    /// plays in the Path tab's own box and never changes the drawing.
+    /// else the playing vibration, an orbital preview, or row feedback.
+    /// Animate IRC plays in the Path tab's own box and never changes the
+    /// drawing.
     pub(super) fn xtb_preview(&self) -> Option<&Document> {
         let Some(run) = self.tab.xtb.run.as_ref() else {
             return self
                 .xtb_step_preview()
+                .or_else(|| self.xtb_vibration_preview())
                 .or_else(|| self.xtb_orbital_preview())
                 .or_else(|| self.xtb_uv_preview())
                 .or_else(|| self.xtb_bond_hover_preview());
@@ -784,10 +835,15 @@ impl App {
             .run
             .as_ref()
             .filter(|run| run.launch.is_some())?;
+        let label = if run.config.method == qcdata::XtbMethod::Mlip {
+            "Calculating ML potential"
+        } else {
+            "Calculating xTB"
+        };
         Some(crate::canvas::ModelGeneration {
             atoms: &run.atoms,
             started: run.started,
-            label: "Calculating xTB",
+            label,
         })
     }
 
@@ -857,11 +913,24 @@ impl App {
             }
             Entry::Orbitals => {
                 self.xtb.settings.task = CalcTask::Energy;
-                if !self.xtb_level().method.capabilities().orbitals {
+                let method = self.xtb_level().method;
+                #[cfg(not(target_arch = "wasm32"))]
+                let mlip_hybrid = method == qcdata::XtbMethod::Mlip
+                    && reshiki_xtb_worker::INCLUDED
+                    && self.appearance.mlip.electronic_properties
+                    && self
+                        .appearance
+                        .mlip
+                        .active_model(self.xtb.settings.mlip_model.as_deref())
+                        .is_some();
+                #[cfg(target_arch = "wasm32")]
+                let mlip_hybrid = false;
+                if !method.capabilities().orbitals && !mlip_hybrid {
                     self.xtb_set_level(level::Level {
                         method: qcdata::XtbMethod::Gfn2Xtb,
                         ..self.xtb_level()
                     });
+                    self.status = "Switched to GFN2-xTB for orbitals".into();
                 }
             }
             Entry::Rerun => {}
@@ -884,9 +953,7 @@ impl App {
             return Task::none();
         };
         let settings = &conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
-        let (charge, multiplicity) = science::model_state(&self.tab.doc, first);
-        let drawn = (charge, multiplicity.saturating_sub(1));
-        let typed = settings.molecule.is_some() && settings.molecule == self.xtb_key();
+        let (drawn, typed, spin_note) = self.xtb_card_charge(Some(first));
         let selected: std::collections::HashSet<u64> = self.tab.selected.iter().copied().collect();
         let fixed = if settings.hold_fixed && settings.task == CalcTask::Optimize {
             atoms
@@ -904,12 +971,15 @@ impl App {
                 return Task::none();
             }
         };
-        // A model's target holds all its molecules; a search moves one. A
-        // stale model of one molecule is regenerated below instead.
-        if config.task == CalcTask::Conformers && {
-            let molecule = reshiki::molecule_names::component(&self.tab.doc, first);
-            atoms.iter().any(|id| !molecule.contains(id))
-        } {
+        // ETKDG embeds one molecule. Metadynamics starts from the entire
+        // 3D model, even when the drawing has separate ligands.
+        if config.task == CalcTask::Conformers
+            && self.xtb.conformers.sampler == conformers::Sampler::Etkdg
+            && {
+                let molecule = reshiki::molecule_names::component(&self.tab.doc, first);
+                atoms.iter().any(|id| !molecule.contains(id))
+            }
+        {
             self.xtb_fail(state::Failure::Other(
                 "Conformers needs a model of one molecule".into(),
             ));
@@ -935,7 +1005,11 @@ impl App {
             ts: None,
             reaction: None,
         };
-        self.xtb_begin(request)
+        let task = self.xtb_begin(request);
+        if let Some(run) = &mut self.tab.xtb.run {
+            run.model_notes.extend(spin_note);
+        }
+        task
     }
 
     /// Start `request`; its run replaces the card's last outcome.
@@ -944,6 +1018,7 @@ impl App {
     }
 
     fn xtb_begin_from(&mut self, request: Request, launch: Option<Launch>) -> Task<Message> {
+        self.tab.xtb.editing_setup = None;
         let outcome = self.tab.xtb.outcome.take();
         match (request.reaction.filter(|_| request.ts.is_none()), outcome) {
             (Some(arrow), Some(Outcome::Failed(failed)))
@@ -969,6 +1044,14 @@ impl App {
         if request.ts.is_none() {
             self.xtb_end_preview();
         }
+        let engine_label = if request.config.method == qcdata::XtbMethod::Mlip {
+            self.appearance
+                .mlip
+                .active_model(request.config.mlip_model.as_deref())
+                .map_or_else(|| "ML potential".into(), |m| m.name.clone())
+        } else {
+            "xTB".into()
+        };
         self.tab.xtb.serial = self.tab.xtb.serial.wrapping_add(1);
         self.tab.xtb.run = Some(Run {
             serial: self.tab.xtb.serial,
@@ -994,6 +1077,7 @@ impl App {
             progress: Progress::default(),
             revision: (self.tab.file_epoch, self.tab.revision),
             preview: None,
+            engine_label,
             label: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             cancel: Default::default(),
@@ -1068,7 +1152,11 @@ impl App {
                 &run.atoms,
                 run.config.charge,
                 run.config.unpaired,
-                encounter || (run.reaction.is_none() && run.search.is_none()),
+                encounter
+                    || (run.reaction.is_none()
+                        && run.search.as_ref().is_none_or(|live| {
+                            live.config.sampler == conformers::Sampler::Metadynamics
+                        })),
                 run.generated.as_ref(),
                 run.model.is_some(),
             )
@@ -1117,8 +1205,15 @@ impl App {
                     .filter(|_| self.tab.model_serial != serial)
                     .map(|job| job.key)
                 else {
+                    let engine = self
+                        .tab
+                        .xtb
+                        .run
+                        .as_ref()
+                        .map_or("xTB", |r| r.engine_label.as_str())
+                        .to_owned();
                     self.xtb_fail(state::Failure::Other(format!(
-                        "xTB not started · {}",
+                        "{engine} not started · {}",
                         self.status
                     )));
                     return Task::none();
@@ -1142,8 +1237,15 @@ impl App {
                 task
             }
             Ok(Decision::Unavailable(_)) => {
+                let engine = self
+                    .tab
+                    .xtb
+                    .run
+                    .as_ref()
+                    .map_or("xTB", |r| r.engine_label.as_str())
+                    .to_owned();
                 self.xtb_fail(state::Failure::Other(format!(
-                    "xTB not started · {}",
+                    "{engine} not started · {}",
                     self.status
                 )));
                 Task::none()
@@ -1151,9 +1253,10 @@ impl App {
             Err(LaunchError::Science(
                 error @ (science::ScienceError::NoModel | science::ScienceError::StaleModel),
             )) => {
+                let engine = run.engine_label.clone();
                 let message = self.model_failure_message(&run.atoms).map_or_else(
-                    || format!("xTB not started: {error}"),
-                    |message| format!("xTB not started · {message}"),
+                    || format!("{engine} not started: {error}"),
+                    |message| format!("{engine} not started · {message}"),
                 );
                 self.xtb_fail(state::Failure::Other(message));
                 Task::none()
@@ -1223,7 +1326,16 @@ impl App {
             return Task::none();
         }
         if let Some(reason) = stopped {
-            self.xtb_fail(state::Failure::Other(format!("xTB not started · {reason}")));
+            let engine = self
+                .tab
+                .xtb
+                .run
+                .as_ref()
+                .map_or("xTB", |r| r.engine_label.as_str())
+                .to_owned();
+            self.xtb_fail(state::Failure::Other(format!(
+                "{engine} not started · {reason}"
+            )));
             Task::none()
         } else {
             self.xtb_launch()
@@ -1281,8 +1393,29 @@ impl App {
                 ..(*launch.frame).clone()
             });
         }
-        let job = calculation_result::job(config, &mut launch);
-        run.label = format!("xTB · {}", state::formula(&launch.frame.numbers));
+        let mlip = (config.method == qcdata::XtbMethod::Mlip)
+            .then(|| {
+                self.appearance
+                    .mlip
+                    .to_worker_open(config.mlip_model.as_deref(), config.mlip_electronic)
+            })
+            .flatten();
+        if config.method == qcdata::XtbMethod::Mlip && mlip.is_none() {
+            self.xtb_fail(state::Failure::Other(
+                "No ML potential installed. Download or select a model in Settings → Calculations."
+                    .into(),
+            ));
+            return Task::none();
+        }
+        let mut job = calculation_result::job(config, &mut launch);
+        job.mlip = mlip;
+        let method_tag = job
+            .mlip
+            .as_ref()
+            .map(|m| m.model_name.as_str())
+            .unwrap_or("xTB");
+        run.engine_label = method_tag.to_owned();
+        run.label = format!("{method_tag} · {}", state::formula(&launch.frame.numbers));
         run.launch = Some(launch);
         run.revision = (epoch, revision);
         run.started = iced::time::Instant::now();
@@ -1391,6 +1524,7 @@ impl App {
         atoms: Vec<u64>,
         numbers: Vec<u8>,
     ) {
+        self.tab.xtb.editing_setup = None;
         let mut failed = Failed {
             failure,
             atoms,
@@ -1406,7 +1540,13 @@ impl App {
             // An edit during the run retires Retry.
             failed.revision = attempt.revision;
         }
-        let method = failed.ts().map_or("xTB", |request| request.method.label());
+        let method = if let Some(request) = failed.ts() {
+            request.method.label()
+        } else if failed.method() == qcdata::XtbMethod::Mlip {
+            "ML potential"
+        } else {
+            "xTB"
+        };
         self.status = format!(
             "{method} calculation failed: {}",
             failed.explain(self.xtb_can_retry(&failed)).0
@@ -1688,10 +1828,21 @@ impl App {
                 self.tab.xtb.palette.view = results::View::Vibrations;
             }
         }
+        let status_prefix = match &pending.result.settings {
+            qcdata::Settings::Xtb(s) if s.method == qcdata::XtbMethod::Mlip => s
+                .mlip
+                .as_ref()
+                .map(|m| m.model_name.as_str())
+                .unwrap_or("ML potential"),
+            _ => "xTB",
+        };
         if applied {
             let energy = pending.line.split(" · ").next().unwrap_or_default();
             self.xtb_set_molecule_status(
-                format!("Applied xTB geometry · {energy} · {} undoes", undo_key()),
+                format!(
+                    "Applied {status_prefix} geometry · {energy} · {} undoes",
+                    undo_key()
+                ),
                 &pending.launch.atoms,
             );
         } else if let Some(arrow) = reaction_arrow {
@@ -1700,7 +1851,10 @@ impl App {
                 Some((arrow, ts::card::Status::TransitionState, status.clone()));
             self.status = status;
         } else {
-            self.xtb_set_molecule_status(format!("xTB · {}", pending.line), &pending.launch.atoms);
+            self.xtb_set_molecule_status(
+                format!("{status_prefix} · {}", pending.line),
+                &pending.launch.atoms,
+            );
         }
         if reset_profile_zero {
             self.note_profile_zero_reset();
@@ -1759,13 +1913,16 @@ impl Run {
         if self.launch.is_none()
             && let Some(line) = &self.model_stage
         {
-            return format!("xTB · {line}");
+            return format!("{} · {line}", self.engine_label);
         }
         if let Some(live) = &self.ts {
             return format!("{} · {}", live.request.method.label(), live.line());
         }
         if self.launch.is_none() {
-            return "xTB · making the 3D model first (MMFF94s)".into();
+            return format!(
+                "{} · making the 3D model first (MMFF94s)",
+                self.engine_label
+            );
         }
         if let Some(live) = &self.search {
             return format!("{} · {}", self.label, live.line(self.seconds()));
@@ -1773,7 +1930,8 @@ impl Run {
         format!(
             "{} · {}",
             self.label,
-            self.progress.line(self.config.task, self.seconds())
+            self.progress
+                .line_for(self.config.task, &self.engine_label, self.seconds())
         )
     }
 }
@@ -1821,6 +1979,22 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
     let optimized = run.config.task.optimizes();
     let computed = &report.computed;
     let mut notes = run.model_notes.clone();
+    if let Some(warning) = computed.orbitals.as_ref().and_then(|orbitals| {
+        reshiki::xtb_data::valence_spin_warning(
+            run.config.method,
+            &launch.frame.numbers,
+            &orbitals.core_electrons,
+            computed.settings.uhf,
+        )
+    }) {
+        // It states the spin xTB used; the all-electron one would contradict it.
+        #[cfg(feature = "xtb")]
+        {
+            let all_electron = reshiki::calculation_model::refine::spin_note(run.config.unpaired);
+            notes.retain(|note| *note != all_electron);
+        }
+        notes.push(warning);
+    }
     if computed.near_degenerate {
         notes.push(state::NEAR_DEGENERATE.into());
     }

@@ -24,11 +24,13 @@ struct Cache {
 pub(super) fn save(
     panels: &[OrbitalPanel],
     doc: &Document,
+    fps: usize,
     sequence: &[usize],
     spin: f32,
     work: &Work,
     destination: &Path,
 ) -> Result<bool, String> {
+    let fps = fps as f32;
     if panels.is_empty() || sequence.is_empty() {
         return Err("Select an orbital and reaction-path frames to export.".into());
     }
@@ -89,46 +91,53 @@ pub(super) fn save(
             };
             #[cfg(test)]
             let start = std::time::Instant::now();
-            let (figure, meshes) = panel.path.orbital(index, &mut cache.orbitals)?;
-            #[cfg(test)]
-            work.mesh_nanos
-                .fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
-            let sample = cache
-                .orbitals
-                .iter()
-                .filter_map(|(&sample, cached)| Arc::ptr_eq(cached, &meshes).then_some(sample))
-                .min()
-                .ok_or("Missing cached orbital sample.")?;
-            resolved.push((molecular, figure, meshes, sample));
+            let (look, meshes, sample) = if panel.path.has_orbital()
+                && panel.path.animation.orbital.is_some()
+            {
+                let (figure, meshes) = panel.path.orbital(index, &mut cache.orbitals)?;
+                #[cfg(test)]
+                work.mesh_nanos
+                    .fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+                let sample = cache
+                    .orbitals
+                    .iter()
+                    .filter_map(|(&sample, cached)| Arc::ptr_eq(cached, &meshes).then_some(sample))
+                    .min()
+                    .ok_or("Missing cached orbital sample.")?;
+                (figure.look, meshes, sample)
+            } else {
+                (
+                    reshiki::models3d::surface::Look::default(),
+                    Arc::new([Mesh::default(), Mesh::default()]),
+                    0,
+                )
+            };
+            resolved.push((molecular, look, meshes, sample));
         }
         let frames: Vec<_> = panels
             .iter()
             .zip(&resolved)
             .map(
-                |(panel, (molecular, figure, meshes, sample))| OrbitalGlbFrame {
+                |(panel, (molecular, look, meshes, sample))| OrbitalGlbFrame {
                     geometry: &molecular.solids,
                     meshes: meshes.clone(),
                     sample: *sample,
                     center: molecular.center,
                     rotation: panel.path.animation.rotation,
                     colors,
-                    look: figure.look,
+                    look: *look,
                 },
             )
             .collect();
         let next = frame + run.len();
-        let key = movie.frame(
-            frame as f32 / FPS as f32,
-            (next - 1) as f32 / FPS as f32,
-            &frames,
-        )?;
+        let key = movie.frame(frame as f32 / fps, (next - 1) as f32 / fps, &frames)?;
         if index == ts {
             poster = key;
         }
         frame = next;
         work.completed.store(frame, Relaxed);
     }
-    let Some(bytes) = movie.finish(sequence.len() as f32 / FPS as f32, spin, poster, || {
+    let Some(bytes) = movie.finish(sequence.len() as f32 / fps, spin, poster, || {
         work.state.load(Relaxed) == CANCELED
     })?
     else {

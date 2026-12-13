@@ -3,17 +3,24 @@ title: xTB from Python
 description: Run xTB energies, optimizations, frequencies and conformer searches from Python, read Gaussian, ORCA, Molden and fchk files, and write DFT inputs.
 ---
 
-:::caution[Not released yet]
-The Python calculation API is on `main` and comes with the next release. Until that release is on PyPI, [build the `reshiki` and `reshiki-xtb` packages from source](#build-from-source).
-:::
-
-The `reshiki` package reads quantum-chemistry output files and writes DFT inputs. Calculations need the separate `reshiki-xtb` package, which holds the xTB engine (its licence is LGPL-3.0-or-later, so it is kept out of `reshiki` itself). Once both are published, one command installs them:
+With Python 3.10 or newer, the `reshiki` package reads quantum-chemistry output files and writes DFT inputs. Calculations need the separate `reshiki-xtb` package, which holds the xTB engine (its licence is LGPL-3.0-or-later, so it is kept out of `reshiki` itself). Install both packages with the xTB extra.
 
 ```sh
-pip install "reshiki[xtb]"
+pip install "reshiki[xtb]>=0.18.0"
 ```
 
-The `reshiki-xtb` worker targets Windows (x64 and ARM64), macOS (Apple silicon and Intel) and Linux (x86-64 and ARM64). Windows requires a version with a matching engine wheel. Without it, `xtb.available()` is `False` and every calculation raises `xtb.XtbNotInstalled`, which says how to install it. The file functions also need NumPy, which `reshiki[xtb]` installs.
+The `reshiki-xtb` worker targets Windows (x64 and ARM64), macOS (Apple silicon and Intel) and Linux (x86-64 and ARM64). The extra installs NumPy for file handling and requests a worker matching your `reshiki` version. Check the installation and record the engine version for your [methods and citations](/guide/calculation-citing/#xtb).
+
+```python
+from reshiki import xtb
+
+if xtb.available():
+    print(xtb.engine())
+else:
+    print("No matching xTB worker available")
+```
+
+If the worker is missing, `xtb.available()` returns `False` and a calculation raises `xtb.XtbNotInstalled`. A mismatched version also makes `xtb.available()` return `False`, and a calculation raises `xtb.XtbError`. Install matching wheels or [build both from source](#build-from-source).
 
 ## Calculate
 
@@ -28,8 +35,10 @@ water = qc.Geometry.from_symbols(
 single = xtb.energy(water, gradient=True, solvent="water")
 print(single.energy, single.homo_lumo_gap)
 
-opt = xtb.optimize(water)
-freq = xtb.frequencies(opt.geometry)
+opt = xtb.optimize(water, solvent="water")
+if not opt.converged:
+    raise RuntimeError("Geometry optimization did not converge")
+freq = xtb.frequencies(opt.geometry, solvent="water")
 print(freq.frequencies, freq.thermo.free_energy)
 ```
 
@@ -37,6 +46,8 @@ print(freq.frequencies, freq.thermo.free_energy)
 - `xtb.optimize()` relaxes with the same optimizer as the app and returns an `Optimization`: the final result plus every accepted step.
 - `xtb.frequencies()` returns harmonic frequencies in cm⁻¹ (imaginary modes are negative), IR intensities, normal modes and the thermochemistry at `temperature` and `pressure`. For a geometry with isotope labels, pass `symmetry_number` yourself.
 - All three take `method` (`"gfn2"`, `"gxtb"` or `"gfnff"`), `charge`, `multiplicity` or `unpaired`, `solvent` with `solvent_model` (`"alpb"` or `"gbsa"`), SCF settings, `conventions` (`"axtb"` or `"xtb-6.8"`) and `threads`.
+
+GFN-FF is limited to closed-shell molecules in the gas phase. For g-xTB in solution, the engine adds a GFN2-xTB solvation correction. Keep the same method, solvent and charge when you pass an optimized geometry to a frequency calculation.
 
 Arrays are read-only NumPy arrays in the units the docstrings give. A failed calculation raises `xtb.XtbError`. Settings that ReShiki checks before starting the engine, such as an unknown method, raise `reshiki.ReShikiError` with the code `invalid_arguments`. Ctrl+C stops a calculation running on Python's main thread.
 
@@ -64,12 +75,16 @@ from reshiki import qc
 
 log = qc.read("CH2O.log")
 job = log.default_job
+if job is None or job.geometry is None or job.result is None:
+    raise ValueError("No usable result and geometry in CH2O.log")
 print(job.result.energy, job.result.frequencies)
 
 qc.write_input("CH2O_opt.inp", job.geometry, program="orca", job="opt-freq")
 ```
 
-`qc.read()` reads the same Gaussian, ORCA, Molden and fchk files as the app and returns every job with its steps and result. `qc.write_input()` writes the same Gaussian, ORCA, GAMESS and XYZ inputs as the app's [export dialog](/guide/calculation-files/). It infers the program from `.gjf`, `.com` and `.xyz`; for `.inp`, shared by ORCA and GAMESS, pass `program`.
+`qc.read()` returns the jobs, their steps and any available results. You can also pass file bytes and a name, for example `qc.read(data, name="water.log")`.
+
+`qc.write_input()` writes the input and returns a list of paths, including any companion files. It infers Gaussian from `.gjf` or `.com` and XYZ from `.xyz`. For `.inp`, specify `program="orca"` or `program="gamess"`. Use the [desktop input dialog](/guide/calculation-files/) to set solvent options or a separate heavy-atom basis.
 
 ## Build from source
 

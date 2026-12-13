@@ -30,7 +30,7 @@ pub struct ReviewedArrow {
     pub search: Option<Search>,
     pub automatic: bool,
     pub free_energy: bool,
-    pub barrier_refusal: Option<String>,
+    pub barrier_refusal: Option<super::sheet::BarrierRefusal>,
 }
 
 #[derive(Clone, Copy)]

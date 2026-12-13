@@ -1,17 +1,17 @@
-//! Properties for a placed IR figure, with explicit numeric drafts.
+//! Properties for a placed IR figure; every edit applies as it is made.
 use super::*;
-use crate::app::workspace::{
-    accessible_checkbox, accessible_command, section, segment, segment_track,
-};
-use iced::widget::{column, container, row, text, toggler};
+use crate::app::widgets::{BandWidth, Fit, NumberField, Segment, SpectrumEditor, segmented};
+use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text};
+use crate::app::xtb::vibrations::{FWHM_SLIDER, band_shape};
+use iced::widget::{column, row, text, toggler};
 use iced::{Alignment, Element, Length};
+use std::rc::Rc;
 
 impl App {
     pub(in crate::app) fn ir_figure_card(&self) -> Option<Element<'_, Message>> {
         let target = self.tab.ir_figure.target?;
         let (figure, _) = self.current_ir_figure(target)?;
         let mut body = column![
-            section("IR spectrum"),
             choices(
                 target,
                 "Y axis",
@@ -22,15 +22,7 @@ impl App {
                 ],
                 Edit::Y,
             ),
-            column![
-                text("Range (cm⁻¹)").size(11),
-                row![
-                    self.ir_figure_input(target, Field::From, "ir-figure-from", "From"),
-                    self.ir_figure_input(target, Field::To, "ir-figure-to", "To"),
-                ]
-                .spacing(8),
-            ]
-            .spacing(3),
+            self.ir_figure_editor(target, figure),
             accessible_checkbox(
                 "ir-figure-minor-ticks",
                 "Minor ticks",
@@ -51,26 +43,9 @@ impl App {
                 ],
                 Edit::Frame,
             ),
-            choices(
-                target,
-                "Bands",
-                figure.shape,
-                [
-                    (BandShape::Lorentzian, "lorentzian", "Lorentzian"),
-                    (BandShape::Gaussian, "gaussian", "Gaussian"),
-                ],
-                Edit::Shape,
-            ),
+            // A limit: weak or crowded peaks stay unlabeled.
             row![
-                self.ir_figure_input(target, Field::Fwhm, "ir-figure-fwhm", "FWHM (cm⁻¹)"),
-                self.ir_figure_input(target, Field::Scale, "ir-figure-scale", "Scale"),
-            ]
-            .spacing(8),
-            accessible_command("ir-figure-apply", "Apply IR numeric settings", "Apply")
-                .padding([5, 8])
-                .on_press(Message::IrFigure(Action::Apply(target))),
-            row![
-                text("Peak labels").size(11).width(Length::Fill),
+                text("Max peak labels").size(11).width(Length::Fill),
                 accessible_command("ir-figure-labels-less", "Fewer peak labels", "−")
                     .padding([3, 8])
                     .on_press_maybe((figure.labels > 0).then(|| {
@@ -97,6 +72,9 @@ impl App {
             ),
         ]
         .spacing(9);
+        if let Some(note) = self.tab.ir_figure.label_note(figure) {
+            body = body.push(text(note).size(11).style(muted_text));
+        }
         for &(key, printed) in &self.tab.ir_figure.peaks {
             let visible = !figure.hidden_labels.contains(&key);
             let label = format!("{printed} cm⁻¹");
@@ -169,43 +147,43 @@ impl App {
         )
     }
 
-    fn ir_figure_input(
-        &self,
-        target: Target,
-        field: Field,
-        id: &'static str,
-        label: &'static str,
-    ) -> Element<'_, Message> {
-        let mut body = column![
-            text(label).size(11),
-            reshiki::accessibility::text_input(
-                id,
-                match field {
-                    Field::From => "From wavenumber (cm⁻¹)",
-                    Field::To => "To wavenumber (cm⁻¹)",
-                    Field::Fwhm => "FWHM (cm⁻¹)",
-                    Field::Scale => "Frequency scale factor",
-                },
-                "",
-                self.tab
-                    .ir_figure
-                    .fields
-                    .get(field.index())
-                    .map_or("", String::as_str),
-            )
-            .style(crate::appearance::input_style)
-            .on_input(move |value| Message::IrFigure(Action::Draft(target, field, value)))
-            .on_submit(Message::IrFigure(Action::Apply(target)))
-            .size(12)
-            .padding(5)
-            .width(Length::Fill),
-        ]
-        .spacing(3)
-        .width(Length::Fill);
-        if let Some(Some(error)) = self.tab.ir_figure.errors.get(field.index()) {
-            body = body.push(text(*error).size(11).style(text::danger));
+    /// Bands, range, FWHM and scale, as the Vibrations tab edits them.
+    fn ir_figure_editor(&self, target: Target, figure: &IrFigure) -> Element<'_, Message> {
+        let state = &self.tab.ir_figure;
+        let field = |field: Field, name| NumberField {
+            name,
+            value: state.fields.get(field.index()).cloned().unwrap_or_default(),
+            placeholder: String::new(),
+            on: Rc::new(move |value| Message::IrFigure(Action::Draft(target, field, value))),
+        };
+        let edit = move |edit| Message::IrFigure(Action::Edit(target, edit));
+        let fwhm = figure.fwhm as f32;
+        SpectrumEditor {
+            id: "ir-figure",
+            lorentzian: figure.shape == BandShape::Lorentzian,
+            shape: Rc::new(move |lorentzian| edit(Edit::Shape(band_shape(lorentzian)))),
+            range: [
+                field(Field::From, "From wavenumber (cm⁻¹)"),
+                field(Field::To, "To wavenumber (cm⁻¹)"),
+            ],
+            unit: "cm⁻¹",
+            width: BandWidth {
+                name: "FWHM",
+                value: fwhm,
+                range: FWHM_SLIDER,
+                step: 1.,
+                shown: format!("{fwhm:.0} cm⁻¹"),
+            },
+            on_width: Rc::new(move |v| edit(Edit::Fwhm(v))),
+            scale: Some(field(Field::Scale, "Frequency scale factor")),
+            errors: state
+                .errors
+                .iter()
+                .flatten()
+                .map(|e| (*e).to_owned())
+                .collect(),
         }
-        body.into()
+        .view()
     }
 }
 
@@ -218,28 +196,17 @@ fn choices<T: Copy + PartialEq + 'static, const N: usize>(
 ) -> Element<'static, Message> {
     column![
         text(label).size(11),
-        container(
-            row(
-                options.map(|(value, id, name)| -> Element<'static, Message> {
-                    let active = selected == value;
-                    reshiki::accessibility::button(
-                        format!("ir-figure-{id}"),
-                        name,
-                        text(name).size(12).center().width(Length::Fill),
-                    )
-                    .padding([5, 6])
-                    .checked(active)
-                    .style(segment(active))
-                    .width(Length::Fill)
-                    .on_press(Message::IrFigure(Action::Edit(target, edit(value))))
-                    .into()
-                })
-            )
-            .spacing(2)
-        )
-        .padding(2)
-        .width(Length::Fill)
-        .style(segment_track),
+        segmented(
+            options.map(|(value, id, name)| {
+                Segment::new(
+                    format!("ir-figure-{id}"),
+                    name,
+                    selected == value,
+                    Some(Message::IrFigure(Action::Edit(target, edit(value)))),
+                )
+            }),
+            Fit::Fill,
+        ),
     ]
     .spacing(3)
     .into()

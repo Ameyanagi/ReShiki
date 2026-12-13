@@ -10,7 +10,7 @@ use super::{
 use crate::canvas::Edit;
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{Space, column, container, rich_text, row, scrollable, stack, text};
+use iced::widget::{Space, column, container, rich_text, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length, Task};
 use reshiki::{atom_text::Mode, document::Point, keyboard_drawing::Target as Hotspot};
 use std::{
@@ -1367,8 +1367,7 @@ impl App {
             return self.with_keys(base);
         }
         if !self.commands.open {
-            // Keep the workspace at the same child position, as Help does.
-            return stack![base].into();
+            return super::help::no_modal(base);
         }
         let state = &self.commands;
         let target = self.command_target();

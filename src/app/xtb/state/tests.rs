@@ -61,30 +61,60 @@ fn hill_formula_puts_carbon_and_hydrogen_first() {
 }
 
 #[test]
+fn display_formula_subscripts_the_counts() {
+    assert_eq!(display_formula(&[6, 6, 8, 1, 1, 1, 1, 1, 1]), "C₂H₆O");
+    assert_eq!(
+        display_formula(&[6, 6, 6, 6, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+        "C₄H₁₀"
+    );
+}
+
+#[test]
 fn scientific_notation_uses_superscripts_and_a_real_minus() {
-    assert_eq!(scientific(-2.1e-5), "−2.1 × 10⁻⁵");
-    assert_eq!(scientific(3.0e-7), "3.0 × 10⁻⁷");
+    assert_eq!(scientific(-2.1e-5), "−2.1\u{a0}×\u{a0}10⁻⁵");
+    assert_eq!(scientific(3.0e-7), "3.0\u{a0}×\u{a0}10⁻⁷");
     // Rounding up to the next decade moves the exponent.
-    assert_eq!(scientific(9.96e-3), "1.0 × 10⁻²");
-    assert_eq!(scientific(12.0), "1.2 × 10¹");
+    assert_eq!(scientific(9.96e-3), "1.0\u{a0}×\u{a0}10⁻²");
+    assert_eq!(scientific(12.0), "1.2\u{a0}×\u{a0}10¹");
     assert_eq!(scientific(0.0), "0");
     assert_eq!(signed(-5.0701764, 6), "−5.070176");
 }
 
 #[test]
+fn shown_quantities_and_names_never_break_inside() {
+    use crate::appearance::EnergyUnit;
+    assert_eq!(
+        energy(EnergyUnit::KcalPerMol, 0.78),
+        "0.8\u{a0}kcal/\u{2060}mol"
+    );
+    assert_eq!(energy(EnergyUnit::Ev, -1.), "−0.04\u{a0}eV");
+    assert_eq!(
+        quantity(scientific(3.7e-7), "Eh/bohr"),
+        "3.7\u{a0}×\u{a0}10⁻⁷\u{a0}Eh/\u{2060}bohr"
+    );
+    assert_eq!(unbroken("GFN2-xTB"), "GFN2\u{2011}xTB");
+    assert_eq!(unbroken("σ C1–C2"), "σ\u{a0}C1\u{2060}–\u{2060}C2");
+    assert_eq!(unbroken("α n O3 (2)"), "α n\u{a0}O3\u{a0}(2)");
+    assert_eq!(unbroken("HOMO (-3.2 eV)"), "HOMO\u{a0}(-3.2 eV)");
+}
+
+#[test]
 fn progress_line_follows_the_steps_and_replaces_repeats() {
     let mut progress = Progress::default();
-    assert_eq!(progress.line(Task::Optimize, 0.42), "Starting xTB · 0.4 s");
+    assert_eq!(
+        progress.line_for(Task::Optimize, "xTB", 0.42),
+        "Starting xTB · 0.4 s"
+    );
     progress.push(0, &[-5.0]);
     assert_eq!(
-        progress.line(Task::Optimize, 0.5),
+        progress.line_for(Task::Optimize, "xTB", 0.5),
         "Optimizing · step 0 · 0.5 s"
     );
     progress.push(1, &[-5.01, -5.010_021]);
     assert_eq!(progress.step(), 2);
     assert_eq!(
-        progress.line(Task::Optimize, 3.21),
-        "Optimizing · step 2 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s"
+        progress.line_for(Task::Optimize, "xTB", 3.21),
+        "Optimizing · step 2 · ΔE −2.1\u{a0}×\u{a0}10⁻⁵ Eh · 3.2 s"
     );
     // A batch that starts at an earlier step replaces what followed it.
     progress.push(2, &[-5.0101]);
@@ -92,16 +122,25 @@ fn progress_line_follows_the_steps_and_replaces_repeats() {
     let deltas: Vec<f64> = progress.deltas().collect();
     assert_eq!(deltas.len(), 2);
     assert!((deltas[1] + 1e-4).abs() < 1e-12);
-    assert_eq!(progress.line(Task::Energy, 1.0), "Computing energy · 1.0 s");
+    assert_eq!(
+        progress.line_for(Task::Energy, "xTB", 1.0),
+        "Computing energy · 1.0 s"
+    );
+    assert_eq!(
+        progress.line_for(Task::Optimize, "OrbMol-v2", 0.42),
+        "Optimizing · step 2 · ΔE −1.0\u{a0}×\u{a0}10⁻⁴ Eh · 0.4 s"
+    );
+    let empty = Progress::default();
+    assert_eq!(
+        empty.line_for(Task::Optimize, "OrbMol-v2", 0.42),
+        "Starting OrbMol-v2 · 0.4 s"
+    );
 }
 
 #[test]
 fn frequency_tasks_have_the_hessian_atom_limit() {
     assert_eq!(Task::default(), Task::Optimize);
-    assert_eq!(
-        Task::ALL.map(|(task, _)| task.limit()),
-        [500, 500, 200, 200, 200]
-    );
+    assert_eq!(Task::ALL.map(Task::limit), [500, 500, 200, 200, 200]);
     let settings = Settings {
         task: Task::OptFreq,
         hold_fixed: true,
@@ -120,17 +159,17 @@ fn frequency_tasks_have_the_hessian_atom_limit() {
 fn frequency_progress_follows_optimization_then_hessian() {
     let mut progress = Progress::default();
     assert_eq!(
-        progress.line(Task::Frequencies, 3.21),
+        progress.line_for(Task::Frequencies, "xTB", 3.21),
         "Computing frequencies · 3.2 s"
     );
     progress.push(0, &[-5.0, -5.01]);
     assert_eq!(
-        progress.line(Task::OptFreq, 3.21),
-        progress.line(Task::Optimize, 3.21)
+        progress.line_for(Task::OptFreq, "xTB", 3.21),
+        progress.line_for(Task::Optimize, "xTB", 3.21)
     );
     progress.hessian = true;
     assert_eq!(
-        progress.line(Task::OptFreq, 3.21),
+        progress.line_for(Task::OptFreq, "xTB", 3.21),
         "Computing frequencies · 3.2 s"
     );
 }
@@ -297,12 +336,6 @@ fn failures_name_the_atom_the_limit_and_the_spin() {
         title,
         "This molecule has 812 atoms. The limit is 500 atoms."
     );
-    let (title, detail) = Failure::Spin { valence: 0 }.explain(XtbMethod::Gfn2Xtb, &[]);
-    assert_eq!(
-        title,
-        "xTB's valence model gives 0 unpaired electrons for this molecule, which its full electron count cannot have."
-    );
-    assert!(detail.contains("Use g-xTB, or GFN-FF"));
     let (title, detail) = Failure::Scf("SCF did not converge in 250 iterations".into())
         .explain(XtbMethod::Gfn2Xtb, &[]);
     assert_eq!(title, "The SCF did not converge.");

@@ -1,9 +1,13 @@
 //! The card's Conformers fields, the Conformers tab and its footer.
-use super::{Action, Diversity, Format, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Row};
+use super::{
+    Action, Diversity, Effort, Format, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Row, Sampler,
+};
+use crate::app::widgets::{Fit, Segment, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line, toned_text};
-use crate::app::xtb::{Action as XtbAction, EnergyUnit, view::segment};
+use crate::app::xtb::view::label;
+use crate::app::xtb::{Action as XtbAction, EnergyUnit, state};
 use crate::app::{App, Message};
 use iced::widget::{Column, column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length};
@@ -11,7 +15,9 @@ use reshiki::qcdata::{CalcResult, Settings};
 use reshiki::science::{self, TetrahedralStereo};
 
 const UNASSIGNED_CONFIGURATION: &str = "configuration could not be assigned";
-const FOOTNOTE: &str = "Pop. = Boltzmann population of the kept conformers at 298 K · RMSD: heavy atoms after superposition";
+const FOOTNOTE: &str = "Pop. = Boltzmann population of the kept conformers at 298 K";
+/// Only the dock's table has the RMSD column.
+const RMSD_FOOTNOTE: &str = " · RMSD: heavy atoms after superposition";
 
 pub(super) fn headers(
     result: &CalcResult,
@@ -22,7 +28,10 @@ pub(super) fn headers(
     let (delta, pop) = if inspector {
         ((format!("ΔE ({suffix})"), 90.), ("Pop.", 60.))
     } else {
-        let label = match result.settings {
+        let label = match &result.settings {
+            Settings::Xtb(s) if s.method == reshiki::qcdata::XtbMethod::Mlip => {
+                format!("ΔE ML ({suffix})")
+            }
             Settings::Xtb(_) => format!("ΔE xTB ({suffix})"),
             Settings::Imported { .. } => format!("ΔE ({suffix})"),
         };
@@ -60,7 +69,7 @@ pub(super) fn row_values(
             row.start_kcal
                 .map_or_else(|| "—".into(), |e| format!("{:.2}", unit.convert_kcal(e)))
         }),
-        Some(format!("{:.1} %", row.percent)),
+        Some(format!("{:.1}%", row.percent)),
         (!inspector).then(|| row.rmsd.map_or_else(|| "—".into(), |x| format!("{x:.2}"))),
         (!inspector).then(|| row.cluster.map_or_else(|| "—".into(), |c| c.to_string())),
     ]
@@ -109,17 +118,7 @@ pub(super) fn search_funnel(result: &CalcResult) -> Option<String> {
     Some(summary)
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Conformers(action))
-}
-
-fn palette(action: PaletteAction) -> Message {
-    Message::Xtb(XtbAction::Palette(action))
-}
-
-fn label<'a>(content: &'a str) -> Element<'a, Message> {
-    text(content).size(12).into()
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Conformers(action)));
 
 /// A number field of the card.
 fn number<'a>(
@@ -129,7 +128,7 @@ fn number<'a>(
     on: Option<fn(String) -> Action>,
 ) -> Element<'a, Message> {
     reshiki::accessibility::text_input(id, name, "", value)
-        .on_input_maybe(on.map(|on| move |value| send(on(value))))
+        .on_input_maybe(on.map(|on| move |value| on(value).into()))
         .on_submit_maybe(on.map(|_| Message::Xtb(XtbAction::Run)))
         .size(12)
         .padding(6)
@@ -147,104 +146,177 @@ impl App {
     ) -> Element<'_, Message> {
         let settings = &self.xtb.conformers;
         let method = self.xtb_level().method;
-        let set = |action: Action| idle.then(|| send(action));
+        let set = |action: Action| idle.then(|| action.into());
         let on = |f: fn(String) -> Action| idle.then_some(f);
 
-        let minimizer: Element<'_, Message> = if idle {
-            crate::appearance::pick_list(
-                Minimizer::ALL.to_vec(),
-                Some(settings.minimizer),
-                |m: Minimizer| send(Action::Minimizer(m)),
-            )
-            .text_size(12)
-            .width(Length::Fill)
-            .into()
-        } else {
-            container(text(settings.minimizer.label()).size(12))
-                .padding(6)
-                .into()
-        };
-        let starts = row![
-            column![
-                label("Starting structures"),
-                number(
-                    "xtb-conformer-starts",
-                    "Starting structures",
-                    &settings.starts,
-                    on(Action::Starts)
-                ),
-                line(format!("ETKDG, max {MAX_STARTS}"), Tone::Muted),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            column![
-                label("Minimize starts with"),
-                minimizer,
-                line("ETKDG makes the starts", Tone::Muted),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-        ]
-        .spacing(8);
-
-        let mut body = column![].spacing(6);
-        if let Some((info, choices)) =
-            target.and_then(|ids| self.xtb_conformer_stereo(ids, numbers.is_some()))
-        {
-            let choice = row(choices.into_iter().enumerate().map(|(index, name)| {
-                let invert = index == 1;
-                segment(
+        let sampler = segmented(
+            Sampler::ALL.map(|sampler| {
+                Segment::new(
                     format!(
-                        "xtb-conformer-stereo-{}",
-                        if invert { "inverted" } else { "model" }
+                        "xtb-conformer-sampler-{}",
+                        sampler.label().to_ascii_lowercase()
                     ),
-                    name,
-                    settings.invert_undefined_stereo == invert,
-                    set(Action::InvertUndefinedStereo(invert)),
-                    None,
+                    sampler.label(),
+                    settings.sampler == sampler,
+                    set(Action::Sampler(sampler)),
                 )
-            }))
-            .spacing(4);
-            body = body.push(line(info, Tone::Muted)).push(choice);
-        }
-        body = body.push(starts);
-        let xtb_minimizes = settings.minimizer.xtb().is_some();
-        match settings.minimizer {
-            Minimizer::Gfn2 => {
-                let starts = settings.starts.trim().parse::<u32>().unwrap_or(0);
-                let estimate = numbers.map(|numbers| {
-                    super::gfn2_estimate(numbers.len(), starts, self.xtb.settings.threads())
-                });
+            }),
+            Fit::Fill,
+        );
+        let mut body = column![label("Sampling"), sampler].spacing(6);
+        let dynamics = settings.sampler == Sampler::Metadynamics;
+        let limit = if dynamics {
+            format!("Total limit across all trajectories (1–{MAX_STARTS})")
+        } else {
+            format!("Up to {MAX_STARTS} starts")
+        };
+        let starts = column![
+            label("Starting structures"),
+            number(
+                "xtb-conformer-starts",
+                "Starting structures",
+                &settings.starts,
+                on(Action::Starts)
+            ),
+            line(limit, Tone::Muted),
+        ]
+        .spacing(3)
+        .width(Length::Fill);
+        if dynamics {
+            let single = settings.starts.trim().parse::<u32>() == Ok(1);
+            let effort = segmented(
+                Effort::ALL.map(|effort| {
+                    Segment::new(
+                        format!(
+                            "xtb-conformer-effort-{}",
+                            effort.label().to_ascii_lowercase()
+                        ),
+                        effort.label(),
+                        settings.effort == effort,
+                        (idle && !single).then(|| Action::Effort(effort).into()),
+                    )
+                }),
+                Fit::Fill,
+            );
+            let plan = if single {
+                "One start optimizes the model without sampling."
+            } else {
+                match settings.effort {
+                    Effort::Quick => "Samples a single trajectory.",
+                    Effort::Standard => {
+                        "Runs independent trajectories with restarts as the limit allows."
+                    }
+                    Effort::Thorough => "Allows longer trajectories and more rounds of restarts.",
+                }
+            };
+            body = body
+                .push(starts)
+                .push(column![label("Search effort"), effort, line(plan, Tone::Muted)].spacing(3));
+            let source = if numbers.is_some() {
+                "Uses the whole 3D model, including separate ligands."
+            } else {
+                "Builds a 3D model from the drawing. For unsupported metal complexes, open a complete 3D structure."
+            };
+            body = body.push(line(
+                format!(
+                    "{source} {} minimizes each start. Check charge and spin before running.",
+                    method.label()
+                ),
+                Tone::Muted,
+            ));
+        } else {
+            if numbers.is_some_and(|atoms| {
+                atoms
+                    .iter()
+                    .any(|&z| reshiki::qcdata::is_metal_atomic_number(z.into()))
+            }) {
                 body = body.push(line(
-                    match estimate {
+                    "For a metal complex, choose Metadynamics to start from the full 3D model.",
+                    Tone::Muted,
+                ));
+            }
+            if let Some((info, choices)) =
+                target.and_then(|ids| self.xtb_conformer_stereo(ids, numbers.is_some()))
+            {
+                let choice = segmented(
+                    choices.into_iter().enumerate().map(|(index, name)| {
+                        let invert = index == 1;
+                        Segment::new(
+                            format!(
+                                "xtb-conformer-stereo-{}",
+                                if invert { "inverted" } else { "model" }
+                            ),
+                            name,
+                            settings.invert_undefined_stereo == invert,
+                            set(Action::InvertUndefinedStereo(invert)),
+                        )
+                    }),
+                    Fit::Fill,
+                );
+                body = body.push(line(info, Tone::Muted)).push(choice);
+            }
+            let minimizer: Element<'_, Message> = if idle {
+                crate::appearance::pick_list(
+                    Minimizer::ALL.to_vec(),
+                    Some(settings.minimizer),
+                    |m: Minimizer| Action::Minimizer(m).into(),
+                )
+                .text_size(12)
+                .width(Length::Fill)
+                .into()
+            } else {
+                container(text(settings.minimizer.label()).size(12))
+                    .padding(6)
+                    .into()
+            };
+            body = body.push(
+                row![
+                    starts,
+                    column![
+                        label("Minimize starts with"),
+                        minimizer,
+                        line("ETKDG makes the starts", Tone::Muted),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                ]
+                .spacing(8),
+            );
+            match settings.minimizer {
+                Minimizer::Gfn2 => {
+                    let starts = settings.starts.trim().parse::<u32>().unwrap_or(0);
+                    let estimate = numbers.map(|numbers| {
+                        super::gfn2_estimate(numbers.len(), starts, self.xtb.settings.threads())
+                    });
+                    let note = match estimate {
                         Some(seconds) => format!(
                             "About {} for {starts} starts (estimate). Re-ranking is skipped: xTB minimizes every start.",
                             duration(seconds)
                         ),
                         None => "Re-ranking is skipped: xTB minimizes every start.".into(),
-                    },
-                    Tone::Warning,
-                ));
+                    };
+                    body = body.push(line(note, Tone::Warning));
+                }
+                Minimizer::GfnFf => {
+                    body = body.push(line(
+                        "GFN-FF minimizes every start; re-ranking is skipped.",
+                        Tone::Muted,
+                    ))
+                }
+                _ => {}
             }
-            Minimizer::GfnFf => {
-                body = body.push(line(
-                    "GFN-FF minimizes every start; re-ranking is skipped.",
-                    Tone::Muted,
-                ))
-            }
-            _ => {}
         }
-
-        let diversity = row(Diversity::ALL.map(|d| {
-            segment(
-                format!("xtb-conformer-diversity-{}", d.label()),
-                d.label(),
-                settings.diversity == d,
-                set(Action::Diversity(d)),
-                None,
-            )
-        }))
-        .spacing(4);
+        let diversity = segmented(
+            Diversity::ALL.map(|d| {
+                Segment::new(
+                    format!("xtb-conformer-diversity-{}", d.label()),
+                    d.label(),
+                    settings.diversity == d,
+                    set(Action::Diversity(d)),
+                )
+            }),
+            Fit::Fill,
+        );
         body = body.push(
             column![
                 label("Diversity"),
@@ -270,7 +342,10 @@ impl App {
                         on(Action::Window)
                     ))
                     .width(70),
-                    line("kcal/mol above the lowest start", Tone::Muted),
+                    line(
+                        format!("{} above the lowest start", state::unit("kcal/mol")),
+                        Tone::Muted
+                    ),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -279,53 +354,57 @@ impl App {
         );
 
         // Re-ranking: skipped when xTB already minimized every start.
-        let rerank = idle && !xtb_minimizes;
-        let per_cluster = row(
-            [(false, "lowest 1"), (true, "lowest 3")].map(|(three, name)| {
-                segment(
-                    format!("xtb-conformer-per-cluster-{}", if three { 3 } else { 1 }),
-                    name,
-                    settings.three == three,
-                    rerank.then(|| send(Action::Three(three))),
-                    None,
-                )
-            }),
-        )
-        .spacing(4);
-        body = body.push(
-            column![
-                row![
-                    text("Re-rank up to").size(12),
-                    container(number(
-                        "xtb-conformer-representatives",
-                        "Representatives to re-rank",
-                        &settings.representatives,
-                        rerank.then_some(Action::Representatives as fn(String) -> Action)
-                    ))
-                    .width(52),
-                    text(format!("cluster representatives with {}", method.label())).size(12),
+        if settings.sampler == Sampler::Etkdg {
+            let xtb_minimizes = settings.minimizer.xtb().is_some();
+            let rerank = idle && !xtb_minimizes;
+            let per_cluster = segmented(
+                [(false, "lowest 1"), (true, "lowest 3")].map(|(three, name)| {
+                    Segment::new(
+                        format!("xtb-conformer-per-cluster-{}", if three { 3 } else { 1 }),
+                        name,
+                        settings.three == three,
+                        rerank.then(|| Action::Three(three).into()),
+                    )
+                }),
+                Fit::Fill,
+            );
+            body = body.push(
+                column![
+                    row![
+                        text("Re-rank up to").size(12),
+                        container(number(
+                            "xtb-conformer-representatives",
+                            "Representatives to re-rank",
+                            &settings.representatives,
+                            rerank.then_some(Action::Representatives as fn(String) -> Action)
+                        ))
+                        .width(52),
+                        text(format!("cluster representatives with {}", method.label())).size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .wrap(),
+                    row![text("Per cluster").size(12), per_cluster]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    line(
+                        if xtb_minimizes {
+                            format!(
+                                "Skipped: {} minimizes every start.",
+                                settings.minimizer.label()
+                            )
+                        } else {
+                            format!(
+                                "Optimized with xTB in total; raise up to {MAX_REPRESENTATIVES}"
+                            )
+                        },
+                        Tone::Muted
+                    ),
                 ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .wrap(),
-                row![text("Per cluster").size(12), per_cluster]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                line(
-                    if xtb_minimizes {
-                        format!(
-                            "Skipped: {} minimizes every start.",
-                            settings.minimizer.label()
-                        )
-                    } else {
-                        format!("Optimized with xTB in total; raise up to {MAX_REPRESENTATIVES}")
-                    },
-                    Tone::Muted
-                ),
-            ]
-            .spacing(4),
-        );
-        if let Err(reason) = settings.config(numbers.map(<[u8]>::len)) {
+                .spacing(4),
+            );
+        }
+        if let Err(reason) = settings.config(numbers.map(|n| (method, n.len()))) {
             body = body.push(line(reason, Tone::Error));
         }
         body.into()
@@ -355,14 +434,27 @@ impl App {
         // Below this width, the three numeric columns leave too little space
         // for a stereo assignment. Give it the full width of its own row.
         let stacked_stereo = inspector && self.inspector_width() < 360.;
+        // An achiral molecule has no stereo to report.
+        let stereo_shown = rows.iter().any(|r| {
+            r.stereo == Some(false)
+                || r.tetrahedral
+                    .as_ref()
+                    .is_some_and(|t| t.has_defined || !t.undefined.is_empty())
+        });
         let mut headers = headers(result, inspector, unit);
-        if stacked_stereo {
+        if stacked_stereo || !stereo_shown {
             headers.pop();
         }
+        // Every fixed column is a number, right-aligned; Stereo fills the rest.
         let cell = |content: String, width: Length| {
             text(content)
                 .size(12)
                 .width(width)
+                .align_x(if width == Length::Fill {
+                    Alignment::Start
+                } else {
+                    Alignment::End
+                })
                 .wrapping(text::Wrapping::None)
         };
         let header = row(headers
@@ -380,10 +472,12 @@ impl App {
                 unit.convert_kcal(r.delta_kcal),
                 unit.label()
             );
-            if stereo != "—" {
+            // An achiral molecule never announces "Stereo as drawn".
+            if stereo_shown && stereo != "—" {
                 name.push_str(&format!(" · Stereo {stereo}"));
             }
-            let unassigned = stereo.contains('?');
+            // A centre whose CIP descriptor could not be read shows as "?".
+            let unassigned = r.undefined().iter().any(|centre| centre.cip.is_none());
             let stereo_cell = toned_text(stereo, tone)
                 .width(Length::Fill)
                 .wrapping(text::Wrapping::WordOrGlyph);
@@ -403,7 +497,9 @@ impl App {
                 .zip(&headers)
                 .map(|(value, (_, width))| cell(value, *width).into()))
             .spacing(8);
-            let cells: Element<'_, Message> = if stacked_stereo {
+            let cells: Element<'_, Message> = if !stereo_shown {
+                cells.into()
+            } else if stacked_stereo {
                 let assignment =
                     row![text("Stereo").size(11).style(muted_text), stereo_cell].spacing(6);
                 column![cells, assignment].spacing(2).into()
@@ -415,7 +511,7 @@ impl App {
                 .width(Length::Fill)
                 .checked(active)
                 .style(control(active))
-                .on_press_maybe(live.then(|| palette(PaletteAction::Step(r.step))))
+                .on_press_maybe(live.then(|| PaletteAction::Step(r.step).into()))
                 .into()
         }))
         .spacing(1);
@@ -428,16 +524,31 @@ impl App {
             selected: current,
             notes: rows.iter().map(|r| format!("{:.1}%", r.percent)).collect(),
             select: live
-                .then_some((|step| palette(PaletteAction::Step(step))) as fn(usize) -> Message),
+                .then_some((|step| PaletteAction::Step(step).into()) as fn(usize) -> Message),
             steps: rows.iter().map(|r| r.step).collect(),
         })
         .width(Length::Fill)
         .height(84);
-        let mut body = column![header, list].spacing(4);
-        if let Some(funnel) = search_funnel(result) {
-            body = body.push(line(funnel, Tone::Muted));
+        // The run's statistics and the footnote, folded under Search details.
+        let open = self.tab.xtb.palette.ensemble.details;
+        let mut notes_below = column![
+            crate::app::workspace::disclosure("xtb-conformer-details", "Search details", open)
+                .on_press(Action::Details(!open).into())
+        ]
+        .spacing(4);
+        if open {
+            notes_below = notes_below
+                .push(search_funnel(result).map(|funnel| line(funnel, Tone::Muted)))
+                .push(line(
+                    if inspector {
+                        FOOTNOTE.to_owned()
+                    } else {
+                        format!("{FOOTNOTE}{RMSD_FOOTNOTE}")
+                    },
+                    Tone::Muted,
+                ));
         }
-        body = body.push(line(FOOTNOTE, Tone::Muted));
+        let rows_view = column![header, list].spacing(4);
         // Which stereoisomer the rows are leads the side column, in view
         // without scrolling the table.
         let mut notes = column![].spacing(4);
@@ -454,10 +565,13 @@ impl App {
         }
         let side = self.xtb_conformer_side(shown, rows, current, live);
         if inspector {
-            return column![notes, body, plot, side].spacing(10).into();
+            // Use, Back and Overlay right under the table, then the chart.
+            return column![notes, rows_view, side, plot, notes_below]
+                .spacing(10)
+                .into();
         }
         row![
-            container(body).width(720),
+            container(column![rows_view, notes_below].spacing(4)).width(720),
             container(column![notes, side].spacing(8)).width(320),
             container(plot).width(240),
         ]
@@ -496,115 +610,71 @@ impl App {
         let palette_state = &self.tab.xtb.palette;
         // The overlay draws only on a live preview.
         let overlay = palette_state.ensemble.overlay && self.xtb_step_preview().is_some();
-        let choice = row(
+        let choice = segmented(
             [(false, "Off"), (true, "All conformers")].map(|(on, name)| {
-                segment(
+                Segment::new(
                     format!("xtb-conformer-overlay-{}", if on { "all" } else { "off" }),
                     name,
                     overlay == on,
-                    (live && rows.len() > 1).then(|| send(Action::Overlay(on))),
-                    None,
+                    (live && rows.len() > 1).then(|| Action::Overlay(on).into()),
                 )
             }),
-        )
-        .spacing(4);
-        let mut side = column![
+            Fit::Fill,
+        );
+        let side = column![
+            self.xtb_use_step_controls(shown, live, "conformer", "conformer"),
             row![text("Overlay").size(12), container(choice).width(220)]
                 .spacing(8)
                 .align_y(Alignment::Center)
         ]
         .spacing(8);
-        let selected = self.xtb_step();
-        if palette_state.confirm.is_empty() || selected.is_none() {
-            let usable = live
-                && self.xtb_step_preview().is_some()
-                && selected
-                    .and_then(|index| shown.step_positions(index))
-                    .is_some_and(|positions| {
-                        !crate::app::xtb::model_shows(&self.tab.doc, shown.atoms, &positions)
-                    });
-            let mut actions = row![
-                reshiki::accessibility::button(
-                    "xtb-use-conformer",
-                    "Use this conformer",
-                    text("Use this conformer").size(12),
-                )
-                .padding([6, 12])
-                .style(crate::appearance::primary)
-                .on_press_maybe(usable.then(|| palette(PaletteAction::UseStep))),
-            ]
-            .spacing(8);
-            if selected.is_some() {
-                actions = actions.push(
-                    accessible_command(
-                        "xtb-conformer-back",
-                        "Show the 3D model's geometry again",
-                        "Back to model",
-                    )
-                    .on_press(palette(PaletteAction::StepBack)),
-                );
-            }
-            side = side.push(actions);
-            let about = match current.and_then(|i| Some((i, rows.get(i)?))) {
-                Some((index, r)) => {
-                    let mut text = format!("#{}", index + 1);
-                    if let Some(cluster) = r.cluster {
-                        text.push_str(&format!(
-                            ": {cluster} start{} in this cluster",
-                            if cluster == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if let (Some(field), Some(start)) =
-                        (super::start_field(&shown.stored.result), r.start_kcal)
-                    {
-                        text.push_str(&format!(
-                            " · ΔE {field} {:.2} {}",
-                            self.appearance.energy_unit.convert_kcal(start),
-                            self.appearance.energy_unit.label()
-                        ));
-                    }
-                    if let Some(rmsd) = r.rmsd.filter(|_| index > 0) {
-                        text.push_str(&format!(" · RMSD to #1 {rmsd:.2} Å"));
-                    }
-                    if !r.undefined().is_empty() {
-                        text.push_str(&format!(" · Stereo {}", stereo_text(r).0));
-                    } else if r.stereo == Some(false) {
-                        text.push_str(" · the stereo check finds a change");
-                    }
-                    text
+        if self.xtb_step_confirming() {
+            return side.into();
+        }
+        let about = match current.and_then(|i| Some((i, rows.get(i)?))) {
+            Some((index, r)) => {
+                let mut text = format!("#{}", index + 1);
+                if let Some(cluster) = r.cluster {
+                    text.push_str(&format!(
+                        ": {cluster} start{} in this cluster",
+                        if cluster == 1 { "" } else { "s" }
+                    ));
                 }
-                None => String::new(),
-            };
-            side = side.push(line(about, Tone::Muted));
-            side = side.push(line(
+                if let (Some(field), Some(start)) =
+                    (super::start_field(&shown.stored.result), r.start_kcal)
+                {
+                    let unit = self.appearance.energy_unit;
+                    text.push_str(&format!(
+                        " · ΔE {field} {}",
+                        state::quantity(
+                            format_args!("{:.2}", unit.convert_kcal(start)),
+                            unit.label()
+                        )
+                    ));
+                }
+                if let Some(rmsd) = r.rmsd.filter(|_| index > 0) {
+                    let rmsd = state::quantity(format_args!("{rmsd:.2}"), "Å");
+                    text.push_str(&format!(" · RMSD to #1 {rmsd}"));
+                }
+                if !r.undefined().is_empty() {
+                    text.push_str(&format!(" · Stereo {}", stereo_text(r).0));
+                } else if r.stereo == Some(false) {
+                    text.push_str(" · the stereo check finds a change");
+                }
+                text
+            }
+            None => String::new(),
+        };
+        side.push(line(about, Tone::Muted))
+            .push(line(
                 if live {
                     "Click a row or use the list to preview a conformer on the 3D model. Esc returns."
                 } else {
                     "Recalculate to preview conformers."
                 },
                 Tone::Muted,
-            ));
-        } else {
-            for reason in &palette_state.confirm {
-                side = side.push(text(reason.clone()).size(12));
-            }
-            side = side.push(
-                row![
-                    reshiki::accessibility::button(
-                        "xtb-use-conformer-anyway",
-                        "Use this conformer anyway",
-                        text("Use anyway").size(12),
-                    )
-                    .padding([6, 12])
-                    .style(crate::appearance::primary)
-                    .on_press(palette(PaletteAction::UseStepAnyway)),
-                    accessible_command("xtb-conformer-keep", "Keep the 3D model", "Keep model")
-                        .on_press(palette(PaletteAction::KeepModel)),
-                ]
-                .spacing(8),
-            );
-        }
-        side.into()
+            ))
+            .into()
     }
 }
 
@@ -822,23 +892,21 @@ fn duration(seconds: f64) -> String {
     }
 }
 
-/// The Conformers tab's footer: export every kept conformer.
-pub(crate) fn footer(result: &CalcResult) -> Element<'_, Message> {
+/// The Conformers tab's footer: a file type, then export every kept conformer.
+pub(crate) fn footer(result: &CalcResult, chosen: Format) -> Element<'_, Message> {
     let count = result.trajectory.as_ref().map_or(0, |path| path.steps());
-    row([
-        (Format::Sdf, "sdf", "SDF"),
-        (Format::Xyz, "xyz", "XYZ"),
-        (Format::Tsv, "tsv", "TSV"),
-        (Format::Csv, "csv", "CSV"),
-    ]
-    .map(|(format, id, name)| {
-        let label = format!("Export all {count} as {name}…");
-        accessible_command(format!("xtb-export-conformers-{id}"), label.clone(), label)
-            .on_press_maybe((count > 0).then(|| send(Action::Export(format))))
-            .into()
-    }))
-    .spacing(10)
-    .align_y(Alignment::Center)
-    .wrap()
-    .into()
+    let picker = crate::appearance::pick_list(Format::ALL, Some(chosen), |format| {
+        Action::ExportFormat(format).into()
+    })
+    .text_size(12);
+    let export = accessible_command(
+        "xtb-export-conformers",
+        format!("Export all {count} as {chosen}…"),
+        format!("Export all {count}…"),
+    )
+    .on_press_maybe((count > 0).then(|| Action::Export(chosen).into()));
+    row![picker, export]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
 }

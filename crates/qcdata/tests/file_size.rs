@@ -79,6 +79,7 @@ fn fixture(n_atoms: u32) -> (Frame, CalcResult) {
             max_iterations: None,
             scf_retries: vec![],
             gfnff: None,
+            mlip: None,
             threads: None,
             convergence: Default::default(),
             fixed_atoms: vec![],

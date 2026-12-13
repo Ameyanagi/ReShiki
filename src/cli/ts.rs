@@ -123,6 +123,7 @@ fn run_search(
         solvent: command.solvent(),
         scf: reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };

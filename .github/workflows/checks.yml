@@ -731,19 +731,15 @@ jobs:
           - os: windows-2022
             target: x86_64-pc-windows-msvc
             arch: x64
-            lto: "false"
-            codegen: "16"
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
             arch: arm64
-            lto: "fat"
-            codegen: "1"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     env:
       RUSTFLAGS: -C target-feature=+crt-static
-      CARGO_PROFILE_DIST_LTO: ${{ matrix.lto }}
-      CARGO_PROFILE_DIST_CODEGEN_UNITS: ${{ matrix.codegen }}
+      CARGO_PROFILE_DIST_LTO: "false"
+      CARGO_PROFILE_DIST_CODEGEN_UNITS: "16"
       CARGO_PROFILE_DIST_STRIP: none
       CARGO_PROFILE_DIST_SPLIT_DEBUGINFO: packed
     steps:

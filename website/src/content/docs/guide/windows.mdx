@@ -1,14 +1,14 @@
 ---
-title: Windows
+title: Office, clipboard and printing on Windows
 description: Windows shortcuts, native clipboard and printing, with tested release workflows.
 ---
 
 import Screenshot from "../../../components/Screenshot.astro";
 
 Download the Windows x64 or ARM64 installer and open ReShiki from Start.
-See [installation](/guide/install/).
+See [downloads](/guide/install/) and [Windows setup help](/guide/install/#windows-setup). Both Windows builds include [local xTB calculations](/guide/calculations/). For a portable copy, extract the ZIP before starting `reshiki.exe`. The desktop app runs xTB itself.
 
-The Windows and Office screenshots below come from an earlier version and may show an older toolbar. The other guides show the current controls.
+The Office and page setup examples use a 0.18.0 Windows build compiled without xTB. Where those screenshots show **3D optimize…**, the desktop release has **3D model ▾**. The Office and printing controls are the same.
 
 ## Use Windows shortcuts
 
@@ -17,8 +17,10 @@ Use **Ctrl+N/O/S** for new, open and save. **Ctrl+Z** undoes an edit;
 
 <Screenshot
   src="/manual/windows/workspace.png"
-  alt="ReShiki 0.4.0 running on Windows, with an editable aspirin molecule and local chemistry properties."
+  alt="Aspirin selected in ReShiki on Windows. Properties shows the collapsed Identity row and the expanded Descriptors section."
 />
+
+The status bar here says **Keyboard drawing off**. Press **F8** to turn it on for this tab if you’re following the [ethanol exercise](/guide/first-molecule/#draw-ethanol).
 
 ## Open files in the running window
 
@@ -29,12 +31,12 @@ Each drawing opened from Office gets its own tab, named after its application, s
 ## Copy editable drawings or pictures
 
 Select objects and use **Ctrl+C**, then **Ctrl+V** to paste editable content within ReShiki.
-**Ctrl+Shift+C** copies an image; **Import → Paste picture** pastes a picture explicitly.
+**Ctrl+Shift+C** copies an image; **Add → ⋯ → More import options… → Paste picture** pastes a picture explicitly.
 Copy Image includes a transparent PNG and a standard Windows bitmap fallback
 with a white background. Keep a `.rsk` original for the complete drawing.
 
 For desktop Word, PowerPoint and Excel, **Copy** supplies an editable ReShiki
-object. Double-click the pasted drawing to open ReShiki, edit it and press
+object when **Settings → Copy & export → Put the editable drawing in pictures** is on (the default). Double-click the pasted drawing to open ReShiki, edit it and press
 **Ctrl+S**. Keep Office open until ReShiki confirms the update, then save the
 Office document. If the destination chooses another format, use **Paste Special
 → ReShiki drawing object**. Install ReShiki on a receiving Windows computer to
@@ -71,9 +73,11 @@ worksheet through it. Excel also controls the object's outline.
 atom-label positions. Use this for applications that only accept pictures.
 Pictures pasted by earlier versions remain pictures.
 
-For a picture file, open **Export → Figure** and choose **EMF for Office**. It
+For a picture file, open **Export → Picture** and choose **EMF for Office**. It
 keeps the drawing's physical size and turns text into outlines. **SVG for
 Office** gives an SVG with the same size and outlined text.
+
+For a model you can rotate in PowerPoint, [export a GLB](/guide/sharing/#export-a-3d-model) and use **Insert → 3D Models**. Keep the `.rsk` file to change the molecule later.
 
 The `.rsk` original is editable on both Windows and Mac. Mac Office does not
 support the Windows OLE double-click workflow. Keep the original to edit and
@@ -91,7 +95,7 @@ picture.
 
 ## Insert EMF pictures
 
-Choose **Import → Choose file…**, or drop an `.emf` file on the drawing. The
+Choose **Add → ⋯ → More import options… → Choose file…**, or drop an `.emf` file on the drawing. The
 picture starts at the size recorded in the file. Resize, rotate, replace and
 copy it like any other picture.
 
@@ -103,7 +107,7 @@ shows the preview and keeps the EMF for later use on Windows.
 
 ## Print
 
-Preview the sheet in **Page setup…**, then use **Ctrl+P** or **Export → Print…**.
+Preview the sheet in **Page setup…**, then use **Ctrl+P** or **Export → Pages & printing → Print…**.
 Choose the printer, pages and copies in the Windows dialog. Select **Microsoft
 Print to PDF** to save printer output locally. **Print selection** prints a
 snapshot of the selected objects. Cancel leaves the drawing unchanged.

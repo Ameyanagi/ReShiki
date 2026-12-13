@@ -150,6 +150,8 @@ pub(super) struct Request {
     drawings: scheme::run::Drawings,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub images: usize,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
     /// The encounter complex's moved hydrogens, (donor, hydrogen, acceptor)
     /// frame indices, which the search moves as placed.
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -915,7 +917,7 @@ impl App {
         if level::Use::Barrier.refusal(level.method).is_some() {
             // Direct runs skip the sheet that greys the method.
             self.status = format!(
-                "{}: no transition-state search · choose GFN2-xTB or g-xTB",
+                "{}: no TS search · choose GFN2-xTB, g-xTB or ML",
                 level.method.label()
             );
             self.error = false;
@@ -965,7 +967,24 @@ impl App {
             threads: 1,
             tight: false,
             fixed: vec![],
+            mlip_model: None,
+            mlip_electronic: reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
         };
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let mlip = (search.level.method == XtbMethod::Mlip)
+            .then(|| {
+                self.appearance.mlip.to_worker_open(
+                    None,
+                    reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
+                )
+            })
+            .flatten();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if search.level.method == XtbMethod::Mlip && mlip.is_none() {
+            self.status = "Install an ML model in Settings → Calculations first.".into();
+            self.error = true;
+            return Task::none();
+        }
         self.xtb_begin(super::Request {
             atoms: search.plan.start_atoms.clone(),
             config,
@@ -986,6 +1005,8 @@ impl App {
                 plan: search.plan,
                 drawings: search.drawings,
                 images: search.images,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                mlip,
                 placed_hydrogens: search.placed_hydrogens,
                 retry,
             }),
@@ -1330,7 +1351,7 @@ impl App {
                             request.arrow,
                             species,
                             endpoint_task,
-                            Some(reason),
+                            Some(energy::BarrierRefusal::SearchFailed(reason)),
                             level,
                             (search, None),
                         ),
@@ -1354,7 +1375,7 @@ impl App {
                             request.level(),
                         )
                     });
-                let reason = format!("Barrier search failed: {failure}");
+                let reason = energy::BarrierRefusal::SearchFailed(failure.to_string());
                 let search = live.failed_search.take();
                 self.xtb_fail(failure);
                 if let Some(super::Outcome::Failed(failed)) = &mut self.tab.xtb.outcome {

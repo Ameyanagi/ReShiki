@@ -496,7 +496,7 @@ impl App {
     }
     pub(super) fn with_palette<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         let Some(family) = self.palette else {
-            return base;
+            return super::help::no_modal(base);
         };
         let base = reshiki::accessibility::inert(base);
         let title = match family {

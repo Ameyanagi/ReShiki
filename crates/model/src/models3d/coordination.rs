@@ -10,16 +10,19 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod tests;
 
-/// One fixed η5 Cp/Cp* face, in stable ring bond order.
+/// One fixed η5 cyclopentadienyl face, in stable ring bond order.
 pub struct CoordinationLigand {
     pub anchor: u64,
     pub ring: Vec<u64>,
+    /// Methyl carbons bonded directly to ring carbons.
     pub methyls: Vec<u64>,
+    /// Quaternary carbon and its three terminal methyl carbons.
+    pub tert_butyls: Vec<(u64, [u64; 3])>,
     /// Explicit hydrogen and its ring or methyl carbon parent.
     pub hydrogens: Vec<(u64, u64)>,
 }
 
-/// A bounded two-metal Cp/Cp* hydride topology, without geometric assumptions.
+/// A bounded two-metal cyclopentadienyl topology, without geometric assumptions.
 pub struct CoordinationTopology {
     pub metals: [u64; 2],
     pub ligands: [CoordinationLigand; 2],
@@ -74,48 +77,61 @@ fn ligand(
         ring.push(next);
     }
     let mut methyls = Vec::new();
+    let mut tert_butyls = Vec::new();
     let mut hydrogens = Vec::new();
     for &carbon in &ring {
-        let mut methyl = None;
-        for &other in adjacent.get(&carbon)? {
-            if members.contains(&other) {
-                continue;
-            }
-            let atom = doc.atom(other)?;
-            match atom.element.as_str() {
-                "H" if adjacent.get(&other)?.as_slice() == [carbon] => {
-                    hydrogens.push((other, carbon))
-                }
-                "C" if methyl.is_none() => {
-                    let neighbors = adjacent.get(&other)?;
-                    if neighbors
-                        .iter()
-                        .any(|id| *id != carbon && doc.atom(*id).is_none_or(|a| a.element != "H"))
-                    {
+        let mut attachments = adjacent
+            .get(&carbon)?
+            .iter()
+            .filter(|id| !members.contains(id));
+        let Some(&root) = attachments.next() else {
+            continue;
+        };
+        if attachments.next().is_some() {
+            return None;
+        }
+        let mut collect_h = |parent, bonded| {
+            for &id in adjacent.get(&parent)? {
+                if id != bonded {
+                    if doc.atom(id)?.element != "H" || adjacent.get(&id)?.as_slice() != [parent] {
                         return None;
                     }
-                    for &hydrogen in neighbors.iter().filter(|id| **id != carbon) {
-                        if adjacent.get(&hydrogen)?.as_slice() != [other] {
-                            return None;
-                        }
-                        hydrogens.push((hydrogen, other));
-                    }
-                    methyl = Some(other);
+                    hydrogens.push((id, parent));
                 }
-                _ => return None,
             }
+            Some(())
+        };
+        match doc.atom(root)?.element.as_str() {
+            "H" if adjacent.get(&root)?.as_slice() == [carbon] => hydrogens.push((root, carbon)),
+            "C" => {
+                let branches: Vec<_> = adjacent
+                    .get(&root)?
+                    .iter()
+                    .copied()
+                    .filter(|&id| id != carbon && doc.atom(id).is_some_and(|a| a.element == "C"))
+                    .collect();
+                match branches.as_slice() {
+                    [] => {
+                        collect_h(root, carbon)?;
+                        methyls.push(root);
+                    }
+                    &[a, b, c] if adjacent.get(&root)?.len() == 4 => {
+                        for id in [a, b, c] {
+                            collect_h(id, root)?;
+                        }
+                        tert_butyls.push((root, [a, b, c]));
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
         }
-        if let Some(methyl) = methyl {
-            methyls.push(methyl);
-        }
-    }
-    if !matches!(methyls.len(), 0 | 5) {
-        return None;
     }
     Some(CoordinationLigand {
         anchor,
         ring,
         methyls,
+        tert_butyls,
         hydrogens,
     })
 }
@@ -127,14 +143,31 @@ fn recognize(doc: &Document, model: &Model3d) -> Option<CoordinationTopology> {
     {
         return None;
     }
-    coordination_topology(doc, model.linked_ids(doc).into_iter().collect())
+    // The diagram layout currently handles only bare and fully methylated rings.
+    coordination_topology(doc, model.linked_ids(doc).into_iter().collect()).filter(|topology| {
+        topology
+            .ligands
+            .iter()
+            .all(|face| face.tert_butyls.is_empty() && matches!(face.methyls.len(), 0 | 5))
+    })
 }
 
-/// Recognize fixed η5 Cp/Cp* faces and their explicit metal hydrides in one
+/// Recognize fixed η5 cyclopentadienyl faces and their explicit metal hydrides in one
 /// selected component. Variable attachment target lists are never resolved.
 /// This is topology recognition; folded hydrogen counts and element-specific
 /// metric or electronic chemistry belong to the geometry caller.
 pub fn coordination_topology(doc: &Document, ids: HashSet<u64>) -> Option<CoordinationTopology> {
+    topology(doc, ids, false)
+}
+
+/// Recognize two fixed η5 cyclopentadienyl faces and their metals alone.
+/// A direct metal–metal bond is optional. Exclude all ancillary ligands
+/// and their bonds from the document before calling this function.
+pub fn coordination_faces(doc: &Document, ids: HashSet<u64>) -> Option<CoordinationTopology> {
+    topology(doc, ids, true)
+}
+
+fn topology(doc: &Document, ids: HashSet<u64>, faces_only: bool) -> Option<CoordinationTopology> {
     let mut metals: Vec<_> = doc
         .atoms
         .iter()
@@ -188,6 +221,12 @@ pub fn coordination_topology(doc: &Document, ids: HashSet<u64>) -> Option<Coordi
         for id in std::iter::once(ligand.anchor)
             .chain(ligand.ring.iter().copied())
             .chain(ligand.methyls.iter().copied())
+            .chain(
+                ligand
+                    .tert_butyls
+                    .iter()
+                    .flat_map(|&(id, methyls)| [id, methyls[0], methyls[1], methyls[2]]),
+            )
             .chain(ligand.hydrogens.iter().map(|&(id, _)| id))
         {
             if !ids.contains(&id) || !covered.insert(id) {
@@ -203,7 +242,7 @@ pub fn coordination_topology(doc: &Document, ids: HashSet<u64>) -> Option<Coordi
         .iter()
         .filter(|a| ids.contains(&a.id) && !covered.contains(&a.id))
     {
-        if atom.element != "H" || atom.attachment.is_some() {
+        if faces_only || atom.element != "H" || atom.attachment.is_some() {
             return None;
         }
         match adjacent.get(&atom.id)?.as_slice() {
@@ -215,7 +254,9 @@ pub fn coordination_topology(doc: &Document, ids: HashSet<u64>) -> Option<Coordi
     }
     // Keep this optional layout bounded to small hydride cores. Stoichiometry
     // and terminal/bridging assignments come from the graph, not a named complex.
-    if bridges.is_empty() || bridges.len() + terminals.iter().map(Vec::len).sum::<usize>() > 8 {
+    if (!faces_only && bridges.is_empty())
+        || bridges.len() + terminals.iter().map(Vec::len).sum::<usize>() > 8
+    {
         return None;
     }
     for bond in doc

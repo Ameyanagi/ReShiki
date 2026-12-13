@@ -2,7 +2,7 @@
 //! with its weight, a small level diagram with the excitation arrows, the
 //! state's NTO pairs, and every state in one list kept in step with the plot.
 use super::pictures::End;
-use super::{Action, ExcitedState, columns, ntos, orbital_name, pairs, send, state_name, strength};
+use super::{Action, ExcitedState, columns, ntos, orbital_name, pairs, state_name, strength};
 use crate::app::App;
 use crate::app::Message;
 use crate::app::models3d::thumbnail::Thumbnail;
@@ -662,17 +662,20 @@ impl App {
             )
             .padding(0)
             .style(control(false))
-            .on_press(send(Action::Show(end)))
+            .on_press(Action::Show(end).into())
             .into(),
             Pictures::Names => match end {
                 End::Mo(spin, row) => {
                     crate::app::workspace::accessible_command(id, format!("Show {name}"), name)
                         .padding([2, 6])
-                        .on_press(send(Action::ShowOrbital(reshiki::qcdata::OrbitalRef {
-                            index: row,
-                            spin: Some(spin),
-                            row: None,
-                        })))
+                        .on_press(
+                            Action::ShowOrbital(reshiki::qcdata::OrbitalRef {
+                                index: row,
+                                spin: Some(spin),
+                                row: None,
+                            })
+                            .into(),
+                        )
                         .into()
                 }
                 End::Nto(..) => Space::new().into(),
@@ -751,7 +754,7 @@ fn list<'a>(
         .width(Length::Fill)
         .checked(chosen)
         .style(control(chosen))
-        .on_press(send(Action::Select(row.state)));
+        .on_press(Action::Select(row.state).into());
         list = list.push(if let Some(detail) = selected_detail.filter(|_| chosen) {
             control.value(detail)
         } else {

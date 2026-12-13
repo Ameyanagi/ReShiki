@@ -2,15 +2,17 @@
 //! oscillator strength on the right, its controls and the chosen state's
 //! orbital pairs; and the Properties card of a placed figure.
 use super::plot::tick_text;
-use super::{Action, Chart, FigureEdit, Link, send};
-use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, section};
+use super::{Action, Chart, FigureEdit, Link};
+use crate::app::widgets::{BandWidth, Fit, NumberField, Segment, SpectrumEditor, segmented};
+use crate::app::workspace::{accessible_command, hover_hint, section};
 use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
-use iced::widget::{Column, canvas, column, container, row, slider, text};
+use iced::widget::{Column, canvas, column, container, row, text};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 use reshiki::graphics::LineShape;
 use reshiki::qcdata::{CalcResult, Settings};
+use std::rc::Rc;
 use std::sync::Arc;
 
 const CHART_HEIGHT: f32 = 190.;
@@ -120,96 +122,53 @@ impl App {
 
     fn xtb_uv_controls(&self, chart: &Chart) -> Element<'_, Message> {
         let settings = &self.tab.xtb.uv_vis;
-        let toggle = |id: String, name: &'static str, active: bool, action| {
-            reshiki::accessibility::button(id, name, text(name).size(12))
-                .padding([2, 6])
-                .checked(active)
-                .style(control(active))
-                .on_press(send(action))
+        let toggle = |id: &'static str, name: &'static str, active: bool, action| {
+            Segment::new(id, name, active, Some(Message::from(action)))
         };
-        let axis = row![
-            toggle(
-                "xtb-uv-nm".into(),
-                "nm",
-                !settings.energy,
-                Action::Energy(false)
-            ),
-            toggle(
-                "xtb-uv-ev".into(),
-                "eV",
-                settings.energy,
-                Action::Energy(true)
-            ),
-            text("·").size(12).style(muted_text),
-            toggle(
-                "xtb-uv-gaussian".into(),
-                "Gaussian",
-                settings.shape == LineShape::Gaussian,
-                Action::Shape(LineShape::Gaussian)
-            ),
-            toggle(
-                "xtb-uv-lorentzian".into(),
-                "Lorentzian",
-                settings.shape == LineShape::Lorentzian,
-                Action::Shape(LineShape::Lorentzian)
-            ),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
-        let width = row![
-            text("Width").size(12),
-            slider(0.1..=1.0, settings.width, |v| send(Action::Width(v)))
-                .step(0.05_f32)
-                .width(Length::Fill),
-            text(format!("{:.2} eV", settings.width))
-                .size(12)
-                .style(muted_text)
-                .width(52),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        let (auto_from, auto_to) = (
-            format!("{:.0}", chart.figure.from_nm),
-            format!("{:.0}", chart.figure.to_nm),
+        let axis = segmented(
+            [
+                toggle("xtb-uv-nm", "nm", !settings.energy, Action::Energy(false)),
+                toggle("xtb-uv-ev", "eV", settings.energy, Action::Energy(true)),
+            ],
+            Fit::Compact,
         );
-        let input = |id, name, placeholder: &str, value, action: fn(String) -> Action| {
-            reshiki::accessibility::text_input(id, name, placeholder, value)
-                .on_input(move |v| send(action(v)))
-                .size(12)
-                .padding(2)
-                .width(52)
+        let field = |name, value: &str, fitted: f64, on: fn(String) -> Action| NumberField {
+            name,
+            value: value.into(),
+            placeholder: format!("{fitted:.0}"),
+            on: Rc::new(move |value| on(value).into()),
         };
-        let range = row![
-            text("From").size(12),
-            input(
-                "xtb-uv-from",
-                "From wavelength (nm), blank fits the transitions",
-                &auto_from,
-                &settings.from,
-                Action::From
-            ),
-            text("to").size(12),
-            input(
-                "xtb-uv-to",
-                "To wavelength (nm), blank fits the transitions",
-                &auto_to,
-                &settings.to,
-                Action::To
-            ),
-            text("nm").size(12).style(muted_text),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+        let editor = SpectrumEditor {
+            id: "xtb-uv",
+            lorentzian: settings.shape == LineShape::Lorentzian,
+            shape: Rc::new(|lorentzian| Action::Shape(line_shape(lorentzian)).into()),
+            range: [
+                field(
+                    "From wavelength (nm), blank fits the transitions",
+                    &settings.from,
+                    chart.figure.from_nm,
+                    Action::From,
+                ),
+                field(
+                    "To wavelength (nm), blank fits the transitions",
+                    &settings.to,
+                    chart.figure.to_nm,
+                    Action::To,
+                ),
+            ],
+            unit: "nm",
+            width: width(settings.width),
+            on_width: Rc::new(|v| Action::Width(v).into()),
+            scale: None,
+            errors: chart.range_error.into_iter().map(String::from).collect(),
+        };
         let enabled = !chart.figure.bands.is_empty() && chart.range_error.is_none();
         let command = |id: &'static str, name: &'static str, label: &'static str, action| {
             accessible_command(id, name, label)
                 .padding([2, 6])
-                .on_press_maybe(enabled.then(|| send(action)))
+                .on_press_maybe(enabled.then(|| Message::from(action)))
         };
-        let mut controls = column![axis, width, range].spacing(4);
-        if let Some(error) = chart.range_error {
-            controls = controls.push(line(error, Tone::Error));
-        }
+        let mut controls = column![axis, editor.view()].spacing(6);
         if chart.off_plot > 0 {
             let states = if chart.off_plot == 1 {
                 "state"
@@ -233,35 +192,39 @@ impl App {
                         "Copy",
                         Action::Copy
                     ),
-                    command(
+                    crate::app::widgets::place_button(
                         "xtb-uv-place",
                         "Place UV–vis spectrum",
-                        "Place UV–vis spectrum",
-                        Action::Place
+                        "Place UV–vis spectrum"
                     )
-                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                    .style(crate::appearance::outline),
+                    .on_press_maybe(enabled.then(|| Action::Place.into())),
                 ]
                 .spacing(4),
             )
             .push(
-                row([
-                    ("svg", "SVG"),
-                    ("png", "PNG"),
-                    ("pdf", "PDF"),
-                    ("csv", "CSV"),
-                ]
-                .map(|(format, label)| {
-                    accessible_command(
-                        format!("xtb-uv-export-{format}"),
-                        format!("Export {label}…"),
-                        format!("{label}…"),
+                row![text("Export").size(12)]
+                    .extend(
+                        [
+                            ("svg", "SVG"),
+                            ("png", "PNG"),
+                            ("pdf", "PDF"),
+                            ("csv", "CSV"),
+                        ]
+                        .map(|(format, label)| {
+                            accessible_command(
+                                format!("xtb-uv-export-{format}"),
+                                format!("Export {label}…"),
+                                format!("{label}…"),
+                            )
+                            .padding([4, 6])
+                            .on_press_maybe(enabled.then(|| Action::Export(format).into()))
+                            .into()
+                        }),
                     )
-                    .padding([2, 6])
-                    .on_press_maybe(enabled.then(|| send(Action::Export(format))))
-                    .into()
-                }))
-                .spacing(4),
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .wrap()
+                    .vertical_spacing(4),
             )
             .into()
     }
@@ -269,7 +232,7 @@ impl App {
     /// The selected placed figure's link, axis, band shape and range.
     pub(in crate::app) fn uv_figure_card(&self) -> Option<Element<'_, Message>> {
         let (id, figure, _) = self.selected_uv_figure()?;
-        let edit = move |edit| send(Action::Figure(id, edit));
+        let edit = move |edit| -> Message { Action::Figure(id, edit).into() };
         let mut link = Column::new().spacing(4);
         match super::link(&self.tab.doc, figure, &self.tab.xtb.uv_vis.keys) {
             Link::Current(warning) => {
@@ -298,93 +261,90 @@ impl App {
                 );
             }
         }
-        let segment = |id: &'static str, name: &'static str, active: bool, value| {
-            reshiki::accessibility::button(id, name, text(name).size(12))
-                .padding([3, 8])
-                .checked(active)
-                .style(control(active))
-                .on_press(edit(value))
-        };
         let (from, to) = self.uv_card_fields(id, figure);
-        let field = |key: &'static str,
-                     name: &'static str,
-                     value: String,
-                     make: fn(String) -> FigureEdit| {
-            reshiki::accessibility::text_input(key, name, "", &value)
-                .on_input(move |v| edit(make(v)))
-                .on_submit(edit(FigureEdit::Range))
-                .size(12)
-                .padding(3)
-                .width(52)
+        let error = super::card_range(&from, &to).err();
+        let field = |name, value, make: fn(String) -> FigureEdit| NumberField {
+            name,
+            value,
+            placeholder: String::new(),
+            on: Rc::new(move |v| edit(make(v))),
         };
-        let range = row![
-            text("From").size(11),
-            field(
-                "uv-figure-from",
-                "From wavelength (nm)",
-                from,
-                FigureEdit::From
+        let editor = SpectrumEditor {
+            id: "uv-figure",
+            lorentzian: figure.shape == LineShape::Lorentzian,
+            shape: Rc::new(move |lorentzian| edit(FigureEdit::Shape(line_shape(lorentzian)))),
+            range: [
+                field("From wavelength (nm)", from, FigureEdit::From),
+                field("To wavelength (nm)", to, FigureEdit::To),
+            ],
+            unit: "nm",
+            width: width(figure.width_ev as f32),
+            on_width: Rc::new(move |v| edit(FigureEdit::Width(v))),
+            scale: None,
+            errors: error.into_iter().map(String::from).collect(),
+        };
+        let axis = segmented(
+            [(false, "uv-figure-nm", "nm"), (true, "uv-figure-ev", "eV")].map(
+                |(energy, key, name)| {
+                    Segment::new(
+                        key,
+                        name,
+                        figure.energy_axis == energy,
+                        Some(edit(FigureEdit::Energy(energy))),
+                    )
+                },
             ),
-            text("to").size(11),
-            field("uv-figure-to", "To wavelength (nm)", to, FigureEdit::To),
-            text("nm").size(11).style(muted_text),
-            accessible_command("uv-figure-apply", "Apply the range", "Apply")
-                .padding([3, 8])
-                .on_press(edit(FigureEdit::Range)),
-            accessible_command("uv-figure-fit", "Fit the range to the transitions", "Fit")
-                .padding([3, 8])
-                .on_press_maybe((!figure.auto_range).then(|| edit(FigureEdit::Fit))),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .wrap();
+            Fit::Compact,
+        );
         Some(
             column![
                 section("UV-Vis spectrum"),
                 link,
+                axis,
+                editor.view(),
                 row![
-                    segment(
-                        "uv-figure-nm",
-                        "nm",
-                        !figure.energy_axis,
-                        FigureEdit::Energy(false)
-                    ),
-                    segment(
-                        "uv-figure-ev",
-                        "eV",
-                        figure.energy_axis,
-                        FigureEdit::Energy(true)
-                    ),
-                    segment(
-                        "uv-figure-gaussian",
-                        "Gaussian",
-                        figure.shape == LineShape::Gaussian,
-                        FigureEdit::Shape(LineShape::Gaussian)
-                    ),
-                    segment(
-                        "uv-figure-lorentzian",
-                        "Lorentzian",
-                        figure.shape == LineShape::Lorentzian,
-                        FigureEdit::Shape(LineShape::Lorentzian)
-                    ),
+                    accessible_command(
+                        "uv-figure-fit",
+                        "Fit the range to the transitions",
+                        "Fit range"
+                    )
+                    .padding([3, 8])
+                    .on_press_maybe((!figure.auto_range).then(|| edit(FigureEdit::Fit))),
+                    accessible_command(
+                        "uv-figure-from-file",
+                        "Update from a Gaussian or ORCA output",
+                        "Update from file…"
+                    )
+                    .padding([3, 8])
+                    .on_press(Action::UpdateFromFile(id).into()),
                 ]
-                .spacing(4)
-                .wrap(),
-                range,
-                accessible_command(
-                    "uv-figure-from-file",
-                    "Update from a Gaussian or ORCA output",
-                    "Update from file…"
-                )
-                .padding([3, 8])
-                .on_press(send(Action::UpdateFromFile(id))),
-                text(format!("Width {:.2} eV", figure.width_ev))
-                    .size(11)
-                    .style(muted_text),
+                .spacing(6)
+                .wrap()
+                .vertical_spacing(4),
             ]
             .spacing(8)
             .into(),
         )
+    }
+}
+
+/// The shape the editor's Lorentzian choice names.
+fn line_shape(lorentzian: bool) -> LineShape {
+    if lorentzian {
+        LineShape::Lorentzian
+    } else {
+        LineShape::Gaussian
+    }
+}
+
+/// The half-width slider, in eV, in the tab and a placed figure alike.
+fn width(ev: f32) -> BandWidth {
+    BandWidth {
+        name: "Width",
+        value: ev,
+        range: 0.1..=1.0,
+        step: 0.05,
+        shown: format!("{ev:.2} eV"),
     }
 }
 
@@ -505,7 +465,7 @@ impl canvas::Program<Message> for ChartView {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let state = self.clicked(band?)?;
-                Some(canvas::Action::publish(send(Action::Pick(state))).and_capture())
+                Some(canvas::Action::publish(Action::Pick(state).into()).and_capture())
             }
             _ => None,
         }

@@ -184,6 +184,9 @@ fn readable_reason(reason: &str) -> String {
 /// Use the saved calculation's electronic method throughout its presentation.
 pub fn method_name(result: &CalcResult) -> &str {
     if let Settings::Xtb(settings) = &result.settings {
+        if let Some(mlip) = &settings.mlip {
+            return &mlip.model_name;
+        }
         return settings.method.label();
     }
     if let Some(search) = saved_search(result) {

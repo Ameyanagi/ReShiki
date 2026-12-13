@@ -22,7 +22,8 @@ fn conformers_match_the_desktop_export() {
     use reshiki::qcread;
 
     // Capture the desktop's Calculate → Conformers Run action and XYZ export
-    // on Apple silicon, with default settings except for the 2-butanol minimizer.
+    // on Apple silicon. Set diversity to Normal (the CLI default) and use UFF
+    // for 2-butanol. Leave the other desktop settings at their defaults.
     let fixtures = [
         (
             "CCCCC",

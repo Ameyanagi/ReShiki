@@ -494,19 +494,35 @@ DIR on one lattice. Without `--orbitals` it writes no orbital cubes.
 electrons the xTB basis holds; core electrons count with the nuclei.
 `esp.cube` is the electrostatic potential in hartree/e of those nuclear
 charges and that density, from nuclear-attraction integrals over the full
-density matrix, the same calculation as the app's ESP surface. It is calculated
-at every grid node, never interpolated. The grid step is `--spacing` (default
+density matrix, the same calculation as the app's ESP surface. It is exact
+at every node of each grid cell with a corner where the density is at least
+0.0005 bohr^-3, half the app's default isovalue, and one node beyond. A density surface at 0.0005
+or above, such as the app's 0.001 or `renderEsp`'s 0.002, therefore reads only
+exact values. Further out, where the potential is smooth, every second node
+along each axis is exact and the nodes between are trilinear from them. That
+fill was within 4e-4 hartree/e of the exact potential (RMS 3e-5 or less) for
+benzene, anisole and nitrobenzene, and no node is left empty. The grid step is `--spacing` (default
 0.25 bohr, never coarsened), and the box covers the density down to 1e-6
 bohr^-3. Cropping there dropped under 1e-4 electrons for benzene and anisole,
 less than the 0.25 bohr grid itself misses. A box over 4,000,000 points
 before cropping is an error that asks for a larger `--spacing`, and so is a
 node exactly on a nucleus, where the potential is infinite. The potential runs
-on up to `--threads` threads (default 1) and reports progress on stderr in
+on up to `--threads` threads, or on every CPU when `--threads` is not given
+(the xTB SCF keeps its default of one). Every node is calculated on its own,
+so for a given SCF result the cube is the same on any thread count. Progress goes to stderr in
 tenths. Both files use the plain cube form, and their first comment line names
 the field, so the app opens them as a density and a potential and can map one
-onto the other. The JSON line gains `density_cube` and `esp_cube`, each with
-`file`, `unit` (`bohr^-3` or `hartree/e`), `spacing_bohr` and `points`; `cubes`
-is then empty unless `--orbitals` names some.
+onto the other; the second line of `esp.cube` states where it is exact. The
+JSON line gains `density_cube` and `esp_cube`, each with `file`, `unit`
+(`bohr^-3` or `hartree/e`), `spacing_bohr` and `points`. `esp_cube` also has
+`exact_density_min` (0.0005), `fill` (`interpolated`) and `exact_nodes`, the
+number of nodes calculated. `cubes` is then empty unless `--orbitals` names
+some.
+
+g-xTB's potential orders the directing effects of ring substituents correctly,
+but over π faces it is about 4 kcal/(mol·e) less negative than B3LYP/def2-SVP,
+and about 2.5 times too positive for nitrobenzene. That is a property of the
+method, not of the grid.
 
 With `--alpb` or `--gbsa`, the GFN2-xTB density is the solvated one: the
 solvent polarizes it through the SCF. g-xTB has no solvation model of its own,

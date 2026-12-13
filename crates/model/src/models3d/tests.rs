@@ -25,7 +25,10 @@ fn cube_legend_labels_fit_without_colliding() {
                 Some((*position, position.offset(width, *size * 1.1)))
             })
             .collect();
-        assert_eq!(boxes.len(), 3, "show the scale and its unit");
+        assert!(
+            (3..=4).contains(&boxes.len()),
+            "show the scale and its unit"
+        );
         assert_eq!(boxes.iter().all(|(lo, _)| lo.y == boxes[0].0.y), one_row);
         for (i, (lo, hi)) in boxes.iter().enumerate() {
             assert!(
@@ -41,6 +44,25 @@ fn cube_legend_labels_fit_without_colliding() {
             }
         }
     }
+    // Narrow standalone ESP panels keep −50.0, 0 and +50.0 on one row, moving
+    // the unit onto the second row instead of dropping 0 alone.
+    let narrow = cube_legend_ink(
+        96.,
+        50. / 627.509_5,
+        surface::volume::EspUnits::KcalPerMol,
+        [24; 3],
+    );
+    let rows: Vec<_> = narrow
+        .iter()
+        .filter_map(|item| match item {
+            Primitive::Text { position, text, .. } => Some((text.as_str(), position.y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows[0].1, rows[1].1);
+    assert_eq!(rows[1].1, rows[2].1);
+    assert!(rows[3].0 == "kcal/mol" && rows[3].1 > rows[0].1);
 }
 
 /// Ethanol (C–C–O) and a separate methane, with a fixed conformer for ethanol.

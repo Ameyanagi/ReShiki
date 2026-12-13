@@ -3,7 +3,7 @@ use super::engine_jobs::InsertPlacement;
 use super::icons::{Glyph, Icon};
 use super::naming;
 use super::template_library::Action;
-use super::workspace::{accessible_checkbox, accessible_command, control, muted_text};
+use super::workspace::{accessible_checkbox, accessible_command, control, muted_text, section};
 use super::{App, InspectorTab, Job, Message};
 use iced::advanced::widget::{Id, Operation, operation::Focusable};
 use iced::widget::{column, row, text};
@@ -134,6 +134,32 @@ impl App {
         .into()
     }
 
+    /// One-click placement of the current calculation's figures. Hidden
+    /// until there is a result, so a drawing-only document stays plain.
+    pub(super) fn add_from_calculations(&self) -> Option<Element<'_, Message>> {
+        let figures = self.xtb_calculated_figures();
+        if figures.is_empty() {
+            return None;
+        }
+        let idle = self.xtb_drawing_idle();
+        let buttons = figures.into_iter().map(|(id, label, message)| {
+            super::widgets::place_button(id, format!("Place {label}"), label)
+                .on_press_maybe(message.filter(|_| idle))
+                .into()
+        });
+        Some(
+            column![
+                section("From calculations"),
+                iced::widget::Row::with_children(buttons)
+                    .spacing(4)
+                    .wrap()
+                    .vertical_spacing(4),
+            ]
+            .spacing(6)
+            .into(),
+        )
+    }
+
     pub(super) fn add_search(&self) -> Element<'_, Message> {
         let value = &self.templates.query;
         let query = StructureQuery::read(value);
@@ -225,6 +251,12 @@ mod tests {
                 Some(StructureQuery::Smiles(input))
             );
         }
+    }
+
+    #[test]
+    fn a_drawing_without_results_shows_no_calculation_figures() {
+        let (app, _) = App::new();
+        assert!(app.add_from_calculations().is_none());
     }
 
     #[test]

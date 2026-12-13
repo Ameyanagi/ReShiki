@@ -45,7 +45,9 @@ New imports keep their file geometry, including plain XYZ models without
 a cell or site labels. Models from these files do not show the
 linked-molecule **Structure changed** message, **Update model** or
 **Regenerate conformer**. **Atom labels → None / Heteroatoms / All** and the
-other appearance controls remain available in **Properties → 3D model**.
+other appearance controls remain available in **Properties → 3D model controls…**.
+
+For plain XYZ models, you can add, remove or change ordinary bonds between imported atoms without losing the coordinates. A wedge, hash or connection to an outside atom removes the model. For a trajectory, [choose the frame to open](https://reshiki.com/guide/calculation-files/#open-a-file-with-several-frames).
 
 ## What you see
 

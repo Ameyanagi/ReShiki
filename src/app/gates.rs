@@ -18,7 +18,7 @@ impl App {
         }
         // A stale Properties action cannot commit the current inline text draft.
         if let Message::IrFigure(
-            super::ir_figure::Action::Apply(target) | super::ir_figure::Action::Edit(target, _),
+            super::ir_figure::Action::Draft(target, ..) | super::ir_figure::Action::Edit(target, _),
         ) = &message
             && self.current_ir_figure(*target).is_none()
         {
@@ -503,6 +503,7 @@ impl App {
             return Break(self.drawing_style_action(document_styles::Action::Cancel));
         }
         if matches!(message, Message::Escape) {
+            self.tab.keyboard_drawing.set_chain_start(None);
             return Break(if self.tab.inline_text.is_some() {
                 self.inline_action(inline_text::Action::Finish(false))
             } else if self.connecting().is_some() {

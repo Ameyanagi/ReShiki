@@ -12,10 +12,18 @@ pub fn method(
     let qcdata::Settings::Xtb(settings) = &result.settings else {
         return Err("Imported orbitals cannot be recomputed".into());
     };
-    let method = match settings.method {
-        qcdata::XtbMethod::Gfn2Xtb => Method::Gfn2,
-        qcdata::XtbMethod::GXtb => Method::Gxtb,
-        qcdata::XtbMethod::GfnFf => return Err("GFN-FF has no orbitals".into()),
+    let method = match settings.orbital_method() {
+        Some(qcdata::XtbMethod::Gfn2Xtb) => Method::Gfn2,
+        Some(qcdata::XtbMethod::GXtb) => Method::Gxtb,
+        _ => {
+            return Err(match settings.method {
+                qcdata::XtbMethod::GfnFf => "GFN-FF has no orbitals".into(),
+                qcdata::XtbMethod::Mlip => {
+                    "This ML Potential calculation has no hybrid xTB orbitals to recompute".into()
+                }
+                _ => format!("{} has no orbitals", settings.method.label()),
+            });
+        }
     };
     Ok((settings, method))
 }
@@ -48,7 +56,7 @@ pub fn recompute_with_worker(
     let limits = Limits::default();
     let (mut session, _) =
         Session::start(executable, limits, cancel).map_err(|error| error.to_string())?;
-    let open = Open {
+    let mut open = Open {
         numbers: frame.numbers.clone(),
         positions: frame.positions_angstrom.clone(),
         units: Units::Angstrom,
@@ -64,11 +72,11 @@ pub fn recompute_with_worker(
             retries: settings.scf_retries.clone(),
         },
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };
-    session
-        .open(&open, cancel)
+    crate::run::open_valence(executable, limits, &mut session, &mut open, cancel)
         .map_err(|error| error.to_string())?;
     let computed = session
         .compute(

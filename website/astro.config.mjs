@@ -6,6 +6,7 @@ import { historicalTopics, movedRecords } from "./scripts/doc-topics.mjs";
 
 const calculationPages = [
   { label: "Calculate with xTB", slug: "guide/calculations" },
+  { label: "OrbMol and Orb-v3", slug: "guide/calculation-mlip" },
   { label: "Frequencies", slug: "guide/calculation-frequencies" },
   { label: "Orbitals", slug: "guide/calculation-orbitals" },
   { label: "Conformer search", slug: "guide/calculation-conformers" },
@@ -176,12 +177,13 @@ export default defineConfig({
           attrs: { name: "twitter:image:alt", content: "ReShiki — Chemical drawing, reinvented." },
         },
       ],
-      description: "Draw molecules, build reaction schemes, and prepare publication figures.",
+      description:
+        "Draw molecules and reactions, run local xTB and OrbMol calculations, and export publication figures.",
       plugins: [
         starlightLlmsTxt({
           projectName: "ReShiki",
           description:
-            "Free chemical drawing app (Rust) for molecules, reaction schemes and publication figures.",
+            "Free chemical drawing app for molecules, reaction schemes, local xTB and OrbMol calculations and publication figures.",
           details:
             "AI agents can drive ReShiki through an experimental MCP server (`reshiki --mcp`) or command line (`reshiki --cli`), available since ReShiki 0.12.0. Start with the [Agent API set](https://reshiki.com/_llms-txt/agent-api.txt); its tool reference is generated from the code.",
           customSets: [
@@ -233,9 +235,9 @@ export default defineConfig({
         {
           label: "Start",
           items: [
-            { label: "Why I’m building ReShiki", slug: "why" },
             { label: "Install ReShiki", slug: "guide/install" },
             { label: "Draw your first molecule", slug: "guide/first-molecule" },
+            { label: "Why I’m building ReShiki", slug: "why" },
           ],
         },
         {
@@ -251,11 +253,8 @@ export default defineConfig({
           label: "Finish and share",
           items: [
             { label: "Prepare a figure", slug: "guide/figures" },
-            { label: "Journal drawing presets", slug: "developer/journal-drawing-presets" },
             { label: "Color palettes", slug: "guide/color-palettes" },
             { label: "Save and share", slug: "guide/sharing" },
-            { label: "Use drawings in an ELN", slug: "developer/eln" },
-            { label: "Keep drawings on GitHub", slug: "developer/github" },
             { label: "Acknowledging ReShiki", slug: "guide/acknowledgments" },
           ],
         },
@@ -265,10 +264,9 @@ export default defineConfig({
             { label: "Use chemical names", slug: "guide/names" },
             { label: "Predict NMR shifts", slug: "guide/nmr" },
             { label: "Expand generic structures", slug: "guide/generic-structures" },
-            { label: "Crystal structures", slug: "developer/crystal-structures" },
           ],
         },
-        { label: "Calculations (xTB)", items: calculationPages },
+        { label: "Calculations · xTB and OrbMol", items: calculationPages },
         {
           label: "AI",
           items: [
@@ -278,10 +276,18 @@ export default defineConfig({
           ],
         },
         {
-          label: "Reference",
+          label: "Help",
           items: [
             { label: "Shortcuts and examples", slug: "guide/shortcuts" },
-            { label: "Windows", slug: "guide/windows" },
+            { label: "Windows, Office and printing", slug: "guide/windows" },
+          ],
+        },
+        {
+          label: "Reference",
+          collapsed: true,
+          items: [
+            { label: "Crystal structures", slug: "developer/crystal-structures" },
+            { label: "Journal drawing presets", slug: "developer/journal-drawing-presets" },
             { label: "Privacy policy", slug: "developer/privacy-policy" },
             { label: "Code signing policy", slug: "developer/code-signing-policy" },
           ],
@@ -291,6 +297,8 @@ export default defineConfig({
           label: "Integrations",
           collapsed: true,
           items: [
+            { label: "Keep drawings on GitHub", slug: "developer/github" },
+            { label: "Use drawings in an ELN", slug: "developer/eln" },
             { label: "Python package", slug: "developer/python" },
             { label: "xTB licensing", slug: "developer/xtb-licensing" },
             { label: "Browser editor (npm)", slug: "developer/npm-package" },

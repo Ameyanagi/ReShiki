@@ -153,7 +153,7 @@ impl History {
             rms_step,
             acceleration,
             radius,
-            |g| rfo::step(model.hessian(), g, model.positive_definite()),
+            |g| model.rfo_step_at(positions, g),
             |step| model.model_direction(positions, current.gradient.clone(), step),
         )
     }

@@ -1,5 +1,5 @@
 //! Placed MO diagram edits and the orbital rows a picture is waiting for.
-use super::{App, Choice, Figure, OrbitalRef, Settings, Stored, View, levels, science};
+use super::{App, Choice, Figure, OrbitalRef, Pick, Settings, Stored, View, levels, pins, science};
 use crate::app::shortcuts::undo_key;
 use reshiki::document::{Document, Point};
 use reshiki::graphics::{Graphic, GraphicStyle, MoDiagram, MoLayout, MoPicture};
@@ -13,6 +13,8 @@ pub(crate) enum DiagramEdit {
     Restyle(MoLayout),
     Unlink,
     RemovePictures,
+    View([f32; 4]),
+    ResetView,
     Remove,
 }
 
@@ -80,64 +82,43 @@ impl App {
             self.xtb_shown()
                 .and_then(|s| s.atoms.iter().flatten().next().copied()),
         ) else {
-            self.status = if for_selection
-                && target.problem.is_none()
-                && super::super::available()
-                && self
-                    .xtb_orbital_stored()
-                    .is_some_and(|(_, stored)| matches!(stored.result.settings, Settings::Xtb(_)))
-                && target
-                    .columns
-                    .get(self.xtb_orbital_choice(&target).column)
-                    .is_some_and(|column| column.homo().is_some() && column.lumo().is_some())
-            {
-                "The orbitals are loading; try again".into()
+            if self.xtb_frontier_recoverable(&target) {
+                self.xtb_orbital_queue(&target, &[], true);
             } else {
-                "The frontier orbitals are not ready".into()
-            };
-            self.error = false;
+                self.status = "The frontier orbitals are not ready".into();
+                self.error = false;
+            }
             return;
         };
         let choice = self.xtb_orbital_choice(&target);
-        let template = self.xtb_orbital_figure(&target, &choice);
+        let Some(template) = self.xtb_pick_panel(&target, Pick::Level(choice.column, choice.index))
+        else {
+            return;
+        };
         let label = target.columns[choice.column].label.clone();
         let mut mo = MoDiagram::new(molecule, target.key, target.columns);
-        mo.alpha_gap = self
-            .xtb_orbital_stored()
-            .is_some_and(|(_, stored)| super::super::results::xtb68(&stored.result));
+        mo.alpha_gap = super::super::results::xtb68(&stored.result);
         let Some(column) = mo.columns.iter().position(|c| c.label == label) else {
             return;
         };
-        let mut doc = self.tab.doc.clone();
-        for (index, _) in frontier {
-            let mut figure = template.clone();
-            figure.orbital.index = index as u32;
-            let Some((basis, row)) = self.xtb_orbital_row(stored, figure.orbital.spin, index)
-            else {
-                return;
-            };
-            if science::pin_orbital(
-                &mut doc,
-                stored_index,
-                figure.orbital.spin,
-                index as u32,
-                basis,
-                row,
-            )
-            .is_err()
-            {
-                self.status = "The orbitals cannot be kept with the drawing".into();
-                self.error = true;
-                return;
-            }
-            mo.pictures.push(MoPicture {
-                column: column as u8,
-                figure,
-            });
-        }
+        let spin = template.figure.orbital.spin;
+        let pins: Vec<_> = (frontier.iter())
+            .map(|&(index, _)| (stored_index, spin, index as u32))
+            .collect();
+        mo.pictures = (frontier.into_iter())
+            .map(|(index, _)| {
+                let mut figure = template.figure.clone();
+                figure.orbital.index = index as u32;
+                MoPicture {
+                    column: column as u8,
+                    figure,
+                }
+            })
+            .collect();
+        let doc = &self.tab.doc;
         let (width, height) = mo.natural_size(&doc.drawing_style);
         let size = Point::new(width, height);
-        let Some(origin) = diagram_origin(&doc, molecule, size) else {
+        let Some(origin) = diagram_origin(doc, molecule, size) else {
             return;
         };
         let id = doc.next_id();
@@ -145,13 +126,8 @@ impl App {
             width_pt: doc.drawing_style.line_width_pt,
             ..Default::default()
         };
-        doc.graphics
-            .push(Graphic::mo_diagram(id, origin, size, mo, style));
-        self.xtb_follow_results(&doc);
-        let before = std::mem::replace(&mut self.tab.doc, doc);
-        self.error = false;
-        self.changed(before);
-        if !self.error {
+        let graphic = Graphic::mo_diagram(id, origin, size, mo, style);
+        if self.xtb_orbital_commit(&pins, |doc| doc.graphics.push(graphic)) {
             self.select_placed_figure(vec![id]);
             self.status = format!("Placed the MO diagram · {} removes it", undo_key());
         }
@@ -169,7 +145,7 @@ impl App {
                     }))
         }) {
             let result = Arc::clone(&shown.stored.result);
-            self.xtb_mo_open_orbitals(&result);
+            self.xtb_open_view(&result, View::Orbitals);
             return true;
         }
         let doc = &self.tab.doc;
@@ -194,22 +170,8 @@ impl App {
         let Some(result) = result.cloned() else {
             return false;
         };
-        self.xtb_mo_open_orbitals(&result);
+        self.xtb_open_view(&result, View::Orbitals);
         true
-    }
-
-    fn xtb_mo_open_orbitals(&mut self, result: &Arc<reshiki::qcdata::CalcResult>) {
-        self.xtb_end_preview();
-        self.xtb_show_result(result);
-        self.tab.xtb.palette.view = View::Orbitals;
-        self.tab.xtb.palette.collapsed = false;
-        if self.xtb.dock.inspector {
-            let old_width = self.inspector_docked_width();
-            self.inspector_open = true;
-            self.inspector_tab = crate::app::InspectorTab::Predict;
-            self.xtb.page = super::super::Page::Xtb;
-            self.expect_inspector_width_change(old_width);
-        }
     }
 
     pub(in crate::app) fn xtb_mo_level_click(&mut self, id: u64, column: u8, index: usize) {
@@ -235,12 +197,10 @@ impl App {
                 result: mo.result.clone(),
                 column: tab_column,
                 index,
-                from_diagram: true,
             };
             let result = Arc::clone(&stored.result);
-            self.xtb_mo_open_orbitals(&result);
+            self.xtb_open_view(&result, View::Orbitals);
             self.tab.xtb.orbitals.choice = Some(choice);
-            self.tab.xtb.orbitals.pending = None;
         }
         self.xtb_mo_toggle_picture(id, column, index);
     }
@@ -381,10 +341,14 @@ impl App {
             self.error = false;
             return true;
         };
-        let Some((stored_index, stored)) = mo
-            .orbital_model(doc, &picture.figure)
+        let Some(model) = (mo.orbital_model(doc, &picture.figure))
             .filter(|model| super::surface::draw::figure_ready(doc, model))
-            .and_then(|model| science::figure_result(doc, &model))
+        else {
+            self.xtb_mo_invalid_picture();
+            return true;
+        };
+        let Some(((_, stored), pins)) =
+            science::figure_result(doc, &model).zip(pins(doc, &model, [orbital]))
         else {
             self.xtb_mo_invalid_picture();
             return true;
@@ -394,36 +358,20 @@ impl App {
             self.error = false;
             return true;
         }
-        let Some((basis, row)) = self.xtb_orbital_row(stored, orbital.spin, index) else {
-            return false;
-        };
-        let mut doc = doc.clone();
-        if science::pin_orbital(
-            &mut doc,
-            stored_index,
-            orbital.spin,
-            orbital.index,
-            basis,
-            row,
-        )
-        .is_err()
-        {
-            self.status = "The orbital cannot be kept with the drawing".into();
-            self.error = true;
-            return true;
-        }
-        edit_layout(&mut doc, request.diagram, |mo| {
-            mo.below = below;
-            mo.above = above;
-            mo.pictures.push(picture.clone());
-        });
-        self.xtb_follow_results(&doc);
-        let before = std::mem::replace(&mut self.tab.doc, doc);
+        let id = request.diagram;
+        let picture = picture.clone();
         self.error = false;
-        self.changed(before);
-        if !self.error {
-            self.status = format!("Added the orbital picture · {} removes it", undo_key());
+        if !self.xtb_orbital_commit(&pins, |doc| {
+            edit_layout(doc, id, |mo| {
+                mo.below = below;
+                mo.above = above;
+                mo.pictures.push(picture);
+            });
+        }) {
+            // Waiting for a row, unless it could not be kept.
+            return self.error;
         }
+        self.status = format!("Added the orbital picture · {} removes it", undo_key());
         true
     }
 
@@ -480,7 +428,7 @@ impl App {
         self.tab.xtb.orbitals.pending_pictures.clear();
     }
 
-    pub(super) fn xtb_mo_edit(&mut self, id: u64, edit: DiagramEdit) {
+    pub(in crate::app) fn xtb_mo_edit(&mut self, id: u64, edit: DiagramEdit) {
         if diagram(&self.tab.doc, id).is_none() {
             return;
         }
@@ -497,8 +445,31 @@ impl App {
                 edit_layout(&mut self.tab.doc, id, |mo| mo.layout = layout)
             }
             DiagramEdit::Unlink => edit_layout(&mut self.tab.doc, id, |mo| mo.linked = false),
-            DiagramEdit::RemovePictures => {
-                edit_layout(&mut self.tab.doc, id, |mo| mo.pictures.clear())
+            DiagramEdit::RemovePictures => edit_layout(&mut self.tab.doc, id, |mo| {
+                mo.pictures.clear();
+                mo.rotation = None;
+            }),
+            DiagramEdit::View(rotation) => {
+                if let Some(g) = self.tab.doc.graphics.iter_mut().find(|g| g.id == id)
+                    && let Some(mo) = g.mo.as_deref_mut()
+                {
+                    if mo.rotation == Some(rotation) {
+                        return;
+                    }
+                    mo.rotation = Some(rotation);
+                    mo.turning = false;
+                }
+            }
+            DiagramEdit::ResetView => {
+                if let Some(g) = self.tab.doc.graphics.iter_mut().find(|g| g.id == id)
+                    && let Some(mo) = g.mo.as_deref_mut()
+                {
+                    if mo.rotation.is_none() {
+                        return;
+                    }
+                    mo.rotation = None;
+                    mo.turning = false;
+                }
             }
         }
         if matches!(edit, DiagramEdit::Remove | DiagramEdit::RemovePictures) {

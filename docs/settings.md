@@ -18,8 +18,7 @@ they are and change the same preference.
    bottom of the section. The status bar says, for example, **Copy & export
    restored to defaults**. The button is dimmed when the section already has
    its defaults.
-5. Press **Esc**, press **Cmd+,** or **Ctrl+,** again, or click **Done**. The
-   keyboard goes back to the drawing.
+5. Use the close button or press **Esc** to return to the drawing.
 
 | Section        | Settings                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -27,8 +26,11 @@ they are and change the same preference.
 | Drawing        | **Smart guides**, **Arrange controls**, **Drawing Style units** (pt, mm, cm), and separate **Ruler units** (mm, cm, in, pt).                                                                                                                                                                                                                                                                                                                                                        |
 | Copy & export  | The background of **Copied pictures** and **Exported files** with a **Preview** of each, **Your colors**, the **PNG resolution** of each (150, 300, 600 or 1200 dpi) with close-ups of the drawing, the **ChemDraw files → Format** that Export, Save as and Copy write first (CDXML or CDX; see [Use ReShiki drawings in an ELN](eln.md)), **Put the editable drawing in pictures** and **Keep text editable in SVG files**. See [Exporting figures](figure-export.md#background). |
 | Names & checks | **Chemical name typography**, **Molecular weight** (3 or 2 decimals), **IUPAC style notes in Check drawing** and **Write Ξ/ξ for unknown configuration**.                                                                                                                                                                                                                                                                                                                           |
-| Assistant      | **Model**, **Reasoning** and **Accept all edits**. The model and reasoning lists fill in once the assistant connects.                                                                                                                                                                                                                                                                                                                                                               |
+| Calculations   | **Energy unit** for relative energies. On desktop, choose a downloaded OrbMol or Orb-v3 model or a local file, the **Compute device** and **Low-memory gradients**. **Orbitals, ESP & bond orders from xTB** adds an xTB calculation at the final geometry. Energies, forces, frequencies and barriers still come from the ML potential. [Calculation guide](https://reshiki.com/guide/calculations/).                                                                              |
+| Assistant      | **Model**, **Reasoning** and **Edit mode** (**Review first** or **Apply automatically**). The model and reasoning lists fill in once the assistant connects.                                                                                                                                                                                                                                                                                                                        |
 | Updates        | **Check for updates automatically** and **Channel** (**Stable** or **Nightly**). Changing the channel checks for that channel's latest release.                                                                                                                                                                                                                                                                                                                                     |
+
+Under **Calculations**, choose **Download** for a catalog model or **+ Add local .safetensors…** for a conservative OrbMol or Orb-v3 checkpoint. A completed download becomes the default. Use the star to change the default. **Remove** deletes downloaded weights after confirmation and leaves locally supplied files on disk. [Model downloads and privacy](privacy-policy.md#optional-name-lookup-and-model-downloads).
 
 To add a background color, click **+** under **Your colors**. Pick a palette
 color, or type the color as `#1F4E79`, `31, 78, 121` or `oklch(0.42 0.09 250)`
@@ -101,6 +103,6 @@ change to the drawing. An empty drawing shows a sample structure instead. See
 - **Restore defaults** sets the section's keys to the values a new
   `appearance.json` has, and leaves `custom_background` and
   `background_colors` alone. In **Assistant** it clears the model and the
-  reasoning levels and turns **Accept all edits** off. In **Updates** it turns
+  reasoning levels and selects **Review first**. The **Calculations** reset keeps downloaded models. In **Updates** it turns
   automatic checks on and chooses **Stable**, which checks that channel. It is
   disabled while an update is being saved or installed.

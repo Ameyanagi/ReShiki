@@ -1,5 +1,6 @@
 use super::*;
 use crate::app::models3d::Action as ModelAction;
+use iced::keyboard::key::Named;
 use reshiki::document::Point;
 use reshiki::geometry::{Conformer, Point3};
 use reshiki::models3d::Display;

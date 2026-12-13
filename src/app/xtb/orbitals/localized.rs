@@ -3,13 +3,13 @@
 //! from them, and placed localized figures, rebuilt from the occupied rows
 //! a save keeps.
 use super::levels::Column;
-use super::{Action, COMPUTED, Target, off_thread, routed, send};
-use crate::app::workspace::control;
+use super::{Action, COMPUTED, Pick, Target, off_thread, routed};
+use crate::app::xtb::state;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column as Stack, Space, container, mouse_area, row, text};
 use iced::{Color, Element, Length, Task};
-use reshiki::models3d::surface::{Figure, OrbitalRef};
+use reshiki::models3d::surface::OrbitalRef;
 use reshiki::path_orbitals::{localized::named, report::names};
 use reshiki::qcdata::walsh::{IboKind, Localized};
 use reshiki::qcdata::{self, BasisSet, Beta, CalcResult, Settings, Spin};
@@ -133,22 +133,25 @@ impl App {
         })
     }
 
-    /// The chosen localized orbital: the placed one, else the tab's.
+    /// The chosen localized orbital: the tab's, else the pinned one.
     pub(super) fn xtb_ibo_chosen(&self, target: &Target) -> Option<usize> {
-        if let Some(figure) = target.placed.as_ref().filter(|f| f.orbital.localized) {
-            return Some(figure.orbital.index as usize);
+        if let Some((key, rank)) = &self.tab.xtb.orbitals.ibo
+            && *key == target.key
+        {
+            return Some(*rank);
         }
-        let (key, rank) = self.tab.xtb.orbitals.ibo.as_ref()?;
-        (*key == target.key).then_some(*rank)
+        (target.placed.as_ref())
+            .filter(|f| f.orbital.localized)
+            .map(|f| f.orbital.index as usize)
     }
 
-    /// The figure of localized orbital `rank`, in the placed figure's look.
-    pub(super) fn xtb_ibo_figure(&self, target: &Target, rank: usize) -> Option<Figure> {
-        let Ok(ibos) = self.xtb_ibos(&target.key)? else {
+    /// Localized orbital `rank` of result `key`.
+    pub(super) fn xtb_ibo_orbital(&self, key: &str, rank: usize) -> Option<OrbitalRef> {
+        let Ok(ibos) = self.xtb_ibos(key)? else {
             return None;
         };
-        let orbital = OrbitalRef {
-            result: target.key.clone(),
+        Some(OrbitalRef {
+            result: key.to_owned(),
             spin: ibos
                 .localized
                 .orbitals
@@ -157,20 +160,6 @@ impl App {
                 .unwrap_or(Spin::Alpha),
             index: rank as u32,
             localized: true,
-        };
-        let state = &self.tab.xtb.orbitals;
-        Some(match target.placed.clone() {
-            Some(placed) => Figure {
-                orbital,
-                snapshot: None,
-                ..placed
-            },
-            None => Figure {
-                orbital,
-                iso: state.iso,
-                look: state.look,
-                snapshot: None,
-            },
         })
     }
 
@@ -253,8 +242,8 @@ impl App {
         }
     }
 
-    /// Choose localized orbital `rank`: the preview follows, or the placed
-    /// figure becomes it, keeping every occupied row, as one Undo step.
+    /// Choose localized orbital `rank`: the preview follows; the drawing
+    /// stays as it is.
     pub(super) fn xtb_ibo_choose(&mut self, rank: usize) {
         let Some(target) = self.xtb_orbital_target() else {
             return;
@@ -264,16 +253,7 @@ impl App {
         };
         self.status = label;
         self.error = false;
-        if target.placed.is_some()
-            && let Some(figure) = self.xtb_ibo_figure(&target, rank)
-        {
-            let rows = science::figure_rows(&self.tab.doc.science, &figure.orbital);
-            self.xtb_orbital_pin(&target, &rows, |placed| *placed = figure);
-        }
-        let state = &mut self.tab.xtb.orbitals;
-        // A canonical level still being computed no longer replaces it.
-        state.pending = None;
-        state.ibo = Some((target.key, rank));
+        self.tab.xtb.orbitals.ibo = Some((target.key, rank));
     }
 
     /// The hovered localized orbital's atoms where the canvas draws them.
@@ -329,22 +309,32 @@ impl App {
                 let button = reshiki::accessibility::button(
                     format!("xtb-ibo-{rank}"),
                     format!("Show {label}"),
-                    text(label).size(12),
+                    text(state::unbroken(&label)).size(12),
                 )
                 .padding([3, 8])
                 .width(Length::Fill)
                 .checked(on)
-                .style(control(on))
-                .on_press_maybe(live.then(|| send(Action::ChooseIbo(rank))));
+                .style(super::view::row_style(on))
+                .on_press_maybe(live.then(|| Action::ChooseIbo(rank).into()));
                 list = list.push(
-                    mouse_area(button)
-                        .on_enter(send(Action::HoverIbo(rank, true)))
-                        .on_exit(send(Action::HoverIbo(rank, false))),
+                    self.xtb_tickable(
+                        target,
+                        super::view::Tickable {
+                            id: format!("xtb-ibo-tick-{rank}"),
+                            name: &label,
+                            pick: Pick::Ibo(rank),
+                            live,
+                            on,
+                        },
+                        mouse_area(button)
+                            .on_enter(Action::HoverIbo(rank, true).into())
+                            .on_exit(Action::HoverIbo(rank, false).into()),
+                    ),
                 );
             }
         }
         list.push(line(
-            "Click one to show it; pointing at one marks its atoms.",
+            "Click one to preview it; pointing at one marks its atoms. A ticked one is on the canvas.",
             Tone::Muted,
         ))
     }
@@ -402,7 +392,7 @@ impl App {
             Stack::new()
                 .spacing(2)
                 .push(bar)
-                .push(text(words).size(11))
+                .push(text(state::unbroken(&words)).size(11))
                 .into(),
         )
     }

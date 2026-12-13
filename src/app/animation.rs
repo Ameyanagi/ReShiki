@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt;
 
+pub(crate) mod focus;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlaybackMode {
@@ -33,31 +35,48 @@ impl fmt::Display for PlaybackMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlaybackSpeed {
+    Quarter,
     Half,
     #[default]
     Normal,
+    OneAndHalf,
     Double,
 }
 
 impl PlaybackSpeed {
-    pub(crate) const ALL: [Self; 3] = [Self::Half, Self::Normal, Self::Double];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Quarter,
+        Self::Half,
+        Self::Normal,
+        Self::OneAndHalf,
+        Self::Double,
+    ];
 
     pub(crate) fn factor(self) -> f32 {
         match self {
+            Self::Quarter => 0.25,
             Self::Half => 0.5,
             Self::Normal => 1.0,
+            Self::OneAndHalf => 1.5,
             Self::Double => 2.0,
+        }
+    }
+
+    /// The next faster speed, the slowest after the fastest.
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Quarter => Self::Half,
+            Self::Half => Self::Normal,
+            Self::Normal => Self::OneAndHalf,
+            Self::OneAndHalf => Self::Double,
+            Self::Double => Self::Quarter,
         }
     }
 }
 
 impl fmt::Display for PlaybackSpeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Half => "½×",
-            Self::Normal => "1×",
-            Self::Double => "2×",
-        })
+        write!(f, "{}×", self.factor())
     }
 }
 

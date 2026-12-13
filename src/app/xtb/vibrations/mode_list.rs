@@ -1,9 +1,10 @@
 use super::super::state::signed;
-use super::view::{send, wavenumber};
+use super::view::wavenumber;
 use super::{Action, State};
 use crate::app::Message;
+use crate::app::widgets::{Fit, Segment, padded_scrollable, segmented};
 use crate::app::workspace::{control, muted_text};
-use iced::widget::{column, row, scrollable, text};
+use iced::widget::{column, row, text};
 use iced::{Alignment, Color, Element, Length, Task, Theme};
 use reshiki::qcdata::Vibrations;
 
@@ -62,33 +63,31 @@ pub(super) fn mode_list<'a>(
 ) -> Element<'a, Message> {
     let mut list = column![].spacing(3);
     if !vibrations.ir_intensities_km_mol.is_empty() {
-        list = list.push(
-            row([
+        list = list.push(segmented(
+            [
                 (Sort::Intensity, "Strongest first", "intensity"),
                 (Sort::Wavenumber, "By wavenumber", "wavenumber"),
             ]
             .map(|(sort, label, id)| {
-                let active = settings.sort == sort;
-                reshiki::accessibility::button(
+                Segment::new(
                     format!("xtb-vibration-sort-{id}"),
                     label,
-                    text(label).size(11).center().width(Length::Fill),
+                    settings.sort == sort,
+                    Some(Action::Sort(sort).into()),
                 )
-                .width(Length::Fill)
-                .padding([3, 5])
-                .checked(active)
-                .style(control(active))
-                .on_press(send(Action::Sort(sort)))
-                .into()
-            }))
-            .spacing(4),
-        );
+            }),
+            Fit::Fill,
+        ));
     }
     let header = |label| text(label).size(11).style(muted_text);
     list = list.push(
         row![
-            header("cm⁻¹").width(FREQUENCY_WIDTH),
-            header("IR (km/mol)").width(INTENSITY_WIDTH),
+            header("cm⁻¹")
+                .width(FREQUENCY_WIDTH)
+                .align_x(Alignment::End),
+            header("IR (km/mol)")
+                .width(INTENSITY_WIDTH)
+                .align_x(Alignment::End),
             header("Motion"),
         ]
         .spacing(6)
@@ -139,9 +138,10 @@ pub(super) fn mode_list<'a>(
                         mode_id(index),
                         label,
                         row![
-                            cell(band).width(FREQUENCY_WIDTH),
+                            cell(band).width(FREQUENCY_WIDTH).align_x(Alignment::End),
                             cell(ir.map_or_else(|| "—".into(), |ir| format!("{ir:.0}")))
-                                .width(INTENSITY_WIDTH),
+                                .width(INTENSITY_WIDTH)
+                                .align_x(Alignment::End),
                             cell(if recomputing { "…" } else { motion }.into()),
                         ]
                         .spacing(6)
@@ -152,14 +152,13 @@ pub(super) fn mode_list<'a>(
                     .height(ROW_HEIGHT)
                     .checked(active)
                     .style(control(active))
-                    .on_press(send(Action::Mode(index)))
+                    .on_press(Action::Mode(index).into())
                     .into(),
                 )
             }),
-    )
-    .padding(iced::Padding::ZERO.right(10));
+    );
     list.push(
-        scrollable(rows)
+        padded_scrollable(rows)
             .id(LIST_ID)
             .width(Length::Fill)
             .height(if inspector { 147. } else { 105. }),

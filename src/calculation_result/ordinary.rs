@@ -69,6 +69,7 @@ pub fn job_for_frame(config: &JobConfig, frame: &Frame, fixed: Vec<usize>) -> Jo
         fixed,
         tight: config.tight,
         topology: None,
+        mlip: None,
         max_steps: None,
         properties: None,
         thermo: Default::default(),
