@@ -1,7 +1,7 @@
 //! Exercise the real ignored-key dispatcher, hover resolution and app history.
 use super::*;
 use crate::canvas::Edit;
-use reshiki::{atom_labels::HydrogenPosition, scene::Primitive};
+use reshiki::{atom_labels::HydrogenPosition, keyboard_drawing::Target, scene::Primitive};
 
 fn key(app: &mut App, text: &str) {
     let modifiers = if text.chars().any(char::is_uppercase) {
@@ -189,8 +189,6 @@ fn delete_command_deletes_the_selection_over_a_heteroatom() {
 
 #[test]
 fn delete_key_resets_the_keyboard_drawing_atom() {
-    use reshiki::keyboard_drawing::Target;
-
     let (mut app, target, unrelated) = fixture("O");
     let point = app.tab.doc.atom(unrelated[0]).unwrap().position;
     hover(&mut app, point);
@@ -615,6 +613,7 @@ fn single_bond_shortcut_grows_on_hovered_silicon_and_boron_ring_atoms() {
 #[test]
 fn atom_growth_keys_preserve_the_target_and_add_the_documented_carbon_graph() {
     for (shortcut, order, display, added_c, added_o) in [
+        (",", 1, "plain", 1, 0),
         ("0", 1, "plain", 1, 0),
         ("1", 1, "plain", 1, 0),
         ("4", 1, "wedge", 1, 0),
@@ -674,6 +673,184 @@ fn atom_growth_keys_preserve_the_target_and_add_the_documented_carbon_graph() {
         assert_unrelated(&before, &app.tab.doc, &unrelated);
         assert_one_undo(&mut app, &before);
     }
+}
+
+fn draw_chain(keys: &str) -> App {
+    draw_chain_at(keys, 42.)
+}
+
+fn draw_chain_at(keys: &str, length: f32) -> App {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Document::default();
+    app.tab.bond_drawing.length = length;
+    for ch in keys.chars() {
+        key(&mut app, &ch.to_string());
+        assert!(!app.error, "{keys} at {ch}: {}", app.status);
+    }
+    app
+}
+
+#[test]
+fn cyclic_growth_closes_cyclohexane_and_crown_ether_on_the_original_atom() {
+    for (keys, size, length) in [
+        ("000000".to_owned(), 6, 42.),
+        ("0o11".repeat(6), 18, 42.),
+        ("0o11".repeat(6), 18, 18.),
+        (format!("c{}", "0o11".repeat(6)), 18, 60.),
+    ] {
+        let (prefix, last) = keys.split_at(keys.len() - 1);
+        let mut app = draw_chain_at(prefix, length);
+        let open = app.tab.doc.clone();
+        assert_eq!((open.atoms.len(), open.bonds.len()), (size, size - 1));
+        let start = Target::Atom(open.atoms[0].id);
+        let end = Target::Atom(open.atoms[size - 1].id);
+        assert_eq!(app.tab.keyboard_drawing.target(), end);
+        let history = app.tab.history.undo_frames().len();
+
+        key(&mut app, last);
+        assert!(!app.error, "{keys}: {}", app.status);
+        let closed = app.tab.doc.clone();
+        assert_eq!((closed.atoms.len(), closed.bonds.len()), (size, size));
+        assert_eq!(app.tab.keyboard_drawing.target(), start);
+        assert_eq!(app.tab.selected, [open.atoms[0].id]);
+        assert_eq!(app.tab.history.undo_frames().len(), history + 1);
+        for (i, atom) in open.atoms.iter().enumerate() {
+            let next = &open.atoms[(i + 1) % size];
+            let element = if size == 18 && i % 3 == 1 { "O" } else { "C" };
+            let saved = closed.atom(atom.id).unwrap();
+            assert_eq!(saved.position, atom.position);
+            assert_eq!(saved.element, element);
+            assert!(
+                closed
+                    .bonds
+                    .iter()
+                    .any(|bond| bond.connects(atom.id, next.id) && bond.order == 1)
+            );
+            assert!((atom.position.distance(next.position) - length).abs() < 0.001);
+        }
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, open);
+        assert_eq!(app.tab.keyboard_drawing.target(), end);
+        key(&mut app, last);
+        assert_eq!(app.tab.doc, closed);
+        let _ = app.update(Message::Undo);
+        let _ = app.update(Message::Redo);
+        assert_eq!(app.tab.doc, closed);
+        assert_eq!(app.tab.keyboard_drawing.target(), start);
+    }
+}
+
+#[test]
+fn comma_branches_in_place_and_hover_growth_does_not_auto_close() {
+    let app = draw_chain(",");
+    let start = app.tab.doc.atoms[0].id;
+    assert_eq!(app.tab.keyboard_drawing.target(), Target::Atom(start));
+    assert_eq!(app.tab.keyboard_drawing.chain_start(start), None);
+
+    let mut app = draw_chain("c");
+    let _ = app.update(Message::KeyboardDrawing(
+        crate::app::keyboard_drawing::Action::Leave,
+    ));
+    let first = app.tab.doc.atoms[0].position;
+    hover(&mut app, first);
+    for _ in 0..5 {
+        key(&mut app, "0");
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(
+            app.tab.hover.unwrap().0,
+            app.tab.doc.atoms.last().unwrap().position
+        );
+    }
+    let before = app.tab.doc.clone();
+    key(&mut app, "0");
+    assert!(app.error);
+    assert_eq!(app.tab.doc, before);
+    hover(&mut app, first);
+    key(&mut app, ",");
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.hover.unwrap().0, first);
+    assert_eq!(app.tab.selected, [app.tab.doc.atoms[0].id]);
+}
+
+#[test]
+fn repeated_ones_keep_an_open_zigzag() {
+    let app = draw_chain("111111");
+    let doc = &app.tab.doc;
+    assert_eq!((doc.atoms.len(), doc.bonds.len()), (7, 6));
+    for atoms in doc.atoms.windows(3) {
+        let [a, b, c] = [atoms[0].position, atoms[1].position, atoms[2].position];
+        assert!(a.x < b.x && b.x < c.x);
+        assert!((a.y - c.y).abs() < 0.001);
+        assert!((a.distance(c) - 42. * 3_f32.sqrt()).abs() < 0.001);
+    }
+}
+
+#[test]
+fn cyclic_growth_rejects_unrelated_overlaps_and_saturated_starts_atomically() {
+    let mut blocked = draw_chain("000");
+    let occupied = blocked.tab.doc.atoms[3].position;
+    let _ = blocked.update(Message::Undo);
+    blocked.tab.doc.add_atom("O", occupied);
+
+    let mut saturated = draw_chain("00000");
+    saturated.tab.doc.atoms[0].element = "F".into();
+    for mut app in [blocked, saturated] {
+        let before = app.tab.doc.clone();
+        let history = app.tab.history.undo_frames().len();
+        let target = app.tab.keyboard_drawing.target();
+        key(&mut app, "0");
+        assert!(app.error, "{}", app.status);
+        assert_eq!(app.tab.doc, before);
+        assert_eq!(app.tab.history.undo_frames().len(), history);
+        assert_eq!(app.tab.keyboard_drawing.target(), target);
+    }
+}
+
+#[test]
+fn moving_within_the_tip_keeps_growth_but_escape_and_manual_marks_stop_it() {
+    for interrupt in [
+        None,
+        Some(Message::Escape),
+        Some(Message::ContextKey("[".into())),
+    ] {
+        let mut app = draw_chain("00000");
+        let tip = app.tab.doc.atoms[5].position;
+        hover(&mut app, tip.offset(0.5, 0.));
+        assert!(!app.tab.keyboard_drawing.camera_target(
+            tip.offset(1., 0.),
+            Target::Atom(app.tab.doc.atoms[5].id),
+            &app.tab.doc,
+        ));
+        let interrupted = interrupt.is_some();
+        if let Some(message) = interrupt {
+            let _ = app.update(message);
+        }
+        key(&mut app, "0");
+        assert_eq!(app.error, interrupted, "{}", app.status);
+        assert_eq!(app.tab.doc.bonds.len(), if interrupted { 5 } else { 6 });
+    }
+}
+
+#[test]
+fn navigating_away_and_back_forgets_the_automatic_ring_start() {
+    let mut app = draw_chain("0");
+    for (named, index) in [(Named::ArrowLeft, 0), (Named::ArrowRight, 1)] {
+        let arrow = Key::Named(named);
+        let _ = app.update(key_message(&arrow, &arrow, Modifiers::SHIFT).unwrap());
+        assert_eq!(
+            app.tab.keyboard_drawing.target(),
+            Target::Atom(app.tab.doc.atoms[index].id)
+        );
+    }
+    for _ in 0..4 {
+        key(&mut app, "0");
+        assert!(!app.error, "{}", app.status);
+    }
+    let before = app.tab.doc.clone();
+    key(&mut app, "0");
+    assert!(app.error, "{}", app.status);
+    assert_eq!(app.tab.doc, before);
 }
 
 #[test]
@@ -1269,8 +1446,8 @@ fn all_structural_atom_keys_are_atomic_at_skeletal_element_fixed_and_group_label
         "variable",
     ] {
         for shortcut in [
-            "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "z", "K", "k", "a", "v", "u", "j",
-            "J",
+            ",", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "z", "K", "k", "a", "v", "u",
+            "j", "J",
         ] {
             let (mut app, target, unrelated) =
                 fixture(if matches!(label, "nitrogen" | "fixed NH2") {
@@ -1612,9 +1789,9 @@ fn atom_label_editor_blocks_every_contextual_character_hotkey() {
     )));
     for shortcut in [
         "b", "B", "c", "C", "l", "f", "h", "i", "L", "n", "w", "o", "q", "p", "s", "S", "A", "e",
-        "E", "F", "H", "m", "M", "Z", "N", "O", "P", "Q", "y", "r", "x", "d", "+", "-", "0", "1",
-        "2", "3", "4", "5", "6", "7", "8", "9", "z", "K", "k", "a", "v", "u", "j", "J", "g", "?",
-        "/", "=",
+        "E", "F", "H", "m", "M", "Z", "N", "O", "P", "Q", "y", "r", "x", "d", "+", "-", ",", "0",
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "z", "K", "k", "a", "v", "u", "j", "J", "g",
+        "?", "/", "=",
     ] {
         key(&mut app, shortcut);
         assert!(app.tab.atom_text.is_some());

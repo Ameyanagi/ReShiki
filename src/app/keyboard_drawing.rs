@@ -306,9 +306,11 @@ impl App {
                         document: doc,
                         active,
                         selected,
+                        chain_start,
                     }) => {
                         if self.commit_hotkey(Ok((doc, selected)), "Keyboard drawing started") {
                             self.tab.keyboard_drawing.set_target(active, &self.tab.doc);
+                            self.tab.keyboard_drawing.set_chain_start(chain_start);
                         }
                     }
                     Err(error) => {
@@ -329,14 +331,15 @@ struct StartedDrawing {
     document: Document,
     active: Target,
     selected: Vec<u64>,
+    chain_start: Option<u64>,
 }
 
 /// Whether `key` at an empty hotspot starts a drawing rather than choosing a tool.
 pub(super) fn starts_drawing(key: &str) -> bool {
     hotkeys::atom_label(key).is_some()
         || [
-            "d", "+", "-", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "z", "K", "k", "v",
-            "u", "a", "j", "J",
+            "d", "+", "-", ",", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "z", "K", "k",
+            "v", "u", "a", "j", "J",
         ]
         .contains(&key)
 }
@@ -375,6 +378,7 @@ fn begin_drawing(
                 document,
                 active: Target::Atom(focus),
                 selected: vec![focus],
+                chain_start: matches!(key, "0" | "1").then_some(id),
             });
         }
         if let Some(result) = hotkeys::ring_edit(&seeded, Some(id), None, key, length) {
@@ -382,6 +386,7 @@ fn begin_drawing(
                 document,
                 active: Target::Atom(id),
                 selected,
+                chain_start: None,
             });
         }
         Err("No drawing shortcut for that key".into())

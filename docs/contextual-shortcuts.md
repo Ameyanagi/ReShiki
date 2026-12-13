@@ -157,8 +157,9 @@ does not steal its new target.
 | ----------------------------- | ---------------------------------------------------------------------------- |
 | Arrow                         | Navigate atom → bond → atom in the chosen direction                          |
 | Shift+arrow                   | Navigate atom → atom or bond → bond, skipping the other kind                 |
-| 1 at an atom                  | Extend a chain; the new endpoint becomes active                              |
-| 0 at an atom                  | Add a branch; its origin remains active                                      |
+| 0 at an atom                  | Turn at a chain end or extend from a secondary or tertiary carbon            |
+| 1 at an atom                  | Extend the zigzag and advance to the new carbon                              |
+| Comma (,) at an atom          | Add a carbon branch and keep the original atom active                        |
 | v                             | Attach/fuse a three-member ring, or seed one at an empty hotspot             |
 | l                             | Enter Cl at an atom or empty hotspot; place the double line left at a bond   |
 | Enter at an atom              | Edit its label, including after a ring selected several atoms                |
@@ -169,11 +170,12 @@ does not steal its new target.
 | Escape                        | Ordinary cancel/return to Select; preserve this tab's on/off choice          |
 
 The existing atom and bond tables below apply to the hotspot. On empty canvas,
-an atom letter creates the first atom, **1** creates a C–C bond, and **3 / 6 / 7**
-starts phenyl / a six-member / a five-member ring. On a new blank drawing,
-**n → 1 → 1** makes an N–C–C chain without F8. Ring attachment keeps its
-attachment hotspot; use arrows to choose a bond before changing its order or
-fusing a ring. Navigation does not edit the drawing.
+an atom letter creates the first atom. **0**, **1** and **comma** each start a
+C–C bond. **0** and **1** move to the new carbon. **Comma** keeps the first
+carbon active. **3 / 6 / 7** starts phenyl / a six-member / a five-member ring.
+On a new blank drawing, **n → 1 → 1** makes an N–C–C chain without F8.
+Ring attachment keeps its attachment hotspot. Use arrows to choose a bond
+before changing its order or fusing a ring. Navigation does not edit the drawing.
 
 With hotspot drawing on, contextual chemistry takes priority: **v** draws a
 three-member ring, and **l** enters Cl at an atom or empty hotspot (or positions
@@ -187,10 +189,46 @@ contract a multi-atom selection. Turn keyboard drawing off with F8 to use
 classic Enter for **Abbreviate selection**, or to edit the label of a fully
 selected existing abbreviation.
 
-For a branch, navigate back to the desired atom and press **0**. For closure,
-press **[** at one endpoint, navigate to the other, and press **]**. Rejected
-connections do not change the drawing. Committed edits are Undo steps, and
-Undo/Redo restore their hotspot and mark.
+### Draw a ring with the keyboard
+
+Start on a blank drawing with **Keyboard** or **Keys** on (**F8**). Keep the
+pointer still. Use **0** to turn in the same direction as the last bend and
+**1** to alternate turns. Both keys move to the new carbon.
+
+If the active carbon already bonds to two or three other carbons, **0**
+draws one single bond at **1.75×** the current length. Try it on a
+cyclohexane vertex to leave room for a substituent. Undo and press **1**
+at the same vertex for a standard-length bond. This changes only the 2D
+spacing. The next **1** uses the regular length in either case.
+
+- For [**cyclohexane**](images/keyboard-ring-growth/keyboard-cyclohexane.png), type `000000`.
+- For an [**open heptane chain**](images/keyboard-ring-growth/keyboard-heptane.png), type `111111`.
+- For [**18-crown-6**](images/keyboard-ring-growth/keyboard-18-crown-6.png), type `0o11` six times.
+  The second key is lowercase **o**. It changes the new carbon to oxygen.
+  The two **1** keys continue the chain.
+
+[Download 18-crown-6 (.rsk)](images/keyboard-ring-growth/keyboard-18-crown-6.rsk)
+or [open the editable bond comparison (.rsk)](images/keyboard-ring-growth/bond-length-examples.rsk).
+In the [comparison figure](images/keyboard-ring-growth/bond-length-examples.png),
+teal marks the bond added by **1**, **0** or **comma**.
+
+When the next bond reaches the atom where you started, it closes the ring.
+An element key such as **o** keeps that starting point. Adding a branch,
+moving the hotspot away or pressing **Escape** ends the sequence. **Undo** and
+**Redo** restore the sequence, hotspot and any marked atom.
+
+To choose the endpoints yourself, press **[** at one atom, navigate to the
+other and press **]**. Rejected connections leave the drawing unchanged.
+For a branch, press **comma** (`,`) at the atom that should stay active.
+Comma replaces the old **0** branch shortcut even when keyboard drawing is
+off. In that mode, hover over an atom to grow a chain. Automatic closure
+requires keyboard drawing to be on. Over a bond, **0** still fuses a chair.
+
+To insert the editable template, press **:** on a blank canvas, type `18` and
+press **Enter** on **18-Crown-6**. For other sizes, search for `12-crown-4`
+or `15-crown-5`.
+
+### Switch keyboard drawing on or off
 
 F8/Off is a per-tab opt-out that survives tool and tab changes; new tabs start
 on. Other drawing tools suspend the hotspot and clear a pending mark. Returning
@@ -240,7 +278,8 @@ Choose an element in **Atoms**, then drag from an existing atom to add it with a
 | N / O / Q                 | NO₂ / OMe / Fmoc                                            |
 | M / Z                     | MgBr / N₃                                                   |
 | j / J                     | Add Cp / arene with a multi-center attachment               |
-| 0 / 1                     | Add branch / extend chain                                   |
+| 0 / 1                     | Turn or add a longer bond / extend the zigzag               |
+| Comma (,)                 | Add a branch and keep the original atom active              |
 | 2                         | Add carbonyl: a terminal acetyl group or an internal ketone |
 | 4 / 5                     | Grow through a wedge / hashed wedge                         |
 | 8 / 9                     | Add =CH₂ / dimethyl                                         |

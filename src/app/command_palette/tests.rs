@@ -422,6 +422,7 @@ fn exact_template_keywords_rank_as_names_without_changing_other_first_results() 
         ("Trp", "L-Tryptophan"),
         ("Gly", "Glycine"),
         ("benzene", "Benzene"),
+        ("18", "18-Crown-6"),
         ("F", "CF3"),
         ("f", "Fluorine (F)"),
     ] {

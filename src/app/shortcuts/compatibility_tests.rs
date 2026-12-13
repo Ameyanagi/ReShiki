@@ -224,12 +224,23 @@ fn only_key_symbols_change_font() {
 
 #[test]
 fn dispatcher_preserves_shift_and_does_not_fall_through_modifier_chords() {
-    assert!(
-        matches!(key_message(&key("c"), &key("C"), Modifiers::SHIFT), Some(Message::ContextKey(k)) if k == "C")
-    );
-    assert!(
-        matches!(key_message(&key("n"), &key("N"), Modifiers::empty()), Some(Message::ContextKey(k)) if k == "N")
-    );
+    for (raw, typed, modifiers) in [
+        ("c", "C", Modifiers::SHIFT),
+        ("n", "N", Modifiers::empty()),
+        (",", ",", Modifiers::empty()),
+        (",", "<", Modifiers::SHIFT),
+        ("0", "=", Modifiers::SHIFT),
+        ("à", "0", Modifiers::SHIFT),
+    ] {
+        assert!(matches!(
+            key_message(&key(raw), &key(typed), modifiers),
+            Some(Message::ContextKey(k)) if k == typed
+        ));
+    }
+    assert!(matches!(
+        key_message(&key(","), &key(","), primary()),
+        Some(Message::Settings(_))
+    ));
     assert!(matches!(
         key_message(&key("d"), &key("d"), primary()),
         Some(Message::Shortcut(Action::CopyText("cdxml")))
