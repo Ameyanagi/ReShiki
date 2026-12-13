@@ -114,6 +114,7 @@ impl Structure {
         if let Some(cell) = self.cell
             && self.atoms.len() <= 400
         {
+            let image = reshiki::materials3d::minimum_image_search(Some(cell.vectors));
             for (j, nb) in self.atoms.iter().enumerate() {
                 // A closer copy must not override the explicitly bonded images.
                 if j == idx
@@ -123,7 +124,7 @@ impl Structure {
                     continue;
                 }
                 let cutoff = pair_bond_cutoff(&anchor.element, &nb.element);
-                let d = cell.minimum_image(anchor.xyz, nb.xyz);
+                let d = image(sub3(nb.xyz, anchor.xyz));
                 let l = len3(d);
                 if l > 0.4 && l <= cutoff {
                     let u = scale3(d, 1.0 / l);

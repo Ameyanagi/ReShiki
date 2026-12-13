@@ -366,6 +366,7 @@ pub(super) fn viewport(
         compute_result_rev: studio.compute_result_rev,
         preview_frame_id,
         preview_coords,
+        animating: studio.page == InspectorPage::Compute && studio.mode_animating,
         mode_displacement: mode.map(|mode| {
             (
                 mode.displacements.as_slice(),

@@ -2373,10 +2373,16 @@ fn normal_mode_playback_pauses_without_editing_structure() {
     let _ = app.studio3d_action(super::Action::ToggleModeAnimation);
     let start = iced::time::Instant::now();
     let _ = app.studio3d_action(super::Action::ModeTick(tab, start));
+    let revision = app.tab.studio3d.as_ref().unwrap().compute_result_rev;
     let later = start + std::time::Duration::from_millis(50);
     let _ = app.studio3d_action(super::Action::ModeTick(tab, later));
     let phase = app.tab.studio3d.as_ref().unwrap().mode_phase;
     assert!(phase > 0.0);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().compute_result_rev,
+        revision,
+        "phase motion should reuse the equilibrium scene"
+    );
     let _ = app.studio3d_action(super::Action::ToggleModeAnimation);
     let _ = app.studio3d_action(super::Action::ModeTick(tab, later));
     let studio = app.tab.studio3d.as_ref().unwrap();

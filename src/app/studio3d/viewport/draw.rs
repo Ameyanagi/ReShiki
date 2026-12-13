@@ -47,12 +47,11 @@ impl Viewport<'_> {
                 draw_polyhedra(&mut frame, self, &projection);
             }
 
-            if turning {
-                self.draw_motion(&mut frame, &projection, dark);
-            } else {
-                scene.image.draw_tiled(
+            let live = self.live_preview(state, turning);
+            if !live && let Some((image, image_lo)) = &scene.image {
+                image.draw_tiled(
                     &mut frame,
-                    projection.screen(scene.image_lo.x, scene.image_lo.y),
+                    projection.screen(image_lo.x, image_lo.y),
                     projection.px_per_unit,
                     bounds,
                     self.canvas_theme,
@@ -61,6 +60,8 @@ impl Viewport<'_> {
                 // Keep placement previews and labels above the model.
                 layers.push(frame.into_geometry());
                 frame = Frame::new(renderer, bounds.size());
+            } else {
+                self.draw_motion(&mut frame, &projection, dark);
             }
 
             // Live translucent Miller (hkl) cleavage plane preview over the bulk unit cell.
@@ -97,7 +98,7 @@ impl Viewport<'_> {
                 Color::from_rgb8(36, 112, 196)
             };
 
-            let overlay_symbols = turning || self.overlay_symbols();
+            let overlay_symbols = live || self.overlay_symbols();
             // Paint back to front, reusing these positions for sphere occlusion.
             let mut atoms: Vec<_> = self.visible_atoms(&projection).collect();
             atoms.sort_by(|a, b| a.depth.total_cmp(&b.depth));
@@ -148,29 +149,15 @@ impl Viewport<'_> {
                     LabelMode::Elements if overlay_symbols => Some(atom.display_symbol()),
                     _ => None,
                 };
-                if let Some(label) = show_overlay_label {
-                    let z_scale = projection.scene.units_per_angstrom * projection.px_per_unit;
-                    let zi_px = z * z_scale;
-                    let occluded = self.render_style == RenderStyle::SpaceFilling
-                        && atoms.iter().any(|other| {
-                            let d = p.distance(other.center);
-                            let rj = other.radius;
-                            if i == other.index || d >= rj * 0.96 {
-                                return false;
-                            }
-                            // Compare front sphere surfaces in screen-pixel depth units.
-                            let zj_front =
-                                other.depth * z_scale + (rj * rj - d * d).max(0.0).sqrt();
-                            zj_front > zi_px + r * 0.92
-                        });
-                    if !occluded {
-                        let font_sz = if self.render_style == RenderStyle::SpaceFilling {
-                            (r * 0.44).clamp(13.0, 20.0)
-                        } else {
-                            11.5
-                        };
-                        draw_halo_label(&mut frame, p, &label, font_sz, dark);
-                    }
+                if let Some(label) = show_overlay_label
+                    && !projection.label_occluded(i, p, r, z)
+                {
+                    let font_sz = if self.render_style == RenderStyle::SpaceFilling {
+                        (r * 0.44).clamp(13.0, 20.0)
+                    } else {
+                        11.5
+                    };
+                    draw_halo_label(&mut frame, p, &label, font_sz, dark);
                 }
             }
 
@@ -755,12 +742,12 @@ fn draw_placement_ghost(
         // zoom or edit moved the atoms without a cursor event.
         let hit = projection
             .filter(|_| !alt)
-            .and_then(|p| vp.pick_projected_atom(p, cursor));
+            .and_then(|p| vp.pick_site(p, cursor));
         let placement = projection
             .filter(|_| hit.is_none())
             .map(|p| vp.compute_empty_placement(state, p, cursor, alt))
             .unwrap_or_default();
-        let anchor = hit.or(placement.snap_anchor);
+        let anchor = hit.map(|(_, site)| site.source).or(placement.snap_anchor);
         let label = vp.active_fragment.label();
         let mut top = cursor.y;
         let mut bottom = cursor.y;
@@ -769,7 +756,9 @@ fn draw_placement_ghost(
             Ok(plan) => {
                 let project = |pos| {
                     if let Some(projection) = projection {
-                        let xyz = if anchor.is_some() {
+                        let xyz = if let Some((_, site)) = hit {
+                            add3(pos, site.offset.map(f64::from))
+                        } else if anchor.is_some() {
                             pos
                         } else {
                             add3(placement.world, pos)
@@ -846,11 +835,13 @@ fn draw_placement_ghost(
     }
     let Some(projection) = projection else { return };
 
-    if let Some(hover_idx) = vp.pick_projected_atom(projection, cursor)
-        && let Some(atom) = vp.structure.atoms.get(hover_idx)
-        && let Some(atom_xyz) = vp.atom_xyz(hover_idx)
-        && let Some((a_scr, a_r, _)) = projection.atom_screen(hover_idx)
+    if let Some((index, site)) = vp.pick_site(projection, cursor)
+        && let Some(atom) = vp.structure.atoms.get(site.source)
+        && let Some(xyz) = vp.atom_xyz(site.source)
+        && let Some((a_scr, a_r, _)) = projection.atom_screen(index)
     {
+        let hover_idx = site.source;
+        let atom_xyz = add3(xyz, site.offset.map(f64::from));
         let mut tag_pos = Point::new(a_scr.x + 12.0, a_scr.y - 12.0);
         let number = hover_idx + 1;
         let element = &atom.element;

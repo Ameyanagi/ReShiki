@@ -1185,7 +1185,6 @@ impl App {
                             .min(0.1);
                         studio.mode_phase = (studio.mode_phase + elapsed * std::f64::consts::TAU)
                             .rem_euclid(std::f64::consts::TAU);
-                        studio.bump_compute_rev();
                     }
                 }
                 Task::none()
@@ -2516,7 +2515,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::SetModeAmplitude(amplitude) => {
             studio.mode_amplitude = amplitude;
-            studio.bump_compute_rev();
+            if !studio.mode_animating {
+                studio.bump_compute_rev();
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         Action::RunScan(_) | Action::DownloadMlip(_) => {}

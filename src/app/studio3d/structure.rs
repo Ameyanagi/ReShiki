@@ -9,7 +9,7 @@ mod presets;
 mod selection;
 
 pub(super) use fragments::FragmentPlan;
-use reshiki::document::{Document, Point as World};
+use reshiki::document::{Bond, Document, Point as World};
 use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed};
 use reshiki::qcdata::Frame;
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -1723,25 +1723,20 @@ impl Structure {
             .bonded_images()
             .map(|(b, _)| (b.a.min(b.b), b.a.max(b.b)))
             .collect();
+        let image = reshiki::materials3d::minimum_image_search(self.cell.map(|cell| cell.vectors));
+        let sites: Vec<_> = self
+            .atoms
+            .iter()
+            .map(|a| (a.xyz, f64::from(element_info(&a.element).1)))
+            .collect();
         let mut clashes = Vec::new();
-        for i in 0..n {
-            let Some(ai) = self.atoms.get(i) else {
-                continue;
-            };
-            let ri = f64::from(element_info(&ai.element).1);
-            for j in (i + 1)..n {
+        for (i, &(a, ri)) in sites.iter().enumerate() {
+            for (j, &(b, rj)) in sites.iter().enumerate().skip(i + 1) {
                 if bonded.contains(&(i, j)) {
                     continue;
                 }
-                let Some(aj) = self.atoms.get(j) else {
-                    continue;
-                };
-                let rj = f64::from(element_info(&aj.element).1);
                 let min_allowed = 0.65 * (ri + rj);
-                let dist = match self.cell {
-                    Some(cell) => len3(cell.minimum_image(ai.xyz, aj.xyz)),
-                    None => len3(sub3(aj.xyz, ai.xyz)),
-                };
+                let dist = len3(image(sub3(b, a)));
                 if dist < min_allowed {
                     clashes.push((i, j, dist));
                 }
@@ -1893,7 +1888,7 @@ impl Structure {
                 -((xyz[1] - center[1]) as f32) * scale_2d,
             );
             let id = doc.add_atom(&atom.element, p2d);
-            if let Some(a) = doc.atom_mut(id) {
+            if let Some(a) = doc.atoms.last_mut() {
                 a.charge = i32::from(atom.charge);
             }
             placed.push(Placed {
@@ -1903,11 +1898,12 @@ impl Structure {
         }
         let id = |i: usize| placed.get(i).map(|a| a.id);
         let (direct, crossing) = self.drawing_bonds(active_cell, xyz_of, id);
-        for bond in direct.iter() {
-            if let (Some(a), Some(b)) = (id(bond.a), id(bond.b)) {
-                doc.add_bond(a, b, bond.order, "plain");
-            }
-        }
+        // This temporary document has no prior chemistry to invalidate per
+        // bond. The Studio graph already has one direct edge per atom pair.
+        doc.bonds = direct
+            .iter()
+            .filter_map(|b| Some(Bond::plain(id(b.a)?, id(b.b)?, b.order, "plain")))
+            .collect();
 
         let mut model = Model3d::unfitted(placed, Vec::new(), ForceField::Mmff94s);
         if let Some(lattice) = active_cell {

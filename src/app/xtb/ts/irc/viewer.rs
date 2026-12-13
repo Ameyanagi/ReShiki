@@ -939,7 +939,7 @@ impl canvas::Program<Message> for Viewer {
         // A dragged box draws the coarse mesh at the turning resolution.
         let dragged = pointer.last.is_some();
         self.image(bounds.width, bounds.height, dragged, canvas_theme)
-            .draw(&mut frame, Point::ORIGIN, 1., canvas_theme);
+            .draw_tiled(&mut frame, Point::ORIGIN, 1., bounds, canvas_theme);
         frame.fill_text(canvas::Text {
             content: self.caption(),
             position: Point::new(8., 6.),

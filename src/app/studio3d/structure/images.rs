@@ -154,6 +154,7 @@ impl Structure {
         let Some(cell) = self.cell else {
             return Ok(());
         };
+        let nearest = Self::nearest_image_search(cell);
         for (bond, image) in self.bonded_images() {
             let image = if let Some(image) = image {
                 image
@@ -161,7 +162,7 @@ impl Structure {
                 let (Some(a), Some(b)) = (self.atoms.get(bond.a), self.atoms.get(bond.b)) else {
                     continue;
                 };
-                Self::nearest_image(cell, a.xyz, b.xyz)
+                nearest(a.xyz, b.xyz)
             };
             if !Crossing::supports_image(image) {
                 return Err("Bond spans more than 3 cells. Use Cell → Wrap and retry.");
@@ -184,6 +185,7 @@ impl Structure {
         xyz: impl Fn(usize, &Atom3) -> [f64; 3],
     ) -> (Vec<Bond3>, Vec<ImageBond>) {
         let old = self.cell.unwrap_or(cell);
+        let minimum = reshiki::materials3d::minimum_image_search(Some(cell.vectors));
         self.shifted_bonds(|bond, image| {
             let a = self.atoms.get(bond.a)?;
             let b = self.atoms.get(bond.b)?;
@@ -193,7 +195,7 @@ impl Structure {
                 return Some(image);
             }
             let reference = cell.cartesian(old.fractional(original)?);
-            let shift = sub3(add3(reference, cell.minimum_image(reference, next)), next);
+            let shift = sub3(add3(reference, minimum(sub3(next, reference))), next);
             Some(add3(image, cell.fractional(shift)?))
         })
     }
@@ -348,16 +350,19 @@ impl Structure {
         }
     }
 
-    /// Resolve the same closest copy used by measurement, including skew cells.
-    fn nearest_image(cell: Lattice, a: [f64; 3], b: [f64; 3]) -> [i8; 3] {
-        let direct = sub3(b, a);
-        let nearest = cell.minimum_image(a, b);
-        if len3(direct) <= len3(nearest) + 1e-7 {
-            return [0; 3];
+    /// Reduce the lattice once for all the pairs in this frame.
+    fn nearest_image_search(cell: Lattice) -> impl Fn([f64; 3], [f64; 3]) -> [i8; 3] {
+        let minimum = reshiki::materials3d::minimum_image_search(Some(cell.vectors));
+        move |a, b| {
+            let direct = sub3(b, a);
+            let nearest = minimum(direct);
+            if len3(direct) <= len3(nearest) + 1e-7 {
+                return [0; 3];
+            }
+            cell.fractional(sub3(nearest, direct))
+                .unwrap_or_default()
+                .map(|n| n.round() as i8)
         }
-        cell.fractional(sub3(nearest, direct))
-            .unwrap_or_default()
-            .map(|n| n.round() as i8)
     }
 
     /// Return the previous and new orders, with zero for an absent edge.
@@ -412,7 +417,7 @@ impl Structure {
                 return (old, order);
             }
             if direct.is_none() {
-                let image = Self::nearest_image(cell, left.xyz, right.xyz);
+                let image = Self::nearest_image_search(cell)(left.xyz, right.xyz);
                 if image != [0; 3] {
                     let order = update(0);
                     if order != 0 {
@@ -482,6 +487,7 @@ impl Structure {
             order: 1,
         });
         let reciprocal = cell.reciprocal();
+        let nearest_image = Self::nearest_image_search(cell);
         for bond in bonds.iter().copied().chain(self_images) {
             let (i, j) = (bond.a, bond.b);
             let (Some(a), Some(b)) = (self.atoms.get(i), self.atoms.get(j)) else {
@@ -497,7 +503,7 @@ impl Structure {
             let nearest = if i == j {
                 [0; 3]
             } else {
-                Self::nearest_image(cell, left, right)
+                nearest_image(left, right)
             };
             if i != j {
                 if nearest == [0; 3] {

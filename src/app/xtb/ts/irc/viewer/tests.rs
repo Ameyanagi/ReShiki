@@ -1047,6 +1047,37 @@ fn the_box_keeps_each_phase_image_for_its_view() {
     );
 }
 
+#[tokio::test]
+async fn large_vibration_frames_fit_the_synchronous_tile_upload_budget() {
+    use iced::widget::canvas::Program;
+    let app = crate::app::xtb::vibrations::tests::opened();
+    let viewer = app
+        .xtb_vibration_viewer(0, "Mode 1".into(), Some(0.4), true)
+        .unwrap();
+    let renderer = <iced::Renderer as iced::advanced::renderer::Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let owner = viewer
+        .image(480., 360., false, reshiki::canvas_theme::CanvasTheme::Light)
+        .owner();
+    let _ = viewer.draw(
+        &Pointer::default(),
+        &renderer,
+        &iced::Theme::Light,
+        Rectangle::with_size(iced::Size::new(480., 360.)),
+        mouse::Cursor::Unavailable,
+    );
+    assert_eq!(
+        crate::canvas::model_images_of(owner),
+        4,
+        "960 × 720 needs four 512px tiles"
+    );
+}
+
 /// Draw every phase of the shown vibration's box; its pixels' owner.
 fn drawn_vibration(app: &App) -> u64 {
     let theme = reshiki::canvas_theme::CanvasTheme::Light;

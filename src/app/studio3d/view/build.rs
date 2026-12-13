@@ -120,9 +120,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             if let &[idx] = studio.selection.as_slice()
                 && let Some(atom) = studio.structure.atoms.get(idx)
             {
-                let error = studio
-                    .structure
-                    .fragment_attachment_error(idx, studio.active_fragment);
+                let error = studio.atom_analysis(idx).attachment_error;
                 let action_label = if let Some(reason) = error {
                     reason.to_string()
                 } else if atom.element == "H" {
@@ -206,8 +204,14 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             ]
             .align_y(Alignment::Center),
         );
-        if let Some(cn) = studio.structure.atom_coordination_summary(idx) {
-            sel_col = sel_col.push(text(cn).size(10.5).style(muted_text));
+        let analysis = studio.atom_analysis(idx);
+        if let Some(cn) = &analysis.coordination {
+            let summary = if studio.dragging_snapshot.is_some() {
+                "Coordination updates on release".to_owned()
+            } else {
+                cn.clone()
+            };
+            sel_col = sel_col.push(text(summary).size(10.5).style(muted_text));
         }
 
         // Directly editable Cartesian XYZ inputs (Å)
@@ -359,7 +363,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(5)
             .align_y(Alignment::End),
         );
-        if studio.structure.is_tetrahedral_stereocenter(idx) {
+        if analysis.stereocenter {
             sel_col = sel_col.push(
                 full_button("Invert stereocenter (R/S)", 11.5, [5, 8])
                     .style(secondary)

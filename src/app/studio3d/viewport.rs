@@ -431,12 +431,11 @@ enum DragMode {
 /// Shaded model and the geometry shared by hit testing and live motion.
 struct CachedNativeScene {
     key: u64,
-    image: crate::canvas::ModelImage,
+    image: Option<(crate::canvas::ModelImage, reshiki::document::Point)>,
     owner: u64,
     geometry: models3d::InteractionGeometry,
     lo: reshiki::document::Point,
     hi: reshiki::document::Point,
-    image_lo: reshiki::document::Point,
     center: [f64; 3],
     reach: f32,
     units_per_angstrom: f32,
@@ -488,6 +487,23 @@ impl Projection {
 
     fn atom_screen(&self, idx: usize) -> Option<(Point, f32, f32)> {
         self.sites.get(idx).copied()
+    }
+
+    /// Match the front surface of a ball, including a nearer periodic copy.
+    fn label_occluded(&self, index: usize, p: Point, radius: f32, depth: f32) -> bool {
+        let scale = self.scene.units_per_angstrom * self.px_per_unit;
+        self.sites
+            .iter()
+            .zip(&self.scene.geometry.sites)
+            .enumerate()
+            .any(|(i, (&(center, r, z), site))| {
+                if i == index || !site.visible || (z - depth) * scale + r <= radius * 0.92 {
+                    return false;
+                }
+                let delta = p - center;
+                let d2 = delta.x * delta.x + delta.y * delta.y;
+                d2 < (r * 0.96).powi(2) && (z - depth) * scale + (r * r - d2).sqrt() > radius * 0.92
+            })
     }
 
     fn perspective_factor(&self, rot_z: f64) -> f64 {
@@ -546,6 +562,8 @@ pub struct ViewportState {
     placement_depth: Option<(u64, u64, f64)>,
     free_fragment: RefCell<Option<CachedFragment>>,
     attached_fragment: RefCell<Option<CachedFragment>>,
+    last_frame: Option<(u64, usize)>,
+    settle_at: Option<Instant>,
     scene_cache: RefCell<Option<Arc<CachedNativeScene>>>,
 }
 
@@ -556,6 +574,7 @@ pub(super) struct Viewport<'a> {
     pub compute_result_rev: u64,
     pub preview_frame_id: Option<usize>,
     pub preview_coords: Option<&'a [[f64; 3]]>,
+    pub animating: bool,
     pub mode_displacement: Option<(&'a [[f64; 3]], f64)>,
     pub preview_cell: Option<Lattice>,
     pub camera: Camera3d,
@@ -640,7 +659,9 @@ impl Viewport<'_> {
         self.compute_result_rev.hash(&mut h);
         self.preview_frame_id.hash(&mut h);
         self.preview_coords.is_some().hash(&mut h);
-        self.mode_displacement.is_some().hash(&mut h);
+        // During playback project displacement vectors against a fixed equilibrium
+        // frame. Only a paused pose needs its own shaded image.
+        (!self.animating && self.mode_displacement.is_some()).hash(&mut h);
         self.preview_cell.is_some().hash(&mut h);
         for v in self.camera.rotation {
             v.to_bits().hash(&mut h);
@@ -666,19 +687,25 @@ impl Viewport<'_> {
             || self.structure.atoms.iter().any(|a| a.isotope.is_some())
     }
 
+    fn live_preview(&self, state: &ViewportState, turning: bool) -> bool {
+        turning || self.animating || state.settle_at.is_some()
+    }
+
     fn ensure_scene(&self, state: &ViewportState, turning: bool) -> Option<Arc<CachedNativeScene>> {
         if self.structure.atoms.is_empty() {
             return None;
         }
         let key = self.scene_key();
+        let live = self.live_preview(state, turning);
         if let Some(cached) = state.scene_cache.borrow().as_ref()
             // A drag changes only the camera or coordinates. Hold the press-time
             // scale and topology until release, including periodic copies.
-            && (cached.key == key || (turning && cached.owner == self.image_owner))
+            && ((cached.key == key && (live || cached.image.is_some()))
+                || (turning && cached.owner == self.image_owner))
         {
             return Some(cached.clone());
         }
-        let displaced_coords = self.mode_displacement.map(|_| {
+        let displaced_coords = self.mode_displacement.filter(|_| !self.animating).map(|_| {
             self.structure
                 .atoms
                 .iter()
@@ -693,7 +720,7 @@ impl Viewport<'_> {
             repeat: self.repeat,
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
-            show_hydrogens: self.show_hydrogens,
+            show_hydrogens: self.effective_show_hydrogens(),
             style: self.render_style.to_model3d_style(),
             look: self.look,
             labels: if self.overlay_symbols() {
@@ -710,66 +737,68 @@ impl Viewport<'_> {
         let geometry = models3d::interaction_geometry(&doc, model)?;
         let (lo, hi) = geometry.bounds;
         // Call `models3d::primitives` directly (faster than full document `scene::primitives`).
-        let mut prims = models3d::primitives(&doc);
-        // Cap Studio crystallographic a/b/c cell axis labels (and their matching `Primitive::Halo`)
-        // to refined UI size (~15 px fitted) and nudge them slightly outward from the cell center
-        // so `c` never interrupts a cell edge or leaves an orphaned halo cutout.
-        let frame_cx = (lo.x + hi.x) * 0.5;
-        let frame_cy = (lo.y + hi.y) * 0.5;
-        let adjust_axis_label = |p: &mut reshiki::scene::Primitive| -> bool {
-            if let reshiki::scene::Primitive::Text {
-                position,
-                text,
-                size,
-                ..
-            } = p
-                && matches!(text.as_str(), "a" | "b" | "c")
-            {
-                *size = (*size).min(5.6);
-                let vx = position.x - frame_cx;
-                let vy = position.y - frame_cy;
-                let vl = (vx * vx + vy * vy).sqrt();
-                if vl > 1.0 {
-                    let nudge = if text == "c" { 5.2 } else { 3.2 };
-                    position.x += (vx / vl) * nudge;
-                    position.y += (vy / vl) * nudge;
-                }
-                true
-            } else {
-                false
-            }
-        };
-        for prim in &mut prims {
-            if let reshiki::scene::Primitive::Halo { radius, primitives } = prim {
-                let mut touched = false;
-                for inner in primitives.iter_mut() {
-                    if adjust_axis_label(inner) {
-                        touched = true;
+        let image = (!live).then(|| {
+            let mut prims = models3d::primitives(&doc);
+            // Cap Studio crystallographic a/b/c cell axis labels (and their matching `Primitive::Halo`)
+            // to refined UI size (~15 px fitted) and nudge them slightly outward from the cell center
+            // so `c` never interrupts a cell edge or leaves an orphaned halo cutout.
+            let frame_cx = (lo.x + hi.x) * 0.5;
+            let frame_cy = (lo.y + hi.y) * 0.5;
+            let adjust_axis_label = |p: &mut reshiki::scene::Primitive| -> bool {
+                if let reshiki::scene::Primitive::Text {
+                    position,
+                    text,
+                    size,
+                    ..
+                } = p
+                    && matches!(text.as_str(), "a" | "b" | "c")
+                {
+                    *size = (*size).min(5.6);
+                    let vx = position.x - frame_cx;
+                    let vy = position.y - frame_cy;
+                    let vl = (vx * vx + vy * vy).sqrt();
+                    if vl > 1.0 {
+                        let nudge = if text == "c" { 5.2 } else { 3.2 };
+                        position.x += (vx / vl) * nudge;
+                        position.y += (vy / vl) * nudge;
                     }
+                    true
+                } else {
+                    false
                 }
-                if touched {
-                    *radius = (*radius).min(5.6 * 0.15);
+            };
+            for prim in &mut prims {
+                if let reshiki::scene::Primitive::Halo { radius, primitives } = prim {
+                    let mut touched = false;
+                    for inner in primitives.iter_mut() {
+                        if adjust_axis_label(inner) {
+                            touched = true;
+                        }
+                    }
+                    if touched {
+                        *radius = (*radius).min(5.6 * 0.15);
+                    }
+                } else {
+                    adjust_axis_label(prim);
                 }
-            } else {
-                adjust_axis_label(prim);
             }
-        }
-        // Expand image raster bounds slightly if axis labels extend past the rotation-invariant
-        // `frame` square, while keeping `lo..hi` fixed so rotation never pumps scale or center.
-        let (p_lo, p_hi) = reshiki::scene::bounds(&prims);
-        let image_lo =
-            reshiki::document::Point::new(lo.x.min(p_lo.x - 4.0), lo.y.min(p_lo.y - 4.0));
-        let image_hi =
-            reshiki::document::Point::new(hi.x.max(p_hi.x + 4.0), hi.y.max(p_hi.y + 4.0));
-        let image =
-            crate::canvas::ModelImage::new(prims, image_lo, image_hi).owned(self.image_owner);
+            // Expand image raster bounds slightly if axis labels extend past the rotation-invariant
+            // `frame` square, while keeping `lo..hi` fixed so rotation never pumps scale or center.
+            let (p_lo, p_hi) = reshiki::scene::bounds(&prims);
+            let image_lo =
+                reshiki::document::Point::new(lo.x.min(p_lo.x - 4.0), lo.y.min(p_lo.y - 4.0));
+            let image_hi =
+                reshiki::document::Point::new(hi.x.max(p_hi.x + 4.0), hi.y.max(p_hi.y + 4.0));
+            let image =
+                crate::canvas::ModelImage::new(prims, image_lo, image_hi).owned(self.image_owner);
+            (image, image_lo)
+        });
         let built = Arc::new(CachedNativeScene {
             key,
             image,
             owner: self.image_owner,
             lo,
             hi,
-            image_lo,
             center: geometry.center.map(f64::from),
             reach: geometry.reach,
             units_per_angstrom: geometry.scale,
@@ -788,7 +817,10 @@ impl Viewport<'_> {
         let mut projection =
             Projection::new(self.ensure_scene(state, turning)?, bounds, self.camera);
         let sites = &projection.scene.geometry.sites;
-        let count = if turning {
+        let count = if self.live_preview(state, turning)
+            || self.picks_copies()
+            || self.label_mode != LabelMode::None
+        {
             sites.len()
         } else {
             self.structure.atoms.len()
@@ -829,21 +861,27 @@ impl Viewport<'_> {
     fn pick_atom(&self, state: &ViewportState, cursor: Point, bounds: Rectangle) -> Option<usize> {
         let turning = matches!(state.drag, Some(DragMode::Orbit | DragMode::MoveAtom(_)));
         let projection = self.projection(state, bounds, turning)?;
-        self.pick_projected_atom(&projection, cursor)
+        self.pick_site(&projection, cursor)
+            .map(|(_, site)| site.source)
     }
 
-    fn pick_projected_atom(&self, projection: &Projection, cursor: Point) -> Option<usize> {
-        // Prefer the frontmost ball under the cursor, then the frontmost near miss.
+    fn picks_copies(&self) -> bool {
+        matches!(self.tool, Tool::Atom | Tool::Fragment | Tool::AddValence)
+    }
+
+    // Use the displayed image for placement guides, but edit its source just once.
+    fn pick_site<'a>(
+        &self,
+        projection: &'a Projection,
+        cursor: Point,
+    ) -> Option<(usize, &'a models3d::InteractionSite)> {
+        let sites = &projection.scene.geometry.sites;
         let mut direct_hit: Option<(usize, f32)> = None;
         let mut margin_hit: Option<(usize, f32)> = None;
-        for ProjectedAtom {
-            index: i,
-            center: p,
-            radius: r,
-            depth: z,
-            ..
-        } in self.visible_atoms(projection)
-        {
+        for (i, (&(p, r, z), site)) in projection.sites.iter().zip(sites).enumerate() {
+            if !site.visible || (i >= self.structure.atoms.len() && !self.picks_copies()) {
+                continue;
+            }
             let dx = cursor.x - p.x;
             let dy = cursor.y - p.y;
             let d2 = dx * dx + dy * dy;
@@ -858,7 +896,8 @@ impl Viewport<'_> {
                 }
             }
         }
-        direct_hit.or(margin_hit).map(|(idx, _)| idx)
+        let (index, _) = direct_hit.or(margin_hit)?;
+        Some((index, sites.get(index)?))
     }
 
     fn atoms_in_region(
@@ -1049,6 +1088,23 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<CanvasAction<ViewportEvent>> {
+        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
+            // Slider, keyboard and wheel scrubbing have no common release event.
+            // Keep the existing shaded tiles through zoom and window resizes.
+            let frame = self.preview_frame_id.map(|id| (self.image_owner, id));
+            if let (Some((owner, previous)), Some((current, next))) = (state.last_frame, frame)
+                && owner == current
+            {
+                if previous != next {
+                    state.settle_at = Some(*now + std::time::Duration::from_millis(100));
+                }
+            } else {
+                state.settle_at = None;
+            }
+            state.last_frame = frame;
+            state.settle_at = state.settle_at.filter(|until| until > now);
+            return state.settle_at.map(CanvasAction::request_redraw_at);
+        }
         if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
             let alt_changed = state.modifiers.alt() != m.alt();
             state.modifiers = *m;
@@ -1745,6 +1801,110 @@ mod tests {
         let settled = project(&studio, false);
         assert!(!Arc::ptr_eq(&moving.scene, &settled.scene));
         assert_eq!(&moving.sites[..settled.sites.len()], &settled.sites);
+    }
+
+    #[test]
+    fn placement_on_a_crystal_copy_targets_the_original_atom() {
+        let mut s = Structure::empty();
+        let i = s.add_atom("Pt", [2., 2., 2.], None);
+        s.cell = Lattice::from_parameters(6., 6., 6., 90., 90., 90.);
+        let studio = Studio::new(None, s, None, None, [2, 1, 1]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        for tool in [Tool::Atom, Tool::Fragment, Tool::AddValence] {
+            vp.tool = tool;
+            let p = vp.projection(&state, bounds, false).unwrap();
+            let target = p.atom_screen(1).unwrap().0;
+            assert_eq!(vp.pick_atom(&state, target, bounds), Some(i));
+            let (site_index, site) = vp.pick_site(&p, target).unwrap();
+            assert_eq!(site_index, 1);
+            assert_ne!(site.offset, [0.; 3]);
+            let xyz = add3(vp.atom_xyz(i).unwrap(), site.offset.map(f64::from));
+            assert_eq!(p.project_world(xyz).0, target);
+        }
+    }
+
+    #[test]
+    fn overlay_labels_follow_the_front_ball_through_a_half_turn() {
+        let mut s = Structure::empty();
+        s.add_atom("N", [0., 0., -1.], None);
+        s.add_atom("O", [0., 0., 1.], None);
+        let studio = Studio::new(None, s, None, None, [1; 3]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        vp.label_mode = LabelMode::Elements;
+        let state = ViewportState::default();
+        for (rotation, back) in [([1., 0., 0., 0.], 0), ([0., 0., 1., 0.], 1)] {
+            vp.camera.rotation = rotation;
+            let p = vp
+                .projection(&state, Rectangle::with_size(Size::new(900., 700.)), true)
+                .unwrap();
+            for (index, &(pos, r, z)) in p.sites.iter().enumerate() {
+                assert_eq!(p.label_occluded(index, pos, r, z), index == back);
+            }
+        }
+    }
+
+    #[test]
+    fn vibration_playback_reuses_the_frame_but_moves_the_pick_targets() {
+        let studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let mut vectors = vec![[0.; 3]; studio.structure.atoms.len()];
+        vectors[0][0] = 0.4;
+        let before = vp.projection(&state, bounds, false).unwrap();
+        vp.animating = true;
+        vp.mode_displacement = Some((&vectors, 1.));
+        let during = vp.projection(&state, bounds, false).unwrap();
+        assert!(Arc::ptr_eq(&before.scene, &during.scene));
+        assert_ne!(before.sites[0], during.sites[0]);
+        assert_eq!(before.sites[1], during.sites[1]);
+        vp.animating = false;
+        let paused = vp.projection(&state, bounds, false).unwrap();
+        assert!(!Arc::ptr_eq(&during.scene, &paused.scene));
+        assert!(paused.scene.image.is_some());
+    }
+
+    #[test]
+    fn zoom_and_scrubbing_settle_on_the_latest_periodic_frame() {
+        use canvas::Program;
+        use std::time::Duration;
+        let studio = Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [2, 1, 1],
+        );
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let mut state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        let start = Instant::now();
+        let redraw = |vp: &Viewport<'_>, state: &mut ViewportState, ms| {
+            let event = iced::Event::Window(iced::window::Event::RedrawRequested(
+                start + Duration::from_millis(ms),
+            ));
+            vp.update(state, &event, bounds, mouse::Cursor::Unavailable)
+                .is_some()
+        };
+        vp.preview_frame_id = Some(0);
+        assert!(!redraw(&vp, &mut state, 0));
+        let start_scene = vp.projection(&state, bounds, false).unwrap().scene;
+        vp.camera.zoom *= 1.2;
+        assert!(!redraw(&vp, &mut state, 15));
+        let zoomed = vp.projection(&state, bounds, false).unwrap();
+        assert!(Arc::ptr_eq(&start_scene, &zoomed.scene) && zoomed.scene.image.is_some());
+        vp.preview_frame_id = Some(1);
+        assert!(redraw(&vp, &mut state, 80));
+        assert!(redraw(&vp, &mut state, 120));
+        let live = vp.projection(&state, bounds, false).unwrap();
+        assert!(live.scene.image.is_none());
+        assert!(live.sites.len() > studio.structure.atoms.len());
+        assert!(!redraw(&vp, &mut state, 200));
+        let settled = vp.projection(&state, bounds, false).unwrap();
+        assert!(settled.scene.image.is_some());
+        assert_eq!(&live.sites[..settled.sites.len()], &settled.sites);
     }
 
     #[test]

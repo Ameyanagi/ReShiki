@@ -492,7 +492,14 @@ fn held(primitive: &Primitive) -> usize {
 /// Models render coarser while one turns or morphs.
 pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
     HAS_RASTER_RUN.set(false);
-    let turning = doc.models.iter().any(|m| m.turning);
+    // Orbital pictures turn together on the diagram's preview copy. Their
+    // source model stays still, even when it is also visible on the paper.
+    let turning = doc.models.iter().any(|m| m.turning)
+        || (!doc.models.is_empty()
+            && doc
+                .graphics
+                .iter()
+                .any(|g| g.mo.as_ref().is_some_and(|mo| mo.turning)));
     let moving = turning || doc.models.iter().any(|m| m.morph.is_some_and(|t| t < 1.));
     ROTATING.set(turning);
     SAMPLES.set(if moving { TURNING } else { OVERSAMPLE });

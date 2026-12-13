@@ -41,6 +41,47 @@ fn turning_tile_keeps_paint_order_and_the_upload_budget() {
 }
 
 #[test]
+fn turning_an_orbital_diagram_uses_the_coarse_tile_grid_until_release() {
+    use crate::canvas::{State, Tool, performance::placed_figures, tests::chain_canvas};
+
+    let doc = placed_figures();
+    let scene = scene::primitives(&doc);
+    let surface = scene
+        .iter()
+        .find(|p| matches!(p, Primitive::Surface { .. }))
+        .unwrap();
+    let run = std::slice::from_ref(surface);
+    let (lo, hi) = scene::bounds(run);
+    let picture = World::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+    let mut canvas = chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.camera.center = picture;
+    let bounds = Rectangle::with_size(Size::new(400., 300.));
+    let mut state = State::default();
+    let _ = canvas
+        .press_mo_picture(&mut state, picture, bounds.center())
+        .unwrap();
+    state.cursor = Some(bounds.center() + Vector::new(24., 0.));
+    let preview = canvas.model_preview_document(&state, bounds);
+    assert!(preview.models.iter().all(|model| !model.turning));
+
+    let mut prepared = PreparedRun::new(run);
+    for (drawing, samples) in [(&doc, OVERSAMPLE), (&preview, TURNING), (&doc, OVERSAMPLE)] {
+        begin(drawing);
+        let tiles = prepared.plan(canvas.camera, bounds, doc.canvas_theme);
+        assert!(!tiles.is_empty());
+        assert_eq!(
+            prepared.plan.as_ref().unwrap().0.scale,
+            (canvas.camera.zoom * samples).to_bits()
+        );
+        assert_eq!(ROTATING.get(), samples == TURNING);
+        end();
+        assert_eq!(SAMPLES.get(), OVERSAMPLE);
+        assert!(!ROTATING.get());
+    }
+}
+
+#[test]
 fn native_table_tiles_share_export_clips_wrapped_fonts_and_canvas_colors() {
     use reshiki::{
         canvas_theme::CanvasTheme,
