@@ -51,7 +51,7 @@ pub(super) fn water(task: CalcTask) -> (App, u64) {
     (app, o)
 }
 
-fn metal_cluster_drawing() -> App {
+pub(super) fn metal_cluster_drawing() -> App {
     let xyz = include_str!("../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -125,6 +125,56 @@ fn conformers_on_an_opened_complex_say_it_needs_one_molecule() {
         matches!(&failed.failure, state::Failure::Other(text) if text == "Conformers needs a model of one molecule"),
         "{:?}",
         failed.failure
+    );
+}
+
+#[test]
+fn metadynamics_keeps_the_entire_imported_organometallic_model() {
+    // Include a separate solvent molecule in the same XYZ model.
+    let complex = include_str!("../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
+    let xyz = format!(
+        "59\n\n{}\nO 7 0 0\nH 7.96 0 0\nH 6.76 0.93 0\n",
+        complex.lines().skip(2).collect::<Vec<_>>().join("\n")
+    );
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", &xyz).unwrap().0;
+    let metal = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .find(|a| a.element == "Ru")
+        .unwrap()
+        .id;
+    let opened = app.tab.doc.models[0].frame_positions();
+    assert!(
+        reshiki::molecule_names::component(&app.tab.doc, metal).len() < app.tab.doc.atoms.len()
+    );
+    app.tab.selected = vec![metal];
+    app.xtb.settings.task = CalcTask::Conformers;
+    send(
+        &mut app,
+        Action::Conformers(conformers::Action::Sampler(
+            conformers::Sampler::Metadynamics,
+        )),
+    );
+    send(&mut app, Action::Run);
+
+    assert!(!app.error, "{}", app.status);
+    assert!(app.tab.model_job.is_none());
+    let run = app.tab.xtb.run.as_ref().expect("metadynamics search");
+    assert!(run.generated.is_none());
+    let launch = run.launch.as_ref().expect("imported geometry");
+    assert_eq!(launch.frame.numbers.len(), 59);
+    assert_eq!(launch.frame.numbers.iter().filter(|&&z| z == 44).count(), 2);
+    assert!(launch.frame.numbers.contains(&8));
+    assert_eq!(
+        launch.frame.positions_angstrom,
+        opened
+            .into_iter()
+            .map(|xyz| xyz.map(f64::from))
+            .collect::<Vec<_>>()
     );
 }
 

@@ -877,7 +877,9 @@ explains how the crates and modules fit together.
 - `crates/io/src/geometry.rs`: Detached molecular geometry, stable drawing identities and isolated solving.
 - `crates/io/src/geometry/client.rs`: One immutable native request per disposable process.
 - `crates/io/src/geometry/coordination_seed.rs`: General 3D template seeder for fixed multi-center haptic complexes (`Kind::MultiCenter`) and hypervalent VSEPR / coordination polyhedra.
-- `crates/io/src/geometry/metal_cluster.rs`: Topology-based starts for fixed η5 Cp/Cp\* diruthenium hydride drawings.
+- `crates/io/src/geometry/metal_cluster.rs`: Topology-based starts for fixed η5 cyclopentadienyl diruthenium drawings.
+- `crates/io/src/geometry/metal_cluster/bridged.rs`: Shared bridges must be placed relative to \*both\* metal centres.
+- `crates/io/src/geometry/metal_cluster/ligand.rs`: Local η5-ring coordinates from connectivity.
 - `crates/io/src/geometry/view.rs`: Proper rigid view transforms.
 - `crates/io/src/geometry/wire.rs`: Byte-bounded, versioned frames; native memory layouts never cross the pipe.
 - `crates/io/src/geometry/worker.rs`: Framed self-executable worker.
@@ -1239,6 +1241,9 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/conformers.rs`: Cluster minimized starts by molecular symmetry and rank the reoptimized representatives.
 - `crates/optimize/src/conformers/alignment.rs`: Heavy-atom RMSD under a proper rotation using Horn's quaternion matrix.
 - `crates/optimize/src/conformers/clustering.rs`: Select diverse low-energy representatives from minimized starts with Butina clustering.
+- `crates/optimize/src/conformers/metadynamics.rs`: Independent implementation of RMSD metadynamics and torsional recombination.
+- `crates/optimize/src/conformers/metadynamics/geometry.rs`: Connectivity from the drawing and the initial 3D coordination environment.
+- `crates/optimize/src/conformers/metadynamics/schedule.rs`: ReShiki's bounded trajectory schedule.
 - `crates/optimize/src/conformers/ranking.rs`: Deduplicate optimized candidates, compute thermal populations, and save aligned geometries.
 - `crates/optimize/src/conformers/topology.rs`: Validate molecular connectivity and enumerate heavy-atom graph automorphisms.
 - `crates/optimize/src/lib.rs`: Geometry optimization and conformer ranking for any energy-and-gradient potential.

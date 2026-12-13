@@ -1,7 +1,8 @@
 //! Run a conformer search from a drawing for blocking clients.
 
 use super::{
-    Config, Search, generate_model, ranked_trajectory, search_conformers, starting_force_field,
+    Config, Sampler, Search, generate_model, ranked_trajectory, search_conformers,
+    starting_force_field,
 };
 use crate::{
     Failure, XTB_NEAR_DEGENERATE, method,
@@ -74,11 +75,27 @@ impl Ensemble {
 }
 
 impl Request {
-    /// Select a single connected molecule by atom or group ID.
+    /// Select a connected molecule or, for dynamics, one whole 3D model.
     pub fn component(&self, doc: &Document) -> Result<(u64, Vec<u64>), RequestError> {
         let invalid = RequestError::Invalid;
         let molecule_required =
             || RequestError::Selection("Conformer search needs one molecule".into());
+        if self.config.sampler == Sampler::Metadynamics {
+            let selected = match self.object {
+                Some(id) => doc
+                    .groups
+                    .iter()
+                    .find(|group| group.id == id)
+                    .map_or_else(|| vec![id], |group| group.members.clone()),
+                None => doc.atoms.iter().map(|atom| atom.id).collect(),
+            };
+            if let Some(&atom) = selected.first()
+                && let Some(model) = models3d::model_of(doc, atom)
+                && selected.iter().all(|&id| model.contains(id))
+            {
+                return Ok((atom, model.linked_atoms.clone()));
+            }
+        }
         let ids = if let Some(id) = self.object {
             if let Some(group) = doc.groups.iter().find(|group| group.id == id) {
                 let mut components = molecule_names::components(doc, group.members.iter().copied());
@@ -119,8 +136,13 @@ impl Request {
     ) -> Result<Ensemble, RequestError> {
         let invalid = RequestError::Invalid;
         let (atom, ids) = self.component(&doc)?;
-        let method = self.config.minimizer.effective_method(self.method);
-        let (charge, multiplicity) = science::drawn_state(&doc, atom);
+        let method = self.config.effective_method(self.method);
+        let dynamics = self.config.sampler == Sampler::Metadynamics;
+        let (charge, multiplicity) = if dynamics {
+            science::model_state(&doc, atom)
+        } else {
+            science::drawn_state(&doc, atom)
+        };
         let charge = self.charge.unwrap_or(charge);
         let uhf = self.uhf.unwrap_or(multiplicity - 1);
         let multiplicity = uhf.saturating_add(1);
@@ -134,23 +156,42 @@ impl Request {
         };
         let check_atoms = |count| {
             self.config
-                .check_atoms(count)
+                .check_method_atoms(method, count)
                 .map_err(|failure| invalid(failure.to_string()))
         };
-        let launch = match science::launch(&doc, atom, charge, multiplicity) {
+        let launch = if dynamics {
+            science::launch_model
+        } else {
+            science::launch
+        };
+        let launch = match launch(&doc, atom, charge, multiplicity) {
             Err(error @ (science::ScienceError::NoModel | science::ScienceError::StaleModel)) => {
+                if dynamics && molecule_names::components(&doc, ids.iter().copied()).len() != 1 {
+                    return Err(invalid(
+                        "Metadynamics needs a current 3D model of the whole complex".into(),
+                    ));
+                }
                 check_atoms(ids.len())?;
                 let mut generation = ModelGeneration::for_calculation(&doc, &ids)
                     .ok_or_else(|| invalid(error.to_string()))?;
-                if generation.target.is_none() {
+                if !dynamics && generation.target.is_none() {
                     generation.force_field = starting_force_field(self.config.minimizer);
                 }
-                let model = generate_model(&doc, &ids, generation, &client, cancel)?;
+                // Match the desktop calculation path. Fixed haptic anchors describe
+                // contacts, not atoms that can go through an organic embedder.
+                let model = if dynamics
+                    && let Some(seed) = reshiki_io::geometry::coordination_start(&doc, &ids)
+                        .map_err(|error| invalid(error.to_string()))?
+                {
+                    seed
+                } else {
+                    generate_model(&doc, &ids, generation, &client, cancel)?
+                };
                 doc.models
                     .retain(|model| !ids.iter().any(|&id| model.contains(id)));
                 doc.models.push(model);
                 models3d::require_version(&mut doc);
-                science::launch(&doc, atom, charge, multiplicity)
+                launch(&doc, atom, charge, multiplicity)
             }
             other => other,
         }
@@ -176,9 +217,9 @@ impl Request {
         search: Search,
         cancel: &Cancel,
     ) -> Result<Ensemble, RequestError> {
-        let method = self.config.minimizer.effective_method(self.method);
+        let method = self.config.effective_method(self.method);
         let mut found = search_conformers(search, cancel, |_| {})?;
-        let force_field = self.config.minimizer.xtb().is_none();
+        let force_field = self.config.reranks();
         // Report the minimizer that ran, including MMFF-to-UFF fallback.
         let method = Config {
             minimizer: found.minimizer,

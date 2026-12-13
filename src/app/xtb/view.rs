@@ -239,7 +239,7 @@ impl App {
         let settings = super::conformers::effective(&card, &self.xtb.conformers);
         let fixed_method = settings.method != card.method
             || (settings.task == CalcTask::Conformers
-                && self.xtb.conformers.minimizer.xtb().is_some());
+                && self.xtb.conformers.fixed_method().is_some());
         let target = self.xtb_target().filter(|atoms| !atoms.is_empty());
         let first = target.as_ref().and_then(|atoms| atoms.first().copied());
         let model = self.xtb_card_model(first);
@@ -277,7 +277,7 @@ impl App {
         } else if settings.task == CalcTask::Conformers {
             self.xtb
                 .conformers
-                .config(numbers.as_ref().map(Vec::len))
+                .config(numbers.as_ref().map(|n| (settings.method, n.len())))
                 .err()
         } else {
             None

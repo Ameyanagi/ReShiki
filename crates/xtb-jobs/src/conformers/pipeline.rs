@@ -1,6 +1,6 @@
 //! Conformer sampling, clustering and xTB ranking.
 
-use super::{Config, Diversity, Minimizer, Phase};
+use super::{Config, Diversity, Effort, Minimizer, Phase, Sampler};
 use crate::{Failure, method, run, warm::WarmWorker};
 use reshiki_io::geometry::{self, Client, Conformer, Ensemble, ForceField, Prepared};
 use reshiki_model::{
@@ -10,7 +10,9 @@ use reshiki_model::{
 };
 use reshiki_optimize::{
     KCAL_PER_HARTREE,
-    conformers::{self, Candidate, Clustering, PerCluster, Ranked, Settings, Start, Topology},
+    conformers::{
+        self, Candidate, Clustering, Metadynamics, PerCluster, Ranked, Settings, Start, Topology,
+    },
 };
 use reshiki_qcdata::{Frame, MAX_SAVED_CONFORMERS, SearchSummary, Trajectory};
 use reshiki_xtb_worker::{
@@ -36,7 +38,7 @@ const FRAME_MISMATCH: &str =
 
 pub struct Search {
     /// The drawing component as the geometry worker sees it.
-    prepared: Prepared,
+    prepared: Option<Prepared>,
     /// Atomic numbers in frame order (the model's atoms, then added hydrogens).
     numbers: Vec<u8>,
     /// Drawing atom of each frame atom, or `None` for model hydrogens.
@@ -44,7 +46,7 @@ pub struct Search {
     /// Drawing atom each model hydrogen is bonded to, or `None` elsewhere.
     parents: Vec<Option<u64>>,
     /// Bonds in frame order, for clustering.
-    bonds: Vec<[usize; 2]>,
+    bonds: Vec<(usize, usize, u8)>,
     config: Config,
     unpinned_stereo: Vec<u64>,
     /// An inference error or a caller's note naming the unpinned centres.
@@ -69,37 +71,55 @@ impl Search {
         executable: Option<PathBuf>,
     ) -> Result<Self, Failure> {
         // Report the method's spin restriction before preparing the drawing.
-        let selected = config.minimizer.effective_method(job.method.xtb_method());
+        let selected = config.effective_method(job.method.xtb_method());
+        config.check_method_atoms(selected, launch.frame.numbers.len())?;
         if !method::accepts_spin(selected, job.uhf) {
             return Err(Failure::Other(super::CLOSED_SHELL.into()));
         }
-        let mut prepared =
-            Prepared::new(doc, ids).map_err(|error| Failure::Other(error.to_string()))?;
-        let positions = launch
-            .atoms
-            .iter()
-            .zip(&launch.frame.positions_angstrom)
-            .filter_map(|(&id, &[x, y, z])| id.map(|id| (id, geometry::Point3 { x, y, z })))
-            .collect();
-        let (unpinned_stereo, stereo_note) = match prepared
-            .pin_undefined_stereo(&positions, config.invert_undefined_stereo)
+        let (prepared, parents, unpinned_stereo, stereo_note, bonds) = if config.sampler
+            == Sampler::Metadynamics
         {
-            Ok(pinning) => (pinning.unpinned, None),
-            Err(error) => (
-                vec![],
-                Some(format!(
-                    "Could not preserve undefined stereocenters from the 3D model: {error}. Starts used the drawing's stereochemistry."
-                )),
-            ),
+            // The launch is authoritative, including imported complexes and staged
+            // models whose bridging hydrogens have no single drawing parent.
+            job.positions.clone_from(&launch.frame.positions_angstrom);
+            if job.masses.is_none() {
+                job.masses = science::isotope_masses(&launch.frame);
+            }
+            if let Some(mlip) = &mut job.mlip {
+                mlip.electronic_properties = None;
+            }
+            let bonds = science::frame_bonds(doc, &launch.atoms)
+                .unwrap_or_else(|_| science::frame_drawing_bonds(doc, &launch.atoms));
+            (None, vec![], vec![], None, bonds)
+        } else {
+            let mut prepared =
+                Prepared::new(doc, ids).map_err(|error| Failure::Other(error.to_string()))?;
+            let positions = launch
+                .atoms
+                .iter()
+                .zip(&launch.frame.positions_angstrom)
+                .filter_map(|(&id, &[x, y, z])| id.map(|id| (id, geometry::Point3 { x, y, z })))
+                .collect();
+            let (unpinned_stereo, stereo_note) = match prepared
+                .pin_undefined_stereo(&positions, config.invert_undefined_stereo)
+            {
+                Ok(pinning) => (pinning.unpinned, None),
+                Err(error) => (
+                    vec![],
+                    Some(format!(
+                        "Could not preserve undefined stereocenters from the 3D model: {error}. Starts used the drawing's stereochemistry."
+                    )),
+                ),
+            };
+            let parents = science::hydrogen_parents(doc, launch).ok_or_else(|| {
+                Failure::Other(
+                    "The 3D model's hydrogens cannot be matched; update the 3D model".into(),
+                )
+            })?;
+            let bonds = science::frame_bonds(doc, &launch.atoms)
+                .map_err(|error| Failure::Other(error.to_string()))?;
+            (Some(prepared), parents, unpinned_stereo, stereo_note, bonds)
         };
-        let parents = science::hydrogen_parents(doc, launch).ok_or_else(|| {
-            Failure::Other("The 3D model's hydrogens cannot be matched; update the 3D model".into())
-        })?;
-        let bonds = science::frame_bonds(doc, &launch.atoms)
-            .map_err(|error| Failure::Other(error.to_string()))?
-            .into_iter()
-            .map(|(a, b, _)| [a, b])
-            .collect();
         job.method = run::worker_method(selected);
         job.scf = method::scf_options(selected, || job.scf).unwrap_or_default();
         job.solvent = job.solvent.filter(|_| method::supports_solvent(selected));
@@ -125,8 +145,8 @@ impl Search {
     }
 
     /// The prepared drawing component used to sample conformer starts.
-    pub fn prepared(&self) -> &Prepared {
-        &self.prepared
+    pub fn prepared(&self) -> Option<&Prepared> {
+        self.prepared.as_ref()
     }
 
     /// Describe the affected centres by name when the caller has labels for them.
@@ -151,6 +171,7 @@ impl Search {
 
 #[derive(Clone, Debug)]
 pub struct Found {
+    pub sampler: Sampler,
     pub engine: Engine,
     /// Effective start minimizer, including MMFF-to-UFF fallback.
     pub minimizer: Minimizer,
@@ -184,6 +205,9 @@ impl Found {
             frame.multiplicity,
         )
         .map_err(conformer_failure)?;
+        if self.sampler == Sampler::Metadynamics {
+            trajectory.minimizer_energies_hartree.clear();
+        }
         trajectory.isotopes = frame.isotopes.clone();
         trajectory.masses_amu = frame.masses_amu.clone();
         Ok(trajectory)
@@ -200,32 +224,69 @@ pub fn search_conformers(
     if search.atoms.len() != search.numbers.len() || search.numbers != search.job.numbers {
         return Err(frame_mismatch());
     }
-    let xtb_minimizer = search.config.minimizer.xtb();
-    let mut notes = search.stereo_note().into_iter().collect();
-    let Sampled {
-        mut starts,
-        made,
-        minimizer,
-        used_unconverged_starts,
-    } = sample(&search, cancel, &mut on_event, &mut notes)?;
-    let minimized = if xtb_minimizer.is_some() {
-        let positions = starts
-            .iter()
-            .map(|start| start.positions.as_slice())
-            .collect();
-        let outcomes = optimize_all(
-            search.executable.as_deref(),
-            &search.job,
-            positions,
-            cancel,
-            &mut on_event,
-            |done, total| Phase::Minimizing { done, total },
-        );
+    let dynamics = (search.config.sampler == Sampler::Metadynamics)
+        .then(|| Metadynamics::new(&search.numbers, &search.bonds, &search.job.positions))
+        .transpose()
+        .map_err(conformer_failure)?;
+    let mut notes: Vec<_> = search.stereo_note().into_iter().collect();
+    let (mut starts, made, minimizer, used_unconverged_starts, outcomes) =
+        if let Some(dynamics) = &dynamics {
+            let results = explore(&search, dynamics, cancel, &mut on_event, &mut notes)?;
+            (
+                Vec::new(),
+                results.len(),
+                search.config.minimizer,
+                false,
+                Some(results),
+            )
+        } else {
+            let Sampled {
+                starts,
+                made,
+                minimizer,
+                used_unconverged_starts,
+            } = sample(&search, cancel, &mut on_event, &mut notes)?;
+            let outcomes = if search.config.reranks() {
+                None
+            } else {
+                let positions = starts
+                    .iter()
+                    .map(|start| start.positions.as_slice())
+                    .collect();
+                Some(optimize_all(
+                    search.executable.as_deref(),
+                    &search.job,
+                    positions,
+                    cancel,
+                    &mut on_event,
+                    |done, total| Phase::Minimizing { done, total },
+                )?)
+            };
+            (starts, made, minimizer, used_unconverged_starts, outcomes)
+        };
+    let minimized = if let Some(outcomes) = outcomes {
         check_cancel(cancel)?;
-        let finished = select_finished(outcomes?, false)?;
+        let mut finished = select_finished(outcomes, false)?;
+        if let Some(dynamics) = &dynamics {
+            let before = finished.reports.len();
+            finished
+                .reports
+                .retain(|(_, report)| dynamics.accepts(&report.positions));
+            if finished.reports.is_empty() {
+                return Err(Failure::Other("No optimized conformer retained the initial connectivity, coordination and stereochemistry".into()));
+            }
+            let rejected = before - finished.reports.len();
+            if rejected > 0 {
+                notes.push(format!(
+                    "{rejected} optimized starts failed the geometry screen and were left out."
+                ));
+            }
+        }
         if finished.failed > 0 {
             let n = finished.failed;
-            notes.push(format!("{n} starts failed with xTB and were left out."));
+            notes.push(format!(
+                "{n} starts failed during optimization and were left out."
+            ));
         }
         if finished.unconverged > 0 {
             let n = finished.unconverged;
@@ -248,14 +309,21 @@ pub fn search_conformers(
 
     check_cancel(cancel)?;
     on_event(Phase::Clustering);
-    let topology = Topology::new(search.numbers, search.bonds).map_err(conformer_failure)?;
-    let settings = Settings {
+    let embedded_topology;
+    let topology = if let Some(dynamics) = &dynamics {
+        dynamics.topology()
+    } else {
+        let edges = search.bonds.into_iter().map(|(a, b, _)| [a, b]).collect();
+        embedded_topology = Topology::new(search.numbers, edges).map_err(conformer_failure)?;
+        &embedded_topology
+    };
+    let mut settings = Settings {
         diversity: match search.config.diversity {
             Diversity::Fine => conformers::Diversity::Fine,
             Diversity::Normal => conformers::Diversity::Normal,
             Diversity::Coarse => conformers::Diversity::Coarse,
         },
-        per_cluster: if search.config.three {
+        per_cluster: if search.config.reranks() && search.config.three {
             PerCluster::Three
         } else {
             PerCluster::One
@@ -264,7 +332,17 @@ pub fn search_conformers(
         max_representatives: search.config.representatives,
         ..Settings::default()
     };
-    let clustering = conformers::cluster(&topology, &starts, &settings);
+    // Two equivalent five-membered rings already give 2 × 10 × 10 mappings.
+    if dynamics.is_some()
+        && search
+            .job
+            .numbers
+            .iter()
+            .any(|&z| reshiki_qcdata::is_metal_atomic_number(z.into()))
+    {
+        settings.automorphism_cap = 256;
+    }
+    let clustering = conformers::cluster(topology, &starts, &settings);
     check_cancel(cancel)?;
     let clustering = clustering.map_err(conformer_failure)?;
     if clustering.truncated_automorphisms {
@@ -310,7 +388,7 @@ pub fn search_conformers(
         if finished.failed > 0 {
             let n = finished.failed;
             notes.push(format!(
-                "{n} representatives failed with xTB and were left out."
+                "{n} representatives failed during optimization and were left out."
             ));
         }
         if finished.unconverged > 0 {
@@ -335,7 +413,7 @@ pub fn search_conformers(
             })
         })
         .collect::<Result<_, Failure>>()?;
-    let ranked = conformers::rank(&topology, candidates, &settings).map_err(conformer_failure)?;
+    let ranked = conformers::rank(topology, candidates, &settings).map_err(conformer_failure)?;
     let lowest = ranked.first().ok_or_else(no_representatives)?;
     // Ranking preserves the best coordinates. The energy distinguishes
     // reports at identical coordinates when their energies differ.
@@ -346,7 +424,9 @@ pub fn search_conformers(
             report.positions == lowest.positions && report.energy == lowest.energy_hartree
         })
         .cloned()
-        .ok_or_else(|| Failure::Other("The lowest conformer's xTB report is missing".into()))?;
+        .ok_or_else(|| {
+            Failure::Other("The lowest conformer's optimization report is missing".into())
+        })?;
     if !reranking {
         check_cancel(cancel)?;
     }
@@ -370,6 +450,7 @@ pub fn search_conformers(
         }
     }
     Ok(Found {
+        sampler: search.config.sampler,
         engine,
         minimizer,
         optimizers,
@@ -377,8 +458,8 @@ pub fn search_conformers(
         ranked,
         starts: counts.minimized,
         clusters: counts.clusters,
-        reranked: reports.len(),
-        planned,
+        reranked: if dynamics.is_some() { 0 } else { reports.len() },
+        planned: if dynamics.is_some() { 0 } else { planned },
         search: counts,
         stopped: reranking && cancel.is_cancelled(),
         notes,
@@ -408,10 +489,11 @@ fn sample(
     on_event: &mut impl FnMut(Phase),
     notes: &mut Vec<String>,
 ) -> Result<Sampled, Failure> {
+    let prepared = search.prepared().ok_or_else(frame_mismatch)?;
     on_event(Phase::Starts);
     let minimizer = search.config.minimizer;
     let embedded = minimizer.xtb().is_some();
-    let (field, mut effective) = sampling_minimizer(minimizer, search.prepared.mmff_available());
+    let (field, mut effective) = sampling_minimizer(minimizer, prepared.mmff_available());
     if effective != minimizer {
         notes.push("MMFF cannot type this molecule (it has a metal); UFF minimized the starts. GFN-FF is recommended for metal complexes.".into());
     }
@@ -424,7 +506,7 @@ fn sample(
     let sampled = geometry_request(
         cancel,
         search.geometry.conformer_starts_with(
-            &search.prepared,
+            prepared,
             field,
             search.config.starts,
             search.config.seed,
@@ -462,7 +544,7 @@ fn sample(
     let used_unconverged_starts = !embedded && !conformers.iter().any(|entry| entry.converged);
     if used_unconverged_starts {
         notes.push(
-            "No start converged with the force field: clustering used unconverged geometries, and xTB re-optimized the representatives.".into(),
+            "No start converged with the force field: clustering used unconverged geometries, and the selected method re-optimized the representatives.".into(),
         );
     } else if !embedded {
         let before = conformers.len();
@@ -478,7 +560,7 @@ fn sample(
         .into_iter()
         .map(|entry| {
             let positions = frame_positions(
-                search.prepared.ids(),
+                prepared.ids(),
                 &search.atoms,
                 &search.parents,
                 &entry.conformer,
@@ -586,6 +668,149 @@ fn representatives(clustering: &Clustering, limit: usize) -> Result<Vec<Represen
 
 type Optimization = (usize, Result<Arc<run::Report>, Failure>);
 
+fn restart_parents<'a>(
+    dynamics: &Metadynamics,
+    results: &'a [Optimization],
+    window_kcal: f64,
+) -> Vec<&'a [[f64; 3]]> {
+    if results.is_empty() {
+        return Vec::new();
+    }
+    let topology = dynamics.topology();
+    let identity = topology.automorphisms(1);
+    // Tie-break by input order, independent of worker completion order.
+    let mut minima: Vec<_> = results
+        .iter()
+        .filter_map(|(slot, result)| {
+            let r = result.as_ref().ok()?;
+            (r.converged && r.energy.is_finite() && dynamics.accepts(&r.positions)).then_some((
+                r.energy,
+                *slot,
+                r.positions.as_slice(),
+            ))
+        })
+        .collect();
+    minima.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut parents = Vec::new();
+    if let Some(&(best, _, _)) = minima.first() {
+        for (energy, _, xyz) in minima {
+            if parents.len() == 6 || (energy - best) * KCAL_PER_HARTREE > window_kcal {
+                break;
+            }
+            // Keep atom correspondence during crossover. Full symmetry
+            // matching is reserved for final clustering.
+            if !parents
+                .iter()
+                .any(|&p| conformers::rmsd(topology, &identity, p, xyz).is_ok_and(|d| d < 0.2))
+            {
+                parents.push(xyz);
+            }
+        }
+    }
+    parents
+}
+
+/// Relax each batch without the bias before choosing parents for the next.
+/// Keep all results for the usual global screening, clustering and ranking.
+fn explore(
+    search: &Search,
+    dynamics: &Metadynamics,
+    cancel: &Cancel,
+    on_event: &mut impl FnMut(Phase),
+    notes: &mut Vec<String>,
+) -> Result<Vec<Optimization>, Failure> {
+    let config = &search.config;
+    let rounds = dynamics
+        .rounds(config.effort, config.starts, config.seed)
+        .map_err(conformer_failure)?;
+    let total = config.starts as usize;
+    let quick = config.effort == Effort::Quick;
+    on_event(Phase::Exploring { done: 0, total });
+    let masses = search.job.masses.clone().unwrap_or_else(|| {
+        search
+            .numbers
+            .iter()
+            .map(|&z| reshiki_model::chemistry::ELEMENTS[z as usize].average_mass_amu())
+            .collect()
+    });
+    let executable = worker_path(search.executable.as_deref())?;
+    let mut results: Vec<Optimization> = Vec::with_capacity(total);
+    let mut offset = 0;
+    let mut restarts = 0;
+    for round in &rounds {
+        check_cancel(cancel)?;
+        let parents = restart_parents(dynamics, &results, config.window_kcal);
+        restarts += usize::from(!parents.is_empty());
+        let (pool, warning) = run::with_potential(&executable, &search.job, cancel, |potential| {
+            dynamics.sample_round(potential, &masses, round, &parents, |done| {
+                on_event(Phase::Exploring {
+                    done: if quick { done } else { (offset + done) / 2 },
+                    total,
+                })
+            })
+        })?;
+        if let Some(warning) = warning
+            && !notes.contains(&warning)
+        {
+            notes.push(warning);
+        }
+        check_cancel(cancel)?;
+        let end = round.completed();
+        if !pool.is_empty() {
+            let batch = optimize_all(
+                Some(&executable),
+                &search.job,
+                pool.iter().map(Vec::as_slice).collect(),
+                cancel,
+                on_event,
+                |done, count| {
+                    if quick {
+                        Phase::Minimizing { done, total: count }
+                    } else {
+                        Phase::Exploring {
+                            done: offset + (end - offset) * (count + done) / (2 * count),
+                            total,
+                        }
+                    }
+                },
+            )?;
+            let base = results.len();
+            results.extend(
+                batch
+                    .into_iter()
+                    .map(|(slot, result)| (base + slot, result)),
+            );
+        } else {
+            on_event(Phase::Exploring { done: end, total });
+        }
+        offset = end;
+    }
+    check_cancel(cancel)?;
+    if !quick && rounds.len() > 1 {
+        let steps: usize = rounds.iter().map(|r| r.dynamics_steps()).sum();
+        notes.push(format!(
+            "{} sampling · {} trajectories · {steps} MD steps · restarts from screened minima {restarts}",
+            config.effort, rounds.len()
+        ));
+    }
+    if results.len() < total {
+        notes.push(format!(
+            "Metadynamics retained {} of {total} starts after geometry screening.",
+            results.len()
+        ));
+    }
+    Ok(results)
+}
+
+fn worker_path(executable: Option<&Path>) -> Result<PathBuf, Failure> {
+    match executable {
+        Some(path) => Ok(path.to_owned()),
+        None => {
+            std::env::current_exe().map_err(|_| Failure::crashed("could not start the xTB worker"))
+        }
+    }
+}
+
 fn optimize_all(
     executable: Option<&Path>,
     template: &run::Job,
@@ -599,15 +824,8 @@ fn optimize_all(
         return Err(no_representatives());
     }
     on_event(phase(0, total));
-    let resolved;
-    let executable = match executable {
-        Some(path) => path,
-        None => {
-            resolved = std::env::current_exe()
-                .map_err(|_| Failure::crashed("could not start the xTB worker"))?;
-            &resolved
-        }
-    };
+    let path = worker_path(executable)?;
+    let executable = path.as_path();
     // The card's Threads setting is how many xTB workers run at once.
     // For MLIP, keep a single worker so weights/GPU memory are never duplicated across workers,
     // and skip redundant per-conformer xTB single-point electronic-property passes.
@@ -689,7 +907,7 @@ fn select_finished(outcomes: Vec<Optimization>, stopped: bool) -> Result<Finishe
             Ok(report) if !report.converged => {
                 unconverged += 1;
                 first_failure.get_or_insert(Failure::Other(
-                    "The xTB optimizations did not converge within the step limit".into(),
+                    "The optimizations did not converge within the step limit".into(),
                 ));
             }
             Ok(report) => reports.push((slot, report)),
@@ -904,6 +1122,109 @@ mod tests {
     }
 
     #[test]
+    fn dynamics_uses_the_whole_model_and_the_requested_engine() {
+        use reshiki_qcdata::XtbMethod;
+        let (doc, _) =
+            reshiki_io::crystal::read("xyz", "3\nion pair\nZn 0 0 0\nCl 2.2 0 0\nCl -2.2 0 0\n")
+                .unwrap();
+        let atom = doc.atoms[0].id;
+        let launch = science::launch_model(&doc, atom, 0, 1).unwrap();
+        let mut config = Config::new(5, Minimizer::Gfn2, Diversity::Fine, 10., 20, 1).unwrap();
+        assert_eq!(config.sampler, Sampler::Etkdg);
+        assert_eq!(config.effective_method(XtbMethod::Mlip), XtbMethod::Gfn2Xtb);
+        config.sampler = Sampler::Metadynamics;
+        assert!(!config.reranks());
+        assert_eq!(config.effective_method(XtbMethod::Mlip), XtbMethod::Mlip);
+        assert!(config.check_method_atoms(XtbMethod::Mlip, 121).is_ok());
+        assert!(config.check_method_atoms(XtbMethod::Gfn2Xtb, 121).is_err());
+        assert_eq!(
+            config.describe(XtbMethod::Gfn2Xtb),
+            "GFN2-xTB metadynamics 5 starts · Butina 0.5 Å"
+        );
+        let mut job = water_search(Minimizer::Uff, Client::default()).job;
+        job.method = Method::Mlip;
+        job.numbers.clone_from(&launch.frame.numbers);
+        let search =
+            Search::from_launch(&doc, &[atom], &launch, config, job, Client::default(), None)
+                .unwrap();
+        assert_eq!(search.job.method, Method::Mlip);
+        assert_eq!(search.job.positions, launch.frame.positions_angstrom);
+        assert!(search.prepared().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires RESHIKI_SEARCH_TEST_WORKER pointing to an xTB-enabled ReShiki binary"]
+    fn metadynamics_discovers_and_ranks_pentane_minima_without_embedding() {
+        let executable = PathBuf::from(std::env::var_os("RESHIKI_SEARCH_TEST_WORKER").unwrap());
+        let (doc, _) = reshiki_io::crystal::read(
+            "xyz",
+            include_str!(
+                "../../../../tests/fixtures/xtb/conformers-desktop-pentane-macos-arm64.xyz"
+            ),
+        )
+        .unwrap();
+        let atom = doc.atoms[0].id;
+        let launch = science::launch_model(&doc, atom, 0, 1).unwrap();
+        for effort in Effort::ALL {
+            let mut config =
+                Config::new(12, Minimizer::Mmff94s, Diversity::Fine, 10., 60, 1).unwrap();
+            config.sampler = Sampler::Metadynamics;
+            config.effort = effort;
+            let mut job = water_search(Minimizer::Uff, Client::default()).job;
+            job.method = Method::Gfn2;
+            job.solvent = None;
+            job.numbers.clone_from(&launch.frame.numbers);
+            job.threads = 2;
+            let mut geometry = Client::default();
+            geometry.limits.timeout = Duration::ZERO;
+            let search = Search::from_launch(
+                &doc,
+                &[atom],
+                &launch,
+                config,
+                job,
+                geometry,
+                Some(executable.clone()),
+            )
+            .unwrap();
+            let mut phases = vec![];
+            let found =
+                search_conformers(search, &Cancel::default(), |phase| phases.push(phase)).unwrap();
+            assert_eq!(phases[0], Phase::Exploring { done: 0, total: 12 });
+            assert!(phases.contains(&Phase::Exploring {
+                done: 12,
+                total: 12
+            }));
+            assert_eq!(phases.last(), Some(&Phase::Clustering));
+            assert_eq!(found.search.rerank_planned, 0);
+            assert_eq!((found.reranked, found.planned), (0, 0));
+            assert_eq!(found.best.energy, found.ranked[0].energy_hartree);
+            let path = found.trajectory(&launch.frame).unwrap();
+            assert!(path.minimizer_energies_hartree.is_empty());
+            assert!(path.energies_hartree.is_sorted_by(|a, b| a <= b));
+            assert!(path.steps() >= 2, "{:?} {:?}", found.search, found.notes);
+            if effort != Effort::Quick {
+                let progress: Vec<_> = phases
+                    .iter()
+                    .filter_map(|p| match p {
+                        Phase::Exploring { done, total: 12 } => Some(*done),
+                        Phase::Clustering => None,
+                        _ => panic!("Unexpected phase {p:?}"),
+                    })
+                    .collect();
+                assert!(progress.is_sorted());
+                assert!(
+                    found
+                        .notes
+                        .iter()
+                        .any(|s| s.contains("restarts from screened minima") && !s.ends_with(" 0"))
+                );
+            }
+            eprintln!("{effort} {:?} {:?}", found.search, path.energies_hartree);
+        }
+    }
+
+    #[test]
     fn a_geometry_startup_failure_stops_the_search_in_sampling() {
         let mut geometry = Client::default();
         geometry.limits.timeout = Duration::ZERO;
@@ -1025,12 +1346,13 @@ mod tests {
             );
             let request = search
                 .prepared()
+                .unwrap()
                 .ensemble_request(ForceField::Uff, search.config.seed, 8, Ensemble::Embedded)
                 .unwrap();
             assert_eq!(request.atoms[0].chiral_tag, if invert { 1 } else { 2 });
             assert!(request.atoms[1..].iter().all(|atom| atom.chiral_tag == 0));
             assert!(search.stereo_note().is_none());
-            assert_eq!(search.prepared().source(), &doc);
+            assert_eq!(search.prepared().unwrap().source(), &doc);
         }
     }
 
@@ -1040,6 +1362,7 @@ mod tests {
         assert!(
             search
                 .prepared()
+                .unwrap()
                 .molecule()
                 .state
                 .metadata
@@ -1187,6 +1510,69 @@ mod tests {
             path: vec![],
             evaluations: vec![],
         })
+    }
+
+    #[test]
+    fn restart_ignores_unconverged_rearranged_and_duplicate_minima() {
+        let seed = [[0., 0., 0.], [1.5, 0., 0.], [2.1, 1.4, 0.], [3.6, 1.4, 0.]];
+        let bonds = [(0, 1, 1), (1, 2, 1), (2, 3, 1)];
+        let dynamics = Metadynamics::new(&[6; 4], &bonds, &seed).unwrap();
+        let mut bent = seed;
+        bent[3] = [2.1, 1.4, 1.5];
+        let mut broken = seed;
+        broken[3][0] = 8.;
+        let outcome = |slot, geometry: [[f64; 3]; 4], energy, converged| {
+            let mut r = report("test");
+            let data = Arc::get_mut(&mut r).unwrap();
+            data.positions = geometry.to_vec();
+            data.energy = energy;
+            data.converged = converged;
+            (slot, Ok(r))
+        };
+        let mut results = vec![
+            outcome(3, seed, -2., false),
+            outcome(1, broken, -3., true),
+            outcome(4, seed, -1., true),
+            outcome(2, bent, -1., true),
+            outcome(0, seed, -0.9999, true),
+        ];
+        assert_eq!(
+            restart_parents(&dynamics, &results, 5.),
+            [bent.as_slice(), seed.as_slice()]
+        );
+        results.reverse();
+        assert_eq!(
+            restart_parents(&dynamics, &results, 5.),
+            [bent.as_slice(), seed.as_slice()]
+        );
+        results.push(outcome(5, seed, -1.02, true));
+        assert_eq!(restart_parents(&dynamics, &results, 5.), [seed.as_slice()]);
+    }
+
+    #[test]
+    fn restart_excludes_a_lower_energy_optimized_double_bond_isomer() {
+        let seed = [
+            [-0.7, 1.25, 0.],
+            [0., 0., 0.],
+            [1.33, 0., 0.],
+            [2.03, -1.25, 0.],
+        ];
+        let bonds = [(0, 1, 1), (1, 2, 2), (2, 3, 1)];
+        let dynamics = Metadynamics::new(&[6; 4], &bonds, &seed).unwrap();
+        let mut flipped = seed;
+        flipped[3][1] *= -1.;
+        let results = [flipped, seed]
+            .into_iter()
+            .enumerate()
+            .map(|(slot, positions)| {
+                let mut r = report("test");
+                let data = Arc::get_mut(&mut r).unwrap();
+                data.positions = positions.to_vec();
+                data.energy = [-1.01, -1.][slot];
+                (slot, Ok(r))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(restart_parents(&dynamics, &results, 5.), [seed.as_slice()]);
     }
 
     #[test]

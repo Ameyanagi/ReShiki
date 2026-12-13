@@ -7,7 +7,8 @@ its key in brackets, for example `(Wang & Song 2016) [Wang2016TRIC]` (written `\
 Rust doc comments so rustdoc does not treat it as a link); the key is the BibTeX key in
 [xtb.bib](xtb.bib).
 
-DOI metadata was checked against Crossref records on 26 November 2026
+DOI metadata was checked against Crossref records on 26 November 2026 and, for the three
+metadynamics papers, 13 December 2026
 (authors, title, journal, volume, first page or article number, year), with the publisher
 as the source for Young2021autodE and DataCite for RDKit. Books without a Crossref record for the
 cited edition were checked by ISBN on Open Library, the thesis on HAL; software and format
@@ -39,7 +40,8 @@ file and specify the release you used.
 | Geometry optimization, default (TRIC with rational-function steps) | Wang2016TRIC, Baker1996DLC, Lindh1995Hessian, Banerjee1985PRFO                                                                                                                                              |
 | Geometry optimization, ANC                                         | Grimme2017ANCopt, Lindh1995Hessian (with the default model Hessian), Banerjee1985PRFO                                                                                                                       |
 | Geometry optimization, L-BFGS                                      | Liu1989LBFGS, Armijo1966LineSearch                                                                                                                                                                          |
-| Conformer search                                                   | Riniker2015ETKDG, Wang2020ETKDGv3, Butina1999Clustering, and what minimized the starts: Halgren1999MMFF94s (default), Halgren1996MMFF, Rappe1992UFF, or the GFN-FF or GFN2-xTB method paper                 |
+| Conformer search (ETKDG)                                           | Riniker2015ETKDG, Wang2020ETKDGv3, Butina1999Clustering, and what minimized the starts: Halgren1999MMFF94s (default), Halgren1996MMFF, Rappe1992UFF, or the GFN-FF or GFN2-xTB method paper                 |
+| Conformer search (metadynamics)                                    | Grimme2019Metadynamics, Pracht2020Exploration, Pracht2024CREST, Butina1999Clustering, and the selected method                                                                                               |
 | Frequencies and thermochemistry                                    | Grimme2012QRRHO, FernandezRamos2007Symmetry                                                                                                                                                                 |
 | IR spectrum                                                        | nothing beyond the method                                                                                                                                                                                   |
 | Orbital energies and coefficients                                  | nothing beyond the method                                                                                                                                                                                   |
@@ -194,13 +196,28 @@ Paths below are relative to `crates/optimize/src`.
 
 ## Conformer search
 
-The geometry worker (`native/geometry`, COSMolKit) embeds the starts. With MMFF94s, MMFF94
-or UFF it also minimizes them; with GFN-FF or GFN2-xTB selected, xTB minimizes them instead.
-`crates/optimize/src/conformers` and `src/app/xtb/conformers/pipeline.rs` cluster the
-minimized starts and re-rank the representatives. Graph automorphisms for symmetry-aware RMSD
-(`conformers/topology.rs`) and Boltzmann populations (`conformers/ranking.rs`) follow no
-specific paper.
+For ETKDG, the geometry worker (`native/geometry`, COSMolKit) embeds the starts. With MMFF94s,
+MMFF94 or UFF it also minimizes them. With GFN-FF or GFN2-xTB selected, xTB minimizes them.
 
+Metadynamics begins with the 3D model. ReShiki implements the RMSD bias and torsional
+recombination in `crates/optimize/src/conformers/metadynamics.rs`. It uses its own sampling
+[trajectory schedule](../plans/conformer-sampling.md), Langevin integration, restart selection and geometry checks. The bias is removed for optimization
+and ranking. The selected potential supplies the gradients throughout.
+
+`crates/xtb-jobs/src/conformers/pipeline.rs` calls `crates/optimize/src/conformers` for
+clustering. Only ETKDG starts minimized with MMFF or UFF need a separate re-ranking step.
+Graph automorphisms for symmetry-aware RMSD (`conformers/topology.rs`) and Boltzmann
+populations (`conformers/ranking.rs`) follow no specific paper.
+
+- **Grimme2019Metadynamics**. Grimme, J. Chem. Theory Comput. 15, 2847 (2019),
+  [doi:10.1021/acs.jctc.9b00143](https://doi.org/10.1021/acs.jctc.9b00143).
+  RMSD-based metadynamics.
+- **Pracht2020Exploration**. Pracht, Bohle & Grimme, Phys. Chem. Chem. Phys. 22, 7169 (2020),
+  [doi:10.1039/C9CP06869D](https://doi.org/10.1039/C9CP06869D).
+  Combining metadynamics with conformer recombination.
+- **Pracht2024CREST**. Pracht et al., J. Chem. Phys. 160, 114110 (2024),
+  [doi:10.1063/5.0197592](https://doi.org/10.1063/5.0197592).
+  Equations 15–16 describe the bias and its derivative.
 - **Riniker2015ETKDG**: Riniker & Landrum, J. Chem. Inf. Model. 55, 2562 (2015),
   doi:10.1021/acs.jcim.5b00654, and **Wang2020ETKDGv3**: Wang et al., J. Chem. Inf. Model.
   60, 2044 (2020), doi:10.1021/acs.jcim.0c00025. ETKDGv3 embedding of the starts.

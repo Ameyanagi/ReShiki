@@ -103,6 +103,7 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-qcdata", "irc_path"): 0,
     ("reshiki-qcdata", "json_round_trip"): 0,
     ("reshiki-qcdata", "uv_vis"): 0,
+    ("reshiki-xtb-jobs", "organometallic_sampling"): 0,
     ("reshiki-xtb-worker", "mlip_hybrid"): 0,
     ("reshiki-xtb-worker", "mlip_reopen"): 0,
 }

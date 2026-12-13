@@ -291,6 +291,55 @@ pub(crate) fn job_open(job: &Job, limits: Limits) -> Open {
     }
 }
 
+fn open_molecule(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    job: &Job,
+    cancel: &Cancel,
+) -> Result<(Open, Option<String>), Failure> {
+    let mut open = job_open(job, limits);
+    let opened =
+        open_valence(executable, limits, session, &mut open, cancel).map_err(worker_failure)?;
+    let spin_warning = crate::method::valence_spin_warning(
+        job.method.xtb_method(),
+        &open.numbers,
+        &opened.core_electrons,
+        opened.uhf,
+    );
+
+    Ok((open, spin_warning))
+}
+
+/// One open molecule and model for the entire dynamics trajectory, retaining
+/// the same valence spin, solvent, GFN-FF topology and worker error handling
+/// as an ordinary optimization.
+pub(crate) fn with_potential<T>(
+    executable: &Path,
+    job: &Job,
+    cancel: &Cancel,
+    sample: impl FnOnce(&mut dyn Potential) -> Result<T, EvalError>,
+) -> Result<(T, Option<String>), Failure> {
+    let limits = Limits::default();
+    let (mut session, _) = Session::start(executable, limits, cancel).map_err(worker_failure)?;
+    let (_, warning) = open_molecule(executable, limits, &mut session, job, cancel)?;
+    let mut potential = Xtb {
+        session: &mut session,
+        cancel,
+        evaluations: &mut Vec::new(),
+        failure: None,
+    };
+    let result = sample(&mut potential).map_err(|error| {
+        potential.failure.unwrap_or_else(|| match error {
+            EvalError::Cancelled => canceled(),
+            EvalError::Failed(message) => Failure::Other(message),
+            EvalError::Scf(message) => Failure::Scf(message),
+        })
+    })?;
+    let _ = session.close(cancel);
+    Ok((result, warning))
+}
+
 /// Runs a job on a started worker `session`, opening the job's molecule. The
 /// session stays open for the caller to close or reuse.
 pub(crate) fn run_on(
@@ -309,16 +358,7 @@ pub(crate) fn run_on(
         .engine
         .clone()
         .ok_or_else(|| worker_failure(Error::Unavailable))?;
-    let mut open = job_open(&job, limits);
-    let opened =
-        open_valence(executable, limits, session, &mut open, cancel).map_err(worker_failure)?;
-    let spin_warning = crate::method::valence_spin_warning(
-        job.method.xtb_method(),
-        &open.numbers,
-        &opened.core_electrons,
-        opened.uhf,
-    );
-
+    let (open, spin_warning) = open_molecule(executable, limits, session, &job, cancel)?;
     let mut path = Vec::new();
     let mut step_gradients: StepGradients = Vec::new();
     let mut evaluations = Vec::new();

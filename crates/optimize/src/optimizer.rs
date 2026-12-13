@@ -5,7 +5,7 @@
 mod anc;
 mod constraints;
 mod coordinates;
-mod internal;
+pub(crate) mod internal;
 mod lbfgs;
 mod rfo;
 mod trust;

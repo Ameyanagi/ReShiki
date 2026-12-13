@@ -25,7 +25,7 @@ mod back_transform;
 mod chart;
 mod delocalize;
 mod fragment;
-mod geometry;
+pub(crate) mod geometry;
 mod metric;
 pub(super) mod primitive;
 mod product;

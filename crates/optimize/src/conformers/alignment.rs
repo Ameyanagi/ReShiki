@@ -83,6 +83,18 @@ impl Centered {
         self.best_fit(mobile, autos).1
     }
 
+    /// Residual vectors in the reference frame with fixed atom correspondence.
+    pub(super) fn residuals(&self, mobile: &Self, identity: &Automorphisms) -> (Vec<Point>, f64) {
+        let (rotation, distance) = self.best_fit(mobile, identity);
+        let offsets = self
+            .points
+            .iter()
+            .zip(&mobile.points)
+            .map(|(r, &m)| from_fn(|k| r[k] - dot(rotation[k], m)))
+            .collect();
+        (offsets, distance)
+    }
+
     pub(super) fn overlay(
         &self,
         mobile: &Self,
