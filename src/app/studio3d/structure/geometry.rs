@@ -1,8 +1,10 @@
 //! Internal coordinates, stereochemistry and molecular symmetry.
 use super::{
-    CoordMoveMode, InternalConstraint, Structure, add3, bfs_component, cross3, dot3, element_info,
-    len3, rotate_around_axis, scale3, sub3,
+    CoordMoveMode, InternalConstraint, Structure, add3, bfs_component, cross3, dot3, len3,
+    rotate_around_axis, scale3, sub3,
 };
+
+type SymmetrySite<'a> = ((&'a str, Option<u16>), [f64; 3]);
 
 impl Structure {
     fn displacement(&self, p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
@@ -550,7 +552,7 @@ impl Structure {
         let (mut s00, mut s11, mut s22, mut s01, mut s02, mut s12) =
             (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
         for a in &self.atoms {
-            let m = f64::from(element_info(&a.element).0).max(1.0);
+            let m = a.mass_amu();
             let [rx, ry, rz] = sub3(a.xyz, com);
             s00 += m * rx * rx;
             s11 += m * ry * ry;
@@ -625,8 +627,21 @@ impl Structure {
         [u0, u1, u2]
     }
 
-    /// Detect approximate molecular point group (C1, Cs, Ci, C2, C2v, C2h, C3v, D2h, D3h, D6h, Td, Oh)
-    /// around the center of mass in the principal-inertia frame within `tol` Å.
+    /// Both detection and snapping must preserve each nucleus's isotope.
+    fn symmetry_sites(&self, com: [f64; 3], axes: [[f64; 3]; 3]) -> Vec<SymmetrySite<'_>> {
+        self.atoms
+            .iter()
+            .map(|a| {
+                let r = sub3(a.xyz, com);
+                (
+                    (a.element.as_str(), a.isotope),
+                    axes.map(|axis| dot3(r, axis)),
+                )
+            })
+            .collect()
+    }
+
+    /// Estimate the molecular point group in the principal-inertia frame within `tol` Å.
     pub(in super::super) fn detect_point_group(&self, tol: f64) -> String {
         if self.atoms.len() <= 1 {
             return "Kh".into();
@@ -636,25 +651,22 @@ impl Structure {
         }
         let com = self.center_of_mass();
         let axes = self.principal_axes(com);
-        let to_local = |p: [f64; 3]| -> [f64; 3] {
-            let r = sub3(p, com);
-            [dot3(r, axes[0]), dot3(r, axes[1]), dot3(r, axes[2])]
-        };
-        let rel: Vec<(&str, [f64; 3])> = self
-            .atoms
-            .iter()
-            .map(|a| (a.element.as_str(), to_local(a.xyz)))
-            .collect();
+        let rel = self.symmetry_sites(com, axes);
 
         let matches_op = |op: &dyn Fn([f64; 3]) -> [f64; 3]| -> bool {
-            rel.iter().all(|&(el, p)| {
+            rel.iter().all(|&(nucleus, p)| {
                 let q = op(p);
                 rel.iter()
-                    .any(|&(el2, p2)| el2 == el && len3(sub3(p2, q)) <= tol)
+                    .any(|&(other, p2)| other == nucleus && len3(sub3(p2, q)) <= tol)
             })
         };
 
         let has_inv = matches_op(&|p| [-p[0], -p[1], -p[2]]);
+        // On a linear molecule, even a half-turn around the long axis
+        // leaves each nucleus in place without exchanging it for another.
+        if rel.iter().all(|&(_, [_, y, z])| 2.0 * y.hypot(z) <= tol) {
+            return if has_inv { "D∞h" } else { "C∞v" }.into();
+        }
         let mirror_x = matches_op(&|p| [-p[0], p[1], p[2]]);
         let mirror_y = matches_op(&|p| [p[0], -p[1], p[2]]);
         let mirror_z = matches_op(&|p| [p[0], p[1], -p[2]]);
@@ -712,10 +724,6 @@ impl Structure {
         }
         let com = self.center_of_mass();
         let axes = self.principal_axes(com);
-        let to_local = |p: [f64; 3]| -> [f64; 3] {
-            let r = sub3(p, com);
-            [dot3(r, axes[0]), dot3(r, axes[1]), dot3(r, axes[2])]
-        };
         let to_world = |q: [f64; 3]| -> [f64; 3] {
             add3(
                 com,
@@ -736,19 +744,15 @@ impl Structure {
             ("c2z", |p| [-p[0], -p[1], p[2]]),
         ];
         for (_, op) in ops {
-            let rel: Vec<(&str, [f64; 3])> = self
-                .atoms
-                .iter()
-                .map(|a| (a.element.as_str(), to_local(a.xyz)))
-                .collect();
+            let rel = self.symmetry_sites(com, axes);
             let mut pairs = Vec::with_capacity(rel.len());
             let mut valid = true;
-            for &(el, p) in &rel {
+            for &(nucleus, p) in &rel {
                 let q = op(p);
                 let best = rel
                     .iter()
                     .enumerate()
-                    .filter(|(_, (el2, _))| *el2 == el)
+                    .filter(|(_, (other, _))| *other == nucleus)
                     .min_by(|(_, (_, a)), (_, (_, b))| {
                         len3(sub3(*a, q)).total_cmp(&len3(sub3(*b, q)))
                     });

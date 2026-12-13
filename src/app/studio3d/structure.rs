@@ -48,6 +48,10 @@ pub(super) struct Atom3 {
 }
 
 impl Atom3 {
+    fn mass_amu(&self) -> f64 {
+        element_mass(&self.element, self.isotope)
+    }
+
     fn replace_element(&mut self, symbol: &str) {
         if self.element != symbol {
             self.element = symbol.to_owned();
@@ -1278,60 +1282,59 @@ impl Structure {
         if self.atoms.is_empty() {
             return [0.0; 3];
         }
-        let n = self.atoms.len() as f64;
-        let mut sum = [0.0; 3];
+        let mut total = 0.;
+        let mut sum = [0.; 3];
         for atom in &self.atoms {
-            sum[0] += atom.xyz[0];
-            sum[1] += atom.xyz[1];
-            sum[2] += atom.xyz[2];
+            let mass = atom.mass_amu();
+            sum = add3(sum, scale3(atom.xyz, mass));
+            total += mass;
         }
-        [sum[0] / n, sum[1] / n, sum[2] / n]
+        scale3(sum, total.recip())
     }
 
-    /// Publication-grade chemical formula with proper Unicode subscripts and conventional
-    /// inorganic/cation-first ordering (e.g. `C₈H₁₀N₄O₂`, `CsPbI₃`, `Pt₁₂(CO)`).
+    /// Keep custom preset grouping unless it would hide isotope labels.
     pub(super) fn formula_unicode(&self) -> String {
-        if let Some(custom) = &self.display_formula {
+        if let Some(custom) = &self.display_formula
+            && self.atoms.iter().all(|atom| atom.isotope.is_none())
+        {
             return custom.clone();
         }
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for atom in &self.atoms {
-            *counts.entry(atom.element.as_str()).or_insert(0) += 1;
-        }
-        if counts.is_empty() {
+        if self.atoms.is_empty() {
             return "Empty".into();
         }
+        let mut counts = BTreeMap::new();
+        for atom in &self.atoms {
+            *counts
+                .entry((atom.element.as_str(), atom.isotope))
+                .or_insert(0usize) += 1;
+        }
+        let mut ordered: Vec<_> = counts.into_iter().collect();
+        if self.cell.is_none() && self.atoms.iter().any(|atom| atom.element == "C") {
+            // Hill order, retaining mass order within each element.
+            ordered.sort_by_key(|&((symbol, _), _)| match symbol {
+                "C" => 0,
+                "H" => 1,
+                _ => 2,
+            });
+        } else {
+            ordered.sort_by(|&((a, _), _), &((b, _), _)| {
+                element_electronegativity(a).total_cmp(&element_electronegativity(b))
+            });
+        }
         let mut out = String::new();
-        let push_sym = |out: &mut String, sym: &str, count: usize| {
-            out.push_str(sym);
+        for ((symbol, isotope), count) in ordered {
+            match (symbol, isotope) {
+                ("H", Some(2)) => out.push('D'),
+                ("H", Some(3)) => out.push('T'),
+                (_, Some(mass)) => out.push_str(&reshiki::chemistry::isotopes::nuclide_symbol(
+                    symbol,
+                    u32::from(mass),
+                )),
+                (_, None) => out.push_str(symbol),
+            }
             if count > 1 {
                 out.push_str(&to_subscript(count));
             }
-        };
-        // Organic (Hill system): C, then H, then alphabetical.
-        if counts.contains_key("C") && self.cell.is_none() {
-            if let Some(&c) = counts.get("C") {
-                push_sym(&mut out, "C", c);
-            }
-            if let Some(&h) = counts.get("H") {
-                push_sym(&mut out, "H", h);
-            }
-            for (sym, &count) in &counts {
-                if *sym != "C" && *sym != "H" {
-                    push_sym(&mut out, sym, count);
-                }
-            }
-            return out;
-        }
-        // Inorganic / periodic: sort by approximate electronegativity (cations/metals first, anions last).
-        let mut ordered: Vec<(&str, usize)> = counts.into_iter().collect();
-        ordered.sort_by(|a, b| {
-            element_electronegativity(a.0)
-                .total_cmp(&element_electronegativity(b.0))
-                .then_with(|| a.0.cmp(b.0))
-        });
-        for (sym, count) in ordered {
-            push_sym(&mut out, sym, count);
         }
         out
     }
@@ -1366,7 +1369,7 @@ impl Structure {
     }
 
     pub(super) fn molar_mass(&self) -> f64 {
-        self.atoms.iter().map(|a| element_mass(&a.element)).sum()
+        self.atoms.iter().map(Atom3::mass_amu).sum()
     }
 
     pub(super) fn density_g_cm3(&self) -> Option<f64> {
@@ -2228,10 +2231,10 @@ pub(super) fn element_info(symbol: &str) -> (u8, f32, f32) {
     }
 }
 
-pub(super) fn element_mass(symbol: &str) -> f64 {
-    lookup_atomic_number(symbol)
-        .and_then(|z| reshiki::chemistry::ELEMENTS.get(usize::from(z)))
-        .map_or(12.011, reshiki::chemistry::Element::average_mass_amu)
+pub(super) fn element_mass(symbol: &str, isotope: Option<u16>) -> f64 {
+    lookup_atomic_number(symbol).map_or(12.011, |z| {
+        reshiki::science::atomic_mass_amu(z, isotope.unwrap_or(0))
+    })
 }
 
 pub(super) fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

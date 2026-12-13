@@ -1134,3 +1134,40 @@ fn site_edits_retire_the_preset_space_group_until_undo() {
         assert_eq!(tab.structure.space_group, group);
     }
 }
+
+#[test]
+fn isotope_density_formula_and_mass_center_follow_xyz_labels() {
+    let frame = "2\nLattice=\"3 0 0 0 3 0 0 0 3\"\nD 1 1 1\nD 1.74 1 1\n";
+    let (mut s, _) = Structure::parse_multiframe_xyz("heavy.extxyz", &frame.repeat(2))
+        .unwrap()
+        .unwrap();
+    assert!((s.molar_mass() - 4.028204).abs() < 1e-5);
+    assert!((s.density_g_cm3().unwrap() - 0.24775).abs() < 0.0001);
+    assert_eq!(s.formula_unicode(), "D₂");
+    s.cell = None;
+    s.display_formula = Some("H₂".into());
+    s.atoms[0].isotope = None;
+    assert_eq!(s.formula_unicode(), "HD");
+    assert!((s.center_of_mass()[0] - 1.4932).abs() < 0.001);
+    s.atoms[1].isotope = None;
+    assert_eq!(s.formula_unicode(), "H₂");
+    assert!((s.molar_mass() - 2.016).abs() < 0.001);
+    s.atoms[1].element = "O".into();
+    s.atoms[1].isotope = Some(18);
+    assert_eq!(s.formula_unicode(), "H¹⁸O");
+}
+
+#[test]
+fn periodic_frame_displacements_ignore_wrapping_and_homogeneous_strain() {
+    let xyz = "2\nLattice=\"5 0 0 0 5 0 0 0 5\"\nH 0.2 0 0\nH 0.94 0 0\n\
+               2\nLattice=\"5 0 0 0 5 0 0 0 5\"\nH 5.2 0 0\nH 0.94 0 0\n\
+               2\nLattice=\"6 0 0 1 5 0 0 0 5\"\nH 6.24 0 0\nH 2.128 5.2 0\n";
+    let (_, frames) = Structure::parse_multiframe_xyz("cell.xyz", xyz)
+        .unwrap()
+        .unwrap();
+    let (rms, max) = frames[1].displacements_from(&frames[0]).unwrap();
+    assert!(rms < 1e-10 && max < 1e-10, "{rms}, {max}");
+    let (rms, max) = frames[2].displacements_from(&frames[0]).unwrap();
+    assert!((rms - 0.02_f64.sqrt()).abs() < 1e-10);
+    assert!((max - 0.2).abs() < 1e-10);
+}

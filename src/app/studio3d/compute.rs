@@ -666,6 +666,37 @@ pub(super) struct TrajectoryFrame {
 }
 
 impl TrajectoryFrame {
+    /// RMS and maximum motion in Å. Remove rigid motion for molecules. In a
+    /// crystal, compare to the starting sites carried with the current cell,
+    /// so neither homogeneous strain nor the choice of image counts as motion.
+    pub(super) fn displacements_from(&self, start: &Self) -> Option<(f64, f64)> {
+        let (cell, initial) = match (self.cell, start.cell) {
+            (Some(cell), Some(initial)) => (cell, initial),
+            (None, None) => {
+                let fit = reshiki::materials3d::kabsch_align(&self.coords, &start.coords)?;
+                return Some((fit.rmsd_ang, fit.max_deviation_ang));
+            }
+            _ => return None,
+        };
+        if self.coords.is_empty() || self.coords.len() != start.coords.len() {
+            return None;
+        }
+        let minimum_image = reshiki::materials3d::minimum_image_search(Some(cell.vectors));
+        let mut sum_sq = 0.;
+        let mut max = 0_f64;
+        for (&now, &old) in self.coords.iter().zip(&start.coords) {
+            let reference = if cell == initial {
+                old
+            } else {
+                cell.cartesian(initial.fractional(old)?)
+            };
+            let d = len3(minimum_image(sub3(now, reference)));
+            sum_sq += d * d;
+            max = max.max(d);
+        }
+        Some(((sum_sq / self.coords.len() as f64).sqrt(), max))
+    }
+
     pub(super) fn energy_change_label(&self, precision: usize) -> String {
         self.delta_e_ev
             .map_or_else(|| "—".into(), |v| format!("{v:+.precision$} eV"))

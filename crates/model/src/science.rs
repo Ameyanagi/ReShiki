@@ -1109,10 +1109,25 @@ fn state_of(doc: &Document, ids: Vec<u64>) -> (i32, u32) {
     })
 }
 
+/// Atomic mass in u. Zero selects the standard atomic weight. For a labelled
+/// nuclide missing from the isotope table, approximate its mass by its mass number.
+pub fn atomic_mass_amu(z: u8, isotope: u16) -> f64 {
+    use crate::chemistry::{ELEMENTS, ISOTOPES};
+    if isotope == 0 {
+        return ELEMENTS
+            .get(usize::from(z))
+            .map_or(0., |element| element.average_mass_amu());
+    }
+    ISOTOPES
+        .binary_search_by_key(&(z, isotope), |&(n, i, _)| (n, i))
+        .ok()
+        .and_then(|found| ISOTOPES.get(found))
+        .map_or(f64::from(isotope), |&(_, _, mass)| mass)
+}
+
 /// Masses (u) for a frame with isotope labels: labelled atoms take their
 /// isotope's mass, the others the standard atomic weight; `None` without labels.
 pub fn isotope_masses(frame: &Frame) -> Option<Vec<f64>> {
-    use crate::chemistry::{ELEMENTS, ISOTOPES};
     if frame.isotopes.iter().all(|&isotope| isotope == 0) {
         return None;
     }
@@ -1121,18 +1136,7 @@ pub fn isotope_masses(frame: &Frame) -> Option<Vec<f64>> {
             .numbers
             .iter()
             .enumerate()
-            .map(
-                |(index, &z)| match frame.isotopes.get(index).copied().unwrap_or(0) {
-                    0 => ELEMENTS
-                        .get(usize::from(z))
-                        .map_or(0., |element| element.average_mass_amu()),
-                    isotope => ISOTOPES
-                        .binary_search_by_key(&(z, isotope), |&(n, i, _)| (n, i))
-                        .ok()
-                        .and_then(|found| ISOTOPES.get(found))
-                        .map_or(f64::from(isotope), |&(_, _, mass)| mass),
-                },
-            )
+            .map(|(index, &z)| atomic_mass_amu(z, frame.isotopes.get(index).copied().unwrap_or(0)))
             .collect(),
     )
 }

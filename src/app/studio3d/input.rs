@@ -891,7 +891,7 @@ fn generate_qe_input(
     }
     let _ = writeln!(out, "ATOMIC_SPECIES");
     for sym in &species {
-        let _ = writeln!(out, "  {sym:<3} {:8.4}  {sym}.UPF", element_mass(sym));
+        let _ = writeln!(out, "  {sym:<3} {:8.4}  {sym}.UPF", element_mass(sym, None));
     }
     let _ = writeln!(out, "CELL_PARAMETERS angstrom");
     for v in cell.vectors {

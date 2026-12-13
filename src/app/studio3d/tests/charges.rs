@@ -167,6 +167,45 @@ fn isotope_labels_survive_both_import_paths_and_linked_edits() {
 }
 
 #[test]
+fn linear_symmetry_distinguishes_hydrogen_isotopologues_in_any_orientation() {
+    let mut s = super::Structure::empty();
+    let a = s.add_atom("H", [1.0, 2.0, 3.0], None);
+    let b = s.add_atom("H", [1.3, 2.4, 3.55], Some(a));
+    assert_eq!(s.detect_point_group(0.25), "D∞h");
+    s.atoms[a].isotope = Some(2);
+    assert_eq!(s.detect_point_group(0.25), "C∞v");
+    s.atoms[b].isotope = Some(2);
+    assert_eq!(s.detect_point_group(0.25), "D∞h");
+}
+
+#[test]
+fn symmetrization_does_not_average_distinct_oxygen_isotopes() {
+    let mut s = super::Structure::empty();
+    let carbon = s.add_atom("C", [0.; 3], None);
+    let left = s.add_atom("O", [-1.16, 0., 0.], Some(carbon));
+    let right = s.add_atom("O", [1.20, 0., 0.], Some(carbon));
+    assert_eq!(s.detect_point_group(0.18), "D∞h");
+    s.atoms[left].isotope = Some(16);
+    s.atoms[right].isotope = Some(18);
+    assert_eq!(s.detect_point_group(0.18), "C∞v");
+    assert_eq!(s.symmetrize(0.18), "C∞v");
+    assert!((s.measure_distance(carbon, left).unwrap() - 1.16).abs() < 1e-10);
+    assert!((s.measure_distance(carbon, right).unwrap() - 1.20).abs() < 1e-10);
+}
+
+#[test]
+fn deuteration_removes_the_twofold_axis_of_water() {
+    let mut s = super::Structure::empty();
+    let oxygen = s.add_atom("O", [0.; 3], None);
+    s.add_atom("H", [-0.76, 0.59, 0.], Some(oxygen));
+    let hydrogen = s.add_atom("H", [0.76, 0.59, 0.], Some(oxygen));
+    assert_eq!(s.detect_point_group(0.25), "C2v");
+    s.atoms[hydrogen].isotope = Some(2);
+    assert_eq!(s.detect_point_group(0.25), "Cs");
+    assert_eq!(s.symmetrize(0.18), "Cs");
+}
+
+#[test]
 fn molecular_exports_follow_charge_edits_undo_redo_and_overrides() {
     use super::super::{InputField, handle_studio_local_action};
     use super::{InputFormat, Preset, Structure, Studio, generate_files};

@@ -552,7 +552,7 @@ fn elements_cover_full_periodic_table_and_reject_unknown_symbols() {
     assert_eq!(super::structure::element_info("Se").0, 34);
     assert_eq!(super::structure::element_info("V").0, 23);
     assert_eq!(super::structure::element_info("W").0, 74);
-    assert!((super::structure::element_mass("W") - 183.84).abs() < 0.1);
+    assert!((super::structure::element_mass("W", None) - 183.84).abs() < 0.1);
     assert_eq!(super::structure::element_info("Xx").0, 0);
 
     let mut s = Structure::preset(Preset::Ethanol);
@@ -2584,6 +2584,17 @@ fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
         });
         studio.compute_source_state_id = Some(studio.geometry_state_id);
     }
+    let frames = &app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .compute_result
+        .as_ref()
+        .unwrap()
+        .frames;
+    let (rms, max) = frames[1].displacements_from(&frames[0]).unwrap();
+    assert!(rms < 1e-6 && max < 1e-6);
     let _ = app.studio3d_action(super::Action::AlignFrameToStart);
     let studio = app.tab.studio3d.as_ref().unwrap();
     let res = studio.compute_result.as_ref().unwrap();

@@ -557,17 +557,20 @@ pub(super) fn compute_page<'a>(
         if res.frames.len() >= 2
             && res.active_frame > 0
             && let Some(first) = res.frames.first()
-            && let Some(aligned) = reshiki::materials3d::kabsch_align(&frame.coords, &first.coords)
+            && let Some((rms, max)) = frame.displacements_from(first)
         {
             res_col = res_col.push(row![
-                text("RMSD vs start").size(11.5).style(muted_text),
-                Space::new().width(Length::Fill),
-                text(format!(
-                    "{:.3} Å (max {:.2} Å)",
-                    aligned.rmsd_ang, aligned.max_deviation_ang
-                ))
+                text(if is_periodic {
+                    "RMS shift (PBC)"
+                } else {
+                    "RMSD vs start"
+                })
                 .size(11.5)
-                .font(Font::MONOSPACE),
+                .style(muted_text),
+                Space::new().width(Length::Fill),
+                text(format!("{rms:.3} Å (max {max:.2} Å)"))
+                    .size(11.5)
+                    .font(Font::MONOSPACE),
             ]);
         }
 
