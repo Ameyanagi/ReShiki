@@ -4,6 +4,7 @@
 //! `workspace::segment_track`, `workspace::segment`) — calm, zero box-soup,
 //! completely decoupled from `App`.
 mod build;
+mod cache;
 mod cell;
 mod compute;
 mod input;
@@ -13,9 +14,13 @@ use super::structure::{PERIODIC_PICKER_ROWS, Preset, SmartSelectKind};
 use super::viewport::{RenderStyle, Tool, Viewport};
 use super::{Action, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
 use crate::app::mlip::State as MlipState;
-use crate::app::workspace::{control, error_text, muted_text, panel, segment, segment_track};
+use crate::app::workspace::{
+    SEGMENT_MARGIN, control, disclosure, error_text, inspector_tabs, muted_text, panel, segment,
+    segment_track,
+};
 use crate::appearance::secondary;
 use build::build_page;
+pub(super) use cache::ViewCache;
 use cell::cell_page;
 use compute::compute_page;
 use iced::widget::{
@@ -34,7 +39,7 @@ pub(super) fn view<'a>(
     studio: &'a Studio,
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
-    inspector_open: bool,
+    inspector_width: f32,
     linked: bool,
     mlip: &'a MlipState,
 ) -> Element<'a, Action> {
@@ -46,8 +51,8 @@ pub(super) fn view<'a>(
     let mut body = row![left_rail, center]
         .height(Length::Fill)
         .width(Length::Fill);
-    if inspector_open {
-        body = body.push(inspector_panel(studio, mlip));
+    if inspector_width > 0. {
+        body = body.push(inspector_panel(studio, mlip, inspector_width));
     }
 
     column![ctx_bar, body, status]
@@ -323,25 +328,37 @@ pub(super) fn viewport(
     let preview_frame_id = (studio.page == InspectorPage::Compute)
         .then(|| studio.compute_result.as_ref().map(|r| r.active_frame))
         .flatten();
+    let analysis = studio.analysis();
+    let dragging = studio.dragging_snapshot.is_some();
     let miller_preview = (studio.page == InspectorPage::Cell
         && studio.show_miller_preview
         && studio.structure.cell.is_some()
-        && !studio.structure.is_slab())
-    .then(|| studio.miller_indices())
-    .flatten();
-    let adsorbate_preview = (studio.page == InspectorPage::Cell && studio.structure.is_slab())
+        && !analysis.is_slab)
+        .then(|| studio.miller_indices())
+        .flatten();
+    let adsorbate_preview = (!dragging && studio.page == InspectorPage::Cell && analysis.is_slab)
         .then(|| studio.adsorbate_preview())
         .flatten();
-    let adsorption_sites =
-        if studio.show_adsorption_sites && studio.structure.is_slab() && preview_coords.is_none() {
-            studio.adsorption_markers().unwrap_or_default()
-        } else {
-            Default::default()
-        };
+    let adsorption_sites = if !dragging
+        && studio.show_adsorption_sites
+        && analysis.is_slab
+        && preview_coords.is_none()
+    {
+        studio.adsorption_markers().unwrap_or_default()
+    } else {
+        Default::default()
+    };
     // Read-only previews use the same starting image indices as Apply.
     let structure = preview_frame
         .and(studio.pre_apply_structure.as_ref())
         .unwrap_or(&studio.structure);
+    let polyhedra = if dragging || !studio.show_polyhedra || analysis.polyhedra.is_empty() {
+        Default::default()
+    } else if let (Some(id), Some(coords)) = (preview_frame_id, preview_coords) {
+        studio.frame_polyhedra(id, structure, coords, preview_cell)
+    } else {
+        analysis.polyhedra.clone()
+    };
     Viewport {
         structure,
         state_id: studio.state_id,
@@ -371,7 +388,12 @@ pub(super) fn viewport(
         copy_opacity: studio.copy_opacity,
         show_cell: studio.show_cell,
         show_hydrogens: studio.show_hydrogens,
-        show_polyhedra: studio.show_polyhedra && studio.structure.has_polyhedra(),
+        polyhedra,
+        clashes: if dragging {
+            Default::default()
+        } else {
+            analysis.clashes.clone()
+        },
         adsorption_sites,
         miller_preview,
         adsorbate_preview,
@@ -400,6 +422,7 @@ fn viewport_area(
         .on_resize(Action::ViewportSize);
 
     // Top-left structure summary badge with Unicode formula and compact periodic metadata.
+    let analysis = studio.analysis();
     let n_atoms = studio.structure.atoms.len();
     let frozen_n = studio.structure.frozen_count();
     let is_periodic = studio.structure.cell.is_some();
@@ -413,12 +436,10 @@ fn viewport_area(
             "{n_bonds} {}",
             if n_bonds == 1 { "bond" } else { "bonds" }
         ));
-        if n_atoms > 1 {
-            subtitle_parts.push(
-                studio
-                    .structure
-                    .detect_point_group(super::SYMMETRY_TOLERANCE_ANG),
-            );
+        if studio.dragging_snapshot.is_none()
+            && let Some(group) = &analysis.point_group
+        {
+            subtitle_parts.push(group.clone());
         }
     } else {
         if let Some(sg) = &studio.structure.space_group {
@@ -443,9 +464,7 @@ fn viewport_area(
         .align_y(Alignment::Center)
     } else {
         row![
-            text(studio.structure.formula_unicode())
-                .size(12.5)
-                .font(semibold()),
+            text(analysis.formula.clone()).size(12.5).font(semibold()),
             text(format!("· {}", subtitle_parts.join(" · ")))
                 .size(11.5)
                 .style(muted_text),
@@ -526,8 +545,10 @@ fn viewport_area(
         );
     }
 
-    let clashes = studio.structure.steric_clashes();
-    if let Some(&(ca, cb, _)) = clashes.first() {
+    let clashes = &analysis.clashes;
+    if studio.dragging_snapshot.is_none()
+        && let Some(&(ca, cb, _)) = clashes.first()
+    {
         let clash_lbl = if clashes.len() == 1 {
             "1 clash".to_owned()
         } else {
@@ -561,7 +582,7 @@ fn viewport_area(
     let mut hud_right_row = row![style_track, v_divider()]
         .spacing(2)
         .align_y(Alignment::Center);
-    if studio.structure.has_polyhedra() {
+    if !analysis.polyhedra.is_empty() {
         hud_right_row = hud_right_row.push(studio_hint(
             button(text("Poly").size(11).wrapping(text::Wrapping::None))
                 .padding([3, 6])
@@ -596,8 +617,7 @@ fn viewport_area(
             "Cycle atom labels (Off / Hetero / All / #Idx)",
             tooltip::Position::Bottom,
         ));
-    let has_hydrogens = studio.structure.atoms.iter().any(|a| a.element == "H");
-    if has_hydrogens {
+    if analysis.has_hydrogens {
         hud_right_row = hud_right_row.push(studio_hint(
             button(text("H").size(11).wrapping(text::Wrapping::None))
                 .padding([3, 6])
@@ -758,7 +778,7 @@ fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Eleme
                 Action::SmartSelect(SmartSelectKind::Ligand),
             ));
         }
-        if studio.structure.is_slab() {
+        if studio.analysis().is_slab {
             items = items.push(context_menu_item(
                 "Select slab layer",
                 false,
@@ -890,14 +910,15 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
         .into()
 }
 
-fn inspector_panel<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
-    let tabs = tab_row(
-        InspectorPage::ALL
-            .map(|page| (page.label(), studio.page == page, Action::SelectPage(page))),
-        12.0,
-        [6, 4],
-    )
-    .padding(3);
+fn inspector_panel<'a>(studio: &'a Studio, mlip: &'a MlipState, width: f32) -> Element<'a, Action> {
+    let tabs = inspector_tabs(InspectorPage::ALL.map(|page| {
+        (
+            format!("studio3d-tab-{page:?}"),
+            page.label(),
+            studio.page == page,
+            Action::SelectPage(page),
+        )
+    }));
 
     let body: Element<'_, Action> = match studio.page {
         InspectorPage::Build => build_page(studio),
@@ -907,33 +928,15 @@ fn inspector_panel<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, A
     };
 
     let content = column![
-        tabs,
-        scrollable(
-            container(body)
-                .padding(Padding {
-                    top: 2.0,
-                    right: 14.0,
-                    bottom: 8.0,
-                    left: 2.0,
-                })
-                .width(Length::Fill),
-        )
-        .id(INSPECTOR_SCROLL_ID)
-        .style(slim_scrollbar)
-        .height(Length::Fill),
-    ]
-    .spacing(10)
-    .height(Length::Fill);
+        container(tabs).padding([6., SEGMENT_MARGIN]),
+        scrollable(container(body).padding([8, 16]).width(Length::Fill))
+            .id(INSPECTOR_SCROLL_ID)
+            .height(Length::Fill),
+    ];
 
     container(content)
-        .width(384)
+        .width(width)
         .height(Length::Fill)
-        .padding(Padding {
-            top: 10.0,
-            right: 4.0,
-            bottom: 10.0,
-            left: 12.0,
-        })
         .style(panel)
         .into()
 }
@@ -1123,18 +1126,34 @@ fn segmented_pair<'a>(
     .into()
 }
 
-fn section_card<'a>(title: &'static str, content: Element<'a, Action>) -> Element<'a, Action> {
-    container(
-        column![
-            text(title).size(12).font(semibold()).style(muted_text),
-            content,
-        ]
-        .spacing(8),
-    )
-    .width(Length::Fill)
-    .padding(11)
-    .style(card_surface)
-    .into()
+fn section_card<'a>(
+    studio: &Studio,
+    title: &'static str,
+    content: Element<'a, Action>,
+) -> Element<'a, Action> {
+    section_card_lazy(studio, title, || content)
+}
+
+fn section_card_lazy<'a>(
+    studio: &Studio,
+    title: &'static str,
+    content: impl FnOnce() -> Element<'a, Action>,
+) -> Element<'a, Action> {
+    let expanded = !studio.collapsed_sections.contains(title);
+    let mut body = column![
+        disclosure(format!("studio3d-section-{title}"), title, expanded)
+            .padding(10)
+            .on_press(Action::ToggleSection(title))
+    ];
+    if expanded {
+        body = body.push(container(content()).padding(Padding {
+            top: 2.,
+            right: 10.,
+            bottom: 12.,
+            left: 10.,
+        }));
+    }
+    crate::app::inspector::card(body)
 }
 
 fn labeled_input<'a>(
@@ -1288,16 +1307,6 @@ fn stepper_capsule(theme: &Theme) -> container::Style {
         (Color::WHITE, Color::from_rgb8(212, 218, 225))
     };
     bordered_surface(background, border, 6.0)
-}
-
-fn card_surface(theme: &Theme) -> container::Style {
-    let dark = crate::appearance::is_dark(theme);
-    let (background, border) = if dark {
-        (Color::from_rgb8(26, 30, 36), Color::from_rgb8(46, 53, 62))
-    } else {
-        (Color::WHITE, Color::from_rgb8(224, 229, 235))
-    };
-    bordered_surface(background, border, 8.0)
 }
 
 fn notice_surface(theme: &Theme) -> container::Style {

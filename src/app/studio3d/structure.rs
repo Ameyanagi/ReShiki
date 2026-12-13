@@ -8,6 +8,7 @@ mod materials;
 mod presets;
 mod selection;
 
+pub(super) use fragments::FragmentPlan;
 use reshiki::document::{Document, Point as World};
 use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed};
 use reshiki::qcdata::Frame;
@@ -575,7 +576,6 @@ pub(super) struct RenderSceneOptions<'a> {
     pub look: models3d::Look,
     pub labels: models3d::Labels,
     pub perspective: f32,
-    pub turning: bool,
     pub canvas_theme: reshiki::canvas_theme::CanvasTheme,
     pub color_theme: reshiki::canvas_theme::ColorTheme,
 }
@@ -1909,11 +1909,9 @@ impl Structure {
             }
         }
 
-        let mut model = Model3d::new(&doc, placed, Vec::new(), ForceField::Mmff94s);
+        let mut model = Model3d::unfitted(placed, Vec::new(), ForceField::Mmff94s);
         if let Some(lattice) = active_cell {
-            // `with_cell` restores 1-based document atom IDs so `cell.crossing` and periodic
-            // copy bonds resolve to the exact right atoms.
-            model = model.with_cell(&doc, Some(lattice.to_cell(crossing)), Vec::new());
+            model.cell = Some(lattice.to_cell(crossing));
             model.repeat = opts.repeat.map(|r| r.clamp(1, 4));
             model.hide_cell_outline = !opts.show_cell;
         }
@@ -1935,7 +1933,6 @@ impl Structure {
         };
         model.perspective = opts.perspective.clamp(0.0, 0.45);
         model.copy_opacity = opts.copy_opacity.clamp(0.0, 1.0);
-        model.turning = opts.turning;
         model.size = 240.0;
         self.record_slab(&mut model);
         model.notes.push(format!("studio_name:{}", self.name));

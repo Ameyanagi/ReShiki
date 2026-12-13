@@ -322,16 +322,28 @@ impl App {
         tools.into()
     }
 
+    // The 3D inspector needs space for all three coordinate columns.
+    pub(super) fn studio_inspector_width(&self) -> f32 {
+        if self.inspector_open {
+            self.inspector_width().max(360.)
+        } else {
+            0.
+        }
+    }
+
     pub(super) fn workspace(&self) -> Element<'_, Message> {
         if let Some(studio_body) = self.studio3d_body() {
             // Keep file results above Studio's own bottom status bar.
-            let studio = iced::widget::Stack::with_children([studio_body]).extend(
-                self.file_feedback_view().map(|feedback| {
+            let studio = iced::widget::Stack::with_children([studio_body])
+                .extend(
+                    self.inspector_open
+                        .then(|| inspector_divider::handle(self.studio_inspector_width())),
+                )
+                .extend(self.file_feedback_view().map(|feedback| {
                     container(feedback)
                         .padding(iced::Padding::default().bottom(36))
                         .into()
-                }),
-            );
+                }));
             return column![self.command_bar(), studio]
                 .height(Length::Fill)
                 .into();
@@ -2430,23 +2442,16 @@ impl App {
         }
         let selected_tab = (!super::inspector_pages::is_page(self.inspector_tab))
             .then(|| self.inspector_parent_tab());
-        let mut tabs = row![];
-        for (label, tab) in INSPECTOR_TABS {
+        let tabs = inspector_tabs(INSPECTOR_TABS.map(|(label, tab)| {
             let selected = selected_tab == Some(tab)
                 || (tab == InspectorTab::Templates && selected_tab == Some(InspectorTab::Import));
-            tabs = tabs.push(
-                reshiki::accessibility::button(
-                    format!("inspector-tab-{tab:?}"),
-                    format!("{label} tab"),
-                    text(label).size(12).width(Length::Fill).center(),
-                )
-                .checked(selected)
-                .width(Length::FillPortion(segment_portion(label)))
-                .padding([4, 0])
-                .style(segment(selected))
-                .on_press(Message::Inspector(tab)),
-            );
-        }
+            (
+                format!("inspector-tab-{tab:?}"),
+                label,
+                selected,
+                Message::Inspector(tab),
+            )
+        }));
         // A GitHub drawing's History: a clock just after the track, next in
         // focus order.
         #[cfg(not(target_arch = "wasm32"))]
@@ -2474,15 +2479,9 @@ impl App {
             });
         #[cfg(target_arch = "wasm32")]
         let history: Option<Element<'_, Message>> = None;
-        let header = row![
-            container(tabs)
-                .padding(TRACK_INSET)
-                .width(Length::Fill)
-                .style(segment_track),
-            history
-        ]
-        .spacing(HISTORY_GAP)
-        .align_y(iced::Alignment::Center);
+        let header = row![tabs, history]
+            .spacing(HISTORY_GAP)
+            .align_y(iced::Alignment::Center);
         let mut pinned = None;
         let body = match self.inspector_tab {
             _ if self.tube_bend_active() => self.tube_bend_panel(),
@@ -3721,7 +3720,7 @@ const INSPECTOR_TABS: [(&str, InspectorTab); 4] = [
 const FINDINGS_HEIGHT: f32 = 360.;
 /// The tab track's distance from the panel's edges, and its rim around the
 /// segments.
-const SEGMENT_MARGIN: f32 = 4.;
+pub(super) const SEGMENT_MARGIN: f32 = 4.;
 const TRACK_INSET: f32 = 2.;
 /// A GitHub drawing's History clock after the track: a 14 px glyph in a
 /// 20 px button, 4 px from the track.
@@ -4150,11 +4149,34 @@ pub(super) fn accessible_command<'a>(
         .padding([7, 9])
         .style(crate::appearance::secondary)
 }
+pub(super) fn inspector_tabs<'a, M: Clone + 'static>(
+    tabs: impl IntoIterator<Item = (String, &'static str, bool, M)>,
+) -> container::Container<'a, M> {
+    container(row(tabs.into_iter().map(
+        |(id, label, selected, action)| {
+            reshiki::accessibility::button(
+                id,
+                format!("{label} tab"),
+                text(label).size(12).width(Length::Fill).center(),
+            )
+            .checked(selected)
+            .width(Length::FillPortion(segment_portion(label)))
+            .padding([4, 0])
+            .style(segment(selected))
+            .on_press(action)
+            .into()
+        },
+    )))
+    .padding(TRACK_INSET)
+    .width(Length::Fill)
+    .style(segment_track)
+}
+
 /// A fold's heading, with the state marker aligned to the panel's right edge.
-pub(super) fn disclosure_heading<'a>(
+pub(super) fn disclosure_heading<'a, M: Clone + 'static>(
     title: impl text::IntoFragment<'a>,
     expanded: bool,
-) -> iced::widget::Row<'a, Message> {
+) -> iced::widget::Row<'a, M> {
     row![
         text(title).size(13).width(Length::Fill),
         text(if expanded { "−" } else { "+" })
@@ -4164,12 +4186,12 @@ pub(super) fn disclosure_heading<'a>(
     .align_y(Alignment::Center)
 }
 
-pub(super) fn disclosure_control<'a>(
+pub(super) fn disclosure_control<'a, M: Clone + 'static>(
     id: impl Into<String>,
     name: impl Into<String>,
-    heading: impl Into<Element<'a, Message>>,
+    heading: impl Into<Element<'a, M>>,
     expanded: bool,
-) -> reshiki::accessibility::Button<'a, Message> {
+) -> reshiki::accessibility::Button<'a, M> {
     reshiki::accessibility::button(id, name, heading)
         .expanded(expanded)
         .padding([6, 8])
@@ -4177,11 +4199,11 @@ pub(super) fn disclosure_control<'a>(
         .style(control(false))
 }
 
-pub(super) fn disclosure<'a>(
+pub(super) fn disclosure<'a, M: Clone + 'static>(
     id: impl Into<String>,
     title: impl Into<std::borrow::Cow<'a, str>>,
     expanded: bool,
-) -> reshiki::accessibility::Button<'a, Message> {
+) -> reshiki::accessibility::Button<'a, M> {
     let title = title.into();
     disclosure_control(
         id,

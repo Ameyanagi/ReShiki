@@ -147,6 +147,7 @@ pub enum Action {
     TogglePolyhedra,
     ToggleLook,
     ToggleShowCell,
+    ToggleSection(&'static str),
     ToggleCanvasTheme,
     SetColorTheme(reshiki::canvas_theme::ColorTheme),
     TogglePerspective,
@@ -415,6 +416,8 @@ pub(super) struct Studio {
     adsorbate_height_input: String,
     adsorbate_tilt_input: String,
     show_adsorption_sites: bool,
+    view_cache: view::ViewCache,
+    collapsed_sections: std::collections::HashSet<&'static str>,
     surface_cache: surface::SurfaceCache,
     interface_top_preset: Preset,
     interface_gap_input: String,
@@ -573,6 +576,8 @@ impl Studio {
             adsorbate_height_input: "1.95".into(),
             adsorbate_tilt_input: "0".into(),
             show_adsorption_sites: false,
+            view_cache: view::ViewCache::default(),
+            collapsed_sections: Default::default(),
             surface_cache: surface::SurfaceCache::default(),
             interface_top_preset: Preset::TiO2Rutile,
             interface_gap_input: "2.6".into(),
@@ -925,7 +930,7 @@ impl App {
                 studio,
                 self.tab.doc.canvas_theme,
                 self.tab.doc.color_theme,
-                self.inspector_open,
+                self.studio_inspector_width(),
                 studio.origin.as_ref().is_some_and(|origin| {
                     origin.model.is_some() && self.studio_drawing_index(origin).is_some()
                 }),
@@ -1659,6 +1664,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 Look::Flat => "3D look: Flat (CYLview / journal)".into(),
                 Look::Glossy => "3D look: Glossy".into(),
             };
+        }
+        Action::ToggleSection(section) => {
+            if !studio.collapsed_sections.remove(section) {
+                studio.collapsed_sections.insert(section);
+            }
         }
         Action::ToggleShowCell => {
             studio.push_undo_view_setting();

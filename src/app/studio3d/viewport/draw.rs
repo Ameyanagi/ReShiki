@@ -29,6 +29,7 @@ impl Viewport<'_> {
         theme: &Theme,
         bounds: Rectangle,
     ) -> Vec<Geometry> {
+        let mut layers = Vec::new();
         let mut frame = Frame::new(renderer, bounds.size());
         let bg_rgb = self.canvas_theme.background();
         let bg = Color::from_rgb8(bg_rgb[0], bg_rgb[1], bg_rgb[2]);
@@ -42,23 +43,25 @@ impl Viewport<'_> {
         if let Some(projection) = self.projection(state, bounds, turning) {
             let scene = &projection.scene;
             let show_h = self.effective_show_hydrogens();
-            if self.show_polyhedra {
+            if !self.polyhedra.is_empty() {
                 draw_polyhedra(&mut frame, self, &projection);
             }
 
-            let draw_origin = projection.screen(scene.image_lo.x, scene.image_lo.y);
-            let image = if turning {
-                &scene.image_1x
+            if turning {
+                self.draw_motion(&mut frame, &projection, dark);
             } else {
-                &scene.image
-            };
-            image.draw_tiled(
-                &mut frame,
-                draw_origin,
-                projection.px_per_unit,
-                bounds,
-                self.canvas_theme,
-            );
+                scene.image.draw_tiled(
+                    &mut frame,
+                    projection.screen(scene.image_lo.x, scene.image_lo.y),
+                    projection.px_per_unit,
+                    bounds,
+                    self.canvas_theme,
+                );
+                // Canvas images are composited over paths within a layer.
+                // Keep placement previews and labels above the model.
+                layers.push(frame.into_geometry());
+                frame = Frame::new(renderer, bounds.size());
+            }
 
             // Live translucent Miller (hkl) cleavage plane preview over the bulk unit cell.
             if let Some(hkl) = self.miller_preview {
@@ -94,7 +97,7 @@ impl Viewport<'_> {
                 Color::from_rgb8(36, 112, 196)
             };
 
-            let overlay_symbols = self.overlay_symbols();
+            let overlay_symbols = turning || self.overlay_symbols();
             // Paint back to front, reusing these positions for sphere occlusion.
             let mut atoms: Vec<_> = self.visible_atoms(&projection).collect();
             atoms.sort_by(|a, b| a.depth.total_cmp(&b.depth));
@@ -118,7 +121,7 @@ impl Viewport<'_> {
                         &Path::circle(p, r + 2.8),
                         Stroke::default().with_color(accent).with_width(2.2),
                     );
-                } else if self.hover == Some(i) {
+                } else if !turning && self.hover == Some(i) {
                     frame.stroke(
                         &Path::circle(p, r + 2.6),
                         Stroke::default()
@@ -227,8 +230,22 @@ impl Viewport<'_> {
                 && let Some(cur) = state.cursor_pos
                 && matches!(self.tool, Tool::Atom | Tool::AddValence | Tool::Fragment)
             {
-                draw_placement_ghost(&mut frame, self, state, &projection, cur, accent, dark);
+                draw_placement_ghost(
+                    &mut frame,
+                    self,
+                    state,
+                    Some(&projection),
+                    cur,
+                    accent,
+                    dark,
+                );
             }
+        } else if self.tool == Tool::Fragment
+            && !self.suppress_placement_ghost
+            && state.drag.is_none()
+            && let Some(cur) = state.cursor_pos
+        {
+            draw_placement_ghost(&mut frame, self, state, None, cur, accent, dark);
         } else {
             // Blank 3D workspace prompt + origin placement hint.
             let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
@@ -310,8 +327,148 @@ impl Viewport<'_> {
             dark,
             self.active_cell(),
         );
-        vec![frame.into_geometry()]
+        layers.push(frame.into_geometry());
+        layers
     }
+
+    /// Paint the press-time topology directly into the canvas. Only projection
+    /// and depth order change during a drag. Release restores the shaded model.
+    fn draw_motion(&self, frame: &mut Frame, projection: &Projection, dark: bool) {
+        let geometry = &projection.scene.geometry;
+        let edge = if dark {
+            Color::from_rgb8(160, 172, 189)
+        } else {
+            Color::from_rgb8(64, 74, 90)
+        };
+        if self.show_cell
+            && let Some(cell) = self.active_cell()
+        {
+            for axis in [1, 2, 4] {
+                let corner = |bits: usize| {
+                    let frac = std::array::from_fn(|i| {
+                        if bits & (1 << i) == 0 {
+                            0.
+                        } else {
+                            f64::from(self.repeat.get(i).copied().unwrap_or(1))
+                        }
+                    });
+                    projection.project_world(cell.cartesian(frac)).0
+                };
+                for bits in (0..8).filter(|b| b & axis == 0) {
+                    frame.stroke(
+                        &Path::line(corner(bits), corner(bits | axis)),
+                        Stroke::default()
+                            .with_width(if bits == 0 { 1.6 } else { 1. })
+                            .with_color(Color { a: 0.55, ..edge }),
+                    );
+                }
+            }
+        }
+
+        let mut layers = Vec::with_capacity(geometry.sites.len() + 2 * geometry.bonds.len());
+        for (i, site) in geometry.sites.iter().enumerate() {
+            if site.visible
+                && let Some((_, _, z)) = projection.atom_screen(i)
+            {
+                layers.push((z, i, None));
+            }
+        }
+        for &(i, j) in &geometry.bonds {
+            if let (Some((_, _, a)), Some((_, _, b))) =
+                (projection.atom_screen(i), projection.atom_screen(j))
+            {
+                // Draw each half just behind its own ball. Sorting a whole
+                // stick by its midpoint makes it flash across the far ball
+                // when the endpoints pass through the same depth.
+                layers.push((a, i, Some(j)));
+                layers.push((b, j, Some(i)));
+            }
+        }
+        layers.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.2.is_none().cmp(&b.2.is_none()))
+        });
+        let opacity = |i| {
+            if i >= self.structure.atoms.len() {
+                self.copy_opacity
+            } else {
+                1.
+            }
+        };
+        let color = |i: usize| {
+            let [r, g, b] = geometry.sites.get(i).map_or([130; 3], |s| s.color);
+            Color::from_rgba8(r, g, b, opacity(i))
+        };
+        for (z, i, end) in layers {
+            let Some((p, r, _)) = projection.atom_screen(i) else {
+                continue;
+            };
+            if let Some(j) = end {
+                let Some((q, _, _)) = projection.atom_screen(j) else {
+                    continue;
+                };
+                let mid = p + (q - p) * 0.5;
+                let width = (2.
+                    * geometry.bond_radius
+                    * projection.pixels_per_angstrom(f64::from(z)) as f32)
+                    .max(1.6);
+                let stroke = Stroke::default()
+                    .with_width(width)
+                    .with_line_cap(LineCap::Round);
+                let path = Path::line(p, mid);
+                frame.stroke(&path, stroke.with_color(color(i)));
+                if width > 4. {
+                    frame.stroke(
+                        &path,
+                        stroke.with_width(width * 0.34).with_color(Color {
+                            a: 0.23 * opacity(i),
+                            ..Color::WHITE
+                        }),
+                    );
+                }
+            } else {
+                let r = if self.render_style == RenderStyle::Wireframe {
+                    2.
+                } else {
+                    r
+                };
+                let disc = Path::circle(p, r);
+                let c = color(i);
+                let shade = |light: f32, white: f32| {
+                    Color::from_rgba(
+                        c.r * light + white,
+                        c.g * light + white,
+                        c.b * light + white,
+                        c.a,
+                    )
+                };
+                let light = Vector::new(0.55, 0.83) * r;
+                let gloss = if self.look == reshiki::models3d::Look::Glossy {
+                    0.64
+                } else {
+                    0.36
+                };
+                frame.fill(
+                    &disc,
+                    canvas::gradient::Linear::new(p - light, p + light)
+                        .add_stop(0., shade(0.85, 0.12))
+                        .add_stop(0.24, shade(1. - gloss, gloss))
+                        .add_stop(0.55, c)
+                        .add_stop(1., shade(0.58, 0.)),
+                );
+                frame.stroke(
+                    &disc,
+                    Stroke::default()
+                        .with_color(Color {
+                            a: 0.75 * opacity(i),
+                            ..edge
+                        })
+                        .with_width(1.),
+                );
+            }
+        }
+    }
+
     fn draw_pick_order(
         &self,
         frame: &mut Frame,
@@ -586,14 +743,110 @@ fn draw_placement_ghost(
     frame: &mut Frame,
     vp: &Viewport<'_>,
     state: &ViewportState,
-    projection: &Projection,
+    projection: Option<&Projection>,
     cursor: Point,
     accent: Color,
     dark: bool,
 ) {
     let dashed = dashed_stroke(Color { a: 0.82, ..accent }, 1.5, &[4.0, 3.0]);
+    let alt = state.modifiers.alt();
+    if vp.tool == Tool::Fragment {
+        // Recheck the hit against the current projection, even if an orbit,
+        // zoom or edit moved the atoms without a cursor event.
+        let hit = projection
+            .filter(|_| !alt)
+            .and_then(|p| vp.pick_projected_atom(p, cursor));
+        let placement = projection
+            .filter(|_| hit.is_none())
+            .map(|p| vp.compute_empty_placement(state, p, cursor, alt))
+            .unwrap_or_default();
+        let anchor = hit.or(placement.snap_anchor);
+        let label = vp.active_fragment.label();
+        let mut top = cursor.y;
+        let mut bottom = cursor.y;
+        let tag = match vp.fragment_preview(state, anchor) {
+            Err(reason) => format!("{reason} · Alt to place freely"),
+            Ok(plan) => {
+                let project = |pos| {
+                    if let Some(projection) = projection {
+                        let xyz = if anchor.is_some() {
+                            pos
+                        } else {
+                            add3(placement.world, pos)
+                        };
+                        projection.project_world(xyz).0
+                    } else {
+                        // The first fragment establishes the origin.
+                        let [x, y, _] = vp.camera.rotate_vec(pos);
+                        let scale = 68. * vp.camera.zoom;
+                        cursor + Vector::new(x as f32 * scale, -y as f32 * scale)
+                    }
+                };
+                let points: Vec<_> = plan.atoms.iter().map(|&(_, xyz)| project(xyz)).collect();
+                for &point in plan.contacts.iter().filter_map(|&site| points.get(site)) {
+                    frame.stroke(&Path::line(project(plan.parent_pos), point), dashed);
+                }
+                let stroke = Stroke::default()
+                    .with_color(Color { a: 0.78, ..accent })
+                    .with_width(1.8);
+                for &(i, j, order) in &plan.bonds {
+                    let (Some(&a), Some(&b)) = (points.get(i), points.get(j)) else {
+                        continue;
+                    };
+                    let delta = b - a;
+                    let normal = Vector::new(-delta.y, delta.x) * (3.3 / a.distance(b).max(1.));
+                    let count = if matches!(order, 2 | 3) { order } else { 1 };
+                    for n in 0..count {
+                        let offset = normal * (f32::from(n) - f32::from(count - 1) * 0.5);
+                        frame.stroke(&Path::line(a + offset, b + offset), stroke);
+                    }
+                }
+                for (&(sym, _), point) in plan.atoms.iter().zip(points) {
+                    top = top.min(point.y);
+                    bottom = bottom.max(point.y);
+                    let [r, g, b] = vp.color_theme.element_color(sym, vp.canvas_theme);
+                    let circle = Path::circle(point, if sym == "H" { 4. } else { 7. });
+                    frame.fill(&circle, Color::from_rgba8(r, g, b, 0.68));
+                    frame.stroke(&circle, stroke);
+                }
+                if let Some(i) = anchor
+                    && let Some(atom) = vp.structure.atoms.get(i)
+                {
+                    let element = &atom.element;
+                    if plan.replace.is_some() {
+                        format!("Replace H #{} with {label} · Alt for free placement", i + 1)
+                    } else {
+                        format!(
+                            "Attach {label} to {element} #{} · Alt for free placement",
+                            i + 1
+                        )
+                    }
+                } else if projection.is_none() {
+                    format!("Place {label} at origin · Drag to rotate")
+                } else {
+                    let depth = vp.placement_depth(state);
+                    let plane = if vp.selection.is_empty() {
+                        "center"
+                    } else {
+                        "selection"
+                    };
+                    format!("Free {label} · {plane} {depth:+.2} Å · Alt+scroll for depth")
+                }
+            }
+        };
+        let x = (cursor.x - ghost_tag_width(&tag) * 0.5)
+            .clamp(5., (frame.width() - ghost_tag_width(&tag) - 5.).max(5.));
+        let y = if top >= 45. {
+            top - 27.
+        } else {
+            (bottom + 27.).min(frame.height() - 15.)
+        };
+        draw_ghost_tag(frame, Point::new(x, y), &tag, dark);
+        return;
+    }
+    let Some(projection) = projection else { return };
 
-    if let Some(hover_idx) = vp.hover
+    if let Some(hover_idx) = vp.pick_projected_atom(projection, cursor)
         && let Some(atom) = vp.structure.atoms.get(hover_idx)
         && let Some(atom_xyz) = vp.atom_xyz(hover_idx)
         && let Some((a_scr, a_r, _)) = projection.atom_screen(hover_idx)
@@ -657,31 +910,14 @@ fn draw_placement_ghost(
                     format!("Attach {preview} ({len:.2} Å) · Alt-click: replace")
                 }
             }
-            Tool::Fragment => {
-                if let Some(reason) = vp
-                    .structure
-                    .fragment_attachment_error(hover_idx, vp.active_fragment)
-                {
-                    reason.to_owned()
-                } else if element == "H" {
-                    format!("Replace H #{number} → {}", vp.active_fragment.label())
-                } else {
-                    let len = vp.active_fragment.attachment_offset(element);
-                    draw_attachment(frame, len, 7.5, 0.22);
-                    format!(
-                        "Attach {} to {element} #{number}",
-                        vp.active_fragment.label()
-                    )
-                }
-            }
             _ => return,
         };
         draw_ghost_tag(frame, tag_pos, &tag, dark);
         return;
     }
 
-    if matches!(vp.tool, Tool::Atom | Tool::Fragment) {
-        let placement = vp.compute_empty_placement(projection, cursor);
+    if vp.tool == Tool::Atom {
+        let placement = vp.compute_empty_placement(state, projection, cursor, alt);
         let (p_scr, _) = projection.project_world(placement.world);
         let (a_scr, _) = projection.project_world(placement.anchor_world);
 
@@ -731,13 +967,9 @@ fn draw_placement_ghost(
                 .with_width(1.0),
         );
 
-        let frag_label = match vp.tool {
-            Tool::Atom => vp
-                .active_geometry
-                .fragment_preview(vp.active_element, placement.snap_anchor.is_some()),
-            Tool::Fragment => vp.active_fragment.label().to_owned(),
-            _ => String::new(),
-        };
+        let frag_label = vp
+            .active_geometry
+            .fragment_preview(vp.active_element, placement.snap_anchor.is_some());
         let dist = len3(sub3(placement.world, placement.anchor_world));
         let tag = if let Some(snap_idx) = placement.snap_anchor
             && let Some(sa) = vp.structure.atoms.get(snap_idx)
@@ -753,8 +985,8 @@ fn draw_placement_ghost(
             }
         } else {
             format!(
-                "Place {frag_label} · ({:.1}, {:.1}, {:.1}) Å",
-                placement.world[0], placement.world[1], placement.world[2]
+                "Free {frag_label} · Depth {:+.2} Å · Alt+scroll to adjust",
+                vp.placement_depth(state)
             )
         };
         draw_ghost_tag(
@@ -869,26 +1101,9 @@ fn draw_halo_label(frame: &mut Frame, p: Point, text: &str, font_size: f32, dark
 }
 
 fn draw_polyhedra(frame: &mut Frame, vp: &Viewport<'_>, projection: &Projection) {
-    let polys = if vp.preview_coords.is_some() || vp.preview_cell.is_some() {
-        let mut temp = vp.structure.clone();
-        if let Some(coords) = vp.preview_coords {
-            for (atom, &xyz) in temp.atoms.iter_mut().zip(coords) {
-                atom.xyz = xyz;
-            }
-        }
-        if let Some(cell) = vp.preview_cell {
-            temp.cell = Some(cell);
-        }
-        temp.coordination_polyhedra()
-    } else {
-        vp.structure.coordination_polyhedra()
-    };
-    if polys.is_empty() {
-        return;
-    }
     let dark = vp.canvas_theme.is_dark();
     let mut faces: Vec<(f32, [Point; 3], Color, Color)> = Vec::new();
-    for poly in &polys {
+    for poly in vp.polyhedra.iter() {
         let base_rgb = vp
             .color_theme
             .element_color(&poly.center_element, vp.canvas_theme);
@@ -990,15 +1205,18 @@ fn draw_backdrop_dots(frame: &mut Frame, size: Size, dark: bool) {
     } else {
         Color::from_rgba8(15, 23, 42, 0.055)
     };
-    let mut y = step * 0.5;
-    while y < size.height {
-        let mut x = step * 0.5;
-        while x < size.width {
-            frame.fill(&Path::circle(Point::new(x, y), 0.85), color);
-            x += step;
+    let dots = Path::new(|builder| {
+        let mut y = step * 0.5;
+        while y < size.height {
+            let mut x = step * 0.5;
+            while x < size.width {
+                builder.rectangle(Point::new(x - 0.75, y - 0.75), Size::new(1.5, 1.5));
+                x += step;
+            }
+            y += step;
         }
-        y += step;
-    }
+    });
+    frame.fill(&dots, color);
 }
 
 fn draw_axes_triad(
@@ -1126,12 +1344,12 @@ fn draw_miller_plane_preview(
 }
 
 fn draw_steric_clashes(frame: &mut Frame, vp: &Viewport<'_>, projection: &Projection) {
-    let clashes = vp.structure.steric_clashes();
+    let clashes = &vp.clashes;
     if clashes.is_empty() {
         return;
     }
     let warn = Color::from_rgba(0.88, 0.22, 0.22, 0.80);
-    for (i, j, _) in clashes.into_iter().take(16) {
+    for (i, j, _) in clashes.iter().copied().take(16) {
         if let (Some((pa, ra, _)), Some((pb, rb, _))) =
             (projection.atom_screen(i), projection.atom_screen(j))
         {

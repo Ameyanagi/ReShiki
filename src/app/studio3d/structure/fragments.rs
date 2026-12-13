@@ -51,6 +51,19 @@ impl FragmentKind {
     }
 }
 
+/// Unwrapped geometry shared by the placement preview and the final edit.
+/// A free template is relative to the cursor. Attached sites are absolute.
+pub(in super::super) struct FragmentPlan {
+    pub atoms: Vec<(&'static str, [f64; 3])>,
+    pub bonds: Vec<(usize, usize, u8)>,
+    pub contacts: &'static [usize],
+    pub parent_pos: [f64; 3],
+    pub center: [f64; 3],
+    parent_idx: Option<usize>,
+    parent_image: [i8; 3],
+    pub replace: Option<usize>,
+}
+
 impl Structure {
     pub(in super::super) fn fragment_attachment_error(
         &self,
@@ -541,16 +554,15 @@ impl Structure {
         self.attach_fragment_at(anchor_idx, [0.0, 0.0, 0.0], kind).0
     }
 
-    pub(in super::super) fn attach_fragment_at(
-        &mut self,
+    pub(in super::super) fn fragment_plan(
+        &self,
         anchor_idx: Option<usize>,
-        free_pos: [f64; 3],
         kind: FragmentKind,
-    ) -> (usize, bool) {
-        self.display_formula = None;
+    ) -> FragmentPlan {
         let mut parent_image = [0; 3];
+        let mut replace = None;
         let (parent_idx, base_pos, dir) = if let Some(idx) = anchor_idx
-            && let Some(anchor) = self.atoms.get(idx).cloned()
+            && let Some(anchor) = self.atoms.get(idx)
         {
             if anchor.element == "H"
                 && let [nb] = self.bonded_neighbors(idx).as_slice()
@@ -559,15 +571,14 @@ impl Structure {
                 parent_image = nb.image;
                 let parent_pos = add3(anchor.xyz, nb.delta);
                 let unit = scale3(nb.delta, -1. / len3(nb.delta).max(1e-6));
-                self.delete_atoms(&[idx]);
-                let new_parent = if parent > idx { parent - 1 } else { parent };
-                (Some(new_parent), parent_pos, unit)
+                replace = Some(idx);
+                (Some(parent), parent_pos, unit)
             } else {
                 let dir = self.best_open_valence_dir(idx);
                 (Some(idx), anchor.xyz, dir)
             }
         } else {
-            (None, free_pos, [1.0, 0.0, 0.0])
+            (None, [0.; 3], [1.0, 0.0, 0.0])
         };
 
         let ref_v = if dir[2].abs() < 0.85 {
@@ -596,9 +607,9 @@ impl Structure {
             0.0
         };
 
-        type LocalAtoms<'a> = Vec<(&'a str, [f64; 3])>;
+        type LocalAtoms = Vec<(&'static str, [f64; 3])>;
         type LocalBonds = Vec<(usize, usize, u8)>;
-        let (local_atoms, local_bonds): (LocalAtoms<'_>, LocalBonds) = match kind {
+        let (mut atoms, mut bonds): (LocalAtoms, LocalBonds) = match kind {
             FragmentKind::Methyl => (
                 vec![
                     ("C", [bond_len, 0.0, 0.0]),
@@ -982,54 +993,7 @@ impl Structure {
             }
         };
 
-        let base_idx = self.atoms.len();
-        for (sym, loc) in local_atoms {
-            self.add_atom(sym, to_world(loc), None);
-        }
-        // Sites are built together in one unwrapped coordinate frame.
-        for (a, b, order) in local_bonds {
-            self.bonds
-                .push(Bond3::normalized(base_idx + a, base_idx + b, order));
-        }
-        if kind == FragmentKind::Nitro
-            && let [n, _, o] = self.atoms.get_mut(base_idx..).unwrap_or_default()
-        {
-            n.charge = 1;
-            o.charge = -1;
-        }
-        if let Some(parent) = parent_idx {
-            // A replacement stays in the selected H's image. Only the links
-            // back to the parent can cross a cell boundary.
-            let mut connect = |site, order| {
-                let (a, b, image) = if order == reshiki::bonds::DATIVE {
-                    (site, parent, parent_image)
-                } else {
-                    (parent, site, parent_image.map(|n| -n))
-                };
-                if image != [0; 3] {
-                    self.crossings
-                        .get_or_insert_default()
-                        .push(ImageBond { a, b, image, order });
-                } else {
-                    self.bonds.push(Bond3::normalized(a, b, order));
-                }
-            };
-            match kind {
-                FragmentKind::Cp => {
-                    for c in base_idx..base_idx + 5 {
-                        connect(c, 1);
-                    }
-                }
-                FragmentKind::Bipy => {
-                    for donor in [base_idx, base_idx + 6] {
-                        connect(donor, reshiki::bonds::DATIVE);
-                    }
-                }
-                _ => connect(base_idx, 1),
-            }
-        }
-        // When placed freely in empty space (no parent atom), cap the attachment valence with H
-        // so the user gets a complete neutral molecule.
+        // Cap the open attachment site of a free substituent with hydrogen.
         if parent_idx.is_none()
             && !matches!(
                 kind,
@@ -1040,11 +1004,82 @@ impl Structure {
                     | FragmentKind::PMe3
                     | FragmentKind::Bipy
             )
-            && let Some(root) = self.atoms.get(base_idx).cloned()
+            && let Some(&(root, _)) = atoms.first()
         {
-            let h_len = Self::ideal_attach_distance(&root.element, "H", 1);
-            let cap_pos = add3(root.xyz, scale3(dir, -h_len));
-            self.add_atom("H", cap_pos, Some(base_idx));
+            let h_len = Self::ideal_attach_distance(root, "H", 1);
+            bonds.push((0, atoms.len(), 1));
+            atoms.push(("H", [-h_len, 0., 0.]));
+        }
+        for (_, pos) in &mut atoms {
+            *pos = to_world(*pos);
+        }
+        FragmentPlan {
+            atoms,
+            bonds,
+            contacts: match kind {
+                _ if parent_idx.is_none() => &[],
+                FragmentKind::Cp => &[0, 1, 2, 3, 4],
+                FragmentKind::Bipy => &[0, 6],
+                _ => &[0],
+            },
+            parent_pos: base_pos,
+            center: to_world([bond_len, 0., 0.]),
+            parent_idx,
+            parent_image,
+            replace,
+        }
+    }
+
+    pub(in super::super) fn attach_fragment_at(
+        &mut self,
+        anchor_idx: Option<usize>,
+        free_pos: [f64; 3],
+        kind: FragmentKind,
+    ) -> (usize, bool) {
+        let plan = self.fragment_plan(anchor_idx, kind);
+        let mut parent_idx = plan.parent_idx;
+        if let Some(idx) = plan.replace {
+            self.delete_atoms(&[idx]);
+            parent_idx = parent_idx.map(|i| if i > idx { i - 1 } else { i });
+        }
+        let base_idx = self.atoms.len();
+        for (sym, pos) in plan.atoms {
+            let xyz = if parent_idx.is_some() {
+                pos
+            } else {
+                add3(free_pos, pos)
+            };
+            self.add_atom(sym, xyz, None);
+        }
+        // Sites are built together in one unwrapped coordinate frame.
+        for (a, b, order) in plan.bonds {
+            self.bonds
+                .push(Bond3::normalized(base_idx + a, base_idx + b, order));
+        }
+        if kind == FragmentKind::Nitro
+            && let [n, _, o, ..] = self.atoms.get_mut(base_idx..).unwrap_or_default()
+        {
+            n.charge = 1;
+            o.charge = -1;
+        }
+        if let Some(parent) = parent_idx {
+            // A replacement stays in the selected H's image. Only the links
+            // back to the parent can cross a cell boundary.
+            for &offset in plan.contacts {
+                let site = base_idx + offset;
+                let (a, b, image, order) = if kind == FragmentKind::Bipy {
+                    (site, parent, plan.parent_image, reshiki::bonds::DATIVE)
+                } else {
+                    (parent, site, plan.parent_image.map(|n| -n), 1)
+                };
+                if image != [0; 3] {
+                    self.crossings
+                        .get_or_insert_default()
+                        .push(ImageBond { a, b, image, order });
+                } else {
+                    self.bonds.push(Bond3::normalized(a, b, order));
+                }
+            }
         }
         let mut overlap = false;
         if let Some(parent) = parent_idx

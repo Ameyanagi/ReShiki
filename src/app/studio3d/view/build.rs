@@ -1,6 +1,6 @@
 //! Build inspector for fragments, selections, internal coordinates and atom editing.
 use super::super::structure::{
-    Atom3, CoordMoveMode, ElementGeometry, FragmentCategory, FragmentKind, SmartSelectKind,
+    CoordMoveMode, ElementGeometry, FragmentCategory, FragmentKind, SmartSelectKind,
 };
 use super::super::viewport::Tool;
 use super::super::{Action, BuildPalette, Studio};
@@ -8,8 +8,8 @@ use super::super::{Action, BuildPalette, Studio};
 use super::run_scan_button;
 use super::{
     blue_pill_surface, destructive_button, full_button, labeled_input, neutral_pill_surface,
-    notice_surface, section_card, segmented_pair, segmented_pair_fill, semibold, stepper_capsule,
-    studio_hint, toggle_button,
+    notice_surface, section_card, section_card_lazy, segmented_pair, segmented_pair_fill, semibold,
+    stepper_capsule, studio_hint, toggle_button,
 };
 use crate::app::workspace::{control, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
@@ -150,13 +150,17 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 );
             }
             build_card = build_card.push(
-                text(studio.active_fragment.placement_hint())
-                    .size(10.5)
-                    .style(muted_text),
+                text(format!(
+                    "{} Alt-click to place freely. Alt + scroll adjusts depth.",
+                    studio.active_fragment.placement_hint()
+                ))
+                .size(10.5)
+                .style(muted_text),
             );
         }
     }
-    let mut build_fragment_section = Some(section_card("Build Fragment", build_card.into()));
+    let mut build_fragment_section =
+        Some(section_card(studio, "Build Fragment", build_card.into()));
     let prioritize_coord_editor = studio.selection.len() >= 2 || studio.tool == Tool::Measure;
     if !prioritize_coord_editor && let Some(sec) = build_fragment_section.take() {
         col = col.push(sec);
@@ -690,7 +694,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(4),
         ]
         .spacing(4);
-        if studio.structure.is_slab() {
+        if studio.analysis().is_slab {
             smart_block = smart_block.push(
                 row![
                     smart_btn(SmartSelectKind::Layer),
@@ -748,21 +752,19 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     } else {
         "Selection"
     };
-    col = col.push(section_card(sel_title, sel_col.into()));
+    col = col.push(section_card(studio, sel_title, sel_col.into()));
     if let Some(sec) = build_fragment_section.take() {
         col = col.push(sec);
     }
 
     // 2. Uniform 3×2 Structure Actions grid (inapplicable actions cleanly disabled on empty/periodic).
     let has_atoms = !studio.structure.atoms.is_empty();
-    let can_sym = studio.structure.cell.is_none() && studio.structure.atoms.len() > 1;
-    let sym_label = if can_sym {
-        format!(
-            "Symmetrize ({})",
-            studio
-                .structure
-                .detect_point_group(super::super::SYMMETRY_TOLERANCE_ANG)
-        )
+    let analysis = studio.analysis();
+    let can_sym = analysis.point_group.is_some();
+    let sym_label = if studio.dragging_snapshot.is_none()
+        && let Some(group) = &analysis.point_group
+    {
+        format!("Symmetrize ({group})")
     } else {
         "Symmetrize".into()
     };
@@ -806,11 +808,20 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     ]
     .spacing(5);
     col = col.push(section_card(
+        studio,
         "Structure Actions",
         column![row1, row2].spacing(5).into(),
     ));
 
-    // 4. Inline Atoms Table inside the single inspector scroll container.
+    if has_atoms {
+        col = col.push(section_card_lazy(studio, "Atoms Table", || {
+            atom_table(studio)
+        }));
+    }
+    col.into()
+}
+
+fn atom_table(studio: &Studio) -> Element<'_, Action> {
     let has_cell = studio.structure.cell.is_some();
     let frac_mode = studio.atom_table_fractional && has_cell;
     let mut table_controls = row![
@@ -836,7 +847,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     } else {
         ("X (Å)", "Y (Å)", "Z (Å)")
     };
-    let element_width = if studio.structure.atoms.iter().any(|a| a.isotope.is_some()) {
+    let element_width = if studio.analysis().has_isotopes {
         36
     } else {
         26
@@ -852,28 +863,21 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     .spacing(4);
 
     let filter = studio.atom_filter.trim().to_ascii_lowercase();
-    let matching: Vec<(usize, &Atom3)> = studio
-        .structure
-        .atoms
-        .iter()
-        .enumerate()
-        .filter(|(idx, atom)| {
-            if filter.is_empty() {
-                return true;
-            }
-            let idx_str = (idx + 1).to_string();
-            atom.element.to_ascii_lowercase().contains(&filter) || idx_str.contains(&filter)
-        })
-        .collect();
-    let total_matching = matching.len();
+    let atoms = &studio.structure.atoms;
     let limit = if studio.show_all_atoms || !filter.is_empty() {
-        total_matching
+        atoms.len()
     } else {
-        8.min(total_matching)
+        8
     };
 
     let mut rows = column![].spacing(2);
-    for &(idx, atom) in matching.iter().take(limit) {
+    for (idx, atom) in atoms.iter().enumerate().take(limit) {
+        if !filter.is_empty()
+            && !atom.element.to_ascii_lowercase().contains(&filter)
+            && !(idx + 1).to_string().contains(&filter)
+        {
+            continue;
+        }
         let coords = if frac_mode
             && let Some(cell) = &studio.structure.cell
             && let Some(f) = cell.fractional(atom.xyz)
@@ -925,13 +929,13 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     }
 
     let mut atom_card = column![table_controls, table_header, rows].spacing(6);
-    if filter.is_empty() && total_matching > 8 {
+    if filter.is_empty() && atoms.len() > 8 {
         atom_card = atom_card.push(
             full_button(
                 if studio.show_all_atoms {
                     "Show fewer atoms".to_owned()
                 } else {
-                    format!("Show all {total_matching} atoms")
+                    format!("Show all {} atoms", atoms.len())
                 },
                 11.5,
                 [5, 8],
@@ -940,11 +944,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             .on_press(Action::ToggleShowAllAtoms),
         );
     }
-    if !studio.structure.atoms.is_empty() {
-        col = col.push(section_card("Atoms Table", atom_card.into()));
-    }
-
-    col.into()
+    atom_card.into()
 }
 
 fn coord_header<'a>(title: iced::widget::Text<'a>, value: String) -> iced::widget::Row<'a, Action> {

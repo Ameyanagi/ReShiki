@@ -376,7 +376,7 @@ pub(super) fn compute_page<'a>(
             ));
         }
     }
-    col = col.push(section_card("Potential & Task", engine_card.into()));
+    col = col.push(section_card(studio, "Potential & Task", engine_card.into()));
 
     if let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
@@ -722,7 +722,7 @@ pub(super) fn compute_page<'a>(
             );
         }
 
-        col = col.push(section_card("Calculation Results", res_col.into()));
+        col = col.push(section_card(studio, "Calculation Results", res_col.into()));
     }
 
     if cfg.family == BackendFamily::Mlip && !cfg.mlip_model.is_native_mlip() {
@@ -789,7 +789,7 @@ pub(super) fn compute_page<'a>(
                 .style(code_surface),
             );
         }
-        col = col.push(section_card("MLIP Worker Protocol", proto.into()));
+        col = col.push(section_card(studio, "MLIP Worker Protocol", proto.into()));
     }
 
     col.into()

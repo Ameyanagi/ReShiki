@@ -4,7 +4,7 @@ use super::super::input::{InputFormat, generate_files, vasp_potcar_order};
 use super::super::{Action, InputField, Studio};
 use super::{
     code_surface, full_button, labeled_input, labeled_input_with_hint, notice_surface,
-    section_card, segmented_pair_fill, slim_scrollbar, tab_row,
+    section_card, section_card_lazy, segmented_pair_fill, slim_scrollbar, tab_row,
 };
 use crate::app::workspace::{error_text, muted_text};
 use crate::appearance::{primary, secondary};
@@ -196,8 +196,16 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
             .style(muted_text),
         );
     }
-    col = col.push(section_card("Calculation Input", cfg_col.into()));
+    col = col.push(section_card(studio, "Calculation Input", cfg_col.into()));
 
+    col.push(section_card_lazy(studio, "Preview & Export", || {
+        preview(studio)
+    }))
+    .into()
+}
+
+fn preview(studio: &Studio) -> Element<'_, Action> {
+    let inp = &studio.input;
     match generate_files(&studio.structure, inp, &studio.compute) {
         Ok(files) => {
             let active_idx = inp.active_file.min(files.len().saturating_sub(1));
@@ -254,7 +262,7 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
 
                 if inp.format == InputFormat::Vasp {
                     let order = vasp_potcar_order(&studio.structure);
-                    let slab_note = if studio.structure.is_slab() {
+                    let slab_note = if studio.analysis().is_slab {
                         " · Slab k_c = 1"
                     } else {
                         ""
@@ -288,15 +296,8 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
                 }
                 prev_col = prev_col.push(btn_row);
             }
-            col = col.push(section_card("Preview & Export", prev_col.into()));
+            prev_col.into()
         }
-        Err(err) => {
-            col = col.push(section_card(
-                "Preview & Export",
-                text(err).size(11.5).style(error_text).into(),
-            ));
-        }
+        Err(err) => text(err).size(11.5).style(error_text).into(),
     }
-
-    col.into()
 }

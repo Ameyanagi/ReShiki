@@ -760,8 +760,17 @@ impl Model3d {
         hydrogens: Vec<Hydrogen>,
         force_field: ForceField,
     ) -> Self {
+        let mut model = Self::unfitted(atoms, hydrogens, force_field);
+        model.freeze_generated(doc);
+        model.fit(doc);
+        model
+    }
+
+    /// Live geometry in document atom order for an editor supplying its own
+    /// camera and size. Skip drawing layout and the initial orientation search.
+    pub fn unfitted(atoms: Vec<Placed>, hydrogens: Vec<Hydrogen>, force_field: ForceField) -> Self {
         let linked_atoms = atoms.iter().map(|a| a.id).collect();
-        let mut model = Self {
+        Self {
             display: Display::TwoD,
             atoms,
             hydrogens,
@@ -806,10 +815,7 @@ impl Model3d {
             turning: false,
             hide_cell_outline: false,
             overlay: vec![],
-        };
-        model.freeze_generated(doc);
-        model.fit(doc);
-        model
+        }
     }
 
     /// This model of the atoms read from a crystal or XYZ file, in `cell`
@@ -1601,6 +1607,67 @@ impl View<'_> {
         };
         self.reach * self.scale * spread + dot
     }
+}
+
+/// Rotation-independent layout for interactive editors. The original atoms
+/// come first, followed by any display-only periodic copies. Distances are Å.
+pub struct InteractionGeometry {
+    pub bounds: (Point, Point),
+    pub center: [f32; 3],
+    pub reach: f32,
+    pub scale: f32,
+    pub sites: Vec<InteractionSite>,
+    pub bonds: Vec<(usize, usize)>,
+    pub bond_radius: f32,
+}
+
+pub struct InteractionSite {
+    pub source: usize,
+    pub offset: [f32; 3],
+    pub radius: f32,
+    pub color: [u8; 3],
+    pub visible: bool,
+}
+
+/// Reuse the renderer's visibility, bond topology and framing during a drag.
+/// An editor only needs to supply the current coordinates and camera.
+pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<InteractionGeometry> {
+    let view = View::new(doc, model)?;
+    let mut sites: Vec<_> = view
+        .symbols
+        .iter()
+        .zip(&view.shown)
+        .enumerate()
+        .map(|(source, (symbol, &visible))| InteractionSite {
+            source,
+            offset: [0.; 3],
+            radius: view.style.atom_radius(symbol),
+            color: element_color(doc, symbol),
+            visible,
+        })
+        .collect();
+    if let Some(cell) = &model.cell {
+        let index: HashMap<_, _> = model
+            .atoms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id, i))
+            .collect();
+        for ((id, image), i) in &view.copies {
+            let site = sites.get_mut(*i)?;
+            site.source = *index.get(id)?;
+            site.offset = cell.at(image.map(|v| v as f32));
+        }
+    }
+    Some(InteractionGeometry {
+        bounds: view.bounds(),
+        center: view.center,
+        reach: view.reach,
+        scale: view.scale,
+        sites,
+        bonds: view.bonds,
+        bond_radius: view.style.bond_radius(),
+    })
 }
 
 /// Each atom's place in the model's view as it is turned now, in ångström

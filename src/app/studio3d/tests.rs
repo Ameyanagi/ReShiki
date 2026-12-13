@@ -715,7 +715,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         &studio,
         reshiki::canvas_theme::CanvasTheme::Light,
         reshiki::canvas_theme::ColorTheme::default(),
-        true,
+        384.,
         false,
         &mlip,
     );
@@ -1031,7 +1031,6 @@ fn native_models3d_scene_renders_molecules_and_periodic_crystals_with_crossings(
             look: reshiki::models3d::Look::Flat,
             labels: reshiki::models3d::Labels::Heteroatoms,
             perspective: 0.14,
-            turning: false,
             canvas_theme: reshiki::canvas_theme::CanvasTheme::Light,
             color_theme: reshiki::canvas_theme::ColorTheme::default(),
         };
@@ -1043,7 +1042,7 @@ fn native_models3d_scene_renders_molecules_and_periodic_crystals_with_crossings(
                 !cell.crossing.is_empty(),
                 "{preset:?} must populate periodic crossing bonds for native renderer"
             );
-            // Every crossing endpoint must match an actual model atom ID (1-based via with_cell).
+            // Every crossing endpoint must match a document atom in the model.
             let model_ids: std::collections::HashSet<u64> =
                 model.atoms.iter().map(|a| a.id).collect();
             for c in &cell.crossing {

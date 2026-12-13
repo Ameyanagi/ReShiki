@@ -568,6 +568,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::TogglePolyhedra
                 | Action::ToggleLook
                 | Action::ToggleShowCell
+                | Action::ToggleSection(_)
                 | Action::ToggleCanvasTheme
                 | Action::SetColorTheme(..)
                 | Action::TogglePerspective

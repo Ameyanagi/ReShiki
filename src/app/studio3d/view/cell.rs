@@ -14,7 +14,8 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
     let mut col = column![].spacing(10);
 
     if let Some(cell) = &studio.structure.cell {
-        let density = if studio.structure.is_slab() {
+        let is_slab = studio.analysis().is_slab;
+        let density = if is_slab {
             "— (slab)".into()
         } else {
             studio
@@ -88,7 +89,11 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             stat_strip,
         ]
         .spacing(8);
-        col = col.push(section_card("Unit Cell Lattice", lattice_card.into()));
+        col = col.push(section_card(
+            studio,
+            "Unit Cell Lattice",
+            lattice_card.into(),
+        ));
 
         let rep = studio.repeat;
         let factor = usize::from(rep[0]) * usize::from(rep[1]) * usize::from(rep[2]);
@@ -130,10 +135,13 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(6),
         ]
         .spacing(8);
-        col = col.push(section_card("Supercell Builder", supercell_card.into()));
+        col = col.push(section_card(
+            studio,
+            "Supercell Builder",
+            supercell_card.into(),
+        ));
 
         // Distinct crystallographic Miller presets: cubic uses (211) instead of duplicate (001).
-        let is_slab = studio.structure.is_slab();
         let cur_hkl = studio.miller_indices();
         let presets_hkl = if studio.structure.is_cubic() {
             [
@@ -224,7 +232,11 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(5),
         ]
         .spacing(8);
-        col = col.push(section_card("Surface Slab & Wrapping", slab_card.into()));
+        col = col.push(section_card(
+            studio,
+            "Surface Slab & Wrapping",
+            slab_card.into(),
+        ));
 
         if is_slab {
             let site_track = container(
@@ -295,7 +307,11 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 .spacing(5),
             ]
             .spacing(7);
-            col = col.push(section_card("Surface Adsorbate Placer", ads_card.into()));
+            col = col.push(section_card(
+                studio,
+                "Surface Adsorbate Placer",
+                ads_card.into(),
+            ));
 
             const INTERFACE_PRESETS: [Preset; 5] = [
                 Preset::TiO2Rutile,
@@ -304,9 +320,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 Preset::CsPbI3Perovskite,
                 Preset::Pt111Slab,
             ];
-            let iface_preview = studio
-                .structure
-                .preview_interface_with(studio.interface_top_preset);
+            let iface_preview = studio.interface_preview();
             let iface_match_note = match &iface_preview {
                 Some(m) => text(format!(
                     "Match: {}×{} / {}×{} · {:.2}% strain · {} atoms (bottom substrate frozen)",
@@ -355,7 +369,11 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                     ),
             ]
             .spacing(7);
-            col = col.push(section_card("Heterojunction Interface", iface_card.into()));
+            col = col.push(section_card(
+                studio,
+                "Heterojunction Interface",
+                iface_card.into(),
+            ));
         }
 
         // Materials Studio-style Defects, Substitutional Doping & Solvation Box Packer.
@@ -432,6 +450,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
         ]
         .spacing(8);
         col = col.push(section_card(
+            studio,
             "Defects, Doping & Solvation",
             defects_card.into(),
         ));
@@ -446,7 +465,11 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             .on_press(Action::SetPeriodic(true)),
         ]
         .spacing(8);
-        col = col.push(section_card("Periodic Boundary Conditions", empty.into()));
+        col = col.push(section_card(
+            studio,
+            "Periodic Boundary Conditions",
+            empty.into(),
+        ));
     }
 
     col.into()

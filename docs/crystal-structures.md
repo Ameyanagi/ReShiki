@@ -224,6 +224,17 @@ atoms leave fewer than two movable branches, the structure stays unchanged.
 In a crystal, Studio follows the stored bond images of a finite molecule
 across cell faces. Inversion is unavailable for extended periodic networks.
 
+Drag the canvas to rotate the model. During rotation and atom moves,
+Studio draws a lighter preview and restores full shading on release.
+Use the **+** and **−** controls in the inspector to open or close sections.
+
+Choose a functional group and move the pointer to preview its atoms and
+bonds. Click an atom to attach, or click empty space to place a separate
+group. Near a selected atom’s suggested attachment point the preview snaps
+into place. Hold **Alt** (**Option** on Mac) to place freely even over an
+atom. **Alt + scroll** adjusts the depth relative to the selection or the
+model center. The first group in an empty tab establishes the origin.
+
 The element and fragment tools share attachment limits. Neutral nitrogen
 and boron accept three single bonds. Set the charge to N⁺ or B⁻ to add a
 fourth. Manual attachment allows higher valences for phosphorus and sulfur.

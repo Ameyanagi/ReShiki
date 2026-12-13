@@ -530,7 +530,7 @@ fn deferred_generic_properties(error: &str) -> Option<&'static str> {
         .then_some(GENERIC_PROPERTIES)
 }
 
-pub(super) fn card<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(super) fn card<'a, M: 'a>(body: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(body)
         .width(Length::Fill)
         .style(|theme| {
