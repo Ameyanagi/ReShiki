@@ -192,6 +192,12 @@ press **[** at one endpoint, navigate to the other, and press **]**. Rejected
 connections do not change the drawing. Committed edits are Undo steps, and
 Undo/Redo restore their hotspot and mark.
 
+For **18-crown-6**, press **:** on a blank canvas, type `18`, then press
+**Enter** on **18-Crown-6**. The ring is editable. For other sizes, search
+for `12-crown-4` or `15-crown-5`. Repeating `0o11` leaves an open chain
+because **0** keeps the branch origin active. The next **o** changes that
+atom to oxygen, which can already have two bonds.
+
 F8/Off is a per-tab opt-out that survives tool and tab changes; new tabs start
 on. Other drawing tools suspend the hotspot and clear a pending mark. Returning
 to Select/Lasso resumes it automatically unless opted out. Without a selected
