@@ -734,6 +734,8 @@ impl Viewer {
             kept.look = doc.clone();
         }
         if !same_look || kept.drawn.as_ref() != Some(&drawn) {
+            // Old angles no longer have a frame here to reuse their tiles.
+            crate::canvas::forget_model_images(kept.owner.0);
             kept.images.clear();
             kept.bytes = 0;
             kept.drawn = Some(drawn);
@@ -893,8 +895,10 @@ impl canvas::Program<Message> for Viewer {
                 state.last = Some(at);
                 Some(canvas::Action::capture())
             }
-            mouse::Event::CursorMoved { .. } => {
-                let (last, at) = (state.last?, cursor.position_in(bounds)?);
+            mouse::Event::CursorMoved { position } => {
+                let last = state.last?;
+                // A captured drag continues across the edge of the small viewer.
+                let at = *position - (bounds.position() - Point::ORIGIN);
                 state.last = Some(at);
                 state.clicked = None;
                 Some(

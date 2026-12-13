@@ -507,9 +507,11 @@ pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
 
 /// Draw a moving path animation's ink at the turning resolution, so a
 /// played loop stays in the tile cache; the rest of the paper stays sharp.
-pub(in crate::canvas) fn coarse(draw: impl FnOnce()) {
+pub(in crate::canvas) fn coarse(turning: bool, draw: impl FnOnce()) {
     let samples = SAMPLES.replace(TURNING);
+    let rotating = ROTATING.replace(turning);
     draw();
+    ROTATING.set(rotating);
     SAMPLES.set(samples);
 }
 

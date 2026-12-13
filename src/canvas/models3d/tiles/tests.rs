@@ -41,6 +41,20 @@ fn turning_tile_keeps_paint_order_and_the_upload_budget() {
 }
 
 #[test]
+fn path_motion_only_merges_orbital_tiles_while_turning_the_picture() {
+    begin(&Document::default());
+    for turning in [true, false] {
+        coarse(turning, || {
+            assert_eq!(SAMPLES.get(), TURNING);
+            assert_eq!(ROTATING.get(), turning);
+        });
+        assert_eq!(SAMPLES.get(), OVERSAMPLE);
+        assert!(!ROTATING.get());
+    }
+    end();
+}
+
+#[test]
 fn turning_an_orbital_diagram_uses_the_coarse_tile_grid_until_release() {
     use crate::canvas::{State, Tool, performance::placed_figures, tests::chain_canvas};
 
