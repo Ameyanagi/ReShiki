@@ -232,12 +232,19 @@ fn search_ranks_names_keys_and_synonyms() {
 
 #[test]
 fn growth_shortcuts_distinguish_turns_zigzags_and_branches() {
-    assert_eq!(top("0").name, "Grow toward a ring");
+    assert_eq!(top("0").name, "Grow a ring or long bond");
     assert_eq!(top("extend zigzag").keys, "1");
     assert_eq!(top(",").name, "Add branch");
     assert_eq!(top("comma").keys, ",");
     assert_eq!(top("cmd ,").name, "Settings");
-    assert_eq!(top("0o11").scope, registry::Scope::KeyboardDrawing);
+    assert_eq!(top("turn").keys, "0");
+    for query in ["0o11", "0o11 × 6", "0o11 ×6", "0o11 x6", "0o11 x 6"] {
+        assert_eq!(
+            top(query).scope,
+            registry::Scope::KeyboardDrawing,
+            "{query}"
+        );
+    }
 }
 
 #[test]
@@ -401,7 +408,7 @@ fn rows_that_name_a_palette_command_run_it() {
         "Delete",
         "Fit drawing",
         "Lasso tool",
-        "Grow toward a ring",
+        "Grow a ring or long bond",
         "Extend chain",
         "Add branch",
     ] {

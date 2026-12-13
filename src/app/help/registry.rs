@@ -254,11 +254,11 @@ pub(crate) fn entries() -> Vec<Entry> {
             &["navigate", "cursor", "arrow keys"],
         ),
         entry(
-            "000000 / 0o11 ×6",
+            "000000 / 0o11 × 6",
             "Close a ring while drawing",
             "On a blank drawing, type 000000 for cyclohexane or repeat 0o11 six times for 18-crown-6. Keep the pointer still.",
             KeyboardDrawing,
-            &["cyclic", "ring closure", "crown ether"],
+            &["cyclic", "ring closure", "crown ether", "x6", "×6"],
         ),
         entry(
             "[ / ] / Esc",
@@ -866,9 +866,9 @@ fn atom_entries() -> Vec<Entry> {
         ),
         (
             "0",
-            "Grow toward a ring",
-            "Continue the turn at a chain end and move to the new carbon",
-            &["cyclic", "add carbon", "ring closure"],
+            "Grow a ring or long bond",
+            "Turn at a chain end. From a carbon with two or three carbon neighbors, add a 1.75× bond. Both move to the new carbon.",
+            &["turn", "cyclic", "add carbon", "ring closure"],
         ),
         (
             ",",

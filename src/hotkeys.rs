@@ -364,12 +364,32 @@ pub fn atom_edit_from(
                     "z" => BondPreset::Triple,
                     _ => BondPreset::Single,
                 };
+                // Leave extra drawing space for substituents at secondary
+                // and tertiary carbon. Only this one new bond is longer.
+                let extended = key == "0"
+                    && source.element == "C"
+                    && doc
+                        .bonds
+                        .iter()
+                        .filter(|b| matches!(b.order, 1..=4))
+                        .filter_map(|b| {
+                            if b.a == id {
+                                Some(b.b)
+                            } else if b.b == id {
+                                Some(b.a)
+                            } else {
+                                None
+                            }
+                        })
+                        .filter(|&other| doc.atom(other).is_some_and(|a| a.element == "C"))
+                        .nth(1)
+                        .is_some();
                 focus = sprout_at(
                     &mut result,
                     id,
                     "C",
                     preset,
-                    length,
+                    if extended { length * 1.75 } else { length },
                     key == ",",
                     cyclic_angle,
                 )?;

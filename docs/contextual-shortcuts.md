@@ -157,7 +157,7 @@ does not steal its new target.
 | ----------------------------- | ---------------------------------------------------------------------------- |
 | Arrow                         | Navigate atom → bond → atom in the chosen direction                          |
 | Shift+arrow                   | Navigate atom → atom or bond → bond, skipping the other kind                 |
-| 0 at an atom                  | Continue the turn at a chain end and advance to the new carbon               |
+| 0 at an atom                  | Turn at a chain end or extend from a secondary or tertiary carbon            |
 | 1 at an atom                  | Extend the zigzag and advance to the new carbon                              |
 | Comma (,) at an atom          | Add a carbon branch and keep the original atom active                        |
 | v                             | Attach/fuse a three-member ring, or seed one at an empty hotspot             |
@@ -193,8 +193,13 @@ selected existing abbreviation.
 
 Start on a blank drawing with **Keyboard** or **Keys** on (**F8**). Keep the
 pointer still. Use **0** to turn in the same direction as the last bend and
-**1** to alternate turns. At an atom with several neighbors, **0** adds a
-standard-length bond and moves to the new carbon.
+**1** to alternate turns. Both keys move to the new carbon.
+
+If the active carbon already bonds to two or three other carbons, **0**
+draws one single bond at **1.75×** the current length. Try it on a
+cyclohexane vertex to leave room for a substituent. Undo and press **1**
+at the same vertex for a standard-length bond. This changes only the 2D
+spacing. The next **1** uses the regular length in either case.
 
 - For **cyclohexane**, type `000000`.
 - For **18-crown-6**, type `0o11` six times. The second key is lowercase **o**.
@@ -266,7 +271,7 @@ Choose an element in **Atoms**, then drag from an existing atom to add it with a
 | N / O / Q                 | NO₂ / OMe / Fmoc                                            |
 | M / Z                     | MgBr / N₃                                                   |
 | j / J                     | Add Cp / arene with a multi-center attachment               |
-| 0 / 1                     | Continue the turn / extend the zigzag                       |
+| 0 / 1                     | Turn or add a longer bond / extend the zigzag               |
 | Comma (,)                 | Add a branch and keep the original atom active              |
 | 2                         | Add carbonyl: a terminal acetyl group or an internal ketone |
 | 4 / 5                     | Grow through a wedge / hashed wedge                         |

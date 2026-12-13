@@ -329,7 +329,7 @@ impl State {
     }
 
     pub fn hint() -> &'static str {
-        "Mouse or arrows: choose hotspot · Shift+arrows: skip · 0: turn · 1: zigzag · comma: branch · Enter: label · [: mark · ]: connect · F8: off for arrow nudging"
+        "Mouse or arrows: choose hotspot · Shift+arrows: skip · 0: turn or long bond · 1: zigzag · comma: branch · Enter: label · [: mark · ]: connect · F8: off for arrow nudging"
     }
 
     fn check_epoch(&mut self, epoch: u64) {
@@ -445,9 +445,10 @@ impl State {
         }
         self.pointer = Some(point);
         // Small movements within the active atom do not start a new chain.
-        if clicked || target != self.current.target || self.current.chain_start.is_none() {
-            self.set_target(target, doc);
+        if !clicked && target == self.current.target && self.current.chain_start.is_some() {
+            return false;
         }
+        self.set_target(target, doc);
         self.pointer_owned = true;
         true
     }

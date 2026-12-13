@@ -75,10 +75,10 @@ fn key_tokens(text: &str) -> Vec<String> {
     }
     // A trailing separator can itself be the key. Match the written name
     // "comma" as a key too, ahead of the prefix in "Command palette".
-    if text.ends_with(',') {
-        tokens.extend([",".into(), "comma".into()]);
+    if text == "," {
+        tokens.push("comma".into());
     }
-    for key in ["/", "+"] {
+    for key in ["/", "+", ","] {
         if text.ends_with(key) {
             tokens.push(key.into());
         }

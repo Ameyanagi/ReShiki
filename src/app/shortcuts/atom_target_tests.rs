@@ -676,10 +676,14 @@ fn atom_growth_keys_preserve_the_target_and_add_the_documented_carbon_graph() {
 }
 
 fn draw_chain(keys: &str) -> App {
+    draw_chain_at(keys, 42.)
+}
+
+fn draw_chain_at(keys: &str, length: f32) -> App {
     let (mut app, _) = App::new();
     app.tab.busy = false;
     app.tab.doc = Document::default();
-    app.tab.bond_drawing.length = 42.;
+    app.tab.bond_drawing.length = length;
     for ch in keys.chars() {
         key(&mut app, &ch.to_string());
         assert!(!app.error, "{keys} at {ch}: {}", app.status);
@@ -689,13 +693,14 @@ fn draw_chain(keys: &str) -> App {
 
 #[test]
 fn cyclic_growth_closes_cyclohexane_and_crown_ether_on_the_original_atom() {
-    for (keys, size) in [
-        ("000000".to_owned(), 6),
-        ("0o11".repeat(6), 18),
-        (format!("c{}", "0o11".repeat(6)), 18),
+    for (keys, size, length) in [
+        ("000000".to_owned(), 6, 42.),
+        ("0o11".repeat(6), 18, 42.),
+        ("0o11".repeat(6), 18, 18.),
+        (format!("c{}", "0o11".repeat(6)), 18, 60.),
     ] {
         let (prefix, last) = keys.split_at(keys.len() - 1);
-        let mut app = draw_chain(prefix);
+        let mut app = draw_chain_at(prefix, length);
         let open = app.tab.doc.clone();
         assert_eq!((open.atoms.len(), open.bonds.len()), (size, size - 1));
         let start = Target::Atom(open.atoms[0].id);
@@ -722,7 +727,7 @@ fn cyclic_growth_closes_cyclohexane_and_crown_ether_on_the_original_atom() {
                     .iter()
                     .any(|bond| bond.connects(atom.id, next.id) && bond.order == 1)
             );
-            assert!((atom.position.distance(next.position) - 42.).abs() < 0.001);
+            assert!((atom.position.distance(next.position) - length).abs() < 0.001);
         }
         let _ = app.update(Message::Undo);
         assert_eq!(app.tab.doc, open);
@@ -734,6 +739,38 @@ fn cyclic_growth_closes_cyclohexane_and_crown_ether_on_the_original_atom() {
         assert_eq!(app.tab.doc, closed);
         assert_eq!(app.tab.keyboard_drawing.target(), start);
     }
+}
+
+#[test]
+fn comma_branches_in_place_and_hover_growth_does_not_auto_close() {
+    let app = draw_chain(",");
+    let start = app.tab.doc.atoms[0].id;
+    assert_eq!(app.tab.keyboard_drawing.target(), Target::Atom(start));
+    assert_eq!(app.tab.keyboard_drawing.chain_start(start), None);
+
+    let mut app = draw_chain("c");
+    let _ = app.update(Message::KeyboardDrawing(
+        crate::app::keyboard_drawing::Action::Leave,
+    ));
+    let first = app.tab.doc.atoms[0].position;
+    hover(&mut app, first);
+    for _ in 0..5 {
+        key(&mut app, "0");
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(
+            app.tab.hover.unwrap().0,
+            app.tab.doc.atoms.last().unwrap().position
+        );
+    }
+    let before = app.tab.doc.clone();
+    key(&mut app, "0");
+    assert!(app.error);
+    assert_eq!(app.tab.doc, before);
+    hover(&mut app, first);
+    key(&mut app, ",");
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.hover.unwrap().0, first);
+    assert_eq!(app.tab.selected, [app.tab.doc.atoms[0].id]);
 }
 
 #[test]
@@ -780,6 +817,11 @@ fn moving_within_the_tip_keeps_growth_but_escape_and_manual_marks_stop_it() {
         let mut app = draw_chain("00000");
         let tip = app.tab.doc.atoms[5].position;
         hover(&mut app, tip.offset(0.5, 0.));
+        assert!(!app.tab.keyboard_drawing.camera_target(
+            tip.offset(1., 0.),
+            Target::Atom(app.tab.doc.atoms[5].id),
+            &app.tab.doc,
+        ));
         let interrupted = interrupt.is_some();
         if let Some(message) = interrupt {
             let _ = app.update(message);

@@ -139,6 +139,35 @@ fn growth_respects_bond_length_and_focus_and_rejects_overvalence() -> Result<(),
 }
 
 #[test]
+fn only_zero_at_secondary_or_tertiary_carbon_extends_one_bond() -> Result<(), String> {
+    for (element, neighbors, long) in [
+        ("C", &["C"][..], false),
+        ("C", &["C", "O"], false),
+        ("N", &["C", "C"], false),
+        ("C", &["C", "C"], true),
+        ("C", &["C", "C", "C"], true),
+    ] {
+        let mut doc = Document::default();
+        let origin = doc.add_atom(element, Point::default());
+        for (i, neighbor) in neighbors.iter().enumerate() {
+            let angle = i as f32 * std::f32::consts::TAU / 3.;
+            let other = doc.add_atom(neighbor, Point::new(36. * angle.cos(), 36. * angle.sin()));
+            doc.add_bond(origin, other, 1, "plain");
+        }
+        for key in ["0", "1", ","] {
+            let (grown, focus) = atom_edit(&doc, origin, key, 36.).unwrap()?;
+            let tip = grown.atoms.last().unwrap();
+            let expected = if long && key == "0" { 63. } else { 36. };
+            assert!((tip.position.distance(Point::default()) - expected).abs() < 0.001);
+            assert_eq!(focus, if key == "," { origin } else { tip.id });
+            let (next, end) = atom_edit(&grown, tip.id, "1", 36.).unwrap()?;
+            assert!((next.atom(end).unwrap().position.distance(tip.position) - 36.).abs() < 0.001);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn crown_ether_closes_at_the_configured_bond_length() -> Result<(), String> {
     for length in [18., 42., 60.] {
         let mut doc = Document::default();

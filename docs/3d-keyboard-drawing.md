@@ -398,7 +398,9 @@ skip the other target kind, moving atom → atom or bond → bond. Navigation do
 not edit the drawing.
 
 At a chain end, **0** continues the turn and **1** extends the zigzag. Both move
-to the new carbon. If the next bond reaches the start of the keyboard sequence,
+to the new carbon. At a carbon with two or three carbon neighbors, **0**
+adds a single bond at 1.75× the drawing length. **1** keeps the regular
+length. If the next bond reaches the start of the keyboard sequence,
 it [closes the ring](contextual-shortcuts.md#draw-a-ring-with-the-keyboard).
 Press **comma** (`,`) to add a branch and keep its origin active. Ring attachment
 keeps the attachment hotspot. **Enter** opens the active atom's label draft,
