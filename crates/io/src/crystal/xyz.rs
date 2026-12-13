@@ -4,7 +4,7 @@
 //! the first frame. The quantum chemistry reader uses the same tokenizer.
 use super::build::Lattice;
 use super::{Atom, Error, Structure, V3, elements, number};
-use reshiki_qcdata::{MAX_FRAMES, MAX_TRAJECTORY_ATOMS};
+use reshiki_qcdata::{MAX_FRAME_ATOMS, MAX_FRAMES, MAX_TRAJECTORY_ATOMS};
 
 /// The `key=value` pairs of an extended XYZ comment line; keys and values
 /// may be quoted with double quotes.
@@ -238,15 +238,17 @@ pub struct XyzStep {
     pub forces: Vec<[f64; 3]>,
 }
 
-/// Leave single structures to the normal crystal importer. Validate the
-/// whole trajectory before the editor replaces its working document.
+/// Leave single structures that fit the drawing importer to that importer.
+/// Studio can load larger XYZ structures directly as one coordinate frame.
 pub fn read_xyz_trajectory(text: &str) -> Result<Option<XyzTrajectory>, Error> {
     let mut lines = text.lines().enumerate();
     let Some(first) = header(&mut lines)? else {
         return Ok(None);
     };
     let mut rest = lines.clone();
-    if !skip_atoms(&mut rest, first.count) || !rest.any(|(_, row)| !row.trim().is_empty()) {
+    if first.count <= super::MAX_ATOMS
+        && (!skip_atoms(&mut rest, first.count) || !rest.any(|(_, row)| !row.trim().is_empty()))
+    {
         return Ok(None);
     }
 
@@ -261,8 +263,8 @@ pub fn read_xyz_trajectory(text: &str) -> Result<Option<XyzTrajectory>, Error> {
                 "at most {MAX_FRAMES} frames are supported"
             )));
         }
-        if !(1..=super::MAX_ATOMS).contains(&h.count) {
-            return Err(invalid("invalid atom count"));
+        if !(1..=MAX_FRAME_ATOMS).contains(&h.count) {
+            return Err(invalid(&format!("expected 1 to {MAX_FRAME_ATOMS} atoms")));
         }
         if frames.len() * nuclei.len() + h.count > MAX_TRAJECTORY_ATOMS {
             return Err(invalid(&format!(

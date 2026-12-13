@@ -274,7 +274,7 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   (for example under a restrictive CSP), and its calls always go there. If its
   worker stops (a request reached its time limit), the scene's calls reject with
   `invalid_arguments`; open it again. `close()` on such a scene resolves.
-- A scene draws geometries of up to 1000 atoms: twice the desktop's xTB limit.
+- A scene draws geometries of up to 1000 atoms.
   Imported geometries can be larger, but meshing them in a single-threaded
   browser build would take minutes, so they are refused. A geometry with an
   atom of more than 12 bonded neighbours is refused too, whatever its size:

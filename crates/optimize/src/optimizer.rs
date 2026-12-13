@@ -43,6 +43,20 @@ pub enum Method {
     Lbfgs,
 }
 
+impl Method {
+    /// Choose a default minimizer for a calculation. Beyond the dense Hessian
+    /// size, avoid allocating quadratic matrices in the host process.
+    pub fn for_system(atoms: usize, periodic: bool) -> Self {
+        if atoms > reshiki_qcdata::MAX_HESSIAN_ATOMS {
+            Self::Lbfgs
+        } else if periodic {
+            Self::AncRfo
+        } else {
+            Self::Internal
+        }
+    }
+}
+
 /// Starting curvature for RFO. Rebuilds use the new coordinate basis and carry
 /// the learned curvature (Lindh et al., Chem. Phys. Lett. 241, 423, 1995) \[Lindh1995Hessian\].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

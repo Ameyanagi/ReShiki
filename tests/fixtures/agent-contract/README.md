@@ -137,7 +137,8 @@ A case starts from `base` or from a literal `value`, then applies RFC 6902
 error; multi-invalid cases use it to pin the order of the checks in
 `validate()`. Values may use generators, expanded before patching:
 `{"$repeat": v, "count": n}` (n copies of v), `{"$text": "s", "count": n}` (s
-repeated n times) and `{"$range": [lo, hi]}` (the integers lo..=hi).
+repeated n times), `{"$xyz": n}` (an XYZ frame with n helium atoms) and
+`{"$range": [lo, hi]}` (the integers lo..=hi).
 
 An optional `"import": {"file": "sibling-cases.json", "into": wrapper, "at":
 "/json/pointer", "adjust": {"case": {"expect": "...", "message": "..."}}}`

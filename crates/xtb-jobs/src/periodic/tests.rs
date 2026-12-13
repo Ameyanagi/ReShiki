@@ -396,6 +396,34 @@ fn line(n: usize) -> Vec<[f64; 3]> {
 }
 
 #[test]
+fn dynamics_keeps_every_atom_of_a_full_scientific_frame() {
+    let count = reshiki_qcdata::MAX_FRAME_ATOMS;
+    let frames = nvt_md(
+        &vec![12.; count],
+        line(count),
+        None,
+        &[],
+        &MdOptions {
+            temperature_k: 300.,
+            timestep_fs: 0.5,
+            friction_per_fs: 0.01,
+            steps: 2,
+            seed: 7,
+        },
+        &Cancel::default(),
+        &mut |_| {},
+        |r| Ok(tethers(r, 5.0)),
+    )
+    .unwrap();
+    assert_eq!(frames.len(), 3);
+    for frame in frames {
+        assert_eq!(frame.positions_ang.len(), count);
+        assert_eq!(frame.forces_ev_per_ang.len(), count);
+        assert!(frame.temperature_k.is_finite());
+    }
+}
+
+#[test]
 fn velocity_verlet_limit_conserves_energy() {
     let opts = MdOptions {
         temperature_k: 300.0,

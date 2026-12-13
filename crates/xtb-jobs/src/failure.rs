@@ -61,7 +61,7 @@ impl fmt::Display for Failure {
             },
             Self::TooMany { count, limit } => write!(
                 f,
-                "Conformer search re-ranks with xTB up to {limit} atoms; this molecule has {count}."
+                "This molecule has {count} atoms. The limit is {limit} atoms."
             ),
         }
     }

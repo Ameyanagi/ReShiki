@@ -1887,6 +1887,18 @@ fn xyz_trajectory_refuses_extra_frames_instead_of_truncating() {
 }
 
 #[test]
+fn large_xyz_frames_and_trajectories_can_bypass_drawing_construction() {
+    let count = reshiki_qcdata::MAX_FRAME_ATOMS;
+    let large = format!("{count}\n\n{}", "He 0 0 0\n".repeat(count));
+    for steps in [1, 2] {
+        let path = read_xyz_trajectory(&large.repeat(steps)).unwrap().unwrap();
+        assert_eq!(path.nuclei.len(), count);
+        assert_eq!(path.frames.len(), steps);
+    }
+    assert!(read_xyz_trajectory(&format!("{}\n\n", count + 1)).is_err());
+}
+
+#[test]
 fn xyz_trajectory_limits_the_total_number_of_atom_rows() {
     use reshiki_qcdata::MAX_TRAJECTORY_ATOMS;
     let frame = format!("{MAX_ATOMS}\n\n{}", "1 0 0 0\n".repeat(MAX_ATOMS));

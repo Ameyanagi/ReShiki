@@ -642,11 +642,13 @@ fn oversized_slab_cleave_fails_without_modifying_structure_and_002_matches_001()
 
     // Oversized slab cleave must return Err and leave original bulk structure intact.
     let mut big = Structure::preset(Preset::CsPbI3Perovskite);
-    big.bake_supercell([4, 4, 4]).expect("64*5 = 320 atoms");
+    big.bake_supercell([6, 6, 6]).expect("216*5 = 1080 atoms");
+    assert_eq!(big.bake_supercell([2, 1, 1]).unwrap(), 2160);
+    assert_eq!(big.to_qc_frame(0, 1).unwrap().numbers.len(), 2160);
     let before = big.clone();
     let err = big
         .cleave_miller_slab(1, 0, 0, 12, 10.0)
-        .expect_err("320 * 12 = 3840 > MAX_STUDIO_ATOMS must error");
+        .expect_err("a slab larger than a calculation frame must fail");
     assert!(err.contains("limit"));
     assert_eq!(
         big, before,

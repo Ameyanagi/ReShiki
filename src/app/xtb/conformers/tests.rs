@@ -229,9 +229,9 @@ pub(in crate::app::xtb) fn searched(method: &str) -> CalcResult {
 }
 
 #[test]
-fn settings_check_every_field_and_the_atom_limits() {
+fn settings_check_every_field() {
     let settings = Settings::default();
-    let config = settings.config(Some((XtbMethod::Gfn2Xtb, 14))).unwrap();
+    let config = settings.config().unwrap();
     assert_eq!(
         (config.starts, config.window_kcal, config.representatives),
         (100, 15., 20)
@@ -242,7 +242,7 @@ fn settings_check_every_field_and_the_atom_limits() {
     let typed = |f: fn(&mut Settings)| {
         let mut settings = Settings::default();
         f(&mut settings);
-        settings.config(Some((XtbMethod::Gfn2Xtb, 14)))
+        settings.config()
     };
     assert!(typed(|s| s.starts = "301".into()).is_err());
     assert!(typed(|s| s.starts = "0".into()).is_err());
@@ -256,35 +256,11 @@ fn settings_check_every_field_and_the_atom_limits() {
             .unwrap()
             .invert_undefined_stereo
     );
-
-    assert!(
-        settings
-            .config(Some((XtbMethod::Gfn2Xtb, MAX_ATOMS)))
-            .is_ok()
-    );
-    let too_many = settings
-        .config(Some((XtbMethod::Gfn2Xtb, MAX_ATOMS + 1)))
-        .unwrap_err();
-    assert!(too_many.contains("200 atoms"), "{too_many}");
-    let gfn2 = Settings {
-        minimizer: Minimizer::Gfn2,
-        ..Settings::default()
-    };
-    assert!(
-        gfn2.config(Some((XtbMethod::Gfn2Xtb, MAX_GFN2_START_ATOMS)))
-            .is_ok()
-    );
-    assert!(
-        gfn2.config(Some((XtbMethod::Gfn2Xtb, MAX_GFN2_START_ATOMS + 1)))
-            .is_err()
-    );
-    // Before the 3D model exists the atom count is unknown.
-    assert!(gfn2.config(None).is_ok());
 }
 
 #[test]
 fn the_method_line_names_the_search_and_the_column_its_force_field() {
-    let config = Settings::default().config(None).unwrap();
+    let config = Settings::default().config().unwrap();
     assert_eq!(
         config.describe(XtbMethod::Gfn2Xtb),
         "MMFF94s ETKDG 100 starts · Butina 0.5 Å · GFN2-xTB re-rank"
@@ -310,7 +286,7 @@ fn the_method_line_names_the_search_and_the_column_its_force_field() {
 #[test]
 fn progress_reads_as_the_search_goes() {
     let mut live = Live {
-        config: Settings::default().config(None).unwrap(),
+        config: Settings::default().config().unwrap(),
         method: XtbMethod::Gfn2Xtb,
         phase: Phase::Starts,
         stopping: false,
@@ -344,13 +320,11 @@ fn metadynamics_uses_the_selected_level_and_only_visible_fields() {
         ..Settings::default()
     };
     assert!(fields.fixed_method().is_none());
-    let over_limit = MAX_GFN2_START_ATOMS + 1;
-    assert!(
-        fields
-            .config(Some((XtbMethod::Gfn2Xtb, over_limit)))
-            .is_err()
+    let config = fields.config().unwrap();
+    assert_eq!(
+        config.effective_method(XtbMethod::Gfn2Xtb),
+        XtbMethod::Gfn2Xtb
     );
-    let config = fields.config(Some((XtbMethod::GXtb, over_limit))).unwrap();
     assert_eq!(config.effort, Effort::Standard);
     assert!(!config.reranks() && !config.three && !config.invert_undefined_stereo);
     assert_eq!(config.effective_method(XtbMethod::GXtb), XtbMethod::GXtb);
@@ -1087,23 +1061,23 @@ mod app {
         let mut app = App::new().0;
         let set = |app: &mut App, action| send(app, XtbAction::Conformers(action));
         set(&mut app, Action::Starts("7".into()));
-        let etkdg = app.xtb.conformers.config(None).unwrap();
+        let etkdg = app.xtb.conformers.config().unwrap();
         assert_eq!(etkdg.sampler, Sampler::Etkdg);
         assert_eq!(etkdg.effort, Effort::default());
 
         set(&mut app, Action::Sampler(Sampler::Metadynamics));
         assert_eq!(
-            app.xtb.conformers.config(None).unwrap().effort,
+            app.xtb.conformers.config().unwrap().effort,
             Effort::Standard
         );
         for effort in [Effort::Quick, Effort::Thorough] {
             set(&mut app, Action::Effort(effort));
-            let config = app.xtb.conformers.config(None).unwrap();
+            let config = app.xtb.conformers.config().unwrap();
             assert_eq!((config.effort, config.starts), (effort, 7));
             set(&mut app, Action::Sampler(Sampler::Etkdg));
-            assert_eq!(app.xtb.conformers.config(None).unwrap(), etkdg);
+            assert_eq!(app.xtb.conformers.config().unwrap(), etkdg);
             set(&mut app, Action::Sampler(Sampler::Metadynamics));
-            assert_eq!(app.xtb.conformers.config(None).unwrap(), config);
+            assert_eq!(app.xtb.conformers.config().unwrap(), config);
         }
     }
 
@@ -1629,7 +1603,7 @@ fn an_xtb_minimizer_is_the_method_the_card_checks_and_runs() {
         ..gfn2
     };
     assert_eq!(
-        ignored.config(None).unwrap().representatives,
+        ignored.config().unwrap().representatives,
         MAX_REPRESENTATIVES
     );
 }

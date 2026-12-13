@@ -19,6 +19,10 @@ def geometry(name: str) -> qc.Geometry:
     return qc.Geometry.from_xyz((FIXTURES / f"{name}.xyz").read_text())
 
 
+def helium_chain(count: int) -> qc.Geometry:
+    return qc.Geometry.from_symbols(["He"] * count, [[3.0 * i, 0.0, 0.0] for i in range(count)])
+
+
 @pytest.fixture
 def worker():
     return pytest.importorskip("reshiki_xtb", reason="the optional reshiki-xtb wheel is missing")
@@ -186,12 +190,30 @@ def test_a_wrong_valence_spin_without_an_odd_core_is_refused(worker):
         xtb.energy(geometry("water"), unpaired=1)
 
 
-def test_frequencies_preserve_the_worker_limit_error(worker):
-    atoms = qc.Geometry.from_symbols(["He"] * 201, [[3.0 * i, 0.0, 0.0] for i in range(201)])
-    with pytest.raises(
-        xtb.XtbError, match=r"xTB resource limit: expected at most 200 Hessian atoms"
-    ):
-        xtb.frequencies(atoms)
+@pytest.mark.parametrize(
+    ("count", "error"),
+    [
+        (682, "xTB input: thermochemistry temperature"),
+        (683, "xTB resource limit: expected at most 682 Hessian atoms"),
+    ],
+)
+def test_frequencies_worker_atom_limit(worker, count, error):
+    # Temperature is checked after Hessian admission, before computing any modes.
+    with pytest.raises(xtb.XtbError, match=error):
+        xtb.frequencies(helium_chain(count), temperature=0)
+
+
+@pytest.mark.parametrize(
+    ("count", "error"),
+    [
+        (10_000, "xTB input: expected 1 to 64 threads"),
+        (10_001, "xTB resource limit: expected at most 10000 atoms"),
+    ],
+)
+def test_energy_worker_atom_limit(worker, count, error):
+    # Thread validation stops the admitted frame before calculator construction.
+    with pytest.raises(xtb.XtbError, match=error):
+        xtb.energy(helium_chain(count), threads=0)
 
 
 def test_worker_gap_is_reported_without_requesting_orbitals(worker):
@@ -380,23 +402,17 @@ def test_conformers_reject_nonfinite_options(worker, option, value):
     assert caught.value.code == "invalid_arguments"
 
 
-@pytest.mark.parametrize(
-    ("limit", "minimizer"),
-    [(200, "mmff94s"), (120, "gfn2")],
-)
-def test_conformer_atom_limits(worker, limit, minimizer):
-    with pytest.raises(reshiki.ReShikiError, match=f"up to {limit} atoms") as caught:
-        xtb.conformers("C" * (limit + 1), minimizer=minimizer)
-    assert caught.value.code == "invalid_arguments"
+@pytest.mark.parametrize(("carbons", "minimizer"), [(200, "mmff94s"), (120, "gfn2")])
+def test_conformers_reach_geometry_preparation_above_old_limits(worker, carbons, minimizer):
+    # The wildcard puts the drawing one atom over the old limit and prevents embedding.
+    with pytest.raises(xtb.XtbError, match="wildcard or query atom"):
+        xtb.conformers("C" * carbons + "*", starts=1, minimizer=minimizer)
 
 
-@pytest.mark.parametrize(
-    ("carbons", "limit", "minimizer"),
-    [(67, 200, "mmff94s"), (40, 120, "gfn2")],
-)
-def test_conformer_atom_limits_include_hydrogens(worker, carbons, limit, minimizer):
-    # The alkane has 2n + 2 implicit hydrogens and n drawn carbons.
-    assert carbons <= limit < 3 * carbons + 2
-    with pytest.raises(ReShikiError, match=f"up to {limit} atoms") as caught:
-        xtb.conformers("C" * carbons, starts=1, minimizer=minimizer)
-    assert caught.value.code == "invalid_arguments"
+@pytest.mark.parametrize(("carbons", "minimizer"), [(67, "mmff94s"), (40, "gfn2")])
+def test_conformers_reach_xtb_above_old_limits_with_hydrogens(worker, carbons, minimizer):
+    # Removing every electron requires all 2n + 2 implicit hydrogens in the frame.
+    # GFN2 excludes carbon core electrons, so it rejects this charge before optimization.
+    charge = 6 * carbons + (2 * carbons + 2)
+    with pytest.raises(xtb.XtbError, match="xTB input: charge leaves a negative valence"):
+        xtb.conformers("C" * carbons, starts=1, minimizer=minimizer, charge=charge)

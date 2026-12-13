@@ -154,11 +154,6 @@ impl Request {
                 .map_err(|error| Failure::Other(error.to_string()))?,
             None => Client::default(),
         };
-        let check_atoms = |count| {
-            self.config
-                .check_method_atoms(method, count)
-                .map_err(|failure| invalid(failure.to_string()))
-        };
         let launch = if dynamics {
             science::launch_model
         } else {
@@ -171,7 +166,6 @@ impl Request {
                         "Metadynamics needs a current 3D model of the whole complex".into(),
                     ));
                 }
-                check_atoms(ids.len())?;
                 let mut generation = ModelGeneration::for_calculation(&doc, &ids)
                     .ok_or_else(|| invalid(error.to_string()))?;
                 if !dynamics && generation.target.is_none() {
@@ -196,7 +190,6 @@ impl Request {
             other => other,
         }
         .map_err(|error| invalid(error.to_string()))?;
-        check_atoms(launch.frame.numbers.len())?;
         let search = Search::from_launch(
             &doc,
             &ids,

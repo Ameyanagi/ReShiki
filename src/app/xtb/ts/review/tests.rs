@@ -1228,7 +1228,7 @@ async fn refused_barrier_keeps_the_gfn_ff_endpoint_button_enabled() {
     use crate::app::xtb::{level::Level, ts::card::tests::ViewHarness};
     use reshiki::qcdata::XtbMethod;
 
-    let (doc, arrow) = unchanged_chain(41, true);
+    let (doc, arrow) = unchanged_chain(227, true);
     let mut app = app(doc, arrow);
     app.xtb_set_level(Level::gas(XtbMethod::GfnFf));
     assert!(app.tab.xtb.ts_card.barrier);
@@ -1249,8 +1249,8 @@ async fn refused_barrier_keeps_the_gfn_ff_endpoint_button_enabled() {
 fn refused_barrier_runs_the_energy_batch_from_calculate_and_rerun() {
     for (carbons, mapped, reason) in [
         (2, true, "no bonds forming or breaking"),
-        (41, true, "up to 120 atoms"),
-        (129, false, "up to 120 atoms"),
+        (227, true, "up to 682 atoms"),
+        (227, false, "up to 682 atoms"),
     ] {
         let (doc, arrow) = unchanged_chain(carbons, mapped);
         assert!(

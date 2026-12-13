@@ -183,8 +183,8 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// Expand the generators `{"$repeat": v, "count": n}` (an array of n copies),
-/// `{"$text": s, "count": n}` (s repeated n times) and `{"$range": [lo, hi]}`
-/// (the integers lo..=hi), so boundary values stay readable in the file.
+/// `{"$text": s, "count": n}` (s repeated n times), `{"$xyz": n}` (n helium atoms)
+/// and `{"$range": [lo, hi]}` (the integers lo..=hi), keeping boundary cases readable.
 fn expand(value: Value) -> Result<Value, String> {
     Ok(match value {
         Value::Array(items) => {
@@ -213,6 +213,13 @@ fn generate(map: &Map<String, Value>) -> Result<Value, String> {
         (map.get("$text").and_then(Value::as_str), count, map.len())
     {
         return Ok(Value::String(text.repeat(count)));
+    }
+    if let (Some(atoms), 1) = (map.get("$xyz").and_then(Value::as_u64), map.len()) {
+        let atoms = usize::try_from(atoms).map_err(|_| invalid())?;
+        return Ok(Value::String(format!(
+            "{atoms}\ntest\n{}",
+            "He 0 0 0\n".repeat(atoms)
+        )));
     }
     if let (Some(Value::Array(range)), 1) = (map.get("$range"), map.len())
         && let [lo, hi] = range.as_slice()

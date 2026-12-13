@@ -64,7 +64,7 @@ pub(super) fn prepare_import(
     {
         return Ok(StudioImport::Coordinates(Box::new(ImportedCoordinates {
             structure,
-            frames: Some(frames),
+            frames: (frames.len() > 1).then_some(frames),
         })));
     }
     let (doc, _) = reshiki::crystal::read(format, &text)

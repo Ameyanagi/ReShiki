@@ -135,7 +135,7 @@ pub fn check_calculation(
         Task::Gradient => (capabilities.gradient, MAX_CALC_ATOMS),
         Task::Optimize => (capabilities.optimize, MAX_CALC_ATOMS),
         Task::Hessian => (capabilities.hessian, MAX_HESSIAN_ATOMS),
-        Task::Conformers => (capabilities.conformers, MAX_HESSIAN_ATOMS),
+        Task::Conformers => (capabilities.conformers, MAX_CALC_ATOMS),
         Task::FormingBondScan | Task::TransitionState => {
             (capabilities.transition_state, MAX_TS_ATOMS)
         }
@@ -459,12 +459,13 @@ mod tests {
     fn task_atom_boundaries() {
         let settings = settings(XtbMethod::Gfn2Xtb);
         for (task, limit) in [
-            (Task::Energy, 500),
-            (Task::Gradient, 500),
-            (Task::Optimize, 500),
-            (Task::Hessian, 200),
-            (Task::Conformers, 200),
-            (Task::TransitionState, 120),
+            (Task::Energy, crate::MAX_FRAME_ATOMS),
+            (Task::Gradient, crate::MAX_FRAME_ATOMS),
+            (Task::Optimize, crate::MAX_FRAME_ATOMS),
+            (Task::Conformers, crate::MAX_FRAME_ATOMS),
+            (Task::Hessian, MAX_HESSIAN_ATOMS),
+            (Task::TransitionState, MAX_HESSIAN_ATOMS),
+            (Task::FormingBondScan, MAX_HESSIAN_ATOMS),
         ] {
             check_calculation(task, &settings, &frame(limit), OrbitalRequest::None).unwrap();
             assert!(matches!(

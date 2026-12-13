@@ -186,7 +186,7 @@ fn benchmark(args: Args) -> Result<Value, String> {
         false,
         vec![],
     )?;
-    let settings = args.search.config(Some((calc.method, numbers.len())))?;
+    let settings = args.search.config()?;
     let failure_message = |failure: state::Failure| match failure.reason() {
         state::Failure::Other(message)
         | state::Failure::Scf(message)

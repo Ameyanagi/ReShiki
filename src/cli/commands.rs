@@ -1703,9 +1703,11 @@ fn option_help(spec: &CommandSpec, width: usize) -> String {
 
 fn calculate_help() -> String {
     let mut text = format!(
-        "Usage: {}\n\nRuns the calculate tool and prints its labelled result as one JSON line.\nOnly available in builds with xTB. Reads at most {} bytes and 500 atoms;\nfrequencies allow at most 200 atoms. The calculation deadline is 30 minutes.\n\n",
+        "Usage: {}\n\nRuns the calculate tool and prints its labelled result as one JSON line.\nOnly available in builds with xTB. Reads at most {} bytes and {} atoms.\nFrequencies allow at most {} atoms. The calculation deadline is 30 minutes.\n\n",
         CALCULATE.usage,
         Budgets::default().max_text_bytes,
+        crate::qcdata::MAX_CALC_ATOMS,
+        crate::qcdata::MAX_HESSIAN_ATOMS,
     );
     text.push_str(&option_help(&CALCULATE, 26));
     text

@@ -986,7 +986,7 @@ impl App {
             return Task::none();
         }
         let search = match config.task {
-            CalcTask::Conformers => match self.xtb.conformers.config(None) {
+            CalcTask::Conformers => match self.xtb.conformers.config() {
                 Ok(search) => Some(search),
                 Err(reason) => {
                     self.xtb_fail(state::Failure::Other(reason));
@@ -1979,6 +1979,9 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
     let optimized = run.config.task.optimizes();
     let computed = &report.computed;
     let mut notes = run.model_notes.clone();
+    if optimized && report.positions.len() * report.energies.len() > qcdata::MAX_TRAJECTORY_ATOMS {
+        notes.push("The full optimization path exceeds the trajectory storage limit. Kept step energies and the final geometry.".into());
+    }
     if let Some(warning) = computed.orbitals.as_ref().and_then(|orbitals| {
         reshiki::xtb_data::valence_spin_warning(
             run.config.method,

@@ -25,15 +25,15 @@ With **ETKDG**, select one connected molecule.
   alt="Hexane in the Calculations inspector with Conformers selected, 100 starting structures, MMFF94s minimization, fine clustering at 0.5 Å and a 15 kcal/mol window."
 />
 
-Check **Level** for the method used to re-rank the representatives. If you choose GFN-FF or GFN2-xTB as the minimizer, it relaxes every start and ReShiki skips re-ranking. GFN2-xTB minimization of every start is limited to 120 atoms and shows a time estimate.
+Check **Level** for the method used to re-rank the representatives. If you choose GFN-FF or GFN2-xTB as the minimizer, it relaxes every start and ReShiki skips re-ranking. For GFN2-xTB, the card estimates how long it will take to minimize every start.
 
-Click **Run · Conformers**. The status shows the progress, for example `Embedding 100 · minimizing 64/100 (MMFF94s)`. During re-ranking, **Cancel** keeps completed conformers. A search supports up to 200 atoms and requires a molecule the chosen minimizer can handle.
+Click **Run · Conformers**. The status shows the progress, for example `Embedding 100 · minimizing 64/100 (MMFF94s)`. During re-ranking, **Cancel** keeps completed conformers. The selected minimizer must support the molecule. Generating ETKDG starts also depends on the geometry worker’s memory and input limits.
 
 ## Search a 3D model or metal complex
 
 1. Select an atom in the drawing or open an XYZ containing the entire complex and its hydrogens. For a flat drawing, use a fixed multi-centre attachment for each η⁵ ring and draw both contacts of each bridging atom. ReShiki builds a starting model from this connectivity.
 2. Under **Conformers → Sampling**, choose **Metadynamics**. The search uses the whole model, including ligands that appear disconnected in the drawing. An existing model bypasses ETKDG and MMFF.
-3. Check the **Level**, charge and number of unpaired electrons for the whole complex. Choose a method that supports the elements and spin state. GFN-FF requires a closed shell. GFN2-xTB metadynamics supports up to 120 atoms.
+3. Check the **Level**, charge and number of unpaired electrons for the whole complex. Choose a method that supports the elements and spin state. GFN-FF requires a closed shell.
 4. Set **Starting structures**. This is the total number of attempts across all rounds. One start just optimizes the input and disables **Search effort**.
 5. Choose **Search effort** and click **Run · Conformers**. For a large complex, try **Standard** with five starts first. Check the ligand positions and bridge contacts before increasing the budget.
 

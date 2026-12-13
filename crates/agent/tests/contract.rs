@@ -1041,8 +1041,8 @@ async fn documented_result_keys_match_successful_operations() {
             "info" => {
                 let calculations = &result["value"]["calculations"];
                 assert_eq!(calculations["engine"]["rev"], "abc123");
-                assert_eq!(calculations["max_atoms"], 500);
-                assert_eq!(calculations["max_frequency_atoms"], 200);
+                assert_eq!(calculations["max_atoms"], 10_000);
+                assert_eq!(calculations["max_frequency_atoms"], 682);
                 assert_eq!(calculations["methods"][0]["solvent"], "native");
                 assert_eq!(calculations["methods"][1]["solvent"], "gfn2_correction");
                 assert!(calculations["methods"][2]["solvent"].is_null());
