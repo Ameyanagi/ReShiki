@@ -1,10 +1,10 @@
 //! Run Studio calculations and geometry cleanup, and route results to the originating tab.
-#[cfg(not(target_arch = "wasm32"))]
-use super::ComputeConfig;
 use super::{
-    Action, App, BackendFamily, CleanOutcome, ComputeResult, ComputeTask, InspectorPage,
-    InternalConstraint, Message, Studio, compute,
+    Action, App, CleanOutcome, ComputeResult, ComputeTask, InspectorPage, InternalConstraint,
+    Message, Studio, compute,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{BackendFamily, ComputeConfig};
 use iced::Task;
 use std::sync::{
     Arc,
@@ -118,6 +118,7 @@ impl App {
         let is_periodic = studio.structure.cell.is_some();
         let use_native =
             !is_scan && !force_local && studio.compute.native_engine_ready(is_periodic);
+        #[cfg(not(target_arch = "wasm32"))]
         let constrained_opt = use_native
             && studio.compute.task == ComputeTask::GeometryOpt
             && compute::has_frozen_internal(&studio.structure);
@@ -189,19 +190,13 @@ impl App {
 
         #[cfg(target_arch = "wasm32")]
         let future = async move {
-            if constrained_opt {
-                compute::run_constrained_opt_cancellable(&structure, &config, &cancel.flag)
-            } else if use_native && config.family == BackendFamily::ForceField {
-                compute::run_native_forcefield(&structure, &config)
-            } else {
-                compute::run_local_calculation_async(
-                    &structure,
-                    &config,
-                    Some(&cancel.flag),
-                    crate::web::yield_now,
-                )
-                .await
-            }
+            compute::run_local_calculation_async(
+                &structure,
+                &config,
+                Some(&cancel.flag),
+                crate::web::yield_now,
+            )
+            .await
         };
 
         Task::perform(future, move |res| {

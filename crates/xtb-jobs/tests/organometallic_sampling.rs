@@ -405,6 +405,7 @@ fn organometallic_metadynamics() {
                     model_id: "orbmol-v2-fp16".into(),
                     model_name: "OrbMol-v2".into(),
                     weights_sha256: None,
+                    cell_ang: None,
                     device: if env::var_os("RESHIKI_SEARCH_GPU").is_some() {
                         MlipDevice::Gpu
                     } else {

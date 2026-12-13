@@ -431,12 +431,16 @@ fn large_crystal_keeps_explicit_images_across_frame_reordering_and_atom_deletion
 fn periodic_import_and_history_switch_models_and_input_formats() {
     use super::super::compute::MlipModel;
     use super::{InputFormat, Studio};
-    let salt = Studio::new(None, Structure::preset(Preset::NaCl), None, None, [1; 3]);
-    let text = StudioDocument::from_studio(&salt).to_json_pretty().unwrap();
+    let mut structure = Structure::preset(Preset::Ethanol);
+    structure.enable_default_cell();
+    let boxed = Studio::new(None, structure, None, None, [1; 3]);
+    let text = StudioDocument::from_studio(&boxed)
+        .to_json_pretty()
+        .unwrap();
     let (mut app, _) = App::new();
     let _ = app.studio3d_action(Action::OpenNewTab);
     let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
-    let name = "salt.rsk3d.json";
+    let name = "boxed.rsk3d.json";
     for (action, periodic) in [
         (
             Action::ImportedFile(app.tab.id, prepare_import(name.into(), text).map(Some)),
@@ -1700,4 +1704,98 @@ fn ferrocene_rings_remain_separate_in_the_drawing_and_keep_the_3d_frame() {
             );
         }
     }
+}
+
+#[test]
+fn flat_edit_in_3d_targets_the_whole_clicked_molecule_and_reuses_its_atoms() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &mut app.tab.doc;
+    let unrelated = doc.models[0].clone();
+    let c = doc.add_atom("C", Point::new(310., 20.));
+    let n = doc.add_atom("N", Point::new(340., 20.));
+    doc.add_bond(c, n, 1, "plain");
+    app.set_selection(vec![n]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    assert_eq!(
+        s.atoms.iter().filter_map(|a| a.source).collect::<Vec<_>>(),
+        [c, n]
+    );
+    s.attach_fragment(Some(0), super::super::structure::FragmentKind::Methyl);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 2, "{}", app.status);
+    assert_eq!(doc.models[0], unrelated);
+    assert!(doc.models[1].contains(c) && doc.models[1].contains(n));
+    assert_eq!(doc.atom(c).unwrap().position, Point::new(310., 20.));
+    assert_eq!(doc.atoms.len(), 6);
+    let added = doc.atoms.last().unwrap();
+    assert!(doc.bond_between(c, added.id).is_some());
+    let length = added.position.distance(doc.atom(c).unwrap().position);
+    assert!((length - doc.drawing_style.bond_length_world).abs() < 0.001);
+    assert_eq!(doc.models[1].display, reshiki::models3d::Display::Both);
+}
+
+#[test]
+fn linked_fragment_add_and_delete_update_one_model_with_one_undo_each() {
+    use reshiki::models3d::{self, Display};
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab_index(app.tab.id).unwrap();
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.add_atom("C", [0.; 3], None);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    models3d::set_display(&mut app.tab.doc, 0, Display::ThreeD);
+    let c = app.tab.doc.atoms[0].id;
+    let center = models3d::frame_origin(&app.tab.doc, &app.tab.doc.models[0]);
+    app.select_tab(tab);
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.attach_fragment(Some(0), super::super::structure::FragmentKind::Hydroxyl);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+    let with_oh = app.tab.doc.clone();
+    assert_eq!(with_oh.models[0].display, Display::ThreeD);
+    assert_eq!(models3d::frame_origin(&with_oh, &with_oh.models[0]), center);
+    let o = with_oh.atoms.iter().find(|a| a.element == "O").unwrap().id;
+    assert!(with_oh.bond_between(c, o).is_some());
+    assert_eq!(with_oh.models[0].hydrogens.len(), 1);
+    app.select_tab(tab);
+    app.tab
+        .studio3d
+        .as_mut()
+        .unwrap()
+        .structure
+        .delete_atoms(&[1, 2]);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+    assert_eq!(app.tab.doc.models[0].frame_sources(), [Some(c)]);
+    assert!(app.tab.doc.atom(o).is_none());
+    let _ = app.update(crate::app::Message::Undo);
+    assert_eq!(app.tab.doc.models, with_oh.models);
+    assert!(app.tab.doc.bond_between(c, o).is_some());
+}
+
+#[test]
+fn newer_flat_drawing_edits_survive_a_fragment_update() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let c = app.tab.doc.add_atom("C", Point::default());
+    let drawing = app.tab.id;
+    app.set_selection(vec![c]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.id;
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.attach_fragment(Some(0), super::super::structure::FragmentKind::Hydroxyl);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    app.tab.doc.atom_mut(c).unwrap().element = "N".into();
+    app.select_tab(app.tab_index(tab).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.atom(c).unwrap().element, "N");
+    assert!(!app.tab.doc.models[0].contains(c));
+    assert!(app.status.contains("separate"), "{}", app.status);
 }

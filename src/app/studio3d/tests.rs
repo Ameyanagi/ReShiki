@@ -2012,7 +2012,7 @@ fn studio_jobs_use_current_worker_preferences() {
 }
 
 #[test]
-fn element_change_at_fixed_positions_creates_an_independent_2d_model() {
+fn element_change_updates_the_linked_drawing_and_saved_geometry() {
     let (mut app, _) = crate::app::App::new();
     let _ = app.studio3d_action(super::Action::OpenNewTab);
     let studio_index = app.tab_index(app.tab.id).unwrap();
@@ -2024,11 +2024,15 @@ fn element_change_at_fixed_positions_creates_an_independent_2d_model() {
     app.select_tab(studio_index);
     app.tab.studio3d.as_mut().unwrap().structure.atoms[1].element = "N".into();
     let _ = app.studio3d_action(super::Action::SendTo2d);
-    assert_eq!(app.tab.doc.models.len(), 2);
+    assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
     assert_eq!(app.tab.doc.models[0].frame_sources(), original);
-    let added = &app.tab.doc.models[1];
-    assert_ne!(added.frame_sources(), original);
-    assert!(added.panels.is_empty() && added.surface.is_none());
+    let saved = reshiki::document::Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(saved.atom(original[1].unwrap()).unwrap().element, "N");
+    assert_eq!(
+        Structure::from_document_model(&saved, 0).unwrap().atoms[1].element,
+        "N"
+    );
+    assert!(!saved.models[0].is_stale(&saved));
 }
 
 #[test]

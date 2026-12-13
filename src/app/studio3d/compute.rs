@@ -1,17 +1,19 @@
 //! Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
 mod chart;
+#[cfg(not(target_arch = "wasm32"))]
 mod constrained;
 mod local;
 mod worker;
 pub(super) use chart::ConvergenceChart;
-pub(super) use constrained::run_constrained_opt_cancellable;
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use constrained::{run_relax_after_edit, run_relaxed_scan_cancellable};
+pub(super) use constrained::{
+    run_constrained_opt_cancellable, run_relax_after_edit, run_relaxed_scan_cancellable,
+};
 #[cfg(test)]
 pub(super) use local::run_local_calculation;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(super) use local::run_local_calculation_async;
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) use local::run_local_calculation_cancellable;
 pub(super) use worker::mlip_protocol_preview;
 #[cfg(not(target_arch = "wasm32"))]
@@ -289,7 +291,7 @@ impl Default for ComputeConfig {
         let (molecular_mlip_model, periodic_mlip_model, worker_status) = (
             MlipModel::UmaS1p1,
             MlipModel::UmaS1p1,
-            "Browser · MMFF94s / UFF & Local Preview active".into(),
+            "Browser · Local Preview active".into(),
         );
         let mlip_model = molecular_mlip_model;
         Self {
@@ -396,98 +398,73 @@ impl ComputeConfig {
         engines
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn native_engine_ready(&self, is_periodic: bool) -> bool {
         match self.family {
             BackendFamily::ForceField => !is_periodic,
-            BackendFamily::Xtb => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    !is_periodic && reshiki_xtb_worker::INCLUDED
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    false
-                }
-            }
+            BackendFamily::Xtb => !is_periodic && reshiki_xtb_worker::INCLUDED,
             BackendFamily::Mlip => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    (!is_periodic || self.mlip_model.supports_periodic())
-                        && reshiki_xtb_worker::MLIP_INCLUDED
-                        && self.mlip_model.installed_checkpoint().is_some()
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    false
-                }
+                (!is_periodic || self.mlip_model.supports_periodic())
+                    && reshiki_xtb_worker::MLIP_INCLUDED
+                    && self.mlip_model.installed_checkpoint().is_some()
             }
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn native_engine_ready(&self, _: bool) -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn native_engine_status(&self, is_periodic: bool) -> Option<String> {
         match self.family {
             BackendFamily::ForceField => {
                 (!is_periodic).then(|| format!("Built-in {} (COSMolKit)", self.force_field.label()))
             }
             BackendFamily::Xtb => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    if is_periodic {
-                        return None;
-                    }
-                    if reshiki_xtb_worker::INCLUDED {
-                        Some(format!(
-                            "Built-in {} (native axtb)",
-                            self.xtb_method.label()
-                        ))
-                    } else {
-                        Some(
-                            "xTB engine not compiled in this build (build with --features xtb)"
-                                .into(),
-                        )
-                    }
+                if is_periodic {
+                    return None;
                 }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    None
+                if reshiki_xtb_worker::INCLUDED {
+                    Some(format!(
+                        "Built-in {} (native axtb)",
+                        self.xtb_method.label()
+                    ))
+                } else {
+                    Some("xTB engine not compiled in this build (build with --features xtb)".into())
                 }
             }
             BackendFamily::Mlip => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    if !self.mlip_model.is_native_mlip() {
-                        return None;
-                    }
-                    if is_periodic && !self.mlip_model.supports_periodic() {
-                        return Some(
-                            "OrbMol-v2 is molecular — switch to Orb-v3 OMat for periodic crystals & slabs."
-                                .into(),
-                        );
-                    }
-                    if !reshiki_xtb_worker::MLIP_INCLUDED {
-                        return Some(
-                            "Native MLIP not compiled in this build (build with --features xtb)."
-                                .into(),
-                        );
-                    }
-                    if self.mlip_model.installed_checkpoint().is_some() {
-                        let domain = if is_periodic { "PBC" } else { "molecular" };
-                        Some(format!(
-                            "Installed locally · native {} ({domain} · {} device)",
-                            self.mlip_model.short_id(),
-                            self.device.label()
-                        ))
-                    } else {
-                        Some("Model weights required.".into())
-                    }
+                if !self.mlip_model.is_native_mlip() {
+                    return None;
                 }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    None
+                if is_periodic && !self.mlip_model.supports_periodic() {
+                    return Some(
+                        "OrbMol-v2 is molecular — switch to Orb-v3 OMat for periodic crystals & slabs."
+                            .into(),
+                    );
+                }
+                if !reshiki_xtb_worker::MLIP_INCLUDED {
+                    return Some(
+                        "Native MLIP not compiled in this build (build with --features xtb)."
+                            .into(),
+                    );
+                }
+                if self.mlip_model.installed_checkpoint().is_some() {
+                    let domain = if is_periodic { "PBC" } else { "molecular" };
+                    Some(format!(
+                        "Installed locally · native {} ({domain} · {} device)",
+                        self.mlip_model.short_id(),
+                        self.device.label()
+                    ))
+                } else {
+                    Some("Model weights required.".into())
                 }
             }
         }
     }
+
     pub(super) fn fmax(&self) -> f64 {
         self.fmax_input
             .trim()
@@ -534,11 +511,33 @@ impl ComputeConfig {
             && structure.atoms.iter().any(|atom| atom.isotope.is_some())
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn browser_unavailability(
+        &self,
+        structure: &Structure,
+        force_local: bool,
+    ) -> Option<&'static str> {
+        if self.task != ComputeTask::SinglePoint && has_frozen_internal(structure) {
+            return Some(BROWSER_CONSTRAINT_ERROR);
+        }
+        match self.family {
+            BackendFamily::ForceField if !force_local => {
+                Some("MMFF94s and UFF run in the desktop app.")
+            }
+            BackendFamily::Xtb if !force_local => Some("xTB runs in the desktop app."),
+            _ => None,
+        }
+    }
+
     pub(super) fn unavailability_for_structure(
         &self,
         structure: &Structure,
         force_local: bool,
     ) -> Option<&'static str> {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(reason) = self.browser_unavailability(structure, force_local) {
+            return Some(reason);
+        }
         let periodic = structure.cell.is_some();
         if has_frozen_internal(structure) && self.task != ComputeTask::SinglePoint {
             if self.task != ComputeTask::GeometryOpt {
@@ -546,10 +545,6 @@ impl ComputeConfig {
             }
             if !force_local && self.worker_is_available() {
                 return Some(WORKER_CONSTRAINT_ERROR);
-            }
-            #[cfg(target_arch = "wasm32")]
-            if force_local || !self.native_engine_ready(periodic) {
-                return Some(BROWSER_CONSTRAINT_ERROR);
             }
         }
         if !force_local && self.is_isotope_md(structure) && self.worker_is_available() {
@@ -656,7 +651,8 @@ const CONSTRAINT_TASK_ERROR: &str =
 const WORKER_CONSTRAINT_ERROR: &str = "External workers cannot hold frozen internal coordinates. Use Local Preview or a built-in engine.";
 const WORKER_ISOTOPE_MD_ERROR: &str = "External worker protocol v1 cannot send isotope masses for NVT MD. Use native MLIP or molecular xTB.";
 #[cfg(any(target_arch = "wasm32", test))]
-const BROWSER_CONSTRAINT_ERROR: &str = "Browser Local Preview cannot hold frozen internal coordinates. Use Force Field for molecules or the desktop app.";
+const BROWSER_CONSTRAINT_ERROR: &str =
+    "Browser Local Preview cannot hold frozen internal coordinates. Use the desktop app.";
 
 /// Three-dimensional pressure uses the whole cell volume. Local slab
 /// relaxation instead measures the in-plane pressure per unit length.
@@ -812,9 +808,11 @@ impl ComputeResult {
 const ANGSTROM_PER_BOHR: f64 = reshiki_optimize::ANGSTROM_PER_BOHR;
 const HARTREE_TO_EV: f64 = 27.211_386_245_988;
 pub(super) const EV_PER_ANG_PER_HA_BOHR: f64 = HARTREE_TO_EV / ANGSTROM_PER_BOHR;
+#[cfg(not(target_arch = "wasm32"))]
 const EV_PER_KCAL: f64 = 1.0 / 23.060_547_830_619_03;
 
 /// Run ReShiki's built-in COSMolKit MMFF94s / UFF force field on a molecular structure.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_native_forcefield(
     original: &Structure,
     config: &ComputeConfig,
@@ -890,6 +888,7 @@ pub(super) fn run_native_forcefield(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn forcefield_request(
     original: &Structure,
     config: &ComputeConfig,
@@ -1273,6 +1272,7 @@ pub(super) fn quick_clean_geometry(structure: &mut Structure) -> Result<String, 
 
 /// A full-molecule Hessian requires stationarity even on atoms held fixed
 /// during relaxation. Optimization still reports only the movable forces.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn forces_from_gradient(
     structure: &Structure,
     task: ComputeTask,

@@ -140,7 +140,8 @@ pub(super) fn compute_page<'a>(
     .spacing(3);
 
     let native_ready = cfg.native_engine_ready(is_periodic);
-    let uses_native_preset = cfg.task == ComputeTask::GeometryOpt
+    let uses_native_preset = !cfg!(target_arch = "wasm32")
+        && cfg.task == ComputeTask::GeometryOpt
         && (has_frozen_internal(&studio.structure)
             || (native_ready && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb)));
 
@@ -238,6 +239,7 @@ pub(super) fn compute_page<'a>(
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(note) = cfg.native_engine_status(is_periodic)
         && unavailable.is_none()
     {

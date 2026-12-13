@@ -1,15 +1,13 @@
 //! Studio adapter for Wilson-B/SHAKE relaxations on atomic-unit potentials.
 
-#[cfg(not(target_arch = "wasm32"))]
 use super::super::structure::{self, CoordMoveMode};
 use super::local::{CellMotion, evaluate_potential_cancellable, is_canceled, working_copy};
 use super::{
-    ANGSTROM_PER_BOHR, BackendFamily, ComputeConfig, ComputeTask, EV_PER_ANG_PER_HA_BOHR,
-    EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint, MlipModel, Structure,
-    TrajectoryFrame, element_info, forcefield_request, scale3,
+    ANGSTROM_PER_BOHR, BackendFamily, CleanOutcome, ComputeConfig, ComputeTask,
+    EV_PER_ANG_PER_HA_BOHR, EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint,
+    MlipModel, Structure, TrajectoryFrame, element_info, forcefield_request, native_job, scale3,
+    validate_clean_frame,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use super::{CleanOutcome, native_job, validate_clean_frame};
 use reshiki_optimize::{Accuracy, EvalError, Level, Options, Potential, Status};
 use std::{ops::ControlFlow, sync::atomic::AtomicBool};
 
@@ -68,7 +66,6 @@ impl InternalConstraint {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn seed(self, structure: &mut Structure, value: f64, mode: CoordMoveMode) -> bool {
         match self {
             Self::Bond { a, b } => structure.set_bond_length_with_modes(a, b, value, mode, mode),
@@ -168,7 +165,6 @@ impl Potential for ForceFieldPotential<'_> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn relax_point(
     potential: &mut dyn Potential,
     structure: &Structure,
@@ -289,14 +285,12 @@ fn options_for(structure: &Structure, config: &ComputeConfig) -> Options {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct WorkerPotential<'a> {
     backend: String,
     session: reshiki_xtb_worker::client::Session,
     cancel: &'a reshiki_xtb_worker::client::Cancel,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Potential for WorkerPotential<'_> {
     fn evaluate(
         &mut self,
@@ -336,7 +330,6 @@ impl Potential for WorkerPotential<'_> {
 /// Open a persistent gradient session for a constrained optimization or full scan.
 /// The job runner's optimizer doesn't take internal constraints, so the Studio
 /// owns the optimizer and supplies gradients from the same worker protocol.
-#[cfg(not(target_arch = "wasm32"))]
 fn with_worker<T>(
     structure: &Structure,
     config: &ComputeConfig,
@@ -391,11 +384,10 @@ fn with_worker<T>(
 fn with_selected_potential<T>(
     structure: &Structure,
     config: &ComputeConfig,
-    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel: &reshiki_xtb_worker::client::Cancel,
     cancel_flag: &AtomicBool,
     mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
 ) -> Result<(T, String, Option<String>), String> {
-    #[cfg(not(target_arch = "wasm32"))]
     if cancel.is_cancelled() {
         return Err("Canceled".into());
     }
@@ -460,7 +452,6 @@ fn with_selected_potential<T>(
             let result = operation(&mut local)?;
             Ok((result, "Local Preview (Harmonic+LJ)".into(), None))
         }
-        #[cfg(not(target_arch = "wasm32"))]
         BackendFamily::Xtb => {
             if periodic {
                 return Err(
@@ -473,7 +464,6 @@ fn with_selected_potential<T>(
             let (result, label) = with_worker(structure, &engine, cancel, operation)?;
             Ok((result, label, None))
         }
-        #[cfg(not(target_arch = "wasm32"))]
         BackendFamily::Mlip => {
             let mut engine = config.clone();
             engine.task = ComputeTask::GeometryOpt;
@@ -487,8 +477,6 @@ fn with_selected_potential<T>(
                 ))
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        _ => Err("Select Force Field for constrained optimization in the browser.".into()),
     }
 }
 
@@ -496,22 +484,14 @@ fn with_selected_potential<T>(
 pub(in super::super) fn run_constrained_opt_cancellable(
     structure: &Structure,
     config: &ComputeConfig,
-    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel: &reshiki_xtb_worker::client::Cancel,
     cancel_flag: &AtomicBool,
 ) -> Result<super::ComputeResult, String> {
     let mut options = options_for(structure, config);
     options.internal_constraints = frozen_targets(structure, &[])?;
-    #[cfg(not(target_arch = "wasm32"))]
     let canceled = || cancel.is_cancelled() || is_canceled(Some(cancel_flag));
-    #[cfg(target_arch = "wasm32")]
-    let canceled = || is_canceled(Some(cancel_flag));
-    let ((frames, converged), engine, _) = with_selected_potential(
-        structure,
-        config,
-        #[cfg(not(target_arch = "wasm32"))]
-        cancel,
-        cancel_flag,
-        |potential| {
+    let ((frames, converged), engine, _) =
+        with_selected_potential(structure, config, cancel, cancel_flag, |potential| {
             let mut trace = Vec::new();
             let (final_frame, converged) =
                 relax_point_with_trace(potential, structure, &options, canceled, Some(&mut trace))?;
@@ -519,8 +499,7 @@ pub(in super::super) fn run_constrained_opt_cancellable(
                 trace.push(final_frame);
             }
             Ok((trace, converged))
-        },
-    )?;
+        })?;
     let active_frame = frames.len().saturating_sub(1);
     Ok(super::ComputeResult {
         executed_backend: format!("{engine} · Wilson-B / SHAKE"),
@@ -540,7 +519,6 @@ pub(in super::super) fn run_constrained_opt_cancellable(
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn with_classical_or_local<T>(
     structure: &Structure,
     config: &ComputeConfig,
@@ -587,7 +565,6 @@ fn with_classical_or_local<T>(
     operation(&mut local).map(|result| (result, "Local Preview (Harmonic+LJ)".into()))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn with_best_potential<T>(
     structure: &Structure,
     config: &ComputeConfig,
@@ -625,7 +602,6 @@ fn with_best_potential<T>(
     ))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn run_relax_after_edit(
     structure: &Structure,
     constraint: InternalConstraint,
@@ -644,7 +620,6 @@ pub(in super::super) fn run_relax_after_edit(
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_constrained_clean(
     structure: &Structure,
     constraint: Option<InternalConstraint>,
@@ -683,7 +658,6 @@ pub(super) fn run_constrained_clean(
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn run_relaxed_scan_cancellable(
     structure: &Structure,
     scan: &structure::InternalConstraint,

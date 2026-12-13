@@ -5,12 +5,19 @@ use reshiki::bonds::BondPreset;
 use reshiki::document::Document;
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 use reshiki::science::stereo_changes_strict;
+use std::collections::HashSet;
+
+enum Update {
+    Geometry(usize),
+    // A flat drawing has no conformer until the first successful update.
+    Rebuild { index: Option<usize>, ids: Vec<u64> },
+}
 
 /// Drawing-side state at the last successful transfer. Camera, style and
 /// display changes do not invalidate a link.
 #[derive(Debug, Clone)]
 pub(super) struct LinkedModel {
-    index: usize,
+    index: Option<usize>,
     sources: Vec<Option<u64>>,
     // Implicit H bonds live only on the conformer, outside the drawing fingerprint.
     hydrogen_parents: Vec<u64>,
@@ -23,7 +30,7 @@ impl LinkedModel {
     fn capture(doc: &Document, index: usize) -> Option<Self> {
         let model = doc.models.get(index)?;
         Some(Self {
-            index,
+            index: Some(index),
             sources: model.frame_sources(),
             hydrogen_parents: model.hydrogens.iter().map(|h| h.parent).collect(),
             chemistry: model.source_chemistry(doc),
@@ -35,7 +42,8 @@ impl LinkedModel {
     fn unchanged_index(&self, doc: &Document) -> Option<usize> {
         // Removing another model can shift this one's index.
         let matches = |m: &Model3d| m.frame_sources() == self.sources;
-        let index = Some(self.index)
+        let index = self
+            .index
             .filter(|&i| doc.models.get(i).is_some_and(matches))
             .or_else(|| doc.models.iter().position(matches))?;
         let model = doc.models.get(index)?;
@@ -54,13 +62,38 @@ impl LinkedModel {
 
 /// Studio stores chemical order only. Give new partial bonds the drawing's
 /// solid/dashed appearance. Unchanged linked bonds retain their own styling.
-fn write_drawing_bond(doc: &mut Document, a: u64, b: u64, order: u8) {
-    doc.add_bond(a, b, order, "plain");
-    if order == 7
-        && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
-    {
-        BondPreset::DashedDouble.apply(bond);
+fn sync_drawing_bonds(
+    doc: &mut Document,
+    bonds: &[super::structure::Bond3],
+    id: impl Fn(usize) -> Option<u64>,
+    members: impl Fn(u64) -> bool,
+) {
+    let mut desired = HashSet::new();
+    for bond in bonds {
+        let (Some(a), Some(b)) = (id(bond.a), id(bond.b)) else {
+            continue;
+        };
+        desired.insert((a.min(b), a.max(b)));
+        if doc
+            .bond_between(a, b)
+            .is_some_and(|(_, old)| old.order == bond.order && (bond.order != 5 || old.a == a))
+        {
+            continue;
+        }
+        doc.add_bond(a, b, bond.order, "plain");
+        if bond.order == 7
+            && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
+        {
+            BondPreset::DashedDouble.apply(bond);
+        }
     }
+    // Order zero is a drawing-only hydrogen interaction.
+    doc.bonds.retain(|b| {
+        b.order == 0
+            || !members(b.a)
+            || !members(b.b)
+            || desired.contains(&(b.a.min(b.b), b.a.max(b.b)))
+    });
 }
 
 /// Closest projected atom centers in Å. Implicit hydrogens have no drawing sites.
@@ -89,12 +122,14 @@ impl App {
     /// A frame click targets that model even when the selection spans several.
     pub(super) fn open_linked_studio3d_tab(&mut self, clicked: Option<u64>) {
         let doc = &self.tab.doc;
+        let selection = self.selected_model();
         let index = if let Some(atom) = clicked {
             doc.models.iter().position(|model| model.contains(atom))
         } else {
-            self.selected_model()
-                .and_then(|(_, index)| index)
-                .or_else(|| (!doc.models.is_empty()).then_some(0))
+            selection
+                .as_ref()
+                .and_then(|(_, index)| *index)
+                .or_else(|| (self.tab.selected.is_empty() && !doc.models.is_empty()).then_some(0))
         };
         let (structure, model, rotation, repeat) = if let Some(index) = index
             && let Some(structure) = Structure::from_document_model(doc, index)
@@ -107,10 +142,18 @@ impl App {
                 model.repeat.map(|r| r.clamp(1, 4)),
             )
         } else if clicked.is_none()
-            && !self.tab.selected.is_empty()
-            && let Some(structure) = Structure::from_document_2d(doc, &self.tab.selected)
+            && let Some((ids, None)) = selection
+            && let Some(structure) = Structure::from_document_2d(doc, &ids)
         {
-            (structure, None, None, [1; 3])
+            let link = LinkedModel {
+                index: None,
+                sources: ids.iter().copied().map(Some).collect(),
+                chemistry: models3d::generated_fingerprint(doc, &ids),
+                positions: Vec::new(),
+                hydrogen_parents: Vec::new(),
+                cell: None,
+            };
+            (structure, Some(link), None, [1; 3])
         } else {
             self.status = "Could not open this structure in 3D".into();
             self.error = true;
@@ -197,68 +240,116 @@ impl App {
         }
 
         let mut copy_reason = None;
-        let matched_model_idx = origin.as_ref().and_then(|orig| {
+        let update = origin.as_ref().and_then(|orig| {
             let linked = orig.model.as_ref()?;
-            let basic_match = self.tab.id == orig.tab
-                && self.tab.file_epoch == orig.file_epoch
-                && !linked.sources.is_empty()
-                // Drawing reconciliation removes imported geometry after an
-                // isotope change. Preserve it and insert the new isotopologue.
-                && structure.atoms.iter().map(|a| (&a.element, a.isotope))
-                    .eq(orig.original_nuclei.iter().map(|(element, mass)| (element, *mass)));
-            if !basic_match {
+            if target_index.is_none() || linked.sources.is_empty() {
                 return None;
             }
-            for (&source, &index) in linked.sources.iter().zip(&orig.model_frame_order) {
-                let atom = structure.atoms.get(index)?;
-                // Deleting and duplicating atoms can preserve the entire
-                // element sequence while changing which drawing IDs survive.
-                if atom.source != source {
-                    return None;
-                }
-                // An implicit hydrogen may now need its own drawing atom.
-                if source.is_none()
-                    && (atom.charge != 0
-                        || (atom.element == "H" && implicit_parents.get(index)?.is_none()))
+            let doc = &self.tab.doc;
+            let ids: Vec<_> = linked.sources.iter().flatten().copied().collect();
+            let members: HashSet<_> = ids.iter().copied().collect();
+            let index = if linked.index.is_some() {
+                Some(linked.unchanged_index(doc)?)
+            } else {
+                if ids.iter().any(|&id| doc.atom(id).is_none())
+                    || models3d::generated_fingerprint(doc, &ids) != linked.chemistry
                 {
                     return None;
                 }
-            }
-            let doc = &self.tab.doc;
-            let index = linked.unchanged_index(doc)?;
-            let model = doc.models.get(index)?;
-            // A topology change invalidates file geometry. For multi-center
-            // drawings we also can't infer new anchors from individual contacts.
-            if bonds_changed
-                && (model.is_file_derived()
-                    || doc.atoms.iter().any(|a| {
-                        a.attachment == Some(reshiki::attachments::Kind::MultiCenter)
-                            && a.centroid.iter().any(|&member| model.contains(member))
-                    }))
+                None
+            };
+            let model = index.and_then(|i| doc.models.get(i));
+            let rebuild = model.is_none()
+                || structure
+                    .atoms
+                    .iter()
+                    .map(|a| &a.element)
+                    .ne(orig.original_nuclei.iter().map(|(element, _)| element));
+            let multicenter = doc
+                .atoms
+                .iter()
+                .any(|a| a.centroid.iter().any(|id| members.contains(id)));
+            if (rebuild || bonds_changed)
+                && (multicenter || model.is_some_and(Model3d::is_file_derived))
             {
                 return None;
+            }
+            if rebuild {
+                // Only overwrite a molecule we still own in full. A newer
+                // attachment or a second view in the drawing must survive.
+                if structure.cell.is_some()
+                    || doc
+                        .models
+                        .iter()
+                        .enumerate()
+                        .any(|(i, m)| Some(i) != index && ids.iter().any(|&id| m.contains(id)))
+                    || doc
+                        .bonds
+                        .iter()
+                        .any(|b| members.contains(&b.a) != members.contains(&b.b))
+                    || ids
+                        .iter()
+                        .any(|&id| doc.abbreviation_containing(id).is_some())
+                {
+                    return None;
+                }
+                let mut retained = HashSet::new();
+                for atom in &structure.atoms {
+                    if let Some(id) = atom.source
+                        && (!members.contains(&id)
+                            || !retained.insert(id)
+                            || doc.atom(id)?.isotope != u32::from(atom.isotope.unwrap_or(0)))
+                    {
+                        return None;
+                    }
+                }
+                if retained.is_empty() {
+                    return None;
+                }
+            } else {
+                for (&source, &index) in linked.sources.iter().zip(&orig.model_frame_order) {
+                    let atom = structure.atoms.get(index)?;
+                    // The same element sequence can hide a delete + duplicate.
+                    if atom.source != source
+                        || atom.isotope != orig.original_nuclei.get(index)?.1
+                        || (source.is_none()
+                            && (atom.charge != 0
+                                || (atom.element == "H" && implicit_parents.get(index)?.is_none())))
+                    {
+                        return None;
+                    }
+                }
             }
             // Unchanged drawing bonds keep their stereo. Plain double bonds
             // can specify E/Z through the positions of their substituents.
             // A multicenter anchor has no frame slot, so the linked atom
             // can be at either end of the marked bond.
-            let has_stereo =
-                doc.atoms.iter().any(|a| {
-                    (a.stereo.is_some() || a.stereo_group.is_some()) && model.contains(a.id)
-                }) || doc.bonds.iter().any(|b| {
-                    (b.order == 2 || b.specifies_stereo())
-                        && (model.contains(b.a) || model.contains(b.b))
-                });
+            let has_stereo = doc.atoms.iter().any(|a| {
+                (a.stereo.is_some() || a.stereo_group.is_some()) && members.contains(&a.id)
+            }) || doc.bonds.iter().any(|b| {
+                (b.order == 2 || b.specifies_stereo())
+                    && (members.contains(&b.a) || members.contains(&b.b))
+            });
             if has_stereo {
                 // Keep the original if the drawing cannot be checked, e.g.
                 // while the user is still completing an atom's valence.
                 copy_reason = Some("Could not verify stereochemistry");
+                if rebuild
+                    && ids
+                        .iter()
+                        .any(|id| !structure.atoms.iter().any(|a| a.source == Some(*id)))
+                {
+                    return None;
+                }
                 let mut frame = structure.to_qc_frame(
                     structure.total_charge(),
                     structure.recommended_multiplicity(),
                 )?;
                 let changes = stereo_changes_strict(doc, &frame.drawing_atoms, &frame).ok()?;
                 if !changes.is_empty() {
+                    if rebuild {
+                        return None;
+                    }
                     // Imported geometry may already disagree with the drawing.
                     for (&index, xyz) in orig.model_frame_order.iter().zip(&linked.positions) {
                         *frame.positions_angstrom.get_mut(index)? = xyz.map(f64::from);
@@ -271,11 +362,15 @@ impl App {
                 }
                 copy_reason = None;
             }
-            Some(index)
+            if rebuild {
+                Some(Update::Rebuild { index, ids })
+            } else {
+                Some(Update::Geometry(index?))
+            }
         });
 
         let before = self.tab.doc.clone();
-        if let Some(model_idx) = matched_model_idx
+        if let Some(Update::Geometry(model_idx)) = update
             && let Some(mut model) = before.models.get(model_idx).cloned()
         {
             let frame_order = origin.as_ref().map(|o| o.model_frame_order.as_slice());
@@ -341,27 +436,8 @@ impl App {
                 // Expanded contacts belong to Studio only. Rewriting an unchanged
                 // graph would add ordinary bonds alongside the drawing anchors.
                 if bonds_changed {
-                    let mut desired_bonds: std::collections::HashSet<(u64, u64)> =
-                        std::collections::HashSet::new();
-                    for bond in direct.iter() {
-                        if let (Some(id_a), Some(id_b)) = (drawing_id(bond.a), drawing_id(bond.b)) {
-                            desired_bonds.insert((id_a.min(id_b), id_a.max(id_b)));
-                            if self
-                                .tab
-                                .doc
-                                .bond_between(id_a, id_b)
-                                .is_none_or(|(_, existing)| existing.order != bond.order)
-                            {
-                                write_drawing_bond(&mut self.tab.doc, id_a, id_b, bond.order);
-                            }
-                        }
-                    }
-                    self.tab.doc.bonds.retain(|eb| {
-                        // Order zero is a drawing-only hydrogen interaction.
-                        eb.order == 0
-                            || !(linked_charges.contains_key(&eb.a)
-                                && linked_charges.contains_key(&eb.b)
-                                && !desired_bonds.contains(&(eb.a.min(eb.b), eb.a.max(eb.b))))
+                    sync_drawing_bonds(&mut self.tab.doc, &direct, drawing_id, |id| {
+                        linked_charges.contains_key(&id)
                     });
                 }
                 // Model slots put implicit hydrogens last. The frame and Studio
@@ -427,7 +503,21 @@ impl App {
             && self.tab.path.is_none()
             && self.tab.untitled_name.is_none();
         let center = structure.center_of_mass();
-        let insert_origin = self.tab.camera.center;
+        let mut replace = None;
+        let mut existing = HashSet::new();
+        let insert_origin = if let Some(Update::Rebuild { index, ids }) = update {
+            replace = index;
+            existing.extend(ids.iter().copied());
+            // Hydrogens explicitly drawn in 2D remain drawing atoms.
+            for (atom, parent) in structure.atoms.iter().zip(&mut implicit_parents) {
+                if atom.source.is_some() {
+                    *parent = None;
+                }
+            }
+            reshiki::editing::center(&before, &ids)
+        } else {
+            self.tab.camera.center
+        };
         let is_periodic = structure.cell.is_some();
         let style = &self.tab.doc.drawing_style;
         let base_scale = style.molecular_units_per_angstrom();
@@ -497,8 +587,18 @@ impl App {
             }
             let [x, y, _] = projection.rotate_vec(sub3(atom.xyz, center));
             let p2d = insert_origin.offset(x as f32 * scale_2d, -y as f32 * scale_2d);
-            let id = self.tab.doc.add_atom(&atom.element, p2d);
+            let id = atom
+                .source
+                .filter(|id| existing.contains(id))
+                .unwrap_or_else(|| self.tab.doc.add_atom(&atom.element, p2d));
+            if before
+                .atom(id)
+                .is_some_and(|a| a.element != atom.element || a.charge != i32::from(atom.charge))
+            {
+                self.tab.doc.invalidate_chemistry(&[id]);
+            }
             if let Some(a) = self.tab.doc.atom_mut(id) {
+                a.element.clone_from(&atom.element);
                 a.charge = i32::from(atom.charge);
                 a.isotope = u32::from(atom.isotope.unwrap_or(0));
             }
@@ -512,19 +612,82 @@ impl App {
                 *slot = Some(id);
             }
         }
-        let (direct, crossing) = structure.drawing_bonds(
-            structure.cell,
-            |_, atom| atom.xyz,
-            |i| idx_to_doc_id.get(i).copied().flatten(),
-        );
-        for bond in direct.iter() {
-            let id_a = idx_to_doc_id.get(bond.a).copied().flatten();
-            let id_b = idx_to_doc_id.get(bond.b).copied().flatten();
-            let (parent, h) = match (id_a, id_b) {
-                (Some(a), Some(b)) => {
-                    write_drawing_bond(&mut self.tab.doc, a, b, bond.order);
+        let id = |i: usize| idx_to_doc_id.get(i).copied().flatten();
+        let (direct, crossing) = structure.drawing_bonds(structure.cell, |_, atom| atom.xyz, id);
+        if let Some(index) = replace {
+            self.tab.doc.models.remove(index);
+        }
+        if !existing.is_empty() {
+            let kept: HashSet<_> = new_ids.iter().copied().collect();
+            let removed: Vec<_> = existing.difference(&kept).copied().collect();
+            if !removed.is_empty() {
+                self.tab.doc.delete(&removed);
+            }
+            // Preserve the user's layout. Rotate each attached fragment's
+            // projection onto a free drawing direction at its original anchor.
+            let graph = structure.adjacency();
+            let mut fixed: HashSet<_> = structure
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| a.source.map(|_| i))
+                .collect();
+            for bond in direct.iter() {
+                let (anchor, first) = if fixed.contains(&bond.a) {
+                    (bond.a, bond.b)
+                } else {
+                    (bond.b, bond.a)
+                };
+                let Some(parent) = structure.atoms.get(anchor) else {
+                    continue;
+                };
+                let Some(start) = parent.source.and_then(|id| before.atom(id)) else {
+                    continue;
+                };
+                let Some(child) = structure.atoms.get(first) else {
+                    continue;
+                };
+                let Some(from) = id(first)
+                    .and_then(|id| self.tab.doc.atom(id))
+                    .map(|a| a.position)
+                else {
+                    continue;
+                };
+                if !fixed.insert(first) {
                     continue;
                 }
+                let to = reshiki::editing::bond_extension_at_length(
+                    &before,
+                    start.position,
+                    parent.source,
+                    bond.order,
+                    before.drawing_style.bond_length_world,
+                );
+                let [x, y, _] = projection.rotate_vec(sub3(child.xyz, parent.xyz));
+                let angle = (to.y - start.position.y).atan2(to.x - start.position.x)
+                    - (-y as f32).atan2(x as f32);
+                let (sin, cos) = angle.sin_cos();
+                let mut pending = vec![first];
+                while let Some(i) = pending.pop() {
+                    if let Some(atom) = id(i).and_then(|id| self.tab.doc.atom_mut(id)) {
+                        let (dx, dy) = (atom.position.x - from.x, atom.position.y - from.y);
+                        atom.position = to.offset(cos * dx - sin * dy, sin * dx + cos * dy);
+                    }
+                    pending.extend(
+                        graph
+                            .get(i)
+                            .into_iter()
+                            .flatten()
+                            .copied()
+                            .filter(|j| fixed.insert(*j)),
+                    );
+                }
+            }
+        }
+        sync_drawing_bonds(&mut self.tab.doc, &direct, id, |id| existing.contains(&id));
+        for bond in direct.iter() {
+            let (parent, h) = match (id(bond.a), id(bond.b)) {
+                (Some(_), Some(_)) => continue,
                 (Some(parent), None) => (parent, bond.b),
                 (None, Some(parent)) => (parent, bond.a),
                 (None, None) => continue,
@@ -561,12 +724,31 @@ impl App {
         model.rotation = rotation;
         model.style = render_style.to_model3d_style();
         model.size = 190.0;
-        let inserted_model_idx = self.tab.doc.models.len();
-        self.tab.doc.models.push(model);
+        let inserted_model_idx = replace.unwrap_or(self.tab.doc.models.len());
+        if let Some(old) = replace.and_then(|i| before.models.get(i)) {
+            model.display = old.display;
+            model.size = old.size;
+            model.manual_frame = old.manual_frame;
+            model.look = old.look;
+            model.labels = old.labels;
+            model.background = old.background;
+            model.show_hydrogens = old.show_hydrogens;
+            model.depth_fade = old.depth_fade;
+            model.perspective = old.perspective;
+        }
+        self.tab.doc.models.insert(inserted_model_idx, model);
+        if let Some(center) =
+            replace.and_then(|i| models3d::frame_origin(&before, before.models.get(i)?))
+        {
+            models3d::keep_place(&mut self.tab.doc, inserted_model_idx, center);
+        } else if !existing.is_empty() {
+            models3d::set_display(&mut self.tab.doc, inserted_model_idx, Display::Both);
+        }
         models3d::require_version(&mut self.tab.doc);
         // Keep the camera-centered insertion if there is room. This also
         // covers standalone files sent back to the drawing they came from.
-        if let Some((lo, hi)) = reshiki::scene::selection_bounds(&before, &before.all_ids())
+        if existing.is_empty()
+            && let Some((lo, hi)) = reshiki::scene::selection_bounds(&before, &before.all_ids())
             && let Some((left, right)) = reshiki::scene::selection_bounds(&self.tab.doc, &new_ids)
         {
             let gap = before.drawing_style.bond_length_world;
@@ -612,7 +794,12 @@ impl App {
             });
         }
 
-        self.status = if origin.is_some() && target_index.is_none() {
+        self.status = if !existing.is_empty() {
+            format!(
+                "Updated linked 3D model ({})",
+                plural(structure.atoms.len(), "atom", "atoms")
+            )
+        } else if origin.is_some() && target_index.is_none() {
             "Source drawing no longer open. Sent to a new drawing.".into()
         } else if let Some(reason) = copy_reason {
             format!("{reason}. Inserted a separate 2D model.")

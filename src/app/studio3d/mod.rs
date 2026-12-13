@@ -934,9 +934,10 @@ impl App {
                 self.tab.doc.canvas_theme,
                 self.tab.doc.color_theme,
                 self.studio_inspector_width(),
-                studio.origin.as_ref().is_some_and(|origin| {
-                    origin.model.is_some() && self.studio_drawing_index(origin).is_some()
-                }),
+                studio
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| self.studio_drawing_index(origin).is_some()),
                 &self.settings.mlip,
             )
             .map(Message::Studio3d),
@@ -2016,17 +2017,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if enabled == studio.structure.cell.is_some() {
                 return;
             }
-            studio.push_undo();
             if enabled {
+                studio.push_undo();
                 studio.structure.enable_default_cell();
                 studio.show_polyhedra = studio.structure.has_polyhedra();
                 studio.camera.perspective = 0.0;
                 studio.status = "Enabled periodic unit cell".into();
             } else {
-                studio.structure.cell = None;
-                studio.structure.slab = false;
-                studio.structure.crossings = None;
-                studio.structure.space_group = None;
+                if studio.try_edit(Structure::remove_cell).is_none() {
+                    return;
+                }
                 studio.repeat = [1, 1, 1];
                 studio.show_polyhedra = false;
                 studio.atom_table_fractional = false;

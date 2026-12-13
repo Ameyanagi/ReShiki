@@ -2,7 +2,7 @@
 use super::super::structure::{add3, cross3, dot3};
 #[cfg(any(target_arch = "wasm32", test))]
 use super::BROWSER_CONSTRAINT_ERROR;
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(not(target_arch = "wasm32"))]
 use super::{BackendFamily, CONSTRAINT_TASK_ERROR, MlipModel, run_constrained_opt_cancellable};
 use super::{
     ComputeConfig, ComputeResult, ComputeTask, Lattice, Pressure, Structure, TrajectoryFrame,
@@ -223,6 +223,7 @@ pub(super) fn is_canceled(cancel: Option<&std::sync::atomic::AtomicBool>) -> boo
     cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn evaluate_potential_cancellable(
     structure: &Structure,
     motion: CellMotion,
@@ -360,7 +361,7 @@ pub(in super::super) fn run_local_calculation(
 }
 
 /// Cancellable variant of [`run_local_calculation`] safe to run on a background thread.
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn run_local_calculation_cancellable(
     original: &Structure,
     config: &ComputeConfig,
@@ -378,7 +379,6 @@ pub(in super::super) fn run_local_calculation_cancellable(
         return run_constrained_opt_cancellable(
             original,
             &local,
-            #[cfg(not(target_arch = "wasm32"))]
             &reshiki_xtb_worker::client::Cancel::default(),
             cancel.unwrap_or(&std::sync::atomic::AtomicBool::new(false)),
         );

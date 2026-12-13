@@ -191,8 +191,10 @@ open with 50% probability, Molecule only off and Include solvent on.
 
 ### In a 3D Studio tab
 
-Right-click a 3D model on the drawing canvas and choose **Edit in 3D** to
-open it in a linked tab. The inspector also offers **Open in ReShiki 3D…**.
+Right-click an atom or bond in a drawing, or a 3D frame, and choose
+**Edit in 3D**. The linked tab opens the whole molecule. A flat drawing
+starts with approximate coordinates. Check the geometry before calculating.
+The inspector also offers **Open in ReShiki 3D…**.
 Each saved Studio document has its own tab, save path and Undo history.
 On desktop, reopening the same file takes you to its existing tab with
 your edits intact. **File → Open** brings the document to the front.
@@ -201,12 +203,18 @@ keeps your current tab in front. Importing coordinates or loading a preset
 from a saved or linked Studio tab opens a new tab and leaves the original
 document and its Undo history intact.
 
-**Update 2D model** checks the original drawing before applying edits.
-If the linked model’s chemistry, hydrogen attachments, coordinates or cell
-changed in the drawing, Studio preserves those edits and inserts a separate
-model. Studio also makes a copy when you change the atoms or isotopes
-or when you edit bonds in file-derived geometry, including bonds across
-cell boundaries. To update in place, each implicit hydrogen must remain
+Choose **Update 2D model** to apply edits to the drawing. You can add,
+remove or replace atoms and fragments in an ordinary linked molecule.
+Existing atoms keep their drawing positions. The first update of a flat
+molecule adds a 3D view beside it, linked to the same atoms. Undo in the
+drawing reverses the update in one step.
+
+Studio inserts a separate model if the source chemistry, hydrogen
+attachments, coordinates or cell have changed in the drawing. It also
+preserves the original when the atom mapping is ambiguous, an isotope
+changes, or a change to the atoms would affect a shared or abbreviated
+structure. Editing atoms or bonds in file-derived geometry, periodic
+structures or fixed multicenter models also produces a separate model. To update in place, each implicit hydrogen must remain
 neutral and have exactly one single bond to a heavy atom.
 If Studio detects a new conflict with a drawn stereocenter or a double
 bond’s E/Z configuration, or cannot check the stereochemistry, it inserts
@@ -252,9 +260,14 @@ or play a vibration. After you drag an atom, the inspector updates its
 coordination on release.
 Use the **+** and **−** controls in the inspector to open or close sections.
 
-In the browser, **Clean** uses Local Preview and keeps the cell and frozen
-atoms fixed. You can cancel while it runs. Use the desktop app for **Relax**
-or to clean a structure with frozen distances, angles or dihedrals.
+In the browser, **Clean** and **Local Preview** keep the cell and frozen
+atoms fixed. You can cancel while they run. Use the desktop app for
+**Relax**, MMFF94s, UFF or optimization with frozen distances, angles
+or dihedrals.
+
+Switching a crystal to **Molecule** brings each finite molecule together
+across cell boundaries and keeps its bonds. If a bond network extends
+through the crystal, Studio keeps the cell to avoid cutting that network.
 
 Choose a functional group and move the pointer to preview its atoms and
 bonds. Click an atom to attach, or click empty space to place a separate

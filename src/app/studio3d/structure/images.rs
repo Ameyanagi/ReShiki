@@ -353,6 +353,59 @@ impl Structure {
         }
     }
 
+    fn stored_components(&self) -> impl Iterator<Item = reshiki::materials3d::PeriodicComponent> {
+        let links = self
+            .bonded_images()
+            .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
+        reshiki::materials3d::periodic_components(self.atoms.len(), links)
+    }
+
+    /// Molecule mode keeps every site and its link to the drawing. Cutting
+    /// even one extended component would silently change the bond graph.
+    pub(in super::super) fn remove_cell(&mut self) -> Result<(), String> {
+        self.store_periodic_bonds();
+        let components = self.stored_components().collect::<Vec<_>>();
+        if components.iter().any(|c| c.extended) {
+            return Err("Cannot remove the cell from an extended bond network.".into());
+        }
+        self.unwrap_components(components);
+        Ok(())
+    }
+
+    fn unwrap_components(
+        &mut self,
+        components: impl IntoIterator<Item = reshiki::materials3d::PeriodicComponent>,
+    ) {
+        let mut offsets = vec![None; self.atoms.len()];
+        for component in components {
+            for (index, shift) in component.sites {
+                if let Some(slot) = offsets.get_mut(index) {
+                    *slot = Some(shift);
+                }
+            }
+        }
+        let mut remove = Vec::new();
+        for (index, (atom, shift)) in self.atoms.iter_mut().zip(offsets).enumerate() {
+            let Some(shift) = shift else {
+                remove.push(index);
+                continue;
+            };
+            if let Some(cell) = self.cell {
+                atom.xyz = add3(atom.xyz, cell.cartesian(shift.map(f64::from)));
+            }
+            atom.adsorbate = false;
+        }
+        self.delete_atoms(&remove);
+        for edge in self.crossings.take().into_iter().flatten() {
+            self.bonds
+                .push(Bond3::normalized(edge.a, edge.b, edge.order));
+        }
+        self.cell = None;
+        self.slab = false;
+        self.space_group = None;
+        self.notes.retain(|note| note != Self::SLAB_NOTE);
+    }
+
     /// Unwrap the selected molecule, or the largest finite component by
     /// heavy-atom count. Follow stored bond images even in a skewed cell.
     pub(in crate::app::studio3d) fn isolated_molecule(
@@ -361,10 +414,8 @@ impl Structure {
     ) -> Result<Self, String> {
         let mut molecule = self.clone();
         molecule.store_periodic_bonds();
-        let links = molecule
-            .bonded_images()
-            .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
-        let component = reshiki::materials3d::periodic_components(self.atoms.len(), links)
+        let component = molecule
+            .stored_components()
             .filter(|c| {
                 !c.extended && seed.is_none_or(|site| c.sites.iter().any(|&(i, _)| i == site))
             })
@@ -385,35 +436,11 @@ impl Structure {
                     "No finite molecule found in this structure".to_owned()
                 }
             })?;
-        let mut offsets = vec![None; self.atoms.len()];
-        for (index, shift) in component.sites {
-            if let Some(slot) = offsets.get_mut(index) {
-                *slot = Some(shift);
-            }
-        }
-        let mut remove = Vec::new();
-        for (index, (atom, shift)) in molecule.atoms.iter_mut().zip(offsets).enumerate() {
-            let Some(shift) = shift else {
-                remove.push(index);
-                continue;
-            };
-            if let Some(cell) = self.cell {
-                atom.xyz = add3(atom.xyz, cell.cartesian(shift.map(f64::from)));
-            }
+        molecule.unwrap_components([component]);
+        for atom in &mut molecule.atoms {
             atom.source = None;
-            atom.adsorbate = false;
         }
-        molecule.delete_atoms(&remove);
-        for edge in molecule.crossings.take().into_iter().flatten() {
-            molecule
-                .bonds
-                .push(Bond3::normalized(edge.a, edge.b, edge.order));
-        }
-        molecule.cell = None;
-        molecule.slab = false;
-        molecule.space_group = None;
         molecule.display_formula = None;
-        molecule.notes.retain(|note| note != Self::SLAB_NOTE);
         molecule.center_in_cell_or_origin();
         Ok(molecule)
     }

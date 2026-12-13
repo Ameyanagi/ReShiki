@@ -775,6 +775,52 @@ fn empty_imported_image_list_survives_save_apply_and_send_without_guessing_neigh
 }
 
 #[test]
+fn molecular_mode_unwraps_all_components_and_restores_images_on_undo() {
+    let mut crystal = boundary_pair(0.7, 9.3);
+    crystal.set_bond_order(0, 1, 3);
+    let a = crystal.add_atom("N", [9.5, 5., 0.], None);
+    let b = crystal.add_atom("N", [0.6, 5., 0.], None);
+    crystal.set_bond_order(a, b, 2);
+    for inferred in [false, true] {
+        if inferred {
+            crystal.crossings = None;
+            crystal.bonds = vec![
+                Bond3 {
+                    a: 0,
+                    b: 1,
+                    order: 3,
+                },
+                Bond3 { a, b, order: 2 },
+            ];
+        }
+        let mut tab = super::Studio::new(None, crystal.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SetPeriodic(false));
+        let molecule = &tab.structure;
+        assert!(molecule.cell.is_none() && molecule.crossings.is_none());
+        assert_eq!(molecule.atoms.len(), 4);
+        assert_eq!(molecule.atoms[1].source, crystal.atoms[1].source);
+        assert_eq!(molecule.bonds.len(), 2);
+        assert_eq!(molecule.bond_order_sum(0), 3);
+        assert_eq!(molecule.bond_order_sum(a), 2);
+        assert!((molecule.measure_distance(0, 1).unwrap() - 1.4).abs() < 1e-6);
+        assert!((molecule.measure_distance(a, b).unwrap() - 1.1).abs() < 1e-6);
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure, crystal);
+    }
+}
+
+#[test]
+fn molecular_mode_rejects_an_extended_network_without_committing() {
+    let crystal = Structure::preset(super::Preset::NaCl);
+    let mut tab = super::Studio::new(None, crystal.clone(), None, None, [1; 3]);
+    tab.compute_job.start();
+    handle_studio_local_action(&mut tab, Action::SetPeriodic(false));
+    assert_eq!(tab.structure, crystal);
+    assert!(!tab.can_undo() && tab.compute_job.running());
+    assert!(tab.status.contains("extended"), "{}", tab.status);
+}
+
+#[test]
 fn cell_edits_refresh_the_selected_atom_before_setting_a_single_axis() {
     let mut s = boundary_pair(0.7, 9.3);
     s.atoms[0].xyz = [3.123456, 2., 1.000123];

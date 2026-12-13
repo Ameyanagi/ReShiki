@@ -148,6 +148,41 @@ fn assert_constraints_held(original: &Structure, coords: &[[f64; 3]]) {
 }
 
 #[test]
+fn browser_force_fields_require_desktop_and_only_explicit_preview_runs() {
+    use compute::ForceFieldKind;
+
+    for force_field in [ForceFieldKind::Mmff94s, ForceFieldKind::Uff] {
+        let mut molecule = Structure::preset(Preset::Ethanol);
+        let mut config = ComputeConfig {
+            family: BackendFamily::ForceField,
+            force_field,
+            ..ComputeConfig::default()
+        };
+        for task in [ComputeTask::SinglePoint, ComputeTask::GeometryOpt] {
+            config.task = task;
+            assert!(
+                config
+                    .browser_unavailability(&molecule, false)
+                    .unwrap()
+                    .contains("desktop")
+            );
+            assert_eq!(config.browser_unavailability(&molecule, true), None);
+            #[cfg(not(target_arch = "wasm32"))]
+            assert!(config.native_engine_ready(false));
+        }
+        assert!(molecule.toggle_internal_freeze(&[0, 1]));
+        for force_local in [false, true] {
+            assert!(
+                config
+                    .browser_unavailability(&molecule, force_local)
+                    .unwrap()
+                    .contains("frozen internal coordinates")
+            );
+        }
+    }
+}
+
+#[test]
 fn local_preview_holds_internal_coordinates_on_every_frame() {
     let structure = constrained_ethanol();
     // Local Preview must use the local potential even with another engine selected.

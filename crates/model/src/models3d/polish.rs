@@ -432,7 +432,8 @@ pub(crate) fn fingerprint(doc: &Document, ids: &[u64]) -> String {
     chemical_fingerprint(doc, ids, false)
 }
 
-fn generated_fingerprint(doc: &Document, ids: &[u64]) -> String {
+/// Chemistry of a drawing selection before or after attaching a conformer.
+pub fn generated_fingerprint(doc: &Document, ids: &[u64]) -> String {
     chemical_fingerprint(doc, ids, true)
 }
 

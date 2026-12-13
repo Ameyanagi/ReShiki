@@ -464,6 +464,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Join selected atoms or bonds",
             "Merge selected atoms",
             "Show as",
+            "Edit in 3D",
             "Calculate",
             "Arrange & transform",
             "Add callout",
@@ -1424,11 +1425,13 @@ fn context_commands_follow_the_target_without_modifying_the_drawing() -> Result<
     assert!(!single.contains(&"3D tilt"));
     assert!(!single.contains(&"Bond appearance"));
     assert!(single.contains(&"Select molecule"));
+    assert!(single.contains(&"Edit in 3D"));
     app.tab.selected = ring.clone();
     let molecule = labels(&app, Page::Main);
     assert!(!molecule.contains(&"Select molecule"));
     for expected in [
         "3D tilt",
+        "Edit in 3D",
         "Arrange & transform",
         "Bond appearance",
         "Attachment points",
@@ -1440,10 +1443,12 @@ fn context_commands_follow_the_target_without_modifying_the_drawing() -> Result<
     assert!(!labels(&app, Page::Align).contains(&"Align middle"));
     app.tab.selected.push(arrow);
     assert!(!labels(&app, Page::Main).contains(&"Attachment points"));
+    assert!(!labels(&app, Page::Main).contains(&"Edit in 3D"));
     assert!(labels(&app, Page::Align).contains(&"Align middle"));
     app.tab.selected = vec![arrow];
     let arrow_items = labels(&app, Page::Main);
     assert!(arrow_items.contains(&"Reverse arrow"));
+    assert!(!arrow_items.contains(&"Edit in 3D"));
     assert!(!arrow_items.contains(&"3D tilt"));
     assert!(!arrow_items.contains(&"Bond appearance"));
     assert_eq!(app.tab.doc, before);
@@ -1689,6 +1694,48 @@ async fn inserted_examples_keep_existing_objects_and_can_be_removed_in_one_undo(
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, before);
     Ok(())
+}
+
+#[test]
+fn edit_in_3d_targets_one_flat_molecule_or_the_clicked_frame() {
+    use crate::app::studio3d::Action as Studio;
+    use reshiki::models3d::{Display, frame_origin};
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (doc, [a, b], [c, n]) = crate::canvas::tilt::shown(Display::ThreeD);
+    app.tab.doc = doc;
+    app.set_selection(vec![c, n]);
+    assert!(matches!(
+        app.main_context_menu_action("Edit in 3D"),
+        Some(Message::ContextMenu(Action::Run(message)))
+            if matches!(*message, Message::Studio3d(Studio::OpenLinkedFromSelection))
+    ));
+    app.tab.busy = true;
+    assert_eq!(enabled(&app, Page::Main, "Edit in 3D"), Some(false));
+    app.tab.busy = false;
+    app.set_selection(vec![a, c]);
+    assert_eq!(enabled(&app, Page::Main, "Edit in 3D"), None);
+
+    let at = frame_origin(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    app.edit(Edit::ContextMenu {
+        at,
+        position: Point::ORIGIN,
+        selected: vec![a, b],
+        hit: vec![a, b],
+    });
+    assert_eq!(
+        labels(&app, Page::Main)
+            .iter()
+            .filter(|&&label| label == "Edit in 3D")
+            .count(),
+        1
+    );
+    assert!(matches!(
+        app.main_context_menu_action("Edit in 3D"),
+        Some(Message::ContextMenu(Action::Run(message)))
+            if matches!(*message, Message::Studio3d(Studio::OpenLinkedModel(_)))
+    ));
 }
 
 #[test]
