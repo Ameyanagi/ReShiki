@@ -303,7 +303,7 @@ const ATOM_KEYS: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "0",
-        "Grow a ring or long bond",
+        "Turn a chain or add a long bond",
         "Turn at a chain end. From a carbon with two or three carbon neighbors, add a 1.75× bond. Both move to the new carbon.",
         "turn cyclic add carbon ring closure",
     ),

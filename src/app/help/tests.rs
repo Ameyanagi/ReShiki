@@ -232,7 +232,7 @@ fn search_ranks_names_keys_and_synonyms() {
 
 #[test]
 fn growth_shortcuts_distinguish_turns_zigzags_and_branches() {
-    assert_eq!(top("0").name, "Grow a ring or long bond");
+    assert_eq!(top("0").name, "Turn a chain or add a long bond");
     assert_eq!(top("extend zigzag").keys, "1");
     assert_eq!(top(",").name, "Add branch");
     assert_eq!(top("comma").keys, ",");
@@ -408,7 +408,7 @@ fn rows_that_name_a_palette_command_run_it() {
         "Delete",
         "Fit drawing",
         "Lasso tool",
-        "Grow a ring or long bond",
+        "Turn a chain or add a long bond",
         "Extend chain",
         "Add branch",
     ] {
