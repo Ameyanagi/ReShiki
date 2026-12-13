@@ -1,6 +1,7 @@
 //! Conformer search settings and the desktop and Python pipeline.
 
 use crate::Failure;
+pub use reshiki_optimize::conformers::Effort;
 pub use reshiki_qcdata::KCAL_PER_HARTREE;
 use reshiki_qcdata::{MAX_HESSIAN_ATOMS, XtbMethod};
 
@@ -25,7 +26,7 @@ pub const CLOSED_SHELL: &str = "GFN-FF calculates closed shells only";
 pub const DEFAULT_STARTS: u32 = 100;
 pub const DEFAULT_WINDOW_KCAL: f64 = 15.;
 pub const DEFAULT_REPRESENTATIVES: usize = 20;
-/// The fixed base seed for ETKDG conformer starts.
+/// The fixed base seed for conformer sampling.
 pub const BASE_SEED: i32 = 0x52534b;
 
 /// Starts ETKDG may make; the engine's limit.
@@ -38,6 +39,31 @@ pub const MAX_GFN2_START_ATOMS: usize = 120;
 pub const MAX_REPRESENTATIVES: usize = 60;
 /// xTB jobs a search may run concurrently.
 pub const MAX_CONCURRENT_JOBS: u32 = 8;
+
+/// How to generate geometries before unbiased minimization.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sampler {
+    #[default]
+    Etkdg,
+    Metadynamics,
+}
+
+impl Sampler {
+    pub const ALL: [Self; 2] = [Self::Etkdg, Self::Metadynamics];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Etkdg => "ETKDG",
+            Self::Metadynamics => "Metadynamics",
+        }
+    }
+}
+
+impl std::fmt::Display for Sampler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
 
 /// What relaxes the ETKDG starts before clustering.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,6 +149,8 @@ impl Diversity {
 /// A search as it runs: the card's fields, checked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    pub sampler: Sampler,
+    pub effort: Effort,
     pub starts: u32,
     pub minimizer: Minimizer,
     pub diversity: Diversity,
@@ -162,6 +190,8 @@ impl Config {
         }
         let rerank = minimizer.xtb().is_none();
         Ok(Self {
+            sampler: Sampler::default(),
+            effort: Effort::Quick,
             starts,
             minimizer,
             diversity,
@@ -178,6 +208,30 @@ impl Config {
         })
     }
 
+    pub fn effective_method(&self, method: XtbMethod) -> XtbMethod {
+        match self.sampler {
+            Sampler::Etkdg => self.minimizer.effective_method(method),
+            Sampler::Metadynamics => method,
+        }
+    }
+
+    pub fn reranks(&self) -> bool {
+        self.sampler == Sampler::Etkdg && self.minimizer.xtb().is_none()
+    }
+
+    pub fn check_method_atoms(&self, method: XtbMethod, count: usize) -> Result<(), Failure> {
+        self.check_atoms(count)?;
+        if self.sampler == Sampler::Metadynamics
+            && method == XtbMethod::Gfn2Xtb
+            && count > MAX_GFN2_START_ATOMS
+        {
+            return Err(Failure::Other(format!(
+                "GFN2-xTB metadynamics supports up to {MAX_GFN2_START_ATOMS} atoms"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn check_atoms(&self, count: usize) -> Result<(), Failure> {
         if count > MAX_ATOMS {
             return Err(Failure::TooMany {
@@ -185,7 +239,10 @@ impl Config {
                 limit: MAX_ATOMS,
             });
         }
-        if self.minimizer == Minimizer::Gfn2 && count > MAX_GFN2_START_ATOMS {
+        if self.sampler == Sampler::Etkdg
+            && self.minimizer == Minimizer::Gfn2
+            && count > MAX_GFN2_START_ATOMS
+        {
             return Err(Failure::Other(format!(
                 "GFN2-xTB minimizes every start up to {MAX_GFN2_START_ATOMS} atoms; choose GFN-FF or MMFF94s"
             )));
@@ -196,6 +253,25 @@ impl Config {
     /// The method line's search part, kept as the result's method name:
     /// "MMFF94s ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank".
     pub fn describe(&self, method: XtbMethod) -> String {
+        if self.sampler == Sampler::Metadynamics {
+            if self.starts == 1 {
+                return format!(
+                    "{} metadynamics 1 start · optimization only",
+                    method.label()
+                );
+            }
+            let preset = match self.effort {
+                Effort::Quick => "",
+                Effort::Standard => " · Standard",
+                Effort::Thorough => " · Thorough",
+            };
+            return format!(
+                "{} metadynamics {} starts{preset} · Butina {} Å",
+                method.label(),
+                self.starts,
+                self.diversity.angstrom()
+            );
+        }
         let mut text = format!(
             "{} ETKDG {} starts · Butina {} Å",
             self.minimizer.label(),
@@ -220,7 +296,12 @@ pub enum Phase {
         done: usize,
         total: usize,
     },
-    /// xTB minimizes every start (GFN-FF, GFN2-xTB).
+    /// Search progress in units of starts, including batch minimization for multi-round presets.
+    Exploring {
+        done: usize,
+        total: usize,
+    },
+    /// Unbiased optimization of every start with the selected engine.
     Minimizing {
         done: usize,
         total: usize,

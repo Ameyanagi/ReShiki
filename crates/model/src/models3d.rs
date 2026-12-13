@@ -22,8 +22,8 @@ pub mod export_geometry;
 mod polish;
 pub use bridges::lay_out_bridges;
 pub use coordination::{
-    CoordinationLigand, CoordinationTopology, can_draw_coordination_diagram, coordination_topology,
-    lay_out_coordination_diagram,
+    CoordinationLigand, CoordinationTopology, can_draw_coordination_diagram, coordination_faces,
+    coordination_topology, lay_out_coordination_diagram,
 };
 pub mod surface;
 use crate::scene::Contact;

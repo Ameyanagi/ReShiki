@@ -1234,13 +1234,10 @@ async fn complete_shortcut_gallery_has_editable_cdx_without_altering_the_native_
     // captures are covered separately in pi_ligand_exchange/chemdraw_captions.
     ensure!(back.atoms.iter().filter(|a| a.attachment.is_some()).count() == 5);
     ensure!(back.bonds.iter().filter(|b| b.order == 4).count() == 33);
-    ensure!(
-        back.atoms
-            .iter()
-            .filter(|a| a.charge == -1 && a.display.hide_charge)
-            .count()
-            == 3
-    );
+    // The j shortcut now leaves Cp neutral and preserves the entered metal
+    // charge. pi_ligand_exchange covers older files with hidden Cp charges.
+    ensure!(back.atoms.iter().all(|a| !a.display.hide_charge));
+    ensure!(back.atoms.iter().all(|a| !a.aromatic || a.charge == 0));
     ensure!(
         back.atoms
             .iter()

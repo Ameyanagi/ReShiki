@@ -971,12 +971,15 @@ impl App {
                 return Task::none();
             }
         };
-        // A model's target holds all its molecules; a search moves one. A
-        // stale model of one molecule is regenerated below instead.
-        if config.task == CalcTask::Conformers && {
-            let molecule = reshiki::molecule_names::component(&self.tab.doc, first);
-            atoms.iter().any(|id| !molecule.contains(id))
-        } {
+        // ETKDG embeds one molecule. Metadynamics starts from the entire
+        // 3D model, even when the drawing has separate ligands.
+        if config.task == CalcTask::Conformers
+            && self.xtb.conformers.sampler == conformers::Sampler::Etkdg
+            && {
+                let molecule = reshiki::molecule_names::component(&self.tab.doc, first);
+                atoms.iter().any(|id| !molecule.contains(id))
+            }
+        {
             self.xtb_fail(state::Failure::Other(
                 "Conformers needs a model of one molecule".into(),
             ));
@@ -1149,7 +1152,11 @@ impl App {
                 &run.atoms,
                 run.config.charge,
                 run.config.unpaired,
-                encounter || (run.reaction.is_none() && run.search.is_none()),
+                encounter
+                    || (run.reaction.is_none()
+                        && run.search.as_ref().is_none_or(|live| {
+                            live.config.sampler == conformers::Sampler::Metadynamics
+                        })),
                 run.generated.as_ref(),
                 run.model.is_some(),
             )

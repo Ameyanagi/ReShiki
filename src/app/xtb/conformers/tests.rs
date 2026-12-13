@@ -41,6 +41,10 @@ fn conformer_headers_show_units_and_fit_the_inspector_subset() {
             .1,
         iced::Length::Fill
     );
+    if let QcSettings::Xtb(s) = &mut result.settings {
+        s.method = XtbMethod::Mlip;
+    }
+    assert_eq!(labels(&result, false)[1], "ΔE ML (kcal/mol)");
     result.settings = QcSettings::Imported { keywords: vec![] };
     result.provenance.method = None;
     assert_eq!(
@@ -227,7 +231,7 @@ pub(in crate::app::xtb) fn searched(method: &str) -> CalcResult {
 #[test]
 fn settings_check_every_field_and_the_atom_limits() {
     let settings = Settings::default();
-    let config = settings.config(Some(14)).unwrap();
+    let config = settings.config(Some((XtbMethod::Gfn2Xtb, 14))).unwrap();
     assert_eq!(
         (config.starts, config.window_kcal, config.representatives),
         (100, 15., 20)
@@ -238,7 +242,7 @@ fn settings_check_every_field_and_the_atom_limits() {
     let typed = |f: fn(&mut Settings)| {
         let mut settings = Settings::default();
         f(&mut settings);
-        settings.config(Some(14))
+        settings.config(Some((XtbMethod::Gfn2Xtb, 14)))
     };
     assert!(typed(|s| s.starts = "301".into()).is_err());
     assert!(typed(|s| s.starts = "0".into()).is_err());
@@ -253,15 +257,27 @@ fn settings_check_every_field_and_the_atom_limits() {
             .invert_undefined_stereo
     );
 
-    assert!(settings.config(Some(MAX_ATOMS)).is_ok());
-    let too_many = settings.config(Some(MAX_ATOMS + 1)).unwrap_err();
+    assert!(
+        settings
+            .config(Some((XtbMethod::Gfn2Xtb, MAX_ATOMS)))
+            .is_ok()
+    );
+    let too_many = settings
+        .config(Some((XtbMethod::Gfn2Xtb, MAX_ATOMS + 1)))
+        .unwrap_err();
     assert!(too_many.contains("200 atoms"), "{too_many}");
     let gfn2 = Settings {
         minimizer: Minimizer::Gfn2,
         ..Settings::default()
     };
-    assert!(gfn2.config(Some(MAX_GFN2_START_ATOMS)).is_ok());
-    assert!(gfn2.config(Some(MAX_GFN2_START_ATOMS + 1)).is_err());
+    assert!(
+        gfn2.config(Some((XtbMethod::Gfn2Xtb, MAX_GFN2_START_ATOMS)))
+            .is_ok()
+    );
+    assert!(
+        gfn2.config(Some((XtbMethod::Gfn2Xtb, MAX_GFN2_START_ATOMS + 1)))
+            .is_err()
+    );
     // Before the 3D model exists the atom count is unknown.
     assert!(gfn2.config(None).is_ok());
 }
@@ -315,6 +331,52 @@ fn progress_reads_as_the_search_goes() {
     assert_eq!(live.fraction(), Some(0.675));
     live.stopping = true;
     assert_eq!(live.line(9.), "Stopping · 7 of 20 finished · 9.0 s");
+}
+
+#[test]
+fn metadynamics_uses_the_selected_level_and_only_visible_fields() {
+    let fields = Settings {
+        sampler: Sampler::Metadynamics,
+        minimizer: Minimizer::GfnFf,
+        representatives: "invalid".into(),
+        three: true,
+        invert_undefined_stereo: true,
+        ..Settings::default()
+    };
+    assert!(fields.fixed_method().is_none());
+    let over_limit = MAX_GFN2_START_ATOMS + 1;
+    assert!(
+        fields
+            .config(Some((XtbMethod::Gfn2Xtb, over_limit)))
+            .is_err()
+    );
+    let config = fields.config(Some((XtbMethod::GXtb, over_limit))).unwrap();
+    assert_eq!(config.effort, Effort::Standard);
+    assert!(!config.reranks() && !config.three && !config.invert_undefined_stereo);
+    assert_eq!(config.effective_method(XtbMethod::GXtb), XtbMethod::GXtb);
+    assert!(start_field(&searched(&config.describe(XtbMethod::GXtb))).is_none());
+    let mut live = Live {
+        config,
+        method: XtbMethod::GXtb,
+        phase: Phase::Exploring {
+            done: 50,
+            total: 100,
+        },
+        stopping: false,
+    };
+    assert_eq!(
+        live.line(2.),
+        "Metadynamics · g-xTB · 50/100 starts · 2.0 s"
+    );
+    assert_eq!(live.fraction(), Some(0.475));
+    live.config.effort = Effort::Quick;
+    assert_eq!(live.fraction(), Some(0.25));
+    live.phase = Phase::Minimizing { done: 0, total: 73 };
+    assert_eq!(live.line(4.), "Minimizing · g-xTB 0/73 · 4.0 s");
+    assert_eq!(live.fraction(), Some(0.5));
+    live.config.starts = 1;
+    live.phase = Phase::Starts;
+    assert_eq!(live.line(0.), "Optimizing 3D model · g-xTB · 0.0 s");
 }
 
 #[test]
@@ -968,6 +1030,7 @@ mod app {
         let mut computed = run::example_computed(-5.070176, 14.01);
         computed.gradient = Some(vec![[0.; 3]; 3]);
         Event::Done(Ok(Box::new(Found {
+            sampler: Default::default(),
             engine: run::example_engine(),
             minimizer: crate::app::xtb::conformers::Minimizer::Mmff94s,
             optimizers: vec![reshiki_optimize::Method::Internal],
@@ -1015,6 +1078,90 @@ mod app {
             search(&mut app, found(false));
             (app, oxygen)
         }
+    }
+
+    #[test]
+    fn switching_samplers_preserves_effort_only_for_metadynamics() {
+        use crate::app::xtb::conformers::{Effort, Sampler};
+
+        let mut app = App::new().0;
+        let set = |app: &mut App, action| send(app, XtbAction::Conformers(action));
+        set(&mut app, Action::Starts("7".into()));
+        let etkdg = app.xtb.conformers.config(None).unwrap();
+        assert_eq!(etkdg.sampler, Sampler::Etkdg);
+        assert_eq!(etkdg.effort, Effort::default());
+
+        set(&mut app, Action::Sampler(Sampler::Metadynamics));
+        assert_eq!(
+            app.xtb.conformers.config(None).unwrap().effort,
+            Effort::Standard
+        );
+        for effort in [Effort::Quick, Effort::Thorough] {
+            set(&mut app, Action::Effort(effort));
+            let config = app.xtb.conformers.config(None).unwrap();
+            assert_eq!((config.effort, config.starts), (effort, 7));
+            set(&mut app, Action::Sampler(Sampler::Etkdg));
+            assert_eq!(app.xtb.conformers.config(None).unwrap(), etkdg);
+            set(&mut app, Action::Sampler(Sampler::Metadynamics));
+            assert_eq!(app.xtb.conformers.config(None).unwrap(), config);
+        }
+    }
+
+    #[test]
+    fn metadynamics_stages_the_metal_seed_and_saves_it_with_the_search_in_one_undo() {
+        use crate::app::xtb::conformers::Sampler;
+        use crate::app::xtb::tests::{metal_cluster_drawing, optimization};
+        let mut app = metal_cluster_drawing();
+        let before = app.tab.doc.clone();
+        app.xtb.settings.task = CalcTask::Conformers;
+        send(
+            &mut app,
+            XtbAction::Conformers(Action::Sampler(Sampler::Metadynamics)),
+        );
+        send(&mut app, XtbAction::Run);
+        assert!(!app.error, "{}", app.status);
+        assert!(app.tab.model_job.is_none());
+        assert_eq!(app.tab.doc, before);
+        let run = app.tab.xtb.run.as_ref().expect("metal search started");
+        assert!(run.generated.is_some());
+        let frame = &run.launch.as_ref().expect("staged model").frame;
+        assert_eq!(frame.numbers.iter().filter(|&&z| z == 44).count(), 2);
+        assert_eq!(frame.numbers.len(), 56);
+
+        let Event::Done(Ok(mut result)) = found(false) else {
+            unreachable!()
+        };
+        let start = &frame.positions_angstrom;
+        result.sampler = Sampler::Metadynamics;
+        result.best = Arc::new(optimization(start, start));
+        result.ranked.truncate(1);
+        result.ranked[0].positions.clone_from(start);
+        result.reranked = 0;
+        result.planned = 0;
+        result.search.rerank_planned = 0;
+        result.search.reranked = 0;
+        search(&mut app, Event::Done(Ok(result)));
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        let saved = &app.tab.doc.science.results[0].result;
+        assert!(
+            saved
+                .provenance
+                .method
+                .as_deref()
+                .unwrap()
+                .contains("metadynamics")
+        );
+        assert!(
+            saved
+                .trajectory
+                .as_ref()
+                .unwrap()
+                .minimizer_energies_hartree
+                .is_empty()
+        );
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, before);
     }
 
     #[test]
