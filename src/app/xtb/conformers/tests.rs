@@ -351,6 +351,7 @@ fn metadynamics_uses_the_selected_level_and_only_visible_fields() {
             .is_err()
     );
     let config = fields.config(Some((XtbMethod::GXtb, over_limit))).unwrap();
+    assert_eq!(config.effort, Effort::Standard);
     assert!(!config.reranks() && !config.three && !config.invert_undefined_stereo);
     assert_eq!(config.effective_method(XtbMethod::GXtb), XtbMethod::GXtb);
     assert!(start_field(&searched(&config.describe(XtbMethod::GXtb))).is_none());
@@ -367,10 +368,15 @@ fn metadynamics_uses_the_selected_level_and_only_visible_fields() {
         live.line(2.),
         "Metadynamics · g-xTB · 50/100 starts · 2.0 s"
     );
+    assert_eq!(live.fraction(), Some(0.475));
+    live.config.effort = Effort::Quick;
     assert_eq!(live.fraction(), Some(0.25));
     live.phase = Phase::Minimizing { done: 0, total: 73 };
     assert_eq!(live.line(4.), "Minimizing · g-xTB 0/73 · 4.0 s");
     assert_eq!(live.fraction(), Some(0.5));
+    live.config.starts = 1;
+    live.phase = Phase::Starts;
+    assert_eq!(live.line(0.), "Optimizing 3D model · g-xTB · 0.0 s");
 }
 
 #[test]
@@ -1071,6 +1077,33 @@ mod app {
             let (mut app, oxygen) = water(CalcTask::Conformers);
             search(&mut app, found(false));
             (app, oxygen)
+        }
+    }
+
+    #[test]
+    fn switching_samplers_preserves_effort_only_for_metadynamics() {
+        use crate::app::xtb::conformers::{Effort, Sampler};
+
+        let mut app = App::new().0;
+        let set = |app: &mut App, action| send(app, XtbAction::Conformers(action));
+        set(&mut app, Action::Starts("7".into()));
+        let etkdg = app.xtb.conformers.config(None).unwrap();
+        assert_eq!(etkdg.sampler, Sampler::Etkdg);
+        assert_eq!(etkdg.effort, Effort::default());
+
+        set(&mut app, Action::Sampler(Sampler::Metadynamics));
+        assert_eq!(
+            app.xtb.conformers.config(None).unwrap().effort,
+            Effort::Standard
+        );
+        for effort in [Effort::Quick, Effort::Thorough] {
+            set(&mut app, Action::Effort(effort));
+            let config = app.xtb.conformers.config(None).unwrap();
+            assert_eq!((config.effort, config.starts), (effort, 7));
+            set(&mut app, Action::Sampler(Sampler::Etkdg));
+            assert_eq!(app.xtb.conformers.config(None).unwrap(), etkdg);
+            set(&mut app, Action::Sampler(Sampler::Metadynamics));
+            assert_eq!(app.xtb.conformers.config(None).unwrap(), config);
         }
     }
 

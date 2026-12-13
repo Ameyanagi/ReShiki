@@ -16,7 +16,10 @@ use reshiki_qcdata::is_metal_atomic_number;
 use std::{array::from_fn, f64::consts::TAU, ops::ControlFlow};
 
 mod geometry;
+mod schedule;
 use geometry::Screen;
+use schedule::Bias;
+pub use schedule::{Effort, Round};
 
 #[cfg(test)]
 mod tests;
@@ -73,13 +76,25 @@ impl Metadynamics {
         masses_amu: &[f64],
         starts: u32,
         seed: i32,
+        progress: impl FnMut(usize),
+    ) -> Result<Vec<Vec<Vector>>, EvalError> {
+        let round = self
+            .rounds(Effort::Quick, starts, seed)
+            .map_err(|e| EvalError::Failed(e.to_string()))?
+            .remove(0);
+        self.sample_round(potential, masses_amu, &round, &[], progress)
+    }
+
+    /// Sample one independent trajectory. Parents are previously optimized,
+    /// screened minima in energy order, with coordinates in angstroms.
+    pub fn sample_round(
+        &self,
+        potential: &mut dyn Potential,
+        masses_amu: &[f64],
+        round: &Round,
+        parents: &[&[Vector]],
         mut progress: impl FnMut(usize),
     ) -> Result<Vec<Vec<Vector>>, EvalError> {
-        if !(1..=MAX_STARTS).contains(&starts) {
-            return Err(EvalError::Failed(format!(
-                "Expected 1 to {MAX_STARTS} starts"
-            )));
-        }
         if masses_amu.len() != self.numbers.len()
             || masses_amu.iter().any(|&m| !m.is_finite() || m <= 0.)
         {
@@ -87,34 +102,53 @@ impl Metadynamics {
                 "Expected a positive mass for every atom".into(),
             ));
         }
-        if starts == 1 || self.numbers.len() == 1 {
+        if round.proposals == 0 {
             progress(1);
             return Ok(vec![self.seed.clone()]);
         }
         // Reduce the initial force before assigning velocities to an imported
         // or newly built model. The full minimizations happen after sampling.
-        let input: Vec<_> = self
-            .seed
+        if parents.iter().any(|p| !self.accepts(p)) {
+            return Err(EvalError::Failed(
+                "Invalid metadynamics restart geometry".into(),
+            ));
+        }
+        let start = parents.first().copied().unwrap_or(&self.seed);
+        let input: Vec<_> = start
             .as_flattened()
             .iter()
             .map(|x| x / ANGSTROM_PER_BOHR)
             .collect();
-        let initial = optimize(
-            potential,
-            &self.numbers,
-            &input,
-            &Options {
-                max_steps: 24,
-                ..Options::default()
-            },
-            |_| ControlFlow::Continue(()),
-        );
-        match initial.status {
-            Status::Converged | Status::MaxSteps => {}
-            Status::Cancelled => return Err(EvalError::Cancelled),
-            Status::ScfFailure(message) => return Err(EvalError::Scf(message)),
-            Status::Failed(message) => return Err(EvalError::Failed(message)),
-        }
+        let (origin, gradient) = if parents.is_empty() {
+            let initial = optimize(
+                potential,
+                &self.numbers,
+                &input,
+                &Options {
+                    max_steps: 24,
+                    ..Options::default()
+                },
+                |_| ControlFlow::Continue(()),
+            );
+            match initial.status {
+                Status::Converged | Status::MaxSteps => {}
+                Status::Cancelled => return Err(EvalError::Cancelled),
+                Status::ScfFailure(message) => return Err(EvalError::Scf(message)),
+                Status::Failed(message) => return Err(EvalError::Failed(message)),
+            }
+            (initial.positions, initial.gradient)
+        } else {
+            // Re-evaluate the forces at the converged minimum. Never carry
+            // over a previous trajectory's bias, velocities or gradients.
+            let mut gradient = vec![0.; input.len()];
+            let energy = potential.evaluate(&input, &mut gradient, Accuracy::Normal)?;
+            if !energy.is_finite() || gradient.iter().any(|v| !v.is_finite()) {
+                return Err(EvalError::Failed(
+                    "Non-finite restart energy or gradient".into(),
+                ));
+            }
+            (input, gradient)
+        };
         let to_angstrom = |x: &[f64]| -> Vec<Vector> {
             x.as_chunks::<3>()
                 .0
@@ -122,54 +156,48 @@ impl Metadynamics {
                 .map(|p| p.map(|v| v * ANGSTROM_PER_BOHR))
                 .collect()
         };
-        let first = to_angstrom(&initial.positions);
+        let first = to_angstrom(&origin);
         if !self.accepts(&first) {
             return Err(EvalError::Failed(
                 "Initial relaxation changed connectivity, coordination or stereochemistry".into(),
             ));
         }
         let mut pool = vec![first];
-        progress(1);
+        if round.first() {
+            progress(1);
+        }
 
         // BAOAB Langevin splitting in atomic units. Hydrogen mass scaling
         // damps fast stretches. This trajectory is for exploration only.
         const DT: f64 = 0.75 / 0.024_188_843_266;
-        const KT: f64 = 450. * 0.001_987_204_258_640_83 / KCAL_PER_HARTREE;
+        let kt = round.temperature * 0.001_987_204_258_640_83 / KCAL_PER_HARTREE;
         let decay = (-0.75_f64 / 50.).exp();
         let noise = (1. - decay * decay).sqrt();
         let masses: Vec<_> = masses_amu
             .iter()
             .map(|m| m.max(3.) * 1_822.888_486)
             .collect();
-        let mut rng = Random(seed as u32 as u64);
-        let mut x = initial.positions.clone();
-        let mut g = initial.gradient.clone();
+        let mut rng = Random(round.seed);
+        let mut x = origin.clone();
+        let mut g = gradient.clone();
         let mut velocity: Vec<_> = (0..x.len())
-            .map(|i| rng.normal() * (KT / masses[i / 3]).sqrt())
+            .map(|i| rng.normal() * (kt / masses[i / 3]).sqrt())
             .collect();
         const HISTORY: usize = 24;
         let mut unbiased = Vec::new();
+        let mut attempted = round.offset + usize::from(round.first());
         let mut hills = vec![Centered::new(&self.topology, x.as_chunks::<3>().0)];
         // A fixed atom correspondence makes the bias smooth as atoms move.
         // Symmetry permutations are used later for clustering and deduplication.
         let identity = self.topology.automorphisms(1);
-        let total = starts as usize;
-        // In a short search, ordinary side chains can otherwise consume
-        // every proposal before either bulky Cp ligand turns even once.
-        // Always leave at least one step for dynamics.
-        let faces = self.screen.rotors.iter().filter(|r| r.is_face()).count();
-        let children = if self.screen.rotors.is_empty() {
-            0
-        } else {
-            ((total - 1) / 3).max(faces.min((total - 1) / 2))
-        };
-        for done in 2..=total - children {
-            for step in 1..=40 {
+        let snapshots = round.proposals - round.children;
+        for _ in 0..snapshots {
+            for step in 1..=round.steps {
                 for i in 0..x.len() {
                     let m = masses[i / 3];
                     velocity[i] -= 0.5 * DT * g[i] / m;
                     x[i] += 0.5 * DT * velocity[i];
-                    velocity[i] = decay * velocity[i] + noise * (KT / m).sqrt() * rng.normal();
+                    velocity[i] = decay * velocity[i] + noise * (kt / m).sqrt() * rng.normal();
                     x[i] += 0.5 * DT * velocity[i];
                 }
                 let energy = potential.evaluate(&x, &mut g, Accuracy::Normal)?;
@@ -178,10 +206,11 @@ impl Metadynamics {
                         "Non-finite metadynamics energy or gradient".into(),
                     ));
                 }
-                if step == 40 && hills.len() == HISTORY {
+                if step == round.steps && hills.len() == HISTORY {
                     unbiased.clone_from(&g);
                 }
                 self.add_bias(
+                    round.bias,
                     &identity,
                     &hills,
                     x.as_chunks::<3>().0,
@@ -201,6 +230,7 @@ impl Metadynamics {
                     // zero derivative here, at its own centre.
                     g.clone_from(&unbiased);
                     self.add_bias(
+                        round.bias,
                         &identity,
                         &hills,
                         x.as_chunks::<3>().0,
@@ -210,28 +240,29 @@ impl Metadynamics {
                 hills.push(Centered::new(&self.topology, x.as_chunks::<3>().0));
             } else {
                 // Do not continue a dissociating trajectory.
-                x.clone_from(&initial.positions);
-                g.clone_from(&initial.gradient);
+                x.clone_from(&origin);
+                g.clone_from(&gradient);
                 self.add_bias(
+                    round.bias,
                     &identity,
                     &hills,
                     x.as_chunks::<3>().0,
                     g.as_chunks_mut::<3>().0,
                 );
                 for (i, v) in velocity.iter_mut().enumerate() {
-                    *v = rng.normal() * (KT / masses[i / 3]).sqrt();
+                    *v = rng.normal() * (kt / masses[i / 3]).sqrt();
                 }
             }
-            progress(done);
+            attempted += 1;
+            progress(attempted);
         }
-        let parents = pool.len();
+        let local = pool.len();
         // Visit each axis once per sweep, starting with collective turns.
         let mut remaining = Vec::new();
         let mut collective = Vec::new();
-        for done in total - children + 1..=total {
-            let a = rng.index(parents);
-            let b = (a + 1 + rng.index((parents - 1).max(1))) % parents;
-            let mut child = pool[a].clone();
+        for turn in 0..round.children {
+            let a = rng.index(local);
+            let b = (a + 1 + rng.index((local - 1).max(1))) % local;
             if remaining.is_empty() && collective.is_empty() {
                 (collective, remaining) = self.screen.rotors.iter().partition(|r| r.is_face());
             }
@@ -240,12 +271,49 @@ impl Metadynamics {
             } else {
                 &mut collective
             };
-            let rotor = choices.swap_remove(rng.index(choices.len()));
-            rotor.cross(&mut child, &pool[b], &mut rng);
+            let prioritize_face = round.effort != Effort::Quick && choices[0].is_face();
+            let index = if prioritize_face {
+                // Don't spend a short budget repeatedly turning the same ligand.
+                round.index % choices.len()
+            } else {
+                rng.index(choices.len())
+            };
+            // A five-site rotation never visits the opposite side. Try a
+            // half-turn of each pendant face from the original geometry
+            // before relaxation can trap the two ligands in the same well.
+            let opposite = prioritize_face && turn == 0 && round.index < choices.len();
+            let rotor = choices.swap_remove(index);
+            let donor = if parents.len() > 1 {
+                parents[1 + rng.index(parents.len() - 1)]
+            } else {
+                &pool[b]
+            };
+            let mut child = if opposite {
+                let mut candidate = self.seed.clone();
+                rotor.turn_face(&mut candidate, TAU / 2.);
+                self.accepts(&candidate).then_some(candidate)
+            } else {
+                None
+            }
+            .unwrap_or_else(|| {
+                let mut child = pool[a].clone();
+                rotor.cross(&mut child, donor, &mut rng);
+                child
+            });
+            if round.effort == Effort::Thorough && turn % 2 == 1 && !remaining.is_empty() {
+                // Combine two independent torsional changes in a single proposal.
+                let second = remaining.swap_remove(rng.index(remaining.len()));
+                second.cross(&mut child, &pool[b], &mut rng);
+            }
             if self.accepts(&child) {
                 pool.push(child);
             }
-            progress(done);
+            attempted += 1;
+            progress(attempted);
+        }
+        // Later rounds start at an already counted minimum.
+        if !round.first() {
+            pool.remove(0);
         }
         Ok(pool)
     }
@@ -254,11 +322,15 @@ impl Metadynamics {
     // Differentiate squared RMSD directly, including at an exact fit.
     fn add_bias(
         &self,
+        bias_parameters: Bias,
         identity: &Automorphisms,
         hills: &[Centered],
         x: &[Vector],
         gradient: &mut [Vector],
     ) -> f64 {
+        if bias_parameters.height == 0. {
+            return 0.;
+        }
         let current = Centered::new(&self.topology, x);
         let active = self.topology.heavy_atoms();
         let count = if active.is_empty() {
@@ -266,11 +338,12 @@ impl Metadynamics {
         } else {
             active.len()
         } as f64;
-        let alpha = 0.5 * (ANGSTROM_PER_BOHR / 0.35).powi(2);
+        let alpha = 0.5 * (ANGSTROM_PER_BOHR / bias_parameters.width).powi(2);
         let mut bias = 0.;
         for hill in hills {
             let (offsets, rmsd) = current.residuals(hill, identity);
-            let height = 0.4 * count / KCAL_PER_HARTREE * (-alpha * rmsd * rmsd).exp();
+            let height =
+                bias_parameters.height * count / KCAL_PER_HARTREE * (-alpha * rmsd * rmsd).exp();
             bias += height;
             for (j, offset) in offsets.into_iter().enumerate() {
                 let i = if active.is_empty() { j } else { active[j] };
@@ -286,12 +359,15 @@ impl Metadynamics {
 // SplitMix64 and Box–Muller. Use a fixed stream independent of job scheduling.
 struct Random(u64);
 impl Random {
-    fn uniform(&mut self) -> f64 {
+    fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        (((z ^ (z >> 31)) >> 12) as f64 + 0.5) / (1u64 << 52) as f64
+        z ^ (z >> 31)
+    }
+    fn uniform(&mut self) -> f64 {
+        ((self.next_u64() >> 12) as f64 + 0.5) / (1u64 << 52) as f64
     }
     fn index(&mut self, n: usize) -> usize {
         (self.uniform() * n as f64) as usize

@@ -7,7 +7,7 @@ use reshiki_io::{crystal, qc_input};
 use reshiki_model::science;
 use reshiki_qcdata::{Frame, XtbMethod};
 use reshiki_xtb_jobs::{
-    conformers::{Config, Diversity, Minimizer, Request, RequestError, Sampler},
+    conformers::{Config, Diversity, Effort, Minimizer, Request, RequestError, Sampler},
     run::{Job, worker_method},
 };
 use reshiki_xtb_worker::{
@@ -357,6 +357,12 @@ fn organometallic_metadynamics() {
         Ok("gfn2") | Err(_) => XtbMethod::Gfn2Xtb,
         Ok(other) => panic!("unknown method {other}"),
     };
+    let effort = match env::var("RESHIKI_SEARCH_EFFORT").as_deref() {
+        Ok("quick") | Err(_) => Effort::Quick,
+        Ok("standard") => Effort::Standard,
+        Ok("thorough") => Effort::Thorough,
+        Ok(other) => panic!("unknown effort {other}"),
+    };
     let mut failures = vec![];
     let mut count = 0;
     let mut excluded = 0;
@@ -368,7 +374,9 @@ fn organometallic_metadynamics() {
         let (doc, _) = crystal::read("xyz", &case.xyz).unwrap();
         let seed = qc_input::parse_xyz(&case.xyz).unwrap();
         let started = Instant::now();
-        let found = case.request(starts, method).run(
+        let mut request = case.request(starts, method);
+        request.config.effort = effort;
+        let found = request.run(
             doc,
             Some(worker.clone()),
             &Cancel::default(),

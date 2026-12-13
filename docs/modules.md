@@ -1210,6 +1210,7 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/conformers/clustering.rs`: Select diverse low-energy representatives from minimized starts with Butina clustering.
 - `crates/optimize/src/conformers/metadynamics.rs`: Independent implementation of RMSD metadynamics and torsional recombination.
 - `crates/optimize/src/conformers/metadynamics/geometry.rs`: Connectivity from the drawing and the initial 3D coordination environment.
+- `crates/optimize/src/conformers/metadynamics/schedule.rs`: ReShiki's bounded trajectory schedule.
 - `crates/optimize/src/conformers/ranking.rs`: Deduplicate optimized candidates, compute thermal populations, and save aligned geometries.
 - `crates/optimize/src/conformers/topology.rs`: Validate molecular connectivity and enumerate heavy-atom graph automorphisms.
 - `crates/optimize/src/lib.rs`: Geometry optimization and conformer ranking for any energy-and-gradient potential.

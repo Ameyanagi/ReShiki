@@ -30,7 +30,8 @@ struct Cluster {
 /// anchors remain source links and never become physical calculation atoms.
 ///
 /// Retained depth guides the orientation and ligand/hydride phases. Flat
-/// drawings receive nonplanar rings and a separated hydride core. This path
+/// drawings use stable ring bond order for Cp placement and receive a
+/// separated hydride core. This path
 /// is pure Rust and does not claim force-field or quantum minimization.
 /// Ordinary drawings bypass this optional path. Unsupported haptic chemistry
 /// returns `None`, leaving ordinary generation policy to the caller. Haptic
@@ -94,9 +95,17 @@ pub fn starting_model(source: &Document, selection: &[u64]) -> Result<Option<Mod
         (right, scale(axis, metal_half)),
     ]);
     let mut folded = Vec::new();
+    let ligand_hint = ligand_hints(source, &selected, hint);
     for (ligand, sign) in cluster.ligands.iter().zip([-1., 1.]) {
         let center = scale(axis, sign * (metal_half + 1.80));
-        place_ligand(ligand, center, axis, hint, &mut positions, &mut folded);
+        place_ligand(
+            ligand,
+            center,
+            axis,
+            ligand_hint,
+            &mut positions,
+            &mut folded,
+        );
     }
     let bridge_hints: Vec<_> = cluster
         .bridges
@@ -223,6 +232,23 @@ fn cross(a: V, b: V) -> V {
 fn unit(a: V) -> Option<V> {
     let n = dot(a, a).sqrt();
     (n > 1e-8).then(|| scale(a, 1. / n))
+}
+
+// A flat Cp sketch does not specify which face binds or its rotation. With
+// no hints, fit_circle uses the axis frame and the stable ring bond order,
+// so reflecting the sketch cannot turn the ring or its methyl hydrogens.
+fn ligand_hints(
+    doc: &Document,
+    selected: &HashSet<u64>,
+    hint: impl Fn(u64) -> Option<V> + Copy,
+) -> impl Fn(u64) -> Option<V> + Copy {
+    let mut depths = doc
+        .atoms
+        .iter()
+        .filter(|a| selected.contains(&a.id))
+        .map(|a| a.depth);
+    let has_depth = depths.next().is_some_and(|z| depths.any(|d| d != z));
+    move |id| if has_depth { hint(id) } else { None }
 }
 
 /// Orthogonal circle fit around a fixed axis, including both cycle windings.

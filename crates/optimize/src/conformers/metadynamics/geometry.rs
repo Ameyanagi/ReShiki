@@ -308,19 +308,9 @@ impl Rotor {
 
     pub(super) fn cross(&self, child: &mut [Vector], donor: &[Vector], rng: &mut Random) {
         let (origin, u, rotation) = match self.axis {
-            Axis::Face { metal, ring } => {
-                let origin = child[metal];
-                let centroid = from_fn(|k| ring.iter().map(|&i| child[i][k]).sum::<f64>() / 5.);
-                let v = subtract(centroid, origin);
-                let len = length(v);
-                if len < 1e-8 {
-                    return;
-                }
-                (
-                    origin,
-                    v.map(|q| q / len),
-                    TAU * (1 + rng.index(4)) as f64 / 5.,
-                )
+            Axis::Face { .. } => {
+                self.turn_face(child, TAU * (1 + rng.index(4)) as f64 / 5.);
+                return;
             }
             Axis::Bond([left, a, b, right]) => {
                 let axis = |x: &[Vector]| {
@@ -346,6 +336,24 @@ impl Rotor {
                 (child[a], axis(child), rotation)
             }
         };
+        self.rotate(child, origin, u, rotation);
+    }
+
+    pub(super) fn turn_face(&self, child: &mut [Vector], rotation: f64) {
+        let Axis::Face { metal, ring } = self.axis else {
+            return;
+        };
+        let origin = child[metal];
+        let centroid = from_fn(|k| ring.iter().map(|&i| child[i][k]).sum::<f64>() / 5.);
+        let v = subtract(centroid, origin);
+        let len = length(v);
+        if len < 1e-8 {
+            return;
+        }
+        self.rotate(child, origin, v.map(|q| q / len), rotation);
+    }
+
+    fn rotate(&self, child: &mut [Vector], origin: Vector, u: Vector, rotation: f64) {
         let (s, c) = rotation.sin_cos();
         for &i in &self.moved {
             let v = subtract(child[i], origin);

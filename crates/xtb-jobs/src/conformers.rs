@@ -1,6 +1,7 @@
 //! Conformer search settings and the desktop and Python pipeline.
 
 use crate::Failure;
+pub use reshiki_optimize::conformers::Effort;
 pub use reshiki_qcdata::KCAL_PER_HARTREE;
 use reshiki_qcdata::{MAX_HESSIAN_ATOMS, XtbMethod};
 
@@ -149,6 +150,7 @@ impl Diversity {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub sampler: Sampler,
+    pub effort: Effort,
     pub starts: u32,
     pub minimizer: Minimizer,
     pub diversity: Diversity,
@@ -189,6 +191,7 @@ impl Config {
         let rerank = minimizer.xtb().is_none();
         Ok(Self {
             sampler: Sampler::default(),
+            effort: Effort::Quick,
             starts,
             minimizer,
             diversity,
@@ -251,8 +254,19 @@ impl Config {
     /// "MMFF94s ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank".
     pub fn describe(&self, method: XtbMethod) -> String {
         if self.sampler == Sampler::Metadynamics {
+            if self.starts == 1 {
+                return format!(
+                    "{} metadynamics 1 start · optimization only",
+                    method.label()
+                );
+            }
+            let preset = match self.effort {
+                Effort::Quick => "",
+                Effort::Standard => " · Standard",
+                Effort::Thorough => " · Thorough",
+            };
             return format!(
-                "{} metadynamics {} starts · Butina {} Å",
+                "{} metadynamics {} starts{preset} · Butina {} Å",
                 method.label(),
                 self.starts,
                 self.diversity.angstrom()
@@ -282,7 +296,7 @@ pub enum Phase {
         done: usize,
         total: usize,
     },
-    /// Dynamics snapshots and torsional crossover attempts, including the seed.
+    /// Search progress in units of starts, including batch minimization for multi-round presets.
     Exploring {
         done: usize,
         total: usize,

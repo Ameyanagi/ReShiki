@@ -12,7 +12,7 @@ mod tests;
 pub use alignment::horn_rotation;
 pub use alignment::{rmsd, superpose};
 pub use clustering::{Clustering, Start, cluster};
-pub use metadynamics::Metadynamics;
+pub use metadynamics::{Effort, Metadynamics, Round};
 pub use ranking::{Candidate, Ranked, boltzmann_weights, rank, trajectory};
 pub use topology::{Automorphisms, Topology};
 

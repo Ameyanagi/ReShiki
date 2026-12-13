@@ -28,7 +28,7 @@ mod tests;
 
 pub(super) use reshiki_xtb_jobs::conformers::KCAL_PER_HARTREE;
 pub(crate) use reshiki_xtb_jobs::conformers::{
-    Config, Diversity, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Phase, Sampler,
+    Config, Diversity, Effort, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Phase, Sampler,
 };
 use reshiki_xtb_jobs::conformers::{DEFAULT_REPRESENTATIVES, DEFAULT_STARTS, DEFAULT_WINDOW_KCAL};
 #[cfg(test)]
@@ -38,6 +38,7 @@ use reshiki_xtb_jobs::conformers::{MAX_ATOMS, MAX_GFN2_START_ATOMS};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
     pub sampler: Sampler,
+    pub effort: Effort,
     pub starts: String,
     pub minimizer: Minimizer,
     pub diversity: Diversity,
@@ -54,6 +55,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             sampler: Sampler::default(),
+            effort: Effort::Standard,
             starts: DEFAULT_STARTS.to_string(),
             minimizer: Minimizer::default(),
             // Fine (0.5 Å) keeps n-butane's anti and gauche conformers apart
@@ -96,6 +98,9 @@ impl Settings {
             if rerank && self.three { 3 } else { 1 },
         )?;
         config.sampler = self.sampler;
+        if !embed {
+            config.effort = self.effort;
+        }
         config.invert_undefined_stereo = embed && self.invert_undefined_stereo;
         if let Some((method, count)) = model {
             config
@@ -130,6 +135,9 @@ impl Live {
                 format!("Stopping · {done} of {total} finished")
             }
             _ if self.stopping => "Stopping".into(),
+            Phase::Starts | Phase::Exploring { .. } if dynamics && starts == 1 => {
+                format!("Optimizing 3D model · {}", self.method.label())
+            }
             Phase::Starts if dynamics => format!("Starting metadynamics · {}", self.method.label()),
             Phase::Exploring { done, total } => {
                 format!(
@@ -162,7 +170,15 @@ impl Live {
         let part = |done: usize, total: usize| done as f32 / total.max(1) as f32;
         match self.phase {
             Phase::Starts => None,
-            Phase::Exploring { done, total } => Some(0.5 * part(done, total)),
+            Phase::Exploring { done, total } => {
+                // Only Quick minimizes the entire pool in a separate phase.
+                let share = if self.config.effort == Effort::Quick {
+                    0.5
+                } else {
+                    0.95
+                };
+                Some(share * part(done, total))
+            }
             Phase::Minimizing { done, total } if self.config.sampler == Sampler::Metadynamics => {
                 Some(0.5 + 0.45 * part(done, total))
             }
@@ -268,6 +284,7 @@ pub(crate) fn previewing(result: &CalcResult, index: usize, count: usize, overla
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Sampler(Sampler),
+    Effort(Effort),
     Starts(String),
     Minimizer(Minimizer),
     Diversity(Diversity),

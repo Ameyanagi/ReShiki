@@ -206,6 +206,7 @@ pub(super) fn start(doc: &Document, selected: &HashSet<u64>) -> Result<Option<Mo
             });
         }
     }
+    let ligand_hint = ligand_hints(doc, selected, hint);
     for ((face, sign), chlorides) in ligands.iter().zip([-1., 1.]).zip(terminals) {
         let outward = scale(axis, sign);
         let metal = scale(outward, half);
@@ -236,7 +237,7 @@ pub(super) fn start(doc: &Document, selected: &HashSet<u64>) -> Result<Option<Mo
             face,
             add(metal, scale(normal, 1.80)),
             scale(normal, sign),
-            hint,
+            ligand_hint,
             &mut heavy,
             &mut hydrogens,
         );

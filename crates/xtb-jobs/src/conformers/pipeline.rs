@@ -1,6 +1,6 @@
 //! Conformer sampling, clustering and xTB ranking.
 
-use super::{Config, Diversity, Minimizer, Phase, Sampler};
+use super::{Config, Diversity, Effort, Minimizer, Phase, Sampler};
 use crate::{Failure, method, run, warm::WarmWorker};
 use reshiki_io::geometry::{self, Client, Conformer, Ensemble, ForceField, Prepared};
 use reshiki_model::{
@@ -229,68 +229,44 @@ pub fn search_conformers(
         .transpose()
         .map_err(conformer_failure)?;
     let mut notes: Vec<_> = search.stereo_note().into_iter().collect();
-    let Sampled {
-        mut starts,
-        made,
-        minimizer,
-        used_unconverged_starts,
-    } = if let Some(dynamics) = &dynamics {
-        let total = search.config.starts as usize;
-        on_event(Phase::Exploring { done: 0, total });
-        let masses = search.job.masses.clone().unwrap_or_else(|| {
-            search
-                .numbers
-                .iter()
-                .map(|&z| reshiki_model::chemistry::ELEMENTS[z as usize].average_mass_amu())
-                .collect()
-        });
-        let executable = worker_path(search.executable.as_deref())?;
-        let (pool, warning) = run::with_potential(&executable, &search.job, cancel, |potential| {
-            dynamics.sample(
-                potential,
-                &masses,
-                search.config.starts,
-                search.config.seed,
-                |done| on_event(Phase::Exploring { done, total }),
+    let (mut starts, made, minimizer, used_unconverged_starts, outcomes) =
+        if let Some(dynamics) = &dynamics {
+            let results = explore(&search, dynamics, cancel, &mut on_event, &mut notes)?;
+            (
+                Vec::new(),
+                results.len(),
+                search.config.minimizer,
+                false,
+                Some(results),
             )
-        })?;
-        notes.extend(warning);
-        let made = pool.len();
-        if made < total {
-            notes.push(format!(
-                "Metadynamics retained {made} of {total} starts after geometry screening."
-            ));
-        }
-        Sampled {
-            starts: pool
-                .into_iter()
-                .map(|positions| Start {
+        } else {
+            let Sampled {
+                starts,
+                made,
+                minimizer,
+                used_unconverged_starts,
+            } = sample(&search, cancel, &mut on_event, &mut notes)?;
+            let outcomes = if search.config.reranks() {
+                None
+            } else {
+                let positions = starts
+                    .iter()
+                    .map(|start| start.positions.as_slice())
+                    .collect();
+                Some(optimize_all(
+                    search.executable.as_deref(),
+                    &search.job,
                     positions,
-                    energy_hartree: 0.,
-                })
-                .collect(),
-            made,
-            minimizer: search.config.minimizer,
-            used_unconverged_starts: false,
-        }
-    } else {
-        sample(&search, cancel, &mut on_event, &mut notes)?
-    };
-    let minimized = if !search.config.reranks() {
-        let positions = starts
-            .iter()
-            .map(|start| start.positions.as_slice())
-            .collect();
-        let outcomes = optimize_all(
-            search.executable.as_deref(),
-            &search.job,
-            positions,
-            cancel,
-            &mut on_event,
-            |done, total| Phase::Minimizing { done, total },
-        );
+                    cancel,
+                    &mut on_event,
+                    |done, total| Phase::Minimizing { done, total },
+                )?)
+            };
+            (starts, made, minimizer, used_unconverged_starts, outcomes)
+        };
+    let minimized = if let Some(outcomes) = outcomes {
         check_cancel(cancel)?;
-        let mut finished = select_finished(outcomes?, false)?;
+        let mut finished = select_finished(outcomes, false)?;
         if let Some(dynamics) = &dynamics {
             let before = finished.reports.len();
             finished
@@ -692,6 +668,140 @@ fn representatives(clustering: &Clustering, limit: usize) -> Result<Vec<Represen
 
 type Optimization = (usize, Result<Arc<run::Report>, Failure>);
 
+fn restart_parents<'a>(
+    dynamics: &Metadynamics,
+    results: &'a [Optimization],
+    window_kcal: f64,
+) -> Vec<&'a [[f64; 3]]> {
+    if results.is_empty() {
+        return Vec::new();
+    }
+    let topology = dynamics.topology();
+    let identity = topology.automorphisms(1);
+    // Tie-break by input order, independent of worker completion order.
+    let mut minima: Vec<_> = results
+        .iter()
+        .filter_map(|(slot, result)| {
+            let r = result.as_ref().ok()?;
+            (r.converged && r.energy.is_finite() && dynamics.accepts(&r.positions)).then_some((
+                r.energy,
+                *slot,
+                r.positions.as_slice(),
+            ))
+        })
+        .collect();
+    minima.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut parents = Vec::new();
+    if let Some(&(best, _, _)) = minima.first() {
+        for (energy, _, xyz) in minima {
+            if parents.len() == 6 || (energy - best) * KCAL_PER_HARTREE > window_kcal {
+                break;
+            }
+            // Keep atom correspondence during crossover. Full symmetry
+            // matching is reserved for final clustering.
+            if !parents
+                .iter()
+                .any(|&p| conformers::rmsd(topology, &identity, p, xyz).is_ok_and(|d| d < 0.2))
+            {
+                parents.push(xyz);
+            }
+        }
+    }
+    parents
+}
+
+/// Relax each batch without the bias before choosing parents for the next.
+/// Keep all results for the usual global screening, clustering and ranking.
+fn explore(
+    search: &Search,
+    dynamics: &Metadynamics,
+    cancel: &Cancel,
+    on_event: &mut impl FnMut(Phase),
+    notes: &mut Vec<String>,
+) -> Result<Vec<Optimization>, Failure> {
+    let config = &search.config;
+    let rounds = dynamics
+        .rounds(config.effort, config.starts, config.seed)
+        .map_err(conformer_failure)?;
+    let total = config.starts as usize;
+    let quick = config.effort == Effort::Quick;
+    on_event(Phase::Exploring { done: 0, total });
+    let masses = search.job.masses.clone().unwrap_or_else(|| {
+        search
+            .numbers
+            .iter()
+            .map(|&z| reshiki_model::chemistry::ELEMENTS[z as usize].average_mass_amu())
+            .collect()
+    });
+    let executable = worker_path(search.executable.as_deref())?;
+    let mut results: Vec<Optimization> = Vec::with_capacity(total);
+    let mut offset = 0;
+    let mut restarts = 0;
+    for round in &rounds {
+        check_cancel(cancel)?;
+        let parents = restart_parents(dynamics, &results, config.window_kcal);
+        restarts += usize::from(!parents.is_empty());
+        let (pool, warning) = run::with_potential(&executable, &search.job, cancel, |potential| {
+            dynamics.sample_round(potential, &masses, round, &parents, |done| {
+                on_event(Phase::Exploring {
+                    done: if quick { done } else { (offset + done) / 2 },
+                    total,
+                })
+            })
+        })?;
+        if let Some(warning) = warning
+            && !notes.contains(&warning)
+        {
+            notes.push(warning);
+        }
+        check_cancel(cancel)?;
+        let end = round.completed();
+        if !pool.is_empty() {
+            let batch = optimize_all(
+                Some(&executable),
+                &search.job,
+                pool.iter().map(Vec::as_slice).collect(),
+                cancel,
+                on_event,
+                |done, count| {
+                    if quick {
+                        Phase::Minimizing { done, total: count }
+                    } else {
+                        Phase::Exploring {
+                            done: offset + (end - offset) * (count + done) / (2 * count),
+                            total,
+                        }
+                    }
+                },
+            )?;
+            let base = results.len();
+            results.extend(
+                batch
+                    .into_iter()
+                    .map(|(slot, result)| (base + slot, result)),
+            );
+        } else {
+            on_event(Phase::Exploring { done: end, total });
+        }
+        offset = end;
+    }
+    check_cancel(cancel)?;
+    if !quick && rounds.len() > 1 {
+        let steps: usize = rounds.iter().map(|r| r.dynamics_steps()).sum();
+        notes.push(format!(
+            "{} sampling · {} trajectories · {steps} MD steps · restarts from screened minima {restarts}",
+            config.effort, rounds.len()
+        ));
+    }
+    if results.len() < total {
+        notes.push(format!(
+            "Metadynamics retained {} of {total} starts after geometry screening.",
+            results.len()
+        ));
+    }
+    Ok(results)
+}
+
 fn worker_path(executable: Option<&Path>) -> Result<PathBuf, Failure> {
     match executable {
         Some(path) => Ok(path.to_owned()),
@@ -1055,41 +1165,63 @@ mod tests {
         .unwrap();
         let atom = doc.atoms[0].id;
         let launch = science::launch_model(&doc, atom, 0, 1).unwrap();
-        let mut config = Config::new(12, Minimizer::Mmff94s, Diversity::Fine, 10., 60, 1).unwrap();
-        config.sampler = Sampler::Metadynamics;
-        let mut job = water_search(Minimizer::Uff, Client::default()).job;
-        job.method = Method::Gfn2;
-        job.solvent = None;
-        job.numbers.clone_from(&launch.frame.numbers);
-        job.threads = 2;
-        let mut geometry = Client::default();
-        geometry.limits.timeout = Duration::ZERO;
-        let search = Search::from_launch(
-            &doc,
-            &[atom],
-            &launch,
-            config,
-            job,
-            geometry,
-            Some(executable),
-        )
-        .unwrap();
-        let mut phases = vec![];
-        let found =
-            search_conformers(search, &Cancel::default(), |phase| phases.push(phase)).unwrap();
-        assert_eq!(phases[0], Phase::Exploring { done: 0, total: 12 });
-        assert!(phases.contains(&Phase::Exploring {
-            done: 12,
-            total: 12
-        }));
-        assert_eq!(phases.last(), Some(&Phase::Clustering));
-        assert_eq!(found.search.rerank_planned, 0);
-        assert_eq!((found.reranked, found.planned), (0, 0));
-        assert_eq!(found.best.energy, found.ranked[0].energy_hartree);
-        let path = found.trajectory(&launch.frame).unwrap();
-        assert!(path.minimizer_energies_hartree.is_empty());
-        assert!(path.energies_hartree.is_sorted_by(|a, b| a <= b));
-        assert!(path.steps() >= 2, "{:?} {:?}", found.search, found.notes);
+        for effort in Effort::ALL {
+            let mut config =
+                Config::new(12, Minimizer::Mmff94s, Diversity::Fine, 10., 60, 1).unwrap();
+            config.sampler = Sampler::Metadynamics;
+            config.effort = effort;
+            let mut job = water_search(Minimizer::Uff, Client::default()).job;
+            job.method = Method::Gfn2;
+            job.solvent = None;
+            job.numbers.clone_from(&launch.frame.numbers);
+            job.threads = 2;
+            let mut geometry = Client::default();
+            geometry.limits.timeout = Duration::ZERO;
+            let search = Search::from_launch(
+                &doc,
+                &[atom],
+                &launch,
+                config,
+                job,
+                geometry,
+                Some(executable.clone()),
+            )
+            .unwrap();
+            let mut phases = vec![];
+            let found =
+                search_conformers(search, &Cancel::default(), |phase| phases.push(phase)).unwrap();
+            assert_eq!(phases[0], Phase::Exploring { done: 0, total: 12 });
+            assert!(phases.contains(&Phase::Exploring {
+                done: 12,
+                total: 12
+            }));
+            assert_eq!(phases.last(), Some(&Phase::Clustering));
+            assert_eq!(found.search.rerank_planned, 0);
+            assert_eq!((found.reranked, found.planned), (0, 0));
+            assert_eq!(found.best.energy, found.ranked[0].energy_hartree);
+            let path = found.trajectory(&launch.frame).unwrap();
+            assert!(path.minimizer_energies_hartree.is_empty());
+            assert!(path.energies_hartree.is_sorted_by(|a, b| a <= b));
+            assert!(path.steps() >= 2, "{:?} {:?}", found.search, found.notes);
+            if effort != Effort::Quick {
+                let progress: Vec<_> = phases
+                    .iter()
+                    .filter_map(|p| match p {
+                        Phase::Exploring { done, total: 12 } => Some(*done),
+                        Phase::Clustering => None,
+                        _ => panic!("Unexpected phase {p:?}"),
+                    })
+                    .collect();
+                assert!(progress.is_sorted());
+                assert!(
+                    found
+                        .notes
+                        .iter()
+                        .any(|s| s.contains("restarts from screened minima") && !s.ends_with(" 0"))
+                );
+            }
+            eprintln!("{effort} {:?} {:?}", found.search, path.energies_hartree);
+        }
     }
 
     #[test]
@@ -1378,6 +1510,43 @@ mod tests {
             path: vec![],
             evaluations: vec![],
         })
+    }
+
+    #[test]
+    fn restart_ignores_unconverged_rearranged_and_duplicate_minima() {
+        let seed = [[0., 0., 0.], [1.5, 0., 0.], [2.1, 1.4, 0.], [3.6, 1.4, 0.]];
+        let bonds = [(0, 1, 1), (1, 2, 1), (2, 3, 1)];
+        let dynamics = Metadynamics::new(&[6; 4], &bonds, &seed).unwrap();
+        let mut bent = seed;
+        bent[3] = [2.1, 1.4, 1.5];
+        let mut broken = seed;
+        broken[3][0] = 8.;
+        let outcome = |slot, geometry: [[f64; 3]; 4], energy, converged| {
+            let mut r = report("test");
+            let data = Arc::get_mut(&mut r).unwrap();
+            data.positions = geometry.to_vec();
+            data.energy = energy;
+            data.converged = converged;
+            (slot, Ok(r))
+        };
+        let mut results = vec![
+            outcome(3, seed, -2., false),
+            outcome(1, broken, -3., true),
+            outcome(4, seed, -1., true),
+            outcome(2, bent, -1., true),
+            outcome(0, seed, -0.9999, true),
+        ];
+        assert_eq!(
+            restart_parents(&dynamics, &results, 5.),
+            [bent.as_slice(), seed.as_slice()]
+        );
+        results.reverse();
+        assert_eq!(
+            restart_parents(&dynamics, &results, 5.),
+            [bent.as_slice(), seed.as_slice()]
+        );
+        results.push(outcome(5, seed, -1.02, true));
+        assert_eq!(restart_parents(&dynamics, &results, 5.), [seed.as_slice()]);
     }
 
     #[test]

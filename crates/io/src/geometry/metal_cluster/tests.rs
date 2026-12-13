@@ -97,7 +97,7 @@ fn source_order_links_folded_hydrogens_and_physical_contacts_are_preserved() {
 }
 
 #[test]
-fn retained_depth_guides_the_metal_axis_and_bridge_assignments() {
+fn retained_depth_guides_the_metal_axis_ligands_and_bridge_assignments() {
     let doc = drawing();
     let model = starting_model(&doc, &[54]).unwrap().unwrap();
     let xyz = coordinates(&model);
@@ -111,6 +111,15 @@ fn retained_depth_guides_the_metal_axis_and_bridge_assignments() {
     };
     let axis = unit(sub(hint(2), hint(1))).unwrap();
     assert!(dot(axis, unit(sub(xyz[&2], xyz[&1])).unwrap()) > 0.99999);
+    for anchor in [57, 58] {
+        let ring = &doc.atom(anchor).unwrap().centroid;
+        let center = scale(ring.iter().fold([0.; 3], |sum, id| add(sum, xyz[id])), 0.2);
+        for &id in ring {
+            let drawn = unit(sub(hint(id), hint(anchor))).unwrap();
+            let placed = unit(sub(xyz[&id], center)).unwrap();
+            assert!(dot(drawn, placed) > 0.99);
+        }
+    }
     let center = scale(add(hint(1), hint(2)), 0.5);
     for id in [53, 54, 55, 56] {
         let radial = sub(hint(id), center);
@@ -325,6 +334,41 @@ fn substituted_pair(patterns: [&str; 2]) -> Document {
         }
     }
     doc
+}
+
+#[test]
+fn reflecting_one_flat_cp_preserves_the_entire_start() {
+    for carbon_bridges in [false, true] {
+        let mut doc = substituted_pair(["TTHTH"; 2]);
+        if carbon_bridges {
+            let hs: Vec<_> = doc
+                .atoms
+                .iter()
+                .filter(|a| a.element == "H")
+                .map(|a| a.id)
+                .collect();
+            doc.atoms.retain(|a| !hs[1..3].contains(&a.id));
+            doc.bonds
+                .retain(|b| !hs[1..3].contains(&b.a) && !hs[1..3].contains(&b.b));
+            for id in [hs[0], hs[3]] {
+                let atom = doc.atom_mut(id).unwrap();
+                atom.element = "C".into();
+                atom.no_implicit = true;
+                let pos = atom.position;
+                let methyl = doc.add_atom("C", Point::new(0., 2. * pos.y));
+                doc.add_bond(id, methyl, 1, "plain");
+            }
+        }
+        let start = starting_model(&doc, &[1]).unwrap().unwrap();
+        for atom in &mut doc.atoms {
+            if atom.position.x < -48. {
+                atom.position.y = -atom.position.y;
+            }
+        }
+        let reflected = starting_model(&doc, &[1]).unwrap().unwrap();
+        assert_eq!(start.geometry_sources(), reflected.geometry_sources());
+        assert_eq!(start.frame_positions(), reflected.frame_positions());
+    }
 }
 
 #[test]

@@ -9,11 +9,13 @@ constructed in the test, except for the repository's
 [diruthenium](../../tests/fixtures/xtb/diruthenium_tetrahydride.md) fixtures.
 The inputs represent isolated species without solvent or counterions.
 
-The timing tables below cover the original 21 inputs. Six later cases
+The timing tables below use the Quick schedule and cover the original 21 inputs. Six later cases
 test Cl/Br exchange at two piano-stool centres and four additional Ru₂H₄
 ligand pairs. The substituted ring positions in the synthetic examples
 are specified by connectivity. These tests do not measure recovery from
 a 2D drawing.
+
+The worker test also accepts `RESHIKI_SEARCH_EFFORT=standard` or `RESHIKI_SEARCH_EFFORT=thorough`. Set `RESHIKI_SEARCH_STARTS=5` or higher to exercise restarts.
 
 ## What the checks measure
 
@@ -143,6 +145,16 @@ A separately supplied two-bridge Cp* geometry retained two bridges.
 The energy ranking therefore depends on which coordination environment
 the input and method preserve.
 
+## Standard with five starts
+
+On Apple Silicon, a five-start GFN2-xTB search across all 27 inputs retained
+22 complexes and excluded the five four-bridge Ru₂H₄ seeds during the initial
+relaxation. Of the 110 attempts on the other complexes, 109 passed screening
+and minimization. One proposal for [CpFe(CO)ClBr]⁻ failed the geometry check.
+All 22 searches restarted their second trajectory from a screened minimum.
+The final ensembles contained 27 structures, including four for n-Bu₂Zn and
+three for n-BuMgBr. These counts describe a fixed-seed run.
+
 ## From drawing to model
 
 For the Ru₂ series in [Shimogawa, Takao and Suzuki](https://doi.org/10.1021/om401035y),
@@ -153,6 +165,26 @@ start at zero depth with no saved model. Check formula, the two contacts
 of every bridge, and separation between substituents before launching
 a calculation. Compare predictions to the [deposited structures](https://doi.org/10.1021/om401035y.s001)
 only after ranking. A relaxation begun from a crystal is a separate control.
+
+For flat inputs 2b, 4 and 12, reflecting just the left Cp drawing while
+preserving atom order and connectivity now produces identical XYZ starts.
+This tests orientation sensitivity, independently of the fit to diffraction data.
+
+For compound 12 we compared Quick and Standard with the same flat input, five
+attempts, seed `0x52534b`, OrbMol-v2 FP16, neutral singlet, gas phase, 0.5 Å
+clustering and a 15 kcal/mol window. No experimental coordinates entered the search.
+For each preset we aligned its lowest-energy structure to the deposited molecule
+by proper rotation and graph-preserving heavy-atom correspondence. The 40-heavy-atom
+RMSD was 2.858 Å for Quick and 0.560 Å for Standard. The Ru–Ru distance was
+2.577 Å and 2.548 Å respectively, compared with 2.546 Å in the crystal. Both
+predictions retained all ten Ru–Cp carbon contacts. A separate relaxation from
+the crystal gave 0.562 Å RMSD.
+
+We used this series to refine the search. These are development checks on a
+single seed. The internal symmetry enumeration reached its cap for compound 12,
+so the search may keep near-duplicates. The external fit used an independent
+graph comparison. Agreement with one crystal gives no guarantee of a global
+minimum or the same accuracy on other complexes.
 
 For the ML potential, see the [OrbMol-v2 model card](https://huggingface.co/Orbital-Materials/orbmol-v2)
 and [Orb-v3 architecture](https://arxiv.org/abs/2504.06231).

@@ -1,5 +1,7 @@
 //! The card's Conformers fields, the Conformers tab and its footer.
-use super::{Action, Diversity, Format, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Row, Sampler};
+use super::{
+    Action, Diversity, Effort, Format, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Row, Sampler,
+};
 use crate::app::widgets::{Fit, Segment, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
@@ -162,6 +164,12 @@ impl App {
             Fit::Fill,
         );
         let mut body = column![label("Sampling"), sampler].spacing(6);
+        let dynamics = settings.sampler == Sampler::Metadynamics;
+        let limit = if dynamics {
+            format!("Total limit across all trajectories (1–{MAX_STARTS})")
+        } else {
+            format!("Up to {MAX_STARTS} starts")
+        };
         let starts = column![
             label("Starting structures"),
             number(
@@ -170,18 +178,50 @@ impl App {
                 &settings.starts,
                 on(Action::Starts)
             ),
-            line(format!("Up to {MAX_STARTS} starts"), Tone::Muted),
+            line(limit, Tone::Muted),
         ]
         .spacing(3)
         .width(Length::Fill);
-        if settings.sampler == Sampler::Metadynamics {
+        if dynamics {
+            let single = settings.starts.trim().parse::<u32>() == Ok(1);
+            let effort = segmented(
+                Effort::ALL.map(|effort| {
+                    Segment::new(
+                        format!(
+                            "xtb-conformer-effort-{}",
+                            effort.label().to_ascii_lowercase()
+                        ),
+                        effort.label(),
+                        settings.effort == effort,
+                        (idle && !single).then(|| Action::Effort(effort).into()),
+                    )
+                }),
+                Fit::Fill,
+            );
+            let plan = if single {
+                "One start optimizes the model without sampling."
+            } else {
+                match settings.effort {
+                    Effort::Quick => "Samples a single trajectory.",
+                    Effort::Standard => {
+                        "Runs independent trajectories with restarts as the limit allows."
+                    }
+                    Effort::Thorough => "Allows longer trajectories and more rounds of restarts.",
+                }
+            };
+            body = body
+                .push(starts)
+                .push(column![label("Search effort"), effort, line(plan, Tone::Muted)].spacing(3));
             let source = if numbers.is_some() {
                 "Uses the whole 3D model, including separate ligands."
             } else {
                 "Builds a 3D model from the drawing. For unsupported metal complexes, open a complete 3D structure."
             };
-            body = body.push(starts).push(line(
-                format!("{source} {} samples and minimizes each start. Check charge and spin before running.", method.label()),
+            body = body.push(line(
+                format!(
+                    "{source} {} minimizes each start. Check charge and spin before running.",
+                    method.label()
+                ),
                 Tone::Muted,
             ));
         } else {

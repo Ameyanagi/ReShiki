@@ -34,7 +34,12 @@ Click **Run · Conformers**. The status shows the progress, for example `Embeddi
 1. Select an atom in the drawing or open an XYZ containing the entire complex and its hydrogens. For a flat drawing, use a fixed multi-centre attachment for each η⁵ ring and draw both contacts of each bridging atom. ReShiki builds a starting model from this connectivity.
 2. Under **Conformers → Sampling**, choose **Metadynamics**. The search uses the whole model, including ligands that appear disconnected in the drawing. An existing model bypasses ETKDG and MMFF.
 3. Check the **Level**, charge and number of unpaired electrons for the whole complex. Choose a method that supports the elements and spin state. GFN-FF requires a closed shell. GFN2-xTB metadynamics supports up to 120 atoms.
-4. Set **Starting structures** and click **Run · Conformers**. One start optimizes the input alone. Use more than one to explore other shapes. For a large complex, begin with a small number to check the geometry and runtime.
+4. Set **Starting structures**. This is the total number of attempts across all rounds. One start just optimizes the input and disables **Search effort**.
+5. Choose **Search effort** and click **Run · Conformers**. For a large complex, try **Standard** with five starts first. Check the ligand positions and bridge contacts before increasing the budget.
+
+- **Quick** runs one short trajectory.
+- **Standard** (the desktop default) gives flexible molecules more time between snapshots. With five or more starts, later trajectories can restart from the lowest-energy accepted minimum and combine torsions from earlier minima.
+- **Thorough** runs more dynamics steps between snapshots. With seven or more starts it finishes with a trajectory without the repulsive bias to explore around the best minimum.
 
 Metadynamics steers the model away from shapes it has already visited. The search can also combine torsion angles from different structures. It checks connectivity, metal coordination and stereochemistry, so the number of accepted starts can be smaller than requested. The selected method optimizes the accepted starts without the sampling bias. **Diversity** and **Energy window (starts)** still apply. There is no separate re-ranking step.
 

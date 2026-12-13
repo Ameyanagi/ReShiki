@@ -201,7 +201,7 @@ MMFF94 or UFF it also minimizes them. With GFN-FF or GFN2-xTB selected, xTB mini
 
 Metadynamics begins with the 3D model. ReShiki implements the RMSD bias and torsional
 recombination in `crates/optimize/src/conformers/metadynamics.rs`. It uses its own sampling
-schedule, Langevin integration and geometry checks. The bias is removed for optimization
+[trajectory schedule](../plans/conformer-sampling.md), Langevin integration, restart selection and geometry checks. The bias is removed for optimization
 and ranking. The selected potential supplies the gradients throughout.
 
 `crates/xtb-jobs/src/conformers/pipeline.rs` calls `crates/optimize/src/conformers` for

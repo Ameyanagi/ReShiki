@@ -24,6 +24,7 @@ impl App {
         let settings = &mut self.xtb.conformers;
         match action {
             Action::Sampler(sampler) => settings.sampler = sampler,
+            Action::Effort(effort) => settings.effort = effort,
             Action::Starts(text) => settings.starts = text,
             Action::Minimizer(minimizer) => settings.minimizer = minimizer,
             Action::Diversity(diversity) => settings.diversity = diversity,

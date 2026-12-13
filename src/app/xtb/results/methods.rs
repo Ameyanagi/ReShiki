@@ -28,17 +28,27 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
     let metadynamics = provenance
         .method
         .as_deref()
-        .is_some_and(|method| method.contains(" metadynamics "));
-    let xtb_starts = metadynamics || matches!(start_minimizer, Some("GFN-FF" | "GFN2-xTB"));
+        .and_then(|method| method.split_once(" metadynamics "))
+        .map(|(_, search)| search);
+    // Older results recorded a single input as "1 starts".
+    let single = metadynamics.is_some_and(|search| search.starts_with("1 start"));
+    let xtb_starts =
+        metadynamics.is_some() || matches!(start_minimizer, Some("GFN-FF" | "GFN2-xTB"));
     let field = match start_minimizer {
         Some("MMFF94s") => Some(("MMFF94s", "Halgren1999MMFF94s")),
         Some("MMFF94") => Some(("MMFF94", "Halgren1996MMFF")),
         Some("UFF") => Some(("UFF", "Rappe1992UFF")),
         _ => None,
     };
-    if result.task == Task::Conformers && metadynamics {
+    if result.task == Task::Conformers
+        && let Some(search) = metadynamics
+        && !single
+    {
         text.push_str("Conformers were sampled from a 3D model by RMSD-biased metadynamics [Grimme2019Metadynamics; Pracht2020Exploration; Pracht2024CREST]. ");
-    } else if result.task == Task::Conformers {
+        if let Some(effort @ ("Standard" | "Thorough")) = search.split(" · ").nth(1) {
+            text.push_str(&format!("The search used the {effort} preset. "));
+        }
+    } else if result.task == Task::Conformers && metadynamics.is_none() {
         text.push_str("Conformers were generated with ETKDG [Riniker2015ETKDG; Wang2020ETKDGv3]");
         if let Some((field, citation)) = field {
             text.push_str(&format!(
@@ -67,6 +77,7 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         Task::Hessian if thermochemistry.is_some() => "Harmonic frequencies and",
         Task::Hessian => "Harmonic frequencies were calculated",
         Task::Gradient => "Energy gradients were computed",
+        Task::Conformers if single => "The input 3D model was optimized",
         Task::Conformers if field.is_some() => "Cluster representatives were re-optimized",
         Task::Conformers if xtb_starts => "Conformer starts were optimized",
         Task::Conformers => "Conformer geometries were optimized",
@@ -165,7 +176,7 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         text.push_str(&format!(", at an electronic temperature of {kelvin} K"));
     }
     text.push('.');
-    if result.task == Task::Conformers && xtb_starts {
+    if result.task == Task::Conformers && xtb_starts && !single {
         text.push_str(
             " The optimized starts were clustered by heavy-atom RMSD [Butina1999Clustering].",
         );

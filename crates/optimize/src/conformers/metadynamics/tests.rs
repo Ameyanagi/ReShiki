@@ -17,16 +17,18 @@ fn gaussian_gradient_matches_finite_differences_after_rigid_alignment() {
     let identity = topology.automorphisms(1);
     let hills = [Centered::new(topology, &x)];
     let mut gradient = vec![[0.; 3]; x.len()];
-    let height = search.add_bias(&identity, &hills, &x, &mut gradient);
+    let height = search.add_bias(Bias::QUICK, &identity, &hills, &x, &mut gradient);
     assert!((height * KCAL_PER_HARTREE - 1.6).abs() < 1e-12);
     assert!(gradient.as_flattened().iter().all(|v| v.abs() < 1e-13));
     for point in &mut x {
         let [a, b, c] = *point;
         *point = [c + 3., a - 5., b + 8.];
     }
-    assert!((search.add_bias(&identity, &hills, &x, &mut gradient) - height).abs() < 1e-12);
+    assert!(
+        (search.add_bias(Bias::QUICK, &identity, &hills, &x, &mut gradient) - height).abs() < 1e-12
+    );
     x[3][0] += 0.65;
-    let energy = search.add_bias(&identity, &hills, &x, &mut gradient);
+    let energy = search.add_bias(Bias::QUICK, &identity, &hills, &x, &mut gradient);
     assert!(energy < height);
     assert_eq!(gradient[4], [0.; 3]);
     for i in 0..x.len() {
@@ -34,7 +36,7 @@ fn gaussian_gradient_matches_finite_differences_after_rigid_alignment() {
             let displaced = |h: f64| {
                 let mut point = x.clone();
                 point[i][k] += h;
-                search.add_bias(&identity, &hills, &point, &mut [[0.; 3]; 5])
+                search.add_bias(Bias::QUICK, &identity, &hills, &point, &mut [[0.; 3]; 5])
             };
             let numeric = (displaced(1e-5) - displaced(-1e-5)) / 2e-5;
             assert!((numeric - gradient[i][k]).abs() < 1e-11);
@@ -350,6 +352,21 @@ fn substituted_cp_turns_as_one_face_or_only_at_the_ethyl_arm() {
             .iter()
             .any(|trial| length(subtract(trial[2], model[2])) > 1.)
     );
+    let plan = ethyl.rounds(Effort::Standard, 3, 42).unwrap();
+    let samples = ethyl
+        .sample_round(
+            &mut springs,
+            &vec![100.; model.len()],
+            &plan[0],
+            &[],
+            |_| {},
+        )
+        .unwrap();
+    let mut opposite = model.clone();
+    ethyl.screen.rotors[0].turn_face(&mut opposite, TAU / 2.);
+    assert_eq!(samples[2], opposite);
+    assert_eq!(opposite[27..], model[27..]);
+    assert!(length(subtract(opposite[2], model[2])) > 2.);
     let mut face = model.clone();
     ethyl.screen.rotors[0].cross(&mut face, &model, &mut Random(3));
     assert!(ethyl.accepts(&face));
@@ -380,4 +397,81 @@ fn substituted_cp_turns_as_one_face_or_only_at_the_ethyl_arm() {
     assert!(length(subtract(child[14], model[14])) > 2.);
     assert_eq!(child[..7], model[..7]);
     assert_eq!(child[15..], model[15..]);
+}
+
+#[test]
+fn schedule_shares_one_budget_and_adapts_to_flexibility() {
+    let flexible = Metadynamics::new(&[6; 4], &BONDS, &CHAIN).unwrap();
+    let mut locked = BONDS;
+    locked[1].2 = 2;
+    let rigid = Metadynamics::new(&[6; 4], &locked, &CHAIN).unwrap();
+    for effort in Effort::ALL {
+        for starts in 1..=MAX_STARTS {
+            let rounds = flexible.rounds(effort, starts, 42).unwrap();
+            assert_eq!(rounds.last().unwrap().completed(), starts as usize);
+            assert_eq!(
+                rounds.iter().map(|r| r.proposals).sum::<usize>(),
+                starts as usize - 1
+            );
+            for pair in rounds.windows(2) {
+                assert_eq!(pair[0].completed(), pair[1].offset);
+                assert_ne!(pair[0].seed, pair[1].seed);
+            }
+            assert!(rounds.iter().all(|r| starts == 1 || r.dynamics_steps() > 0));
+        }
+    }
+    let plan = |effort| flexible.rounds(effort, 25, 42).unwrap();
+    let quick = plan(Effort::Quick);
+    let standard = plan(Effort::Standard);
+    let thorough = plan(Effort::Thorough);
+    assert_eq!(quick.len(), 1);
+    assert_eq!(quick[0].dynamics_steps(), 16 * 40);
+    assert!(standard.len() > 1 && thorough.len() > standard.len());
+    assert!(standard[0].steps > rigid.rounds(Effort::Standard, 25, 42).unwrap()[0].steps);
+    assert_ne!(standard[0].bias.width, standard[1].bias.width);
+    assert_eq!(thorough.last().unwrap().bias.height, 0.);
+    assert!(
+        flexible
+            .rounds(Effort::Standard, MAX_STARTS + 1, 0)
+            .is_err()
+    );
+}
+
+#[test]
+fn restart_uses_new_forces_and_counts_only_new_proposals() {
+    let search = Metadynamics::new(&[6; 4], &BONDS, &CHAIN).unwrap();
+    let rounds = search.rounds(Effort::Standard, 5, 9).unwrap();
+    let mut parent = CHAIN;
+    parent[3] = [2.13, 0., 1.4];
+    let mut potential = Springs {
+        reference: &parent,
+        calls: 0,
+        cancel_at: None,
+    };
+    let mut progress = vec![];
+    let pool = search
+        .sample_round(
+            &mut potential,
+            &[12.; 4],
+            &rounds[1],
+            &[&parent, &CHAIN],
+            |n| progress.push(n),
+        )
+        .unwrap();
+    assert_eq!(progress, [4, 5]);
+    assert_eq!(potential.calls, 1 + rounds[1].dynamics_steps());
+    assert_eq!(pool.len(), 2);
+    assert!(pool.iter().all(|p| search.accepts(p) && p != &parent));
+    assert!(length(subtract(pool[0][3], parent[3])) < 0.6);
+    potential.cancel_at = Some(potential.calls + 1);
+    assert!(matches!(
+        search.sample_round(
+            &mut potential,
+            &[12.; 4],
+            &rounds[1],
+            &[&parent],
+            |_| panic!()
+        ),
+        Err(EvalError::Cancelled)
+    ));
 }
