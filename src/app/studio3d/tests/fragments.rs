@@ -153,6 +153,39 @@ fn metal_ions_accept_ligands_without_adding_automatic_hydrogens() {
 }
 
 #[test]
+fn element_and_fragment_attachment_share_main_group_limits() {
+    for (element, charge, limit) in [
+        ("N", 0, 3),
+        ("N", 1, 4),
+        ("B", 0, 3),
+        ("B", -1, 4),
+        ("P", 0, 5),
+        ("S", 0, 6),
+        ("Ge", 0, 4),
+        ("Se", 0, 6),
+    ] {
+        let mut s = Structure::empty();
+        let site = s.add_atom(element, [0.; 3], None);
+        s.atoms[site].charge = charge;
+        for i in 0..=limit {
+            let open = i < limit;
+            assert_eq!(
+                s.fragment_attachment_error(site, FragmentKind::Methyl)
+                    .is_none(),
+                open,
+                "{element} {charge:+} at {i}"
+            );
+            let placed = s.place_element_fragment(
+                "Cl",
+                ElementGeometry::Terminal,
+                ElementPlacement::AttachToAtom(site),
+            );
+            assert_eq!(placed.is_ok(), open, "{element} {charge:+} at {i}");
+        }
+    }
+}
+
+#[test]
 fn all_fragment_controls_respect_ammonium_valence() {
     let mut s = Structure::empty();
     let n = s.add_atom("N", [0.; 3], None);

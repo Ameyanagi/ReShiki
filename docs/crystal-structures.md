@@ -224,10 +224,15 @@ atoms leave fewer than two movable branches, the structure stays unchanged.
 In a crystal, Studio follows the stored bond images of a finite molecule
 across cell faces. Inversion is unavailable for extended periodic networks.
 
-The fragment picker and canvas use the same valence check. Click a terminal
-hydrogen to replace it on a saturated atom. For **η⁵-Cp** or **bpy**, click a
-metal to attach the ligand or empty space to place it separately. Bound Cp
-uses five metal contacts as in the ferrocene preset. Bipyridine uses two
+The element and fragment tools share attachment limits. Neutral nitrogen
+and boron accept three single bonds. Set the charge to N⁺ or B⁻ to add a
+fourth. Manual attachment allows higher valences for phosphorus and sulfur.
+Click a terminal hydrogen to replace it on a saturated atom.
+
+For **η⁵-Cp** or **bpy**, click a metal to attach the ligand or empty space
+to place it separately. The preview shows why a fragment cannot attach.
+An empty-space click near an ineligible atom places the fragment separately.
+Bound Cp uses five metal contacts as in the ferrocene preset. Bipyridine uses two
 nitrogen-to-metal dative bonds. These templates give starting geometries.
 Attaching an element or fragment to a metal, including a metal ion, has
 no fixed coordination cap. Automatic hydrogen completion skips metals.

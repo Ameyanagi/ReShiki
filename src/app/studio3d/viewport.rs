@@ -12,7 +12,7 @@
 use super::icons::StudioIcon;
 use super::structure::{
     ElementGeometry, FragmentKind, Lattice, RenderSceneOptions, Structure, add3, cross3, dot3,
-    element_info, len3, scale3, sub3,
+    len3, scale3, sub3,
 };
 use iced::mouse;
 use iced::time::Instant;
@@ -1047,7 +1047,7 @@ impl Viewport<'_> {
     /// - Selection active → camera-facing plane through the selection centroid.
     /// - Otherwise → camera-facing plane through nearest atom (within 85px) or structure centroid.
     /// - Magnetic bond snap (when a single non-saturated atom is selected and cursor is within 2.55 Å):
-    ///   preview AND commit use the exact same cursor-directed bond position.
+    ///   Elements follow the cursor. Fragments follow the open valence direction.
     fn compute_empty_placement(
         &self,
         state: &ViewportState,
@@ -1115,31 +1115,34 @@ impl Viewport<'_> {
         {
             let diff = sub3(world, sel_xyz);
             let dist = len3(diff);
-            // Snap only when selected atom is a replaceable H or has remaining open valence.
-            let can_snap = sel_atom.element == "H"
-                || self
+            let order = self.active_geometry.attach_bond_order(self.active_element);
+            let can_snap = match self.tool {
+                Tool::Fragment => self
                     .structure
-                    .attachment_valence(sel_idx)
-                    .is_none_or(|r| r >= 1);
+                    .fragment_attachment_error(sel_idx, self.active_fragment)
+                    .is_none(),
+                Tool::Atom => {
+                    sel_atom.element == "H"
+                        || self
+                            .structure
+                            .attachment_valence(sel_idx)
+                            .is_none_or(|r| r >= i32::from(order))
+                }
+                _ => false,
+            };
             if can_snap && dist > 0.35 && dist <= 2.55 {
-                let target_el = match self.tool {
-                    Tool::Fragment => match self.active_fragment {
-                        FragmentKind::Hydroxyl | FragmentKind::Water => "O",
-                        FragmentKind::Amino | FragmentKind::Nitro => "N",
-                        _ => "C",
-                    },
-                    _ => self.active_element,
-                };
-                let order = if self.tool == Tool::Atom {
-                    self.active_geometry.attach_bond_order(target_el)
-                } else {
-                    1
-                };
                 if sel_atom.element == "H" {
                     world = sel_xyz;
+                } else if self.tool == Tool::Fragment {
+                    let direction = self.structure.best_open_valence_dir(sel_idx);
+                    let offset = self.active_fragment.attachment_offset(&sel_atom.element);
+                    world = add3(sel_xyz, scale3(direction, offset));
                 } else {
-                    let ideal =
-                        Structure::ideal_attach_distance(&sel_atom.element, target_el, order);
+                    let ideal = Structure::ideal_attach_distance(
+                        &sel_atom.element,
+                        self.active_element,
+                        order,
+                    );
                     world = add3(sel_xyz, scale3(diff, ideal / dist));
                 }
                 anchor_world = sel_xyz;
@@ -2366,7 +2369,12 @@ fn draw_placement_ghost(
                 }
             }
             Tool::Fragment => {
-                let tag = if atom.element == "H" {
+                let tag = if let Some(reason) = vp
+                    .structure
+                    .fragment_attachment_error(hover_idx, vp.active_fragment)
+                {
+                    reason.to_owned()
+                } else if atom.element == "H" {
                     format!(
                         "Replace H #{} → {}",
                         hover_idx + 1,
@@ -2374,7 +2382,7 @@ fn draw_placement_ghost(
                     )
                 } else {
                     let dir = vp.structure.best_open_valence_dir(hover_idx);
-                    let len = (f64::from(element_info(&atom.element).1) + 0.74).clamp(1.35, 2.2);
+                    let len = vp.active_fragment.attachment_offset(&atom.element);
                     let target_xyz = add3(atom_xyz, scale3(dir, len));
                     let (t_scr, _) =
                         scene.project_world(target_xyz, &vp.camera, origin, px_per_unit);
@@ -2963,6 +2971,45 @@ fn draw_adsorption_sites(
 mod tests {
     use super::*;
     use crate::app::studio3d::{Studio, structure::Preset, view};
+
+    #[test]
+    fn empty_placement_snaps_only_when_the_active_tool_can_attach() {
+        let mut s = Structure::empty();
+        let c = s.add_atom("C", [0.; 3], None);
+        s.add_atom("H", [-1., 0., 0.], Some(c));
+        s.add_atom("H", [0., 1., 0.], Some(c));
+        s.add_atom("H", [0., -1., 0.], Some(c));
+        let mut studio = Studio::new(None, s, None, None, [1; 3]);
+        studio.select_atom(c);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(910., 770.));
+        let scene = vp.ensure_scene(&state, false).unwrap();
+        let (origin, scale) = scene.screen_transform(bounds, &vp.camera);
+        let (point, _, _) = scene.atom_screen(c, origin, scale).unwrap();
+        let cursor = Point::new(point.x + 1.5 * scene.units_per_angstrom * scale, point.y);
+        let snap = |vp: &Viewport<'_>| {
+            vp.compute_empty_placement(&state, cursor, bounds)
+                .snap_anchor
+        };
+        vp.tool = Tool::Fragment;
+        vp.active_fragment = FragmentKind::Methyl;
+        assert_eq!(snap(&vp), Some(c));
+        let predicted = vp.compute_empty_placement(&state, cursor, bounds).world;
+        let mut placed = studio.structure.clone();
+        let root = placed.attach_fragment(Some(c), FragmentKind::Methyl);
+        assert_eq!(predicted, placed.atoms[root].xyz);
+        for kind in [FragmentKind::Cp, FragmentKind::Bipy] {
+            vp.active_fragment = kind;
+            assert_eq!(snap(&vp), None);
+        }
+        vp.tool = Tool::Atom;
+        vp.active_element = "O";
+        vp.active_geometry = ElementGeometry::Bent;
+        assert_eq!(snap(&vp), Some(c));
+        vp.active_geometry = ElementGeometry::Terminal;
+        assert_eq!(snap(&vp), None);
+    }
 
     #[test]
     fn clicking_a_projected_bridge_places_the_template_and_undo_frees_the_site() {

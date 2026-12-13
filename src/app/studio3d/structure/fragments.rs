@@ -40,6 +40,17 @@ impl Atom3 {
     }
 }
 
+impl FragmentKind {
+    /// Distance along the attachment axis to the root, ring center or donor midpoint.
+    pub(in super::super) fn attachment_offset(self, element: &str) -> f64 {
+        match self {
+            Self::Cp => 1.65,
+            Self::Bipy => 1.5,
+            _ => (f64::from(element_info(element).1) + 0.74).clamp(1.35, 2.2),
+        }
+    }
+}
+
 impl Structure {
     pub(in super::super) fn fragment_attachment_error(
         &self,
@@ -63,20 +74,9 @@ impl Structure {
         if atom.element == "H" {
             return None;
         }
-        // A metal ion's hydrogen valence (e.g. zero for Al³⁺) does not
-        // determine its capacity to coordinate ligands.
-        if is_metal_element(&atom.element) {
-            return None;
-        }
-        let max_valence = match (atom.ion_valence(), atom.element.as_str()) {
-            (Some(limit), _) => limit,
-            (_, "O" | "S") => 2,
-            (_, "F" | "Cl" | "Br" | "I") => 1,
-            (_, "N") => 3,
-            (_, "C" | "Si") => 4,
-            _ => 8,
-        };
-        (self.bond_order_sum(idx) >= max_valence).then_some("Selected atom has no open valence")
+        self.attachment_valence(idx)
+            .is_some_and(|remaining| remaining < 1)
+            .then_some("Selected atom has no open valence")
     }
 
     /// Compute the optimal unit direction for adding a new bond/valence to atom `idx`,
@@ -248,20 +248,6 @@ impl Structure {
         Self::covalent_distance(e1, e2, order).clamp(0.74, 2.75)
     }
 
-    /// Standard maximum covalent valence for main-group atoms (`None` for transition metals /
-    /// heavy elements where coordination number is flexible).
-    pub(in super::super) fn max_standard_valence(symbol: &str) -> Option<i32> {
-        match symbol {
-            "H" | "F" | "Cl" | "Br" | "I" => Some(1),
-            "O" | "Be" | "Mg" => Some(2),
-            "B" | "Al" => Some(4),
-            "C" | "Si" | "Ge" | "N" => Some(4),
-            "P" | "As" => Some(5),
-            "S" | "Se" => Some(6),
-            _ => None,
-        }
-    }
-
     pub(in super::super) fn bond_order_sum(&self, idx: usize) -> i32 {
         self.bonded_neighbors(idx)
             .iter()
@@ -270,12 +256,17 @@ impl Structure {
             .div_ceil(2) as i32
     }
 
-    /// Remaining covalent valence for manual +H, including charged main-group sites.
+    /// Manual edits allow higher valences for selected elements. Charged
+    /// sites keep the same isoelectronic limit as hydrogen completion.
     pub(in super::super) fn remaining_valence(&self, idx: usize) -> Option<i32> {
         let atom = self.atoms.get(idx)?;
-        let max_v = atom
-            .ion_valence()
-            .or_else(|| Self::max_standard_valence(&atom.element))?;
+        let max_v = match (atom.element.as_str(), atom.charge) {
+            ("Be" | "Mg", _) => 2,
+            ("Al", 0) => 4,
+            ("P" | "As", 0) => 5,
+            ("S" | "Se", 0) => 6,
+            _ => atom.hydrogen_valence()?,
+        };
         Some(max_v - self.bond_order_sum(idx))
     }
 
@@ -600,7 +591,7 @@ impl Structure {
         let bond_len = if let Some(p) = parent_idx
             && let Some(pa) = self.atoms.get(p)
         {
-            (f64::from(element_info(&pa.element).1) + 0.74).clamp(1.35, 2.2)
+            kind.attachment_offset(&pa.element)
         } else {
             0.0
         };
@@ -920,16 +911,15 @@ impl Structure {
             FragmentKind::Cp => {
                 let mut atoms = Vec::with_capacity(10);
                 let mut bonds = Vec::with_capacity(10);
-                let height = if parent_idx.is_some() { 1.65 } else { 0. };
                 let r_c = 1.21;
                 let r_h = 2.28;
                 for k in 0..5 {
                     let th = f64::from(k) * std::f64::consts::TAU / 5.0;
-                    atoms.push(("C", [height, r_c * th.cos(), r_c * th.sin()]));
+                    atoms.push(("C", [bond_len, r_c * th.cos(), r_c * th.sin()]));
                 }
                 for k in 0..5 {
                     let th = f64::from(k) * std::f64::consts::TAU / 5.0;
-                    atoms.push(("H", [height, r_h * th.cos(), r_h * th.sin()]));
+                    atoms.push(("H", [bond_len, r_h * th.cos(), r_h * th.sin()]));
                 }
                 for k in 0..5 {
                     // The attached ring uses the ferrocene preset's five-contact graph.
@@ -964,11 +954,10 @@ impl Structure {
                 // attachment axis bisects the two metal–nitrogen contacts.
                 let mut atoms = Vec::with_capacity(20);
                 let mut bonds = vec![(5, 11, 1)];
-                let offset = if parent_idx.is_some() { 1.5 } else { 0. };
                 let site = |side: f64, k: usize, radius: f64| {
                     let angle = (210. - k as f64 * 60.).to_radians();
                     [
-                        offset + 1.18 + radius * angle.cos(),
+                        bond_len + 1.18 + radius * angle.cos(),
                         side * (2.1 + radius * angle.sin()),
                         0.,
                     ]
