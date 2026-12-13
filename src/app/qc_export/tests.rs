@@ -879,6 +879,32 @@ fn orca_only_templates_require_a_new_choice_in_gaussian() {
 }
 
 #[test]
+fn ring_current_templates_prepare_response_without_changing_the_nmr_task() {
+    let mut app = model_dialog();
+    for (program, keyword) in [
+        (
+            Program::Gaussian,
+            "PBE1PBE/Def2TZVP NMR=CSGT IOp(10/93=1) NoSymm",
+        ),
+        (Program::Orca, "PBE0 def2-TZVP NMR KeepDens"),
+    ] {
+        send(&mut app, Action::Program(program));
+        let template = app
+            .input_templates(program)
+            .into_iter()
+            .find(|t| t.job == Job::RingCurrent)
+            .unwrap();
+        assert_eq!(template.only, Some(program));
+        send(&mut app, Action::Template(Choice(template)));
+        assert!(preview(&app).unwrap().contains(keyword));
+        send(&mut app, Action::Job(Job::Nmr));
+        let shielding = preview(&app).unwrap();
+        assert!(shielding.contains("GIAO"));
+        assert!(!shielding.contains("KeepDens") && !shielding.contains("10/93"));
+    }
+}
+
+#[test]
 fn user_templates_are_saved_replaced_and_deleted() {
     let (mut app, _) = ethanol();
     send(&mut app, Action::Open);

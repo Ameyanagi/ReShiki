@@ -15,6 +15,9 @@ fn cube(name: &str, samples: &str) -> Arc<Field> {
 
 #[test]
 fn gaussian_starter_uses_frame_and_leaves_the_axis_for_postprocessing() {
+    use reshiki::{qc_input::CurrentPreset, qcdata::Frame};
+    let deck =
+        |frame: &Frame, axis: Axis| CurrentPreset::GaussianGiao.deck(frame, &axis.to_string());
     let mut frame = Frame {
         numbers: vec![6, 1],
         positions_angstrom: vec![[0.; 3], [1.25, -0.5, 0.]],
@@ -109,4 +112,25 @@ fn binning_preserves_a_peak_between_stride_samples_without_creating_vectors() {
             vector: [1., 1., -7.],
         }
     );
+}
+
+#[test]
+fn gimic_cartesian_grid_preserves_peak_and_converts_bohr_once() {
+    let arrows =
+        jvec(b"# x y z Jx Jy Jz\n0 0 0 0 0 0\n1 2 0 1 0 0\n1.01 2.01 0 0 -3.2D-2 4\n").unwrap();
+    assert_eq!(arrows.len(), 1);
+    assert_eq!(
+        arrows[0].position,
+        [1.01 * ANGSTROM_PER_BOHR, 2.01 * ANGSTROM_PER_BOHR, 0.]
+    );
+    assert_eq!(arrows[0].vector, [0., -0.032, 4.]);
+    for bad in [
+        "",
+        "0 1 2 0 0 0",
+        "0 1 2 NaN 1 1",
+        "0 1 2 3 4",
+        "0 1 2 3 4 5 6",
+    ] {
+        assert!(jvec(bad.as_bytes()).is_err());
+    }
 }

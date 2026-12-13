@@ -11,14 +11,15 @@ mod view;
 use super::{App, Message, files};
 use iced::Task;
 use reshiki::{
-    document::{Document, Point},
+    document::Document,
     models3d::{
         self,
         surface::{
-            mesh,
+            Fill, Look, draw, mesh,
             volume::{self, Field, Kind, Volume, nci, topology},
         },
     },
+    qc_input::CurrentPreset,
     qcdata::{CalcResult, Frame},
     science,
 };
@@ -43,6 +44,13 @@ pub(crate) enum Source {
     Grid(usize),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Output {
+    Input,
+    Svg,
+    Tsv,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Open(usize, Option<u64>),
@@ -51,6 +59,9 @@ pub(crate) enum Action {
     Source(Source),
     Axis(current::Axis),
     Iso(String),
+    Rebuild,
+    Preset(CurrentPreset),
+    CopyTable,
     Fine(bool),
     Run,
     Stop,
@@ -59,13 +70,71 @@ pub(crate) enum Action {
     Turn(f32, f32),
     Plot(bool),
     Place,
-    Save(bool),
+    Save(Output),
     Saved(Result<Option<std::path::PathBuf>, String>),
+}
+
+/// Keep the native volume and both levels of its mesh together. Restore
+/// the cache on demand if another view has displaced this surface.
+pub(crate) struct Surface {
+    volume: Volume,
+    key: u64,
+    meshes: Arc<[mesh::Mesh; 2]>,
+}
+
+impl Surface {
+    fn new(
+        frame: &Frame,
+        field: Arc<Field>,
+        iso: f32,
+        signed: Option<Arc<Field>>,
+    ) -> Result<Self, String> {
+        let mut fields = vec![field];
+        let esp = signed.map(|field| {
+            fields.push(field);
+            volume::Esp {
+                field: 1,
+                limit: Some(figure::LIMIT),
+            }
+        });
+        let volume = Volume {
+            geometry: Arc::new(frame.clone()),
+            fields,
+            placed: Some(volume::Placement {
+                field: 0,
+                iso,
+                look: Look::new(Fill::Shaded, false, 85)?,
+                esp,
+            }),
+            snapshot: None,
+            panels: vec![],
+            computed: None,
+        };
+        volume.validate()?;
+        let build = volume.build().ok_or("Invalid analysis surface.")?;
+        let key = draw::volume_key(&build);
+        let meshes = build.meshes(frame.numbers.len())?;
+        if meshes.first().is_none_or(|mesh| mesh.triangles.is_empty()) {
+            return Err("No surface at this level. Try another isovalue or a finer grid.".into());
+        }
+        Ok(Self {
+            volume,
+            key,
+            meshes,
+        })
+    }
+
+    fn placed(&self) -> Volume {
+        if draw::registered(self.key).is_none() {
+            draw::register(self.key, Arc::clone(&self.meshes));
+        }
+        self.volume.clone()
+    }
 }
 
 pub(crate) enum Data {
     Contacts {
-        mesh: Arc<mesh::Mesh>,
+        surface: Surface,
         scatter: Vec<[f32; 2]>,
         igm: bool,
         source: String,
@@ -75,7 +144,7 @@ pub(crate) enum Data {
         source: String,
     },
     Current {
-        mesh: Option<Arc<mesh::Mesh>>,
+        surface: Option<Surface>,
         data: current::Data,
         iso: f32,
     },
@@ -107,6 +176,7 @@ pub(super) struct State {
     method: Method,
     axis: current::Axis,
     iso: String,
+    preset: CurrentPreset,
     fine: bool,
     running: Option<Arc<AtomicBool>>,
     error: Option<String>,
@@ -139,6 +209,41 @@ impl State {
         self.plot = false;
     }
 
+    fn table(&self) -> Result<String, String> {
+        use std::fmt::Write;
+        let Some(Data::Topology { source, points }) = self.data.as_deref() else {
+            return Err("Find critical points first.".into());
+        };
+        let mut table = String::from(
+            "Point\tType\tX (Å)\tY (Å)\tZ (Å)\tρ (e/bohr³)\tLaplacian (e/bohr⁵)\tEllipticity\tG (Eh/bohr³)\tV (Eh/bohr³)\tH (Eh/bohr³)\tDensity source\n",
+        );
+        let source = source.replace(['\t', '\n', '\r'], " ");
+        for (i, cp) in points.iter().enumerate() {
+            let [x, y, z] = cp.position;
+            let _ = write!(
+                table,
+                "{}\t{:?}\t{x:.8}\t{y:.8}\t{z:.8}\t{:.9e}\t{:.9e}",
+                i + 1,
+                cp.kind,
+                cp.density,
+                cp.laplacian
+            );
+            for value in [
+                cp.ellipticity,
+                cp.energy.as_ref().map(|e| e.g),
+                cp.energy.as_ref().map(|e| e.v),
+                cp.energy.as_ref().map(|e| e.h),
+            ] {
+                table.push('\t');
+                if let Some(number) = value {
+                    let _ = write!(table, "{number:.9e}");
+                }
+            }
+            let _ = writeln!(table, "\t{source}");
+        }
+        Ok(table)
+    }
+
     fn refresh(&mut self, drawing: &Document) -> Result<(), String> {
         self.preview = None;
         let Some(data) = self.data.as_deref() else {
@@ -147,13 +252,7 @@ impl State {
         let doc = if self.plot {
             figure::plot(data, drawing)?
         } else {
-            figure::diagram(
-                &self.input.frame,
-                self.rotation,
-                data,
-                self.selected,
-                drawing,
-            )?
+            figure::diagram(self.model, self.rotation, data, self.selected, drawing)?
         };
         doc.validate()?;
         self.preview = Some(view::Preview::new(doc));
@@ -215,6 +314,7 @@ impl State {
             method: Method::Rdg,
             axis: current::Axis::Z,
             iso: "0.05".into(),
+            preset: CurrentPreset::default(),
             fine: false,
             running: None,
             error: None,
@@ -226,7 +326,7 @@ impl State {
         })
     }
 
-    fn start(&mut self) -> Result<Task<Message>, String> {
+    fn start(&mut self, rebuild: bool) -> Result<Task<Message>, String> {
         let input = Arc::clone(&self.input);
         let method = self.method;
         let source = self.source;
@@ -241,16 +341,27 @@ impl State {
         if method == Method::Current && iso.is_none() {
             return Err("Enter a positive ACID isovalue.".into());
         }
-        self.clear();
+        // Keep the last successful import through edits, failed contours and
+        // cancelled file dialogs. Rebuilding uses the shared scalar grid.
+        let cached = if rebuild {
+            let Some(Data::Current { data, .. }) = self.data.as_deref() else {
+                return Err("Import a scalar ACID cube first.".into());
+            };
+            Some(data.clone())
+        } else {
+            None
+        };
+        self.stop();
+        self.error = None;
         let token = Arc::new(AtomicBool::new(false));
         self.running = Some(Arc::clone(&token));
         let cancel = Arc::clone(&token);
         Ok(Task::perform(
             async move {
-                let files = if method == Method::Current {
+                let files = if method == Method::Current && cached.is_none() {
                     let chosen = files::pick(
-                        "Choose ACID or current components",
-                        Some(("Gaussian cube", &["cube", "cub"])),
+                        "Choose ACID, current components or GIMIC jvec.txt",
+                        Some(("Current grids", &["cube", "cub", "txt"])),
                         true,
                         |_| reshiki::qcread::cube::MAX_FILE_BYTES as u64,
                     )
@@ -263,7 +374,9 @@ impl State {
                     vec![]
                 };
                 reshiki::task::spawn_blocking(move || {
-                    let data = if method == Method::Current {
+                    let data = if let Some(data) = cached {
+                        current_surface(&input.frame, data, iso.unwrap_or_default())?
+                    } else if method == Method::Current {
                         currents(&input.frame, files, axis, iso.unwrap_or_default())?
                     } else {
                         input.calculate(method, source, step, &cancel)?
@@ -315,26 +428,54 @@ impl Input {
             let count = ids.iter().max().map_or(0, |i| i + 1);
             let pair = nci::igm(&self.frame, &ids, step, cancel)?;
             return contacts(
+                &self.frame,
                 pair,
                 true,
                 format!("Promolecular · {count} distance-based fragments"),
             );
         }
+        let orbitals = self
+            .result
+            .as_ref()
+            .and_then(|result| result.orbitals.as_ref());
         let density = match source {
             Source::Atoms => Arc::new(nci::promolecular(&self.frame, step, cancel)?),
             Source::Grid(i) => Arc::clone(self.fields.get(i).ok_or("Missing density grid")?),
             Source::Orbitals => {
-                let orbitals = self
-                    .result
-                    .as_ref()
-                    .and_then(|r| r.orbitals.as_ref())
-                    .ok_or("Missing occupied orbitals")?;
+                let orbitals = orbitals.ok_or("Missing occupied orbitals")?;
+                if method == Method::Rdg {
+                    let pair = nci::wavefunction_rdg(&self.frame, orbitals, step, 0.05, cancel)?;
+                    return contacts(
+                        &self.frame,
+                        pair,
+                        false,
+                        nci::wavefunction_label(orbitals).into(),
+                    );
+                }
                 Arc::new(nci::wavefunction(&self.frame, orbitals, step, cancel)?)
             }
         };
         let name = density.data().label.clone();
         if method == Method::Topology {
-            let points = topology::analyze_with_cancel(&density, cancel)?;
+            let points = if let (Source::Orbitals, Some(orbitals)) = (source, orbitals) {
+                let mut points =
+                    topology::analyze_wavefunction(&density, &self.frame, orbitals, cancel)?;
+                // A calculated xTB result may have no omitted core (e.g. H₂)
+                // but is still not an all-electron ab initio wavefunction.
+                if self.result.as_ref().is_some_and(|r| {
+                    matches!(
+                        r.provenance.source,
+                        reshiki::qcdata::Source::Calculated { .. }
+                    )
+                }) {
+                    for cp in &mut points {
+                        cp.energy = None;
+                    }
+                }
+                points
+            } else {
+                topology::analyze_with_cancel(&density, cancel)?
+            };
             if points.is_empty() {
                 return Err("No resolved critical points. Try a finer density grid.".into());
             }
@@ -343,12 +484,13 @@ impl Input {
                 source: name,
             })
         } else {
-            contacts(nci::rdg(&density, 0.05, cancel)?, false, name)
+            contacts(&self.frame, nci::rdg(&density, 0.05, cancel)?, false, name)
         }
     }
 }
 
 fn contacts(
+    frame: &Frame,
     [gradient, signed]: [Arc<Field>; 2],
     igm: bool,
     source: String,
@@ -373,18 +515,18 @@ fn contacts(
         (gradient, 0.005)
     } else {
         // Low RDG is inside the surface. Reverse its sign around s=0.5
-        // while keeping high and masked values outside both phase contours.
+        // without clipping steep edges. The mapped mesh keeps only the positive phase.
         let field = volume::FieldData {
             kind: Kind::Gradient,
             label: "Low reduced gradient".into(),
             lattice: gradient.data().lattice,
-            values: g.iter().map(|&v| (1. - v).max(0.)).collect(),
+            values: g.iter().map(|&v| 1. - v).collect(),
         };
         (Arc::new(Field::try_from(field)?), 0.5)
     };
-    let mesh = volume::Build::analysis_mesh(field, iso, Some(signed))?;
+    let surface = Surface::new(frame, field, iso, Some(signed))?;
     Ok(Data::Contacts {
-        mesh: Arc::new(mesh),
+        surface,
         scatter,
         igm,
         source,
@@ -398,8 +540,16 @@ fn currents(
     iso: f32,
 ) -> Result<Data, String> {
     let mut fields = Vec::new();
+    let mut vectors = None;
     for file in files {
         let name = super::import::name(&file.path);
+        if name.to_ascii_lowercase().ends_with(".txt") {
+            if vectors.is_some() {
+                return Err("Select only one GIMIC vector file.".into());
+            }
+            vectors = Some(current::jvec(&file.contents)?);
+            continue;
+        }
         let cube = reshiki::qcread::cube::read(&name, &file.contents).map_err(|e| e.to_string())?;
         if !Volume::same_geometry(&cube.geometry, frame) {
             return Err(format!(
@@ -411,13 +561,34 @@ fn currents(
         }
         fields.extend(cube.fields);
     }
-    let data = current::prepare(&fields, axis)?;
-    let mesh = data
+    let data = if let Some(arrows) = vectors {
+        let scalar = if fields.is_empty() {
+            None
+        } else {
+            let cubes = current::prepare(&fields, axis)?;
+            if fields.len() != 1 || cubes.scalar.is_none() {
+                return Err("Use jvec.txt or Jx/Jy/Jz cubes for currents, not both.".into());
+            }
+            cubes.scalar
+        };
+        current::Data {
+            scalar,
+            arrows,
+            axis,
+        }
+    } else {
+        current::prepare(&fields, axis)?
+    };
+    current_surface(frame, data, iso)
+}
+
+fn current_surface(frame: &Frame, data: current::Data, iso: f32) -> Result<Data, String> {
+    let surface = data
         .scalar
         .as_ref()
-        .map(|s| volume::Build::analysis_mesh(Arc::clone(s), iso, None).map(Arc::new))
+        .map(|s| Surface::new(frame, Arc::clone(s), iso, None))
         .transpose()?;
-    Ok(Data::Current { mesh, data, iso })
+    Ok(Data::Current { surface, data, iso })
 }
 
 impl App {
@@ -470,24 +641,27 @@ impl App {
                 s.clear();
                 s.source = source
             }
-            Action::Axis(axis) => {
-                s.clear();
-                s.axis = axis
-            }
+            Action::Axis(axis) => s.axis = axis,
             Action::Iso(iso) => {
-                s.clear();
+                s.error = None;
                 s.iso = iso
             }
             Action::Fine(fine) => {
                 s.clear();
                 s.fine = fine
             }
-            Action::Run => return s.start(),
+            Action::Preset(preset) => s.preset = preset,
+            Action::Run | Action::Rebuild => return s.start(matches!(action, Action::Rebuild)),
             Action::Stop => s.stop(),
             Action::Ready(token, result) => {
                 if s.running.as_ref().is_some_and(|t| Arc::ptr_eq(t, &token)) {
                     s.running = None;
-                    s.data = result?;
+                    let Some(data) = result? else {
+                        return Ok(Task::none());
+                    };
+                    s.selected = None;
+                    s.plot = false;
+                    s.data = Some(data);
                     s.refresh(&self.tab.doc)?;
                 }
             }
@@ -507,13 +681,17 @@ impl App {
                 let Some(preview) = &s.preview else {
                     return Ok(Task::none());
                 };
-                let mut doc = self.tab.doc.clone();
-                let ids = append_figure(&mut doc, &preview.doc)?;
-                let before = std::mem::replace(&mut self.tab.doc, doc);
-                self.changed(before);
+                use super::engine_jobs::InsertPlacement::BesideDrawing;
+                let mut part = preview.doc.clone();
+                part.group_selection(&part.all_ids())?;
+                part.validate()?;
+                let before = self.tab.doc.clone();
+                let ids = self
+                    .insert_structure(&part, BesideDrawing)
+                    .ok_or("Cannot place this figure.")?;
+                self.commit_structure_insert(before, ids, BesideDrawing);
                 if !self.error {
                     self.tab.history.set_last_operation("Place analysis figure");
-                    self.select_placed_figure(ids);
                     self.tool = crate::canvas::Tool::Select;
                     self.status = "Placed editable analysis figure · Ungroup to edit parts".into();
                     if let Some(s) = self.tab.density_analysis.as_mut() {
@@ -521,22 +699,31 @@ impl App {
                     }
                 }
             }
-            Action::Save(input) => {
-                let (name, ext, bytes) = if input {
-                    (
-                        "current.gjf",
-                        "gjf",
-                        current::deck(&s.input.frame, s.axis)?.into_bytes(),
-                    )
-                } else {
-                    let Some(preview) = &s.preview else {
-                        return Ok(Task::none());
-                    };
-                    (
-                        "analysis.svg",
-                        "svg",
-                        reshiki::scene::svg_with_background(&preview.doc).into_bytes(),
-                    )
+            Action::CopyTable => {
+                let text = s.table()?;
+                self.status = "Copied critical points as tab-separated values".into();
+                return Ok(iced::clipboard::write(text));
+            }
+            Action::Save(output) => {
+                let (name, ext, bytes) = match output {
+                    Output::Input => (
+                        s.preset.filename(),
+                        s.preset.extension(),
+                        s.preset
+                            .deck(&s.input.frame, &s.axis.to_string())?
+                            .into_bytes(),
+                    ),
+                    Output::Svg => {
+                        let Some(preview) = &s.preview else {
+                            return Ok(Task::none());
+                        };
+                        (
+                            "analysis.svg",
+                            "svg",
+                            reshiki::scene::svg_with_background(&preview.doc).into_bytes(),
+                        )
+                    }
+                    Output::Tsv => ("critical-points.tsv", "tsv", s.table()?.into_bytes()),
                 };
                 return Ok(Task::perform(
                     async move { files::save_bytes("Save analysis", name, ext, &bytes, None).await },
@@ -547,17 +734,4 @@ impl App {
         }
         Ok(Task::none())
     }
-}
-
-fn append_figure(doc: &mut Document, figure: &Document) -> Result<Vec<u64>, String> {
-    let (lo, hi) = doc.bounds();
-    let (origin, _) = figure.bounds();
-    let offset = Point::new(
-        hi.x + doc.drawing_style.bond_length_world - origin.x,
-        lo.y - origin.y,
-    );
-    let ids = reshiki::editing::append_preserving_layout(doc, figure, offset);
-    let ids = doc.group_selection(&ids)?;
-    doc.validate()?;
-    Ok(ids)
 }

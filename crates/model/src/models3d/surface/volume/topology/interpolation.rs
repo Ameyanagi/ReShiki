@@ -59,7 +59,7 @@ impl Basis {
 }
 
 impl Grid<'_> {
-    pub(super) fn sample(&self, grid: Vector) -> Option<Sample> {
+    pub(super) fn interpolate(&self, grid: Vector) -> Option<Sample> {
         let size = self.lattice.size;
         if !grid
             .into_iter()
@@ -109,6 +109,7 @@ impl Grid<'_> {
         });
         Some(Sample {
             density,
+            kinetic: None,
             gradient,
             hessian,
         })

@@ -36,6 +36,13 @@ pub fn recommended_templates(program: Program) -> Vec<Template> {
             ),
             ("NMR shieldings", "PBE0", "def2-TZVP", Nmr, ""),
             (
+                "ACID / ring current · CSGT",
+                "PBE0",
+                "def2-TZVP",
+                RingCurrent,
+                "",
+            ),
+            (
                 "Coupled-cluster benchmark",
                 "CCSD(T)",
                 "cc-pVTZ",
@@ -68,6 +75,7 @@ pub fn recommended_templates(program: Program) -> Vec<Template> {
                 "def2/J RIJCOSX",
             ),
             ("NMR shieldings", "PBE0", "def2-TZVP", Nmr, ""),
+            ("Ring current · GIMIC", "PBE0", "def2-TZVP", RingCurrent, ""),
             (
                 "Coupled-cluster benchmark",
                 "DLPNO-CCSD(T1)",
@@ -137,6 +145,9 @@ pub fn output_check(job: Job, method: &str) -> &'static str {
         Job::Irc => "Check that both directions connect the intended endpoints.",
         Job::ExcitedStates => "Check that the requested roots cover the spectrum.",
         Job::Nmr => "Reference the shieldings to obtain chemical shifts.",
+        Job::RingCurrent => {
+            "Check the response data and field direction before generating current grids externally."
+        }
         Job::Stability => "Check stability and re-optimize if a lower SCF solution is found.",
         Job::Hirshfeld | Job::Nbo | Job::Nbo7 => "Compare charges from the same population scheme.",
         Job::TwoLevel => "Check the frequencies before using the refined energy.",

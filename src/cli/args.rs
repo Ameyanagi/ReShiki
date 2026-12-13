@@ -2061,8 +2061,10 @@ fn export_input(options: &Options) -> Result<Command, String> {
     {
         return Err("use --out PATH to write the main input and its companion files".into());
     }
-    let template = if matches!(job, Job::ExcitedStates | Job::Nmr | Job::TwoLevel)
-        && options.template.is_none()
+    let template = if matches!(
+        job,
+        Job::ExcitedStates | Job::Nmr | Job::RingCurrent | Job::TwoLevel
+    ) && options.template.is_none()
         && options.method.is_none()
     {
         recommended

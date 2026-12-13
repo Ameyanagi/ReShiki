@@ -316,15 +316,26 @@ impl Angular {
         }
     }
 
+    // Evaluate the same angular polynomial for scalar samples and their
+    // analytic derivatives (derivatives::Jet).
     // Cartesian powers are bounded by the validated shell's l <= MAX_L.
     #[allow(clippy::indexing_slicing)]
-    fn at(&self, x: f64, y: f64, z: f64, r2: f64) -> f64 {
+    fn at<T>(&self, x: T, y: T, z: T, r2: T) -> T
+    where
+        T: Copy
+            + From<f64>
+            + std::ops::Add<Output = T>
+            + std::ops::Sub<Output = T>
+            + std::ops::Mul<Output = T>
+            + std::ops::Div<f64, Output = T>,
+        f64: std::ops::Mul<T, Output = T>,
+    {
         match self {
-            Self::S(s) => *s,
-            Self::P([a, b, c]) => a * x + b * y + c * z,
+            Self::S(s) => T::from(*s),
+            Self::P([a, b, c]) => *a * x + *b * y + *c * z,
             Self::Cartesian(terms) => {
-                let powers = |v| {
-                    let mut p = [1.; MAX_L as usize + 1];
+                let powers = |v: T| {
+                    let mut p = [T::from(1.); MAX_L as usize + 1];
                     for i in 1..p.len() {
                         p[i] = v * p[i - 1];
                     }
@@ -334,24 +345,24 @@ impl Angular {
                 terms
                     .iter()
                     .map(|&([a, b, c], scale)| scale * xp[a] * yp[b] * zp[c])
-                    .sum()
+                    .fold(T::from(0.), |sum, term| sum + term)
             }
             Self::Pure(terms) => {
                 let l = terms.len() - 1;
-                let (mut re, mut im) = (1., 0.);
+                let (mut re, mut im) = (T::from(1.), T::from(0.));
                 let mut diagonal = 1.;
-                let mut sum = 0.;
+                let mut sum = T::from(0.);
                 for (m, &[cos, sin]) in terms.iter().enumerate() {
                     // Homogeneous associated Legendre recurrence. The diagonal
                     // is (2m-1)!! with the azimuth carried by (x+iy)^m.
-                    let (mut previous, mut current) = (0., diagonal);
+                    let (mut previous, mut current) = (T::from(0.), T::from(diagonal));
                     for n in m + 1..=l {
                         let next = ((2 * n - 1) as f64 * z * current
                             - (n + m - 1) as f64 * r2 * previous)
                             / (n - m) as f64;
                         (previous, current) = (current, next);
                     }
-                    sum += current * (cos * re + sin * im);
+                    sum = sum + current * (cos * re + sin * im);
                     (re, im) = (re * x - im * y, im * x + re * y);
                     diagonal *= (2 * m + 1) as f64;
                 }
@@ -470,6 +481,7 @@ fn fine_surface(field: &OrbitalField, points: &[[f32; 3]], iso: f32) -> Option<(
 }
 
 pub(super) mod density;
+pub(super) mod derivatives;
 
 #[cfg(test)]
 mod tests;

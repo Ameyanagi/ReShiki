@@ -198,8 +198,38 @@ impl App {
                         .spacing(5)
                         .align_y(Alignment::Center),
                     )
-                    .push(hint(current::GUIDANCE))
-                    .push(button("input", "Save GIAO input…", Action::Save(true)));
+                    .push(
+                        row![
+                            pick_list(CurrentPreset::ALL, Some(s.preset), move |p| message(
+                                Action::Preset(p)
+                            ))
+                            .text_size(12)
+                            .width(Length::Fill),
+                            button("input", "Save input…", Action::Save(Output::Input))
+                        ]
+                        .align_y(Alignment::Center)
+                        .spacing(5)
+                        .wrap(),
+                    )
+                    .push(hint(s.preset.guidance()));
+                if let Some(Data::Current { data, iso, .. }) = s.data.as_deref() {
+                    if data.scalar.is_some() && s.iso.trim().parse::<f32>().ok() != Some(*iso) {
+                        body = body.push(
+                            button("rebuild", "Update surface", Action::Rebuild)
+                                .width(Length::Fill),
+                        );
+                    }
+                    if data.axis != s.axis {
+                        body = body.push(hint(format!(
+                            "Showing +{}. Import new grids for +{}.",
+                            data.axis, s.axis
+                        )));
+                    }
+                } else {
+                    body = body.push(hint(
+                        "Import ACID.cube, Jx/Jy/Jz cubes or GIMIC jvec.txt (positions in bohr). Match the model axes and origin.",
+                    ));
+                }
                 "Import current grids…"
             }
         };
@@ -261,7 +291,7 @@ impl App {
             body = body.push(
                 row![
                     button("place", "Place figure", Action::Place).width(Length::Fill),
-                    button("svg", "Save SVG…", Action::Save(false))
+                    button("svg", "Save SVG…", Action::Save(Output::Svg))
                 ]
                 .spacing(5)
                 .wrap(),
@@ -278,7 +308,7 @@ impl App {
             }
             Some(Data::Topology { source, points }) => {
                 body = body.push(hint(format!(
-                    "{source} · {} critical points. Density ρ and Laplacian ∇²ρ in atomic units.",
+                    "{source} · {} critical points. Density ρ and Laplacian in atomic units.",
                     points.len()
                 )));
                 let cells = |a: String, b: String, c: String| {
@@ -289,7 +319,7 @@ impl App {
                     ]
                     .spacing(3)
                 };
-                body = body.push(cells("Point".into(), "ρ".into(), "∇²ρ".into()));
+                body = body.push(cells("Point".into(), "ρ".into(), "Laplacian".into()));
                 body = body.push(
                     scrollable(column(points.iter().enumerate().map(|(i, cp)| {
                         let kind = match cp.kind {
@@ -319,19 +349,66 @@ impl App {
                     .height(145),
                 );
                 if let Some(cp) = s.selected.and_then(|i| points.get(i)) {
+                    if let Some(eps) = cp.ellipticity {
+                        body = body.push(text(format!("Ellipticity ε   {eps:.5}")).size(12));
+                    }
+                    if let Some(energy) = &cp.energy {
+                        body = body
+                            .push(hint("Energy density · Eh/bohr³"))
+                            .push(
+                                row![
+                                    text(format!("G  {:.5}", energy.g)).size(12),
+                                    text(format!("V  {:.5}", energy.v)).size(12),
+                                    text(format!("H  {:.5}", energy.h)).size(12)
+                                ]
+                                .spacing(10)
+                                .wrap(),
+                            )
+                            .push(hint(
+                                "Orbital G and local virial estimates V, H. Verify the all-electron basis and occupancy.",
+                            ));
+                    }
+
                     let [x, y, z] = cp.position;
                     body = body.push(hint(format!("({x:.3}, {y:.3}, {z:.3}) Å")));
                     if cp.kind == CriticalKind::Bond && cp.path.is_empty() {
                         body = body.push(hint("Path endpoints unresolved on this grid."))
                     }
+                } else {
+                    body = body.push(hint(
+                        "Select a point for coordinates and available properties.",
+                    ));
                 }
+                if !points.iter().any(|p| p.energy.is_some()) {
+                    body = body.push(hint(
+                        "G, V and H require complete occupied orbitals with no excluded core.",
+                    ));
+                }
+                body = body.push(
+                    row![
+                        button("copy", "Copy table", Action::CopyTable),
+                        button("tsv", "Export TSV…", Action::Save(Output::Tsv))
+                    ]
+                    .spacing(5)
+                    .wrap(),
+                );
             }
-            Some(Data::Current { data, .. }) => {
+            Some(Data::Current { data, iso, .. }) => {
+                let level = if data.scalar.is_some() {
+                    format!(" · ACID {iso}")
+                } else {
+                    String::new()
+                };
                 body = body.push(hint(format!(
-                    "Applied field +{} · {} current vectors",
+                    "Applied field +{}{level} · {} current vectors",
                     data.axis,
                     data.arrows.len()
-                )))
+                )));
+                if !data.arrows.is_empty() {
+                    body = body.push(hint(
+                        "Arrows show local directions only. A dot points toward you, a cross away.",
+                    ));
+                }
             }
             None => {}
         }

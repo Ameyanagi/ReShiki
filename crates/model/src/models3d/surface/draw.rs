@@ -973,6 +973,7 @@ fn phase_tone_counts(look: Look, colors: &[[f32; 3]], backdrop: [f32; 3], fade: 
 
 #[derive(PartialEq)]
 pub(in crate::models3d) struct SurfacePaint {
+    pub contacts: Option<volume::nci::ContactRamp>,
     /// Positive and negative colour of each orbital in the meshes.
     pub colors: Vec<[[f32; 3]; 2]>,
     pub backdrop: [f32; 3],
@@ -1340,9 +1341,10 @@ impl Prepared {
                 let ramp = Ramp::new(base, backdrop, fade);
                 let color = |tone: usize| {
                     if self.mapped {
-                        return volume::esp_color(
-                            tone as f32 / count.saturating_sub(1).max(1) as f32,
-                        );
+                        let t = tone as f32 / count.saturating_sub(1).max(1) as f32;
+                        return paint
+                            .contacts
+                            .map_or_else(|| volume::esp_color(t), |ramp| ramp.color(t));
                     }
                     match self.look.fill {
                         Fill::Shaded => {

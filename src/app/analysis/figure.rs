@@ -6,18 +6,17 @@ use super::{Data, current};
 use crate::app::xtb::uv_vis::{figure::boxed_axes, plot::Axis};
 use reshiki::{
     document::{Document, Point},
-    editing::{ELEMENTS, covalent_radius},
-    geometry::{Point3, Rotation, ViewFrame},
-    graphics::{
-        Columns, Effects, Graphic, GraphicKind, GraphicStyle, Journal, PathCommand, PathCommand::*,
-    },
+    editing,
+    geometry::{Point3, Rotation},
+    graphics::{Columns, Graphic, GraphicKind, GraphicStyle, Journal, PathCommand, PathCommand::*},
     models3d::surface::{
-        mesh::Mesh,
+        volume::nci::ContactRamp,
         volume::topology::{CriticalKind, CriticalPoint},
     },
+    models3d::{self, Display, Style},
     palette::{Color, Hue, Palette, Row},
     path_orbitals::figure::annotation,
-    qcdata::Frame,
+    purpose::{self, Purpose},
     typography::{TextFormat, TextStyle},
 };
 use std::collections::BTreeMap;
@@ -27,18 +26,12 @@ mod overlays;
 mod tests;
 
 const SIGNED: &str = "sign(λ₂)ρ (e/bohr³)";
-const LIMIT: f32 = 0.05;
+pub(super) const LIMIT: f32 = 0.05;
 const CENTER: f32 = 260.;
 
 // Interpolate the same three theme swatches for the scatter, colour bar and isosurface.
 fn contact_color(palette: &Palette, signed: f32) -> [u8; 3] {
-    let end = palette.swatch(if signed < 0. { Hue::Blue } else { Hue::Red }, Row::Strong);
-    let t = (signed.abs() / LIMIT).min(1.);
-    let mut rgb = palette.swatch(Hue::Green, Row::Strong);
-    for (channel, target) in rgb.iter_mut().zip(end) {
-        *channel = (f32::from(*channel) * (1. - t) + f32::from(target) * t).round() as u8;
-    }
-    rgb
+    ContactRamp::new(palette).color((signed / LIMIT + 1.) * 0.5)
 }
 
 fn line(stroke: Color, width_pt: f32) -> GraphicStyle {
@@ -82,7 +75,7 @@ impl Figure {
     }
 
     fn next_id(&self) -> u64 {
-        (self.0.graphics.len() + self.0.annotations.len() + 1) as u64
+        self.0.next_id()
     }
 
     fn add(&mut self, mut g: Graphic) {
@@ -185,155 +178,107 @@ fn xyz([x, y, z]: [f64; 3]) -> Point3 {
 }
 
 pub(super) fn diagram(
-    frame: &Frame,
+    index: usize,
     rotation: [f32; 4],
     data: &Data,
     selected: Option<usize>,
     drawing: &Document,
 ) -> Result<Document, String> {
-    let mut view = ViewFrame {
-        rotation: Rotation::from_quaternion(rotation.map(f64::from)),
-        // Keep depth slices relative to the molecule when an input is translated.
-        model_center: xyz(*frame
-            .positions_angstrom
-            .first()
-            .ok_or("The model has no atoms.")?),
-        drawing_center: Point::default(),
-        depth_center: 0.,
-        units_per_angstrom: 1.,
-    };
-    let mesh = match data {
-        Data::Contacts { mesh, .. } => Some(mesh.as_ref()),
-        Data::Current { mesh, .. } => mesh.as_deref(),
+    let source = drawing
+        .models
+        .get(index)
+        .ok_or("Select a current 3D model.")?;
+    let ids = source.linked_ids(drawing);
+    let mut doc = editing::selection(drawing, &ids);
+    doc.science = Default::default();
+    doc.groups.clear();
+    purpose::set(&mut doc, &ids, Purpose::Illustration);
+    // Copy just this conformer and its chemistry, never other panels,
+    // displacement overlays or the calculation's original orbital.
+    let mut model = source.clone();
+    model.display = Display::ThreeD;
+    model.rotation = rotation;
+    model.surface = None;
+    model.panels.clear();
+    model.overlay.clear();
+    model.morph = None;
+    model.turning = false;
+    model.volume = match data {
+        Data::Contacts { surface, .. } => Some(surface.placed()),
+        Data::Current { surface, .. } => surface.as_ref().map(|s| s.placed()),
         Data::Topology { .. } => None,
     };
-    let mut lo = Point::new(f32::INFINITY, f32::INFINITY);
-    let mut hi = Point::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
-    let mut include = |pos| {
-        let (p, _) = view.project(xyz(pos));
-        lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
-    };
-    for &pos in &frame.positions_angstrom {
-        include(pos);
+    if model.volume.is_some() && matches!(model.style, Style::Wireframe | Style::Ellipsoids) {
+        model.style = Style::BallStick;
     }
-    if let Some(mesh) = mesh {
-        for point in &mesh.positions {
-            include(point.map(f64::from));
-        }
-    }
-    match data {
-        Data::Topology { points, .. } => {
-            for cp in points {
-                include(cp.position);
-                cp.path.iter().copied().for_each(&mut include);
-            }
-        }
-        Data::Current { data, .. } => {
-            for arrow in &data.arrows {
-                include(arrow.position);
-            }
-        }
-        _ => {}
-    }
-    let scale = (440. / (hi.x - lo.x)).min(300. / (hi.y - lo.y)).min(125.);
-    view.units_per_angstrom = f64::from(scale);
-    view.drawing_center = Point::new(CENTER - (lo.x + hi.x) * scale / 2., 40. - lo.y * scale);
-    let key = 110. + (hi.y - lo.y) * scale;
-    let atoms: Vec<_> = frame
-        .positions_angstrom
-        .iter()
-        .zip(&frame.numbers)
-        .map(|(&pos, &z)| {
-            let symbol = ELEMENTS.get(usize::from(z) - 1).copied().unwrap_or("");
-            let (point, depth) = view.project(xyz(pos));
-            let radius = ((0.115 + 0.20 * covalent_radius(symbol) as f32) * scale).clamp(3., 32.);
-            let rgb = reshiki::models3d::element_color(drawing, symbol);
-            (point, depth, radius, rgb)
-        })
-        .collect();
-
+    model.size = 440.;
+    model.offset = Point::default();
+    let origin = models3d::frame_origin(&doc, &model).ok_or("Missing analysis model.")?;
+    model.offset = Point::new(CENTER - origin.x, CENTER - origin.y);
+    model.manual_frame = true;
+    let key = CENTER + model.size / 2. + 36.;
     let palette = Palette::of(drawing);
-    let (_, label_size, tick_size, line_width) =
-        Journal::for_style(&drawing.drawing_style).metrics();
-    let mut layers = vec![];
-    // Display distance connectivity as a neutral skeleton, distinct from bond paths.
-    for [a, b] in
-        reshiki::reaction_profile::bonds(frame).ok_or("Cannot draw this molecular geometry.")?
+    let (_, label_size, tick_size, _) = Journal::for_style(&drawing.drawing_style).metrics();
+    doc.models.clear();
+    let mut fig = Figure(doc);
     {
-        let (Some(&(p, z1, r1, _)), Some(&(q, z2, r2, _))) = (atoms.get(a), atoms.get(b)) else {
-            continue;
-        };
-        let distance = p.distance(q);
-        if distance <= r1 + r2 {
-            continue;
-        }
-        let ends = vec![
-            Move(p.lerp(q, r1 / distance)),
-            Line(q.lerp(p, r2 / distance)),
-        ];
-        let width = (scale * 0.046).clamp(0.8, 4.5);
-        let mut stick = line(Color::Ink, width);
-        stick.effects.opacity = Some(0.35);
-        layers.push(((z1 + z2) * 0.5, pen(ends, stick)));
-    }
-    for &(p, depth, radius, rgb) in &atoms {
-        let style = GraphicStyle {
-            fill: Some(Color::Custom(rgb)),
-            effects: Effects {
-                shaded: true,
-                ..Default::default()
-            },
-            ..line(Color::Ink, line_width / 2.)
-        };
-        layers.push((depth, circle(p, radius, style)));
-    }
-    if let Some(mesh) = mesh {
-        overlays::surface(&view, mesh, &palette, &mut layers);
-    }
-    layers.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-    let mut fig = Figure::new(drawing);
-    for (_, graphic) in layers {
-        fig.add(graphic);
-    }
-    match data {
-        Data::Contacts { igm, source, .. } => {
-            let contour = if *igm {
-                "IGM δg = 0.005 a.u."
-            } else {
-                "RDG = 0.5"
-            };
-            fig.label(
-                Point::new(CENTER, key + 92.),
-                format!("{contour} · {source}"),
-                tick_size,
-                0.,
-            );
-            for i in -32..=32 {
-                let at = CENTER + i as f32 * 6.;
-                let color = Color::Custom(contact_color(&palette, i as f32 * LIMIT / 32.));
-                fig.add(pen(
-                    vec![
-                        Move(Point::new(at, key - 7.)),
-                        Line(Point::new(at, key + 7.)),
-                    ],
-                    GraphicStyle {
-                        flat_caps: true,
-                        ..line(color, 2.2)
-                    },
-                ));
+        // Project against the source chemistry with the figure's offset and view.
+        let project = models3d::projection(drawing, &model).ok_or("Cannot project this model.")?;
+        let at = |p: [f64; 3]| project(p.map(|x| x as f32));
+        match data {
+            Data::Contacts { igm, source, .. } => {
+                let contour = if *igm {
+                    "IGM δg = 0.005 a.u."
+                } else {
+                    "RDG = 0.5"
+                };
+                fig.label(
+                    Point::new(CENTER, key + 92.),
+                    format!("{contour} · {source}"),
+                    tick_size,
+                    0.,
+                );
+                for i in -32..=32 {
+                    let at = CENTER + i as f32 * 6.;
+                    let color = Color::Custom(contact_color(&palette, i as f32 * LIMIT / 32.));
+                    fig.add(pen(
+                        vec![
+                            Move(Point::new(at, key - 7.)),
+                            Line(Point::new(at, key + 7.)),
+                        ],
+                        GraphicStyle {
+                            flat_caps: true,
+                            ..line(color, 2.2)
+                        },
+                    ));
+                }
+                for (x, label) in [(-192., "−0.05"), (0., "0"), (192., "+0.05")] {
+                    fig.label(Point::new(CENTER + x, key + 24.), label, tick_size, 0.);
+                }
+                fig.label(Point::new(CENTER, key + 57.), SIGNED, label_size, 0.);
             }
-            for (x, label) in [(-192., "−0.05"), (0., "0"), (192., "+0.05")] {
-                fig.label(Point::new(CENTER + x, key + 24.), label, tick_size, 0.);
+            Data::Topology { points, source } => {
+                fig.label(Point::new(CENTER, key + 34.), source, tick_size, 0.);
+                let (obstacles, _) =
+                    models3d::balls_and_sticks(drawing, &model).ok_or("Missing model geometry.")?;
+                overlays::topology(&mut fig, &at, points, selected, obstacles, key);
             }
-            fig.label(Point::new(CENTER, key + 57.), SIGNED, label_size, 0.);
+            Data::Current { data, iso, .. } => overlays::current(
+                &mut fig,
+                &at,
+                Rotation::from_quaternion(rotation.map(f64::from)),
+                data,
+                *iso,
+                key,
+            ),
         }
-        Data::Topology { points, source } => {
-            fig.label(Point::new(CENTER, key + 34.), source, tick_size, 0.);
-            let obstacles = atoms.into_iter().map(|(p, _, r, _)| (p, r)).collect();
-            overlays::topology(&mut fig, &view, points, selected, obstacles, key);
-        }
-        Data::Current { data, iso, .. } => overlays::current(&mut fig, &view, data, *iso, key),
     }
+    // Shape tools default to the background layer. Critical points and
+    // vector arrows must remain visible even when projected onto a bond.
+    for overlay in &mut fig.0.graphics {
+        overlay.layer = 1;
+    }
+    fig.0.models.push(model);
+    models3d::require_version(&mut fig.0);
     Ok(fig.0)
 }

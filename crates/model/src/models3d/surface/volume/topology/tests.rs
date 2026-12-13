@@ -45,6 +45,13 @@ fn off_grid_quadratics_on_a_left_handed_skew_grid() {
         assert!((point.density - 128.).abs() < 3e-6);
         let laplacian = (4. * (a + b) + 2. * c) * ANGSTROM_PER_BOHR.powi(2);
         assert!((point.laplacian - laplacian).abs() < 1e-4);
+        assert!(point.energy.is_none(), "Density alone cannot determine G");
+        if kind == CriticalKind::Bond {
+            // The transverse curvatures are −8 and −6 in Cartesian Å.
+            assert!((point.ellipticity.unwrap() - 1. / 3.).abs() < 1e-4);
+        } else {
+            assert!(point.ellipticity.is_none());
+        }
         assert!(point.path.is_empty(), "The grid contains no maxima");
     }
 }
@@ -275,4 +282,85 @@ fn adjacent_saddle_and_maximum_survive_centered_difference_cancellation() {
     assert_eq!(points.len(), 1);
     assert_eq!(points[0].kind, CriticalKind::Bond);
     assert!(norm(points[0].position) < 1e-5);
+}
+
+#[test]
+fn orbital_refinement_recovers_off_grid_saddle_and_local_virial_energies() {
+    use reshiki_qcdata::{BasisSet, Beta, OrbitalSet, Shell};
+
+    // One normalized Gaussian per spin at x = ±1 bohr. At their midpoint,
+    // the density Hessian in atomic units is ρ diag(12, −4, −4) and each
+    // orbital has |∇ψ|² = 4 ψ². Offset all three grid axes from the saddle.
+    let mut frame = Frame {
+        numbers: vec![1, 1],
+        positions_angstrom: vec![[-ANGSTROM_PER_BOHR, 0., 0.], [ANGSTROM_PER_BOHR, 0., 0.]],
+        charge: 0,
+        multiplicity: 1,
+        isotopes: vec![],
+        masses_amu: vec![],
+        drawing_atoms: vec![],
+    };
+    let occupied = |coefficients| OrbitalSet {
+        energies_hartree: vec![-1.],
+        occupations: vec![1.],
+        symmetries: vec![],
+        rows: vec![0],
+        coefficients,
+    };
+    let mut orbitals = Orbitals {
+        basis: Some(BasisSet {
+            shells: (0..2)
+                .map(|atom| Shell {
+                    atom,
+                    l: 0,
+                    pure: false,
+                    exponents_per_bohr2: vec![1.],
+                    coefficients: vec![1.],
+                })
+                .collect(),
+        }),
+        core_electrons: vec![],
+        alpha: occupied(vec![1., 0.]),
+        beta: Beta::Unrestricted(occupied(vec![0., 1.])),
+    };
+    let lattice = Lattice {
+        size: [25, 17, 17],
+        origin: [-1.461, -1.024, -0.948],
+        axes: [[0.125, 0., 0.], [0., 0.125, 0.], [0., 0., 0.125]],
+    };
+    let scale = (2. / std::f64::consts::PI).powf(1.5);
+    let grid = field(lattice, |p| {
+        frame
+            .positions_angstrom
+            .iter()
+            .map(|&center| {
+                let r = distance(p, center) / ANGSTROM_PER_BOHR;
+                scale * (-2. * r * r).exp()
+            })
+            .sum()
+    });
+    let canceled = AtomicBool::new(false);
+    let points = analyze_wavefunction(&grid, &frame, &orbitals, &canceled).unwrap();
+    assert_eq!(points.len(), 1);
+    let cp = &points[0];
+    assert_eq!(cp.kind, CriticalKind::Bond);
+    assert!(norm(cp.position) < 1e-7);
+    assert!(cp.ellipticity.unwrap() < 1e-7);
+    assert!(cp.path.contains(&cp.position));
+    let rho = 2. * scale * (-2_f64).exp();
+    assert!((cp.density - rho).abs() < 1e-7);
+    assert!((cp.laplacian - 4. * rho).abs() < 1e-7);
+    let energy = cp.energy.unwrap();
+    assert!((energy.g - 2. * rho).abs() < 1e-7);
+    assert!((energy.v + 3. * rho).abs() < 1e-7);
+    assert!((energy.h + rho).abs() < 1e-7);
+
+    // Same numerical orbitals, now representing only the valence electrons
+    // of a lithium pair. Preserve the graph without assigning energies.
+    frame.numbers = vec![3, 3];
+    orbitals.core_electrons = vec![2, 2];
+    let valence = analyze_wavefunction(&grid, &frame, &orbitals, &canceled).unwrap();
+    assert_eq!(valence.len(), 1);
+    assert_eq!(valence[0].kind, CriticalKind::Bond);
+    assert!(valence[0].energy.is_none());
 }

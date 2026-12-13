@@ -626,12 +626,27 @@ impl Volume {
             })
     }
 
+    /// Only gradient surfaces carry signed density. Ordinary ESP uses a
+    /// density or scalar substrate and its own potential colour convention.
+    pub fn is_contact(&self) -> bool {
+        self.placed.is_some_and(|p| {
+            p.esp.is_some()
+                && self
+                    .fields
+                    .get(p.field)
+                    .is_some_and(|f| f.data.kind == Kind::Gradient)
+        })
+    }
+
     pub fn pair(&self, density: usize, potential: usize) -> Option<(&Arc<Field>, &Arc<Field>)> {
         let a = self.fields.get(density)?;
         let b = self.fields.get(potential)?;
         (density != potential
-            && matches!(a.data.kind, Kind::Density | Kind::Scalar)
-            && matches!(b.data.kind, Kind::Potential | Kind::Scalar)
+            && matches!(
+                (a.data.kind, b.data.kind),
+                (Kind::Density | Kind::Scalar, Kind::Potential | Kind::Scalar)
+                    | (Kind::Gradient, Kind::Scalar)
+            )
             && b.data.lattice.covers(a.data.lattice))
         .then_some((a, b))
     }
@@ -802,31 +817,6 @@ impl Build {
             self.iso.to_bits(),
             self.esp.as_ref().map(|f| f.id),
         )
-    }
-
-    // The desktop analysis figures use a single mesh. Sample the colour
-    // field after simplification, just as for a rotating volume.
-    pub fn analysis_mesh(
-        field: Arc<Field>,
-        iso: f32,
-        color: Option<Arc<Field>>,
-    ) -> Result<mesh::Mesh, String> {
-        let build = Self {
-            field,
-            iso,
-            esp: color,
-        };
-        let mut surface = mesh::simplify(&build.extract()?, 1800);
-        if surface.triangles.is_empty() {
-            return Err("No surface at this level. Try another isovalue or a finer grid.".into());
-        }
-        if let Some(color) = build.esp {
-            surface.esp = Some(mesh::EspSamples {
-                values: color.at_vertices(&surface)?,
-                limit: 0.05,
-            });
-        }
-        Ok(surface)
     }
 
     fn extract(&self) -> Result<mesh::Mesh, String> {

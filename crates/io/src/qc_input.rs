@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::qcdata::{CalcResult, Frame, Status, Task};
 
+mod current;
 mod gamess;
 mod gaussian;
 mod hess;
@@ -20,6 +21,7 @@ mod xyz;
 #[cfg(test)]
 mod tests;
 
+pub use current::CurrentPreset;
 pub use hess::{read_orca_hess, write_orca_hess};
 pub use metal_basis::{GAMESS_METAL_BASIS_NOTE, SAME_AS_MAIN, metal_elements};
 pub use sdf::{SdfEntry, write_sdf};
@@ -77,6 +79,7 @@ impl Program {
                 Frequencies,
                 Stability,
                 Nmr,
+                RingCurrent,
                 Hirshfeld,
                 Nbo,
                 Nbo7,
@@ -93,6 +96,7 @@ impl Program {
                 Frequencies,
                 Stability,
                 Nmr,
+                RingCurrent,
                 Hirshfeld,
                 Nbo,
                 TwoLevel,
@@ -134,6 +138,7 @@ pub enum Job {
     Frequencies,
     Stability,
     Nmr,
+    RingCurrent,
     Hirshfeld,
     Nbo,
     Nbo7,
@@ -141,7 +146,7 @@ pub enum Job {
 }
 
 impl Job {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::SinglePoint,
         Self::Optimize,
         Self::OptFreq,
@@ -154,6 +159,7 @@ impl Job {
         Self::Frequencies,
         Self::Stability,
         Self::Nmr,
+        Self::RingCurrent,
         Self::Hirshfeld,
         Self::Nbo,
         Self::Nbo7,
@@ -174,6 +180,7 @@ impl Job {
             Self::Frequencies => "Frequencies",
             Self::Stability => "SCF stability",
             Self::Nmr => "NMR shieldings",
+            Self::RingCurrent => "Ring current",
             Self::Hirshfeld => "Hirshfeld charges",
             Self::Nbo => "NBO analysis",
             Self::Nbo7 => "NBO 7 analysis",
@@ -202,6 +209,7 @@ impl Job {
             "frequencies" | "freq" => Some(Self::Frequencies),
             "stability" => Some(Self::Stability),
             "nmr" => Some(Self::Nmr),
+            "ring-current" => Some(Self::RingCurrent),
             "hirshfeld" => Some(Self::Hirshfeld),
             "nbo" => Some(Self::Nbo),
             "nbo7" => Some(Self::Nbo7),
@@ -668,7 +676,10 @@ fn validate_model(
     }
     let correlated = base.contains("MP2") || base.contains("CCSD") || base.contains("QCISD");
     if (method.builtin_basis && !method.composite || correlated)
-        && matches!(settings.job, Job::Stability | Job::ExcitedStates)
+        && matches!(
+            settings.job,
+            Job::Stability | Job::ExcitedStates | Job::RingCurrent
+        )
     {
         return Err(Error::Invalid(format!(
             "Choose HF or DFT for {}.",

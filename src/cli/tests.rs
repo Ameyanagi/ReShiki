@@ -4429,6 +4429,26 @@ fn export_input_parses_defaults_and_orca_composite_template() {
 }
 
 #[test]
+fn export_input_ring_current_uses_the_magnetic_response_template() {
+    for program in ["gaussian", "orca"] {
+        let Command::ExportInput(command) = parsed(&[
+            "export-input",
+            "ring.xyz",
+            "--program",
+            program,
+            "--job",
+            "ring-current",
+        ])
+        .unwrap() else {
+            panic!("expected export-input");
+        };
+        assert_eq!(command.job, reshiki_io::qc_input::Job::RingCurrent);
+        assert_eq!(command.method, "PBE0");
+        assert_eq!(command.basis, "def2-TZVP");
+    }
+}
+
+#[test]
 fn export_input_parses_transition_state_paths() {
     use reshiki_io::qc_input::Job;
     let endpoints = ["--reactant", "reactant.xyz", "--product", "product.xyz"];

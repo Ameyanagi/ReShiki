@@ -95,11 +95,9 @@ fn rdg_fields_mask_the_boundary_vacuum_and_dense_core() {
     }
 }
 
-#[test]
-fn one_occupied_gaussian_recovers_two_electrons() {
+fn helium() -> Orbitals {
     use reshiki_qcdata::{BasisSet, Beta, OrbitalSet, Shell};
-    let frame = frame(vec![2], vec![[0.; 3]]);
-    let mut orbitals = Orbitals {
+    Orbitals {
         basis: Some(BasisSet {
             shells: vec![Shell {
                 atom: 0,
@@ -118,7 +116,13 @@ fn one_occupied_gaussian_recovers_two_electrons() {
             coefficients: vec![1.],
         },
         beta: Beta::Restricted,
-    };
+    }
+}
+
+#[test]
+fn one_occupied_gaussian_recovers_two_electrons() {
+    let frame = frame(vec![2], vec![[0.; 3]]);
+    let mut orbitals = helium();
     let canceled = AtomicBool::new(false);
     let density = wavefunction(&frame, &orbitals, 0.25, &canceled).unwrap();
     assert_eq!(density.data().kind, Kind::Density);
@@ -149,6 +153,111 @@ fn one_occupied_gaussian_recovers_two_electrons() {
     orbitals.alpha.rows.clear();
     orbitals.alpha.coefficients.clear();
     assert!(wavefunction(&be, &orbitals, 0.25, &canceled).is_err());
+}
+
+#[test]
+fn analytic_gaussian_is_in_atomic_units_on_and_off_the_grid() {
+    let frame = frame(vec![2], vec![[0.; 3]]);
+    let orbitals = helium();
+    let mut wave = Wavefunction::new(&frame, &orbitals).unwrap();
+    let point = [0.8, -0.12, 0.3];
+    let p = wave.evaluate(point.map(|v| v * ANGSTROM_PER_BOHR)).unwrap();
+    let r2 = point.iter().map(|x| x * x).sum::<f64>();
+    let rho = 2. * (2. / std::f64::consts::PI).powf(1.5) * (-2. * r2).exp();
+    assert!((p.density - rho).abs() < 1e-13);
+    assert!((p.kinetic.unwrap() - 2. * rho * r2).abs() < 1e-13);
+    for (i, &x) in point.iter().enumerate() {
+        assert!((p.gradient[i] + 4. * x * rho).abs() < 1e-13);
+        for (j, &y) in point.iter().enumerate() {
+            let expected = rho * (16. * x * y - 4. * f64::from(i == j));
+            assert!((p.hessian[i][j] - expected).abs() < 1e-13);
+        }
+    }
+    assert!(wave.evaluate([f64::NAN; 3]).is_none());
+    let canceled = AtomicBool::new(false);
+    let [rdg, signed] = wavefunction_rdg(&frame, &orbitals, 0.5, 0.05, &canceled).unwrap();
+    // x = 1 Å. The two transverse eigenvalues are both negative.
+    let x = 1. / ANGSTROM_PER_BOHR;
+    let rho = 2. * (2. / std::f64::consts::PI).powf(1.5) * (-2. * x * x).exp();
+    let expected = 2. * x / (3. * std::f64::consts::PI.powi(2) * rho).cbrt();
+    assert!((f64::from(rdg.sample([8., 6., 6.])) - expected).abs() < 1e-6);
+    assert!((f64::from(signed.sample([8., 6., 6.])) + rho).abs() < 1e-9);
+    assert_eq!(rdg.sample([6.; 3]), MASKED_RDG);
+    assert_eq!(rdg.sample([0.; 3]), MASKED_RDG);
+    canceled.store(true, Ordering::Relaxed);
+    assert!(wavefunction_rdg(&frame, &orbitals, 0.5, 0.05, &canceled).is_err());
+}
+
+#[test]
+fn kinetic_uses_both_spin_channels_even_at_an_orbital_node() {
+    use reshiki_qcdata::{Beta, primitive_norm};
+    let he = frame(vec![2], vec![[0.; 3]]);
+    let mut orbitals = helium();
+    orbitals.basis.as_mut().unwrap().shells[0].l = 1;
+    orbitals.alpha.coefficients = vec![1., 0., 0.];
+    orbitals.alpha.occupations = vec![1.];
+    let expected = primitive_norm(1., 1).powi(2);
+    for beta in [
+        Beta::SameOrbitals {
+            occupations: vec![1.],
+        },
+        Beta::Unrestricted(reshiki_qcdata::OrbitalSet {
+            coefficients: vec![0., 1., 0.],
+            ..orbitals.alpha.clone()
+        }),
+    ] {
+        let shared = matches!(beta, Beta::SameOrbitals { .. });
+        orbitals.beta = beta;
+        let mut wave = Wavefunction::new(&he, &orbitals).unwrap();
+        let p = wave.evaluate([0.; 3]).unwrap();
+        assert_eq!(p.density, 0.);
+        assert_eq!(p.gradient, [0.; 3]);
+        assert!((p.kinetic.unwrap() - expected).abs() < 1e-13);
+        assert!((p.hessian[0][0] - expected * if shared { 4. } else { 2. }).abs() < 1e-13);
+        assert!((p.hessian[1][1] - expected * if shared { 0. } else { 2. }).abs() < 1e-13);
+    }
+    let be = frame(vec![4], vec![[0.; 3]]);
+    for core in [vec![], vec![2]] {
+        orbitals.core_electrons = core;
+        let mut wave = Wavefunction::new(&be, &orbitals).unwrap();
+        assert!(wave.evaluate([0.; 3]).unwrap().kinetic.is_none());
+    }
+}
+
+#[test]
+fn contracted_cartesian_and_pure_derivatives_match_centered_differences() {
+    let frame = frame(vec![2], vec![[0.2, -0.1, 0.]]);
+    for l in 2..=reshiki_qcdata::MAX_L {
+        for pure in [false, true] {
+            let mut orbitals = helium();
+            let shell = &mut orbitals.basis.as_mut().unwrap().shells[0];
+            shell.l = l;
+            shell.pure = pure;
+            shell.exponents_per_bohr2 = vec![0.6, 1.4];
+            shell.coefficients = vec![0.8, -0.3];
+            orbitals.alpha.coefficients = (1..=shell.n_functions())
+                .map(|i| (i as f64).sin())
+                .collect();
+            let mut wave = Wavefunction::new(&frame, &orbitals).unwrap();
+            let at = [0.42, -0.37, 0.56];
+            let sample = wave.evaluate(at).unwrap();
+            let h = 1e-5;
+            for axis in 0..3 {
+                let mut shifted = |d: f64| {
+                    let mut p = at;
+                    p[axis] += d * ANGSTROM_PER_BOHR;
+                    wave.evaluate(p).unwrap()
+                };
+                let (lo, hi) = (shifted(-h), shifted(h));
+                let gradient = (hi.density - lo.density) / (2. * h);
+                assert!((gradient - sample.gradient[axis]).abs() < 1e-8);
+                for j in 0..3 {
+                    let hessian = (hi.gradient[j] - lo.gradient[j]) / (2. * h);
+                    assert!((hessian - sample.hessian[axis][j]).abs() < 1e-8);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -236,4 +345,11 @@ fn water_dimer_attraction_fades_on_separation_at_both_resolutions() {
             }
         }
     }
+}
+
+#[test]
+fn finite_density_tail_does_not_overflow_the_gradient_field() {
+    let density = field(|[x, _, _]| if x > 0. { 0.001 } else { 1e-42 });
+    let [gradient, _] = rdg(&density, 0.05, &AtomicBool::new(false)).unwrap();
+    assert_eq!(gradient.data().values[13], MASKED_RDG);
 }

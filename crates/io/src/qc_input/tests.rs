@@ -222,6 +222,81 @@ fn golden(program: Program, scenario: &str, stem: &str, output: &Output) {
 }
 
 #[test]
+fn current_starters_use_validated_geometry_and_label_the_external_field() {
+    let frame = water();
+    for preset in CurrentPreset::ALL {
+        assert!(preset.filename().ends_with(preset.extension()));
+        let deck = preset.deck(&frame, "Z").unwrap();
+        if preset == CurrentPreset::Gimic {
+            assert!(deck.contains("magnet_axis=z"));
+            continue;
+        }
+        assert!(deck.contains("along +Z"));
+        assert_eq!(deck.replace("+Z", "+Y"), preset.deck(&frame, "Y").unwrap());
+        assert!(preset.deck(&frame, "+X").is_err());
+        let program = if preset == CurrentPreset::OrcaGimic {
+            Program::Orca
+        } else {
+            Program::Gaussian
+        };
+        structure::check(program, &deck, 3, 1);
+        match preset {
+            CurrentPreset::Gimic => unreachable!(),
+            CurrentPreset::GaussianGiao => {
+                assert!(deck.contains("NMR=GIAO"));
+                assert!(deck.contains("NoSymm"));
+                assert!(!deck.contains("10/93"));
+            }
+            CurrentPreset::GaussianCsgt => {
+                assert!(deck.contains("NMR=CSGT IOp(10/93=1) NoSymm"));
+                assert!(!deck.contains("GIAO"));
+            }
+            CurrentPreset::OrcaGimic => {
+                assert!(deck.starts_with("# "));
+                assert!(deck.contains("NMR KeepDens"));
+                assert!(deck.contains("Ori = GIAO"));
+                assert_eq!(deck.lines().filter(|line| line.starts_with('!')).count(), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn gimic_input_uses_the_lab_axis_and_bounds_in_bohr() {
+    let mut frame = water();
+    let preset = CurrentPreset::Gimic;
+    assert_eq!(preset.filename(), "gimic.inp");
+    let input = preset.deck(&frame, "X").unwrap();
+    assert!(input.contains("calc=cdens") && input.contains("acid=on"));
+    assert!(input.contains("openshell=false"));
+    assert!(input.contains("magnet_axis=x"));
+    assert!(input.contains("origin=[-5.0, -4.0, -4.0]"));
+    assert!(input.contains("length=[11.0, 10.0, 8.0]"));
+    frame.charge = 1;
+    frame.multiplicity = 2;
+    let radical = preset.deck(&frame, "Y").unwrap();
+    assert!(radical.contains("openshell=true"));
+    assert!(radical.contains("magnet_axis=y"));
+    frame.positions_angstrom.clear();
+    assert!(preset.deck(&frame, "X").is_err());
+}
+
+#[test]
+fn current_response_accepts_rings_without_carbon_or_hydrogen() {
+    let mut frame = water();
+    frame.numbers = vec![8, 8, 8];
+    let deck = CurrentPreset::OrcaGimic.deck(&frame, "X").unwrap();
+    assert!(!deck.contains("Nuclei = all"));
+    assert!(deck.contains("NMR KeepDens"));
+    for program in [Program::Gaussian, Program::Orca] {
+        let mut request = settings(program, Job::RingCurrent);
+        request.method = "MP2".into();
+        assert!(write(&request, &geometry(&frame), "ring", GENERATOR).is_err());
+    }
+    assert!(!Program::Gamess.jobs().contains(&Job::RingCurrent));
+}
+
+#[test]
 fn water_goldens_cover_every_program_and_available_job() {
     let frame = water();
     let reactant = shifted_water(0.05);

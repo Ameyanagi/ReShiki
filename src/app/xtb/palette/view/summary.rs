@@ -160,13 +160,19 @@ impl App {
             });
         #[cfg(target_arch = "wasm32")]
         let analysis: Option<Element<'a, Message>> = None;
-        // Keep the disclosure in place when the two-column dock controls fold.
-        if width.is_none()
-            && let Some(controls) = controls
-        {
-            return column![header.push(disclosure.width(Length::Shrink)).wrap()]
-                .push(open.then_some(controls))
-                .push(analysis)
+        // A fill-width analysis disclosure in the horizontal summary grid
+        // would squeeze the ESP action out of the narrow dock. Give both
+        // disclosures the same full-width area as the placed ESP controls.
+        if width.is_none() && (controls.is_some() || analysis.is_some()) {
+            let header = header.push(
+                controls
+                    .is_some()
+                    .then_some(disclosure.width(Length::Shrink)),
+            );
+            return column![header.wrap()]
+                .extend(progress)
+                .extend(controls.filter(|_| open))
+                .extend(analysis)
                 .push(summary(shown, width, false, None))
                 .spacing(6)
                 .into();

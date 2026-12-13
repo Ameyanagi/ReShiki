@@ -11,9 +11,9 @@
 //! The gradient has the same direction and zeros as ∇ρ. At a critical
 //! point H(ρ) = (ρ + ε) H(f), preserving the signature and eigendirections.
 
-use super::{Field, Kind, Lattice};
+use super::{Field, Kind, Lattice, nci::Wavefunction};
 use crate::models3d::ellipsoids::eigen;
-use reshiki_qcdata::ANGSTROM_PER_BOHR;
+use reshiki_qcdata::{ANGSTROM_PER_BOHR, Frame, Orbitals};
 use std::array::from_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -31,6 +31,18 @@ pub enum CriticalKind {
     Cage,
 }
 
+/// Local orbital and virial energy densities, in Hartree/bohr³.
+/// V and H estimate local quantities via the virial relation (doi:10.1021/jp5048562).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnergyDensity {
+    /// Positive kinetic energy density from occupied orbital gradients.
+    pub g: f64,
+    /// Potential energy density from 2G + V = ∇²ρ / 4 in atomic units.
+    pub v: f64,
+    /// Total energy density G + V.
+    pub h: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CriticalPoint {
     pub kind: CriticalKind,
@@ -40,6 +52,10 @@ pub struct CriticalPoint {
     pub density: f64,
     /// Electrons/bohr⁵.
     pub laplacian: f64,
+    /// λ₁/λ₂ − 1 for the two negative eigenvalues λ₁ ≤ λ₂ at a bond point.
+    pub ellipticity: Option<f64>,
+    /// Requires occupied orbital derivatives and a complete electron count.
+    pub energy: Option<EnergyDensity>,
     /// Cartesian polyline in Å through the saddle. Empty unless both
     /// ascending branches reach distinct, resolved density maxima.
     pub path: Vec<[f64; 3]>,
@@ -63,6 +79,8 @@ fn distance(a: Vector, b: Vector) -> f64 {
 struct Grid<'a> {
     lattice: Lattice,
     values: &'a [f32],
+    wave: Option<Wavefunction<'a>>,
+    canceled: &'a AtomicBool,
     inverse: Matrix,
     /// Smallest perpendicular separation of adjacent lattice planes (Å).
     spacing: f64,
@@ -70,6 +88,7 @@ struct Grid<'a> {
 
 struct Sample {
     density: f64,
+    kinetic: Option<f64>,
     // Derivatives of the transformed density f in Cartesian Å.
     gradient: Vector,
     hessian: Matrix,
@@ -78,6 +97,7 @@ struct Sample {
 struct Root {
     grid: Vector,
     density: f64,
+    kinetic: Option<f64>,
     curvature: Vector,
     directions: Matrix,
 }
@@ -100,6 +120,28 @@ pub fn analyze_with_cancel(
     field: &Field,
     canceled: &AtomicBool,
 ) -> Result<Vec<CriticalPoint>, &'static str> {
+    search(field, None, canceled)
+}
+
+/// Use the lattice from [super::nci::wavefunction] for candidate screening,
+/// then refine positions and trace paths on the occupied orbitals. Sampling
+/// still limits which points can be found. Explicitly excluded electrons
+/// and incomplete electron counts suppress the energy density estimates.
+pub fn analyze_wavefunction(
+    field: &Field,
+    frame: &Frame,
+    orbitals: &Orbitals,
+    canceled: &AtomicBool,
+) -> Result<Vec<CriticalPoint>, String> {
+    let wave = Wavefunction::new(frame, orbitals)?;
+    search(field, Some(wave), canceled).map_err(String::from)
+}
+
+fn search(
+    field: &Field,
+    wave: Option<Wavefunction<'_>>,
+    canceled: &AtomicBool,
+) -> Result<Vec<CriticalPoint>, &'static str> {
     let check_cancel = || {
         if canceled.load(Ordering::Relaxed) {
             Err("QTAIM analysis canceled")
@@ -119,7 +161,9 @@ pub fn analyze_with_cancel(
     }
     let (_, inverse) = lattice.interchange().ok_or("Invalid density grid")?;
     let spacing = 1. / inverse.map(norm).into_iter().fold(0., f64::max);
-    let grid = Grid {
+    let mut grid = Grid {
+        wave,
+        canceled,
         lattice,
         values: &data.values,
         inverse,
@@ -217,19 +261,60 @@ pub fn analyze_with_cancel(
             a.extend(b);
             path = a;
         }
+        let laplacian = root.curvature.iter().sum::<f64>() * ANGSTROM_PER_BOHR.powi(2);
+        let ellipticity = (kind == CriticalKind::Bond).then(|| {
+            let mut curvatures = root.curvature;
+            curvatures.sort_by(f64::total_cmp);
+            curvatures[0] / curvatures[1] - 1.
+        });
+        let energy = root.kinetic.map(|g| {
+            let v = laplacian * 0.25 - 2. * g;
+            EnergyDensity { g, v, h: g + v }
+        });
         points.push(CriticalPoint {
             kind,
             position,
             density: root.density,
-            laplacian: root.curvature.iter().sum::<f64>() * ANGSTROM_PER_BOHR.powi(2),
+            laplacian,
+            ellipticity,
+            energy,
             path,
         });
     }
+    check_cancel()?;
     Ok(points)
 }
 
 impl Grid<'_> {
-    fn refine(&self, seed: Vector) -> Option<Root> {
+    fn sample(&mut self, grid: Vector) -> Option<Sample> {
+        if self.canceled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Some(wave) = &mut self.wave else {
+            return self.interpolate(grid);
+        };
+        let value = wave.evaluate(self.lattice.point(grid))?;
+        if value.density < MIN_DENSITY {
+            return None;
+        }
+        // Convert derivatives per bohr to Cartesian Å and differentiate
+        // ln(ρ + ε), matching the interpolant used for density-only grids.
+        let rho = value.density + MIN_DENSITY;
+        let gradient = value.gradient.map(|d| d / (rho * ANGSTROM_PER_BOHR));
+        let hessian = from_fn(|i| {
+            from_fn(|j| {
+                value.hessian[i][j] / (rho * ANGSTROM_PER_BOHR.powi(2)) - gradient[i] * gradient[j]
+            })
+        });
+        Some(Sample {
+            density: value.density,
+            kinetic: value.kinetic,
+            gradient,
+            hessian,
+        })
+    }
+
+    fn refine(&mut self, seed: Vector) -> Option<Root> {
         let mut grid = seed;
         for _ in 0..20 {
             let sample = self.sample(grid)?;
@@ -251,6 +336,7 @@ impl Grid<'_> {
                 return Some(Root {
                     grid,
                     density: sample.density,
+                    kinetic: sample.kinetic,
                     curvature: curvature.map(|k| (sample.density + MIN_DENSITY) * k),
                     directions,
                 });
@@ -266,11 +352,12 @@ impl Grid<'_> {
     // Integrate the unit Cartesian gradient with a midpoint step. Reduce
     // the step on tight bends. Only a converged (-,-,-) point can finish
     // a branch; clipping to a grid face would invent a path endpoint.
-    fn ascend(&self, root: &Root, axis: Vector, sign: f64) -> Option<Vec<Vector>> {
+    fn ascend(&mut self, root: &Root, axis: Vector, sign: f64) -> Option<Vec<Vector>> {
         let step = 0.2 * self.spacing;
+        let inverse = self.inverse;
         let advance = |grid: Vector, v: Vector, length: f64| {
             let t = length / norm(v);
-            from_fn(|i| grid[i] + dot(self.inverse[i], v) * t)
+            from_fn(|i| grid[i] + dot(inverse[i], v) * t)
         };
         let mut grid = advance(root.grid, axis, sign * step);
         let mut sample = self.sample(grid)?;

@@ -25,6 +25,9 @@ fn dimer() -> Frame {
 
 fn example(name: &str, doc: &Document) {
     doc.validate().unwrap();
+    if !doc.models.is_empty() {
+        assert!(doc.graphics.iter().all(|g| g.layer >= 0), "{name}");
+    }
     let mut grouped = doc.clone();
     grouped.group_selection(&doc.all_ids()).unwrap();
     let file = grouped.file_json().unwrap();
@@ -72,7 +75,7 @@ async fn water_dimer_preview_to_editable_drawing() {
             let mut drawing = Document {
                 canvas_theme: CanvasTheme::Dark,
                 color_theme: ColorTheme::Pastel,
-                ..Document::default()
+                ..original.clone()
             };
             drawing.drawing_style.name = "Wiley".into();
             let mut theme = ThemeFile::capture(&drawing);
@@ -80,8 +83,7 @@ async fn water_dimer_preview_to_editable_drawing() {
             theme.apply(&mut drawing).unwrap();
             let data = s.data.as_ref().unwrap();
             let graph = figure::plot(data, &drawing).unwrap();
-            let surface =
-                figure::diagram(&s.input.frame, s.rotation, data, None, &drawing).unwrap();
+            let surface = figure::diagram(0, s.rotation, data, None, &drawing).unwrap();
             let (family, _, _, width) = Journal::Wiley.metrics();
             let negative = Color::Custom(Palette::of(&drawing).swatch(Hue::Blue, Row::Strong));
             for doc in [&graph, &surface] {
@@ -127,6 +129,15 @@ async fn water_dimer_preview_to_editable_drawing() {
             );
             let _ = app.analysis_action(Action::Plot(false));
         } else {
+            let table = s.table().unwrap();
+            let rows = table.lines().skip(1).collect::<Vec<_>>();
+            assert_eq!(rows.len(), 5);
+            for row in rows {
+                let cells = row.split('\t').collect::<Vec<_>>();
+                assert_eq!(cells.len(), 12);
+                assert!(cells[7].parse::<f64>().unwrap() >= 0.);
+                assert_eq!(&cells[8..11], &["", "", ""]);
+            }
             let _ = app.analysis_action(Action::Select(0));
         }
         let _ = app.analysis_action(Action::Turn(15., 0.));
@@ -179,8 +190,14 @@ fn imported_current_data_require_matching_atoms_and_grid() {
             .to_vec()
     };
     let data = currents(&frame, cubes(), current::Axis::Z, 0.05).unwrap();
-    let drawing =
-        figure::diagram(&frame, [1., 0., 0., 0.], &data, None, &Document::default()).unwrap();
+    let drawing = figure::diagram(
+        0,
+        [1., 0., 0., 0.],
+        &data,
+        None,
+        &reshiki::calculation_stereo::drawing(&frame).unwrap().0,
+    )
+    .unwrap();
     example("synthetic-currents", &drawing);
     let mut other = frame.clone();
     other.positions_angstrom[0][0] += 0.05;
@@ -238,5 +255,127 @@ fn occupied_orbitals_and_density_grid_use_the_same_water_geometry() {
         );
         points
     };
-    assert_eq!(read(Source::Grid(0)), read(Source::Orbitals));
+    let grid = read(Source::Grid(0));
+    let exact = read(Source::Orbitals);
+    assert!(grid.iter().all(|p| p.energy.is_none()));
+    for point in &exact {
+        assert!(point.ellipticity.unwrap() >= 0.);
+        let energy = point.energy.as_ref().unwrap();
+        assert!(energy.g > 0. && (energy.g + energy.v - energy.h).abs() < 1e-12);
+        assert!(grid.iter().any(|g| {
+            g.position
+                .iter()
+                .zip(point.position)
+                .all(|(a, b)| (a - b).abs() < 0.08)
+        }));
+    }
+    let mut app = App::new().0;
+    app.tab.doc = super::super::frames_import::drawing(&input.frame)
+        .unwrap()
+        .0;
+    let _ = app.analysis_action(Action::Open(0, None));
+    let state = app.tab.density_analysis.as_mut().unwrap();
+    state.data = Some(Arc::new(Data::Topology {
+        source: "Wavefunction density".into(),
+        points: exact,
+    }));
+    let table = state.table().unwrap();
+    assert_eq!(table.lines().count(), 3);
+    for row in table.lines().skip(1) {
+        assert_eq!(
+            row.split('\t')
+                .skip(7)
+                .take(4)
+                .filter(|v| v.parse::<f64>().is_ok())
+                .count(),
+            4
+        );
+    }
+    if let Some(dir) = std::env::var_os("RESHIKI_ANALYSIS_EXAMPLES") {
+        std::fs::write(
+            std::path::PathBuf::from(dir).join("water-orbital-topology.tsv"),
+            table,
+        )
+        .unwrap();
+    }
+    state.refresh(&app.tab.doc).unwrap();
+    example(
+        "water-orbital-topology",
+        &state.preview.as_ref().unwrap().doc,
+    );
+}
+
+#[tokio::test]
+async fn current_isovalue_changes_reuse_the_scalar_and_preserve_last_good_figure() {
+    let mut app = App::new().0;
+    let frame = dimer();
+    app.tab.doc = super::super::frames_import::drawing(&frame).unwrap().0;
+    let _ = app.analysis_action(Action::Open(0, None));
+    let _ = app.analysis_action(Action::Method(Method::Current));
+    let scalar = Arc::new(
+        Field::try_from(volume::FieldData {
+            kind: Kind::Scalar,
+            label: "ACID.cube".into(),
+            lattice: volume::Lattice {
+                origin: [-1.; 3],
+                axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                size: [3; 3],
+            },
+            values: (0..27).map(|i| if i == 13 { 1. } else { 0. }).collect(),
+        })
+        .unwrap(),
+    );
+    let data = current::Data {
+        axis: current::Axis::Z,
+        scalar: Some(scalar.clone()),
+        arrows: vec![],
+    };
+    let s = app.tab.density_analysis.as_mut().unwrap();
+    s.data = Some(Arc::new(current_surface(&frame, data, 0.05).unwrap()));
+    s.refresh(&app.tab.doc).unwrap();
+    for (new, expected) in [("0.2", 0.2), ("2", 0.2), ("0.3", 0.3)] {
+        let _ = app.analysis_action(Action::Iso(String::new()));
+        assert!(app.tab.density_analysis.as_ref().unwrap().preview.is_some());
+        let _ = app.analysis_action(Action::Iso(new.into()));
+        let mut stream = into_stream(app.analysis_action(Action::Rebuild)).unwrap();
+        while let Some(a) = stream.next().await {
+            if let RuntimeAction::Output(m) = a {
+                let _ = app.update(m);
+            }
+        }
+        let s = app.tab.density_analysis.as_ref().unwrap();
+        assert!(s.preview.is_some());
+        assert_eq!(s.error.is_some(), new == "2");
+        let Some(Data::Current { iso, data, .. }) = s.data.as_deref() else {
+            panic!()
+        };
+        assert_eq!(*iso, expected);
+        assert!(Arc::ptr_eq(&scalar, data.scalar.as_ref().unwrap()));
+    }
+}
+
+#[test]
+fn gimic_import_shows_local_vectors_without_a_global_ring_assignment() {
+    let frame = dimer();
+    let data = currents(
+        &frame,
+        vec![files::Picked {
+            path: "jvec.txt".into(),
+            contents: b"4 0 0 0 1 0\n-4 0 0 0 1 0".to_vec(),
+        }],
+        current::Axis::Z,
+        0.05,
+    )
+    .unwrap();
+    let doc = figure::diagram(
+        0,
+        [1., 0., 0., 0.],
+        &data,
+        None,
+        &reshiki::calculation_stereo::drawing(&frame).unwrap().0,
+    )
+    .unwrap();
+    assert!(doc.annotations.iter().any(|a| a.text == "B₀ (+Z)"));
+    assert_eq!(doc.graphics.iter().filter(|g| g.heads.is_some()).count(), 2);
+    assert!(!doc.annotations.iter().any(|a| a.text.contains("clockwise")));
 }

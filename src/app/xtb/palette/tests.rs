@@ -756,7 +756,9 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                     .map(|id| {
                         let action = node(id);
                         let bounds = action.bounds;
-                        let visible = action.visible_bounds.unwrap();
+                        let visible = action
+                            .visible_bounds
+                            .unwrap_or_else(|| panic!("{size:?}, {id} is hidden at {bounds:?}"));
                         assert!(
                             (visible.width - bounds.width).abs() < 0.01
                                 && (visible.height - bounds.height).abs() < 0.01,

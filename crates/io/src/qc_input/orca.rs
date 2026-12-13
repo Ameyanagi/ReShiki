@@ -360,6 +360,7 @@ fn write_keywords(text: &mut String, settings: &Settings, method: &Method) {
     text.push_str(match settings.job {
         Job::SinglePoint => " SP",
         Job::ExcitedStates | Job::Nmr | Job::Frequencies => "",
+        Job::RingCurrent => " NMR KeepDens",
         Job::Optimize | Job::OptFreq | Job::TwoLevel => {
             if has_keyword(&["Opt", "LooseOpt", "NormalOpt", "TightOpt", "VeryTightOpt"]) {
                 ""
@@ -608,6 +609,10 @@ pub(super) fn write(
     };
     write_extra_blocks(&mut text, &settings.extra);
     write_geometry(&mut text, settings, inline);
+    if settings.job == Job::RingCurrent {
+        // NMR requests shielding at all nuclei, including C/H-free rings.
+        text.push_str("\n%eprnmr\n  Ori = GIAO\nend\n");
+    }
     if settings.job == Job::Nmr {
         // The ORCA reader resolves nuclei against coordinates it has already read.
         let present = [(6, "C"), (1, "H")]

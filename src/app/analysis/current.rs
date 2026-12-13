@@ -3,8 +3,7 @@
 //! See docs/plans/induced-current.md for the method and import conventions.
 
 use reshiki::models3d::surface::volume::{Field, Kind};
-use reshiki::qc_input::{self, Geometry, Job, Program, Settings};
-use reshiki::qcdata::Frame;
+use reshiki::qcdata::ANGSTROM_PER_BOHR;
 use std::{fmt, sync::Arc};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -27,41 +26,6 @@ impl fmt::Display for Axis {
             Self::Z => "Z",
         })
     }
-}
-
-pub(super) const GUIDANCE: &str = "Gaussian GIAO starter only. Before running, configure the density and magnetic response matrix output required by your external current-density program. Use the selected field axis there. Import ACID.cube and/or Jx.cube, Jy.cube, Jz.cube on one grid. The axis labels the imported vectors without recalculating them.";
-
-/// Request a shielding calculation. The field direction belongs to the
-/// subsequent contraction of the current response tensor, outside Gaussian.
-pub(super) fn deck(frame: &Frame, axis: Axis) -> Result<String, String> {
-    let template = qc_input::recommended_templates(Program::Gaussian)
-        .into_iter()
-        .find(|t| t.job == Job::Nmr)
-        .ok_or("The Gaussian NMR template is unavailable.")?;
-    let mut settings = Settings::from_template(
-        &template,
-        Program::Gaussian,
-        frame.charge,
-        frame.multiplicity,
-        format!("GIAO response for external current analysis along +{axis}"),
-    );
-    settings.extra = "NoSymm".into();
-    let geometry = Geometry {
-        frame,
-        reactant: None,
-        product: None,
-        result: None,
-    };
-    let output = qc_input::write(&settings, &geometry, "current", "ReShiki")
-        .map_err(|error| error.to_string())?;
-    let mut text = String::from(
-        "! Before running, configure response matrix export for your external analyzer.\n",
-    );
-    for warning in output.warnings {
-        text.push_str(&format!("! {warning}\n"));
-    }
-    text.push_str(&output.main.text);
-    Ok(text)
 }
 
 #[derive(Debug, Clone)]
@@ -182,6 +146,87 @@ fn sample_arrows(x: &Field, y: &Field, z: &Field) -> Vec<Arrow> {
             vector: values.map(|v| f64::from(v[i])),
         })
         .collect()
+}
+
+/// GIMIC's documented jvec.txt output, six Cartesian columns, positions in bohr.
+/// https://gimic.readthedocs.io/en/latest/output.html
+/// Two passes keep memory bounded for large files and also support plane grids.
+pub(super) fn jvec(bytes: &[u8]) -> Result<Vec<Arrow>, String> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| "Choose a plain-text GIMIC jvec.txt file.")?;
+    let samples = || {
+        text.lines().enumerate().filter_map(|(i, line)| {
+            let row = line.split('#').next()?.trim();
+            if row.is_empty() {
+                return None;
+            }
+            let mut columns = row.split_whitespace();
+            let mut values = [0.; 6];
+            let mut read = || {
+                for value in &mut values {
+                    let token = columns.next()?;
+                    let n = token
+                        .parse::<f64>()
+                        .or_else(|_| token.replace(['D', 'd'], "E").parse())
+                        .ok()?;
+                    if !n.is_finite() {
+                        return None;
+                    }
+                    *value = n;
+                }
+                if columns.next().is_some() {
+                    return None;
+                }
+                let [x, y, z, jx, jy, jz] = values;
+                let position = [x, y, z].map(|v| v * ANGSTROM_PER_BOHR);
+                if position.iter().any(|v| v.abs() > 10000.) {
+                    return None;
+                }
+                Some(Arrow {
+                    position,
+                    vector: [jx, jy, jz],
+                })
+            };
+            Some(read().ok_or_else(|| {
+                format!(
+                    "jvec.txt line {} needs x y z in bohr and Jx Jy Jz as six finite numbers.",
+                    i + 1
+                )
+            }))
+        })
+    };
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for sample in samples() {
+        let p = sample?.position;
+        for ((low, high), v) in lo.iter_mut().zip(&mut hi).zip(p) {
+            *low = low.min(v);
+            *high = high.max(v);
+        }
+    }
+    let mut peaks = std::collections::BTreeMap::new();
+    for sample in samples() {
+        let arrow = sample?;
+        let bin: [u8; 3] = std::array::from_fn(|i| {
+            if hi[i] > lo[i] {
+                ((8. * (arrow.position[i] - lo[i]) / (hi[i] - lo[i])) as u8).min(7)
+            } else {
+                0
+            }
+        });
+        let [x, y, z] = arrow.vector;
+        let magnitude = x.hypot(y).hypot(z);
+        if magnitude > 0. {
+            let best = peaks.entry(bin).or_insert((magnitude, arrow));
+            if magnitude > best.0 {
+                *best = (magnitude, arrow);
+            }
+        }
+    }
+    if peaks.is_empty() {
+        return Err("No nonzero current vectors in jvec.txt.".into());
+    }
+    Ok(peaks.into_values().map(|(_, a)| a).collect())
 }
 
 #[cfg(test)]

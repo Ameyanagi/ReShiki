@@ -421,6 +421,13 @@ impl App {
     ) -> Option<Element<'_, Message>> {
         let model = self.tab.doc.models.get(index)?;
         let volume = model.volume.as_ref()?;
+        if volume.is_contact() {
+            return (!summary).then(|| {
+                text("Contact surface · sign(λ₂)ρ (e/bohr³)")
+                    .size(12)
+                    .into()
+            });
+        }
         let remove_esp = || {
             super::workspace::accessible_command(
                 "cube.esp.remove",

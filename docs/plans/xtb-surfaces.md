@@ -895,12 +895,26 @@ They require no external program, fitted density tables or output fixtures.
 
 RDG follows equation 1 and the signed density accompanying figure 2 in
 [Contreras-García et al. (2011)](https://pmc.ncbi.nlm.nih.gov/articles/PMC3080048/).
-The sampler uses central differences, converts the gradient to atomic units
+For density cubes and neutral-atom estimates, the sampler uses central
+differences, converts the gradient to atomic units
 and masks vacuum, boundary voxels and densities above the selected cutoff.
 A change of basis preserves the counts of positive and negative Hessian
 eigenvalues. This lets the Jacobi solver classify the middle eigenvalue
 in grid coordinates even for skew axes. Its magnitude in those coordinates
 cannot be used for topology measurements.
+
+For occupied Gaussian orbitals, the RDG sampler differentiates the basis
+functions analytically and accumulates the density gradient and Hessian
+in atomic units. The topology grid seeds the search. Refinement and path
+tracing evaluate the orbitals directly. The [water orbital example](../images/clean-room-analysis/water-orbital-topology.png)
+has two O–H bond points with ellipticities near 0.0453.
+
+For imported orbitals with a matching electron count and no excluded
+cores, G is half the occupation-weighted sum of squared orbital gradients.
+The [local virial relation](https://doi.org/10.1021/jp5048562) gives
+estimates V = ∇²ρ/4 − 2G and H = G + V, in hartree per bohr³.
+The app omits these values for its own xTB results and scalar-only inputs.
+The TSV table includes the source and leaves unavailable quantities blank.
 
 IGM uses analytic derivatives of the promolecular shells. Sum the atomic
 gradients within each fragment before taking absolute values. For each

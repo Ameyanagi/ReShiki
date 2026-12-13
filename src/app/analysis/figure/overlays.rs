@@ -2,70 +2,9 @@
 use super::*;
 use reshiki::{arrows::Head, graphics::PathHeads};
 
-/// Approximate painter's order in thin depth slices. Within a slice, combine
-/// faces of the same colour and lighting into a single transparent pen path.
-// The mesh builder supplies matching normals, scalar values and vertex indices.
-#[allow(clippy::indexing_slicing)]
-pub(super) fn surface(
-    view: &ViewFrame,
-    mesh: &Mesh,
-    palette: &Palette,
-    layers: &mut Vec<(f32, Graphic)>,
-) {
-    let vertices: Vec<_> = mesh
-        .positions
-        .iter()
-        .enumerate()
-        .map(|(i, pos)| {
-            let (p, z) = view.project(xyz(pos.map(f64::from)));
-            let n = view.rotation.apply(xyz(mesh.normals[i].map(f64::from)));
-            let light = (-0.36 * n.x + 0.48 * n.y + 0.8 * n.z).max(0.) as f32;
-            let signed = mesh.esp.as_ref().map_or(0., |s| s.values[i]);
-            (p, z, light, signed)
-        })
-        .collect();
-    let mut batches = BTreeMap::<_, Vec<_>>::new();
-    for tri in &mesh.triangles {
-        let [(p, a, u, x), (q, b, v, y), (r, c, w, z)] = tri.map(|i| vertices[i as usize]);
-        let winding = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
-        if winding.abs() < 0.001 {
-            continue;
-        }
-        let (q, r) = if winding < 0. { (r, q) } else { (q, r) };
-        let depth = ((a + b + c) / 3. / 20.).round() as i32;
-        let rgb = if mesh.esp.is_some() {
-            let band = ((x + y + z) / 3. / LIMIT * 12.).round();
-            contact_color(palette, band * LIMIT / 12.)
-        } else {
-            palette.swatch(Hue::Amber, Row::Strong)
-        };
-        let shade = 0.71 + ((u + v + w) / 3. * 4.).round() * 0.095;
-        let color = rgb.map(|channel| (f32::from(channel) * shade).round() as u8);
-        batches
-            .entry((depth, color))
-            .or_default()
-            .extend([Move(p), Line(q), Line(r), Close]);
-    }
-    for ((depth, rgb), path) in batches {
-        let color = Color::Custom(rgb);
-        let style = GraphicStyle {
-            fill: Some(color),
-            effects: Effects {
-                opacity: Some(0.64),
-                ..Default::default()
-            },
-            ..line(color, 0.)
-        };
-        // The document accepts up to 20,000 commands per pen path.
-        for commands in path.chunks(20_000) {
-            layers.push((depth as f32 * 20., pen(commands.to_vec(), style.clone())));
-        }
-    }
-}
-
 pub(super) fn topology(
     fig: &mut Figure,
-    view: &ViewFrame,
+    project: &impl Fn([f64; 3]) -> Point,
     points: &[CriticalPoint],
     selected: Option<usize>,
     mut occupied: Vec<(Point, f32)>,
@@ -93,24 +32,23 @@ pub(super) fn topology(
                 .iter()
                 .enumerate()
                 .map(|(i, &pos)| {
-                    let p = view.project(xyz(pos)).0;
+                    let p = project(pos);
                     paths.push(p);
                     if i == 0 { Move(p) } else { Line(p) }
                 })
                 .collect();
-            fig.add(pen(
-                path,
-                line(
-                    color(cp.kind),
-                    if highlighted {
-                        2. * line_width
-                    } else {
-                        line_width
-                    },
-                ),
-            ));
+            let mut stroke = line(
+                color(cp.kind),
+                if highlighted {
+                    2. * line_width
+                } else {
+                    line_width
+                },
+            );
+            stroke.pattern = reshiki::graphics::LinePattern::Dashed;
+            fig.add(pen(path, stroke));
         }
-        let p = view.project(xyz(cp.position)).0;
+        let p = project(cp.position);
         occupied.push((p, 8.));
         sites.push((highlighted, index, p, color(cp.kind)));
     }
@@ -172,7 +110,8 @@ pub(super) fn topology(
 
 pub(super) fn current(
     fig: &mut Figure,
-    view: &ViewFrame,
+    project: &impl Fn([f64; 3]) -> Point,
+    rotation: Rotation,
     data: &current::Data,
     iso: f32,
     key: f32,
@@ -182,17 +121,17 @@ pub(super) fn current(
     // same small area. Draw directions only, never mix opposing vectors.
     let mut peaks = BTreeMap::new();
     for arrow in &data.arrows {
-        let p = view.project(xyz(arrow.position)).0;
+        let p = project(arrow.position);
         let bin = ((p.x / 18.).floor() as i32, (p.y / 18.).floor() as i32);
         let [x, y, z] = arrow.vector;
         let magnitude = x.hypot(y).hypot(z);
-        let best = peaks.entry(bin).or_insert((0., p, arrow.vector));
+        let best = peaks.entry(bin).or_insert((0., p, arrow));
         if magnitude > best.0 {
-            *best = (magnitude, p, arrow.vector);
+            *best = (magnitude, p, arrow);
         }
     }
     let direction = |fig: &mut Figure, p: Point, vector, size: f32, color| {
-        let Point3 { x, y, z } = view.rotation.apply(xyz(vector));
+        let Point3 { x, y, z } = rotation.apply(xyz(vector));
         let length = x.hypot(y);
         let style = line(color, size * 0.031);
         if length < 0.08 * z.abs() {
@@ -235,8 +174,15 @@ pub(super) fn current(
             fig.add(g);
         }
     };
-    for (_, p, vector) in peaks.into_values() {
-        direction(fig, p, vector, 16., Color::Palette(Hue::Blue, Row::Strong));
+    // A single centroid cannot classify circulation around multiple rings.
+    for (_, p, arrow) in peaks.into_values() {
+        direction(
+            fig,
+            p,
+            arrow.vector,
+            16.,
+            Color::Palette(Hue::Blue, Row::Strong),
+        );
     }
     let (_, _, tick_size, _) = Journal::for_style(&fig.0.drawing_style).metrics();
     let axis = match data.axis {
@@ -246,17 +192,15 @@ pub(super) fn current(
     };
     direction(fig, Point::new(64., key), axis, 28., Color::Ink);
     fig.label(
-        Point::new(124., key),
-        format!("B (+{})", data.axis),
+        Point::new(128., key),
+        format!("B₀ (+{})", data.axis),
         tick_size,
         0.,
     );
-    let mut items = vec![];
-    if data.scalar.is_some() {
-        items.push(format!("ACID {iso}"));
-    }
-    if !data.arrows.is_empty() {
-        items.push("J direction".into());
-    }
-    fig.label(Point::new(334., key), items.join("   ·   "), tick_size, 0.);
+    let level = if data.scalar.is_some() {
+        format!("ACID {iso}")
+    } else {
+        "Current direction".into()
+    };
+    fig.label(Point::new(334., key), level, tick_size, 0.);
 }
