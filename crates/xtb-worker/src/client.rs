@@ -725,7 +725,8 @@ fn validate_hello(hello: &Hello) -> std::result::Result<(), String> {
     }
     if hello.max_atoms == 0
         || hello.max_atoms > protocol::MAX_ATOMS
-        || hello.max_hessian_atoms != protocol::MAX_HESSIAN_ATOMS
+        || hello.max_hessian_atoms == 0
+        || hello.max_hessian_atoms > protocol::MAX_HESSIAN_ATOMS
         || hello.max_hessian_atoms > hello.max_atoms
     {
         return Err("Worker advertised an invalid atom limit".into());
@@ -849,7 +850,7 @@ fn validate_array_headers(
                 protocol::ArrayName::CoefficientsAlpha | protocol::ArrayName::CoefficientsBeta => {
                     reshiki_qcdata::MAX_COEFFICIENTS
                 }
-                _ => (3 * reshiki_qcdata::MAX_HESSIAN_ATOMS).pow(2),
+                _ => reshiki_qcdata::MAX_COMPACT_VALUES,
             };
             if values > max || header.chunks != protocol::chunk_count(values) {
                 return Err(

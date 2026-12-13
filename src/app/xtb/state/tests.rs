@@ -140,7 +140,11 @@ fn progress_line_follows_the_steps_and_replaces_repeats() {
 #[test]
 fn frequency_tasks_have_the_hessian_atom_limit() {
     assert_eq!(Task::default(), Task::Optimize);
-    assert_eq!(Task::ALL.map(Task::limit), [500, 500, 200, 200, 200]);
+    use reshiki::qcdata::{MAX_FRAME_ATOMS as FRAME, MAX_HESSIAN_ATOMS as HESSIAN};
+    assert_eq!(
+        Task::ALL.map(Task::limit),
+        [FRAME, FRAME, HESSIAN, HESSIAN, FRAME]
+    );
     let settings = Settings {
         task: Task::OptFreq,
         hold_fixed: true,

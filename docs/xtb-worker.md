@@ -42,7 +42,7 @@ increases with every request; the response repeats it.
 { "id": 1, "ok": { "protocol": 3, "engine": { "name": "axtb", "version": "0.2.0",
   "license": "LGPL-3.0-or-later", "source": "https://github.com/Ameyanagi/axtb",
   "rev": "<pinned revision>" }, "methods": ["gfn2", "gfnff", "gxtb", "mlip"],
-  "max_atoms": 500, "max_hessian_atoms": 200 } }
+  "max_atoms": 10000, "max_hessian_atoms": 682 } }
 ```
 
 | `op`      | Fields                                                                                                                                | `ok` result                                                                                  |
@@ -71,7 +71,7 @@ computes leave the session open at its last successful geometry.
 
 ### `open`
 
-- `numbers`: atomic numbers, 1 to 500 atoms. `positions`: one `[x, y, z]` per
+- `numbers`: atomic numbers, 1 to 10,000 atoms. `positions`: one `[x, y, z]` per
   atom, finite. `units`: `"angstrom"` or `"bohr"`, always explicit. Ångström
   is converted with the factor axtb's XYZ reader uses for the selected method
   and `conventions`, so a geometry read from an XYZ file gives the axtb CLI's
@@ -134,7 +134,7 @@ computes leave the session open at its last successful geometry.
 | `positions`   | Optional replacement geometry, one finite row per atom, in `units`.                                                                                                                                    |
 | `cell_ang`    | Optional MLIP cell override in Å for this request only. Coordinates supplied with an override are temporary too. Periodic Hessians are unsupported.                                                    |
 | `gradient`    | `true` adds the gradient (Eh/bohr).                                                                                                                                                                    |
-| `hessian`     | `null` (default) or an object with optional `masses_amu` and `thermo`. At most 200 atoms. Adds the gradient, the Hessian, dipole derivatives when available, vibrational analysis and thermochemistry. |
+| `hessian`     | `null` (default) or an object with optional `masses_amu` and `thermo`. At most 682 atoms. Adds the gradient, the Hessian, dipole derivatives when available, vibrational analysis and thermochemistry. |
 | `bond_orders` | `true` adds Mayer–Wiberg bond orders (SCF methods).                                                                                                                                                    |
 | `orbitals`    | `"none"` (default), `"levels"` (energies and occupations), `"all"` (also every coefficient row and the basis) or `{ "rows": [i, …] }` (strictly increasing zero-based MO indices). SCF methods.        |
 
@@ -264,7 +264,7 @@ Arrays travel after the JSON response as kind-1 frames, raw little-endian
    last, so `k = ⌈rows × columns / 524,287⌉`.
 3. Before it allocates, the client checks every announced name, order and
    shape against what it asked for and what the JSON part reports: `hessian`
-   is exactly [3N, 3N] with N ≤ 200, `dipole_derivatives` [3N, 3],
+   is exactly [3N, 3N] with N ≤ 682, `dipole_derivatives` [3N, 3],
    `normal_modes` [number of frequencies, 3N], each coefficient array
    [number of rows, `basis_functions`] within `reshiki_qcdata::MAX_COEFFICIENTS`
    per spin. While it reads, it checks the chunk indices, the chunk sizes and
@@ -374,7 +374,7 @@ spherical Molden output.
 
 `reshiki_optimize::Potential` has a `hessian` hook. An xTB potential answers it
 with one `compute` that asks for a Hessian at the optimizer's geometry, and
-returns `None` (unavailable) above 200 atoms:
+returns `None` (unavailable) above 682 atoms.
 
 ```rust
 fn hessian(&mut self, positions: &[f64], out: &mut [f64]) -> Option<Result<(), EvalError>> {
@@ -395,12 +395,24 @@ fn hessian(&mut self, positions: &[f64], out: &mut [f64]) -> Option<Result<(), E
 
 | Item                        | Limit                                       |
 | --------------------------- | ------------------------------------------- |
-| Atoms per session           | 500                                         |
-| Atoms for a Hessian         | 200 (Hessian 600 × 600, 2.9 MB of chunks)   |
+| Atoms per session           | 10,000 (one scientific frame)               |
+| Atoms for a Hessian         | 682 (2,046 × 2,046 values)                  |
 | JSON frame body, chunk body | 4 MiB each                                  |
 | Orbital coefficients        | `reshiki_qcdata::MAX_COEFFICIENTS` per spin |
 | Threads                     | 1–64                                        |
 | Requests per session        | no fixed count; CPU-time limit              |
+
+The worker advertises the shared scientific frame size for energy, gradients,
+optimization, molecular dynamics and conformer jobs. Both xTB and ML potentials
+use this path. Clients also honor a smaller limit advertised by an older worker.
+The frame size is a data limit. Actual capacity depends on the model, available
+memory, worker budgets, timeout and requested outputs.
+
+Frequencies and transition-state searches require a dense Cartesian Hessian.
+The largest matrix that fits a compact array of 4,194,304 values has 682 atoms
+because each atom contributes three rows and three columns. Above 200 atoms,
+the bundled axtb engine assumes point group C1. Supply `thermo.symmetry_number`
+to override its default rotational symmetry number of 1 for thermochemistry.
 
 ## Command line
 
@@ -415,12 +427,12 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--cube DIR [--orbitals LIST] [--spacing BOHR] [--esp]] [--localize ibo] FILE.xyz
 ```
 
-reads the first structure of an XYZ file (1 to 500 atoms, finite Ångström
+reads the first structure of an XYZ file (1 to 10,000 atoms, finite Ångström
 coordinates, case-insensitive element symbols) and runs one calculation
 through the worker. `--task` defaults to `energy`. The CLI accepts
 `--energy` for compatibility and always includes the energy. `--task hessian`
 adds the analytic Hessian, vibrational analysis and thermochemistry (up to
-200 atoms). `--task orbitals` asks for every orbital row and the basis.
+682 atoms). `--task orbitals` asks for every orbital row and the basis.
 `--gradient` adds the gradient to any task and `--wbo` adds the bond orders.
 The CLI prints one JSON line with the worker's `Computed` plus `engine`.
 It writes each binary array as `{ "shape": [rows, columns], "values": [...] }`

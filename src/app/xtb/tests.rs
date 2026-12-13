@@ -435,6 +435,37 @@ pub(super) fn optfreq(start: &[[f64; 3]], end: &[[f64; 3]]) -> Report {
 }
 
 #[test]
+fn large_optimization_preserves_step_energies_and_final_frame() {
+    let (app, _) = water(CalcTask::Optimize);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let mut launch = run.launch.clone().unwrap();
+    let n = qcdata::MAX_FRAME_ATOMS;
+    let frame = Arc::make_mut(&mut launch.frame);
+    frame.numbers = vec![2; n];
+    frame.isotopes.clear();
+    frame.masses_amu.clear();
+    launch.atoms = vec![None; n];
+    frame.positions_angstrom = vec![[0.; 3]; n];
+    frame.drawing_atoms.clear();
+    let mut report = optimization(&frame.positions_angstrom, &frame.positions_angstrom);
+    report.steps = qcdata::MAX_TRAJECTORY_ATOMS / n;
+    report.path = vec![0.; (report.steps + 1) * n * 3];
+    report.energies = vec![report.energy; report.steps + 1];
+    let converted = calculation_result::from_report(
+        &run.config,
+        &launch,
+        &report,
+        calculation_result::ReportMetadata::default,
+    )
+    .unwrap();
+    converted.result.validate(&converted.frames[0]).unwrap();
+    let trajectory = converted.result.trajectory.unwrap();
+    assert!(trajectory.positions_angstrom.is_empty());
+    assert_eq!(trajectory.energies_hartree, report.energies);
+    assert_eq!(converted.frames[0].positions_angstrom, report.positions);
+}
+
+#[test]
 fn an_optimization_moves_a_preview_then_applies_as_one_undo_step() {
     let (mut app, _) = water(CalcTask::Optimize);
     let before = model(&app.tab.doc);
@@ -619,7 +650,7 @@ fn frequencies_reject_a_target_above_the_hessian_limit() {
         ..Settings::default()
     };
     let _ = app.xtb_begin(Request {
-        atoms: (1..=201).collect(),
+        atoms: (1..=qcdata::MAX_HESSIAN_ATOMS as u64 + 1).collect(),
         config: settings.config((0, 0), false, vec![]).unwrap(),
         spin_typed: false,
         keep_full: false,
@@ -630,7 +661,7 @@ fn frequencies_reject_a_target_above_the_hessian_limit() {
     });
     assert!(matches!(
         &app.tab.xtb.outcome,
-        Some(Outcome::Failed(failed)) if matches!(failed.failure, state::Failure::TooMany { count: 201, limit: 200 })
+        Some(Outcome::Failed(failed)) if matches!(failed.failure, state::Failure::TooMany { count, limit } if limit == qcdata::MAX_HESSIAN_ATOMS && count == limit + 1)
     ));
     assert!(!app.xtb_running());
 }

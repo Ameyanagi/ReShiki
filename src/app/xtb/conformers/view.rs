@@ -404,7 +404,7 @@ impl App {
                 .spacing(4),
             );
         }
-        if let Err(reason) = settings.config(numbers.map(|n| (method, n.len()))) {
+        if let Err(reason) = settings.config() {
             body = body.push(line(reason, Tone::Error));
         }
         body.into()

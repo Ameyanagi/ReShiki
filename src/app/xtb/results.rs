@@ -694,7 +694,10 @@ pub(super) fn summary_grid_rows(
             }
         }
         if let Some(group) = &thermo.point_group {
-            rows.push(SummaryRow::text("Point group", point_group(group)));
+            rows.push(SummaryRow::text(
+                "Point group",
+                point_group(group, result, output.numbers.len()),
+            ));
         }
     }
     rows.push(SummaryRow::text(
@@ -709,7 +712,11 @@ pub(super) fn summary_grid_rows(
 }
 
 /// "C₂v", "D∞h": the engine's label as chemists write it.
-pub(crate) fn point_group(group: &str) -> String {
+pub(crate) fn point_group(group: &str, result: &CalcResult, atoms: usize) -> String {
+    // The bundled axtb driver skips point-group detection above 200 atoms.
+    if atoms > 200 && result.provenance.program == "axtb" && group.eq_ignore_ascii_case("C1") {
+        return "C₁ (assumed)".into();
+    }
     match group.to_ascii_lowercase().as_str() {
         "cinfv" | "c∞v" => "C∞v".into(),
         "dinfh" | "d∞h" => "D∞h".into(),
@@ -1140,7 +1147,10 @@ pub(super) fn log_with_ts(
             ));
         }
         if let Some(group) = &thermo.point_group {
-            lines.push(format!("point group {}", point_group(group)));
+            lines.push(format!(
+                "point group {}",
+                point_group(group, result, frame.numbers.len())
+            ));
         }
         lines.push(format!(
             "thermochemistry: quasi-RRHO (Grimme 2012), free-rotor interpolation below {} cm⁻¹, imaginary modes above −{} cm⁻¹ inverted{}, T {:.2} K, p {} Pa",

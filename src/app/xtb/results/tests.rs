@@ -440,7 +440,7 @@ fn methods_text_uses_the_saved_metadynamics_effort_and_handles_a_single_start() 
         sampler: Sampler::Metadynamics,
         ..Settings::default()
     }
-    .config(None)
+    .config()
     .unwrap();
     for effort in [Effort::Standard, Effort::Thorough] {
         search.effort = effort;
@@ -1013,6 +1013,14 @@ fn light_frequency_results_keep_the_spectrum_and_recalculate_the_same_task() {
         assert_eq!(light.masses_amu, full.masses_amu);
         assert!(!full.modes.is_empty());
         assert!(light.modes.is_empty());
+    }
+}
+
+#[test]
+fn summary_marks_the_large_system_axtb_symmetry_assumption() {
+    let result = with_frequencies(optimized(false));
+    for (count, expected) in [(200, "C₁"), (201, "C₁ (assumed)")] {
+        assert_eq!(point_group("C1", &result, count), expected);
     }
 }
 

@@ -589,8 +589,8 @@ The command prints the MCP `calculate` result as one labelled JSON line. The
 requested tasks, the optimized XYZ geometry or frequencies with
 thermochemistry. The result includes any warnings.
 
-The input limit is `max_text_bytes` (16 MiB by default), with at most 500
-atoms or 200 for a task that computes frequencies. The calculation deadline
+The input limit is `max_text_bytes` (16 MiB by default), with at most 10,000
+atoms or 682 for a task that computes frequencies. The calculation deadline
 is 30 minutes. This command requires a build with xTB. A build without it
 writes `reshiki: xTB is not included in this build` to stderr and exits 1.
 
@@ -1094,9 +1094,9 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
 ```
 
 Runs one GFN2-xTB (default), GFN-FF or g-xTB 2.0.1 calculation through the
-[isolated worker](xtb-worker.md) on the first frame of an XYZ file (1 to 500
+[isolated worker](xtb-worker.md) on the first frame of an XYZ file (1 to 10,000
 atoms, Ångström). It has no MCP tool. `--task` is `energy` (default),
-`gradient`, `hessian` (with vibrations and thermochemistry, at most 200 atoms)
+`gradient`, `hessian` (with vibrations and thermochemistry, at most 682 atoms)
 or `orbitals` (every coefficient row and the basis; `--cube DIR` also writes
 chosen orbitals as Gaussian cube files, `--esp` adds the density and its
 electrostatic potential as `density.cube` and `esp.cube` on one grid, and
@@ -1144,7 +1144,7 @@ The `calc`, `calculate` and `ts` commands are absent from discovery help and
 generated agent references in builds without xTB. Explicit invocations still
 explain that xTB is unavailable. [xTB worker reference](xtb-worker.md)
 
-Each endpoint uses the first plain XYZ frame with 2 to 120 atoms and
+Each endpoint uses the first plain XYZ frame with 2 to 682 atoms and
 coordinates in ångströms. Two files must have the same element sequence.
 Their atom order defines the map. `--remap-hydrogens` requires two XYZ files.
 With one file, supply at least one bond change in the reactant-to-product

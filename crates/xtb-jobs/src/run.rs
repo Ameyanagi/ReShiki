@@ -486,11 +486,7 @@ pub fn optimizer_provenance(method: &str, optimizers: &[Optimizer]) -> String {
 fn options(job: &Job) -> Options {
     let periodic = job.mlip.as_ref().is_some_and(|m| m.cell_ang.is_some());
     let mut options = Options {
-        method: if periodic {
-            Optimizer::AncRfo
-        } else {
-            Optimizer::default()
-        },
+        method: Optimizer::for_system(job.numbers.len(), periodic),
         level: if job.tight || job.frequencies {
             Level::Tight
         } else {
@@ -848,6 +844,18 @@ pub(super) mod tests {
         assert!(request.positions.is_none());
         assert!(!request.gradient);
         assert!(request.hessian.is_none());
+    }
+
+    #[test]
+    fn large_jobs_use_limited_memory_optimization() {
+        let mut job = job();
+        assert_eq!(options(&job).method, Optimizer::Internal);
+        job.numbers.resize(protocol::MAX_HESSIAN_ATOMS + 1, 2);
+        assert_eq!(options(&job).method, Optimizer::Lbfgs);
+        assert_eq!(
+            Optimizer::for_system(job.numbers.len(), true),
+            Optimizer::Lbfgs
+        );
     }
 
     #[test]

@@ -113,15 +113,15 @@ An error appears in the results with a recovery action when available.
 
 ## Limits
 
-- Energy calculations and optimizations support up to 500 atoms.
-- Frequency calculations and conformer searches support up to 200 atoms. Transition-state searches support up to 120 atoms.
+- Energy, optimization, molecular dynamics and conformer jobs accept up to 10,000 atoms per calculation frame, including hydrogens. Available memory, worker budgets and model requirements can reduce the practical size. Building a 3D model from a drawing or generating ETKDG starts has separate geometry limits.
+- Frequencies and transition-state searches need a full Hessian. The result format can store one for up to 682 atoms. For larger geometry optimizations, ReShiki uses L-BFGS to avoid allocating a dense matrix.
 - Each calculation covers one molecule. Selecting some of its atoms calculates the whole molecule. To calculate a fragment, copy it into a separate molecule first.
 
 ## File size
 
 The `.rsk` file stores the method and SCF settings, the starting and final geometries, the energy of each step, charges, dipole, bond orders and orbital energies. By default, you cannot preview intermediate steps after reopening the file. Click **Storage…** in the footer to see how much space the result uses and what extra data a full save would keep.
 
-- Turn on **Keep full results in this file** before saving to include the intermediate geometries and gradients.
+- Turn on **Keep full results in this file** before saving to include the intermediate geometries and gradients. If an optimization exceeds 1,000,000 atom positions across all steps, ReShiki keeps the step energies and final geometry and omits the intermediate coordinates.
 - The threads, optimizer convergence, held atoms and run summary (run time, SCF iterations) are saved with the result, so **Recalculate** after reopening uses the same calculation settings on the current geometry (a conformer search takes its search settings from the card). The Log's per-step energies and times are kept only while the app is open.
 - When the results in a document exceed 5 MB, choose **Save all** to keep everything. If full xTB data is present, **Make lighter** drops the extra data and keeps energies, final geometries and imported results. The button shows the new size.
 

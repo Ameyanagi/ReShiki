@@ -1027,7 +1027,7 @@ pub struct InterfaceSlab {
 }
 
 /// The largest supercell an interface may have.
-const MAX_INTERFACE_ATOMS: usize = 400;
+const MAX_INTERFACE_ATOMS: usize = reshiki_qcdata::MAX_FRAME_ATOMS;
 
 /// A 2D frame in a slab's surface plane.
 struct Plane {
@@ -1281,7 +1281,7 @@ fn stretch(from: [[f64; 2]; 2], to: [[f64; 2]; 2]) -> f64 {
 /// Stack `top` on `bottom`, both slabs with their surface in the **ab**
 /// plane. Searches general 2×2 in-plane Zur–McGill supercell matrices up to
 /// `max_repeat` for the match with the least strain at most `max_strain_pct`
-/// percent (and at most 400 atoms), strains the top slab onto the bottom
+/// percent that fits a calculation frame, strains the top slab onto the bottom
 /// lattice, places it `interface_gap_ang` above the bottom slab's highest
 /// atom and adds `vacuum_ang` along the new **c**.
 #[allow(clippy::too_many_arguments)]

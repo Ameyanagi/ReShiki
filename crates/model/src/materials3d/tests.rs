@@ -483,7 +483,8 @@ fn interface_strains_the_top_slab_and_respects_limits() {
     assert!(build_interface_slab(square(3.), &bottom, square(3.), &top, 2., 12., 0, 2.).is_err());
     assert!(build_interface_slab(square(3.), &[], square(3.), &top, 2., 12., 2, 2.).is_err());
     assert!(build_interface_slab(square(3.), &bottom, square(3.), &top, -1., 12., 2, 2.).is_err());
-    let crowded = vec![("Si", [0., 0., 0.]); 400];
+    assert!(preview_interface_match(square(3.), 400, square(3.), 400, 2, 2.).is_some());
+    let crowded = vec![("Si", [0., 0., 0.]); MAX_INTERFACE_ATOMS];
     assert!(build_interface_slab(square(3.), &crowded, square(3.), &top, 2., 12., 2, 2.).is_err());
     let flat = [[3., 0., 0.], [6., 0., 0.], [0., 0., 10.]];
     assert!(build_interface_slab(flat, &bottom, square(3.), &top, 2., 12., 2, 2.).is_err());

@@ -14,8 +14,8 @@ use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Plac
 use reshiki::qcdata::Frame;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
-/// Maximum atoms allowed when baking a supercell or slab in the POC.
-pub(super) const MAX_STUDIO_ATOMS: usize = 2_000;
+/// Built structures must fit in a calculation frame.
+pub(super) const MAX_STUDIO_ATOMS: usize = reshiki::qcdata::MAX_FRAME_ATOMS;
 
 /// Elements shown in the Periodic Table picker popover.
 pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [

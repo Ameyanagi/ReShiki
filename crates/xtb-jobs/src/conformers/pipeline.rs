@@ -72,7 +72,6 @@ impl Search {
     ) -> Result<Self, Failure> {
         // Report the method's spin restriction before preparing the drawing.
         let selected = config.effective_method(job.method.xtb_method());
-        config.check_method_atoms(selected, launch.frame.numbers.len())?;
         if !method::accepts_spin(selected, job.uhf) {
             return Err(Failure::Other(super::CLOSED_SHELL.into()));
         }
@@ -1135,8 +1134,6 @@ mod tests {
         config.sampler = Sampler::Metadynamics;
         assert!(!config.reranks());
         assert_eq!(config.effective_method(XtbMethod::Mlip), XtbMethod::Mlip);
-        assert!(config.check_method_atoms(XtbMethod::Mlip, 121).is_ok());
-        assert!(config.check_method_atoms(XtbMethod::Gfn2Xtb, 121).is_err());
         assert_eq!(
             config.describe(XtbMethod::Gfn2Xtb),
             "GFN2-xTB metadynamics 5 starts · Butina 0.5 Å"
@@ -1150,6 +1147,29 @@ mod tests {
         assert_eq!(search.job.method, Method::Mlip);
         assert_eq!(search.job.positions, launch.frame.positions_angstrom);
         assert!(search.prepared().is_none());
+    }
+
+    #[test]
+    fn gfn2_metadynamics_accepts_a_thousand_atom_model() {
+        use std::fmt::Write;
+
+        let count = 1_000;
+        let mut xyz = format!("{count}\nhelium cluster\n");
+        for i in 0..count {
+            writeln!(xyz, "He {} {} {}", i % 10 * 4, i / 10 % 10 * 4, i / 100 * 4).unwrap();
+        }
+        let (doc, _) = reshiki_io::crystal::read("xyz", &xyz).unwrap();
+        let atom = doc.atoms[0].id;
+        let launch = science::launch_model(&doc, atom, 0, 1).unwrap();
+        let mut config = Config::new(5, Minimizer::Gfn2, Diversity::Fine, 10., 20, 1).unwrap();
+        config.sampler = Sampler::Metadynamics;
+        let mut job = water_search(Minimizer::Uff, Client::default()).job;
+        job.method = Method::Gfn2;
+        job.numbers.clone_from(&launch.frame.numbers);
+        let search =
+            Search::from_launch(&doc, &[atom], &launch, config, job, Client::default(), None)
+                .unwrap();
+        assert_eq!(search.job.positions.len(), count);
     }
 
     #[test]

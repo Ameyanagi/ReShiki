@@ -309,7 +309,10 @@ Pt–Pt always uses a 2.775 Å target and the same spring stiffness.
 
 Studio’s **Import** reads XYZ files up to 128 MiB. It checks the entire
 trajectory before replacing the working structure. A trajectory can have
-up to 1,000 frames, 2,000 atoms per frame and 1,000,000 atom rows in total.
+up to 1,000 frames, 10,000 atoms per frame and 1,000,000 atom rows in total.
+Studio also accepts single XYZ structures up to 10,000 atoms. Above 2,000
+atoms it loads the coordinates directly and infers bonds in Studio.
+Supercells, slabs and interfaces use the same 10,000-atom frame size.
 Keep the same atoms, isotopes and periodicity in each frame. Cell dimensions
 can change. Use finite values for coordinates and cell vectors.
 
@@ -628,7 +631,7 @@ its import provenance.
   refused.
 - A cell so thin or skewed that a bond reaches a copy more than three cells
   away is refused with a request for a reduced (Niggli) cell.
-- A structure may have at most 2,000 atoms in its cell. Whole proteins, CIF
+- The drawing importer accepts up to 2,000 atoms per cell. Whole proteins, CIF
   export and space-group analysis are out of scope. To edit lattice
   parameters, open the crystal in Studio and use **Apply cell**.
 - If anything in the file fails validation, nothing is opened, and the message

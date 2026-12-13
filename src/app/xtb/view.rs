@@ -275,10 +275,7 @@ impl App {
         } else if let Some(model) = mlip.filter(|m| !m.charge_spin_aware && state != (0, 0)) {
             Some(format!("{} handles neutral closed shells only", model.name))
         } else if settings.task == CalcTask::Conformers {
-            self.xtb
-                .conformers
-                .config(numbers.as_ref().map(|n| (settings.method, n.len())))
-                .err()
+            self.xtb.conformers.config().err()
         } else {
             None
         }

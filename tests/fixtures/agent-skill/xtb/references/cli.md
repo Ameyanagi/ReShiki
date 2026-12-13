@@ -263,8 +263,8 @@ Usage: reshiki --cli calculate [--task energy|optimize|frequencies|opt+freq]
     [--threads N] [--convergence normal|tight] [--fix N,N,...] FILE.xyz
 
 Runs the calculate tool and prints its labelled result as one JSON line.
-Only available in builds with xTB. Reads at most 16777216 bytes and 500 atoms;
-frequencies allow at most 200 atoms. The calculation deadline is 30 minutes.
+Only available in builds with xTB. Reads at most 16777216 bytes and 10000 atoms.
+Frequencies allow at most 682 atoms. The calculation deadline is 30 minutes.
 
 Options:
   --task TASK                Calculate energy (default), optimize, frequencies or opt+freq.
@@ -481,7 +481,7 @@ water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
 g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.
-Each structure must have 2 to 120 atoms. With two files, atom order
+Each structure must have 2 to 682 atoms. With two files, atom order
 defines the map. --remap-hydrogens requires two files and keeps heavy atoms
 mapped by order.
 For --refine gxtb, supply --ts with endpoint inputs, or --from a verified

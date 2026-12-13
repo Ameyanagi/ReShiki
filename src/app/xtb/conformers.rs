@@ -31,8 +31,6 @@ pub(crate) use reshiki_xtb_jobs::conformers::{
     Config, Diversity, Effort, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Phase, Sampler,
 };
 use reshiki_xtb_jobs::conformers::{DEFAULT_REPRESENTATIVES, DEFAULT_STARTS, DEFAULT_WINDOW_KCAL};
-#[cfg(test)]
-use reshiki_xtb_jobs::conformers::{MAX_ATOMS, MAX_GFN2_START_ATOMS};
 
 /// The card's Conformers fields as typed.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,8 +75,8 @@ impl Settings {
         }
     }
 
-    /// The search these fields describe, with hydrogens counted when known.
-    pub(crate) fn config(&self, model: Option<(XtbMethod, usize)>) -> Result<Config, String> {
+    /// The search these fields describe.
+    pub(crate) fn config(&self) -> Result<Config, String> {
         let embed = self.sampler == Sampler::Etkdg;
         let rerank = embed && self.minimizer.xtb().is_none();
         let mut config = Config::new(
@@ -102,14 +100,6 @@ impl Settings {
             config.effort = self.effort;
         }
         config.invert_undefined_stereo = embed && self.invert_undefined_stereo;
-        if let Some((method, count)) = model {
-            config
-                .check_method_atoms(method, count)
-                .map_err(|failure| match failure {
-                    super::state::Failure::Other(message) => format!("{message}."),
-                    failure => failure.to_string(),
-                })?;
-        }
         Ok(config)
     }
 }
@@ -220,7 +210,7 @@ pub(crate) fn recalculation(
     config: &mut super::state::Config,
     search: &Settings,
 ) -> Result<Config, String> {
-    let search = search.config(None)?;
+    let search = search.config()?;
     use reshiki_xtb_jobs::method;
     let selected = search.effective_method(config.method);
     if !method::accepts_spin(selected, config.unpaired) {

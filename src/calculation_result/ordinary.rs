@@ -169,7 +169,13 @@ pub fn from_report(
         masses_amu: launch.frame.masses_amu.clone(),
         charge: launch.frame.charge,
         multiplicity: launch.frame.multiplicity,
-        positions_angstrom: report.path.clone(),
+        // Keep the energy trace and the exact final frame even when the
+        // complete coordinate history is too large for a stored trajectory.
+        positions_angstrom: if report.path.len() / 3 > qcdata::MAX_TRAJECTORY_ATOMS {
+            Vec::new()
+        } else {
+            report.path.clone()
+        },
         energies_hartree: report.energies.clone(),
         labels: vec![],
         minimizer_energies_hartree: vec![],

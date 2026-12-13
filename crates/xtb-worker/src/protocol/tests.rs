@@ -348,9 +348,36 @@ fn open(method: Method, atoms: usize) -> Open {
         solvent: None,
         scf: ScfSettings::default(),
         gfnff: None,
-        mlip: None,
+        mlip: (method == Method::Mlip).then(|| MlipOpen {
+            weights_path: "orb.safetensors".into(),
+            model_id: "orb-v3-conservative-20-omat".into(),
+            model_name: "Orb-v3 OMat".into(),
+            weights_sha256: None,
+            device: MlipDevice::Cpu,
+            low_memory: false,
+            electronic_properties: None,
+            cell_ang: None,
+        }),
         threads: 1,
         heap_bytes: 1 << 20,
+    }
+}
+
+#[test]
+fn xtb_and_mlip_admit_gradients_and_hessians_up_to_the_storage_limits() {
+    let gradient = Compute {
+        gradient: true,
+        ..Compute::default()
+    };
+    let hessian = Compute {
+        hessian: Some(HessianRequest::default()),
+        ..Compute::default()
+    };
+    for method in Method::ALL.into_iter().chain([Method::Mlip]) {
+        let molecule = open(method, reshiki_qcdata::MAX_FRAME_ATOMS);
+        molecule.admit(Some(&gradient), None, MAX_ATOMS).unwrap();
+        let molecule = open(method, reshiki_qcdata::MAX_COMPACT_VALUES.isqrt() / 3);
+        molecule.admit(Some(&hessian), None, MAX_ATOMS).unwrap();
     }
 }
 
@@ -739,16 +766,6 @@ fn open_and_compute_cells_are_mlip_only_finite_and_non_degenerate() {
 
     let mut mlip = open(Method::Mlip, 2);
     mlip.positions = vec![[0.0; 3], [1.5, 0.0, 0.0]];
-    mlip.mlip = Some(MlipOpen {
-        weights_path: "orb.safetensors".into(),
-        model_id: "orb-v3-conservative-20-omat".into(),
-        model_name: "Orb-v3 OMat".into(),
-        weights_sha256: None,
-        device: MlipDevice::Cpu,
-        low_memory: false,
-        electronic_properties: None,
-        cell_ang: None,
-    });
     mlip.admit(Some(&compute), None, MAX_ATOMS).unwrap();
     let mut hybrid = mlip.clone();
     hybrid.mlip.as_mut().unwrap().electronic_properties = Some(reshiki_qcdata::XtbMethod::Gfn2Xtb);

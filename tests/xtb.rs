@@ -2218,12 +2218,13 @@ mod protocol_v2 {
     #[test]
     fn hessian_atom_limit_leaves_the_next_response_for_energy() {
         let dir = tempfile::tempdir().expect("fake worker folder");
+        let count = protocol::MAX_HESSIAN_ATOMS + 1;
         let open = Open {
-            numbers: vec![2; 201],
-            positions: (0..201).map(|i| [f64::from(i) * 3.0, 0.0, 0.0]).collect(),
+            numbers: vec![2; count],
+            positions: (0..count).map(|i| [i as f64 * 3.0, 0.0, 0.0]).collect(),
             ..molecule("water")
         };
-        let opened = fake_opened(&open, Some(201));
+        let opened = fake_opened(&open, Some(count as u32));
         let energy = energy_result(&open, &opened);
         let response = ok_frame(3, &energy);
         let mut session = open_scripted_worker(dir.path(), &open, &opened, &response);
@@ -2232,12 +2233,12 @@ mod protocol_v2 {
             hessian: Some(HessianRequest::default()),
             ..compute(None, false)
         };
-        let result = timely_compute(&mut session, &request, "201-atom Hessian", PROMPT);
+        let result = timely_compute(&mut session, &request, "oversized Hessian", PROMPT);
         assert!(matches!(result, Err(Error::Limit(_))), "{result:?}");
         let result = timely_compute(
             &mut session,
             &compute(None, false),
-            "201-atom energy",
+            "energy without Hessian",
             PROMPT,
         )
         .expect("Hessian rejection left the energy reply unread");

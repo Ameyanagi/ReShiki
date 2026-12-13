@@ -33,7 +33,7 @@ use std::{fmt, ops::ControlFlow};
 use crate::{Accuracy, EvalError, KCAL_PER_HARTREE, Options, Potential, Status, optimize};
 
 /// Upper bound for searches using dense Cartesian Hessians.
-pub const MAX_ATOMS: usize = 120;
+pub const MAX_ATOMS: usize = reshiki_qcdata::MAX_TS_ATOMS;
 /// An imaginary frequency must exceed this magnitude in cm⁻¹ to qualify.
 pub const IMAGINARY_CM1: f64 = 50.0;
 

@@ -12,13 +12,11 @@ use std::{
 };
 
 pub use reshiki_qcdata::{
-    HARTREE_TO_EV, ScfRetry, SolvationState, Solvent, SolventCorrection, SolventModel,
-    XtbConventions as Conventions,
+    HARTREE_TO_EV, MAX_FRAME_ATOMS as MAX_ATOMS, MAX_HESSIAN_ATOMS, ScfRetry, SolvationState,
+    Solvent, SolventCorrection, SolventModel, XtbConventions as Conventions,
 };
 
 pub const VERSION: u16 = 3;
-pub const MAX_ATOMS: usize = 500;
-pub const MAX_HESSIAN_ATOMS: usize = reshiki_qcdata::MAX_HESSIAN_ATOMS;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 pub const CHUNK_VALUES: usize = (MAX_FRAME_BYTES - 4) / 8;
 pub const BOND_ORDER_MIN: f64 = 0.1;

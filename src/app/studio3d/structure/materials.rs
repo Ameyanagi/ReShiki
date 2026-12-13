@@ -190,6 +190,7 @@ impl Structure {
         // lattice translation decomposes uniquely into in-plane repeats plus n3 * u3).
         let z_eps = (d_hkl * 1e-3).min(1e-3);
         let dup_tol = (d_hkl * 0.25).clamp(1e-3, 0.35);
+        let minimum_image = reshiki::materials3d::minimum_image_search(Some(new_cell.vectors));
         let mut slab_atoms: Vec<Atom3> = Vec::new();
         for atom in &self.atoms {
             let layer_f = dot3(atom.xyz, ez) / d_hkl;
@@ -209,9 +210,12 @@ impl Structure {
                 let cart_xy = new_cell.cartesian([frac[0], frac[1], 0.0]);
                 let z_rel = local[2].max(0.0);
                 let candidate = [cart_xy[0], cart_xy[1], z_rel + vac * 0.5];
-                let dup = slab_atoms
-                    .iter()
-                    .any(|a| len3(new_cell.minimum_image(a.xyz, candidate)) < dup_tol);
+                // The vacuum gap exceeds dup_tol, so a periodic image cannot
+                // bridge two distinct heights through the top of the slab.
+                let dup = slab_atoms.iter().any(|a| {
+                    (a.xyz[2] - candidate[2]).abs() < dup_tol
+                        && len3(minimum_image(sub3(candidate, a.xyz))) < dup_tol
+                });
                 if !dup {
                     if slab_atoms.len() >= MAX_STUDIO_ATOMS {
                         return Err(format!(
