@@ -298,10 +298,21 @@ const ATOM_KEYS: &[(&str, &str, &str, &str)] = &[
     (
         "1",
         "Extend chain",
-        "Grow a carbon along the chain",
-        "grow add carbon sprout",
+        "Extend the zigzag and move to the new carbon",
+        "grow add carbon sprout zigzag",
     ),
-    ("0", "Add branch", "Add a carbon branch", "grow substituent"),
+    (
+        "0",
+        "Grow toward a ring",
+        "Continue the turn at a chain end and move to the new carbon",
+        "cyclic add carbon ring closure",
+    ),
+    (
+        ",",
+        "Add branch",
+        "Add a carbon branch and keep the original atom active",
+        "grow substituent",
+    ),
     (
         "2",
         "Add carbonyl",

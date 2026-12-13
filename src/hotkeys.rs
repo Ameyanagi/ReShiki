@@ -140,6 +140,18 @@ pub fn atom_edit(
     key: &str,
     length: f32,
 ) -> Option<Result<(Document, u64), String>> {
+    atom_edit_from(doc, id, key, length, None)
+}
+
+/// Only the active keyboard chain may close automatically. One-off edits
+/// (including gallery examples) have no chain start.
+pub fn atom_edit_from(
+    doc: &Document,
+    id: u64,
+    key: &str,
+    length: f32,
+    chain_start: Option<u64>,
+) -> Option<Result<(Document, u64), String>> {
     if matches!(key, "j" | "J") {
         return Some(ligands::add(
             doc,
@@ -185,7 +197,7 @@ pub fn atom_edit(
         );
     }
     if ![
-        "d", "+", "-", "0", "1", "2", "4", "5", "8", "9", "z", "K", "k",
+        "d", "+", "-", ",", "0", "1", "2", "4", "5", "8", "9", "z", "K", "k",
     ]
     .contains(&key)
     {
@@ -200,6 +212,29 @@ pub fn atom_edit(
         if doc.abbreviations.iter().any(|g| g.members.contains(&id)) || !source.centroid.is_empty()
         {
             return Err("Expand this group before changing its atoms or bonds".into());
+        }
+        // A zigzag step can finish a ring too (the final 1 in 0o11 × 6).
+        // Check the intended endpoint before bond_extension steers away
+        // from occupied space. Never snap to an arbitrary nearby atom.
+        let mut cyclic_angle = None;
+        if matches!(key, "0" | "1")
+            && let Some(angle) = chain_angle(doc, id, key == "0")
+        {
+            if let Some(start) = chain_start {
+                let next = source
+                    .position
+                    .offset(length * angle.cos(), length * angle.sin());
+                if doc
+                    .atom(start)
+                    .is_some_and(|a| a.position.distance(next) < length * 0.05)
+                {
+                    let closed = crate::keyboard_drawing::connect_atoms(doc, id, start)?;
+                    return Ok((closed, start));
+                }
+            }
+            if key == "0" {
+                cyclic_angle = Some(angle);
+            }
         }
         let mut result = doc.clone();
         let mut focus = id;
@@ -329,7 +364,15 @@ pub fn atom_edit(
                     "z" => BondPreset::Triple,
                     _ => BondPreset::Single,
                 };
-                focus = sprout(&mut result, id, "C", preset, length, key == "0")?;
+                focus = sprout_at(
+                    &mut result,
+                    id,
+                    "C",
+                    preset,
+                    length,
+                    key == ",",
+                    cyclic_angle,
+                )?;
             }
         }
         let inserted: Vec<_> = result.object_ids().collect();
@@ -340,6 +383,36 @@ pub fn atom_edit(
         result.validate()?;
         Ok((result, focus))
     })())
+}
+
+/// Derive the turn from the last two bonds so relabelling the endpoint
+/// and undoing an edit both preserve the direction. Leave ambiguous starts,
+/// substituted sites and linear junctions to the normal placement rules.
+fn chain_angle(doc: &Document, tip: u64, cyclic: bool) -> Option<f32> {
+    let predecessor = |id, skip| {
+        let mut neighbors = doc.bonds.iter().filter_map(|b| {
+            let other = if b.a == id {
+                b.b
+            } else if b.b == id {
+                b.a
+            } else {
+                return None;
+            };
+            (Some(other) != skip).then_some((other, b.order))
+        });
+        let (other, order) = neighbors.next()?;
+        (neighbors.next().is_none() && matches!(order, 1 | 2)).then_some(other)
+    };
+    let parent = predecessor(tip, None)?;
+    let a = doc.atom(predecessor(parent, Some(tip))?)?.position;
+    let b = doc.atom(parent)?.position;
+    let c = doc.atom(tip)?.position;
+    let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if cross.abs() <= 0.001 * a.distance(b) * b.distance(c) {
+        return None;
+    }
+    let turn = cross.signum() * std::f32::consts::FRAC_PI_3;
+    Some((c.y - b.y).atan2(c.x - b.x) + if cyclic { turn } else { -turn })
 }
 
 fn sprout(
@@ -448,16 +521,13 @@ fn sprout_at(
         *doc = drawing;
         return Ok(if keep_center { id } else { end });
     }
-    let proposed = angle
+    let position = angle
         .map(|angle| start.offset(length * angle.cos(), length * angle.sin()))
-        .unwrap_or_else(|| editing::bond_extension(doc, start, Some(id), order as u8));
-    let distance = proposed.distance(start).max(0.001);
-    let position = Point::new(
-        start.x + (proposed.x - start.x) * length / distance,
-        start.y + (proposed.y - start.y) * length / distance,
-    );
+        .unwrap_or_else(|| {
+            editing::bond_extension_at_length(doc, start, Some(id), order as u8, length)
+        });
     if doc.nearest(position, length * 0.15).is_some() {
-        return Err("The new atom would overlap another atom; choose a different direction".into());
+        return Err("The new atom would overlap another atom. To connect them, use [ then ] with keyboard drawing on.".into());
     }
     let end = doc.add_atom(element, position);
     doc.atom_mut(end).ok_or("Missing new atom")?.depth = depth;

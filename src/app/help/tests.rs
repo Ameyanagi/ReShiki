@@ -231,6 +231,16 @@ fn search_ranks_names_keys_and_synonyms() {
 }
 
 #[test]
+fn growth_shortcuts_distinguish_turns_zigzags_and_branches() {
+    assert_eq!(top("0").name, "Grow toward a ring");
+    assert_eq!(top("extend zigzag").keys, "1");
+    assert_eq!(top(",").name, "Add branch");
+    assert_eq!(top("comma").keys, ",");
+    assert_eq!(top("cmd ,").name, "Settings");
+    assert_eq!(top("0o11").scope, registry::Scope::KeyboardDrawing);
+}
+
+#[test]
 fn command_palette_aliases_are_discoverable_without_hiding_shorter_chords() {
     use iced::keyboard::Modifiers;
     for query in ["cmd k", "ctrl k", ":", "cmd shift p", "ctrl shift p"] {
@@ -391,6 +401,9 @@ fn rows_that_name_a_palette_command_run_it() {
         "Delete",
         "Fit drawing",
         "Lasso tool",
+        "Grow toward a ring",
+        "Extend chain",
+        "Add branch",
     ] {
         assert!(app.help.command(index(name)).is_some(), "{name} runs");
     }

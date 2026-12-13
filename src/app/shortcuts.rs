@@ -920,13 +920,22 @@ impl App {
                 return self.update(Message::BondDepth(true));
             }
         }
+        let start = atom
+            .filter(|_| explicit)
+            .and_then(|id| self.tab.keyboard_drawing.chain_start(id));
         if let Some(id) = atom
             && let Some(result) =
-                hotkeys::atom_edit(&self.tab.doc, id, key, self.tab.bond_drawing.length)
+                hotkeys::atom_edit_from(&self.tab.doc, id, key, self.tab.bond_drawing.length, start)
         {
             let focus = result.as_ref().ok().map(|(_, focus)| *focus);
             let result = result.map(|(doc, focus)| (doc, vec![focus]));
-            if self.commit_hotkey(result, "Atom shortcut applied") {
+            let closed = start.is_some() && focus == start;
+            let status = if closed {
+                "Ring closed"
+            } else {
+                "Atom shortcut applied"
+            };
+            if self.commit_hotkey(result, status) {
                 if hotkeys::atom_label(key)
                     .is_some_and(|(_, mode)| mode == reshiki::atom_text::Mode::Auto)
                     && self
@@ -948,6 +957,17 @@ impl App {
                             reshiki::keyboard_drawing::Target::Atom(focus),
                             &self.tab.doc,
                         );
+                        let next_start = if matches!(key, "0" | "1") && !closed {
+                            Some(start.unwrap_or(id))
+                        } else if matches!(key, "+" | "-" | "d")
+                            || hotkeys::atom_label(key)
+                                .is_some_and(|(_, mode)| mode == reshiki::atom_text::Mode::Auto)
+                        {
+                            start
+                        } else {
+                            None
+                        };
+                        self.tab.keyboard_drawing.set_chain_start(next_start);
                     }
                 } else {
                     // Continue ordinary hover growth until the pointer moves again.

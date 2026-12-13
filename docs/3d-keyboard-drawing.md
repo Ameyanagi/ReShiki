@@ -382,10 +382,10 @@ target; only actual pointer motion or a canvas click transfers it back. Wheel
 and subsequent pointer-motion events also retain their physical canvas positions
 when delivered together, so the latest camera determines the hover point.
 
-Letters and digits reuse the existing [atom shortcuts](contextual-shortcuts.md#at-an-atom)
-and [bond shortcuts](contextual-shortcuts.md#at-a-bond). Their chemical mappings
-are not new shortcuts. On empty canvas, an atom letter creates the first atom,
-**1** creates a C–C bond, and **3 / 6 / 7** starts phenyl / a six-member / a
+The [atom shortcuts](contextual-shortcuts.md#at-an-atom)
+and [bond shortcuts](contextual-shortcuts.md#at-a-bond) apply at the hotspot.
+On empty canvas, an atom letter creates the first atom. **0**, **1** and **comma**
+each start a C–C bond. **3 / 6 / 7** starts phenyl / a six-member / a
 five-member ring. **v** attaches or fuses a three-member ring, or seeds one on
 empty canvas. **l** enters Cl at an atom or empty hotspot; at a bond it places
 the double line on the left. These contextual commands take priority over
@@ -395,8 +395,12 @@ Select or Lasso, or Escape to cancel/return to Select.
 For example, on a new blank drawing, **n → 1 → 1** creates an N–C–C chain with
 the final carbon active. Arrows navigate atom → bond → atom; **Shift+arrows**
 skip the other target kind, moving atom → atom or bond → bond. Navigation does
-not edit the drawing. **1** at an atom grows the chain and advances to its new
-endpoint; **0** adds a branch while keeping its origin active. Ring attachment
+not edit the drawing.
+
+At a chain end, **0** continues the turn and **1** extends the zigzag. Both move
+to the new carbon. If the next bond reaches the start of the keyboard sequence,
+it [closes the ring](contextual-shortcuts.md#draw-a-ring-with-the-keyboard).
+Press **comma** (`,`) to add a branch and keep its origin active. Ring attachment
 keeps the attachment hotspot. **Enter** opens the active atom's label draft,
 even after a ring operation selected several atoms.
 At a bond or empty hotspot, Enter opens Properties. To name a selected fragment
@@ -451,7 +455,8 @@ visible target; Left, Right, Up, and Down prefer connected targets.
 | Stationary pointer              | Move onto one atom, use Shift+arrow to another, then type n without moving the pointer                  | The keyboard-chosen atom changes to N; the previous hover does not steal the target                                                               |
 | Wheel after hover               | Hover an atom, then pan or Cmd/Ctrl-scroll without moving the pointer                                   | The hotspot and context row retarget the atom, bond or empty position now under the pointer                                                       |
 | Wheel after navigation or edit  | Hover an atom, choose another with an arrow or edit it, then scroll with a still pointer                | The keyboard/edit-owned target stays chosen; scrolling does not transfer it back to hover                                                         |
-| 1 / 0                           | At an atom with available valence, press 1; navigate back and press 0                                   | 1 advances to the new endpoint; 0 leaves the branch origin active                                                                                 |
+| 0 / 1 / comma                   | Try each key at the end of a three-carbon chain                                                         | 0 continues the turn, 1 extends the zigzag and comma keeps the original carbon active                                                             |
+| 000000 / 0o11 × 6               | On separate blank drawings, type six zeros or repeat 0o11 six times without moving the pointer          | Cyclohexane or 18-crown-6 closes at the starting atom. Undo opens the ring and Redo closes it again                                               |
 | v / l                           | Try v at an atom, a bond, or an empty hotspot; try l at an atom or empty hotspot, then at a double bond | v attaches/fuses/seeds a three-member ring; l enters Cl or places the double line left; neither selects a tool while its chemistry action applies |
 | Enter / Escape                  | Seed a ring with 3 and press Enter with its ring selection intact; press Escape                         | Only the active atom's label draft opens; Escape closes the draft and keyboard drawing remains on                                                 |
 | F8; Enter                       | Select several uncontracted atoms, turn keyboard drawing off, then press Enter                          | Classic Abbreviate selection opens; a fully selected existing abbreviation instead opens its label draft                                          |

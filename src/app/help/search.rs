@@ -73,8 +73,11 @@ fn key_tokens(text: &str) -> Vec<String> {
             tokens.push(rest);
         }
     }
-    // A final "/" or "+" is a key, as in ⌘/ or +; elsewhere " / " separates
-    // alternatives.
+    // A trailing separator can itself be the key. Match the written name
+    // "comma" as a key too, ahead of the prefix in "Command palette".
+    if text.ends_with(',') {
+        tokens.extend([",".into(), "comma".into()]);
+    }
     for key in ["/", "+"] {
         if text.ends_with(key) {
             tokens.push(key.into());
