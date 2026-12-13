@@ -58,6 +58,8 @@ impl App {
             Message::Host(_) | Message::SaveDownload(_) | Message::Opening => {}
             #[cfg(not(target_arch = "wasm32"))]
             Message::Orca(_) | Message::SaveAsPicked(..) => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::Analysis(action) => return Some(self.analysis_action(action)),
             Message::Cube(action) => return Some(self.cube_action(action)),
             Message::KeyboardDrawing(action) => return Some(self.keyboard_drawing_action(action)),
             Message::Optimization(action) => return Some(self.optimization_action(action)),

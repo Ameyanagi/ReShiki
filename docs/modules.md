@@ -24,6 +24,11 @@ explains how the crates and modules fit together.
 - `src/app/add_panel.rs`: Shared search for templates, chemical names and SMILES in the Add tab.
 - `src/app/agent.rs`: Answers attached agents' requests on the UI thread.
 - `src/app/agent/view.rs`: The attached agent's status-bar pill, consent banner and access list.
+- `src/app/analysis.rs`: Density analysis and imported magnetic response for the current 3D geometry.
+- `src/app/analysis/current.rs`: Imported ACID scalar and Cartesian current density for one applied field.
+- `src/app/analysis/figure.rs`: Analysis figures use the same editable shapes and text for preview and placement.
+- `src/app/analysis/figure/overlays.rs`
+- `src/app/analysis/view.rs`: Controls shared by 3D model properties and calculation results.
 - `src/app/animation.rs`: Frame-by-frame playback and reaction-coordinate readouts.
 - `src/app/animation/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
 - `src/app/arcs.rs`
@@ -1111,8 +1116,11 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/visible/runs.rs`
 - `crates/model/src/models3d/surface/volume.rs`: Imported scalar fields and the surface displayed on their molecular model.
 - `crates/model/src/models3d/surface/volume/nci.rs`: Non-covalent interaction samples from an electron density grid.
+- `crates/model/src/models3d/surface/volume/nci/promolecule.rs`: Neutral, spherically averaged Slater atoms and interfragment IGM.
 - `crates/model/src/models3d/surface/volume/samples_wire.rs`: Exact little-endian f32 samples in a bounded Base64 string.
 - `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential sampled on a lattice for a density surface.
+- `crates/model/src/models3d/surface/volume/topology.rs`: Critical points and bond paths of a nonperiodic electron density grid.
+- `crates/model/src/models3d/surface/volume/topology/interpolation.rs`: Local tensor-product Hermite interpolation of the sampled density.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
 - `crates/model/src/molecule_names/axis_markers.rs`: Private naming identity for CIP-labelled biaryl axes.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
@@ -1207,6 +1215,8 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/conformers.rs`: Cluster minimized starts by molecular symmetry and rank the reoptimized representatives.
 - `crates/optimize/src/conformers/alignment.rs`: Heavy-atom RMSD under a proper rotation using Horn's quaternion matrix.
 - `crates/optimize/src/conformers/clustering.rs`: Select diverse low-energy representatives from minimized starts with Butina clustering.
+- `crates/optimize/src/conformers/metadynamics.rs`: Independent implementation of RMSD metadynamics and torsional recombination.
+- `crates/optimize/src/conformers/metadynamics/geometry.rs`: Connectivity from the drawing and the initial 3D coordination environment.
 - `crates/optimize/src/conformers/ranking.rs`: Deduplicate optimized candidates, compute thermal populations, and save aligned geometries.
 - `crates/optimize/src/conformers/topology.rs`: Validate molecular connectivity and enumerate heavy-atom graph automorphisms.
 - `crates/optimize/src/lib.rs`: Geometry optimization and conformer ranking for any energy-and-gradient potential.

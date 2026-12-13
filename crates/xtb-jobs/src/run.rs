@@ -198,21 +198,13 @@ pub fn run_with_spin(
     Ok(outcome)
 }
 
-/// Runs `job` on an started worker `session`, opening the job's molecule. The
-/// session stays open for the caller to close or reuse.
-pub(crate) fn run_on(
+fn open_job(
     executable: &Path,
     limits: Limits,
     session: &mut Session,
-    hello: &Hello,
-    job: Job,
+    job: &Job,
     cancel: &Cancel,
-    on_event: &mut impl FnMut(Event),
-) -> Result<(Report, Option<String>), Failure> {
-    let engine = hello
-        .engine
-        .clone()
-        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+) -> Result<(Open, Option<String>), Failure> {
     let solvent = job.solvent.clone().map(|mut solvent| {
         solvent.correction = crate::method::solvent_correction(job.method.xtb_method());
         solvent
@@ -245,6 +237,54 @@ pub(crate) fn run_on(
         opened.uhf,
     );
 
+    Ok((open, spin_warning))
+}
+
+/// One open molecule and model for the entire dynamics trajectory, retaining
+/// the same valence spin, solvent, GFN-FF topology and worker error handling
+/// as an ordinary optimization.
+pub(crate) fn with_potential<T>(
+    executable: &Path,
+    job: &Job,
+    cancel: &Cancel,
+    sample: impl FnOnce(&mut dyn Potential) -> Result<T, EvalError>,
+) -> Result<(T, Option<String>), Failure> {
+    let limits = Limits::default();
+    let (mut session, _) = Session::start(executable, limits, cancel).map_err(worker_failure)?;
+    let (_, warning) = open_job(executable, limits, &mut session, job, cancel)?;
+    let mut potential = Xtb {
+        session: &mut session,
+        cancel,
+        evaluations: &mut Vec::new(),
+        failure: None,
+    };
+    let result = sample(&mut potential).map_err(|error| {
+        potential.failure.unwrap_or_else(|| match error {
+            EvalError::Cancelled => canceled(),
+            EvalError::Failed(message) => Failure::Other(message),
+            EvalError::Scf(message) => Failure::Scf(message),
+        })
+    })?;
+    let _ = session.close(cancel);
+    Ok((result, warning))
+}
+
+/// Runs `job` on an started worker `session`, opening the job's molecule. The
+/// session stays open for the caller to close or reuse.
+pub(crate) fn run_on(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    hello: &Hello,
+    job: Job,
+    cancel: &Cancel,
+    on_event: &mut impl FnMut(Event),
+) -> Result<(Report, Option<String>), Failure> {
+    let engine = hello
+        .engine
+        .clone()
+        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+    let (open, spin_warning) = open_job(executable, limits, session, &job, cancel)?;
     let mut path = Vec::new();
     let mut evaluations = Vec::new();
     let outcome = if job.optimize {

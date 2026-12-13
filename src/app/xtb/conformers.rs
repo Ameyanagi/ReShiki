@@ -2,9 +2,8 @@
 //! search and its result, the Conformers tab of the results palette (table,
 //! preview, overlay, Use this conformer, export).
 //!
-//! ETKDG makes the starts in the geometry worker and the chosen minimizer
-//! relaxes them; Butina clustering on symmetry-aware heavy-atom RMSD picks
-//! representatives, which xTB optimizes and ranks. The result is a
+//! ETKDG embeds starts from a drawing. Metadynamics samples the 3D model.
+//! Both group relaxed starts by symmetry-aware heavy-atom RMSD. The result is a
 //! `Task::Conformers` result: the lowest conformer is its frame and the
 //! ranked conformers (at most 32) its trajectory, saved as compact frames.
 use reshiki::qcdata::{self, CalcResult, XtbMethod};
@@ -29,7 +28,7 @@ mod tests;
 
 pub(super) use reshiki_xtb_jobs::conformers::KCAL_PER_HARTREE;
 pub(crate) use reshiki_xtb_jobs::conformers::{
-    Config, Diversity, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Phase,
+    Config, Diversity, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Phase, Sampler,
 };
 use reshiki_xtb_jobs::conformers::{DEFAULT_REPRESENTATIVES, DEFAULT_STARTS, DEFAULT_WINDOW_KCAL};
 #[cfg(test)]
@@ -38,6 +37,7 @@ use reshiki_xtb_jobs::conformers::{MAX_ATOMS, MAX_GFN2_START_ATOMS};
 /// The card's Conformers fields as typed.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
+    pub sampler: Sampler,
     pub starts: String,
     pub minimizer: Minimizer,
     pub diversity: Diversity,
@@ -53,6 +53,7 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            sampler: Sampler::default(),
             starts: DEFAULT_STARTS.to_string(),
             minimizer: Minimizer::default(),
             // Fine (0.5 Å) keeps n-butane's anti and gauche conformers apart
@@ -67,26 +68,42 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(super) fn fixed_method(&self) -> Option<XtbMethod> {
+        match self.sampler {
+            Sampler::Etkdg => self.minimizer.xtb(),
+            Sampler::Metadynamics => None,
+        }
+    }
+
     /// The search these fields describe, with hydrogens counted when known.
-    pub(crate) fn config(&self, atoms: Option<usize>) -> Result<Config, String> {
+    pub(crate) fn config(&self, model: Option<(XtbMethod, usize)>) -> Result<Config, String> {
+        let embed = self.sampler == Sampler::Etkdg;
+        let rerank = embed && self.minimizer.xtb().is_none();
         let mut config = Config::new(
             self.starts.trim().parse().unwrap_or_default(),
-            self.minimizer,
+            if embed {
+                self.minimizer
+            } else {
+                Minimizer::default()
+            },
             self.diversity,
             self.window.trim().parse().unwrap_or_default(),
-            if self.minimizer.xtb().is_some() {
-                MAX_REPRESENTATIVES
-            } else {
+            if rerank {
                 self.representatives.trim().parse().unwrap_or_default()
+            } else {
+                MAX_REPRESENTATIVES
             },
-            if self.three { 3 } else { 1 },
+            if rerank && self.three { 3 } else { 1 },
         )?;
-        config.invert_undefined_stereo = self.invert_undefined_stereo;
-        if let Some(count) = atoms {
-            config.check_atoms(count).map_err(|failure| match failure {
-                super::state::Failure::Other(message) => format!("{message}."),
-                failure => failure.to_string(),
-            })?;
+        config.sampler = self.sampler;
+        config.invert_undefined_stereo = embed && self.invert_undefined_stereo;
+        if let Some((method, count)) = model {
+            config
+                .check_method_atoms(method, count)
+                .map_err(|failure| match failure {
+                    super::state::Failure::Other(message) => format!("{message}."),
+                    failure => failure.to_string(),
+                })?;
         }
         Ok(config)
     }
@@ -107,11 +124,23 @@ impl Live {
     pub(crate) fn line(&self, seconds: f64) -> String {
         let starts = self.config.starts;
         let field = self.config.minimizer.label();
+        let dynamics = self.config.sampler == Sampler::Metadynamics;
         let text = match self.phase {
             Phase::Reranking { done, total } if self.stopping => {
                 format!("Stopping · {done} of {total} finished")
             }
             _ if self.stopping => "Stopping".into(),
+            Phase::Starts if dynamics => format!("Starting metadynamics · {}", self.method.label()),
+            Phase::Exploring { done, total } => {
+                format!(
+                    "Metadynamics · {} · {done}/{total} starts",
+                    self.method.label()
+                )
+            }
+            Phase::Minimizing { done, total } if dynamics => {
+                format!("Minimizing · {} {done}/{total}", self.method.label())
+            }
+            Phase::Clustering if dynamics => "Clustering minimized starts".into(),
             Phase::Starts => format!("Embedding {starts} starts · {field}"),
             Phase::Sampled { done, total } => {
                 format!("Embedding {total} · minimizing {done}/{total} ({field})")
@@ -133,6 +162,11 @@ impl Live {
         let part = |done: usize, total: usize| done as f32 / total.max(1) as f32;
         match self.phase {
             Phase::Starts => None,
+            Phase::Exploring { done, total } => Some(0.5 * part(done, total)),
+            Phase::Minimizing { done, total } if self.config.sampler == Sampler::Metadynamics => {
+                Some(0.5 + 0.45 * part(done, total))
+            }
+            Phase::Clustering if self.config.sampler == Sampler::Metadynamics => Some(0.95),
             Phase::Sampled { done, total } | Phase::Minimizing { done, total } => {
                 Some(0.5 * part(done, total))
             }
@@ -159,7 +193,7 @@ pub(crate) fn effective(
 ) -> super::state::Settings {
     let mut settings = settings.clone();
     if settings.task == super::CalcTask::Conformers {
-        settings.method = search.minimizer.effective_method(settings.method);
+        settings.method = search.fixed_method().unwrap_or(settings.method);
     }
     settings
 }
@@ -172,7 +206,7 @@ pub(crate) fn recalculation(
 ) -> Result<Config, String> {
     let search = search.config(None)?;
     use reshiki_xtb_jobs::method;
-    let selected = search.minimizer.effective_method(config.method);
+    let selected = search.effective_method(config.method);
     if !method::accepts_spin(selected, config.unpaired) {
         return Err(super::state::CLOSED_SHELL.into());
     }
@@ -233,6 +267,7 @@ pub(crate) fn previewing(result: &CalcResult, index: usize, count: usize, overla
 /// The card fields and the Conformers tab's choices.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
+    Sampler(Sampler),
     Starts(String),
     Minimizer(Minimizer),
     Diversity(Diversity),

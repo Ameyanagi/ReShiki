@@ -13,6 +13,8 @@ pub struct Topology {
     heavy_atoms: Vec<usize>,
     adjacency: Vec<Vec<usize>>,
     colors: Vec<usize>,
+    // Opposite donor pairs constrain symmetry without introducing fictitious bonds.
+    opposite: Vec<Vec<usize>>,
 }
 
 impl Topology {
@@ -129,7 +131,24 @@ impl Topology {
             heavy_atoms,
             adjacency,
             colors,
+            opposite: Vec::new(),
         })
+    }
+
+    pub(super) fn preserve_axes(&mut self, axes: &[[usize; 3]]) {
+        if axes.is_empty() {
+            return;
+        }
+        self.opposite = vec![vec![]; self.heavy_atoms.len()];
+        for &[a, _, b] in axes {
+            if let (Ok(u), Ok(v)) = (
+                self.heavy_atoms.binary_search(&a),
+                self.heavy_atoms.binary_search(&b),
+            ) {
+                self.opposite[u].push(v);
+                self.opposite[v].push(u);
+            }
+        }
     }
 
     /// Original atom indices of all non-hydrogen atoms, in ascending order.
@@ -334,6 +353,16 @@ impl AutomorphismSearch<'_> {
     }
 
     fn preserves_adjacency(&self, source: usize, target: usize) -> bool {
+        let opposite = &self.topology.opposite;
+        if !opposite.is_empty()
+            && (opposite[source].len() != opposite[target].len()
+                || opposite[source].iter().any(|&neighbor| {
+                    let image = self.mapping[neighbor];
+                    image != usize::MAX && !opposite[target].contains(&image)
+                }))
+        {
+            return false;
+        }
         // Check both directions so an extra edge to an assigned target is rejected.
         self.topology.adjacency[source].iter().all(|&neighbor| {
             let image = self.mapping[neighbor];

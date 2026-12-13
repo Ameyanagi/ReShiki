@@ -1,0 +1,36 @@
+---
+title: Interactions and topology
+description: Inspect contacts, density critical points and externally calculated currents, then place an editable figure.
+---
+
+In the desktop app, select a 3D model and open **Interactions & topology** in **Properties**. To use a calculation’s occupied orbitals, open **Predict → Results → Summary** for the matching geometry instead. Use a single, nonperiodic structure.
+
+## Choose a density
+
+- **Promolecular estimate** uses a sum of neutral atoms. It is useful for a first look at contacts. It ignores charge redistribution, spin and bonding. Treat it with particular care near metals and ions.
+- **Occupied orbitals** uses the basis and occupations stored with the result. A valence-only calculation omits the core density. For a hybrid ML potential and xTB calculation, the orbitals come from xTB.
+- **Grid** uses an imported electron-density cube in electrons per bohr³. Open the cube as a model first. Check that the grid describes the density you intend to analyze.
+
+For a computed grid, start at **0.125 Å**. Repeat at **0.08 Å** to check a weak contact or a critical point. For imported grids, generate a finer cube in the source program. Coarse sampling can shift, hide or create apparent critical points. Laplacians are especially sensitive.
+
+## Inspect contacts
+
+1. Choose **Non-covalent contacts · RDG** and select **Find contacts**. The surface shows a reduced density gradient of 0.5 in regions with density up to 0.05 atomic units.
+2. Switch to **2D plot** to see samples against signed density, sign(λ₂)ρ. Blue marks negative values, green is near zero and red marks positive values. The plot bins samples for legibility. The colours alone cannot establish a bond or measure an interaction energy.
+3. For two or more separate molecules, choose **Fragment contacts · IGM** and **Find fragment contacts**. This view estimates cancellation between fragment density gradients at δg = 0.005 atomic units. It always uses neutral atoms. ReShiki groups nearby atoms by distance, so a coordinated ligand may belong to the same fragment as the metal. The componentwise estimate depends on the orientation of the input coordinates.
+
+## Inspect critical points
+
+Choose **Critical points · QTAIM** and **Find critical points**. Select a bond, ring or cage point in the table to highlight its location and see its coordinates in Å. The table gives density in electrons per bohr³ and its Laplacian in electrons per bohr⁵. A bond path traces the density gradient toward two maxima when both endpoints resolve. Check the density source and convergence with grid spacing before interpreting a path.
+
+## Import a current or ACID surface
+
+Use **Ring currents · ACID** with an external magnetic response calculation. **Save GIAO input…** prepares a Gaussian starter file. Configure the response matrix output your analysis program requires before running it. A ground-state density or a list of shielding values is insufficient.
+
+1. Set **Field** to the positive Cartesian axis used in the external analysis. Changing this label cannot recompute the vectors.
+2. Choose **Import current grids…**. Select a nonnegative scalar file named <code>ACID.cube</code>, the three signed Cartesian components <code>Jx.cube</code>, <code>Jy.cube</code> and <code>Jz.cube</code> together, or all four files. Use the same geometry, atom order, origin and voxel axes.
+3. Adjust **ACID iso** for the units of the scalar grid. Arrows show the direction of selected local peaks. A dot points toward you and a cross points away. Arrow length does not measure current strength.
+
+## Keep a figure
+
+Use **Left**, **Right**, **Up** and **Down** to turn the preview. **Place figure** adds the current projection or plot as a group. Ungroup it to edit the individual shapes and labels. **Save SVG…** exports the preview directly. Keep the original calculation or cube files to reproduce the analysis.

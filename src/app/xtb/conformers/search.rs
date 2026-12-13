@@ -23,6 +23,7 @@ impl App {
     pub(in crate::app::xtb) fn xtb_conformers(&mut self, action: Action) -> Task<Message> {
         let settings = &mut self.xtb.conformers;
         match action {
+            Action::Sampler(sampler) => settings.sampler = sampler,
             Action::Starts(text) => settings.starts = text,
             Action::Minimizer(minimizer) => settings.minimizer = minimizer,
             Action::Diversity(diversity) => settings.diversity = diversity,
@@ -197,17 +198,12 @@ impl App {
         &mut self,
         launch: reshiki::science::Launch,
     ) -> Task<Message> {
-        let count = launch.frame.numbers.len();
         let Some(run) = self.tab.xtb.run.as_ref() else {
             return Task::none();
         };
         let Some(live) = run.search.as_ref() else {
             return Task::none();
         };
-        if let Err(failure) = live.config.check_atoms(count) {
-            self.xtb_fail(failure);
-            return Task::none();
-        }
         let mlip = (run.config.method == reshiki::qcdata::XtbMethod::Mlip)
             .then(|| {
                 self.appearance.mlip.to_worker_open(
@@ -222,14 +218,23 @@ impl App {
             ));
             return Task::none();
         }
-        let mut search = match search_for(
-            &self.tab.doc,
-            &run.atoms,
-            &launch,
-            &live.config,
-            &run.config,
-            mlip,
-        ) {
+        // A staged coordination model supplies the launch frame's atom links
+        // and hydrogen parents, but belongs in the drawing only on success.
+        let mut staged;
+        let doc = if let Some(model) = &run.generated {
+            staged = self.tab.doc.clone();
+            if !model.apply(&mut staged) {
+                self.xtb_fail(state::Failure::Other(
+                    science::ScienceError::StaleModel.to_string(),
+                ));
+                return Task::none();
+            }
+            &staged
+        } else {
+            &self.tab.doc
+        };
+        let mut search = match search_for(doc, &run.atoms, &launch, &live.config, &run.config, mlip)
+        {
             Ok(search) => search,
             Err(failure) => {
                 self.xtb_fail(failure);
@@ -331,7 +336,10 @@ pub(super) fn search_for(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn pending(run: &crate::app::xtb::Run, found: &super::Found) -> Result<Pending, state::Failure> {
+fn pending(
+    run: &mut crate::app::xtb::Run,
+    found: &super::Found,
+) -> Result<Pending, state::Failure> {
     let launch = run
         .launch
         .as_ref()
@@ -342,6 +350,8 @@ fn pending(run: &crate::app::xtb::Run, found: &super::Found) -> Result<Pending, 
         .ok_or_else(|| state::Failure::Other("not a conformer search".into()))?;
     let mut pending = pending_for(launch, &run.config, &live.config, run.keep_full, found)?;
     pending.notes.extend(run.model_notes.iter().cloned());
+    pending.source_epoch = run.generated.is_some().then_some(run.revision.0);
+    pending.generated = run.generated.take();
     Ok(pending)
 }
 

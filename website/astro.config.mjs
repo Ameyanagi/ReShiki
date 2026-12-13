@@ -9,6 +9,7 @@ const calculationPages = [
   { label: "OrbMol and Orb-v3", slug: "guide/calculation-mlip" },
   { label: "Frequencies", slug: "guide/calculation-frequencies" },
   { label: "Orbitals", slug: "guide/calculation-orbitals" },
+  { label: "Interactions and topology", slug: "guide/calculation-analysis" },
   { label: "Conformer search", slug: "guide/calculation-conformers" },
   { label: "Transition states", slug: "guide/calculation-transition-states" },
   { label: "Gaussian, ORCA and GAMESS files", slug: "guide/calculation-files" },

@@ -416,6 +416,21 @@ fn methods_text_cites_embedding_minimization_and_clustering_for_conformers() {
 }
 
 #[test]
+fn methods_text_distinguishes_metadynamics_from_embedding() {
+    let mut result = optimized(false);
+    result.task = Task::Conformers;
+    result.provenance.method =
+        Some("GFN2-xTB metadynamics 12 starts · Butina 0.5 Å · optimizer TRIC".into());
+    let text = methods_text(&result, &frame(&END));
+    assert!(text.contains(
+        "RMSD-biased metadynamics [Grimme2019Metadynamics; Pracht2020Exploration; Pracht2024CREST]"
+    ));
+    assert!(text.contains("Conformer starts were optimized with GFN2-xTB"));
+    assert!(text.contains("clustered by heavy-atom RMSD [Butina1999Clustering]"));
+    assert!(!text.contains("ETKDG") && !text.contains("MMFF"));
+}
+
+#[test]
 fn methods_text_uses_the_effective_uff_minimizer_and_xtb_optimization_stage() {
     let mut result = optimized(false);
     result.task = Task::Conformers;

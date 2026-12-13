@@ -25,14 +25,20 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         .as_deref()
         .and_then(|method| method.split_once(" ETKDG "))
         .map(|(field, _)| field);
-    let xtb_starts = matches!(start_minimizer, Some("GFN-FF" | "GFN2-xTB"));
+    let metadynamics = provenance
+        .method
+        .as_deref()
+        .is_some_and(|method| method.contains(" metadynamics "));
+    let xtb_starts = metadynamics || matches!(start_minimizer, Some("GFN-FF" | "GFN2-xTB"));
     let field = match start_minimizer {
         Some("MMFF94s") => Some(("MMFF94s", "Halgren1999MMFF94s")),
         Some("MMFF94") => Some(("MMFF94", "Halgren1996MMFF")),
         Some("UFF") => Some(("UFF", "Rappe1992UFF")),
         _ => None,
     };
-    if result.task == Task::Conformers {
+    if result.task == Task::Conformers && metadynamics {
+        text.push_str("Conformers were sampled from a 3D model by RMSD-biased metadynamics [Grimme2019Metadynamics; Pracht2020Exploration; Pracht2024CREST]. ");
+    } else if result.task == Task::Conformers {
         text.push_str("Conformers were generated with ETKDG [Riniker2015ETKDG; Wang2020ETKDGv3]");
         if let Some((field, citation)) = field {
             text.push_str(&format!(

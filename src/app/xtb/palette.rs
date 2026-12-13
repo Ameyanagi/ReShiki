@@ -1862,7 +1862,13 @@ impl App {
             return Task::none();
         };
         config.fixed.retain(|id| self.tab.doc.atom(*id).is_some());
-        let atoms = reshiki::molecule_names::component(&self.tab.doc, first);
+        let atoms = if config.task == super::CalcTask::Conformers
+            && self.xtb.conformers.sampler == super::conformers::Sampler::Metadynamics
+        {
+            reshiki::models3d::selected_molecule(&self.tab.doc, &[first]).unwrap_or_default()
+        } else {
+            reshiki::molecule_names::component(&self.tab.doc, first)
+        };
         // A search runs again with the card's Conformers fields.
         let search = match config.task {
             super::CalcTask::Conformers => {

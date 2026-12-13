@@ -6,9 +6,116 @@
 //! Uses ReShiki's existing lattice and Jacobi solver. No external program
 //! source, fitted atomic densities or reference output is used.
 
-use super::{Field, Kind};
+mod promolecule;
+
+pub use promolecule::{fragments, igm, promolecular};
+
+use super::{Field, FieldData, Kind, Lattice};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use crate::models3d::ellipsoids::eigen;
-use reshiki_qcdata::ANGSTROM_PER_BOHR;
+use reshiki_qcdata::{ANGSTROM_PER_BOHR, Frame, Orbitals, esp::worker_count};
+
+/// Sites outside the density cutoff, in vacuum or at the lattice boundary.
+/// Keep these well above any RDG isosurface and exclude them from scatter plots.
+pub const MASKED_RDG: f32 = 100.;
+const GRID_ERROR: &str = "The interaction grid is too large or invalid. Try a larger spacing.";
+
+fn check_cancel(canceled: &AtomicBool) -> Result<(), &'static str> {
+    if canceled.load(Ordering::Relaxed) {
+        Err("Interaction analysis canceled")
+    } else {
+        Ok(())
+    }
+}
+
+/// Only explicit core counts establish a valence-only result. Some imports
+/// omit this metadata, so the generic label makes no all-electron claim.
+pub fn wavefunction_label(orbitals: &Orbitals) -> &'static str {
+    if orbitals.core_electrons.iter().any(|&n| n > 0) {
+        "Wavefunction density (valence only)"
+    } else {
+        "Wavefunction density"
+    }
+}
+
+/// Spin-summed density in electrons/bohr³ on a lattice spaced by `step` Å.
+/// This includes only the electrons represented by the occupied orbitals.
+pub fn wavefunction(
+    frame: &Frame,
+    orbitals: &Orbitals,
+    step: f32,
+    canceled: &AtomicBool,
+) -> Result<Field, String> {
+    let workers = worker_count(usize::MAX).saturating_sub(1).max(1);
+    // Use a dilute contour to size the box, retaining the density tails for NCI.
+    let (lattice, values) = super::super::density_volume(
+        frame,
+        orbitals,
+        1e-5,
+        step,
+        super::MAX_VALUES / 2,
+        workers,
+        canceled,
+    )?
+    .ok_or(GRID_ERROR)?;
+    Ok(FieldData {
+        label: wavefunction_label(orbitals).into(),
+        kind: Kind::Density,
+        lattice,
+        values,
+    }
+    .try_into()?)
+}
+
+/// Paired RDG and sign(λ₂)ρ fields, in the same order and on the same
+/// lattice as the density. The upper cutoff is in electrons/bohr³.
+pub fn rdg(density: &Field, cutoff: f32, canceled: &AtomicBool) -> Result<[Arc<Field>; 2], String> {
+    if !cutoff.is_finite() || cutoff <= 0. {
+        return Err("The NCI density cutoff must be finite and positive".into());
+    }
+    check_cancel(canceled)?;
+    let data = density.data();
+    let mut gradient = vec![MASKED_RDG; data.values.len()];
+    let mut signed = vec![0.; data.values.len()];
+    for sample in samples(density)? {
+        check_cancel(canceled)?;
+        if data.values[sample.index] <= cutoff {
+            gradient[sample.index] = sample.rdg as f32;
+            signed[sample.index] = sample.signed_density as f32;
+        }
+    }
+    pair(
+        data.lattice,
+        format!("RDG · {}", data.label),
+        gradient,
+        signed,
+    )
+}
+
+fn pair(
+    lattice: Lattice,
+    label: String,
+    gradient: Vec<f32>,
+    signed: Vec<f32>,
+) -> Result<[Arc<Field>; 2], String> {
+    let field = |kind, label, values| {
+        Field::try_from(FieldData {
+            kind,
+            label,
+            lattice,
+            values,
+        })
+        .map(Arc::new)
+    };
+    Ok([
+        field(Kind::Gradient, label, gradient)?,
+        field(Kind::Scalar, "sign(λ₂)ρ".into(), signed)?,
+    ])
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Sample {
@@ -79,71 +186,4 @@ pub fn samples(field: &Field) -> Result<impl Iterator<Item = Sample> + '_, &'sta
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::{FieldData, Lattice};
-    use super::*;
-
-    // Analytic quadratics on a skew grid. Coordinates and coefficients
-    // are chosen here so every sampled density is exactly representable.
-    fn field(f: impl Fn([f64; 3]) -> f64) -> Field {
-        let lattice = Lattice {
-            size: [3; 3],
-            origin: [-1.5, -1., -2.],
-            axes: [[1., 0., 0.], [0.5, 1., 0.], [0., 0., 2.]],
-        };
-        let values = (0..27)
-            .map(|i| {
-                let p = [i % 3, i / 3 % 3, i / 9].map(f64::from);
-                f(lattice.point(p)) as f32
-            })
-            .collect();
-        FieldData {
-            label: "Synthetic".into(),
-            kind: Kind::Density,
-            lattice,
-            values,
-        }
-        .try_into()
-        .unwrap()
-    }
-
-    #[test]
-    fn skew_axes_and_mixed_curvature() {
-        for sign in [-1., 1.] {
-            // xy block has eigenvalues -1 and 3, zz is -2, before sign.
-            // Dropping the xy derivative reverses the middle sign.
-            let grid = field(|[x, y, z]| {
-                32. + 3. * x + 4. * y + sign * (x * x / 2. + y * y / 2. + 2. * x * y - z * z)
-            });
-            let points: Vec<_> = samples(&grid).unwrap().collect();
-            assert_eq!(points.len(), 1);
-            let point = points[0];
-            assert_eq!(point.index, 13);
-            assert_eq!(point.signed_density, -sign * 32.);
-            let expected = 5. * ANGSTROM_PER_BOHR
-                / (2. * (3. * std::f64::consts::PI.powi(2) * 32_f64.powi(4)).cbrt());
-            assert!((point.rdg - expected).abs() < 1e-14);
-        }
-    }
-
-    #[test]
-    fn two_overlapping_gaussians_have_an_attractive_saddle() {
-        let pair = field(|[x, y, z]| {
-            [-1.5, 1.5]
-                .into_iter()
-                .map(|a| (-((x - a).powi(2) + y * y + z * z)).exp())
-                .sum()
-        });
-        let saddle = samples(&pair).unwrap().next().unwrap();
-        assert_eq!(saddle.rdg, 0.);
-        assert!((saddle.signed_density + 2. * (-2.25_f64).exp()).abs() < 1e-7);
-    }
-
-    #[test]
-    fn vacuum_is_not_a_stationary_point() {
-        assert_eq!(samples(&field(|_| 0.)).unwrap().count(), 0);
-        let flat = samples(&field(|_| 0.01)).unwrap().next().unwrap();
-        assert_eq!((flat.rdg, flat.signed_density), (0., 0.));
-        assert!(samples(&field(|_| -1.)).is_err());
-    }
-}
+mod tests;

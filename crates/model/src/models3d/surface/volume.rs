@@ -5,6 +5,7 @@
 
 pub mod nci;
 mod surface_esp;
+pub mod topology;
 pub use surface_esp::{crop_density, surface_esp};
 
 use super::{Look, Snapshot, draw, mesh};
@@ -283,6 +284,22 @@ impl Field {
         }
     }
 
+    fn at_vertices(&self, mesh: &mesh::Mesh) -> Result<Vec<f32>, String> {
+        let grid = self.data.lattice;
+        let (_, inverse) = grid
+            .interchange()
+            .ok_or("The colour grid axes are degenerate")?;
+        Ok(mesh
+            .positions
+            .iter()
+            .map(|point| {
+                let offset: [f64; 3] =
+                    std::array::from_fn(|i| f64::from(point[i]) - grid.origin[i]);
+                self.sample(inverse.map(|row| (0..3).map(|i| row[i] * offset[i]).sum()))
+            })
+            .collect())
+    }
+
     /// Trilinear interpolation in grid coordinates. Roundoff at the outer
     /// faces is clamped to the first or last sample.
     fn sample(&self, point: [f64; 3]) -> f32 {
@@ -517,12 +534,18 @@ impl Volume {
     pub fn matches(&self, points: &[(&str, [f32; 3])]) -> bool {
         #[cfg(any(test, feature = "canvas-metrics"))]
         MATCHES.set(MATCHES.get() + 1);
-        points.len() == self.geometry.numbers.len()
-            && points.len() == self.geometry.positions_angstrom.len()
+        Self::frame_matches(&self.geometry, points)
+    }
+
+    /// Match the ordered atomic identities and coordinates at the precision
+    /// of a model stored in the drawing.
+    pub fn frame_matches(frame: &Frame, points: &[(&str, [f32; 3])]) -> bool {
+        points.len() == frame.numbers.len()
+            && points.len() == frame.positions_angstrom.len()
             && points
                 .iter()
-                .zip(&self.geometry.numbers)
-                .zip(&self.geometry.positions_angstrom)
+                .zip(&frame.numbers)
+                .zip(&frame.positions_angstrom)
                 .all(|((point, &number), pos)| {
                     number
                         .checked_sub(1)
@@ -781,7 +804,32 @@ impl Build {
         )
     }
 
-    pub fn meshes(self, atoms: usize) -> Result<Arc<[mesh::Mesh; 2]>, String> {
+    // The desktop analysis figures use a single mesh. Sample the colour
+    // field after simplification, just as for a rotating volume.
+    pub fn analysis_mesh(
+        field: Arc<Field>,
+        iso: f32,
+        color: Option<Arc<Field>>,
+    ) -> Result<mesh::Mesh, String> {
+        let build = Self {
+            field,
+            iso,
+            esp: color,
+        };
+        let mut surface = mesh::simplify(&build.extract()?, 1800);
+        if surface.triangles.is_empty() {
+            return Err("No surface at this level. Try another isovalue or a finer grid.".into());
+        }
+        if let Some(color) = build.esp {
+            surface.esp = Some(mesh::EspSamples {
+                values: color.at_vertices(&surface)?,
+                limit: 0.05,
+            });
+        }
+        Ok(surface)
+    }
+
+    fn extract(&self) -> Result<mesh::Mesh, String> {
         if !self.iso.is_finite() || self.iso <= 0. {
             return Err("The cube isovalue must be finite and positive".into());
         }
@@ -825,25 +873,18 @@ impl Build {
                 triangle.swap(1, 2);
             }
         }
+        Ok(mesh)
+    }
+
+    pub fn meshes(self, atoms: usize) -> Result<Arc<[mesh::Mesh; 2]>, String> {
+        let mesh = self.extract()?;
         let normal = mesh::simplify(&mesh, draw::DETAIL[0]);
         let turning = mesh::simplify(&normal, draw::turning_detail(atoms));
         let mut meshes = [normal, turning];
         if let Some(esp) = self.esp {
-            let grid = esp.data.lattice;
-            let (_, inverse) = grid
-                .interchange()
-                .ok_or("The ESP cube axes are degenerate")?;
             let mut limit = None;
             for mesh in &mut meshes {
-                let values: Vec<_> = mesh
-                    .positions
-                    .iter()
-                    .map(|point| {
-                        let offset: [f64; 3] =
-                            std::array::from_fn(|i| f64::from(point[i]) - grid.origin[i]);
-                        esp.sample(inverse.map(|row| (0..3).map(|i| row[i] * offset[i]).sum()))
-                    })
-                    .collect();
+                let values = esp.at_vertices(mesh)?;
                 let limit = *limit.get_or_insert_with(|| {
                     let peak = values.iter().map(|v| v.abs()).fold(0., f32::max);
                     if peak > 0. { peak } else { 0.001 }

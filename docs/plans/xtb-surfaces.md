@@ -860,36 +860,83 @@ band never becomes a profile.
 `RESHIKI_DEV_ORBITAL_SURFACE` is gone from `main`, so no user path reaches
 the analytic demo. Tests keep `surface::demo_on_this_thread`.
 
-## Non-covalent interactions (NCI) — first implementation
+## Non-covalent interactions (NCI) and the independent gradient model (IGM)
 
-The clean-room Rust implementation in `models3d/surface/volume/nci.rs`
-uses equation 1 and the signed-density definition accompanying figure 2 in
+The model library in `models3d/surface/volume/nci.rs` and `nci/` produces
+two aligned fields for a surface or scatter plot. The first holds the
+dimensionless reduced density gradient (RDG) or interfragment δg in
+electrons/bohr⁴. The second holds sign(λ₂)ρ in electrons/bohr³. The
+clean-room Rust code is licensed under MIT OR Apache-2.0. The derivations
+use the papers cited below, ReShiki's grid and orbital code, and standard
+calculus. The tests use original analytic fields and idealized geometries.
+They require no external program, fitted density tables or output fixtures.
+
+### Density sources and interpretation
+
+- **Density grid.** Supply nonnegative ρ in electrons/bohr³ and voxel
+  vectors in ångströms. The source determines which electrons are present.
+- **Wavefunction.** ReShiki sums occupation times squared orbital amplitude
+  over the stored Gaussian orbitals, including both spin channels. The basis,
+  occupations and every occupied coefficient row are required. A positive
+  excluded-core count in the orbital metadata, as supplied by xTB for
+  atoms with frozen cores, gives the label **Wavefunction density (valence
+  only)**. The calculation adds no model core density. Some imports omit
+  core metadata, so **Wavefunction density** alone does not establish an
+  all-electron calculation.
+- **Promolecular approximation.** ReShiki superposes neutral spherical atoms
+  from H through Rn using [Slater's shielding rules (1930)](https://doi.org/10.1103/PhysRev.36.57).
+  Each shell has density proportional to `r^(2n*−2) exp(−2ζr)`, normalized
+  to its electron count. Here `ζ = (Z − shielding)/n*` in atomic units.
+  Simple Aufbau filling omits exceptional configurations. Molecular charge,
+  spin, polarization and electron transfer do not change the atoms. Treat
+  results as qualitative, especially for ions and transition metals.
+
+### Methods and limits
+
+RDG follows equation 1 and the signed density accompanying figure 2 in
 [Contreras-García et al. (2011)](https://pmc.ncbi.nlm.nih.gov/articles/PMC3080048/).
-It is licensed under MIT OR Apache-2.0. The derivation uses the paper,
-central differences and ReShiki's existing linear algebra. The tests use
-original analytic fields. No external program source, parameter files,
-output fixtures or xTB runtime are needed.
+The sampler uses central differences, converts the gradient to atomic units
+and masks vacuum, boundary voxels and densities above the selected cutoff.
+A change of basis preserves the counts of positive and negative Hessian
+eigenvalues. This lets the Jacobi solver classify the middle eigenvalue
+in grid coordinates even for skew axes. Its magnitude in those coordinates
+cannot be used for topology measurements.
 
-**Available in the model library.** Given an electron density in electrons
-per cubic bohr, the sampler returns the reduced density gradient and
-signed density at interior voxels of positive density. The voxel vectors
-are in ångströms. The gradient is converted to atomic units before computing
-the dimensionless ratio. Only the sign of the middle curvature is needed,
-so the Hessian can be classified in grid coordinates. Its eigenvalue
-magnitudes in those coordinates must not be used for topology measurements.
-A coarse grid can shift or erase a weak feature.
+IGM uses analytic derivatives of the promolecular shells. Sum the atomic
+gradients within each fragment before taking absolute values. For each
+Cartesian component, sum the absolute derivatives across fragments.
+Subtract the norm of the total density gradient from the norm of that
+three-component vector, following equations 4–5 in
+[Lefebvre et al. (2023)](https://doi.org/10.1002/jcc.27123). This
+componentwise convention can depend on the orientation of the input
+coordinates. The coloring uses the same grid Hessian as RDG. Automatic
+fragments use connected components of covalent-radius contacts with
+ReShiki's 0.45 Å tolerance. They ignore periodic images and can merge
+close contacts. The library also accepts explicit fragment IDs.
 
-**Next review.** Compare a water dimer with the fragments pulled apart
-and repeat at half the grid spacing. Record the source, spacing, cutoffs
-and color limits alongside the two figures. Compare an offline estimate
-against an imported wavefunction only after independently sourced atomic
-densities are available. Keep both modes explicitly labeled.
+### Water dimer check
 
-**Proposed Inspector workflow.** Select a 3D structure, open Surfaces,
-choose Non-covalent interactions, then choose the density source. Show
-the preview and signed-density legend first. Keep the density cutoff
-and gradient isovalue in the controls below. Offer separate placement
-actions for the surface and the scatter plot. This UI is pending.
+Run `cargo test -p reshiki-model --lib models3d::surface::volume::nci -- --nocapture`.
+The water dimer test places a donor O–H bond along +x and translates
+the acceptor along that axis. The table reports the lowest attractive
+RDG within 0.5 Å of the axis, between 1.4 Å from the donor oxygen and
+0.8 Å short of the acceptor oxygen, with 0.001 < ρ ≤ 0.05 electrons/bohr³.
+The peak interfragment δg covers the entire promolecular grid.
+
+| O···O (Å) | Step (Å) | Minimum RDG | Peak δg (electrons/bohr⁴) |
+| --------: | -------: | ----------: | ------------------------: |
+|      2.94 |    0.250 |      0.1325 |                  0.056834 |
+|      2.94 |    0.125 |      0.0304 |                  0.056834 |
+|      6.00 |    0.250 |      1.0641 |                  0.000033 |
+|      6.00 |    0.125 |      0.9936 |                  0.000034 |
+
+The close pair has sign(λ₂)ρ = −0.02367 electrons/bohr³ at the minimum
+on both grids. Only the close pair reaches the example contact thresholds
+of RDG below 0.5 and δg above 0.005 electrons/bohr⁴. Refinement changes
+the RDG minimum substantially. Check weak features at finer spacing.
+This numerical test covers the neutral-atom approximation. A separate
+synthetic Gaussian test checks the wavefunction electron count and the
+excluded-core label.
 
 ## Review outcomes
 

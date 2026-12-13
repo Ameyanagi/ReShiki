@@ -1,0 +1,256 @@
+//! Connectivity from the drawing and the initial 3D coordination environment.
+
+use super::*;
+
+pub(super) struct Screen {
+    pairs: Vec<(usize, usize, f64, f64)>,
+    handedness: Vec<([usize; 4], f64)>,
+    max_gap: f64,
+    pub(super) opposite: Vec<[usize; 3]>,
+    pub(super) rotors: Vec<Rotor>,
+}
+
+impl Screen {
+    pub(super) fn new(
+        numbers: &[u8],
+        bonds: &[(usize, usize, u8)],
+        seed: &[Vector],
+        mut edges: Vec<[usize; 2]>,
+    ) -> Result<(Self, Vec<[usize; 2]>), Error> {
+        let metal = |i: usize| is_metal_atomic_number(numbers[i].into());
+        let mut graph = vec![vec![]; numbers.len()];
+        for &[a, b] in &edges {
+            graph[a].push(b);
+            graph[b].push(a);
+        }
+        let mut pairs = Vec::new();
+        for a in 0..seed.len() {
+            for b in a + 1..seed.len() {
+                let distance = length(subtract(seed[a], seed[b]));
+                let radius =
+                    (covalent_radius(numbers[a]) + covalent_radius(numbers[b])) * ANGSTROM_PER_BOHR;
+                let coordination = metal(a) || metal(b);
+                if distance < 0.45 * radius {
+                    return Err(Error::Invalid(format!(
+                        "Atoms {} and {} overlap in the 3D model",
+                        a + 1,
+                        b + 1
+                    )));
+                }
+                // Missing H parents are common in staged metal complexes. Allow
+                // a hydride to have two metal contacts. Keep all η-bound contacts.
+                let cutoff = if coordination { 1.25 } else { 1.15 };
+                if !graph[a].contains(&b) && distance <= cutoff * radius {
+                    graph[a].push(b);
+                    graph[b].push(a);
+                    edges.push([a, b]);
+                }
+                let (min, max) = if graph[a].contains(&b) {
+                    (0.60 * distance.min(radius), 1.30 * distance.max(radius))
+                } else {
+                    // Reject incipient new bonds and steric overlaps, allowing
+                    // a short contact already present in the supplied model.
+                    ((1.05 * radius).min(0.90 * distance), f64::INFINITY)
+                };
+                pairs.push((a, b, min * min, max * max));
+            }
+        }
+        let mut handedness = vec![];
+        let mut record_handedness = |atoms| {
+            let sign = volume(seed, atoms);
+            if sign.abs() > 0.1 {
+                handedness.push((atoms, sign));
+            }
+        };
+        let mut opposite = vec![];
+        for (i, adjacent) in graph.iter().enumerate() {
+            if metal(i) && matches!(adjacent.len(), 4..=6) {
+                // Identify opposite pairs at clearly resolved centres. A site
+                // exchange can preserve every metal–donor distance.
+                let mut axes = Vec::new();
+                for (index, &a) in adjacent.iter().enumerate() {
+                    for &b in &adjacent[index + 1..] {
+                        if cosine(seed, [a, i, b]) < -0.9 {
+                            axes.push([a, i, b]);
+                        }
+                    }
+                }
+                let unpaired: Vec<_> = adjacent
+                    .iter()
+                    .copied()
+                    .filter(|atom| !axes.iter().any(|axis| axis.contains(atom)))
+                    .collect();
+                // A multiply bound ligand can put two atoms opposite a
+                // single donor. Avoid assigning axes to such ambiguous sites.
+                if 2 * axes.len() + unpaired.len() == adjacent.len() {
+                    let resolved = match (axes.as_slice(), unpaired.as_slice()) {
+                        // Square planar.
+                        ([_, _], []) => true,
+                        // Preserve handedness too. Reversing just one axis
+                        // maintains the pairing but inverts the stereocentre.
+                        ([[a, _, _], [b, _, _], [c, _, _]], []) | ([[a, _, _], [b, _, _]], [c]) => {
+                            record_handedness([*a, *b, *c, i]);
+                            true
+                        }
+                        // Trigonal bipyramid. Require three equatorial sites
+                        // to avoid imposing an axis on distorted complexes.
+                        ([[a, _, b]], [u, v, _])
+                            if unpaired.iter().all(|&j| {
+                                cosine(seed, [*a, i, j]).abs() < 0.35
+                                    && cosine(seed, [*b, i, j]).abs() < 0.35
+                            }) =>
+                        {
+                            record_handedness([*a, *u, *v, i]);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if resolved {
+                        opposite.extend(axes);
+                        continue;
+                    }
+                }
+            }
+            if let &[a, b, c, d] = adjacent.as_slice() {
+                record_handedness([a, b, c, d]);
+            }
+        }
+        let mut rotors = vec![];
+        for &(a, b, order) in bonds {
+            if order != 1 || metal(a) || metal(b) || numbers[a] == 1 || numbers[b] == 1 {
+                continue;
+            }
+            // Delete the central bond. Reaching the other endpoint means a ring,
+            // including a chelate ring closed through a metal centre.
+            let mut moved = vec![b];
+            let mut seen = vec![false; numbers.len()];
+            seen[b] = true;
+            let mut next = 0;
+            while next < moved.len() {
+                let i = moved[next];
+                next += 1;
+                for &j in &graph[i] {
+                    if !seen[j] && !(i == b && j == a) {
+                        seen[j] = true;
+                        moved.push(j);
+                    }
+                }
+            }
+            if seen[a] {
+                continue;
+            }
+            let neighbor = |i: usize, exclude: usize| {
+                graph[i]
+                    .iter()
+                    .copied()
+                    .find(|&j| j != exclude && numbers[j] != 1)
+            };
+            if let (Some(left), Some(right)) = (neighbor(a, b), neighbor(b, a)) {
+                rotors.push(Rotor {
+                    indices: [left, a, b, right],
+                    moved,
+                });
+            }
+        }
+        Ok((
+            Self {
+                pairs,
+                handedness,
+                opposite,
+                max_gap: 1.5 * largest_gap(seed),
+                rotors,
+            },
+            edges,
+        ))
+    }
+
+    pub(super) fn accepts(&self, x: &[Vector]) -> bool {
+        self.pairs.iter().all(|&(a, b, min, max)| {
+            let delta = subtract(x[a], x[b]);
+            let squared = dot(delta, delta);
+            squared >= min && squared <= max
+        }) && self
+            .handedness
+            .iter()
+            .all(|&(atoms, sign)| volume(x, atoms) * sign > 0.)
+            && self.opposite.iter().all(|&axis| cosine(x, axis) < -0.65)
+            && largest_gap(x) <= self.max_gap
+    }
+}
+
+// The longest edge in a Euclidean minimum spanning tree bounds how far a
+// separate ligand or counterion can drift without inventing bonds to it.
+// Prim's algorithm permits the nearest pair between two fragments to change.
+fn largest_gap(x: &[Vector]) -> f64 {
+    let mut remaining: Vec<_> = (1..x.len()).map(|i| (i, f64::INFINITY)).collect();
+    let mut largest: f64 = 0.;
+    let mut current = 0;
+    while !remaining.is_empty() {
+        let mut next = 0;
+        let mut best = f64::INFINITY;
+        for (slot, (atom, nearest)) in remaining.iter_mut().enumerate() {
+            let delta = subtract(x[current], x[*atom]);
+            *nearest = nearest.min(dot(delta, delta));
+            if *nearest < best {
+                next = slot;
+                best = *nearest;
+            }
+        }
+        current = remaining.swap_remove(next).0;
+        largest = largest.max(best);
+    }
+    largest.sqrt()
+}
+
+fn cosine(x: &[Vector], [a, center, b]: [usize; 3]) -> f64 {
+    let u = subtract(x[a], x[center]);
+    let v = subtract(x[b], x[center]);
+    dot(u, v) / (length(u) * length(v))
+}
+
+fn volume(x: &[Vector], [a, b, c, d]: [usize; 4]) -> f64 {
+    dot(
+        cross(subtract(x[a], x[d]), subtract(x[b], x[d])),
+        subtract(x[c], x[d]),
+    )
+}
+
+pub(super) struct Rotor {
+    indices: [usize; 4],
+    moved: Vec<usize>,
+}
+
+impl Rotor {
+    pub(super) fn cross(&self, child: &mut [Vector], donor: &[Vector], rng: &mut Random) {
+        let [left, a, b, right] = self.indices;
+        let axis = |x: &[Vector]| {
+            let v = subtract(x[b], x[a]);
+            v.map(|c| c / length(v))
+        };
+        let angle = |x: &[Vector]| {
+            let u = axis(x);
+            let p = cross(u, subtract(x[left], x[a]));
+            let q = cross(u, subtract(x[right], x[b]));
+            dot(u, cross(p, q)).atan2(dot(p, q))
+        };
+        let mut rotation = angle(donor) - angle(child);
+        // When both parents remain in the same well, mutate the torsion by
+        // one staggered interval instead of repeatedly cloning that geometry.
+        if rotation.cos() > 0.94 {
+            rotation = if rng.uniform() < 0.5 {
+                TAU / 3.
+            } else {
+                -TAU / 3.
+            };
+        }
+        let (s, c) = rotation.sin_cos();
+        let u = axis(child);
+        let origin = child[a];
+        for &i in &self.moved {
+            let v = subtract(child[i], origin);
+            let normal = cross(u, v);
+            child[i] =
+                from_fn(|k| origin[k] + c * v[k] + s * normal[k] + (1. - c) * dot(u, v) * u[k]);
+        }
+    }
+}

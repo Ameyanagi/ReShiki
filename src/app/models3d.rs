@@ -1582,6 +1582,10 @@ impl App {
         if let Some(controls) = self.xtb_orbital_panel_controls(index, enabled) {
             body = body.push(controls);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if model.cell.is_none() {
+            body = body.push(self.analysis_controls(index, None, enabled && !stale));
+        }
         body = body.push(field("Style", styles.into()));
         if model.style == Style::Ellipsoids {
             body = body.push(field(

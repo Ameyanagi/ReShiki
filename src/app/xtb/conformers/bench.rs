@@ -186,7 +186,7 @@ fn benchmark(args: Args) -> Result<Value, String> {
         false,
         vec![],
     )?;
-    let settings = args.search.config(Some(numbers.len()))?;
+    let settings = args.search.config(Some((calc.method, numbers.len())))?;
     let failure_message = |failure: state::Failure| match failure.reason() {
         state::Failure::Other(message)
         | state::Failure::Scf(message)
@@ -209,7 +209,7 @@ fn benchmark(args: Args) -> Result<Value, String> {
         // The pipeline's BASE_SEED has the same value as DEFAULT_SEED.
         let embedded = runtime
             .block_on(Client::default().conformer_starts_with(
-                search.prepared(),
+                search.prepared().expect("the embedding probe uses ETKDG"),
                 ForceField::Mmff94s,
                 settings.starts,
                 DEFAULT_SEED,
@@ -316,7 +316,9 @@ async fn run_search(search: Search) -> Result<(Found, Phases), state::Failure> {
             Event::Phase(Phase::Starts) => {
                 phases.starts.get_or_insert(elapsed);
             }
-            Event::Phase(Phase::Sampled { .. }) => phases.last_sampled = Some(elapsed),
+            Event::Phase(Phase::Sampled { .. } | Phase::Exploring { .. }) => {
+                phases.last_sampled = Some(elapsed)
+            }
             Event::Phase(Phase::Minimizing { .. }) => {
                 phases.first_minimizing.get_or_insert(elapsed);
                 phases.last_minimizing = Some(elapsed);
