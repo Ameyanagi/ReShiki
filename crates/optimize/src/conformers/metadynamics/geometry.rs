@@ -1,10 +1,12 @@
 //! Connectivity from the drawing and the initial 3D coordination environment.
 
 use super::*;
+use reshiki_qcdata::double_bond_cosine;
 
 pub(super) struct Screen {
     pairs: Vec<(usize, usize, f64, f64)>,
     handedness: Vec<([usize; 4], f64)>,
+    double_bonds: Vec<([usize; 4], bool)>,
     max_gap: f64,
     pub(super) opposite: Vec<[usize; 3]>,
     pub(super) rotors: Vec<Rotor>,
@@ -134,6 +136,47 @@ impl Screen {
                 record_handedness([a, b, c, d]);
             }
         }
+        // Track the same substituents throughout the search. This compares
+        // sides, so it needs neither CIP priorities nor a fixed viewing axis.
+        let mut double_bonds = Vec::new();
+        let mut double_count = vec![0; numbers.len()];
+        for &(a, b, order) in bonds {
+            if order == 2 {
+                double_count[a] += 1;
+                double_count[b] += 1;
+            }
+        }
+        let substituent = |i: usize, other: usize| {
+            let mut adjacent = graph[i]
+                .iter()
+                .copied()
+                .filter(|&j| j != other && !metal(j));
+            let first = adjacent.next()?;
+            let Some(second) = adjacent.next() else {
+                return Some(first);
+            };
+            // Equivalent terminal atoms (e.g. =CH₂) cannot define E/Z.
+            if adjacent.next().is_some()
+                || (numbers[first] == numbers[second]
+                    && graph[first].len() == 1
+                    && graph[second].len() == 1)
+            {
+                return None;
+            }
+            Some(if numbers[first] == 1 { second } else { first })
+        };
+        for &(a, b, order) in bonds {
+            // Cumulated double bonds do not define independent E/Z axes.
+            if order != 2 || metal(a) || metal(b) || double_count[a] != 1 || double_count[b] != 1 {
+                continue;
+            }
+            if let (Some(left), Some(right)) = (substituent(a, b), substituent(b, a)) {
+                let atoms = [left, a, b, right];
+                if let Some(side) = double_bond_side(seed, atoms) {
+                    double_bonds.push((atoms, side));
+                }
+            }
+        }
         let mut rotors = vec![];
         // A substituted η5 face has a collective rotation which cannot be
         // represented by turning any single metal–carbon contact. Only move
@@ -232,6 +275,7 @@ impl Screen {
             Self {
                 pairs,
                 handedness,
+                double_bonds,
                 opposite,
                 max_gap: 1.5 * largest_gap(seed),
                 rotors,
@@ -249,6 +293,10 @@ impl Screen {
             .handedness
             .iter()
             .all(|&(atoms, sign)| volume(x, atoms) * sign > 0.)
+            && self
+                .double_bonds
+                .iter()
+                .all(|&(atoms, side)| double_bond_side(x, atoms) == Some(side))
             && self.opposite.iter().all(|&axis| cosine(x, axis) < -0.65)
             && largest_gap(x) <= self.max_gap
     }
@@ -276,6 +324,13 @@ fn largest_gap(x: &[Vector]) -> f64 {
         largest = largest.max(best);
     }
     largest.sqrt()
+}
+
+// Only assign a side within 60° of cis or trans. A nearly perpendicular
+// seed is ambiguous, and a resolved seed must stay resolved after relaxation.
+fn double_bond_side(x: &[Vector], atoms: [usize; 4]) -> Option<bool> {
+    let cosine = double_bond_cosine(atoms.map(|i| x[i]))?;
+    (cosine.abs() > 0.5).then_some(cosine > 0.)
 }
 
 fn cosine(x: &[Vector], [a, center, b]: [usize; 3]) -> f64 {

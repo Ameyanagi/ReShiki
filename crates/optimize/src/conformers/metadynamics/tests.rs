@@ -70,6 +70,67 @@ fn torsion_transfer_keeps_bonds_and_excludes_ring_double_and_metal_axes() {
 }
 
 #[test]
+fn double_bonds_preserve_the_seed_side_for_alkenes_and_imines() {
+    // Both configurations have the same bond lengths and pass the distance screen.
+    let trans = [
+        [-0.7, 1.25, 0.],
+        [0., 0., 0.],
+        [1.33, 0., 0.],
+        [2.03, -1.25, 0.],
+        [-0.54, -0.94, 0.],
+        [1.87, 0.94, 0.],
+    ];
+    let mut cis = trans;
+    cis[3][1] *= -1.;
+    cis[5][1] *= -1.;
+    // Include the H bonds first and reverse the double bond's endpoint order.
+    let bonds = [(4, 1, 1), (2, 1, 2), (0, 1, 1), (2, 3, 1), (5, 2, 1)];
+    for (numbers, edges) in [
+        (&[6, 6, 6, 6, 1, 1][..], &bonds[..]),
+        (&[6, 6, 7, 6][..], &bonds[1..4]),
+    ] {
+        let n = numbers.len();
+        for (seed, flipped) in [(trans, cis), (cis, trans)] {
+            let search = Metadynamics::new(numbers, edges, &seed[..n]).unwrap();
+            let mut moved = seed.map(|[x, y, z]| [y + 2., z - 1., x]);
+            moved[3][1] += 0.15;
+            assert!(search.accepts(&moved[..n]));
+            assert!(!search.accepts(&flipped[..n]));
+        }
+    }
+    let single = Metadynamics::new(&[6; 4], &BONDS, &trans[..4]).unwrap();
+    assert!(single.accepts(&cis[..4]));
+}
+
+#[test]
+fn only_resolved_double_bonds_constrain_the_search() {
+    let mut bonds = BONDS;
+    bonds[1].2 = 2;
+    let mut twisted = CHAIN;
+    twisted[3] = [2.13, 0., 1.4];
+    let mut axial = CHAIN;
+    axial[3] = [3.03, 0., 0.];
+    let resolved = Metadynamics::new(&[6; 4], &bonds, &CHAIN).unwrap();
+    for ambiguous in [twisted, axial] {
+        assert!(!resolved.accepts(&ambiguous));
+        let search = Metadynamics::new(&[6; 4], &bonds, &ambiguous).unwrap();
+        assert!(search.accepts(&CHAIN));
+    }
+
+    // Exchanging two identical terminal hydrogens is not an isomer change.
+    let mut terminal = [
+        [-0.54, 0.94, 0.],
+        [0., 0., 0.],
+        [1.33, 0., 0.],
+        [2.03, -1.25, 0.],
+        [-0.54, -0.94, 0.],
+    ];
+    let search = Metadynamics::new(&[1, 6, 6, 6, 1], &bonds, &terminal).unwrap();
+    terminal.swap(0, 4);
+    assert!(search.accepts(&terminal));
+}
+
+#[test]
 fn screens_clashes_broken_bonds_and_tetrahedral_inversion() {
     let mut model = [
         [0., 0., 0.],

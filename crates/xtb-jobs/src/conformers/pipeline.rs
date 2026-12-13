@@ -1550,6 +1550,32 @@ mod tests {
     }
 
     #[test]
+    fn restart_excludes_a_lower_energy_optimized_double_bond_isomer() {
+        let seed = [
+            [-0.7, 1.25, 0.],
+            [0., 0., 0.],
+            [1.33, 0., 0.],
+            [2.03, -1.25, 0.],
+        ];
+        let bonds = [(0, 1, 1), (1, 2, 2), (2, 3, 1)];
+        let dynamics = Metadynamics::new(&[6; 4], &bonds, &seed).unwrap();
+        let mut flipped = seed;
+        flipped[3][1] *= -1.;
+        let results = [flipped, seed]
+            .into_iter()
+            .enumerate()
+            .map(|(slot, positions)| {
+                let mut r = report("test");
+                let data = Arc::get_mut(&mut r).unwrap();
+                data.positions = positions.to_vec();
+                data.energy = [-1.01, -1.][slot];
+                (slot, Ok(r))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(restart_parents(&dynamics, &results, 5.), [seed.as_slice()]);
+    }
+
+    #[test]
     fn cancellation_keeps_completed_reports_in_plan_order() {
         let first = report("first finished");
         let second = report("second finished");

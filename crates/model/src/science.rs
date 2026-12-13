@@ -2097,14 +2097,17 @@ fn changes(
         let &[s0, s1] = drawn.stereo_atoms.as_slice() else {
             continue;
         };
-        let angle = dihedral(
-            position(s0)?,
-            position(bond.a)?,
-            position(bond.b)?,
-            position(s1)?,
+        let cosine = reshiki_qcdata::double_bond_cosine(
+            [
+                position(s0)?,
+                position(bond.a)?,
+                position(bond.b)?,
+                position(s1)?,
+            ]
+            .map(|p| [p.x, p.y, p.z]),
         );
-        unreadable |= angle.is_none();
-        if angle.is_some_and(|angle| (angle < std::f64::consts::FRAC_PI_2) != expected_cis) {
+        unreadable |= cosine.is_none();
+        if cosine.is_some_and(|value| (value > 0.) != expected_cis) {
             let change = StereoChange::DoubleBond {
                 atoms: [id(bond.a)?, id(bond.b)?],
             };
@@ -2295,30 +2298,6 @@ pub fn tetrahedral_stereo(
             .flatten();
     }
     Ok(result)
-}
-
-/// Unsigned dihedral between the substituents around the bond axis.
-fn dihedral(
-    s0: crate::chemistry::stereo::Point3,
-    a: crate::chemistry::stereo::Point3,
-    b: crate::chemistry::stereo::Point3,
-    s1: crate::chemistry::stereo::Point3,
-) -> Option<f64> {
-    let axis = [b.x - a.x, b.y - a.y, b.z - a.z];
-    let norm = |[x, y, z]: [f64; 3]| x.hypot(y).hypot(z);
-    // A substituent within about 0.06° of the axis, as after rounding to f32,
-    // gives no plane.
-    let normal = |[x, y, z]: [f64; 3]| {
-        let [u, v, w] = axis;
-        let cross = [v * z - w * y, w * x - u * z, u * y - v * x];
-        let length = norm(cross);
-        (length > 1e-3 * norm(axis) * norm([x, y, z]))
-            .then(|| cross.map(|component| component / length))
-    };
-    let left = normal([s0.x - a.x, s0.y - a.y, s0.z - a.z])?;
-    let right = normal([s1.x - b.x, s1.y - b.y, s1.z - b.z])?;
-    let cosine = left.into_iter().zip(right).map(|(l, r)| l * r).sum::<f64>();
-    Some(cosine.clamp(-1.0, 1.0).acos())
 }
 
 /// Set "Keep full results in this file" on the result at `index`.
