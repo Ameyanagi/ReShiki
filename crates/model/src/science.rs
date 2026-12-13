@@ -1938,7 +1938,7 @@ pub fn stereo_changes(
     atoms: &[Option<u64>],
     frame: &Frame,
 ) -> Result<Vec<StereoChange>, ScienceError> {
-    changes(doc, atoms, frame, false)
+    Ok(compare_stereo(doc, atoms, frame, false)?.changes)
 }
 
 /// [`stereo_changes`], refusing a double bond whose drawn E/Z the frame
@@ -1948,15 +1948,27 @@ pub fn stereo_changes_strict(
     atoms: &[Option<u64>],
     frame: &Frame,
 ) -> Result<Vec<StereoChange>, ScienceError> {
-    changes(doc, atoms, frame, true)
+    let comparison = compare_stereo(doc, atoms, frame, true)?;
+    if comparison.unreadable_ez {
+        return Err(ScienceError::Chemistry(
+            "a substituent lies on a double bond's axis".into(),
+        ));
+    }
+    Ok(comparison.changes)
 }
 
-fn changes(
+#[derive(Default)]
+pub(crate) struct StereoComparison {
+    pub(crate) changes: Vec<StereoChange>,
+    pub(crate) unreadable_ez: bool,
+}
+
+pub(crate) fn compare_stereo(
     doc: &Document,
     atoms: &[Option<u64>],
     frame: &Frame,
     strict: bool,
-) -> Result<Vec<StereoChange>, ScienceError> {
+) -> Result<StereoComparison, ScienceError> {
     use crate::chemistry::{
         kekulize::Direction,
         stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
@@ -2003,7 +2015,7 @@ fn changes(
             }
         }
         if !strict {
-            return Ok(vec![]);
+            return Ok(StereoComparison::default());
         }
         part.atoms.retain(|a| !fixed.contains(&a.id));
         part.bonds
@@ -2121,19 +2133,11 @@ fn changes(
             changes.push((bond.a.min(bond.b), change));
         }
     }
-    // A definite E/Z mismatch on any bond outweighs one that can't be read.
-    if strict
-        && unreadable
-        && !changes
-            .iter()
-            .any(|(_, change)| matches!(change, StereoChange::DoubleBond { .. }))
-    {
-        return Err(ScienceError::Chemistry(
-            "a substituent lies on a double bond's axis".into(),
-        ));
-    }
     changes.sort_by_key(|(index, _)| *index);
-    Ok(changes.into_iter().map(|(_, change)| change).collect())
+    Ok(StereoComparison {
+        changes: changes.into_iter().map(|(_, change)| change).collect(),
+        unreadable_ez: unreadable,
+    })
 }
 
 /// Classify potential tetrahedral centres in `ids` without requiring a 3D

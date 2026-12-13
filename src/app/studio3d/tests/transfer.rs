@@ -823,6 +823,54 @@ fn linked_update_preserves_stereo_when_the_drawing_cannot_be_sanitized() {
 }
 
 #[test]
+fn linked_diene_prior_mismatch_cannot_hide_an_unreadable_second_bond() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    // Draw both alkenes cis. In the imported model the first is already trans.
+    let drawing = [
+        [-0.7, 1.2, 0.],
+        [0., 0., 0.],
+        [1.34, 0., 0.],
+        [2.04, 1.2, 0.],
+        [3.38, 1.2, 0.],
+        [4.08, 0., 0.],
+    ];
+    let ids = drawing.map(|[x, y, _]| doc.add_atom("C", Point::new(28. * x, -28. * y)));
+    for (pair, order) in ids.windows(2).zip([1, 2, 1, 2, 1]) {
+        doc.add_bond(pair[0], pair[1], order, "plain");
+    }
+    let mut coords = drawing;
+    coords[0][1] = -1.2;
+    let placed = ids
+        .into_iter()
+        .zip(coords)
+        .map(|(id, xyz)| Placed { id, xyz })
+        .collect();
+    let model = Model3d::new(doc, placed, vec![], ForceField::Mmff94s);
+    doc.models.push(model.clone());
+    reshiki::models3d::require_version(doc);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.atoms
+        .iter_mut()
+        .find(|a| a.source == Some(ids[5]))
+        .unwrap()
+        .xyz = [4.88, 1.2, 0.];
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 2, "{}", app.status);
+    assert_eq!(app.tab.doc.models[0], model);
+    assert!(app.status.contains("Could not verify stereochemistry"));
+    assert!(
+        app.tab.doc.models[1]
+            .atoms
+            .iter()
+            .any(|atom| atom.xyz == [4.88, 1.2, 0.])
+    );
+}
+
+#[test]
 fn linked_alkene_flip_or_unreadable_geometry_keeps_the_drawn_isomer() {
     use reshiki::attachments::{self, Kind};
     use reshiki::models3d::{ForceField, Model3d, Placed};

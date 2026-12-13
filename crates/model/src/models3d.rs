@@ -2651,16 +2651,18 @@ fn e_z_check(before: &Document, doc: &Document, model: &Model3d) -> EzCheck {
             multiplicity: 1,
             drawing_atoms: vec![],
         };
-        match crate::science::stereo_changes_strict(doc, &atoms, &frame) {
-            Ok(changes)
-                if changes.iter().any(|change| {
+        // A known mismatch invalidates the file model even if another
+        // double bond cannot be read.
+        match crate::science::compare_stereo(doc, &atoms, &frame, true) {
+            Ok(result)
+                if result.changes.iter().any(|change| {
                     matches!(change, crate::science::StereoChange::DoubleBond { .. })
                 }) =>
             {
                 return EzCheck::Changed;
             }
-            Ok(_) => {}
-            Err(_) => check = EzCheck::Unread,
+            Ok(result) if !result.unreadable_ez => {}
+            _ => check = EzCheck::Unread,
         }
     }
     check
