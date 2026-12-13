@@ -4,6 +4,7 @@ use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
 use reshiki::bonds::BondPreset;
 use reshiki::document::Document;
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
+use reshiki::science::stereo_changes;
 
 /// Drawing-side state at the last successful transfer. Camera, style and
 /// display changes do not invalidate a link.
@@ -232,11 +233,46 @@ impl App {
             {
                 return None;
             }
-            let index = linked.unchanged_index(&self.tab.doc)?;
+            let doc = &self.tab.doc;
+            let index = linked.unchanged_index(doc)?;
+            let model = doc.models.get(index)?;
             // Drawing edits invalidate file-derived geometry on a topology change.
             // Keep the original and insert a separate model with the edited bonds.
-            if self.tab.doc.models.get(index)?.is_file_derived() && orig.original_bonds != bonds {
+            if model.is_file_derived() && orig.original_bonds != bonds {
                 return None;
+            }
+            // Unchanged drawing bonds keep their stereo. Plain double bonds
+            // can specify E/Z through the positions of their substituents.
+            let has_stereo = doc
+                .atoms
+                .iter()
+                .any(|a| a.stereo.is_some() && model.contains(a.id))
+                || doc
+                    .bonds
+                    .iter()
+                    .any(|b| (b.order == 2 || b.specifies_stereo()) && model.contains(b.a));
+            if has_stereo
+                && let Some(mut frame) = structure.to_qc_frame(
+                    structure.total_charge(),
+                    structure.recommended_multiplicity(),
+                )
+            {
+                // Use the same frame order as the coordinate update below.
+                for (&index, id) in orig.model_frame_order.iter().zip(&linked.sources) {
+                    *frame.drawing_atoms.get_mut(index)? = *id;
+                }
+                if let Ok(changes) = stereo_changes(doc, &frame.drawing_atoms, &frame)
+                    && !changes.is_empty()
+                {
+                    // Imported geometry may already disagree with the drawing.
+                    for (&index, xyz) in orig.model_frame_order.iter().zip(&linked.positions) {
+                        *frame.positions_angstrom.get_mut(index)? = xyz.map(f64::from);
+                    }
+                    let prior = stereo_changes(doc, &frame.drawing_atoms, &frame).ok()?;
+                    if changes.iter().any(|c| !prior.contains(c)) {
+                        return None;
+                    }
+                }
             }
             Some(index)
         });

@@ -786,6 +786,122 @@ fn missing_source_never_inserts_into_an_unrelated_drawing() {
 }
 
 #[test]
+fn linked_alkene_flip_keeps_the_drawn_isomer() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let coords = [
+        [-1.5, 1., 0.],
+        [-0.67, 0., 0.],
+        [0.67, 0., 0.],
+        [1.5, 1., 0.],
+    ];
+    let ids = coords.map(|[x, y, _]| doc.add_atom("C", Point::new(x * 28., -y * 28.)));
+    doc.add_bond(ids[0], ids[1], 1, "plain");
+    doc.add_bond(ids[2], ids[1], 2, "plain");
+    doc.add_bond(ids[2], ids[3], 1, "plain");
+    let placed = ids
+        .into_iter()
+        .zip(coords)
+        .rev()
+        .map(|(id, xyz)| Placed { id, xyz })
+        .collect();
+    let model = Model3d::new(doc, placed, vec![], ForceField::Mmff94s);
+    doc.models.push(model.clone());
+    reshiki::models3d::require_version(doc);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.atoms
+        .iter_mut()
+        .find(|a| a.source == Some(ids[0]))
+        .unwrap()
+        .xyz[1] *= -1.;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 2);
+    assert_eq!(app.tab.doc.models[0], model);
+}
+
+#[test]
+fn linked_rotation_updates_in_place_but_inversion_preserves_drawn_stereo() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    use reshiki::science::{StereoChange, stereo_changes};
+
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let carbon = doc.add_atom("C", Point::default());
+    let mut placed = vec![Placed {
+        id: carbon,
+        xyz: [0.; 3],
+    }];
+    for (element, display, x, y, xyz) in [
+        ("F", "wedge", -18., -32., [0., 0.8, 1.1]),
+        ("Cl", "hash", 18., -32., [0., 1., -1.4]),
+        ("Br", "plain", -31., 18., [-1.6, -1.1, 0.]),
+        ("I", "plain", 31., 18., [1.7, -1.2, 0.]),
+    ] {
+        let id = doc.add_atom(element, Point::new(x, y));
+        doc.add_bond(carbon, id, 1, display);
+        placed.push(Placed { id, xyz });
+    }
+    doc.models
+        .push(Model3d::new(doc, placed, vec![], ForceField::Mmff94s));
+    reshiki::models3d::require_version(doc);
+    let drawing = doc.clone();
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.id;
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.rotate_atoms(&[0, 1, 2, 3, 4], [1., 2., 3.], 117.);
+    let rotated = s.to_qc_frame(0, 1).unwrap();
+    assert!(
+        stereo_changes(&drawing, &rotated.drawing_atoms, &rotated)
+            .unwrap()
+            .is_empty()
+    );
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let original = app.tab.doc.models[0].clone();
+    assert_ne!(
+        original.frame_positions(),
+        drawing.models[0].frame_positions()
+    );
+
+    app.select_tab(app.tab_index(tab).unwrap());
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    let _ = app.studio3d_action(Action::InvertStereocenter);
+    let inverted = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .structure
+        .to_qc_frame(0, 1)
+        .unwrap();
+    assert_eq!(
+        stereo_changes(&drawing, &inverted.drawing_atoms, &inverted).unwrap(),
+        [StereoChange::Centre {
+            atom: carbon,
+            inverted: true
+        }]
+    );
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let reopened = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.models.len(), 2);
+    assert_eq!(reopened.models[0], original);
+    assert!(reopened.bonds.starts_with(&drawing.bonds));
+    assert_eq!(
+        reopened.models[1].frame_positions(),
+        inverted
+            .positions_angstrom
+            .iter()
+            .map(|p| p.map(|x| x as f32))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn linked_update_preserves_newer_drawing_edits_in_both_model_types() {
     for (preset, move_atom) in [
         (Preset::Ethanol, false),
