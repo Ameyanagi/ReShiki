@@ -1,10 +1,54 @@
 //! Transfers between Studio and drawing tabs, including source links and atom order.
 
 use super::{App, Origin, Structure, Studio, plural};
-use reshiki::document::Point as World;
+use reshiki::document::{Document, Point as World};
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 
+/// Drawing-side state at the last successful transfer. Camera, style and
+/// display changes do not invalidate a link.
+#[derive(Debug, Clone)]
+pub(super) struct LinkedModel {
+    index: usize,
+    sources: Vec<Option<u64>>,
+    chemistry: String,
+    positions: Vec<[f32; 3]>,
+    cell: Option<models3d::Cell>,
+}
+
+impl LinkedModel {
+    fn capture(doc: &Document, index: usize) -> Option<Self> {
+        let model = doc.models.get(index)?;
+        Some(Self {
+            index,
+            sources: model.frame_sources(),
+            chemistry: model.source_chemistry(doc),
+            positions: model.frame_positions(),
+            cell: model.cell.clone(),
+        })
+    }
+
+    fn unchanged_index(&self, doc: &Document) -> Option<usize> {
+        // Removing another model can shift this one's index.
+        let matches = |m: &Model3d| m.frame_sources() == self.sources;
+        let index = Some(self.index)
+            .filter(|&i| doc.models.get(i).is_some_and(matches))
+            .or_else(|| doc.models.iter().position(matches))?;
+        let model = doc.models.get(index)?;
+        (!model.is_stale(doc)
+            && model.source_chemistry(doc) == self.chemistry
+            && model.frame_positions() == self.positions
+            && model.cell == self.cell)
+            .then_some(index)
+    }
+}
+
 impl App {
+    pub(super) fn studio_drawing_index(&self, origin: &Origin) -> Option<usize> {
+        self.strip().position(|tab| {
+            tab.id == origin.tab && tab.file_epoch == origin.file_epoch && tab.studio3d.is_none()
+        })
+    }
+
     /// Open a first-class independent 3D tab in ReShiki's tab strip.
     /// When `link_selection` is true and the active 2D tab has a selected model or molecule,
     /// link the new 3D tab to it; otherwise open a standalone 3D tab.
@@ -24,12 +68,10 @@ impl App {
                 let m = self.tab.doc.models.get(idx);
                 rotation = m.map(|x| x.rotation);
                 repeat = m.map_or([1, 1, 1], |x| x.repeat.map(|r| r.clamp(1, 4)));
-                let source_atom_ids = m.map(|x| x.frame_sources()).unwrap_or_default();
                 origin = Some(Origin {
                     tab: self.tab.id,
                     file_epoch: self.tab.file_epoch,
-                    model: Some(idx),
-                    source_atom_ids,
+                    model: LinkedModel::capture(&self.tab.doc, idx),
                     model_frame_order: (0..s.atoms.len()).collect(),
                     original_nuclei: Origin::nuclei(&s),
                     original_bonds: s.bonds.clone(),
@@ -42,7 +84,6 @@ impl App {
                     tab: self.tab.id,
                     file_epoch: self.tab.file_epoch,
                     model: None,
-                    source_atom_ids: s.atoms.iter().map(|a| a.source).collect(),
                     model_frame_order: (0..s.atoms.len()).collect(),
                     original_nuclei: Origin::nuclei(&s),
                     original_bonds: s.bonds.clone(),
@@ -83,12 +124,11 @@ impl App {
         let copy_opacity = studio.copy_opacity;
         let origin = studio.origin.clone();
 
-        // Pick target 2D tab: linked tab if still open and 2D, else first open 2D tab, else create one.
-        let target_index = origin
-            .as_ref()
-            .and_then(|orig| self.tab_index(orig.tab))
-            .filter(|&idx| self.strip().nth(idx).is_some_and(|t| t.studio3d.is_none()))
-            .or_else(|| self.strip().position(|t| t.studio3d.is_none()));
+        // Only a standalone Studio can choose an arbitrary open drawing.
+        let target_index = match &origin {
+            Some(origin) => self.studio_drawing_index(origin),
+            None => self.strip().position(|tab| tab.studio3d.is_none()),
+        };
 
         if let Some(idx) = target_index {
             self.select_tab(idx);
@@ -123,10 +163,10 @@ impl App {
         }
 
         let matched_model_idx = origin.as_ref().and_then(|orig| {
+            let linked = orig.model.as_ref()?;
             let basic_match = self.tab.id == orig.tab
                 && self.tab.file_epoch == orig.file_epoch
-                && orig.model.is_some()
-                && !orig.source_atom_ids.is_empty()
+                && !linked.sources.is_empty()
                 // Drawing reconciliation removes imported geometry after an
                 // isotope change. Preserve it and insert the new isotopologue.
                 && structure.atoms.iter().map(|a| (&a.element, a.isotope))
@@ -136,8 +176,8 @@ impl App {
             }
             // Preserve the original if a previously implicit hydrogen now
             // needs its own drawing atom to store its charge or bonds.
-            if orig
-                .source_atom_ids
+            if linked
+                .sources
                 .iter()
                 .zip(&orig.model_frame_order)
                 .any(|(source, &index)| {
@@ -151,16 +191,12 @@ impl App {
             {
                 return None;
             }
-            // If another model was deleted, the linked model may have moved.
-            let models = &self.tab.doc.models;
-            let matches_source = |m: &Model3d| m.frame_sources() == orig.source_atom_ids;
-            let index = orig
-                .model
-                .filter(|&i| models.get(i).is_some_and(matches_source))
-                .or_else(|| models.iter().position(matches_source))?;
+            let index = linked.unchanged_index(&self.tab.doc)?;
             // Drawing edits invalidate file-derived geometry on a topology change.
             // Keep the original and insert a separate model with the edited bonds.
-            if models.get(index)?.is_file_derived() && orig.original_bonds != structure.bonds {
+            if self.tab.doc.models.get(index)?.is_file_derived()
+                && orig.original_bonds != structure.bonds
+            {
                 return None;
             }
             Some(index)
@@ -168,7 +204,7 @@ impl App {
 
         let before = self.tab.doc.clone();
         if let Some(model_idx) = matched_model_idx
-            && let Some(model) = self.tab.doc.models.get_mut(model_idx)
+            && let Some(mut model) = before.models.get(model_idx).cloned()
         {
             let frame_order = origin.as_ref().map(|o| o.model_frame_order.as_slice());
             let positions: Vec<[f64; 3]> = if let Some(order) = frame_order
@@ -184,6 +220,9 @@ impl App {
             // Orbital figures and sampled fields depend on geometry and formal
             // charges. Keep them on camera and style edits.
             let mut fields_stale = structure.cell.is_some()
+                || origin
+                    .as_ref()
+                    .is_some_and(|o| o.original_bonds != structure.bonds)
                 || model
                     .frame_positions()
                     .iter()
@@ -218,7 +257,7 @@ impl App {
                     if model.generated.is_some() {
                         // Periodic models use drawing IDs, including hydrogen parents.
                         let size = model.size;
-                        *model = model.clone().with_cell(&before, cell, Vec::new());
+                        model = model.with_cell(&before, cell, Vec::new());
                         model.size = size;
                     } else {
                         model.cell = cell;
@@ -230,7 +269,7 @@ impl App {
                     model.cell = None;
                     model.repeat = [1, 1, 1];
                 }
-                structure.record_slab(model);
+                structure.record_slab(&mut model);
                 model.rotation = rotation;
                 let linked_charges: std::collections::HashMap<_, _> = studio_to_doc
                     .iter()
@@ -272,7 +311,7 @@ impl App {
                 // Generated models store local geometry indices in `atoms[slot].id` and `hydrogens[h].parent`,
                 // while ungenerated models store drawing IDs in both; reading `model.atoms[slot].id`
                 // produces the exact valid parent identifier in both representations.
-                if let Some(model) = self.tab.doc.models.get_mut(model_idx) {
+                {
                     let heavy_count = model.atoms.len();
                     let mut studio_to_atom_id: Vec<Option<u64>> = vec![None; structure.atoms.len()];
                     for frame_idx in 0..sources.len() {
@@ -319,18 +358,24 @@ impl App {
                     }
                 }
             }
-            if fields_stale && let Some(model) = self.tab.doc.models.get_mut(model_idx) {
+            if fields_stale {
                 model.panels.clear();
                 model.surface = None;
                 model.volume = None;
+            }
+            model.sync_generated_chemistry(&self.tab.doc);
+            if let Some(target) = self.tab.doc.models.get_mut(model_idx) {
+                *target = model;
             }
             models3d::require_version(&mut self.tab.doc);
             self.error = false;
             self.commit_model(before, false);
             if !self.error {
+                let refreshed = LinkedModel::capture(&self.tab.doc, model_idx);
                 if let Some(studio) = self.studio3d_for_tab_mut(studio_tab_id)
                     && let Some(origin) = &mut studio.origin
                 {
+                    origin.model = refreshed;
                     origin.original_bonds = structure.bonds;
                 }
                 self.status = format!(
@@ -431,10 +476,19 @@ impl App {
         model.rotation = rotation;
         model.style = render_style.to_model3d_style();
         model.size = 190.0;
-        let source_atom_ids = model.frame_sources();
         let inserted_model_idx = self.tab.doc.models.len();
         self.tab.doc.models.push(model);
         models3d::require_version(&mut self.tab.doc);
+        // A fallback copy must not cover the model we just preserved.
+        if origin.as_ref().is_some_and(|o| o.model.is_some())
+            && target_index.is_some()
+            && let Some((left, _)) = reshiki::scene::selection_bounds(&self.tab.doc, &new_ids)
+        {
+            let right = before.bounds().1.x;
+            if left.x < right {
+                self.tab.doc.translate(&new_ids, right - left.x, 0.);
+            }
+        }
         self.set_selection(new_ids);
         self.error = false;
         self.commit_model(before, false);
@@ -449,6 +503,7 @@ impl App {
         // "Send to 2D" actions update it in place instead of appending duplicates.
         let dest_tab_id = self.tab.id;
         let dest_epoch = self.tab.file_epoch;
+        let linked_model = LinkedModel::capture(&self.tab.doc, inserted_model_idx);
         if let Some(src_studio) = self.studio3d_for_tab_mut(studio_tab_id) {
             for (atom, doc_id) in src_studio
                 .structure
@@ -461,15 +516,18 @@ impl App {
             src_studio.origin = Some(Origin {
                 tab: dest_tab_id,
                 file_epoch: dest_epoch,
-                model: Some(inserted_model_idx),
-                source_atom_ids,
+                model: linked_model,
                 model_frame_order,
                 original_nuclei: Origin::nuclei(&structure),
                 original_bonds: structure.bonds,
             });
         }
 
-        self.status = if implicit_h_count > 0 {
+        self.status = if origin.is_some() && target_index.is_none() {
+            "Source drawing no longer open. Sent to a new drawing.".into()
+        } else if origin.as_ref().is_some_and(|o| o.model.is_some()) {
+            "Preserved the source and sent a separate 2D model".into()
+        } else if implicit_h_count > 0 {
             format!(
                 "Sent {} ({skeletal_count} skeletal · {implicit_h_count} implicit H) to 2D",
                 structure.name

@@ -649,7 +649,10 @@ impl Viewport<'_> {
                 let (point, radius, _) = scene.atom_screen(i, origin, scale)?;
                 let label_width = match self.label_mode {
                     LabelMode::Indices => {
-                        (atom.element.len() + (i + 1).ilog10() as usize + 1) as f32 * 5.0
+                        let symbol_len = atom.isotope.map_or(atom.element.len(), |_| {
+                            atom.display_symbol().chars().count()
+                        });
+                        (symbol_len + (i + 1).ilog10() as usize + 1) as f32 * 5.0
                     }
                     LabelMode::Elements | LabelMode::Heteroatoms => 12.0,
                     LabelMode::None => 0.0,
@@ -783,6 +786,13 @@ impl Viewport<'_> {
         h.finish()
     }
 
+    // Native labels contain only the element. Use the Studio overlay for
+    // nuclide symbols and for space-filling spheres that obscure the centers.
+    fn overlay_symbols(&self) -> bool {
+        self.render_style == RenderStyle::SpaceFilling
+            || self.structure.atoms.iter().any(|a| a.isotope.is_some())
+    }
+
     fn ensure_scene(&self, state: &ViewportState, turning: bool) -> Option<CachedNativeScene> {
         if self.structure.atoms.is_empty() {
             return None;
@@ -811,7 +821,11 @@ impl Viewport<'_> {
             show_hydrogens: self.show_hydrogens,
             style: self.render_style.to_model3d_style(),
             look: self.look,
-            labels: self.label_mode.to_model3d_labels(),
+            labels: if self.overlay_symbols() {
+                models3d::Labels::None
+            } else {
+                self.label_mode.to_model3d_labels()
+            },
             perspective: self.camera.perspective,
             turning,
             canvas_theme: self.canvas_theme,
@@ -1763,6 +1777,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                 Color::from_rgb8(36, 112, 196)
             };
 
+            let overlay_symbols = self.overlay_symbols();
             // Front-to-back order for overlays; skip occluded labels in SpaceFilling.
             let mut atom_order: Vec<usize> = (0..self.structure.atoms.len()).collect();
             atom_order.sort_by(|&a, &b| {
@@ -1810,19 +1825,14 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     );
                 }
 
-                // Labels: `#Idx` always draws on top; in SpaceFilling, native labels are suppressed
-                // so we draw clean front-surface halo labels only when not occluded by a closer ball.
                 let show_overlay_label = match self.label_mode {
-                    LabelMode::Indices => Some(format!("{}{}", atom.element, i + 1)),
+                    LabelMode::Indices => Some(format!("{}{}", atom.display_symbol(), i + 1)),
                     LabelMode::Heteroatoms
-                        if self.render_style == RenderStyle::SpaceFilling
-                            && !matches!(atom.element.as_str(), "C" | "H") =>
+                        if overlay_symbols && !matches!(atom.element.as_str(), "C" | "H") =>
                     {
-                        Some(atom.element.clone())
+                        Some(atom.display_symbol())
                     }
-                    LabelMode::Elements if self.render_style == RenderStyle::SpaceFilling => {
-                        Some(atom.element.clone())
-                    }
+                    LabelMode::Elements if overlay_symbols => Some(atom.display_symbol()),
                     _ => None,
                 };
                 if let Some(label) = show_overlay_label {

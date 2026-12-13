@@ -61,6 +61,12 @@ impl Model3d {
             .collect()
     }
 
+    /// Fingerprint the current drawing chemistry of a linked model, including
+    /// imported models that have no saved conformer fingerprint.
+    pub fn source_chemistry(&self, doc: &Document) -> String {
+        generated_fingerprint(doc, &self.chemistry_ids(doc))
+    }
+
     /// Whether source chemistry differs from the chemistry that produced this
     /// geometry. Legacy models acquire a baseline at their first transaction.
     pub fn is_stale(&self, doc: &Document) -> bool {
@@ -134,17 +140,33 @@ impl Model3d {
         if let Some(generated) = &self.generated {
             return generated.bonds.clone();
         }
-        let index: HashMap<_, _> = self
-            .atoms
-            .iter()
+        Self::drawing_bonds(doc, self.atoms.iter().map(|a| Some(a.id)))
+    }
+
+    fn drawing_bonds(
+        doc: &Document,
+        sources: impl Iterator<Item = Option<u64>>,
+    ) -> Vec<[usize; 2]> {
+        let index: HashMap<_, _> = sources
             .enumerate()
-            .map(|(i, a)| (a.id, i))
+            .filter_map(|(i, source)| Some((source?, i)))
             .collect();
         doc.bonds
             .iter()
             .flat_map(|b| crate::attachments::bond_pairs(doc, b))
             .filter_map(|(a, b)| Some([*index.get(&a)?, *index.get(&b)?]))
             .collect()
+    }
+
+    /// Commit a linked Studio edit to the generated conformer after updating
+    /// the drawing. The caller must first match the original sources and nuclei.
+    /// Ordinary drawing edits leave the conformer's frozen chemistry intact.
+    pub fn sync_generated_chemistry(&mut self, doc: &Document) {
+        let Some(generated) = &mut self.generated else {
+            return;
+        };
+        generated.bonds = Self::drawing_bonds(doc, generated.sources.iter().copied());
+        self.fingerprint = Some(self.source_chemistry(doc));
     }
 
     /// The file geometry's bonds it draws as dashed, not as sticks: a 2D
@@ -190,7 +212,7 @@ impl Model3d {
             return;
         }
         if self.generated.is_some() {
-            self.fingerprint = Some(generated_fingerprint(doc, &self.chemistry_ids(doc)));
+            self.fingerprint = Some(self.source_chemistry(doc));
             return;
         }
         let elements = self
@@ -206,7 +228,7 @@ impl Model3d {
                 elements,
                 bonds,
             });
-            self.fingerprint = Some(generated_fingerprint(doc, &self.chemistry_ids(doc)));
+            self.fingerprint = Some(self.source_chemistry(doc));
             self.index_geometry();
         }
     }

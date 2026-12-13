@@ -747,3 +747,166 @@ fn trajectory_retains_explicit_isotopes_through_studio_save() {
     assert_eq!(out.numbers, [6, 1]);
     assert_eq!(out.isotopes, [13, 2]);
 }
+
+#[test]
+fn missing_source_never_inserts_into_an_unrelated_drawing() {
+    for closed in [true, false] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let source = app.tab.id;
+        app.add_tab();
+        let other = app.tab.id;
+        app.tab.doc.add_atom("Br", Point::default());
+        let untouched = app.tab.doc.clone();
+        app.select_tab(app.tab_index(studio).unwrap());
+        if closed {
+            app.tabs.background.retain(|tab| tab.id != source);
+        } else {
+            let tab = app
+                .tabs
+                .background
+                .iter_mut()
+                .find(|tab| tab.id == source)
+                .unwrap();
+            tab.file_epoch += 1;
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_ne!(app.tab.id, other);
+        assert_ne!(app.tab.id, source);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        assert_eq!(
+            app.strip().find(|tab| tab.id == other).unwrap().doc,
+            untouched
+        );
+    }
+}
+
+#[test]
+fn linked_update_preserves_newer_drawing_edits_in_both_model_types() {
+    for (preset, move_atom) in [
+        (Preset::Ethanol, false),
+        (Preset::NaCl, false),
+        (Preset::Ethanol, true),
+        (Preset::NaCl, true),
+    ] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(preset));
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let source = app.tab.id;
+        let atom = app.tab.doc.models[0].frame_sources()[0].unwrap();
+        if move_atom {
+            app.tab.doc.models[0].atoms[0].xyz[0] += 0.1;
+        } else {
+            app.tab.doc.atom_mut(atom).unwrap().charge += 1;
+        }
+        let charge = app.tab.doc.atom(atom).unwrap().charge;
+        let model = app.tab.doc.models[0].clone();
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.id, source);
+        assert_eq!(app.tab.doc.atom(atom).unwrap().charge, charge);
+        assert_eq!(app.tab.doc.models[0], model);
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert!(app.status.contains("separate"), "{}", app.status);
+        let bounds = |index: usize| {
+            reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.doc.models[index].linked_atoms)
+                .unwrap()
+        };
+        assert!(bounds(0).1.x < bounds(1).0.x);
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert_eq!(app.tab.doc.models[0], model);
+    }
+}
+
+#[test]
+fn one_isotope_edit_retires_bulk_symmetry_and_undo_restores_it() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Silicon));
+    let group = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .structure
+        .space_group
+        .clone();
+    for action in [
+        Action::SelectAtomFromList(0),
+        Action::SetAtomIsotopeInput("29".into()),
+        Action::ApplyAtomProperties,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let s = &app.tab.studio3d.as_ref().unwrap().structure;
+    assert_eq!(s.atoms[0].isotope, Some(29));
+    assert_eq!(s.space_group.as_deref(), Some("P1 (modified)"));
+    let _ = app.studio3d_action(Action::Undo);
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().structure.space_group,
+        group
+    );
+}
+
+#[test]
+fn coordinate_import_and_preset_leave_saved_studio_identity_intact() {
+    use crate::app::Message;
+    let salt = super::Studio::new(None, Structure::preset(Preset::NaCl), None, None, [1; 3]);
+    let text = StudioDocument::from_studio(&salt).to_json_pretty().unwrap();
+    for (preset, background) in [(false, false), (false, true), (true, false)] {
+        let (mut app, _) = App::new();
+        let path = std::path::PathBuf::from("salt.rsk3d.json");
+        app.open_studio3d_from_file(path.clone(), text.clone());
+        let original = app.tab.id;
+        if background {
+            app.add_tab();
+        }
+        let front = app.tab.id;
+        let count = app.strip().count();
+        if preset {
+            let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        } else {
+            let import = Action::ImportedFile(
+                original,
+                prepare_import(
+                    "water.xyz".into(),
+                    "3\nwater\nO 0 0 0\nD 0.96 0 0\nH -0.24 0.93 0\n",
+                )
+                .map(Some),
+            );
+            let _ = app.update(Message::Tab(original, Box::new(Message::Studio3d(import))));
+        }
+        assert_eq!(app.strip().count(), count + 1);
+        if background {
+            assert_eq!(app.tab.id, front);
+            app.select_tab(count);
+        }
+        assert_ne!(app.tab.id, original);
+        let opened = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(opened.is_dirty(), !preset);
+        assert!(!opened.can_undo());
+        assert!(opened.saved_path.is_none());
+        if !preset {
+            assert!(
+                opened
+                    .structure
+                    .atoms
+                    .iter()
+                    .any(|a| a.display_symbol() == "D")
+            );
+        }
+        let _ = app.studio3d_action(Action::Undo);
+        app.open_studio3d_from_file(path.clone(), text.clone());
+        assert_eq!(app.tab.id, original);
+        assert_eq!(app.tab.display_path(), Some(path.as_path()));
+        assert!(!app.dirty());
+        assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, salt.structure);
+    }
+}

@@ -224,6 +224,10 @@ impl App {
         studio.saved_path = Some(path.clone());
         studio.mark_saved();
         studio.status = format!("Opened {}", path.display());
+        self.add_imported_studio(studio);
+    }
+
+    fn add_imported_studio(&mut self, studio: Studio) {
         let mut tab = self.fresh_tab();
         tab.studio3d = Some(Box::new(studio));
         tab.forget_unsaved();
@@ -248,7 +252,7 @@ impl App {
                         "3D Structures",
                         &[
                             "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
-                            "pdb",
+                            "pdb", "ent",
                         ],
                     )),
                     false,
@@ -303,21 +307,28 @@ impl App {
             };
             let name = structure.name.clone();
 
-            studio.push_undo();
-            studio.structure = structure;
-            studio.active_preset = None;
-            studio.saved_path = None;
-            studio.selection.clear();
-            studio.repeat = [1; 3];
-            studio.show_polyhedra = studio.structure.has_polyhedra();
-            studio.atom_table_fractional = studio.structure.cell.is_some();
-            studio.sync_cell_inputs();
-            studio.input.sync_from_structure(&studio.structure);
-            studio.compute.sync_for_structure(&studio.structure);
-            studio.camera = Camera3d::for_structure(&studio.structure);
-            studio
-                .camera
-                .fit(&studio.structure, studio.repeat, studio.viewport_size);
+            let mut fresh = None;
+            let studio = if studio.has_destination() {
+                let imported = fresh.insert(Studio::new(None, structure, None, None, [1; 3]));
+                imported.saved_state_id = 0;
+                imported
+            } else {
+                studio.push_undo();
+                studio.structure = structure;
+                studio.active_preset = None;
+                studio.selection.clear();
+                studio.repeat = [1; 3];
+                studio.show_polyhedra = studio.structure.has_polyhedra();
+                studio.atom_table_fractional = studio.structure.cell.is_some();
+                studio.sync_cell_inputs();
+                studio.input.sync_from_structure(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
+                studio.camera = Camera3d::for_structure(&studio.structure);
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio
+            };
             if let Some(frames) = frames {
                 let frame_count = frames.len();
                 studio.compute_result = Some(ComputeResult {
@@ -345,6 +356,14 @@ impl App {
                     "Imported {name} ({})",
                     plural(studio.structure.atoms.len(), "atom", "atoms")
                 );
+            }
+            if let Some(imported) = fresh {
+                app.add_imported_studio(imported);
+                return;
+            }
+            if app.tabs.temporary_depth == 0 {
+                app.clear_file_open_error();
+                app.error = false;
             }
             app.tab.untitled_name = None;
             app.tab.revision = app.tab.revision.wrapping_add(1);

@@ -47,7 +47,20 @@ pub(super) struct Atom3 {
     pub isotope: Option<u16>,
 }
 
+fn display_symbol(symbol: &str, isotope: Option<u16>) -> String {
+    match (symbol, isotope) {
+        ("H", Some(2)) => "D".into(),
+        ("H", Some(3)) => "T".into(),
+        (_, Some(mass)) => reshiki::chemistry::isotopes::nuclide_symbol(symbol, u32::from(mass)),
+        (_, None) => symbol.to_owned(),
+    }
+}
+
 impl Atom3 {
+    pub(super) fn display_symbol(&self) -> String {
+        display_symbol(&self.element, self.isotope)
+    }
+
     fn mass_amu(&self) -> f64 {
         element_mass(&self.element, self.isotope)
     }
@@ -1001,8 +1014,11 @@ impl Structure {
                 || self
                     .atoms
                     .iter()
-                    .map(|a| (&a.element, a.xyz))
-                    .ne(original.atoms.iter().map(|a| (&a.element, a.xyz))))
+                    .map(|a| (&a.element, a.isotope, a.xyz))
+                    .ne(original
+                        .atoms
+                        .iter()
+                        .map(|a| (&a.element, a.isotope, a.xyz))))
         {
             self.space_group = Some("P1 (modified)".into());
         }
@@ -1323,15 +1339,7 @@ impl Structure {
         }
         let mut out = String::new();
         for ((symbol, isotope), count) in ordered {
-            match (symbol, isotope) {
-                ("H", Some(2)) => out.push('D'),
-                ("H", Some(3)) => out.push('T'),
-                (_, Some(mass)) => out.push_str(&reshiki::chemistry::isotopes::nuclide_symbol(
-                    symbol,
-                    u32::from(mass),
-                )),
-                (_, None) => out.push_str(symbol),
-            }
+            out.push_str(&display_symbol(symbol, isotope));
             if count > 1 {
                 out.push_str(&to_subscript(count));
             }

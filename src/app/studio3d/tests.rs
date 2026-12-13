@@ -506,6 +506,7 @@ fn linked_2d_update_matches_source_atoms_and_reconciles_bond_deletions() {
     };
     let model_a = make_model(&app.tab.doc, a1, a2);
     let model_b = make_model(&app.tab.doc, b1, b2);
+    assert_eq!(model_a.generated.as_ref().unwrap().bonds, [[0, 1]]);
     app.tab.doc.models.push(model_a);
     app.tab.doc.models.push(model_b);
     let tab_2d = app.tab.id;
@@ -535,6 +536,19 @@ fn linked_2d_update_matches_source_atoms_and_reconciles_bond_deletions() {
             .any(|b| (b.a == b1 && b.b == b2) || (b.a == b2 && b.b == b1)),
         "unrelated molecule B bond must stay untouched"
     );
+
+    let reopened =
+        reshiki::document::Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    for doc in [&app.tab.doc, &reopened] {
+        let model = &doc.models[0];
+        assert_eq!(model.frame_sources(), [Some(a1), Some(a2)]);
+        assert!(model.generated.as_ref().unwrap().bonds.is_empty());
+        assert!(!model.is_stale(doc));
+        let geometry = reshiki::models3d::export_geometry::geometry(doc, model).unwrap();
+        assert_eq!(geometry.balls.len(), 2);
+        assert!(geometry.bonds.is_empty());
+        assert_eq!(doc.models[1].generated.as_ref().unwrap().bonds, [[0, 1]]);
+    }
 
     // Now delete Model A in the 2D tab so Model B shifts to index 0, then switch to 3D tab and SendTo2d.
     let b_pos_before = app.tab.doc.models[1].frame_positions();
@@ -656,6 +670,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         reshiki::canvas_theme::CanvasTheme::Light,
         reshiki::canvas_theme::ColorTheme::default(),
         true,
+        false,
         &mlip,
     );
 }

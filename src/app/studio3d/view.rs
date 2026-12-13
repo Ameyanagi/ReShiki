@@ -35,9 +35,10 @@ pub(super) fn view<'a>(
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
     inspector_open: bool,
+    linked: bool,
     mlip: &'a MlipState,
 ) -> Element<'a, Action> {
-    let ctx_bar = context_bar(studio);
+    let ctx_bar = context_bar(studio, linked);
     let left_rail = tool_rail(studio);
     let center = viewport_area(studio, canvas_theme, color_theme);
     let status = status_bar(studio, canvas_theme, color_theme);
@@ -57,7 +58,7 @@ pub(super) fn view<'a>(
 
 /// Calm single-row context bar matching ReShiki's 2D context bar:
 /// borderless ghost actions separated by vertical hairlines, and at most one primary CTA.
-fn context_bar(studio: &Studio) -> Element<'_, Action> {
+fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
     let is_periodic = studio.structure.cell.is_some();
     let mode_track = segmented_pair(
         ("Molecule", !is_periodic, Action::SetPeriodic(false)),
@@ -108,7 +109,6 @@ fn context_bar(studio: &Studio) -> Element<'_, Action> {
         Space::new().width(0).into()
     };
 
-    let linked = studio.origin.is_some() && !studio.origin_stale;
     let send_label = if linked {
         "Update 2D model"
     } else {

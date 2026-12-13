@@ -1007,9 +1007,14 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     } else {
         ("X (Å)", "Y (Å)", "Z (Å)")
     };
+    let element_width = if studio.structure.atoms.iter().any(|a| a.isotope.is_some()) {
+        36
+    } else {
+        26
+    };
     let table_header = row![
         text("#").size(10).style(muted_text).width(24),
-        text("El").size(10).style(muted_text).width(26),
+        text("El").size(10).style(muted_text).width(element_width),
         text(hdr_labels.0).size(10).style(muted_text).width(62),
         text(hdr_labels.1).size(10).style(muted_text).width(62),
         text(hdr_labels.2).size(10).style(muted_text).width(62),
@@ -1057,10 +1062,10 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                         .size(10.5)
                         .font(Font::MONOSPACE)
                         .width(24),
-                    text(&atom.element)
+                    text(atom.display_symbol())
                         .size(10.5)
                         .font(Font::MONOSPACE)
-                        .width(26),
+                        .width(element_width),
                     text(format!("{:6.2}", z0(coords[0])))
                         .size(10.5)
                         .font(Font::MONOSPACE)

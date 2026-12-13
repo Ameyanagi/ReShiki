@@ -175,7 +175,14 @@ Each saved Studio document has its own tab, save path and Undo history.
 On desktop, reopening the same file takes you to its existing tab with
 your edits intact. **File → Open** brings the document to the front.
 If you switch tabs while Studio’s **Import** picker is open, the import
-keeps your current tab in front.
+keeps your current tab in front. Importing coordinates or loading a preset
+from a saved or linked Studio tab opens a new tab and leaves the original
+document and its Undo history intact.
+
+**Update 2D model** checks the original drawing before applying edits.
+If the linked model’s chemistry, coordinates or cell changed in the drawing,
+Studio preserves those edits and inserts a separate model. If you closed
+or replaced the source drawing, Studio sends the result to a new drawing.
 
 Studio’s **Import** reads XYZ files up to 128 MiB. It checks the entire
 trajectory before replacing the working structure. A trajectory can have
@@ -184,8 +191,9 @@ Keep the same atoms, isotopes and periodicity in each frame. Cell dimensions
 can change. Use finite values for coordinates and cell vectors.
 
 Single structures and trajectories both retain isotope labels such as
-`D`, `T` and `13C`. The formula shows these labels. Studio uses the labelled
-masses for density and the molecular center of mass. The point group is an
+`D`, `T` and `13C`. The formula, Atoms table and Studio atom labels show
+the isotopes. Studio uses the labelled masses for density and the
+molecular center of mass. The point group is an
 estimate for the working structure. Symmetry detection and **Symmetrize**
 distinguish isotopes of the same element.
 
@@ -203,11 +211,12 @@ precision of cell parameters you leave untouched. Applying the unchanged
 cell preserves the space group and running calculations. In Build,
 editing one Cartesian coordinate preserves the full precision of the
 other two. Replacing an element clears that atom’s isotope label. Editing
-crystal sites can break symmetry. Studio labels a modified bulk crystal
-P1 without redetermining its symmetry. Each applied trajectory frame is
-compared with the starting structure. A slab keeps its cut label as a
-record of how it was built. Reapplying the same bond order, wrapping a cell whose atoms
-are already inside or adding hydrogens to a saturated molecule keeps
+crystal sites, including their isotopes, can break symmetry. Studio labels
+a modified bulk crystal P1 without redetermining its symmetry. Each
+applied trajectory frame is compared with the starting structure. A slab
+keeps its cut label as a record of how it was built. Reapplying the same
+bond order, wrapping a cell whose atoms are already inside or adding
+hydrogens to a saturated molecule keeps
 Redo, results and running calculations intact.
 
 Enter an interface gap of 1.2 to 6 Å and a solvent count of 1 to 64
@@ -493,12 +502,14 @@ its import provenance.
 - A cell so thin or skewed that a bond reaches a copy more than three cells
   away is refused with a request for a reduced (Niggli) cell.
 - A structure may have at most 2,000 atoms in its cell. Whole proteins, CIF
-  export, editing the lattice and space-group analysis are out of scope.
+  export and space-group analysis are out of scope. To edit lattice
+  parameters, open the crystal in Studio and use **Apply cell**.
 - If anything in the file fails validation, nothing is opened, and the message
   names the line where it can.
 
-Coordination polyhedra are planned
-([issue #417](https://github.com/Ameyanagi/ReShiki/issues/417)).
+In Studio, use **Poly** to toggle coordination polyhedra. The control
+appears for periodic structures with up to 260 atoms when Studio finds
+a suitable coordination environment.
 
 ## Implementation notes
 

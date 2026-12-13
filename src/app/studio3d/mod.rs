@@ -343,8 +343,7 @@ pub(super) struct ContextMenuState {
 struct Origin {
     tab: TabId,
     file_epoch: u64,
-    model: Option<usize>,
-    source_atom_ids: Vec<Option<u64>>,
+    model: Option<transfer::LinkedModel>,
     /// Maps each `Model3d` frame atom slot `k` to its Studio atom index `model_frame_order[k]`.
     model_frame_order: Vec<usize>,
     original_nuclei: Vec<(String, Option<u16>)>,
@@ -363,7 +362,6 @@ impl Origin {
 
 pub(super) struct Studio {
     origin: Option<Origin>,
-    origin_stale: bool,
     structure: Structure,
     active_preset: Option<Preset>,
     undo_stack: Vec<StudioSnapshot>,
@@ -473,6 +471,12 @@ impl Studio {
         serde_json::to_string(&StudioDocument::from_studio(self)).ok()
     }
 
+    // Replacing a file or a linked drawing would detach its Undo history
+    // from the destination that owns it.
+    fn has_destination(&self) -> bool {
+        self.saved_path.is_some() || self.origin.is_some()
+    }
+
     pub(super) fn is_dirty(&self) -> bool {
         self.state_id != self.saved_state_id
     }
@@ -524,7 +528,6 @@ impl Studio {
         };
         Self {
             origin,
-            origin_stale: false,
             structure,
             active_preset,
             undo_stack: Vec::new(),
@@ -972,6 +975,9 @@ impl App {
                 self.tab.doc.canvas_theme,
                 self.tab.doc.color_theme,
                 self.inspector_open,
+                studio.origin.as_ref().is_some_and(|origin| {
+                    origin.model.is_some() && self.studio_drawing_index(origin).is_some()
+                }),
                 &self.settings.mlip,
             )
             .map(Message::Studio3d),
@@ -1512,8 +1518,11 @@ impl App {
                 Task::none()
             }
             Action::LoadPreset(preset) => {
-                // Protect unsaved edits by opening a new preset in a fresh 3D tab when dirty.
-                let should_open_new_tab = self.tab.studio3d.as_ref().is_some_and(|s| s.is_dirty());
+                let should_open_new_tab = self
+                    .tab
+                    .studio3d
+                    .as_ref()
+                    .is_some_and(|s| s.is_dirty() || s.has_destination());
                 if should_open_new_tab {
                     let s = Structure::preset(preset);
                     let rep = if preset.is_periodic() {
@@ -2725,7 +2734,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.push_undo();
             studio.structure = Structure::preset(preset);
             studio.active_preset = Some(preset);
-            studio.saved_path = None;
             studio.selection.clear();
             studio.bond_anchor = None;
             studio.repeat = if preset.is_periodic() {

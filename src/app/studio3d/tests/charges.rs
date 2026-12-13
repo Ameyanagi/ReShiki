@@ -33,6 +33,15 @@ fn linked_charges_follow_drawing_ids_past_interleaved_hydrogens() {
     assert_eq!(app.tab.doc.atom(nitrogen).unwrap().charge, 0);
     assert_eq!(app.tab.doc.atom(oxygen).unwrap().charge, -1);
     assert_eq!(app.tab.doc.atom(sodium).unwrap().charge, 1);
+    assert!(!app.tab.doc.models[0].is_stale(&app.tab.doc));
+
+    app.select_tab(studio_index);
+    app.tab.studio3d.as_mut().unwrap().selection = vec![o];
+    let _ = app.studio3d_action(Action::SetAtomCharge(0));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.doc.atom(oxygen).unwrap().charge, 0);
+    assert!(!app.tab.doc.models[0].is_stale(&app.tab.doc));
 }
 
 #[test]
