@@ -464,6 +464,7 @@ fn native_import_keeps_each_documents_history_and_save_path_separate() {
         assert_eq!(app.strip().count(), count + 1);
         if background {
             assert_eq!(app.tab.id, front);
+            assert!(!app.shown_edited(app.strip().nth(count).unwrap()));
             app.select_tab(count);
         }
         assert_ne!(app.tab.id, original);
@@ -853,6 +854,42 @@ fn one_isotope_edit_retires_bulk_symmetry_and_undo_restores_it() {
         app.tab.studio3d.as_ref().unwrap().structure.space_group,
         group
     );
+}
+
+#[test]
+fn background_coordinate_import_needs_recovery_and_prompts_before_close() {
+    use crate::app::{Message, Pending, tabs};
+    for linked in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, _) = App::new();
+        app.tabs.recovery_root = Some(dir.path().into());
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let source = app.tab.id;
+        if linked {
+            let _ = app.studio3d_action(Action::SendTo2d);
+        } else {
+            app.tab.studio3d.as_mut().unwrap().saved_path =
+                Some(dir.path().join("ethanol.rsk3d.json"));
+        }
+        app.add_tab();
+        let front = app.tab.id;
+        let count = app.strip().count();
+        let import = Action::ImportedFile(
+            source,
+            prepare_import("h2.xyz".into(), "2\nH2\nH 0 0 0\nH 0 0 0.74\n").map(Some),
+        );
+        let _ = app.update(Message::Tab(source, Box::new(Message::Studio3d(import))));
+        assert_eq!(app.tab.id, front);
+        let imported = app.strip().nth(count).unwrap();
+        assert!(imported.dirty());
+        assert!(app.shown_edited(imported));
+        assert!(app.needs_draft(imported));
+        let id = imported.id;
+        let _ = app.update(Message::Tabs(tabs::Action::Close(Some(id))));
+        assert_eq!(app.tab.id, id);
+        assert!(matches!(app.pending, Some(Pending::CloseTab(tab)) if tab == id));
+    }
 }
 
 #[test]

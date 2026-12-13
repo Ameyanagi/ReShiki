@@ -230,6 +230,7 @@ impl App {
     fn add_imported_studio(&mut self, studio: Studio) {
         let mut tab = self.fresh_tab();
         tab.studio3d = Some(Box::new(studio));
+        tab.edited = tab.dirty();
         tab.forget_unsaved();
         self.tabs.background.push(tab);
         // A picker completion routed through in_tab must not switch the
