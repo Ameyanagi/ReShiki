@@ -344,7 +344,7 @@ impl App {
                         .padding(iced::Padding::default().bottom(36))
                         .into()
                 }));
-            return column![self.command_bar(), studio]
+            return column![self.command_bar(), self.with_drop_overlay(studio.into())]
                 .height(Length::Fill)
                 .into();
         }

@@ -193,6 +193,7 @@ impl App {
             Message::ProfileAnimation(action) => {
                 return Some(self.profile_animation_action(action));
             }
+            Message::CifImport(action) => return Some(self.cif_action(action)),
             Message::FramesImport(action) => return Some(self.frames_import_action(action)),
             Message::Xtb(action) => return Some(self.xtb_action(action)),
             Message::CopyAs(format) => return Some(self.copy_as(format)),

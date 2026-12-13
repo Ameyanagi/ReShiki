@@ -33,6 +33,9 @@ impl App {
             return Break(self.xtb_action(action));
         }
         // The import sheet sits above every modal tool; it only opens a tab.
+        if let Message::CifImport(action) = message {
+            return Break(self.cif_action(action));
+        }
         if let Message::FramesImport(action) = message {
             return Break(self.frames_import_action(action));
         }
@@ -116,6 +119,7 @@ impl App {
             || self.recovery_manager.open()
             || self.updates.open
             || self.github.dialog_open()
+            || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
             || self.qc_export.is_some()
             || (self.gif_export.is_some() && id == self.tab.id)

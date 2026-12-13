@@ -1,14 +1,33 @@
 # Crystal structures
 
-ReShiki opens crystal and periodic structures as a 2D drawing in their unit
-cell, and shows them as a
+ReShiki can open a crystal in 3D Studio or place its unit cell in a 2D drawing.
+The drawing shows the structure as a
 [3D model](3d-keyboard-drawing.md#show-a-molecule-as-a-3d-model) with the same
 styles, panel and **Show as** menu as any molecule shown in 3D.
 
 ## Open a structure
 
-Choose **Open**, or drop the file on the window or use **Import → Choose
-file…** to insert it into the drawing. These files are read:
+Drop a CIF on a **3D Studio** tab, use Studio’s **Import**, or choose
+**File → Open**. Select a structure by block name, reported formula and
+space group. Only blocks with a cell and fractional atom sites appear.
+
+- **Open crystal** keeps the periodic unit cell.
+- **Isolate molecule** follows bonds across cell boundaries and opens one
+  complete molecule without periodicity. Studio picks the finite component
+  with the most non-hydrogen atoms, taking the first in a tie. This leaves
+  out separate counterions, solvent and other molecules. If the entire
+  structure is an extended network, choose **Open crystal** instead.
+- **Open both in 3D** creates two independent, unsaved Studio tabs.
+  No calculation starts automatically.
+- **Open in 2D** creates a drawing. Dropping one CIF onto an existing
+  drawing inserts a single structure directly. For a multi-structure CIF,
+  choose a block and **Insert in 2D** to add it to that drawing.
+
+**Partial** marks fractional occupancy. The reported formula may differ
+from the atoms actually imported after disorder selection. Check the
+composition, connectivity, charge and spin before starting a calculation.
+
+The drawing also accepts files through **Import → Choose file…**.
 
 | File                         | Read                                                                                                 |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -558,7 +577,8 @@ its import provenance.
 
 ## Limits
 
-- **CIF:** the first data block with a cell is read. Atoms come from
+- **CIF:** imports without a chooser, including batch insertion into a
+  drawing, use the first data block with a cell. Atoms come from
   `_atom_site_fract_x/y/z`; Cartesian `_atom_site_Cartn_*` sites are not read.
   Symmetry comes only from `_space_group_symop_operation_xyz` or
   `_symmetry_equiv_pos_as_xyz`; a file that lists none shows its listed atoms

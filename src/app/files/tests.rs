@@ -658,8 +658,14 @@ fn native_worker_rejects_invalid_drawing_and_preserves_import_format() {
     assert!(
         matches!(imported.unwrap(), Prepared::Import { format: "cdxml", contents, .. } if contents == "<CDXML/>")
     );
+    let (_, cif) = runtime
+        .block_on(prepare_contents(
+            "nacl.CIF".into(),
+            Ok(include_bytes!("../../../tests/fixtures/crystal/nacl.cif").to_vec()),
+        ))
+        .unwrap();
+    assert!(matches!(cif.unwrap(), Prepared::Cif(_)));
     for (name, expected) in [
-        ("nacl.cif", "cif"),
         ("ligand.pdb", "pdb"),
         ("POSCAR", "poscar"),
         ("CONTCAR", "poscar"),
@@ -931,6 +937,7 @@ fn cli_input_formats_match_the_app() {
             Prepared::Picture(..) => panic!("Structure files are not pictures"),
             Prepared::Records(_) => panic!("Structure files are not SD files"),
             Prepared::Calculation(_) => panic!("Structure files are not program outputs"),
+            Prepared::Cif(_) => "cif",
             Prepared::Frames(_) => panic!("One structure has one frame"),
             Prepared::Studio3d(_) => panic!("2D structure formats are not 3D Studio documents"),
             Prepared::Gbw(_) | Prepared::Cube(_) => panic!("The structure is a coordinate file"),

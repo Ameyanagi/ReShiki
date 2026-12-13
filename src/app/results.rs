@@ -841,7 +841,7 @@ fn completion(message: &Message) -> Option<Completion> {
             use super::import::Action;
             match action {
                 // A chosen file belongs to the drawing it was chosen for.
-                Action::Loaded(..) | Action::Read(..) | Action::SvgRead(..) => {
+                Action::Loaded(..) | Action::Cif(..) | Action::Read(..) | Action::SvgRead(..) => {
                     Some(Completion::Imports)
                 }
                 Action::InputKind(..)
@@ -966,7 +966,10 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Exported(..) | Message::QcExport(super::qc_export::Action::Saved(..)) => {
             Some(Completion::Export)
         }
-        Message::QcExport(_) | Message::FramesImport(_) | Message::ProfileAnimation(_) => None,
+        Message::QcExport(_)
+        | Message::CifImport(_)
+        | Message::FramesImport(_)
+        | Message::ProfileAnimation(_) => None,
         #[cfg(not(target_arch = "wasm32"))]
         Message::GifExport(action) => {
             use super::gif_export::Action;

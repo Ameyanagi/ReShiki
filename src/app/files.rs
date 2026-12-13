@@ -698,6 +698,7 @@ pub enum Prepared {
         /// What a save in ChemDraw format loses from this file.
         loss: reshiki::formats::ChemdrawLoss,
     },
+    Cif(super::studio3d::cif::File),
     /// An SD file's records, read.
     Records(Box<super::import::Batch>),
     /// A checkpoint awaiting ORCA's desktop converter.
@@ -825,6 +826,10 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
             return Err("File exceeds 16 MB".into());
         }
         let contents = super::import::contents(format, contents)?;
+        if format == "cif" {
+            return super::studio3d::cif::File::parse(path.to_owned(), &contents)
+                .map(Prepared::Cif);
+        }
         Ok(Prepared::Import {
             format,
             // The browser has no file to write back.
@@ -1121,6 +1126,7 @@ pub(super) fn open_picked(
                                     | Prepared::Records(..)
                                     | Prepared::Calculation(..)
                                     | Prepared::Frames(..)
+                                    | Prepared::Cif(..)
                                     | Prepared::Cube(..)
                             ) =>
                         {
@@ -1465,6 +1471,9 @@ impl super::App {
                 if placed < total {
                     self.github.amber = Some(self.status.clone());
                 }
+            }
+            Ok(Prepared::Cif(file)) => {
+                return self.choose_cif(file, None);
             }
             Ok(Prepared::Frames(file)) => {
                 self.clear_file_open_error();

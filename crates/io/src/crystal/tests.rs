@@ -554,6 +554,49 @@ fn symmetry_operators_parse_in_their_usual_spellings() {
 const CELL: &str = "data_t\n_cell_length_a 4\n_cell_length_b 4\n_cell_length_c 4\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n";
 
 #[test]
+fn cif_blocks_select_structures_without_losing_source_lines() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<CifBlock>();
+    let sites = "loop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n";
+    let text = format!("{NACL}\n{CELL}{sites}N1 ? 0 0 1\n{CO2}\n");
+    let blocks = cif_blocks(&text).unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0].name, "NaCl");
+    assert_eq!(blocks[0].formula.as_deref(), Some("Cl Na"));
+    assert_eq!(blocks[0].space_group.as_deref(), Some("F m -3 m"));
+    let (doc, warnings) = open("cif", &text);
+    assert_eq!(doc.atoms.len(), blocks[0].read().unwrap().0.atoms.len());
+    assert!(warnings.iter().any(|w| w.contains("first of 3 structures")));
+    let line = text.lines().position(|l| l.starts_with("N1 ?")).unwrap() + 1;
+    assert_eq!(
+        blocks[1].read().unwrap_err().to_string(),
+        format!("Line {line}: Atom 'N1' has no fractional coordinates")
+    );
+    let last = blocks[2].clone();
+    drop(blocks);
+    assert_eq!(last.space_group.as_deref(), Some("P a -3"));
+    assert_eq!(last.formula, None);
+    let (doc, warnings) = last.read().unwrap();
+    assert_eq!(doc.atoms.len(), 12);
+    assert!(!warnings.iter().any(|w| w.contains("first of")));
+}
+
+#[test]
+fn cif_block_metadata_counts_partial_sites_before_expansion() {
+    let text = format!(
+        "{CELL}_note\n;\ndata_ignored\n;\n{CELL}_chemical_formula_sum '  H2 O  '\n\
+        loop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n\
+        H1 0 0 0 0.6(2)\nH2 0.2 0 0 0.4\nO1 0.5 0.5 0.5 1\nH3 0 0 0 0\nH4 0 0 0 ?\n"
+    );
+    let blocks = cif_blocks(&text).unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].partial_sites, 2);
+    assert_eq!(blocks[0].formula.as_deref(), Some("H2 O"));
+    assert!(cif_blocks(&format!("{text}loop_\n_a\n_b\n1\n")).is_err());
+    assert!(cif_blocks(CELL).is_err());
+}
+
+#[test]
 fn disorder_keeps_the_lowest_group_without_known_occupancy() {
     let text = format!(
         "{CELL}_space_group_name_H-M_alt 'P 1'\nloop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_disorder_group\nC1 0.1 0.1 0.1 .\nO1B 0.1 0.4 0.1 2\nO1A 0.4 0.1 0.1 1\nN1 0.6 0.6 0.6 2\n"

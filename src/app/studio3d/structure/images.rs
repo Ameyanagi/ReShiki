@@ -5,6 +5,9 @@ use super::{
 };
 use std::borrow::Cow;
 
+#[cfg(test)]
+mod tests;
+
 // Project the cutoff sphere onto each reciprocal axis to bound the
 // search. Studio stores image shifts through ±3 cells.
 pub(super) fn images_within(
@@ -348,6 +351,71 @@ impl Structure {
             self.bonds = direct;
             self.crossings = Some(images);
         }
+    }
+
+    /// Unwrap the selected molecule, or the largest finite component by
+    /// heavy-atom count. Follow stored bond images even in a skewed cell.
+    pub(in crate::app::studio3d) fn isolated_molecule(
+        &self,
+        seed: Option<usize>,
+    ) -> Result<Self, String> {
+        let mut molecule = self.clone();
+        molecule.store_periodic_bonds();
+        let links = molecule
+            .bonded_images()
+            .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
+        let component = reshiki::materials3d::periodic_components(self.atoms.len(), links)
+            .filter(|c| {
+                !c.extended && seed.is_none_or(|site| c.sites.iter().any(|&(i, _)| i == site))
+            })
+            .min_by_key(|c| {
+                // Keep the first symmetry equivalent when counts tie.
+                std::cmp::Reverse(
+                    c.sites
+                        .iter()
+                        .filter_map(|&(i, _)| self.atoms.get(i))
+                        .filter(|a| a.element != "H")
+                        .count(),
+                )
+            })
+            .ok_or_else(|| {
+                if seed.is_some() {
+                    "The selected atom is not in a finite molecule".to_owned()
+                } else {
+                    "No finite molecule found in this structure".to_owned()
+                }
+            })?;
+        let mut offsets = vec![None; self.atoms.len()];
+        for (index, shift) in component.sites {
+            if let Some(slot) = offsets.get_mut(index) {
+                *slot = Some(shift);
+            }
+        }
+        let mut remove = Vec::new();
+        for (index, (atom, shift)) in molecule.atoms.iter_mut().zip(offsets).enumerate() {
+            let Some(shift) = shift else {
+                remove.push(index);
+                continue;
+            };
+            if let Some(cell) = self.cell {
+                atom.xyz = add3(atom.xyz, cell.cartesian(shift.map(f64::from)));
+            }
+            atom.source = None;
+            atom.adsorbate = false;
+        }
+        molecule.delete_atoms(&remove);
+        for edge in molecule.crossings.take().into_iter().flatten() {
+            molecule
+                .bonds
+                .push(Bond3::normalized(edge.a, edge.b, edge.order));
+        }
+        molecule.cell = None;
+        molecule.slab = false;
+        molecule.space_group = None;
+        molecule.display_formula = None;
+        molecule.notes.retain(|note| note != Self::SLAB_NOTE);
+        molecule.center_in_cell_or_origin();
+        Ok(molecule)
     }
 
     /// Reduce the lattice once for all the pairs in this frame.

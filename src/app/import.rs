@@ -71,6 +71,7 @@ pub enum Action {
     Hovered(PathBuf),
     Dropped(PathBuf),
     Left,
+    Cif(Ticket, Result<super::studio3d::cif::File, String>),
     Loaded(Ticket, Box<Result<Batch, String>>),
 }
 
@@ -601,6 +602,20 @@ impl App {
                 });
             }
             Action::Files(paths) if paths.is_empty() => {}
+            Action::Files(paths)
+                if self.tab.studio3d.is_some()
+                    && paths.iter().all(|p| kind(p) == Kind::Structure("cif")) =>
+            {
+                return super::files::open_paths(paths);
+            }
+            Action::Files(paths)
+                if paths.len() == 1 && paths.iter().all(|p| kind(p) == Kind::Structure("cif")) =>
+            {
+                let ticket = self.import_ticket();
+                return Task::perform(super::files::read_paths(paths, limit), move |files| {
+                    Message::Imports(Action::Read(ticket, files))
+                });
+            }
             Action::Files(paths) => match plan(&paths) {
                 Plan::Reject(reason) => {
                     self.error = true;
@@ -634,8 +649,35 @@ impl App {
                 self.status = error;
             }
             Action::Read(_, Ok(files)) if files.is_empty() => {}
-            Action::Read(ticket, Ok(files)) => {
+            Action::Read(ticket, Ok(mut files)) => {
                 let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
+                if paths.iter().all(|p| kind(p) == Kind::Structure("cif")) {
+                    if self.tab.studio3d.is_some() {
+                        return super::files::open_picked(
+                            Ok(files),
+                            #[cfg(target_arch = "wasm32")]
+                            self.browser_file_handles(),
+                        );
+                    }
+                    if files.len() == 1
+                        && let Some(file) = files.pop()
+                    {
+                        let (path, bytes) = (file.path, file.contents);
+                        return Task::perform(
+                            async move {
+                                reshiki::task::spawn_blocking(move || {
+                                    super::studio3d::cif::File::parse(
+                                        path,
+                                        &contents("cif", bytes)?,
+                                    )
+                                })
+                                .await
+                                .map_err(|e| e.to_string())?
+                            },
+                            move |result| Message::Imports(Action::Cif(ticket, result)),
+                        );
+                    }
+                }
                 match plan(&paths) {
                     Plan::Reject(reason) => {
                         self.error = true;
@@ -668,6 +710,17 @@ impl App {
                     }
                 }
             }
+            Action::Cif(ticket, result) => {
+                if ticket.epoch == self.tab.file_epoch {
+                    match result {
+                        Ok(file) => return self.choose_cif(file, Some(self.import_ticket())),
+                        Err(error) => {
+                            self.status = error;
+                            self.error = true;
+                        }
+                    }
+                }
+            }
             Action::Loaded(ticket, result) => {
                 if ticket.epoch != self.tab.file_epoch {
                     return Task::none();
@@ -695,6 +748,19 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    pub(super) fn insert_cif(
+        &mut self,
+        ticket: Ticket,
+        mut batch: Batch,
+        name: String,
+    ) -> Task<Message> {
+        if ticket.epoch != self.tab.file_epoch || !self.begin_import() {
+            return Task::none();
+        }
+        batch.label = name;
+        self.import_action(Action::Loaded(ticket, Box::new(Ok(batch))))
     }
 
     /// Inserts the drawings side by side around the drop point as one Undo step.
@@ -1052,7 +1118,10 @@ impl App {
         let empty_drawing = self.tab.doc.object_ids().next().is_none()
             && !self.tab.drawing_edit_active()
             && self.tab.mapping.review_pair.is_none();
-        if empty_drawing && !error {
+        if self.tab.studio3d.is_some() && hovered.iter().all(|p| kind(p) == Kind::Structure("cif"))
+        {
+            label = "Drop to choose a crystal or an isolated molecule".into();
+        } else if empty_drawing && !error {
             label = if hovered
                 .first()
                 .is_some_and(|path| path.as_os_str().is_empty())

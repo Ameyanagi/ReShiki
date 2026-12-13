@@ -1,4 +1,5 @@
 //! Studio tabs, undo history and action dispatch for molecular and crystal editing.
+pub(super) mod cif;
 mod compute;
 mod editing;
 pub(crate) mod icons;

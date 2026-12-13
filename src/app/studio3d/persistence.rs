@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub(crate) enum StudioImport {
     Native(PathBuf, String),
+    Cif(super::cif::File),
     Coordinates(Box<ImportedCoordinates>),
 }
 
@@ -54,6 +55,9 @@ pub(super) fn prepare_import(
         return Ok(StudioImport::Native(path, text));
     }
     let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
+    if format == "cif" {
+        return super::cif::File::parse(path, &text).map(StudioImport::Cif);
+    }
     if format == "xyz"
         && let Some((structure, frames)) = Structure::parse_multiframe_xyz(&name, &text)
             .map_err(|err| format!("Could not parse {name}: {err}"))?
@@ -63,13 +67,12 @@ pub(super) fn prepare_import(
             frames: Some(frames),
         })));
     }
-    let (doc, warnings) = reshiki::crystal::read(format, &text)
+    let (doc, _) = reshiki::crystal::read(format, &text)
         .map_err(|err| format!("Could not parse {name}: {err}"))?;
     let mut structure = Structure::from_document_model(&doc, 0)
         .ok_or_else(|| format!("Could not read 3D atoms from {name}"))?;
     structure.restore_imported_metal_contacts();
     structure.name = name;
-    structure.notes.extend(warnings);
     Ok(StudioImport::Coordinates(Box::new(ImportedCoordinates {
         structure,
         frames: None,
@@ -227,7 +230,7 @@ impl App {
         self.add_imported_studio(studio);
     }
 
-    fn add_imported_studio(&mut self, studio: Studio) {
+    pub(super) fn add_imported_studio(&mut self, studio: Studio) {
         let mut tab = self.fresh_tab();
         tab.studio3d = Some(Box::new(studio));
         tab.edited = tab.dirty();
@@ -295,6 +298,10 @@ impl App {
                 return;
             };
             let ImportedCoordinates { structure, frames } = match result {
+                Ok(Some(StudioImport::Cif(file))) => {
+                    let _ = app.choose_cif(file, None);
+                    return;
+                }
                 Ok(Some(StudioImport::Native(path, text))) => {
                     app.open_studio3d_from_file(path, text);
                     return;

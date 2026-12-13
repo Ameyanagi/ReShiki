@@ -309,6 +309,7 @@ pub enum Message {
     ProfileAnimation(profile_animation::Action),
     /// The "Choose what to import" sheet for a file of several frames.
     FramesImport(frames_import::Action),
+    CifImport(studio3d::cif::Action),
     /// Predict → xTB: the Calculate card and its runs.
     Xtb(xtb::Action),
     Help(help::Action),
@@ -625,6 +626,7 @@ pub struct App {
     path_animation: Option<xtb::ts::path_animation::Session>,
     #[cfg(test)]
     profile_reduced_motion: Option<bool>,
+    cif_imports: std::collections::VecDeque<studio3d::cif::Dialog>,
     frames_import: Option<frames_import::Dialog>,
     cubes: cube::State,
     #[cfg(not(target_arch = "wasm32"))]
@@ -807,6 +809,7 @@ impl App {
             path_animation: None,
             #[cfg(test)]
             profile_reduced_motion: Some(false),
+            cif_imports: Default::default(),
             frames_import: None,
             cubes: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1816,6 +1819,7 @@ impl App {
             || self.qc_export.is_some()
             || self.ts_review_visible()
             || self.scheme_sheet_visible()
+            || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
             || self.tab.atom_text.is_some()
             || self.palette.is_some()
@@ -1880,6 +1884,8 @@ impl App {
                     Some(xtb::ts::review::modal_key)
                 } else if self.scheme_sheet_visible() {
                     Some(xtb::ts::scheme::modal_key)
+                } else if !self.cif_imports.is_empty() {
+                    Some(studio3d::cif::modal_key)
                 } else if self.frames_import.is_some() {
                     Some(frames_import::modal_key)
                 } else if self.help_open {
