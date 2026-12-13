@@ -4,6 +4,52 @@ use crate::app::App;
 use reshiki::document::{Document, Point};
 
 #[test]
+fn edit_in_3d_opens_the_right_clicked_model_even_in_a_multi_selection() {
+    use crate::{app::Message, canvas::Edit};
+    use reshiki::models3d::{self, Display, ForceField, Model3d, Placed};
+
+    for display in [Display::ThreeD, Display::Both] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let (mut doc, _, [c, n]) = crate::canvas::tilt::shown(Display::ThreeD);
+        let sites = [(c, [0., 0., 0.]), (n, [1.4, 0., 0.])].map(|(id, xyz)| Placed { id, xyz });
+        doc.models.push(Model3d::new(
+            &doc,
+            sites.to_vec(),
+            vec![],
+            ForceField::Mmff94s,
+        ));
+        models3d::set_display(&mut doc, 1, display);
+        let first = doc.models[0].frame_positions();
+        let at = models3d::frame_origin(&doc, &doc.models[1]).unwrap();
+        let drawing = app.tab.id;
+        app.tab.doc = doc;
+        app.set_selection(app.tab.doc.all_ids());
+        let _ = app.update(Message::Canvas(Edit::ContextMenu {
+            position: iced::Point::new(100., 100.),
+            at,
+            selected: app.tab.selected.clone(),
+            hit: vec![c, n],
+        }));
+        let edit = app
+            .main_context_menu_action("Edit in 3D")
+            .expect("3D frame menu");
+        let _ = app.update(edit);
+        assert!(app.context_menu.is_none());
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        assert_eq!(studio.structure.atoms[1].element, "N");
+        assert_eq!(studio.origin.as_ref().unwrap().tab, drawing);
+        studio.selection = vec![1];
+        let _ = app.studio3d_action(Action::NudgeSelected([0., 0., 0.5]));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.id, drawing);
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert_eq!(app.tab.doc.models[0].frame_positions(), first);
+        assert_eq!(app.tab.doc.models[1].frame_positions()[1][2], 0.5);
+    }
+}
+
+#[test]
 fn bridging_hydrogen_keeps_both_bonds_on_new_and_linked_sends() {
     for linked in [false, true] {
         let (mut app, _) = App::new();

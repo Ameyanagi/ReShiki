@@ -516,6 +516,10 @@ impl App {
         !self.tab.busy && self.tab.optimization.is_none() && !self.tab.drawing_edit_active()
     }
 
+    pub(super) fn can_open_model_in_studio(&self) -> bool {
+        self.idle() && self.tab.model_job.is_none()
+    }
+
     /// A button of the Structure section: 2D follows the model's 2D layout.
     pub(super) fn show_as(&self, display: Display) -> Action {
         let model = self
@@ -1737,7 +1741,7 @@ impl App {
                 "Open in ReShiki 3D…",
             )
             .on_press_maybe(
-                (self.idle() && self.tab.model_job.is_none()).then_some(Message::Studio3d(
+                self.can_open_model_in_studio().then_some(Message::Studio3d(
                     super::studio3d::Action::OpenLinkedFromSelection,
                 )),
             ),

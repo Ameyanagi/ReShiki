@@ -86,54 +86,45 @@ impl App {
         })
     }
 
-    /// Open a first-class independent 3D tab in ReShiki's tab strip.
-    /// When `link_selection` is true and the active 2D tab has a selected model or molecule,
-    /// link the new 3D tab to it; otherwise open a standalone 3D tab.
-    pub(super) fn open_studio3d_tab(&mut self, link_selection: bool) {
-        let mut origin = None;
-        let mut rotation = None;
-        let mut repeat = [1, 1, 1];
-        let active_preset = None;
-        let structure = if link_selection && self.tab.studio3d.is_none() {
-            let model_idx = self
-                .selected_model()
-                .and_then(|(_, idx)| idx)
-                .or_else(|| (!self.tab.doc.models.is_empty()).then_some(0));
-            if let Some(idx) = model_idx
-                && let Some(s) = Structure::from_document_model(&self.tab.doc, idx)
-            {
-                let m = self.tab.doc.models.get(idx);
-                rotation = m.map(|x| x.rotation);
-                repeat = m.map_or([1, 1, 1], |x| x.repeat.map(|r| r.clamp(1, 4)));
-                origin = Some(Origin {
-                    tab: self.tab.id,
-                    file_epoch: self.tab.file_epoch,
-                    model: LinkedModel::capture(&self.tab.doc, idx),
-                    model_frame_order: (0..s.atoms.len()).collect(),
-                    original_nuclei: Origin::nuclei(&s),
-                    original_bonds: Origin::bonds(&s),
-                });
-                s
-            } else if !self.tab.selected.is_empty()
-                && let Some(s) = Structure::from_document_2d(&self.tab.doc, &self.tab.selected)
-            {
-                origin = Some(Origin {
-                    tab: self.tab.id,
-                    file_epoch: self.tab.file_epoch,
-                    model: None,
-                    model_frame_order: (0..s.atoms.len()).collect(),
-                    original_nuclei: Origin::nuclei(&s),
-                    original_bonds: Origin::bonds(&s),
-                });
-                s
-            } else {
-                Structure::empty()
-            }
+    /// A frame click targets that model even when the selection spans several.
+    pub(super) fn open_linked_studio3d_tab(&mut self, clicked: Option<u64>) {
+        let doc = &self.tab.doc;
+        let index = if let Some(atom) = clicked {
+            doc.models.iter().position(|model| model.contains(atom))
         } else {
-            Structure::empty()
+            self.selected_model()
+                .and_then(|(_, index)| index)
+                .or_else(|| (!doc.models.is_empty()).then_some(0))
         };
-
-        let studio = Studio::new(origin, structure, active_preset, rotation, repeat);
+        let (structure, model, rotation, repeat) = if let Some(index) = index
+            && let Some(structure) = Structure::from_document_model(doc, index)
+            && let Some(model) = doc.models.get(index)
+        {
+            (
+                structure,
+                LinkedModel::capture(doc, index),
+                Some(model.rotation),
+                model.repeat.map(|r| r.clamp(1, 4)),
+            )
+        } else if clicked.is_none()
+            && !self.tab.selected.is_empty()
+            && let Some(structure) = Structure::from_document_2d(doc, &self.tab.selected)
+        {
+            (structure, None, None, [1; 3])
+        } else {
+            self.status = "Could not open this structure in 3D".into();
+            self.error = true;
+            return;
+        };
+        let origin = Origin {
+            tab: self.tab.id,
+            file_epoch: self.tab.file_epoch,
+            model,
+            model_frame_order: (0..structure.atoms.len()).collect(),
+            original_nuclei: Origin::nuclei(&structure),
+            original_bonds: Origin::bonds(&structure),
+        };
+        let studio = Studio::new(Some(origin), structure, None, rotation, repeat);
         self.add_tab();
         self.tab.studio3d = Some(Box::new(studio));
     }

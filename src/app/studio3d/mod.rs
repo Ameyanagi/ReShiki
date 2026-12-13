@@ -106,6 +106,8 @@ pub enum Action {
     OpenNewTab,
     /// Open the active 2D tab's selected molecule/3D model in a linked 3D tab.
     OpenLinkedFromSelection,
+    /// Source atom of a specific model under the drawing's context menu.
+    OpenLinkedModel(u64),
     /// Send or apply this 3D tab's structure to the linked 2D tab (or a 2D tab).
     SendTo2d,
     OpenHelp,
@@ -1072,11 +1074,22 @@ impl App {
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::OpenNewTab => {
-                self.open_studio3d_tab(false);
+                self.add_tab();
+                self.tab.studio3d = Some(Box::new(Studio::new(
+                    None,
+                    Structure::empty(),
+                    None,
+                    None,
+                    [1; 3],
+                )));
                 Task::none()
             }
             Action::OpenLinkedFromSelection => {
-                self.open_studio3d_tab(true);
+                self.open_linked_studio3d_tab(None);
+                Task::none()
+            }
+            Action::OpenLinkedModel(atom) => {
+                self.open_linked_studio3d_tab(Some(atom));
                 Task::none()
             }
             Action::SendTo2d => {
@@ -2544,6 +2557,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SelectInputFile(idx) => studio.input.active_file = idx,
         Action::OpenNewTab
         | Action::OpenLinkedFromSelection
+        | Action::OpenLinkedModel(_)
         | Action::SendTo2d
         | Action::OpenHelp
         | Action::ToggleCanvasTheme

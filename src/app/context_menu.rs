@@ -106,6 +106,8 @@ pub(super) struct State {
     pub page: Page,
     /// Raw hit IDs; `None` denotes a menu opened from the context toolbar.
     pub hit: Option<Vec<u64>>,
+    /// Source atom of the clicked frame, independent of group selection.
+    pub model_hit: Option<u64>,
     /// The exact secondary-click position on the drawing, before group expansion.
     pub at: Option<reshiki::document::Point>,
     children: Vec<Child>,
@@ -125,6 +127,7 @@ impl State {
             position,
             page,
             hit: None,
+            model_hit: None,
             at: None,
             children: vec![],
             focused: None,
@@ -272,10 +275,18 @@ impl App {
             .any(|b| self.tab.selected.contains(&b.a) && self.tab.selected.contains(&b.b));
         let tilt = crate::canvas::tilt::available(&self.tab.doc, &self.tab.selected);
         let multiple = self.alignment_count() >= 2;
+        let edit_in_3d = |atom| {
+            command(
+                "Edit in 3D",
+                Message::Studio3d(super::studio3d::Action::OpenLinkedModel(atom)),
+                self.can_open_model_in_studio(),
+            )
+        };
         match page {
-            Page::Main if self.selected_model_view().is_some() => {
+            Page::Main if let Some(atom) = self.selected_model_view() => {
                 let mut entries = vec![
                     Hint("3D view"),
+                    edit_in_3d(atom),
                     command(
                         "Rotate 180°",
                         Message::Transform(Transform::Rotate(180.)),
@@ -321,7 +332,13 @@ impl App {
                 command("Fit drawing", Message::Fit, true),
             ])
             .collect(),
-            Page::Main => self.main_entries(atoms, bonds, tilt),
+            Page::Main => {
+                let mut entries = self.main_entries(atoms, bonds, tilt);
+                if let Some(atom) = self.context_menu.as_ref().and_then(|menu| menu.model_hit) {
+                    entries.insert(0, edit_in_3d(atom));
+                }
+                entries
+            }
             Page::CopyAs => self.copy_as_entries(),
             Page::CopyImageOn => self.copy_image_on_entries(),
             Page::Tilt => vec![

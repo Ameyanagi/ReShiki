@@ -528,6 +528,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::RunScan(..) | Action::DownloadMlip(..) => None,
                 Action::OpenNewTab
                 | Action::OpenLinkedFromSelection
+                | Action::OpenLinkedModel(_)
                 | Action::SendTo2d
                 | Action::OpenHelp
                 | Action::Undo

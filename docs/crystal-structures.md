@@ -191,7 +191,8 @@ open with 50% probability, Molecule only off and Include solvent on.
 
 ### In a 3D Studio tab
 
-Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
+Right-click a 3D model on the drawing canvas and choose **Edit in 3D** to
+open it in a linked tab. The inspector also offers **Open in ReShiki 3D…**.
 Each saved Studio document has its own tab, save path and Undo history.
 On desktop, reopening the same file takes you to its existing tab with
 your edits intact. **File → Open** brings the document to the front.
