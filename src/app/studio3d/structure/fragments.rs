@@ -1,8 +1,8 @@
 //! Element and fragment placement, valence and hydrogen completion.
 use super::{
-    Atom3, ElementGeometry, ElementPlacement, FragmentKind, Structure, add3, clean_element, cross3,
-    dot3, element_info, len3, lookup_atomic_number, pair_bond_cutoff, scale3,
-    should_skip_ionic_pair, sub3,
+    Atom3, Bond3, ElementGeometry, ElementPlacement, FragmentKind, Structure, add3, clean_element,
+    cross3, dot3, element_info, is_metal_element, len3, lookup_atomic_number, pair_bond_cutoff,
+    scale3, should_skip_ionic_pair, sub3,
 };
 
 impl Atom3 {
@@ -41,13 +41,27 @@ impl Atom3 {
 }
 
 impl Structure {
-    /// Whether a selected atom can accept a substituent (e.g., terminal carbonyl =O cannot).
-    pub(in super::super) fn can_attach_fragment_to(&self, idx: usize) -> bool {
+    pub(in super::super) fn fragment_attachment_error(
+        &self,
+        idx: usize,
+        kind: FragmentKind,
+    ) -> Option<&'static str> {
         let Some(atom) = self.atoms.get(idx) else {
-            return true;
+            return Some("Select an atom to attach a fragment");
         };
+        let mut parent = atom;
         if atom.element == "H" {
-            return true;
+            match self.bonded_neighbors(idx).as_slice() {
+                [] => {}
+                [nb] => parent = self.atoms.get(nb.index)?,
+                _ => return Some("Choose a terminal hydrogen to replace"),
+            }
+        }
+        if kind.requires_metal() && !is_metal_element(&parent.element) {
+            return Some("Choose a metal for this ligand");
+        }
+        if atom.element == "H" {
+            return None;
         }
         let bond_order_sum = self.bond_order_sum(idx);
         let max_valence = atom.ion_valence().unwrap_or(match atom.element.as_str() {
@@ -57,7 +71,7 @@ impl Structure {
             "C" | "Si" => 4,
             _ => 8,
         });
-        bond_order_sum < max_valence
+        (bond_order_sum >= max_valence).then_some("Selected atom has no open valence")
     }
 
     /// Compute the optimal unit direction for adding a new bond/valence to atom `idx`,
@@ -184,18 +198,25 @@ impl Structure {
         // Fibonacci sphere search maximizing minimum angular separation from all neighbors.
         let samples = 64usize;
         let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
-        let mut best_dir = [0.0, 0.0, 1.0];
-        let mut best_score = f64::NEG_INFINITY;
+        // Include the exact direction opposite a symmetric set of contacts (e.g. η⁵-Cp).
+        let sum = dirs.iter().copied().fold([0.; 3], add3);
+        let mut best_dir = scale3(sum, -1. / len3(sum).max(1e-6));
+        let clearance = |u| {
+            dirs.iter()
+                .map(|&d| -dot3(u, d))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let mut best_score = if len3(sum) > 1e-6 {
+            clearance(best_dir)
+        } else {
+            f64::NEG_INFINITY
+        };
         for k in 0..samples {
             let y = 1.0 - (f64::from(k as u32) + 0.5) * (2.0 / samples as f64);
             let r = (1.0 - y * y).max(0.0).sqrt();
             let theta = golden * f64::from(k as u32);
             let cand = [r * theta.cos(), r * theta.sin(), y];
-            let max_dot = dirs
-                .iter()
-                .map(|d| dot3(cand, *d))
-                .fold(f64::NEG_INFINITY, f64::max);
-            let score = -max_dot;
+            let score = clearance(cand);
             if score > best_score {
                 best_score = score;
                 best_dir = cand;
@@ -204,16 +225,22 @@ impl Structure {
         best_dir
     }
 
-    /// Ideal single/double bond length (Å) between two elements for fragment placement.
-    pub(in super::super) fn ideal_attach_distance(e1: &str, e2: &str, order: u8) -> f64 {
+    /// Approximate covalent lengths for placement and the harmonic preview.
+    pub(in super::super) fn covalent_distance(e1: &str, e2: &str, order: u8) -> f64 {
         let ra = f64::from(element_info(e1).1);
         let rb = f64::from(element_info(e2).1);
         let shrink = match order {
+            4 | 7 => 0.92,
             2 => 0.89,
             3 => 0.81,
+            6 => 0.76,
             _ => 1.0,
         };
-        ((ra + rb) * shrink).clamp(0.74, 2.75)
+        (ra + rb) * shrink
+    }
+
+    pub(in super::super) fn ideal_attach_distance(e1: &str, e2: &str, order: u8) -> f64 {
+        Self::covalent_distance(e1, e2, order).clamp(0.74, 2.75)
     }
 
     /// Standard maximum covalent valence for main-group atoms (`None` for transition metals /
@@ -268,6 +295,23 @@ impl Structure {
         Ok(self.add_atom("H", pos, Some(idx)))
     }
 
+    fn attached_hydrogens(&self, parent: usize) -> impl Iterator<Item = usize> + '_ {
+        let mut seen = std::collections::HashSet::new();
+        self.bonded_neighbors(parent)
+            .into_iter()
+            .filter_map(move |nb| {
+                (nb.order == 1 && self.atoms.get(nb.index)?.element == "H" && seen.insert(nb.index))
+                    .then_some(nb.index)
+            })
+    }
+
+    fn stagger_reference(&self, parent: usize, exclude: Option<usize>) -> Option<[f64; 3]> {
+        self.bonded_neighbors(parent)
+            .into_iter()
+            .find(|nb| Some(nb.index) != exclude && len3(nb.delta) > 1e-6)
+            .map(|nb| nb.delta)
+    }
+
     /// GaussView-style **Element Fragment** placement with valence validation:
     /// - `EmptySpace(pos)`: places a complete saturated element fragment (`CH₄`, `NH₃`, `H₂O`, etc.) at `pos`.
     /// - `ReplaceHydrogen(h_idx)`: substitutes a terminal H with the active element fragment in staggered conformation.
@@ -316,24 +360,8 @@ impl Structure {
                 if let Some(target_v) = atom.hydrogen_valence() {
                     let excess = self.bond_order_sum(idx) - target_v;
                     if excess > 0 {
-                        let mut to_remove = Vec::new();
-                        for bond in &self.bonds {
-                            if to_remove.len() >= (excess as usize) {
-                                break;
-                            }
-                            let other = if bond.a == idx {
-                                bond.b
-                            } else if bond.b == idx {
-                                bond.a
-                            } else {
-                                continue;
-                            };
-                            if bond.order == 1
-                                && self.atoms.get(other).is_some_and(|a| a.element == "H")
-                            {
-                                to_remove.push(other);
-                            }
-                        }
+                        let to_remove: Vec<_> =
+                            self.attached_hydrogens(idx).take(excess as usize).collect();
                         if !to_remove.is_empty() {
                             let shift = to_remove.iter().filter(|&&h| h < idx).count();
                             self.delete_atoms(&to_remove);
@@ -354,16 +382,8 @@ impl Structure {
                 Ok(center_idx)
             }
             ElementPlacement::ReplaceHydrogen(h_idx) => {
-                let parent_opt = self.bonds.iter().find_map(|b| {
-                    if b.a == h_idx {
-                        Some(b.b)
-                    } else if b.b == h_idx {
-                        Some(b.a)
-                    } else {
-                        None
-                    }
-                });
-                let Some(mut parent_idx) = parent_opt else {
+                let neighbors = self.bonded_neighbors(h_idx);
+                let Some(parent) = neighbors.first() else {
                     let pos = self.atoms.get(h_idx).map_or([0.0; 3], |a| a.xyz);
                     self.delete_atoms(&[h_idx]);
                     return self.place_element_fragment(
@@ -372,12 +392,20 @@ impl Structure {
                         ElementPlacement::EmptySpace(pos),
                     );
                 };
-                let (Some(p_atom), Some(h_atom)) = (
-                    self.atoms.get(parent_idx).cloned(),
-                    self.atoms.get(h_idx).cloned(),
-                ) else {
-                    return Err("Target hydrogen not found".into());
-                };
+                if neighbors.len() != 1 {
+                    return Err("Choose a terminal hydrogen to replace.".into());
+                }
+                let mut parent_idx = parent.index;
+                let p_atom = self
+                    .atoms
+                    .get(parent_idx)
+                    .ok_or("Parent atom not found")?
+                    .clone();
+                let h_pos = self
+                    .atoms
+                    .get(h_idx)
+                    .ok_or("Target hydrogen not found")?
+                    .xyz;
                 let order = geom.attach_bond_order(&sym);
                 let extra_needed = i32::from(order) - 1;
                 let mut sibling_h_to_drop = None;
@@ -387,17 +415,7 @@ impl Structure {
                 {
                     // For `=O` / `=S` substitution on a saturated C–H, drop one sibling H
                     // on the same parent (converting e.g. –CH3 → –CH=O cleanly without 5-valent C).
-                    let sib_h = self.bonds.iter().find_map(|b| {
-                        let other = if b.a == parent_idx && b.b != h_idx {
-                            b.b
-                        } else if b.b == parent_idx && b.a != h_idx {
-                            b.a
-                        } else {
-                            return None;
-                        };
-                        (b.order == 1 && self.atoms.get(other).is_some_and(|a| a.element == "H"))
-                            .then_some(other)
-                    });
+                    let sib_h = self.attached_hydrogens(parent_idx).find(|&i| i != h_idx);
                     if let Some(sh) = sib_h {
                         sibling_h_to_drop = Some(sh);
                     } else {
@@ -419,27 +437,18 @@ impl Structure {
                         target_h -= 1;
                     }
                 }
-                let raw_dir = sub3(h_atom.xyz, p_atom.xyz);
+                // Keep the existing cell offset by measuring from the parent's
+                // bonded image in the hydrogen's coordinate frame.
+                let parent_pos = add3(h_pos, parent.delta);
+                let raw_dir = scale3(parent.delta, -1.);
                 let dir = if len3(raw_dir) > 1e-6 {
                     scale3(raw_dir, 1.0 / len3(raw_dir))
                 } else {
                     [1.0, 0.0, 0.0]
                 };
-                let stagger_ref = self.bonds.iter().find_map(|b| {
-                    let other = if b.a == parent_idx && b.b != target_h {
-                        b.b
-                    } else if b.b == parent_idx && b.a != target_h {
-                        b.a
-                    } else {
-                        return None;
-                    };
-                    self.atoms
-                        .get(other)
-                        .map(|nb| sub3(nb.xyz, p_atom.xyz))
-                        .filter(|v| len3(*v) > 1e-6)
-                });
+                let stagger_ref = self.stagger_reference(parent_idx, Some(target_h));
                 let bond_len = Self::ideal_attach_distance(&p_atom.element, &sym, order);
-                let new_pos = add3(p_atom.xyz, scale3(dir, bond_len));
+                let new_pos = add3(parent_pos, scale3(dir, bond_len));
                 if let Some(slot) = self.atoms.get_mut(target_h) {
                     slot.replace_element(&sym);
                     slot.xyz = new_pos;
@@ -500,19 +509,7 @@ impl Structure {
                         (u, add3(p_atom.xyz, scale3(u, bond_len)))
                     }
                 };
-                let stagger_ref = self.bonds.iter().find_map(|b| {
-                    let other = if b.a == parent_idx {
-                        b.b
-                    } else if b.b == parent_idx {
-                        b.a
-                    } else {
-                        return None;
-                    };
-                    self.atoms
-                        .get(other)
-                        .map(|nb| sub3(nb.xyz, p_atom.xyz))
-                        .filter(|v| len3(*v) > 1e-6)
-                });
+                let stagger_ref = self.stagger_reference(parent_idx, None);
                 let new_idx = self.add_atom(&sym, new_pos, Some(parent_idx));
                 if order > 1 {
                     self.set_bond_order(parent_idx, new_idx, order);
@@ -531,6 +528,7 @@ impl Structure {
         }
     }
 
+    #[cfg(test)]
     pub(in super::super) fn attach_fragment(
         &mut self,
         anchor_idx: Option<usize>,
@@ -549,27 +547,12 @@ impl Structure {
         let (parent_idx, base_pos, dir) = if let Some(idx) = anchor_idx
             && let Some(anchor) = self.atoms.get(idx).cloned()
         {
-            let neighbors: Vec<usize> = self
-                .bonds
-                .iter()
-                .filter_map(|b| {
-                    if b.a == idx {
-                        Some(b.b)
-                    } else if b.b == idx {
-                        Some(b.a)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
             if anchor.element == "H"
-                && neighbors.len() == 1
-                && let Some(&parent) = neighbors.first()
-                && let Some(p_atom) = self.atoms.get(parent).cloned()
+                && let [nb] = self.bonded_neighbors(idx).as_slice()
+                && let Some(p_atom) = self.atoms.get(nb.index).cloned()
             {
-                let v = sub3(anchor.xyz, p_atom.xyz);
-                let l = len3(v).max(1e-6);
-                let unit = scale3(v, 1.0 / l);
+                let parent = nb.index;
+                let unit = scale3(nb.delta, -1. / len3(nb.delta).max(1e-6));
                 self.delete_atoms(&[idx]);
                 let new_parent = if parent > idx { parent - 1 } else { parent };
                 (Some(new_parent), p_atom.xyz, unit)
@@ -922,18 +905,21 @@ impl Structure {
             FragmentKind::Cp => {
                 let mut atoms = Vec::with_capacity(10);
                 let mut bonds = Vec::with_capacity(10);
+                let height = if parent_idx.is_some() { 1.65 } else { 0. };
                 let r_c = 1.21;
                 let r_h = 2.28;
                 for k in 0..5 {
                     let th = f64::from(k) * std::f64::consts::TAU / 5.0;
-                    atoms.push(("C", [bond_len, r_c * th.cos(), r_c * th.sin()]));
+                    atoms.push(("C", [height, r_c * th.cos(), r_c * th.sin()]));
                 }
                 for k in 0..5 {
                     let th = f64::from(k) * std::f64::consts::TAU / 5.0;
-                    atoms.push(("H", [bond_len, r_h * th.cos(), r_h * th.sin()]));
+                    atoms.push(("H", [height, r_h * th.cos(), r_h * th.sin()]));
                 }
                 for k in 0..5 {
-                    bonds.push((k, (k + 1) % 5, if k % 2 == 0 { 2 } else { 1 }));
+                    // The attached ring uses the ferrocene preset's five-contact graph.
+                    let order = if parent_idx.is_some() { 1 } else { 4 };
+                    bonds.push((k, (k + 1) % 5, order));
                     bonds.push((k, k + 5, 1));
                 }
                 (atoms, bonds)
@@ -958,46 +944,70 @@ impl Structure {
                 }
                 (atoms, bonds)
             }
-            FragmentKind::Bipy => (
-                vec![
-                    ("N", [bond_len, 1.32, 0.0]),
-                    ("C", [bond_len + 0.67, 2.48, 0.0]),
-                    ("C", [bond_len + 2.06, 2.52, 0.0]),
-                    ("C", [bond_len + 2.78, 1.32, 0.0]),
-                    ("C", [bond_len + 2.08, 0.12, 0.0]),
-                    ("C", [bond_len + 0.70, 0.14, 0.0]),
-                    ("N", [bond_len, -1.32, 0.0]),
-                    ("C", [bond_len + 0.67, -2.48, 0.0]),
-                    ("C", [bond_len + 2.06, -2.52, 0.0]),
-                    ("C", [bond_len + 2.78, -1.32, 0.0]),
-                    ("C", [bond_len + 2.08, -0.12, 0.0]),
-                    ("C", [bond_len + 0.70, -0.14, 0.0]),
-                ],
-                vec![
-                    (0, 1, 2),
-                    (1, 2, 1),
-                    (2, 3, 2),
-                    (3, 4, 1),
-                    (4, 5, 2),
-                    (5, 0, 1),
-                    (6, 7, 2),
-                    (7, 8, 1),
-                    (8, 9, 2),
-                    (9, 10, 1),
-                    (10, 11, 2),
-                    (11, 6, 1),
-                    (5, 11, 1),
-                ],
-            ),
+            FragmentKind::Bipy => {
+                // Two cis pyridyl rings joined at their 2 positions. The
+                // attachment axis bisects the two metal–nitrogen contacts.
+                let mut atoms = Vec::with_capacity(20);
+                let mut bonds = vec![(5, 11, 1)];
+                let offset = if parent_idx.is_some() { 1.5 } else { 0. };
+                let site = |side: f64, k: usize, radius: f64| {
+                    let angle = (210. - k as f64 * 60.).to_radians();
+                    [
+                        offset + 1.18 + radius * angle.cos(),
+                        side * (2.1 + radius * angle.sin()),
+                        0.,
+                    ]
+                };
+                for (start, side) in [(0, 1.), (6, -1.)] {
+                    for k in 0..6 {
+                        atoms.push((if k == 0 { "N" } else { "C" }, site(side, k, 1.36)));
+                        bonds.push((
+                            start + k,
+                            start + (k + 1) % 6,
+                            if k % 2 == 0 { 2 } else { 1 },
+                        ));
+                    }
+                }
+                for (start, side) in [(0, 1.), (6, -1.)] {
+                    for k in 1..=4 {
+                        bonds.push((start + k, atoms.len(), 1));
+                        atoms.push(("H", site(side, k, 2.44)));
+                    }
+                }
+                (atoms, bonds)
+            }
         };
 
         let base_idx = self.atoms.len();
-        for (i, (sym, loc)) in local_atoms.into_iter().enumerate() {
-            let attach_parent = if i == 0 { parent_idx } else { None };
-            self.add_atom(sym, to_world(loc), attach_parent);
+        for (sym, loc) in local_atoms {
+            self.add_atom(sym, to_world(loc), None);
         }
+        // Sites are built together in one unwrapped coordinate frame.
         for (a, b, order) in local_bonds {
-            self.set_bond_order(base_idx + a, base_idx + b, order);
+            self.bonds
+                .push(Bond3::normalized(base_idx + a, base_idx + b, order));
+        }
+        if kind == FragmentKind::Nitro
+            && let [n, _, o] = self.atoms.get_mut(base_idx..).unwrap_or_default()
+        {
+            n.charge = 1;
+            o.charge = -1;
+        }
+        if let Some(parent) = parent_idx {
+            match kind {
+                FragmentKind::Cp => {
+                    for c in base_idx..base_idx + 5 {
+                        self.bonds.push(Bond3::normalized(parent, c, 1));
+                    }
+                }
+                FragmentKind::Bipy => {
+                    for donor in [base_idx, base_idx + 6] {
+                        self.bonds
+                            .push(Bond3::normalized(donor, parent, reshiki::bonds::DATIVE));
+                    }
+                }
+                _ => self.bonds.push(Bond3::normalized(parent, base_idx, 1)),
+            }
         }
         // When placed freely in empty space (no parent atom), cap the attachment valence with H
         // so the user gets a complete neutral molecule.

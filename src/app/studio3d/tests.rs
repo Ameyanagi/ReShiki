@@ -1,6 +1,7 @@
 mod charges;
 mod connectivity;
 mod constraints;
+mod fragments;
 mod periodic_frames;
 mod transfer;
 

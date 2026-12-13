@@ -599,6 +599,18 @@ pub enum FragmentKind {
 }
 
 impl FragmentKind {
+    fn requires_metal(self) -> bool {
+        matches!(self, Self::Cp | Self::Bipy)
+    }
+
+    pub(super) fn placement_hint(self) -> &'static str {
+        if self.requires_metal() {
+            "Click a metal to attach the ligand or empty space to place it separately."
+        } else {
+            "Click a terminal H to replace it, an open site to attach, or empty space to place."
+        }
+    }
+
     pub(super) const GROUPS: [Self; 9] = [
         Self::Methyl,
         Self::Hydroxyl,

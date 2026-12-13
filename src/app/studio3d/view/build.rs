@@ -132,9 +132,11 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                 && let Some(&idx) = studio.selection.first()
                 && let Some(atom) = studio.structure.atoms.get(idx)
             {
-                let can_attach = studio.structure.can_attach_fragment_to(idx);
-                let action_label = if !can_attach {
-                    format!("{} #{} saturated (no free valence)", atom.element, idx + 1)
+                let error = studio
+                    .structure
+                    .fragment_attachment_error(idx, studio.active_fragment);
+                let action_label = if let Some(reason) = error {
+                    reason.to_string()
                 } else if atom.element == "H" {
                     format!(
                         "Replace H #{} with {}",
@@ -155,12 +157,14 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                         .padding([6, 10])
                         .style(secondary)
                         .on_press_maybe(
-                            can_attach.then_some(Action::AttachActiveFragmentToSelected),
+                            error
+                                .is_none()
+                                .then_some(Action::AttachActiveFragmentToSelected),
                         ),
                 );
             }
             build_card = build_card.push(
-                text("Click any H to substitute, click a heavy atom to attach, or click empty space to place.")
+                text(studio.active_fragment.placement_hint())
                     .size(10.5)
                     .style(muted_text),
             );
@@ -919,7 +923,12 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     let has_atoms = !studio.structure.atoms.is_empty();
     let can_sym = studio.structure.cell.is_none() && studio.structure.atoms.len() > 1;
     let sym_label = if can_sym {
-        format!("Symmetrize ({})", studio.structure.detect_point_group(0.25))
+        format!(
+            "Symmetrize ({})",
+            studio
+                .structure
+                .detect_point_group(super::super::SYMMETRY_TOLERANCE_ANG)
+        )
     } else {
         "Symmetrize".into()
     };

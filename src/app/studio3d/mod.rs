@@ -29,6 +29,8 @@ use structure::{
 };
 use viewport::{Camera3d, LabelMode, RenderStyle, Tool, ViewportEvent};
 
+const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
+
 static NEXT_STUDIO_IMAGE_OWNER: AtomicU64 = AtomicU64::new(0x5354_3344_0000_0001);
 
 pub(super) const INSPECTOR_SCROLL_ID: &str = "studio3d-inspector-scroll";
@@ -824,6 +826,24 @@ impl Studio {
 
     fn sync_cell_inputs(&mut self) {
         self.cell_inputs = format_cell_inputs(self.structure.cell.as_ref());
+    }
+
+    fn place_fragment(&mut self, anchor: Option<usize>, world: [f64; 3]) {
+        let kind = self.active_fragment;
+        if let Some(reason) = anchor.and_then(|i| self.structure.fragment_attachment_error(i, kind))
+        {
+            self.status = reason.into();
+            return;
+        }
+        self.push_undo();
+        let index = self.structure.attach_fragment_at(anchor, world, kind);
+        self.select_atom(index);
+        let verb = if anchor.is_some() {
+            "Attached"
+        } else {
+            "Placed"
+        };
+        self.status = format!("{verb} {} fragment", kind.label());
     }
 
     fn select_atom(&mut self, index: usize) {
@@ -2001,10 +2021,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 }
                 BuildPalette::FunctionalGroup => {
                     studio.tool = Tool::Fragment;
-                    studio.status = format!(
-                        "Group {}: click H, atom, or space",
-                        studio.active_fragment.full_label()
-                    );
+                    studio.status = studio.active_fragment.placement_hint().into();
                 }
             }
         }
@@ -2017,25 +2034,18 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.active_fragment = first;
             }
             studio.tool = Tool::Fragment;
+            studio.status = studio.active_fragment.placement_hint().into();
         }
         Action::SelectFragmentKind(kind) => {
             studio.active_fragment = kind;
             studio.fragment_category = kind.category();
             studio.build_palette = BuildPalette::FunctionalGroup;
             studio.tool = Tool::Fragment;
-            studio.status = format!("Group {}: click H, atom, or space", kind.full_label());
+            studio.status = kind.placement_hint().into();
         }
         Action::AttachActiveFragmentToSelected => {
             if let Some(&anchor) = studio.selection.first() {
-                if !studio.structure.can_attach_fragment_to(anchor) {
-                    studio.status = "Selected atom has no open valence".into();
-                } else {
-                    let kind = studio.active_fragment;
-                    studio.push_undo();
-                    let new_idx = studio.structure.attach_fragment(Some(anchor), kind);
-                    studio.select_atom(new_idx);
-                    studio.status = format!("Attached {} fragment", kind.label());
-                }
+                studio.place_fragment(Some(anchor), [0.; 3]);
             }
         }
         Action::QuickCleanGeometry
@@ -2111,11 +2121,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SymmetrizeStructure => {
-            if studio.structure.cell.is_none() && studio.structure.atoms.len() > 1 {
-                studio.push_undo();
-                let pg = studio.structure.symmetrize(0.18);
+            if studio.structure.cell.is_none()
+                && studio.structure.atoms.len() > 1
+                && let Some(pg) = studio.try_edit(|s| Ok(s.symmetrize(SYMMETRY_TOLERANCE_ANG)))
+            {
                 studio.sync_selection_inputs();
-                studio.status = format!("Symmetrized geometry ({pg})");
+                studio.status = format!("Symmetry after adjustment: {pg}");
             }
         }
         Action::SetAtomCharge(q) => {
@@ -3584,13 +3595,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                     }
                 }
             }
-            Tool::Fragment => {
-                studio.push_undo();
-                let kind = studio.active_fragment;
-                let new_idx = studio.structure.attach_fragment(Some(index), kind);
-                studio.select_atom(new_idx);
-                studio.status = format!("Attached {} fragment", kind.label());
-            }
+            Tool::Fragment => studio.place_fragment(Some(index), [0.; 3]),
             Tool::Bond => {
                 if let Some(anchor) = studio.bond_anchor.take() {
                     if anchor != index {
@@ -3713,15 +3718,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                     }
                 }
             }
-            Tool::Fragment => {
-                studio.push_undo();
-                let kind = studio.active_fragment;
-                let new_idx = studio
-                    .structure
-                    .attach_fragment_at(snap_anchor, world, kind);
-                studio.select_atom(new_idx);
-                studio.status = format!("Placed {} fragment", kind.label());
-            }
+            Tool::Fragment => studio.place_fragment(snap_anchor, world),
             _ => {
                 if !additive {
                     studio.selection.clear();

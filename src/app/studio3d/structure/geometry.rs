@@ -6,6 +6,52 @@ use super::{
 
 type SymmetrySite<'a> = ((&'a str, Option<u16>), [f64; 3]);
 
+#[derive(Clone, Copy)]
+enum SymmetryOp {
+    Signs([f64; 3]),
+    Rotation([f64; 3], usize),
+    Mirror([f64; 3]),
+}
+
+impl SymmetryOp {
+    fn order(self) -> usize {
+        match self {
+            Self::Rotation(_, n) => n,
+            _ => 2,
+        }
+    }
+
+    fn apply(self, p: [f64; 3]) -> [f64; 3] {
+        match self {
+            Self::Signs([x, y, z]) => [x * p[0], y * p[1], z * p[2]],
+            Self::Rotation(axis, n) => {
+                rotate_around_axis(p, axis, std::f64::consts::TAU / n as f64)
+            }
+            Self::Mirror(normal) => sub3(p, scale3(normal, 2. * dot3(normal, p))),
+        }
+    }
+
+    fn permutation(self, sites: &[SymmetrySite<'_>], tol: f64) -> Option<Vec<usize>> {
+        let mut next = Vec::with_capacity(sites.len());
+        for &(nucleus, p) in sites {
+            let q = self.apply(p);
+            let (j, _) = sites
+                .iter()
+                .enumerate()
+                .filter(|(_, (other, _))| *other == nucleus)
+                .map(|(j, (_, p))| (j, len3(sub3(*p, q))))
+                .filter(|&(_, d)| d <= tol)
+                .min_by(|a, b| a.1.total_cmp(&b.1))?;
+            next.push(j);
+        }
+        // A full cycle must return every atom to itself. This also rules
+        // out two sites mapping to the same nearest neighbour.
+        (0..sites.len())
+            .all(|i| (0..self.order()).try_fold(i, |j, _| next.get(j).copied()) == Some(i))
+            .then_some(next)
+    }
+}
+
 impl Structure {
     fn displacement(&self, p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
         match &self.cell {
@@ -656,91 +702,112 @@ impl Structure {
         }
         let com = self.center_of_mass();
         let axes = self.principal_axes(com);
-        let rel = self.symmetry_sites(com, axes);
+        Self::molecular_symmetry(&self.symmetry_sites(com, axes), tol)
+            .0
+            .into()
+    }
 
-        let matches_op = |op: &dyn Fn([f64; 3]) -> [f64; 3]| -> bool {
-            rel.iter().all(|&(nucleus, p)| {
-                let q = op(p);
-                rel.iter()
-                    .any(|&(other, p2)| other == nucleus && len3(sub3(p2, q)) <= tol)
-            })
-        };
-
-        let has_inv = matches_op(&|p| [-p[0], -p[1], -p[2]]);
+    fn molecular_symmetry(
+        rel: &[SymmetrySite<'_>],
+        tol: f64,
+    ) -> (&'static str, Vec<(SymmetryOp, Vec<usize>)>) {
+        let mut ops = Vec::new();
+        let [has_inv, mirror_x, mirror_y, mirror_z, c2_x, c2_y, c2_z] = [
+            [-1., -1., -1.],
+            [-1., 1., 1.],
+            [1., -1., 1.],
+            [1., 1., -1.],
+            [1., -1., -1.],
+            [-1., 1., -1.],
+            [-1., -1., 1.],
+        ]
+        .map(|signs| {
+            let op = SymmetryOp::Signs(signs);
+            if let Some(next) = op.permutation(rel, tol) {
+                ops.push((op, next));
+                true
+            } else {
+                false
+            }
+        });
         // On a linear molecule, even a half-turn around the long axis
         // leaves each nucleus in place without exchanging it for another.
         if rel.iter().all(|&(_, [x, y, _])| 2.0 * x.hypot(y) <= tol) {
-            return if has_inv { "D∞h" } else { "C∞v" }.into();
+            return (if has_inv { "D∞h" } else { "C∞v" }, ops);
         }
-        let mirror_x = matches_op(&|p| [-p[0], p[1], p[2]]);
-        let mirror_y = matches_op(&|p| [p[0], -p[1], p[2]]);
-        let mirror_z = matches_op(&|p| [p[0], p[1], -p[2]]);
-        let c2_x = matches_op(&|p| [p[0], -p[1], -p[2]]);
-        let c2_y = matches_op(&|p| [-p[0], p[1], -p[2]]);
-        let c2_z = matches_op(&|p| [-p[0], -p[1], p[2]]);
-        let rotation_z = |order| {
-            matches_op(&|p| rotate_around_axis(p, [0., 0., 1.], std::f64::consts::TAU / order))
-        };
-        let c3_z = rotation_z(3.);
-        let c4_z = rotation_z(4.);
-        let c5_z = rotation_z(5.);
-        let c6_z = rotation_z(6.);
-        let c3_diag = matches_op(&|p| {
-            let u = scale3([1.0, 1.0, 1.0], 1.0 / 3.0_f64.sqrt());
-            rotate_around_axis(p, u, std::f64::consts::TAU / 3.0)
-        });
-
         let c2_count = usize::from(c2_x) + usize::from(c2_y) + usize::from(c2_z);
         let mirror_count = usize::from(mirror_x) + usize::from(mirror_y) + usize::from(mirror_z);
-        // A symmetric top has no unique in-plane principal axes. Test a
-        // vertical plane through an outer atom as well as the coordinate
-        // planes, so rotating a regular ring cannot hide its symmetry.
-        let vertical_mirror = mirror_x
-            || mirror_y
-            || ((c3_z || c5_z || c6_z) && {
-                let radial = rel
-                    .iter()
-                    .map(|&(_, [x, y, _])| [x, y, 0.])
-                    .max_by(|a, b| len3(*a).total_cmp(&len3(*b)))
-                    .unwrap_or_default();
-                let r = len3(radial);
-                r > tol && {
-                    let normal = [-radial[1] / r, radial[0] / r, 0.];
-                    matches_op(&|p| sub3(p, scale3(normal, 2. * dot3(normal, p))))
-                }
-            });
-        let dihedral = mirror_z && (c2_x || c2_y || vertical_mirror);
+        let rotation_z = |n| SymmetryOp::Rotation([0., 0., 1.], n);
+        let diag = SymmetryOp::Rotation([1.0 / 3.0_f64.sqrt(); 3], 3);
+        if diag.permutation(rel, tol).is_some() {
+            if has_inv && rotation_z(4).permutation(rel, tol).is_some() {
+                return ("Oh", ops);
+            }
+            if c2_count == 3 {
+                return ("Td", ops);
+            }
+        }
 
-        if c3_diag && c4_z && has_inv {
-            "Oh".into()
-        } else if c3_diag && c2_count == 3 {
-            "Td".into()
-        } else if c6_z && dihedral {
-            "D6h".into()
-        } else if c5_z && dihedral {
-            "D5h".into()
-        } else if c3_z && dihedral {
-            "D3h".into()
-        } else if c3_z && vertical_mirror {
-            "C3v".into()
-        } else if c2_count == 3 && mirror_count == 3 && has_inv {
-            "D2h".into()
+        for n in [6, 5, 3] {
+            let rotation = rotation_z(n);
+            let Some(next) = rotation.permutation(rel, tol) else {
+                continue;
+            };
+            // A symmetric top has no unique in-plane principal axes. Test a
+            // vertical plane through an outer atom as well as the coordinate
+            // planes, so rotating a regular ring cannot hide its symmetry.
+            let radial = rel
+                .iter()
+                .map(|&(_, [x, y, _])| [x, y, 0.])
+                .max_by(|a, b| len3(*a).total_cmp(&len3(*b)))
+                .unwrap_or_default();
+            let r = len3(radial);
+            let vertical = if r > tol {
+                let mirror = SymmetryOp::Mirror([-radial[1] / r, radial[0] / r, 0.]);
+                mirror.permutation(rel, tol).map(|next| (mirror, next))
+            } else {
+                None
+            };
+            let vertical_mirror = mirror_x || mirror_y || vertical.is_some();
+            let dihedral = mirror_z && (c2_x || c2_y || vertical_mirror);
+            let group = match n {
+                6 if dihedral => "D6h",
+                5 if dihedral => "D5h",
+                3 if dihedral => "D3h",
+                5 if has_inv && vertical_mirror => "D5d",
+                3 if has_inv && vertical_mirror => "D3d",
+                3 if vertical_mirror => "C3v",
+                _ => continue,
+            };
+            if vertical.is_some() {
+                // The arbitrary x/y axes can almost coincide with true mirror
+                // planes. Using both would tilt even a perfectly regular ring.
+                ops.retain(|(op, _)| matches!(op, SymmetryOp::Signs([x, y, _]) if x == y));
+            }
+            ops.push((rotation, next));
+            ops.extend(vertical);
+            return (group, ops);
+        }
+
+        let group = if c2_count == 3 && mirror_count == 3 && has_inv {
+            "D2h"
         } else if (c2_x && mirror_y && mirror_z)
             || (c2_y && mirror_x && mirror_z)
             || (c2_z && mirror_x && mirror_y)
         {
-            "C2v".into()
+            "C2v"
         } else if has_inv && c2_count >= 1 && mirror_count >= 1 {
-            "C2h".into()
+            "C2h"
         } else if c2_count >= 1 {
-            "C2".into()
+            "C2"
         } else if mirror_count >= 1 {
-            "Cs".into()
+            "Cs"
         } else if has_inv {
-            "Ci".into()
+            "Ci"
         } else {
-            "C1".into()
-        }
+            "C1"
+        };
+        (group, ops)
     }
 
     /// Snap noisy molecular coordinates onto the detected symmetry operations in the principal-inertia frame.
@@ -750,66 +817,49 @@ impl Structure {
         }
         let com = self.center_of_mass();
         let axes = self.principal_axes(com);
-        let to_world = |q: [f64; 3]| -> [f64; 3] {
-            add3(
-                com,
-                add3(
-                    scale3(axes[0], q[0]),
-                    add3(scale3(axes[1], q[1]), scale3(axes[2], q[2])),
-                ),
-            )
-        };
-        type SymOp = fn([f64; 3]) -> [f64; 3];
-        let ops: [(&str, SymOp); 7] = [
-            ("i", |p| [-p[0], -p[1], -p[2]]),
-            ("sx", |p| [-p[0], p[1], p[2]]),
-            ("sy", |p| [p[0], -p[1], p[2]]),
-            ("sz", |p| [p[0], p[1], -p[2]]),
-            ("c2x", |p| [p[0], -p[1], -p[2]]),
-            ("c2y", |p| [-p[0], p[1], -p[2]]),
-            ("c2z", |p| [-p[0], -p[1], p[2]]),
-        ];
-        for (_, op) in ops {
-            let rel = self.symmetry_sites(com, axes);
-            let mut pairs = Vec::with_capacity(rel.len());
-            let mut valid = true;
-            for &(nucleus, p) in &rel {
-                let q = op(p);
-                let best = rel
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (other, _))| *other == nucleus)
-                    .min_by(|(_, (_, a)), (_, (_, b))| {
-                        len3(sub3(*a, q)).total_cmp(&len3(sub3(*b, q)))
-                    });
-                if let Some((j, (_, pj))) = best
-                    && len3(sub3(*pj, q)) <= tol
-                {
-                    pairs.push((j, q));
-                } else {
-                    valid = false;
-                    break;
-                }
-            }
-            if valid {
-                let mut updated = vec![[0.0; 3]; self.atoms.len()];
-                for (i, &(j, _)) in pairs.iter().enumerate() {
-                    if let (Some((_, pi)), Some((_, pj))) = (rel.get(i), rel.get(j)) {
-                        let avg = scale3(add3(*pi, op(*pj)), 0.5);
-                        if let Some(slot) = updated.get_mut(i) {
-                            *slot = to_world(avg);
-                        }
+        let rel = self.symmetry_sites(com, axes);
+        let (_, ops) = Self::molecular_symmetry(&rel, tol);
+        let mut changed = false;
+        if !ops.is_empty() {
+            let mut coords: Vec<_> = rel.iter().map(|&(_, p)| p).collect();
+            for (op, next) in ops {
+                // Accumulate each transformed copy at its destination. Include
+                // all powers of the generator, even for sites on the axis.
+                let mut sums = vec![[0.; 3]; coords.len()];
+                for (mut i, mut p) in coords.iter().copied().enumerate() {
+                    for _ in 0..op.order() {
+                        let Some((sum, &j)) = sums.get_mut(i).zip(next.get(i)) else {
+                            break;
+                        };
+                        *sum = add3(*sum, p);
+                        i = j;
+                        p = op.apply(p);
                     }
                 }
-                for (atom, xyz) in self.atoms.iter_mut().zip(updated) {
-                    if !atom.frozen {
+                for (p, sum) in coords.iter_mut().zip(sums) {
+                    *p = scale3(sum, 1. / op.order() as f64);
+                }
+            }
+            for (atom, q) in self.atoms.iter_mut().zip(coords) {
+                if !atom.frozen {
+                    let xyz = add3(
+                        com,
+                        add3(
+                            scale3(axes[0], q[0]),
+                            add3(scale3(axes[1], q[1]), scale3(axes[2], q[2])),
+                        ),
+                    );
+                    if len3(sub3(xyz, atom.xyz)) > 1e-10 {
                         atom.xyz = xyz;
+                        changed = true;
                     }
                 }
             }
         }
         let pg = self.detect_point_group(tol.min(0.05));
-        self.space_group = Some(pg.clone());
+        if changed {
+            self.space_group = Some(pg.clone());
+        }
         pg
     }
 

@@ -395,6 +395,75 @@ fn symmetric_top_eclipsed_ferrocene_keeps_d5h_after_rotation() {
 }
 
 #[test]
+fn symmetric_top_staggered_ethane_and_ferrocene_have_inversion_symmetry() {
+    use super::{Preset, Structure};
+    let mut ethane = Structure::empty();
+    for sign in [-1., 1.] {
+        let carbon = ethane.add_atom("C", [0., 0., sign * 0.77], None);
+        for i in 0..3 {
+            let angle = f64::from(i) * std::f64::consts::TAU / 3.;
+            ethane.add_atom(
+                "H",
+                [sign * angle.cos(), sign * angle.sin(), sign * 1.13],
+                Some(carbon),
+            );
+        }
+    }
+    let mut ferrocene = Structure::preset(Preset::Ferrocene);
+    ferrocene.rotate_atoms(&(11..21).collect::<Vec<_>>(), [0., 0., 1.], 36.);
+    for (mut s, group) in [(ethane, "D3d"), (ferrocene, "D5d")] {
+        let all = (0..s.atoms.len()).collect::<Vec<_>>();
+        s.rotate_atoms(&all, [2., -1., 3.], 41.);
+        assert_eq!(s.detect_point_group(0.05), group);
+        s.atoms[2].xyz[0] += 0.06;
+        assert_eq!(s.detect_point_group(0.18), group);
+        assert_eq!(s.symmetrize(0.18), group);
+        assert_eq!(s.detect_point_group(1e-8), group);
+    }
+}
+
+#[test]
+fn symmetrize_preserves_the_orientation_of_an_exact_ring() {
+    let mut s = super::Structure::preset(super::Preset::Benzene);
+    let all = (0..s.atoms.len()).collect::<Vec<_>>();
+    s.rotate_atoms(&all, [0., 0., 1.], 1.);
+    let before = s.clone();
+    assert_eq!(s.symmetrize(0.18), "D6h");
+    assert_eq!(s, before);
+}
+
+#[test]
+fn symmetrize_rounds_stretched_ferrocene_and_benzene_rings() {
+    use super::{Preset, Structure};
+    for (preset, group, first, count) in [
+        (Preset::Ferrocene, "D5h", 1, 5),
+        (Preset::Benzene, "D6h", 0, 6),
+    ] {
+        let mut s = Structure::preset(preset);
+        let edge = s.measure_distance(first, first + 1).unwrap();
+        for atom in &mut s.atoms {
+            atom.xyz[0] *= 1.05;
+        }
+        let all = (0..s.atoms.len()).collect::<Vec<_>>();
+        s.rotate_atoms(&all, [2., -1., 3.], 41.);
+        assert_eq!(s.detect_point_group(0.18), group);
+        assert_ne!(s.detect_point_group(0.05), group);
+        let mut frozen = s.clone();
+        frozen.atoms[first].frozen = true;
+        frozen.symmetrize(0.18);
+        assert_eq!(frozen.atoms[first].xyz, s.atoms[first].xyz);
+        assert_eq!(s.symmetrize(0.18), group);
+        assert_eq!(s.detect_point_group(1e-8), group);
+        for i in 0..count {
+            let distance = s
+                .measure_distance(first + i, first + (i + 1) % count)
+                .unwrap();
+            assert!((distance - edge * 1.025).abs() < 1e-8);
+        }
+    }
+}
+
+#[test]
 fn symmetric_top_prolate_methyl_chloride_has_c3v_symmetry() {
     let mut s = super::Structure::empty();
     let c = s.add_atom("C", [0.; 3], None);
@@ -405,6 +474,10 @@ fn symmetric_top_prolate_methyl_chloride_has_c3v_symmetry() {
     }
     s.rotate_atoms(&[0, 1, 2, 3, 4], [1., 2., 3.], 37.);
     assert_eq!(s.detect_point_group(0.05), "C3v");
+    s.atoms[2].xyz[0] += 0.08;
+    assert_eq!(s.detect_point_group(0.18), "C3v");
+    assert_eq!(s.symmetrize(0.18), "C3v");
+    assert_eq!(s.detect_point_group(1e-8), "C3v");
 }
 
 #[test]
@@ -417,4 +490,8 @@ fn symmetric_top_oblate_boron_trifluoride_keeps_d3h_symmetry() {
     }
     s.rotate_atoms(&[0, 1, 2, 3], [3., 2., -1.], 23.);
     assert_eq!(s.detect_point_group(0.05), "D3h");
+    s.atoms[1].xyz[0] += 0.08;
+    assert_eq!(s.detect_point_group(0.18), "D3h");
+    assert_eq!(s.symmetrize(0.18), "D3h");
+    assert_eq!(s.detect_point_group(1e-8), "D3h");
 }

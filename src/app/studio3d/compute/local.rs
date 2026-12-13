@@ -26,16 +26,7 @@ fn ideal_bond_length(e1: &str, e2: &str, order: u8) -> f64 {
         ("Pt", "C") | ("C", "Pt") => 1.860,
         ("C", "O") | ("O", "C") if order == 3 => 1.150,
         ("C", "O") | ("O", "C") if order == 2 => 1.220,
-        _ => {
-            let ra = f64::from(element_info(e1).1);
-            let rb = f64::from(element_info(e2).1);
-            let shrink = match order {
-                2 => 0.89,
-                3 => 0.81,
-                _ => 1.0,
-            };
-            (ra + rb) * shrink
-        }
+        _ => Structure::covalent_distance(e1, e2, order),
     }
 }
 
@@ -114,7 +105,9 @@ impl PotentialEval {
                 8.0
             } else {
                 match bond.order {
+                    6 => 22.0,
                     3 => 18.0,
+                    4 | 7 => 12.0,
                     2 => 14.0,
                     _ => 10.0,
                 }

@@ -1,4 +1,6 @@
-use super::super::structure::{CoordMoveMode, ImageBond, SmartSelectKind};
+use super::super::structure::{
+    CoordMoveMode, ElementGeometry, ElementPlacement, FragmentKind, ImageBond, SmartSelectKind,
+};
 use super::{Lattice, Preset, Structure};
 use reshiki::document::{Document, Point};
 use reshiki::models3d::{Crossing, ForceField, Model3d, Placed};
@@ -25,6 +27,79 @@ fn imported_ligand() -> Structure {
     );
     doc.models.push(model);
     Structure::from_document_model(&doc, 0).unwrap()
+}
+
+fn wrapped_ch() -> Structure {
+    let mut s = Structure::empty();
+    s.add_atom("H", [10.59, 5., 5.], None);
+    s.add_atom("C", [9.5, 5., 5.], Some(0));
+    let cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
+    s.cell = Some(cell);
+    s.store_periodic_bonds();
+    s.wrap_into_cell(cell).unwrap();
+    assert!(s.bonds.is_empty());
+    s
+}
+
+#[test]
+fn wrapped_ch_atom_replacement_keeps_the_bond_and_its_direction() {
+    let mut s = wrapped_ch();
+    let f = s
+        .place_element_fragment(
+            "F",
+            ElementGeometry::Terminal,
+            ElementPlacement::ReplaceHydrogen(0),
+        )
+        .unwrap();
+    assert_eq!(s.bond_order_sum(1), 1);
+    let length = Structure::ideal_attach_distance("C", "F", 1);
+    assert!((s.atoms[f].xyz[0] - (length - 0.5)).abs() < 1e-8);
+    assert_eq!(s.crossings.unwrap()[0].image, [-1, 0, 0]);
+}
+
+#[test]
+fn wrapped_ch_fragment_replaces_the_hydrogen_on_the_same_side() {
+    let mut s = wrapped_ch();
+    let site = s.attach_fragment(Some(0), FragmentKind::Methyl);
+    assert_eq!(s.atoms.len(), 5);
+    assert_eq!(s.bond_order_sum(0), 1);
+    assert!((s.atoms[site].xyz[0] - 11.).abs() < 1e-6);
+}
+
+#[test]
+fn wrapped_ch_atom_replacement_trims_hydrogen_across_the_boundary() {
+    let mut s = wrapped_ch();
+    let c = s.add_atom("C", [8.25, 5., 5.], Some(1));
+    s.set_bond_order(1, c, 3);
+    let n = s
+        .place_element_fragment(
+            "N",
+            ElementGeometry::Linear,
+            ElementPlacement::ReplaceAtomInPlace(1),
+        )
+        .unwrap();
+    assert_eq!(s.atoms.len(), 2);
+    assert_eq!(s.atoms[n].element, "N");
+    assert_eq!(s.bond_order_sum(n), 3);
+}
+
+#[test]
+fn wrapped_ch_double_bond_substitution_can_drop_a_crossing_sibling() {
+    let mut s = wrapped_ch();
+    let o = s.add_atom("O", [8.89, 3.94, 5.], Some(1));
+    s.set_bond_order(1, o, 2);
+    let h = s.add_atom("H", [8.96, 5.94, 5.], Some(1));
+    let replaced = s
+        .place_element_fragment(
+            "O",
+            ElementGeometry::Terminal,
+            ElementPlacement::ReplaceHydrogen(h),
+        )
+        .unwrap();
+    assert_eq!(s.atoms.len(), 3);
+    assert_eq!(s.atoms[replaced].element, "O");
+    assert_eq!(s.bond_order_sum(0), 4);
+    assert!(s.crossings.unwrap().is_empty());
 }
 
 #[test]

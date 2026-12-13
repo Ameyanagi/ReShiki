@@ -43,6 +43,7 @@ pub(super) fn neighbor_images(
 pub(super) struct BondedNeighbor {
     pub index: usize,
     pub delta: [f64; 3],
+    pub order: u8,
     pub valence_units: u32,
 }
 
@@ -100,6 +101,7 @@ impl Structure {
                 neighbors.push(BondedNeighbor {
                     index: to,
                     delta,
+                    order,
                     valence_units: reshiki::bonds::valence_units(order, second),
                 });
             }

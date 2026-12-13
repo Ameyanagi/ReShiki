@@ -414,7 +414,11 @@ fn viewport_area(
             if n_bonds == 1 { "bond" } else { "bonds" }
         ));
         if n_atoms > 1 {
-            subtitle_parts.push(studio.structure.detect_point_group(0.25));
+            subtitle_parts.push(
+                studio
+                    .structure
+                    .detect_point_group(super::SYMMETRY_TOLERANCE_ANG),
+            );
         }
     } else {
         if let Some(sg) = &studio.structure.space_group {
