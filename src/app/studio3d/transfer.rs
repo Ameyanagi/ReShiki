@@ -218,22 +218,20 @@ impl App {
             if !basic_match {
                 return None;
             }
-            // Preserve the original if a previously implicit hydrogen now
-            // needs its own drawing atom to store its charge or bonds.
-            if linked
-                .sources
-                .iter()
-                .zip(&orig.model_frame_order)
-                .any(|(source, &index)| {
-                    source.is_none()
-                        && structure.atoms.get(index).is_some_and(|a| {
-                            a.charge != 0
-                                || (a.element == "H"
-                                    && implicit_parents.get(index).is_some_and(Option::is_none))
-                        })
-                })
-            {
-                return None;
+            for (&source, &index) in linked.sources.iter().zip(&orig.model_frame_order) {
+                let atom = structure.atoms.get(index)?;
+                // Deleting and duplicating atoms can preserve the entire
+                // element sequence while changing which drawing IDs survive.
+                if atom.source != source {
+                    return None;
+                }
+                // An implicit hydrogen may now need its own drawing atom.
+                if source.is_none()
+                    && (atom.charge != 0
+                        || (atom.element == "H" && implicit_parents.get(index)?.is_none()))
+                {
+                    return None;
+                }
             }
             let doc = &self.tab.doc;
             let index = linked.unchanged_index(doc)?;
@@ -268,10 +266,6 @@ impl App {
                     structure.total_charge(),
                     structure.recommended_multiplicity(),
                 )?;
-                // Use the same frame order as the coordinate update below.
-                for (&index, id) in orig.model_frame_order.iter().zip(&linked.sources) {
-                    *frame.drawing_atoms.get_mut(index)? = *id;
-                }
                 let changes = stereo_changes_strict(doc, &frame.drawing_atoms, &frame).ok()?;
                 if !changes.is_empty() {
                     // Imported geometry may already disagree with the drawing.
@@ -316,27 +310,11 @@ impl App {
             let _ = model.set_frame_positions(&positions);
             model.style = render_style.to_model3d_style();
             model.notes.retain(|n| !n.starts_with("studio_name:"));
-            // Map charges and bonds through the recorded frame order so
-            // interleaved implicit hydrogens never shift the drawing IDs.
-            let sources = model.frame_sources();
-            if sources.len() == structure.atoms.len() {
-                let mut studio_to_doc: Vec<Option<u64>> = vec![None; structure.atoms.len()];
-                if let Some(order) = frame_order
-                    && order.len() == structure.atoms.len()
-                {
-                    for (frame_idx, &studio_idx) in order.iter().enumerate() {
-                        if let Some(slot) = studio_to_doc.get_mut(studio_idx) {
-                            *slot = sources.get(frame_idx).copied().flatten();
-                        }
-                    }
-                } else {
-                    studio_to_doc.clone_from(&sources);
-                }
-                let (direct, crossing) = structure.drawing_bonds(
-                    structure.cell,
-                    |_, atom| atom.xyz,
-                    |i| studio_to_doc.get(i).copied().flatten(),
-                );
+            if model.atoms.len() + model.hydrogens.len() == structure.atoms.len() {
+                // Use the verified drawing IDs directly in Studio order.
+                let drawing_id = |i: usize| structure.atoms.get(i)?.source;
+                let (direct, crossing) =
+                    structure.drawing_bonds(structure.cell, |_, atom| atom.xyz, drawing_id);
                 if let Some(lattice) = structure.cell {
                     let cell = Some(lattice.to_cell(crossing));
                     if model.generated.is_some() {
@@ -356,10 +334,10 @@ impl App {
                 }
                 structure.record_slab(&mut model);
                 model.rotation = rotation;
-                let linked_charges: std::collections::HashMap<_, _> = studio_to_doc
+                let linked_charges: std::collections::HashMap<_, _> = structure
+                    .atoms
                     .iter()
-                    .zip(&structure.atoms)
-                    .filter_map(|(&id, atom)| Some((id?, i32::from(atom.charge))))
+                    .filter_map(|atom| Some((atom.source?, i32::from(atom.charge))))
                     .collect();
                 for atom in &mut self.tab.doc.atoms {
                     if let Some(&charge) = linked_charges.get(&atom.id)
@@ -375,9 +353,7 @@ impl App {
                     let mut desired_bonds: std::collections::HashSet<(u64, u64)> =
                         std::collections::HashSet::new();
                     for bond in direct.iter() {
-                        if let (Some(&Some(id_a)), Some(&Some(id_b))) =
-                            (studio_to_doc.get(bond.a), studio_to_doc.get(bond.b))
-                        {
+                        if let (Some(id_a), Some(id_b)) = (drawing_id(bond.a), drawing_id(bond.b)) {
                             desired_bonds.insert((id_a.min(id_b), id_a.max(id_b)));
                             if self
                                 .tab
@@ -401,8 +377,8 @@ impl App {
                 // can each use a different order. Resolve both permutations once.
                 // Atom IDs here are local for generated models and drawing IDs otherwise.
                 if !model.hydrogens.is_empty() {
-                    let mut studio_to_slot = vec![0; sources.len()];
-                    for frame in 0..sources.len() {
+                    let mut studio_to_slot = vec![0; structure.atoms.len()];
+                    for frame in 0..structure.atoms.len() {
                         let index = frame_order
                             .and_then(|o| o.get(frame))
                             .copied()

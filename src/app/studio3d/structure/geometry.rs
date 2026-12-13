@@ -94,14 +94,8 @@ impl Structure {
         let a = self.atoms.get(i)?;
         let b = self.atoms.get(j)?;
         let c = self.atoms.get(k)?;
-        let v1 = match &self.cell {
-            Some(cell) => cell.minimum_image(b.xyz, a.xyz),
-            None => sub3(a.xyz, b.xyz),
-        };
-        let v2 = match &self.cell {
-            Some(cell) => cell.minimum_image(b.xyz, c.xyz),
-            None => sub3(c.xyz, b.xyz),
-        };
+        let v1 = self.displacement(b.xyz, a.xyz);
+        let v2 = self.displacement(b.xyz, c.xyz);
         let l1 = len3(v1);
         let l2 = len3(v2);
         if l1 < 1e-8 || l2 < 1e-8 {
@@ -126,9 +120,9 @@ impl Structure {
         let p1 = self.atoms.get(j)?.xyz;
         let p2 = self.atoms.get(k)?.xyz;
         let p3 = self.atoms.get(l)?.xyz;
-        let b0 = sub3(p0, p1);
-        let b1 = sub3(p2, p1);
-        let b2 = sub3(p3, p2);
+        let b0 = self.displacement(p1, p0);
+        let b1 = self.displacement(p1, p2);
+        let b2 = self.displacement(p2, p3);
         let b1_len = len3(b1);
         if b1_len < 1e-8 {
             return None;
@@ -218,8 +212,8 @@ impl Structure {
         ) else {
             return false;
         };
-        let v1 = sub3(pa, pb);
-        let v2 = sub3(pc, pb);
+        let v1 = self.displacement(pb, pa);
+        let v2 = self.displacement(pb, pc);
         let axis = cross3(v1, v2);
         let axis_len = len3(axis);
         if axis_len < 1e-6 {
@@ -236,7 +230,7 @@ impl Structure {
         if right.contains(&a) {
             right = vec![c];
         }
-        self.rotate_ends([left, right], [pb, pb], axis_u, delta_rad)
+        self.rotate_ends([left, right], [(a, pb), (c, pb)], axis_u, delta_rad)
     }
 
     pub(in super::super) fn set_dihedral_deg_with_modes(
@@ -259,7 +253,7 @@ impl Structure {
         ) else {
             return false;
         };
-        let axis = sub3(pc, pb);
+        let axis = self.displacement(pb, pc);
         let axis_len = len3(axis);
         if axis_len < 1e-6 {
             return false;
@@ -269,7 +263,7 @@ impl Structure {
 
         let left = self.dihedral_end([a, b, c, d], end1);
         let right = self.dihedral_end([d, c, b, a], end2);
-        self.rotate_ends([left, right], [pb, pc], axis_u, delta_rad)
+        self.rotate_ends([left, right], [(a, pb), (d, pc)], axis_u, delta_rad)
     }
 
     fn edit_end(&self, atom: usize, pivot: usize, mode: CoordMoveMode) -> Vec<usize> {
@@ -321,22 +315,89 @@ impl Structure {
     fn rotate_ends(
         &mut self,
         ends: [Vec<usize>; 2],
-        pivots: [[f64; 3]; 2],
+        pivots: [(usize, [f64; 3]); 2],
         axis: [f64; 3],
         delta_rad: f64,
     ) -> bool {
         let Some(moves) = self.movable_ends(ends) else {
             return false;
         };
-        for ((indices, share), pivot) in moves.into_iter().zip(pivots) {
-            for index in indices {
-                if let Some(atom) = self.atoms.get_mut(index) {
-                    let relative = sub3(atom.xyz, pivot);
-                    atom.xyz = add3(pivot, rotate_around_axis(relative, axis, delta_rad * share));
+        // Resolve inferred bonds before moving any sites. Leave the original
+        // network untouched if either end cannot be rotated rigidly.
+        let resolved = (self.cell.is_some() && self.crossings.is_none()).then(|| {
+            let mut s = self.clone();
+            s.store_periodic_bonds();
+            s
+        });
+        let structure = resolved.as_ref().unwrap_or(self);
+        let mut rotations = Vec::with_capacity(2);
+        for ((indices, share), (anchor, pivot)) in moves.into_iter().zip(pivots) {
+            if indices.is_empty() {
+                continue;
+            }
+            let angle = delta_rad * share;
+            let centers = if let Some(cell) = structure.cell {
+                let Some(atom) = structure.atoms.get(anchor) else {
+                    return false;
+                };
+                // Use the image measured by the inspector, even for unbonded
+                // picks. A different nearest image would miss the target.
+                let relative = cell.minimum_image(pivot, atom.xyz);
+                let rotated = rotate_around_axis(relative, axis, angle);
+                if len3(sub3(rotated, cell.minimum_image([0.; 3], rotated))) > 1e-6 {
+                    return false;
+                }
+                let Some(centers) = structure.rotation_pivots(anchor, sub3(atom.xyz, relative))
+                else {
+                    return false;
+                };
+                centers
+            } else {
+                Vec::new()
+            };
+            rotations.push((indices, angle, pivot, centers));
+        }
+        if let Some(s) = resolved {
+            *self = s;
+        }
+        for (indices, angle, pivot, centers) in rotations {
+            for idx in indices {
+                if let Some(atom) = self.atoms.get_mut(idx) {
+                    let center = centers.get(idx).copied().unwrap_or(pivot);
+                    let rel = sub3(atom.xyz, center);
+                    atom.xyz = add3(center, rotate_around_axis(rel, axis, angle));
                 }
             }
         }
         true
+    }
+
+    /// Use the pivot in the anchor's image, translated along its bonded
+    /// component. This is equivalent to unwrapping, rotating and restoring
+    /// the original offsets, including for branches longer than half a cell.
+    fn rotation_pivots(&self, anchor: usize, pivot_xyz: [f64; 3]) -> Option<Vec<[f64; 3]>> {
+        let mut pivots = vec![pivot_xyz; self.atoms.len()];
+        if let Some(cell) = self.cell {
+            let links = self
+                .bonded_images()
+                .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
+            for component in reshiki::materials3d::periodic_components(self.atoms.len(), links) {
+                let Some(&(_, origin)) = component.sites.iter().find(|(i, _)| *i == anchor) else {
+                    continue;
+                };
+                if component.extended {
+                    return None;
+                }
+                for (idx, shift) in component.sites {
+                    let offset = sub3(origin.map(f64::from), shift.map(f64::from));
+                    if let Some(pivot) = pivots.get_mut(idx) {
+                        *pivot = add3(pivot_xyz, cell.cartesian(offset));
+                    }
+                }
+                break;
+            }
+        }
+        Some(pivots)
     }
 
     /// Rigidly rotate selected atoms around their geometric centroid by `angle_deg` around `axis`.
@@ -428,32 +489,10 @@ impl Structure {
             .get(center_idx)
             .ok_or("Center atom not found")?
             .xyz;
-        // Rotate each site about the image of the center in its own cell.
-        // This is equivalent to unwrapping the molecule, rotating it and
-        // restoring the offsets, without changing any stored image bonds.
-        let mut pivots = vec![center; self.atoms.len()];
-        if let Some(cell) = self.cell {
-            self.store_periodic_bonds();
-            let links = self
-                .bonded_images()
-                .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
-            for component in reshiki::materials3d::periodic_components(self.atoms.len(), links) {
-                let Some(&(_, origin)) = component.sites.iter().find(|(i, _)| *i == center_idx)
-                else {
-                    continue;
-                };
-                if component.extended {
-                    return Err("Inversion requires a finite molecule".into());
-                }
-                for (idx, shift) in component.sites {
-                    let offset = sub3(origin.map(f64::from), shift.map(f64::from));
-                    if let Some(pivot) = pivots.get_mut(idx) {
-                        *pivot = add3(center, cell.cartesian(offset));
-                    }
-                }
-                break;
-            }
-        }
+        self.store_periodic_bonds();
+        let pivots = self
+            .rotation_pivots(center_idx, center)
+            .ok_or("Inversion requires a finite molecule")?;
         let graph = self.adjacency();
         let mut branches = Vec::new();
         for &nb in graph.get(center_idx).into_iter().flatten() {

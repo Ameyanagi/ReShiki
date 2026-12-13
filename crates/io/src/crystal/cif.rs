@@ -405,8 +405,15 @@ pub struct CifBlock {
 
 impl CifBlock {
     /// Validate and expand only this block using the ordinary CIF import rules.
-    pub fn read(&self) -> Result<(Document, Vec<String>), Error> {
-        super::finish(structure(&self.block, vec![])?)
+    /// The returned space group omits non-P1 claims without symmetry expansion.
+    pub fn read(&self) -> Result<(Document, Vec<String>, Option<&str>), Error> {
+        let (structure, expanded) = structure(&self.block, vec![])?;
+        let group = self
+            .space_group
+            .as_deref()
+            .filter(|_| expanded || p1(&self.block));
+        let (doc, warnings) = super::finish(structure)?;
+        Ok((doc, warnings, group))
     }
 }
 
@@ -458,10 +465,10 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
             blocks.len()
         ));
     }
-    structure(blocks.first().ok_or_else(|| Error::new(NO_CELL))?, warnings)
+    structure(blocks.first().ok_or_else(|| Error::new(NO_CELL))?, warnings).map(|(s, _)| s)
 }
 
-fn structure(block: &Block, mut warnings: Vec<String>) -> Result<Structure, Error> {
+fn structure(block: &Block, mut warnings: Vec<String>) -> Result<(Structure, bool), Error> {
     let item = |tag: &str| -> Result<f64, Error> {
         let (line, value) = block
             .items
@@ -735,11 +742,14 @@ fn structure(block: &Block, mut warnings: Vec<String>) -> Result<Structure, Erro
             });
         }
     }
-    Ok(Structure {
-        lattice: Some(lattice),
-        atoms,
-        warnings,
-    })
+    Ok((
+        Structure {
+            lattice: Some(lattice),
+            atoms,
+            warnings,
+        },
+        operators.len() > 1,
+    ))
 }
 
 /// Whether the space group is P1, which needs no operators.

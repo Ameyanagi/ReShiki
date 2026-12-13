@@ -106,7 +106,7 @@ impl Viewport<'_> {
                 depth: z,
             } in &atoms
             {
-                if atom.frozen {
+                if atom.frozen && i < self.structure.atoms.len() {
                     frame.stroke(
                         &Path::circle(p, r + 3.0),
                         Stroke::default().with_color(frozen_color).with_width(2.0),

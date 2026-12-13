@@ -63,6 +63,46 @@ fn periodic_bond_edits_move_atoms_and_groups_along_the_measured_image() {
     assert_eq!(edited.atoms[1..=2], base.atoms[1..=2]);
 }
 
+#[test]
+fn periodic_angles_and_dihedrals_rotate_the_whole_wrapped_branch() {
+    use super::super::structure::{add3, len3, sub3};
+    use CoordMoveMode::{Fixed, Group};
+
+    let cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
+    let mut molecule = Structure::empty();
+    let a = molecule.add_atom("C", [-0.8, 5., 5.], None);
+    let b = molecule.add_atom("C", [0.2, 5., 5.], Some(a));
+    let c = molecule.add_atom("C", [0.2, 6., 5.], Some(b));
+    let d = molecule.add_atom("C", [-0.8, 6., 6.], Some(c));
+    molecule.add_atom("H", [0.2, 6., 6.], Some(d));
+    let mut periodic = molecule.clone();
+    periodic.cell = Some(cell);
+    periodic.store_periodic_bonds();
+    periodic.wrap_into_cell(cell).unwrap();
+    let images = periodic.crossings.clone();
+    assert_eq!(images.as_ref().unwrap().len(), 3);
+    for torsion in [false, true] {
+        for s in [&mut molecule, &mut periodic] {
+            if torsion {
+                assert!(s.set_dihedral_deg_with_modes([a, b, c, d], -65., Group, Group));
+                assert!((s.measure_dihedral_deg(a, b, c, d).unwrap() + 65.).abs() < 1e-8);
+            } else {
+                assert!(s.set_bond_angle_deg_with_modes(a, b, c, 120., Fixed, Group));
+                assert!((s.measure_angle_deg(a, b, c).unwrap() - 120.).abs() < 1e-8);
+            }
+        }
+        assert_eq!(periodic.crossings, images);
+        for (bond, image) in periodic.bonded_images() {
+            let vector = |s: &Structure| sub3(s.atoms[bond.b].xyz, s.atoms[bond.a].xyz);
+            let actual = add3(
+                vector(&periodic),
+                cell.cartesian(image.unwrap().map(f64::from)),
+            );
+            assert!(len3(sub3(actual, vector(&molecule))) < 1e-9, "{bond:?}");
+        }
+    }
+}
+
 fn constrained_ethanol() -> Structure {
     let mut structure = Structure::preset(Preset::Ethanol);
     structure.atoms[0].xyz[0] -= 0.15;

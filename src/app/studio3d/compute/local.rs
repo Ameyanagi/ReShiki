@@ -1,11 +1,12 @@
 //! Harmonic bonds and short-range repulsion for the Local Preview engine.
 use super::super::structure::{add3, cross3, dot3};
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 use super::BROWSER_CONSTRAINT_ERROR;
+#[cfg(any(not(target_arch = "wasm32"), test))]
+use super::{BackendFamily, CONSTRAINT_TASK_ERROR, MlipModel, run_constrained_opt_cancellable};
 use super::{
-    BackendFamily, CONSTRAINT_TASK_ERROR, ComputeConfig, ComputeResult, ComputeTask, Lattice,
-    MlipModel, Pressure, Structure, TrajectoryFrame, element_info, has_frozen_internal, len3,
-    run_constrained_opt_cancellable, scale3, sub3,
+    ComputeConfig, ComputeResult, ComputeTask, Lattice, Pressure, Structure, TrajectoryFrame,
+    element_info, has_frozen_internal, len3, scale3, sub3,
 };
 
 /// Resolve the same image network used for drawing before the first force
@@ -236,18 +237,19 @@ pub(super) fn evaluate_potential_cancellable(
     Ok(eval.finish(structure))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 async fn evaluate_potential_async(
     structure: &Structure,
     motion: CellMotion,
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    yield_now: &impl AsyncFn(),
 ) -> Result<(f64, Vec<[f64; 3]>, f64), String> {
     let mut eval = PotentialEval::begin(structure, motion);
     while !eval.advance(structure, 16_384) {
+        yield_now().await;
         if is_canceled(cancel) {
             return Err("Local preview canceled".into());
         }
-        crate::web::yield_now().await;
     }
     Ok(eval.finish(structure))
 }
@@ -358,6 +360,7 @@ pub(in super::super) fn run_local_calculation(
 }
 
 /// Cancellable variant of [`run_local_calculation`] safe to run on a background thread.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(in super::super) fn run_local_calculation_cancellable(
     original: &Structure,
     config: &ComputeConfig,
@@ -498,11 +501,12 @@ pub(in super::super) fn run_local_calculation_cancellable(
 /// Cooperatively chunked async variant for the browser (`wasm32`) that yields
 /// to the event loop between pair-evaluation chunks and optimization steps so
 /// the UI stays responsive and accepts cancellation.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(in super::super) async fn run_local_calculation_async(
     original: &Structure,
     config: &ComputeConfig,
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    yield_now: impl AsyncFn(),
 ) -> Result<ComputeResult, String> {
     // The synchronous constrained optimizer cannot yield between pair evaluations.
     if config.task != ComputeTask::SinglePoint && has_frozen_internal(original) {
@@ -513,6 +517,7 @@ pub(in super::super) async fn run_local_calculation_async(
             "NVT MD requires an external MLIP/xTB worker (not available in Local preview).".into(),
         );
     }
+    #[cfg(target_arch = "wasm32")]
     crate::web::after_paint().await;
     if is_canceled(cancel) {
         return Err("Local preview canceled".into());
@@ -524,7 +529,7 @@ pub(in super::super) async fn run_local_calculation_async(
     let max_steps = config.max_steps();
 
     let (mut energy, mut forces, mut virial) =
-        evaluate_potential_async(&work, motion, cancel).await?;
+        evaluate_potential_async(&work, motion, cancel, &yield_now).await?;
     let e0 = energy;
     let mut fmax = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
 
@@ -565,7 +570,8 @@ pub(in super::super) async fn run_local_calculation_async(
                     alpha,
                     motion,
                 );
-                let (e_try, f_try, v_try) = evaluate_potential_async(&work, motion, cancel).await?;
+                let (e_try, f_try, v_try) =
+                    evaluate_potential_async(&work, motion, cancel, &yield_now).await?;
                 if e_try <= energy + 1e-9 {
                     energy = e_try;
                     forces = f_try;
@@ -594,7 +600,7 @@ pub(in super::super) async fn run_local_calculation_async(
                 forces: forces.clone(),
                 ..TrajectoryFrame::default()
             });
-            crate::web::yield_now().await;
+            yield_now().await;
         }
     }
 

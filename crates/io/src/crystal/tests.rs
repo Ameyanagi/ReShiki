@@ -576,7 +576,8 @@ fn cif_blocks_select_structures_without_losing_source_lines() {
     drop(blocks);
     assert_eq!(last.space_group.as_deref(), Some("P a -3"));
     assert_eq!(last.formula, None);
-    let (doc, warnings) = last.read().unwrap();
+    let (doc, warnings, group) = last.read().unwrap();
+    assert_eq!(group, Some("P a -3"));
     assert_eq!(doc.atoms.len(), 12);
     assert!(!warnings.iter().any(|w| w.contains("first of")));
 }

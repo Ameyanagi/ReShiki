@@ -5,13 +5,13 @@ mod local;
 mod worker;
 pub(super) use chart::ConvergenceChart;
 pub(super) use constrained::run_constrained_opt_cancellable;
-pub(super) use constrained::run_relax_after_edit;
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use constrained::run_relaxed_scan_cancellable;
+pub(super) use constrained::{run_relax_after_edit, run_relaxed_scan_cancellable};
 #[cfg(test)]
 pub(super) use local::run_local_calculation;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 pub(super) use local::run_local_calculation_async;
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub(super) use local::run_local_calculation_cancellable;
 pub(super) use worker::mlip_protocol_preview;
 #[cfg(not(target_arch = "wasm32"))]
@@ -655,8 +655,8 @@ const CONSTRAINT_TASK_ERROR: &str =
     "Frozen internal coordinates require Optimize atoms or a relaxed scan.";
 const WORKER_CONSTRAINT_ERROR: &str = "External workers cannot hold frozen internal coordinates. Use Local Preview or a built-in engine.";
 const WORKER_ISOTOPE_MD_ERROR: &str = "External worker protocol v1 cannot send isotope masses for NVT MD. Use native MLIP or molecular xTB.";
-#[cfg(target_arch = "wasm32")]
-const BROWSER_CONSTRAINT_ERROR: &str = "Browser Local Preview cannot hold frozen internal coordinates. Use Force Field for molecules, Clean, or the desktop app.";
+#[cfg(any(target_arch = "wasm32", test))]
+const BROWSER_CONSTRAINT_ERROR: &str = "Browser Local Preview cannot hold frozen internal coordinates. Use Force Field for molecules or the desktop app.";
 
 /// Three-dimensional pressure uses the whole cell volume. Local slab
 /// relaxation instead measures the in-plane pressure per unit length.
@@ -1055,15 +1055,67 @@ fn validate_clean_frame(
     Ok((out, delta))
 }
 
+impl ComputeConfig {
+    fn local_clean_config(&self, max_steps: usize) -> Self {
+        Self {
+            family: BackendFamily::Mlip,
+            mlip_model: MlipModel::LocalDemo,
+            task: ComputeTask::GeometryOpt,
+            steps_input: max_steps.min(35).to_string(),
+            ..self.clone()
+        }
+    }
+}
+
+impl ComputeResult {
+    fn clean_outcome(
+        self,
+        structure: &Structure,
+        max_jump_ang: f64,
+        reasons: &[String],
+    ) -> Result<CleanOutcome, String> {
+        let frame = self
+            .final_frame()
+            .ok_or("engine returned no trajectory frames")?;
+        let (coords, delta_e_ev) = validate_clean_frame(structure, frame, max_jump_ang)?;
+        Ok(CleanOutcome {
+            coords,
+            engine_label: self.executed_backend,
+            delta_e_ev,
+            fallback_note: (!reasons.is_empty()).then(|| reasons.join("; ")),
+            internal_constraint_count: 0,
+            held_frozen: structure.frozen_count(),
+        })
+    }
+}
+
+// The browser cannot interrupt a synchronous force-field or constrained optimizer.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(super) async fn run_browser_clean(
+    structure: &Structure,
+    config: &ComputeConfig,
+    cancel: &std::sync::atomic::AtomicBool,
+    yield_now: impl AsyncFn(),
+) -> Result<CleanOutcome, String> {
+    if structure.frozen_count() == structure.atoms.len() {
+        return Err("All atoms are frozen — unfreeze atoms to clean".into());
+    }
+    let config = config.local_clean_config(40);
+    run_local_calculation_async(structure, &config, Some(cancel), yield_now)
+        .await?
+        .clean_outcome(structure, 3.5, &[])
+}
+
 /// Desktop tries native MLIP first, then molecular xTB or a periodic external worker.
-/// Both platforms fall back to MMFF94s and UFF for molecules, then fixed-cell Local Preview.
+/// Fall back to MMFF94s and UFF for molecules, then fixed-cell Local Preview.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_clean_cascade(
     structure: &Structure,
     config: &ComputeConfig,
     max_steps: usize,
     max_jump_ang: f64,
-    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
-    #[cfg(not(target_arch = "wasm32"))] cancel_flag: &std::sync::atomic::AtomicBool,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &std::sync::atomic::AtomicBool,
 ) -> Result<CleanOutcome, String> {
     if structure.atoms.is_empty() {
         return Err("Nothing to clean".into());
@@ -1080,32 +1132,14 @@ pub(super) fn run_clean_cascade(
             config,
             max_steps,
             max_jump_ang,
-            #[cfg(not(target_arch = "wasm32"))]
             cancel,
-            #[cfg(not(target_arch = "wasm32"))]
             cancel_flag,
         );
     }
 
     let periodic = structure.cell.is_some();
     let mut reasons = Vec::new();
-    let finish = |res: ComputeResult, reasons: &[String]| -> Result<CleanOutcome, String> {
-        let final_frame = res
-            .final_frame()
-            .ok_or("engine returned no trajectory frames")?;
-        let (coords, delta_e_ev) = validate_clean_frame(structure, final_frame, max_jump_ang)?;
-        Ok(CleanOutcome {
-            coords,
-            engine_label: res.executed_backend,
-            delta_e_ev,
-            fallback_note: (!cfg!(target_arch = "wasm32") && !reasons.is_empty())
-                .then(|| reasons.join("; ")),
-            internal_constraint_count: 0,
-            held_frozen,
-        })
-    };
     let check_cancelled = || -> Result<(), String> {
-        #[cfg(not(target_arch = "wasm32"))]
         if cancel.is_cancelled() || local::is_canceled(Some(cancel_flag)) {
             return Err("Canceled".into());
         }
@@ -1118,7 +1152,7 @@ pub(super) fn run_clean_cascade(
         if result.is_err() {
             check_cancelled()?;
         }
-        match result.and_then(|res| finish(res, &reasons)) {
+        match result.and_then(|res| res.clean_outcome(structure, max_jump_ang, &reasons)) {
             Ok(outcome) => Ok(Some(outcome)),
             Err(error) => {
                 reasons.push(format!("{label}: {error}"));
@@ -1127,35 +1161,32 @@ pub(super) fn run_clean_cascade(
         }
     };
 
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        for mut engine in config.native_clean_engines(periodic) {
-            check_cancelled()?;
-            engine.native_tight = false;
-            engine.steps_input = max_steps.to_string();
-            let label = if engine.family == BackendFamily::Mlip {
-                engine.mlip_model.short_id()
-            } else {
-                engine.xtb_method.label()
-            };
-            let result = run_native_xtb_or_mlip(structure, &engine, cancel);
-            if let Some(outcome) = try_engine(label, result)? {
-                return Ok(outcome);
-            }
+    for mut engine in config.native_clean_engines(periodic) {
+        check_cancelled()?;
+        engine.native_tight = false;
+        engine.steps_input = max_steps.to_string();
+        let label = if engine.family == BackendFamily::Mlip {
+            engine.mlip_model.short_id()
+        } else {
+            engine.xtb_method.label()
+        };
+        let result = run_native_xtb_or_mlip(structure, &engine, cancel);
+        if let Some(outcome) = try_engine(label, result)? {
+            return Ok(outcome);
         }
-        if periodic && !config.worker_cmd.trim().is_empty() && config.worker_is_available() {
-            check_cancelled()?;
-            let engine = ComputeConfig {
-                family: BackendFamily::Mlip,
-                mlip_model: config.periodic_mlip_model,
-                task: ComputeTask::GeometryOpt,
-                steps_input: max_steps.to_string(),
-                ..config.clone()
-            };
-            let result = try_run_stdio_worker_cancellable(structure, &engine, cancel_flag);
-            if let Some(outcome) = try_engine("external MLIP", result)? {
-                return Ok(outcome);
-            }
+    }
+    if periodic && !config.worker_cmd.trim().is_empty() && config.worker_is_available() {
+        check_cancelled()?;
+        let engine = ComputeConfig {
+            family: BackendFamily::Mlip,
+            mlip_model: config.periodic_mlip_model,
+            task: ComputeTask::GeometryOpt,
+            steps_input: max_steps.to_string(),
+            ..config.clone()
+        };
+        let result = try_run_stdio_worker_cancellable(structure, &engine, cancel_flag);
+        if let Some(outcome) = try_engine("external MLIP", result)? {
+            return Ok(outcome);
         }
     }
 
@@ -1179,19 +1210,9 @@ pub(super) fn run_clean_cascade(
     }
 
     check_cancelled()?;
-    let local_cfg = ComputeConfig {
-        family: BackendFamily::Mlip,
-        mlip_model: MlipModel::LocalDemo,
-        task: ComputeTask::GeometryOpt,
-        steps_input: max_steps.min(35).to_string(),
-        ..config.clone()
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    let flag = Some(cancel_flag);
-    #[cfg(target_arch = "wasm32")]
-    let flag = None;
-    let res = run_local_calculation_cancellable(structure, &local_cfg, flag)?;
-    finish(res, &reasons)
+    let local_cfg = config.local_clean_config(max_steps);
+    let res = run_local_calculation_cancellable(structure, &local_cfg, Some(cancel_flag))?;
+    res.clean_outcome(structure, max_jump_ang, &reasons)
 }
 
 /// Synchronous geometry cleanup helper (used in unit tests).

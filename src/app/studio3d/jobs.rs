@@ -194,7 +194,13 @@ impl App {
             } else if use_native && config.family == BackendFamily::ForceField {
                 compute::run_native_forcefield(&structure, &config)
             } else {
-                compute::run_local_calculation_async(&structure, &config, Some(&cancel.flag)).await
+                compute::run_local_calculation_async(
+                    &structure,
+                    &config,
+                    Some(&cancel.flag),
+                    crate::web::yield_now,
+                )
+                .await
             }
         };
 
@@ -228,14 +234,17 @@ impl App {
             studio.status = err;
             return Task::none();
         }
+        if let Some(reason) = studio.clean_unavailable(constraint.is_some()) {
+            studio.status = reason.into();
+            return Task::none();
+        }
         let source_geom_id = studio.geometry_state_id;
         let tab_id = self.tab.id;
-        #[cfg(not(target_arch = "wasm32"))]
         let cancel = studio.clean_job.start();
-        #[cfg(target_arch = "wasm32")]
-        studio.clean_job.start();
         let job_id = studio.clean_job.id;
-        studio.status = if let Some(c) = constraint {
+        studio.status = if cfg!(target_arch = "wasm32") {
+            "Cleaning geometry (Local Preview)…".into()
+        } else if let Some(c) = constraint {
             format!("Relaxing around edited {}…", c.label())
         } else if studio.structure.cell.is_some() {
             "Cleaning periodic structure (MLIP)…".into()
@@ -259,11 +268,8 @@ impl App {
 
         #[cfg(target_arch = "wasm32")]
         let future = async move {
-            if let Some(c) = constraint {
-                compute::run_relax_after_edit(&structure, c, &config)
-            } else {
-                compute::run_clean_cascade(&structure, &config, 40, 3.5)
-            }
+            compute::run_browser_clean(&structure, &config, &cancel.flag, crate::web::yield_now)
+                .await
         };
 
         Task::perform(future, move |res| {
@@ -282,6 +288,11 @@ impl App {
 }
 
 impl Studio {
+    pub(super) fn clean_unavailable(&self, relax: bool) -> Option<&'static str> {
+        (cfg!(target_arch = "wasm32") && (relax || compute::has_frozen_internal(&self.structure)))
+            .then_some("Use the desktop app to relax with fixed internal coordinates.")
+    }
+
     pub(super) fn apply_clean_result(
         &mut self,
         result: Result<CleanOutcome, String>,

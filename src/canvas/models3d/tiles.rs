@@ -132,6 +132,78 @@ pub(crate) fn model_images_of(owner: u64) -> usize {
 }
 
 impl ModelImage {
+    fn paint_region(
+        &self,
+        pixels: &mut resvg::tiny_skia::Pixmap,
+        lo: World,
+        hi: World,
+        scale: f32,
+        theme: reshiki::canvas_theme::CanvasTheme,
+    ) -> Option<()> {
+        use resvg::tiny_skia::{BlendMode, IntRect, Pixmap, PixmapPaint, Transform};
+        let zoom = Transform::from_scale(scale, scale);
+        let mut run = self.run.as_ref();
+        if self.studio {
+            let n = run
+                .iter()
+                .position(|p| matches!(p, Primitive::Halo { .. }))
+                .unwrap_or(run.len());
+            let (shapes, labels) = run.split_at(n);
+            let matrix = zoom.post_translate(-lo.x * scale, -lo.y * scale);
+            if raster::paint(pixels, shapes, matrix) {
+                run = labels;
+                // The axis halo must cut through the already painted model.
+                // Rasterize just its glyphs, retaining transparent surroundings.
+                if let Some((halo, letters)) = labels.split_first() {
+                    let svg =
+                        scene::svg_part_on(std::slice::from_ref(halo), lo, hi, theme, Some([0; 3]));
+                    let tree = reshiki::export::parse_svg(svg).ok()?;
+                    let bounds = tree
+                        .root()
+                        .abs_layer_bounding_box()
+                        .to_rect()
+                        .transform(zoom)?
+                        .round_out()?;
+                    if let Some(area) = bounds.intersect(&IntRect::from_xywh(
+                        0,
+                        0,
+                        pixels.width(),
+                        pixels.height(),
+                    )?) {
+                        let mut mask = Pixmap::new(area.width(), area.height())?;
+                        let (x, y) = (area.x(), area.y());
+                        resvg::render(
+                            &tree,
+                            zoom.post_translate(-x as f32, -y as f32),
+                            &mut mask.as_mut(),
+                        );
+                        let paint = PixmapPaint {
+                            blend_mode: BlendMode::DestinationOut,
+                            ..PixmapPaint::default()
+                        };
+                        pixels.draw_pixmap(
+                            x,
+                            y,
+                            mask.as_ref(),
+                            &paint,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                    run = letters;
+                }
+            } else {
+                pixels.fill(resvg::tiny_skia::Color::TRANSPARENT);
+            }
+        }
+        if !run.is_empty() {
+            let svg = scene::svg_part_on(run, lo, hi, theme, None);
+            let tree = reshiki::export::parse_svg(svg).ok()?;
+            resvg::render(&tree, zoom, &mut pixels.as_mut());
+        }
+        Some(())
+    }
+
     /// A Studio pose already identifies both its document and exact geometry.
     /// Avoid formatting and hashing the full set of primitives on every turn.
     pub(crate) fn studio(run: Vec<Primitive>, lo: World, hi: World, key: u64, owner: u64) -> Self {
@@ -340,7 +412,7 @@ impl ModelImage {
         // Paint the visible region once. In particular a sphere or cylinder
         // spanning a tile boundary must not be tessellated for every tile.
         let render_missing = || {
-            use resvg::tiny_skia::{Pixmap, Transform};
+            use resvg::tiny_skia::Pixmap;
             let lo = self
                 .lo
                 .offset(miss_x0 as f32 / raster_scale, miss_y0 as f32 / raster_scale);
@@ -348,38 +420,7 @@ impl ModelImage {
                 .lo
                 .offset(miss_x1 as f32 / raster_scale, miss_y1 as f32 / raster_scale);
             let mut pixels = Pixmap::new(miss_x1 - miss_x0, miss_y1 - miss_y0)?;
-            let mut svg_run = self.run.as_ref();
-            if self.studio {
-                // The cell's axis letters and halo are the final layer. Let
-                // resvg retain the drawing's font shaping for those alone.
-                let n = svg_run
-                    .iter()
-                    .position(|p| matches!(p, Primitive::Halo { .. }))
-                    .unwrap_or(svg_run.len());
-                let (shapes, labels) = svg_run.split_at(n);
-                let matrix = Transform::from_row(
-                    raster_scale,
-                    0.,
-                    0.,
-                    raster_scale,
-                    -lo.x * raster_scale,
-                    -lo.y * raster_scale,
-                );
-                if raster::paint(&mut pixels, shapes, matrix) {
-                    svg_run = labels;
-                } else {
-                    pixels.fill(resvg::tiny_skia::Color::TRANSPARENT);
-                }
-            }
-            if !svg_run.is_empty() {
-                let svg = scene::svg_part_on(svg_run, lo, hi, theme, None);
-                let tree = reshiki::export::parse_svg(svg).ok()?;
-                resvg::render(
-                    &tree,
-                    Transform::from_scale(raster_scale, raster_scale),
-                    &mut pixels.as_mut(),
-                );
-            }
+            self.paint_region(&mut pixels, lo, hi, raster_scale, theme)?;
             Some(pixels)
         };
         let missing = (miss_x0 < miss_x1 && miss_y0 < miss_y1)

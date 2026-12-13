@@ -1077,3 +1077,52 @@ fn studio_pose_keeps_the_export_shading_in_every_display_style() {
         assert!(ink > 0 && error < 2 * ink, "{style:?}: {error} / {ink}");
     }
 }
+
+#[test]
+fn studio_axis_halo_clears_the_rasterized_model() {
+    use reshiki::canvas_theme::CanvasTheme;
+    use resvg::tiny_skia::Pixmap;
+
+    let label = Primitive::Text {
+        position: World::new(15., 10.),
+        text: "a".into(),
+        size: 24.,
+        color: [0; 3],
+        style: Default::default(),
+    };
+    let run = vec![
+        Primitive::Wire {
+            from: World::new(0., 25.),
+            to: World::new(50., 25.),
+            width: 48.,
+            color: [200, 100, 50],
+            dash: 0.,
+        },
+        Primitive::Halo {
+            radius: 4.,
+            primitives: vec![label.clone()],
+        },
+        label,
+    ];
+    let lo = World::new(0., 0.);
+    let hi = World::new(50., 50.);
+    let render = |image: ModelImage| {
+        let mut pixels = Pixmap::new(100, 100).unwrap();
+        image
+            .paint_region(&mut pixels, lo, hi, 2., CanvasTheme::Light)
+            .unwrap();
+        pixels
+    };
+    let expected = render(ModelImage::new(run.clone(), lo, hi));
+    let studio = render(ModelImage::studio(run, lo, hi, 0, 0));
+    let holes = |image: &Pixmap| {
+        image
+            .pixels()
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| (10..90).contains(&(i / 100)) && p.alpha() == 0)
+            .count()
+    };
+    assert!(holes(&expected) > 100);
+    assert!(holes(&expected).abs_diff(holes(&studio)) < 10);
+}

@@ -185,6 +185,7 @@ impl Studio {
                 Bond { .. } if self.structure.cell.is_some() => {
                     "Check frozen atoms or try a shorter periodic distance"
                 }
+                _ if self.structure.cell.is_some() => "Check frozen atoms and periodic bond images",
                 _ => "Cannot move frozen atoms — unfreeze or hold that side",
             }
             .into();

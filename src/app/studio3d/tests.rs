@@ -1783,6 +1783,49 @@ fn full_frequency_stationarity_includes_forces_on_frozen_atoms() {
     assert_eq!(result.force_target(), 0.05);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn browser_clean_yields_during_periodic_pair_evaluation_and_honors_cancel() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // More than one chunk of pairs, with no forces to trigger a line-search step.
+    let mut crystal = Structure::empty();
+    crystal.cell = Lattice::from_parameters(800., 10., 10., 90., 90., 90.);
+    for i in 0..192 {
+        crystal.add_atom("He", [4. * f64::from(i), 0., 0.], None);
+    }
+    let cancel = AtomicBool::new(false);
+    let config = ComputeConfig::default();
+    let error = super::compute::run_browser_clean(&crystal, &config, &cancel, async || {
+        cancel.store(true, Ordering::Relaxed);
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error, "Local preview canceled");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn browser_clean_keeps_frozen_atoms_and_refuses_internal_freezes() {
+    use super::compute::run_browser_clean;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let config = ComputeConfig::default();
+    let mut structure = Structure::preset(Preset::Ethanol);
+    structure.atoms[0].frozen = true;
+    structure.atoms[1].xyz[0] += 0.2;
+    let outcome = run_browser_clean(&structure, &config, &cancel, tokio::task::yield_now)
+        .await
+        .unwrap();
+    assert_eq!(outcome.coords[0], structure.atoms[0].xyz);
+    assert_eq!(outcome.held_frozen, 1);
+    assert!(outcome.delta_e_ev < 0.);
+    assert!(structure.toggle_internal_freeze(&[0, 1]));
+    let error = run_browser_clean(&structure, &config, &cancel, tokio::task::yield_now)
+        .await
+        .unwrap_err();
+    assert!(error.contains("frozen internal coordinates"));
+}
+
 #[test]
 fn clean_under_updates_is_undoable_in_front_and_background_studio_tabs() {
     use crate::app::Message;

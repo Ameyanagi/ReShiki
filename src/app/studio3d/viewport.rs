@@ -840,13 +840,24 @@ impl Viewport<'_> {
     }
 
     fn visible_atoms(&self, projection: &Projection) -> impl Iterator<Item = ProjectedAtom<'_>> {
-        let show_h = self.effective_show_hydrogens();
-        self.structure
-            .atoms
+        let label_copies = matches!(
+            self.label_mode,
+            LabelMode::Elements | LabelMode::Heteroatoms
+        );
+        projection
+            .scene
+            .geometry
+            .sites
             .iter()
             .enumerate()
-            .filter(move |(_, atom)| show_h || atom.element != "H")
-            .filter_map(move |(index, atom)| {
+            .take(if label_copies {
+                projection.sites.len()
+            } else {
+                self.structure.atoms.len()
+            })
+            .filter(|(_, site)| site.visible)
+            .filter_map(move |(index, site)| {
+                let atom = self.structure.atoms.get(site.source)?;
                 let (center, radius, depth) = projection.atom_screen(index)?;
                 Some(ProjectedAtom {
                     index,
@@ -910,6 +921,7 @@ impl Viewport<'_> {
             return Vec::new();
         };
         self.visible_atoms(&projection)
+            .filter(|a| a.index < self.structure.atoms.len())
             .filter_map(|a| contains(a.center).then_some(a.index))
             .collect()
     }
@@ -1825,6 +1837,27 @@ mod tests {
         assert!(before != held);
         state.drag = None;
         assert!(held == capture(&vp, &state));
+    }
+
+    #[test]
+    fn crystal_copy_labels_use_the_source_symbol_and_the_displayed_site() {
+        let mut s = Structure::empty();
+        s.add_atom("O", [2., 2., 2.], None);
+        s.cell = Lattice::from_parameters(6., 6., 6., 90., 90., 90.);
+        let studio = Studio::new(None, s, None, None, [2, 1, 1]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        for mode in [LabelMode::Elements, LabelMode::Heteroatoms] {
+            vp.label_mode = mode;
+            let p = vp.projection(&state, bounds, false).unwrap();
+            let copy = vp.visible_atoms(&p).find(|a| a.index == 1).unwrap();
+            assert_eq!(copy.atom.display_symbol(), "O");
+            assert_eq!(copy.center, p.atom_screen(1).unwrap().0);
+            assert_ne!(copy.center, p.atom_screen(0).unwrap().0);
+            assert!(!p.label_occluded(copy.index, copy.center, copy.radius, copy.depth));
+            assert_eq!(vp.atoms_in_region(&state, bounds, |_| true), [0]);
+        }
     }
 
     #[test]

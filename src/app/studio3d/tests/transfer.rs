@@ -1080,6 +1080,41 @@ fn check_linked_rotation_and_inversion(coordinated: bool) {
 }
 
 #[test]
+fn replacing_a_linked_atom_with_the_same_element_preserves_the_original_model() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab_index(app.tab.id).unwrap();
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let first = s.add_atom("C", [0.; 3], None);
+    s.add_atom("C", [1.54, 0., 0.], Some(first));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let original = app.tab.doc.models[0].clone();
+    let ids = original.frame_sources();
+
+    // The element sequence is still C,C, but neither slot has its original atom.
+    app.select_tab(tab);
+    app.tab.studio3d.as_mut().unwrap().selection = vec![first];
+    let _ = app.studio3d_action(Action::DeleteSelected);
+    app.tab.studio3d.as_mut().unwrap().selection = vec![0];
+    let _ = app.studio3d_action(Action::DuplicateSelected);
+    let _ = app.studio3d_action(Action::SetAtomCharge(1));
+    let _ = app.studio3d_action(Action::SendTo2d);
+
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 2, "{}", app.status);
+    assert_eq!(doc.models[0], original);
+    assert!(doc.bond_between(ids[0].unwrap(), ids[1].unwrap()).is_some());
+    assert_eq!(doc.atom(ids[1].unwrap()).unwrap().charge, 0);
+    let copy = doc.models[1].frame_sources();
+    assert_eq!(doc.atom(copy[1].unwrap()).unwrap().charge, 1);
+
+    app.select_tab(tab);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 2);
+    assert_eq!(app.tab.doc.models[1].frame_sources(), copy);
+}
+
+#[test]
 fn linked_update_preserves_newer_drawing_edits_in_both_model_types() {
     for (preset, move_atom) in [
         (Preset::Ethanol, false),

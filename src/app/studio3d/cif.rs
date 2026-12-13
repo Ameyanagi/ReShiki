@@ -72,7 +72,7 @@ pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Messa
 }
 
 fn expand(block: &CifBlock, choice: Choice) -> Result<Opened, String> {
-    let (doc, warnings) = block.read().map_err(|e| e.to_string())?;
+    let (doc, warnings, group) = block.read().map_err(|e| e.to_string())?;
     if choice == Choice::Drawing {
         return Ok(Opened::Drawing(Batch::one(doc, warnings)));
     }
@@ -80,7 +80,7 @@ fn expand(block: &CifBlock, choice: Choice) -> Result<Opened, String> {
         Structure::from_document_model(&doc, 0).ok_or("The selected block has no 3D atoms")?;
     crystal.restore_imported_metal_contacts();
     crystal.name = format!("{} · crystal", block.name);
-    crystal.space_group.clone_from(&block.space_group);
+    crystal.space_group = Some(group.unwrap_or("Unverified").to_owned());
     let mut structures = Vec::new();
     if choice != Choice::Crystal {
         let mut molecule = crystal.isolated_molecule(None)?;
@@ -155,10 +155,8 @@ impl App {
                                 .get(dialog.selected)
                                 .is_some_and(|block| block.partial_sites > 0)
                             {
-                                studio.status = format!(
-                                    "Partial occupancy · Check {} and the bond network before computing",
-                                    studio.structure.formula_unicode()
-                                );
+                                studio.status =
+                                    "Partial occupancy · Check composition and bonds".into();
                             }
                             self.add_imported_studio(studio);
                         }
@@ -304,6 +302,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unexpanded_cif_does_not_assign_the_reported_group_to_studio() {
+        let text = "data_salt\n_cell_length_a 5\n_cell_length_b 5\n_cell_length_c 5\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n_space_group_name_H-M_alt 'F m -3 m'\nloop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nNa1 0 0 0\nCl1 0.5 0.5 0.5\n";
+        for (reported, expected) in [("F m -3 m", "Unverified"), ("P 1", "P 1")] {
+            let blocks = cif_blocks(&text.replace("F m -3 m", reported)).unwrap();
+            assert_eq!(blocks[0].space_group.as_deref(), Some(reported));
+            let Opened::Studio(tabs) = expand(&blocks[0], Choice::Crystal).unwrap() else {
+                panic!()
+            };
+            assert_eq!(tabs[0].0.space_group.as_deref(), Some(expected));
+        }
+    }
+
     #[tokio::test]
     async fn studio_drop_selects_a_later_block_and_opens_independent_tabs() {
         let dir = tempfile::tempdir().unwrap();
@@ -341,7 +352,19 @@ mod tests {
             } else {
                 assert!(studio.is_dirty() && studio.saved_path().is_none());
                 let periodic = studio.structure.cell.is_some();
-                assert_eq!(studio.compute.mlip_model.supports_periodic(), periodic);
+                let config = &studio.compute;
+                assert_eq!(
+                    config.mlip_model,
+                    if periodic {
+                        config.periodic_mlip_model
+                    } else {
+                        config.molecular_mlip_model
+                    }
+                );
+                assert!(
+                    super::super::compute::MlipModel::options_for(periodic)
+                        .contains(&config.mlip_model)
+                );
                 assert!(studio.structure.name.starts_with("co2"));
                 assert!(!studio.compute_job.running());
                 sizes.push((periodic, studio.structure.atoms.len()));

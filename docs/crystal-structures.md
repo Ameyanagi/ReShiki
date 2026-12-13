@@ -10,6 +10,8 @@ styles, panel and **Show as** menu as any molecule shown in 3D.
 Drop a CIF on a **3D Studio** tab, use Studio’s **Import**, or choose
 **File → Open**. Select a structure by block name, reported formula and
 space group. Only blocks with a cell and fractional atom sites appear.
+If the CIF omits symmetry operators, Studio shows only the listed atoms
+and marks the group **Unverified** unless the file reports P1.
 
 - **Open crystal** keeps the periodic unit cell.
 - **Isolate molecule** follows bonds across cell boundaries and opens one
@@ -248,6 +250,10 @@ bond outlines while you rotate, move atoms, scrub through a trajectory
 or play a vibration. After you drag an atom, the inspector updates its
 coordination on release.
 Use the **+** and **−** controls in the inspector to open or close sections.
+
+In the browser, **Clean** uses Local Preview and keeps the cell and frozen
+atoms fixed. You can cancel while it runs. Use the desktop app for **Relax**
+or to clean a structure with frozen distances, angles or dihedrals.
 
 Choose a functional group and move the pointer to preview its atoms and
 bonds. Click an atom to attach, or click empty space to place a separate

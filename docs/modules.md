@@ -215,6 +215,7 @@ explains how the crates and modules fit together.
 - `src/app/startup.rs`
 - `src/app/status_style.rs`: Journal dimensions and color theme share one status-bar chooser.
 - `src/app/stereo.rs`: Advisory drawing checks and explicit, undoable stereobond fixes.
+- `src/app/studio3d/cif.rs`: Choose a CIF block before expanding its symmetry or extracting a molecule.
 - `src/app/studio3d/compute.rs`: Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
 - `src/app/studio3d/compute/chart.rs`: Energy and force charts for Studio calculation trajectories.
 - `src/app/studio3d/compute/constrained.rs`: Studio adapter for Wilson-B/SHAKE relaxations on atomic-unit potentials.
@@ -225,7 +226,6 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
 - `src/app/studio3d/mod.rs`: Studio tabs, undo history and action dispatch for molecular and crystal editing.
-- `src/app/studio3d/cif.rs`: CIF block selection and opening crystals or isolated molecules in independent Studio tabs.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
@@ -398,7 +398,7 @@ explains how the crates and modules fit together.
 - `src/canvas/markers.rs`: Selection decorations in world coordinates, retained with the current scene.
 - `src/canvas/models3d.rs`: 3D models on the paper (#386)
 - `src/canvas/models3d/tiles.rs`: 3D model images on the canvas (#386).
-- `src/canvas/models3d/tiles/raster.rs`: Direct TinySkia rendering of Studio atoms, bonds and unit cells.
+- `src/canvas/models3d/tiles/raster.rs`: Paint the common model shapes with resvg's rasterizer, bypassing SVG serialization and parsing.
 - `src/canvas/movement.rs`: A shared constraint for the drag preview and the committed movement.
 - `src/canvas/nmr.rs`: Session-only NMR assignments.
 - `src/canvas/optimization.rs`: Pointer interaction for a detached optimization preview.

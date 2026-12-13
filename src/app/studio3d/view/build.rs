@@ -509,6 +509,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
     }
 
     if (2..=4).contains(&studio.selection.len()) {
+        let relax_unavailable = studio.clean_unavailable(true);
         let relax_active = studio.relax_after_edit;
         let relax_now_btn = if studio.clean_job.running() {
             full_button("Cancel", 11.0, [5, 6])
@@ -517,7 +518,7 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
         } else {
             full_button("Relax now", 11.0, [5, 6])
                 .style(secondary)
-                .on_press(Action::RelaxNow)
+                .on_press_maybe(relax_unavailable.is_none().then_some(Action::RelaxNow))
         };
         sel_col = sel_col.push(
             row![
@@ -528,13 +529,17 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                             "Relax after edit"
                         }, 11.0, [5, 6])
                     .style(toggle_button(relax_active))
-                    .on_press(Action::ToggleRelaxAfterEdit),
-                    "After editing, relax surrounding atoms while holding this coordinate, frozen coordinates and frozen atoms",
+                    .on_press_maybe(relax_unavailable.is_none().then_some(Action::ToggleRelaxAfterEdit)),
+                    relax_unavailable.unwrap_or("After editing, relax surrounding atoms while holding this coordinate, frozen coordinates and frozen atoms"),
                     tooltip::Position::Top,
                 ),
                 studio_hint(
                     relax_now_btn,
-                    "Relax now while holding this coordinate, frozen coordinates and frozen atoms",
+                    if studio.clean_job.running() {
+                        "Cancel geometry cleanup"
+                    } else {
+                        relax_unavailable.unwrap_or("Relax now while holding this coordinate, frozen coordinates and frozen atoms")
+                    },
                     tooltip::Position::Top,
                 ),
             ]
@@ -777,15 +782,20 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             full_button("Cancel clean", 11.5, [6, 4])
                 .style(destructive_button)
                 .on_press(Action::CancelClean),
-            "Cancel running MLIP/FF geometry cleanup",
+            "Cancel geometry cleanup",
             tooltip::Position::Top,
         )
     } else {
+        let unavailable = studio.clean_unavailable(false);
         studio_hint(
             full_button("Clean", 11.5, [6, 4])
                 .style(secondary)
-                .on_press_maybe(has_atoms.then_some(Action::QuickCleanGeometry)),
-            "Clean geometry with the best available engine while preserving frozen atoms and internal coordinates",
+                .on_press_maybe((has_atoms && unavailable.is_none()).then_some(Action::QuickCleanGeometry)),
+            unavailable.unwrap_or(if cfg!(target_arch = "wasm32") {
+                "Clean with Local Preview while preserving frozen atoms"
+            } else {
+                "Clean geometry with the best available engine while preserving frozen atoms and internal coordinates"
+            }),
             tooltip::Position::Top,
         )
     };

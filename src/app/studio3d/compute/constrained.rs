@@ -3,14 +3,13 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::structure::{self, CoordMoveMode};
 use super::local::{CellMotion, evaluate_potential_cancellable, is_canceled, working_copy};
-#[cfg(not(target_arch = "wasm32"))]
-use super::native_job;
 use super::{
-    ANGSTROM_PER_BOHR, BackendFamily, CleanOutcome, ComputeConfig, ComputeTask,
-    EV_PER_ANG_PER_HA_BOHR, EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint,
-    MlipModel, Structure, TrajectoryFrame, element_info, forcefield_request, scale3,
-    validate_clean_frame,
+    ANGSTROM_PER_BOHR, BackendFamily, ComputeConfig, ComputeTask, EV_PER_ANG_PER_HA_BOHR,
+    EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint, MlipModel, Structure,
+    TrajectoryFrame, element_info, forcefield_request, scale3,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{CleanOutcome, native_job, validate_clean_frame};
 use reshiki_optimize::{Accuracy, EvalError, Level, Options, Potential, Status};
 use std::{ops::ControlFlow, sync::atomic::AtomicBool};
 
@@ -169,6 +168,7 @@ impl Potential for ForceFieldPotential<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn relax_point(
     potential: &mut dyn Potential,
     structure: &Structure,
@@ -540,6 +540,7 @@ pub(in super::super) fn run_constrained_opt_cancellable(
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn with_classical_or_local<T>(
     structure: &Structure,
     config: &ComputeConfig,
@@ -624,12 +625,13 @@ fn with_best_potential<T>(
     ))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn run_relax_after_edit(
     structure: &Structure,
     constraint: InternalConstraint,
     config: &ComputeConfig,
-    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
-    #[cfg(not(target_arch = "wasm32"))] cancel_flag: &AtomicBool,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &AtomicBool,
 ) -> Result<CleanOutcome, String> {
     run_constrained_clean(
         structure,
@@ -637,21 +639,20 @@ pub(in super::super) fn run_relax_after_edit(
         config,
         30,
         2.5,
-        #[cfg(not(target_arch = "wasm32"))]
         cancel,
-        #[cfg(not(target_arch = "wasm32"))]
         cancel_flag,
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_constrained_clean(
     structure: &Structure,
     constraint: Option<InternalConstraint>,
     config: &ComputeConfig,
     max_steps: usize,
     max_jump_ang: f64,
-    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
-    #[cfg(not(target_arch = "wasm32"))] cancel_flag: &AtomicBool,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &AtomicBool,
 ) -> Result<CleanOutcome, String> {
     let mut options = options_for(structure, config);
     options.max_steps = max_steps;
@@ -666,26 +667,12 @@ pub(super) fn run_constrained_clean(
     }
     let operation = |potential: &mut dyn Potential| {
         let (frame, _) = relax_point(potential, structure, &options, || {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                cancel.is_cancelled() || is_canceled(Some(cancel_flag))
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                false
-            }
+            cancel.is_cancelled() || is_canceled(Some(cancel_flag))
         })?;
         validate_clean_frame(structure, &frame, max_jump_ang)
     };
-    #[cfg(not(target_arch = "wasm32"))]
     let ((coords, delta_e_ev), engine_label, fallback_note) =
         with_best_potential(structure, config, cancel, cancel_flag, operation)?;
-    #[cfg(target_arch = "wasm32")]
-    let ((coords, delta_e_ev), engine_label) =
-        with_classical_or_local(structure, config, None, operation)?;
-    #[cfg(target_arch = "wasm32")]
-    let fallback_note = None;
-
     Ok(CleanOutcome {
         coords,
         engine_label,
