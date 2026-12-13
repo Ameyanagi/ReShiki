@@ -63,15 +63,17 @@ impl Structure {
         if atom.element == "H" {
             return None;
         }
-        let bond_order_sum = self.bond_order_sum(idx);
-        let max_valence = atom.ion_valence().unwrap_or(match atom.element.as_str() {
-            "O" | "S" => 2,
-            "F" | "Cl" | "Br" | "I" => 1,
-            "N" => 3,
-            "C" | "Si" => 4,
+        // Metal–metal contacts in a slab do not exhaust a site's ligand capacity.
+        let max_valence = match (atom.ion_valence(), atom.element.as_str()) {
+            (Some(limit), _) => limit,
+            (_, "O" | "S") => 2,
+            (_, "F" | "Cl" | "Br" | "I") => 1,
+            (_, "N") => 3,
+            (_, "C" | "Si") => 4,
+            (_, element) if is_metal_element(element) => return None,
             _ => 8,
-        });
-        (bond_order_sum >= max_valence).then_some("Selected atom has no open valence")
+        };
+        (self.bond_order_sum(idx) >= max_valence).then_some("Selected atom has no open valence")
     }
 
     /// Compute the optimal unit direction for adding a new bond/valence to atom `idx`,

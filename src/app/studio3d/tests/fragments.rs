@@ -1,25 +1,59 @@
 use super::super::{Action, ViewportEvent, handle_studio_local_action};
 use super::{ComputeConfig, ComputeTask, FragmentKind, Structure, Studio, run_local_calculation};
 
+fn fragment_controls(index: usize) -> [Action; 3] {
+    [
+        Action::AttachActiveFragmentToSelected,
+        Action::Viewport(ViewportEvent::ClickAtom {
+            index,
+            additive: false,
+            alt: false,
+        }),
+        Action::Viewport(ViewportEvent::ClickEmpty {
+            world: [1., 0., 0.],
+            snap_anchor: Some(index),
+            additive: false,
+        }),
+    ]
+}
+
+#[test]
+fn all_fragment_controls_accept_a_nine_coordinate_platinum_surface_site() {
+    let slab = Structure::preset(super::Preset::Pt111Slab);
+    let pt = 9; // Site 8 already carries the preset CO.
+    assert_eq!(slab.bond_order_sum(pt), 9);
+    for action in fragment_controls(pt) {
+        let mut tab = Studio::new(None, slab.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SelectAtomFromList(pt));
+        handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Carbonyl));
+        handle_studio_local_action(&mut tab, action);
+        let s = &tab.structure;
+        let carbon = slab.atoms.len();
+        assert_eq!(s.atoms.len(), carbon + 2, "{}", tab.status);
+        assert!(
+            s.bonds
+                .iter()
+                .any(|b| b.connects(pt, carbon) && b.order == 1)
+        );
+        assert!(
+            s.bonds
+                .iter()
+                .any(|b| b.connects(carbon, carbon + 1) && b.order == 3)
+        );
+        assert!(s.atoms[carbon].xyz[2] > s.atoms[pt].xyz[2]);
+        assert_eq!(s.bond_order_sum(pt), 10);
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure, slab);
+    }
+}
+
 #[test]
 fn all_fragment_controls_respect_ammonium_valence() {
     let mut s = Structure::empty();
     let n = s.add_atom("N", [0.; 3], None);
     s.atoms[n].charge = 1;
     assert_eq!(s.add_hydrogens(), 4);
-    for action in [
-        Action::AttachActiveFragmentToSelected,
-        Action::Viewport(ViewportEvent::ClickAtom {
-            index: n,
-            additive: false,
-            alt: false,
-        }),
-        Action::Viewport(ViewportEvent::ClickEmpty {
-            world: [1., 0., 0.],
-            snap_anchor: Some(n),
-            additive: false,
-        }),
-    ] {
+    for action in fragment_controls(n) {
         let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
         handle_studio_local_action(&mut tab, Action::SelectAtomFromList(n));
         handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Methyl));
