@@ -285,7 +285,6 @@ impl App {
         match page {
             Page::Main if let Some(atom) = self.selected_model_view() => {
                 let mut entries = vec![
-                    Hint("3D view"),
                     edit_in_3d(atom),
                     command(
                         "Rotate 180°",
