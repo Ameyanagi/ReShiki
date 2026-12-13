@@ -201,9 +201,16 @@ cyclohexane vertex to leave room for a substituent. Undo and press **1**
 at the same vertex for a standard-length bond. This changes only the 2D
 spacing. The next **1** uses the regular length in either case.
 
-- For **cyclohexane**, type `000000`.
-- For **18-crown-6**, type `0o11` six times. The second key is lowercase **o**.
-  It changes the new carbon to oxygen. The two **1** keys continue the chain.
+- For [**cyclohexane**](images/keyboard-ring-growth/keyboard-cyclohexane.png), type `000000`.
+- For an [**open heptane chain**](images/keyboard-ring-growth/keyboard-heptane.png), type `111111`.
+- For [**18-crown-6**](images/keyboard-ring-growth/keyboard-18-crown-6.png), type `0o11` six times.
+  The second key is lowercase **o**. It changes the new carbon to oxygen.
+  The two **1** keys continue the chain.
+
+[Download 18-crown-6 (.rsk)](images/keyboard-ring-growth/keyboard-18-crown-6.rsk)
+or [open the editable bond comparison (.rsk)](images/keyboard-ring-growth/bond-length-examples.rsk).
+In the [comparison figure](images/keyboard-ring-growth/bond-length-examples.png),
+teal marks the bond added by **1**, **0** or **comma**.
 
 When the next bond reaches the atom where you started, it closes the ring.
 An element key such as **o** keeps that starting point. Adding a branch,
