@@ -859,11 +859,16 @@ fn optimize_all(
                         if let Some(mlip) = &mut job.mlip {
                             mlip.electronic_properties = None;
                         }
+                        // Ranking needs each final geometry, never the optimization path.
+                        let run = run::Run {
+                            job,
+                            capture: run::Capture::FinalOnly,
+                        };
                         let result = match &mut warm {
-                            Some(warm) => warm.run(job, cancel, |_| {}).map(|(report, _)| report),
-                            None => run::run(executable, job, cancel, |_| {}),
+                            Some(warm) => warm.execute(run, cancel, |_| {}),
+                            None => run::execute(executable, run, cancel, |_| {}),
                         }
-                        .map(Arc::new);
+                        .map(|done| Arc::new(done.with_spin().0));
                         if completed_tx.send((slot, result)).is_err() {
                             break;
                         }
@@ -1218,6 +1223,7 @@ mod tests {
             assert_eq!(phases.last(), Some(&Phase::Clustering));
             assert_eq!(found.search.rerank_planned, 0);
             assert_eq!((found.reranked, found.planned), (0, 0));
+            assert!(found.best.path.is_empty());
             assert_eq!(found.best.energy, found.ranked[0].energy_hartree);
             let path = found.trajectory(&launch.frame).unwrap();
             assert!(path.minimizer_energies_hartree.is_empty());

@@ -449,7 +449,7 @@ fn large_optimization_preserves_step_energies_and_final_frame() {
     frame.drawing_atoms.clear();
     let mut report = optimization(&frame.positions_angstrom, &frame.positions_angstrom);
     report.steps = qcdata::MAX_TRAJECTORY_ATOMS / n;
-    report.path = vec![0.; (report.steps + 1) * n * 3];
+    report.path = Vec::new();
     report.energies = vec![report.energy; report.steps + 1];
     let converted = calculation_result::from_report(
         &run.config,

@@ -1979,12 +1979,7 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
     let optimized = run.config.task.optimizes();
     let computed = &report.computed;
     let mut notes = run.model_notes.clone();
-    if !report.path.is_empty()
-        && result
-            .trajectory
-            .as_ref()
-            .is_some_and(|path| path.positions_angstrom.is_empty())
-    {
+    if optimized && report.positions.len() * report.energies.len() > qcdata::MAX_TRAJECTORY_ATOMS {
         notes.push("The full optimization path exceeds the trajectory storage limit. Kept step energies and the final geometry.".into());
     }
     if let Some(warning) = computed.orbitals.as_ref().and_then(|orbitals| {

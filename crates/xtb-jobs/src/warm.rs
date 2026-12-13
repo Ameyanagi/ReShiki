@@ -58,7 +58,7 @@ impl WarmWorker {
             .map(Completed::with_spin)
     }
 
-    fn execute(
+    pub(crate) fn execute(
         &mut self,
         run: Run,
         cancel: &Cancel,
@@ -225,14 +225,14 @@ mod tests {
         job.method = reshiki_xtb_worker::protocol::Method::Mlip;
         let run = Run {
             job,
-            capture_gradients: true,
+            capture: run::Capture::WithGradients,
         };
         let Err(returned) = try_hosted(Path::new("unused"), run, &Cancel::default(), &mut |_| {
             panic!("the busy host must not emit events")
         }) else {
             panic!("the busy host accepted a second job");
         };
-        assert!(returned.capture_gradients);
+        assert_eq!(returned.capture, run::Capture::WithGradients);
         assert_eq!(returned.job.numbers, [8, 1, 1]);
     }
 }

@@ -1518,7 +1518,7 @@ pub(super) fn run_native_worker(
         };
         frames.push(TrajectoryFrame {
             energy_ev: Some(e_ev),
-            delta_e_ev: Some(0.0),
+            delta_e_ev: Some(e_ev - e0_ev),
             fmax_ev_a: final_fmax,
             pressure: final_pressure,
             coords,

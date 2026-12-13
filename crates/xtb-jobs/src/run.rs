@@ -101,7 +101,8 @@ pub struct Report {
     pub optimizers: Vec<Optimizer>,
     /// One energy per accepted geometry, including the input.
     pub energies: Vec<f64>,
-    /// Step-major Å coordinates, one block per energy. Empty for an energy job.
+    /// Step-major Å coordinates, one block per energy. Empty for single points,
+    /// conformer ranking, and optimizations exceeding the trajectory budget.
     pub path: Vec<f64>,
     /// Every energy the worker computed, in order, for the Log tab.
     pub evaluations: Vec<Evaluation>,
@@ -177,6 +178,8 @@ pub type StepGradients = Vec<StepGradient>;
 /// [`run`], with per-atom Cartesian gradients (Hartree/Bohr) for accepted steps.
 /// A final gradient replaces the last sample at the same geometry. The projected
 /// maximum always comes from the optimizer and is NaN for a single point.
+/// Over-budget optimizations omit both the path and its step gradients.
+/// The final geometry and gradient are still available in the report.
 pub fn run_with_step_gradients(
     executable: &Path,
     job: Job,
@@ -187,7 +190,7 @@ pub fn run_with_step_gradients(
         executable,
         Run {
             job,
-            capture_gradients: true,
+            capture: Capture::WithGradients,
         },
         cancel,
         on_event,
@@ -208,16 +211,23 @@ pub fn run_with_spin(
     execute(executable, job.into(), cancel, on_event).map(Completed::with_spin)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Capture {
+    FinalOnly,
+    Coordinates,
+    WithGradients,
+}
+
 pub(crate) struct Run {
     pub job: Job,
-    pub capture_gradients: bool,
+    pub capture: Capture,
 }
 
 impl From<Job> for Run {
     fn from(job: Job) -> Self {
         Self {
             job,
-            capture_gradients: false,
+            capture: Capture::Coordinates,
         }
     }
 }
@@ -234,7 +244,7 @@ impl Completed {
     }
 }
 
-fn execute(
+pub(crate) fn execute(
     executable: &Path,
     run: Run,
     cancel: &Cancel,
@@ -347,10 +357,7 @@ pub(crate) fn run_on(
     limits: Limits,
     session: &mut Session,
     hello: &Hello,
-    Run {
-        job,
-        capture_gradients,
-    }: Run,
+    Run { job, capture }: Run,
     cancel: &Cancel,
     on_event: &mut impl FnMut(Event),
 ) -> Result<Completed, Failure> {
@@ -359,8 +366,7 @@ pub(crate) fn run_on(
         .clone()
         .ok_or_else(|| worker_failure(Error::Unavailable))?;
     let (open, spin_warning) = open_molecule(executable, limits, session, &job, cancel)?;
-    let mut path = Vec::new();
-    let mut step_gradients: StepGradients = Vec::new();
+    let mut history = History::default();
     let mut evaluations = Vec::new();
     let outcome = if job.optimize {
         let xyz = open.positions.as_flattened();
@@ -375,16 +381,13 @@ pub(crate) fn run_on(
         let mut batch = Batch::default();
         let outcome = optimize(&mut xtb, &open.numbers, &positions, &options, |step| {
             let positions = angstroms(step.positions);
-            // The Tight recheck reports the same step with a new energy.
-            path.truncate(step.index * step.positions.len());
-            path.extend_from_slice(positions.as_flattened());
-            if capture_gradients {
-                step_gradients.truncate(step.index);
-                step_gradients.push(StepGradient {
-                    gradient: step.gradient.as_chunks::<3>().0.to_vec(),
-                    max_projected_gradient: step.max_gradient,
-                });
-            }
+            history.push(
+                capture,
+                step.index,
+                &positions,
+                step.gradient,
+                step.max_gradient,
+            );
             if let Some(event) = batch.push(step.index, step.energy, positions, Instant::now()) {
                 on_event(event);
             }
@@ -405,8 +408,8 @@ pub(crate) fn run_on(
             Status::Failed(message) => return Err(xtb.failure.unwrap_or(Failure::Other(message))),
             Status::Cancelled => return Err(canceled()),
         }
-        if path.len() != open.numbers.len() * 3 * outcome.energies.len() {
-            path.clear();
+        if history.path.len() != open.numbers.len() * 3 * outcome.energies.len() {
+            history = History::default();
         }
         Some(outcome)
     } else {
@@ -435,13 +438,16 @@ pub(crate) fn run_on(
         Some(last) => *last = energy,
         None => energies.push(energy),
     }
-    if capture_gradients && let Some(grad) = &computed.gradient {
-        match step_gradients.last_mut() {
-            Some(last) => last.gradient = grad.clone(),
-            None => step_gradients.push(StepGradient {
+    if capture == Capture::WithGradients
+        && let Some(grad) = &computed.gradient
+    {
+        if let Some(last) = history.gradients.last_mut() {
+            last.gradient.clone_from(grad);
+        } else if !job.optimize {
+            history.gradients.push(StepGradient {
                 gradient: grad.clone(),
                 max_projected_gradient: f64::NAN,
-            }),
+            });
         }
     }
     let report = Report {
@@ -453,13 +459,13 @@ pub(crate) fn run_on(
         steps,
         optimizers,
         energies,
-        path,
+        path: history.path,
         evaluations,
     };
     Ok(Completed {
         report,
         spin_warning,
-        gradients: step_gradients,
+        gradients: history.gradients,
     })
 }
 
@@ -674,6 +680,43 @@ pub(crate) fn canceled() -> Failure {
 }
 
 #[derive(Default)]
+struct History {
+    path: Vec<f64>,
+    gradients: StepGradients,
+}
+
+impl History {
+    fn push(
+        &mut self,
+        capture: Capture,
+        index: usize,
+        positions: &[[f64; 3]],
+        gradient: &[f64],
+        max_gradient: f64,
+    ) {
+        if capture == Capture::FinalOnly {
+            return;
+        }
+        // A partial path cannot be paired with the full energy trace. Release
+        // both buffers as soon as the next accepted frame no longer fits.
+        if (index + 1) * positions.len() > reshiki_qcdata::MAX_TRAJECTORY_ATOMS {
+            *self = Self::default();
+            return;
+        }
+        // The Tight recheck replaces an existing step at the same index.
+        self.path.truncate(index * positions.len() * 3);
+        self.path.extend_from_slice(positions.as_flattened());
+        if capture == Capture::WithGradients {
+            self.gradients.truncate(index);
+            self.gradients.push(StepGradient {
+                gradient: gradient.as_chunks::<3>().0.to_vec(),
+                max_projected_gradient: max_gradient,
+            });
+        }
+    }
+}
+
+#[derive(Default)]
 struct Batch {
     first: usize,
     energies: Vec<f64>,
@@ -844,6 +887,39 @@ pub(super) mod tests {
         assert!(request.positions.is_none());
         assert!(!request.gradient);
         assert!(request.hessian.is_none());
+    }
+
+    #[test]
+    fn history_releases_coordinates_and_gradients_at_the_first_excess_step() {
+        let mut history = History::default();
+        let xyz = vec![[1.; 3]; reshiki_qcdata::MAX_FRAME_ATOMS];
+        let frames = reshiki_qcdata::MAX_TRAJECTORY_ATOMS / xyz.len();
+        for index in 0..frames {
+            history.push(Capture::WithGradients, index, &xyz, xyz.as_flattened(), 1.);
+        }
+        history.push(
+            Capture::WithGradients,
+            frames - 1,
+            &xyz,
+            xyz.as_flattened(),
+            2.,
+        );
+        assert_eq!(history.path.len(), frames * xyz.len() * 3);
+        assert_eq!(history.gradients.len(), frames);
+        assert_eq!(history.gradients.last().unwrap().max_projected_gradient, 2.);
+        for index in frames..=frames + 1 {
+            history.push(Capture::WithGradients, index, &xyz, xyz.as_flattened(), 1.);
+            assert_eq!(history.path.capacity(), 0);
+            assert_eq!(history.gradients.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn conformer_ranking_skips_history_from_the_first_step() {
+        let mut history = History::default();
+        history.push(Capture::FinalOnly, 0, &[[1.; 3]], &[2.; 3], 2.);
+        assert_eq!(history.path.capacity(), 0);
+        assert_eq!(history.gradients.capacity(), 0);
     }
 
     #[test]
