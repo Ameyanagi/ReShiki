@@ -916,13 +916,18 @@ close contacts. The library also accepts explicit fragment IDs.
 
 ### Water dimer check
 
-At an O···O separation of 2.94 Å, the desktop example shows the
-[RDG contact surface](../images/clean-room-analysis/water-rdg.png)
-between the two water molecules. Compare the
-[interfragment IGM plot](../images/clean-room-analysis/water-igm-plot.png)
-with the [critical points and paths](../images/clean-room-analysis/water-topology.png).
-All three views use a promolecular estimate. A path alone does not establish
-the strength of the interaction.
+At an O···O separation of 2.94 Å, compare each contact surface with its own
+signed-density plot. Both views use the same colour scale and the same
+promolecular density.
+
+| Method                   | Surface                                                        | Signed-density plot                                                          |
+| ------------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Reduced density gradient | [RDG = 0.5](../images/clean-room-analysis/water-rdg.png)       | [RDG samples](../images/clean-room-analysis/water-rdg-plot.png)              |
+| Interfragment gradient   | [δg = 0.005 a.u.](../images/clean-room-analysis/water-igm.png) | [Interfragment δg samples](../images/clean-room-analysis/water-igm-plot.png) |
+
+The [critical points and paths](../images/clean-room-analysis/water-topology.png)
+use the same estimate. A path alone does not establish the strength of the
+interaction.
 
 Run `cargo test -p reshiki-model --lib models3d::surface::volume::nci -- --nocapture`.
 The water dimer test places a donor O–H bond along +x and translates

@@ -14,7 +14,7 @@ pub(crate) struct Axis {
 
 impl Axis {
     /// At most five intervals above zero, with 5% headroom over `top`.
-    fn up_to(top: f64) -> Self {
+    pub(crate) fn up_to(top: f64) -> Self {
         let top = if top.is_finite() && top > 0. {
             top * 1.05
         } else {

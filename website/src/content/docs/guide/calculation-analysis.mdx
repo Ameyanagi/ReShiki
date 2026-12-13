@@ -16,7 +16,7 @@ For a computed grid, start at **0.125 Å**. Repeat at **0.08 Å** to check a wea
 ## Inspect contacts
 
 1. Choose **Non-covalent contacts · RDG** and select **Find contacts**. The surface shows a reduced density gradient of 0.5 in regions with density up to 0.05 atomic units.
-2. Switch to **2D plot** to see samples against signed density, sign(λ₂)ρ. Blue marks negative values, green is near zero and red marks positive values. The plot bins samples for legibility. The colours alone cannot establish a bond or measure an interaction energy.
+2. Switch to **2D plot** to see samples against signed density, sign(λ₂)ρ. With the default palette, blue marks negative values, green is near zero and red marks positive values. Match each plot to the colour bar on its own surface. The plot bins samples for legibility. The colours alone cannot establish a bond or measure an interaction energy.
 3. For two or more separate molecules, choose **Fragment contacts · IGM** and **Find fragment contacts**. This view estimates cancellation between fragment density gradients at δg = 0.005 atomic units. It always uses neutral atoms. ReShiki groups nearby atoms by distance, so a coordinated ligand may belong to the same fragment as the metal. The componentwise estimate depends on the orientation of the input coordinates.
 
 ## Inspect critical points
@@ -32,5 +32,7 @@ Use **Ring currents · ACID** with an external magnetic response calculation. **
 3. Adjust **ACID iso** for the units of the scalar grid. Arrows show the direction of selected local peaks. A dot points toward you and a cross points away. Arrow length does not measure current strength.
 
 ## Keep a figure
+
+Choose the drawing style and colour theme before opening the analysis. The preview, placed figure and SVG use the drawing’s canvas and palette. Contact plots use the same journal fonts, tick marks and line weights as UV–Vis plots.
 
 Use **Left**, **Right**, **Up** and **Down** to turn the preview. **Place figure** adds the current projection or plot as a group. Ungroup it to edit the individual shapes and labels. **Save SVG…** exports the preview directly. Keep the original calculation or cube files to reproduce the analysis.

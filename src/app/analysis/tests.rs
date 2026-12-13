@@ -62,6 +62,56 @@ async fn water_dimer_preview_to_editable_drawing() {
         let s = app.tab.density_analysis.as_ref().unwrap();
         assert!(s.preview.is_some(), "{name} {:?} {}", s.error, app.status);
         example(name, &s.preview.as_ref().unwrap().doc);
+        if method == Method::Rdg {
+            use reshiki::{
+                canvas_theme::{CanvasTheme, ColorTheme},
+                graphics::Journal,
+                palette::{Color, Hue, Palette, Row},
+                theme_files::ThemeFile,
+            };
+            let mut drawing = Document {
+                canvas_theme: CanvasTheme::Dark,
+                color_theme: ColorTheme::Pastel,
+                ..Document::default()
+            };
+            drawing.drawing_style.name = "Wiley".into();
+            let mut theme = ThemeFile::capture(&drawing);
+            theme.hues.set(Hue::Blue, 240);
+            theme.apply(&mut drawing).unwrap();
+            let data = s.data.as_ref().unwrap();
+            let graph = figure::plot(data, &drawing).unwrap();
+            let surface =
+                figure::diagram(&s.input.frame, s.rotation, data, None, &drawing).unwrap();
+            let (family, _, _, width) = Journal::Wiley.metrics();
+            let negative = Color::Custom(Palette::of(&drawing).swatch(Hue::Blue, Row::Strong));
+            for doc in [&graph, &surface] {
+                assert_eq!(doc.canvas_theme, CanvasTheme::Dark);
+                assert_eq!(doc.color_theme, drawing.color_theme);
+                assert_eq!(doc.custom_theme, drawing.custom_theme);
+                assert_eq!(doc.drawing_style, drawing.drawing_style);
+                assert!(
+                    doc.annotations
+                        .iter()
+                        .all(|a| a.format.style.family == family)
+                );
+                assert!(reshiki::scene::svg_with_background(doc).contains("fill=\"rgb(0,0,0)\""));
+            }
+            assert!(
+                graph
+                    .graphics
+                    .iter()
+                    .any(|g| g.style.stroke == Color::Ink && g.style.width_pt == width)
+            );
+            assert!(
+                graph
+                    .graphics
+                    .iter()
+                    .any(|g| g.style.stroke == negative && g.style.width_pt == 2. * width)
+            );
+            assert!(surface.graphics.iter().any(|g| g.style.stroke == negative));
+            example("water-rdg-dark", &surface);
+            example("water-rdg-plot-dark", &graph);
+        }
         if method != Method::Topology {
             let _ = app.analysis_action(Action::Plot(true));
             example(
@@ -129,7 +179,8 @@ fn imported_current_data_require_matching_atoms_and_grid() {
             .to_vec()
     };
     let data = currents(&frame, cubes(), current::Axis::Z, 0.05).unwrap();
-    let drawing = figure::diagram(&frame, [1., 0., 0., 0.], &data, None).unwrap();
+    let drawing =
+        figure::diagram(&frame, [1., 0., 0., 0.], &data, None, &Document::default()).unwrap();
     example("synthetic-currents", &drawing);
     let mut other = frame.clone();
     other.positions_angstrom[0][0] += 0.05;

@@ -3,18 +3,20 @@
 //! The editor groups them on insertion, after assigning destination object IDs.
 
 use super::{Data, current};
+use crate::app::xtb::uv_vis::{figure::boxed_axes, plot::Axis};
 use reshiki::{
-    canvas_theme::{CanvasTheme, ColorTheme},
     document::{Document, Point},
     editing::{ELEMENTS, covalent_radius},
     geometry::{Point3, Rotation, ViewFrame},
-    graphics::{Effects, Graphic, GraphicKind, GraphicStyle, PathCommand, PathCommand::*},
+    graphics::{
+        Columns, Effects, Graphic, GraphicKind, GraphicStyle, Journal, PathCommand, PathCommand::*,
+    },
     models3d::surface::{
         mesh::Mesh,
         volume::topology::{CriticalKind, CriticalPoint},
     },
-    palette::Color,
-    path_orbitals::{figure::annotation, scale::nice_scale},
+    palette::{Color, Hue, Palette, Row},
+    path_orbitals::figure::annotation,
     qcdata::Frame,
     typography::{TextFormat, TextStyle},
 };
@@ -28,16 +30,13 @@ const SIGNED: &str = "sign(λ₂)ρ (e/bohr³)";
 const LIMIT: f32 = 0.05;
 const CENTER: f32 = 260.;
 
-pub(super) fn contact_color(signed: f32) -> [u8; 3] {
-    let end = if signed < 0. {
-        [32., 83., 205.]
-    } else {
-        [222., 56., 45.]
-    };
+// Interpolate the same three theme swatches for the scatter, colour bar and isosurface.
+fn contact_color(palette: &Palette, signed: f32) -> [u8; 3] {
+    let end = palette.swatch(if signed < 0. { Hue::Blue } else { Hue::Red }, Row::Strong);
     let t = (signed.abs() / LIMIT).min(1.);
-    let mut rgb = [30_u8, 171, 93];
+    let mut rgb = palette.swatch(Hue::Green, Row::Strong);
     for (channel, target) in rgb.iter_mut().zip(end) {
-        *channel = (f32::from(*channel) * (1. - t) + target * t).round() as u8;
+        *channel = (f32::from(*channel) * (1. - t) + f32::from(target) * t).round() as u8;
     }
     rgb
 }
@@ -69,10 +68,19 @@ fn circle(p: Point, radius: f32, style: GraphicStyle) -> Graphic {
     )
 }
 
-#[derive(Default)]
 struct Figure(Document);
 
 impl Figure {
+    fn new(drawing: &Document) -> Self {
+        Self(Document {
+            drawing_style: drawing.drawing_style.clone(),
+            canvas_theme: drawing.canvas_theme,
+            color_theme: drawing.color_theme,
+            custom_theme: drawing.custom_theme.clone(),
+            ..Default::default()
+        })
+    }
+
     fn next_id(&self) -> u64 {
         (self.0.graphics.len() + self.0.annotations.len() + 1) as u64
     }
@@ -86,6 +94,7 @@ impl Figure {
         let id = self.next_id();
         let format = TextFormat {
             style: TextStyle {
+                family: Journal::for_style(&self.0.drawing_style).metrics().0.into(),
                 size_pt,
                 ..Default::default()
             },
@@ -97,7 +106,7 @@ impl Figure {
     }
 }
 
-pub(super) fn plot(data: &Data) -> Result<Document, String> {
+pub(super) fn plot(data: &Data, drawing: &Document) -> Result<Document, String> {
     let Data::Contacts {
         scatter,
         igm,
@@ -112,52 +121,49 @@ pub(super) fn plot(data: &Data) -> Result<Document, String> {
         .map(|&[_, y]| y)
         .reduce(f32::max)
         .ok_or("No samples in the signed density window.")?;
-    let (_, top, ticks) = nice_scale(0., f64::from(max.max(1e-6)));
-    let precision = (4. / top).log10().ceil().max(0.) as usize;
-    let mut fig = Figure::default();
-    let p = Point::new;
-    let (left, right, bottom) = (92., 489., 284.);
-    let mid = (left + right) * 0.5;
-    let x = |v: f32| mid + v / LIMIT * (right - left) * 0.5;
-    let y = |v: f64| bottom - (v / top) as f32 * 270.;
-    let mut axes = vec![
-        Move(p(left, y(top))),
-        Line(p(left, bottom)),
-        Line(p(right, bottom)),
-    ];
-    let mut guides = vec![Move(p(mid, y(top))), Line(p(mid, bottom))];
-    for t in ticks {
-        if t > 0. {
-            guides.extend([Move(p(left, y(t))), Line(p(right, y(t)))]);
-        }
-        axes.extend([Move(p(left - 5., y(t))), Line(p(left, y(t)))]);
-        fig.label(p(58., y(t)), format!("{t:.precision$}"), 5.4, 0.);
-    }
-    for (i, label) in [
-        (-2, "−0.05"),
-        (-1, "−0.025"),
-        (0, "0"),
-        (1, "0.025"),
-        (2, "0.05"),
-    ] {
-        let at = x(i as f32 * LIMIT * 0.5);
-        axes.extend([Move(p(at, bottom)), Line(p(at, bottom + 5.))]);
-        fig.label(p(at, bottom + 19.), label, 5.4, 0.);
-    }
-    fig.label(p(mid, bottom + 47.), SIGNED, 6.4, 0.);
-    fig.label(p(mid, bottom + 73.), source, 5.6, 0.);
+    let mut fig = Figure::new(drawing);
+    let palette = Palette::of(drawing);
+    let axis = Axis::up_to(f64::from(max));
     let title = if *igm {
         "Interfragment δg (e/bohr⁴)"
     } else {
         "Reduced density gradient"
     };
-    fig.label(p(11., y(top * 0.5)), title, 6.4, -90.);
-    fig.add(pen(guides, line(Color::Custom([211, 219, 225]), 0.25)));
-    fig.add(pen(axes, line(Color::Ink, 0.48)));
+    let ticks = ["−0.05", "−0.025", "0", "0.025", "0.05"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, text)| (i as f64 / 4., text.into()));
+    let mut id = 0;
+    let mut axes = boxed_axes(
+        &fig.0,
+        &axis,
+        &[(title, false)],
+        None,
+        SIGNED,
+        ticks,
+        &mut || {
+            id += 1;
+            id
+        },
+    );
+    fig.0.graphics = std::mem::take(&mut axes.graphics);
+    fig.0.annotations = std::mem::take(&mut axes.annotations);
+    let (_, _, tick_size, _) = Journal::for_style(&drawing.drawing_style).metrics();
+    let (width, height) = Columns::One.size_pt();
+    let pt = |v| drawing.drawing_style.world(v);
+    fig.label(
+        Point::new(pt(width / 2.), pt(height + tick_size / 2.)),
+        source,
+        tick_size,
+        0.,
+    );
     // Round-capped marks keep dense samples compact, one editable path per colour.
     let mut marks = BTreeMap::<_, Vec<_>>::new();
     for &[density, value] in scatter {
-        let at = p(x(density), y(f64::from(value)));
+        let at = axes.point(
+            f64::from(density / LIMIT + 1.) / 2.,
+            f64::from(value) / axis.max,
+        );
         let band = (density / LIMIT * 32.).round() as i32;
         marks
             .entry(band)
@@ -165,8 +171,11 @@ pub(super) fn plot(data: &Data) -> Result<Document, String> {
             .extend([Move(at.offset(-0.08, 0.)), Line(at.offset(0.08, 0.))]);
     }
     for (band, commands) in marks {
-        let rgb = contact_color(band as f32 * LIMIT / 32.);
-        fig.add(pen(commands, line(Color::Custom(rgb), 1.05)));
+        let rgb = contact_color(&palette, band as f32 * LIMIT / 32.);
+        fig.add(pen(
+            commands,
+            line(Color::Custom(rgb), 2. * axes.line_width),
+        ));
     }
     Ok(fig.0)
 }
@@ -180,6 +189,7 @@ pub(super) fn diagram(
     rotation: [f32; 4],
     data: &Data,
     selected: Option<usize>,
+    drawing: &Document,
 ) -> Result<Document, String> {
     let mut view = ViewFrame {
         rotation: Rotation::from_quaternion(rotation.map(f64::from)),
@@ -238,17 +248,14 @@ pub(super) fn diagram(
             let symbol = ELEMENTS.get(usize::from(z) - 1).copied().unwrap_or("");
             let (point, depth) = view.project(xyz(pos));
             let radius = ((0.115 + 0.20 * covalent_radius(symbol) as f32) * scale).clamp(3., 32.);
-            let rgb = if z == 1 {
-                [228, 233, 239]
-            } else {
-                ColorTheme::Presentation
-                    .element_swatch(symbol, CanvasTheme::Light)
-                    .unwrap_or([133, 144, 154])
-            };
+            let rgb = reshiki::models3d::element_color(drawing, symbol);
             (point, depth, radius, rgb)
         })
         .collect();
 
+    let palette = Palette::of(drawing);
+    let (_, label_size, tick_size, line_width) =
+        Journal::for_style(&drawing.drawing_style).metrics();
     let mut layers = vec![];
     // Display distance connectivity as a neutral skeleton, distinct from bond paths.
     for [a, b] in
@@ -266,12 +273,9 @@ pub(super) fn diagram(
             Line(q.lerp(p, r2 / distance)),
         ];
         let width = (scale * 0.046).clamp(0.8, 4.5);
-        for (rgb, w) in [([99, 110, 123], width), ([183, 192, 201], width * 0.68)] {
-            layers.push((
-                (z1 + z2) * 0.5,
-                pen(ends.clone(), line(Color::Custom(rgb), w)),
-            ));
-        }
+        let mut stick = line(Color::Ink, width);
+        stick.effects.opacity = Some(0.35);
+        layers.push(((z1 + z2) * 0.5, pen(ends, stick)));
     }
     for &(p, depth, radius, rgb) in &atoms {
         let style = GraphicStyle {
@@ -280,15 +284,15 @@ pub(super) fn diagram(
                 shaded: true,
                 ..Default::default()
             },
-            ..line(Color::Custom([66, 77, 91]), 0.38)
+            ..line(Color::Ink, line_width / 2.)
         };
         layers.push((depth, circle(p, radius, style)));
     }
     if let Some(mesh) = mesh {
-        overlays::surface(&view, mesh, &mut layers);
+        overlays::surface(&view, mesh, &palette, &mut layers);
     }
     layers.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-    let mut fig = Figure::default();
+    let mut fig = Figure::new(drawing);
     for (_, graphic) in layers {
         fig.add(graphic);
     }
@@ -300,14 +304,14 @@ pub(super) fn diagram(
                 "RDG = 0.5"
             };
             fig.label(
-                Point::new(CENTER, key + 74.),
+                Point::new(CENTER, key + 92.),
                 format!("{contour} · {source}"),
-                5.6,
+                tick_size,
                 0.,
             );
             for i in -32..=32 {
                 let at = CENTER + i as f32 * 6.;
-                let color = Color::Custom(contact_color(i as f32 * LIMIT / 32.));
+                let color = Color::Custom(contact_color(&palette, i as f32 * LIMIT / 32.));
                 fig.add(pen(
                     vec![
                         Move(Point::new(at, key - 7.)),
@@ -320,12 +324,12 @@ pub(super) fn diagram(
                 ));
             }
             for (x, label) in [(-192., "−0.05"), (0., "0"), (192., "+0.05")] {
-                fig.label(Point::new(CENTER + x, key + 22.), label, 5.5, 0.);
+                fig.label(Point::new(CENTER + x, key + 24.), label, tick_size, 0.);
             }
-            fig.label(Point::new(CENTER, key + 47.), SIGNED, 6.4, 0.);
+            fig.label(Point::new(CENTER, key + 57.), SIGNED, label_size, 0.);
         }
         Data::Topology { points, source } => {
-            fig.label(Point::new(CENTER, key + 30.), source, 5.6, 0.);
+            fig.label(Point::new(CENTER, key + 34.), source, tick_size, 0.);
             let obstacles = atoms.into_iter().map(|(p, _, r, _)| (p, r)).collect();
             overlays::topology(&mut fig, &view, points, selected, obstacles, key);
         }

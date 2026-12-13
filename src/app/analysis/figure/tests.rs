@@ -37,7 +37,7 @@ fn contact_surface_and_plots_retain_native_paths_and_units() {
             igm,
             source: String::new(),
         };
-        let mut doc = diagram(&molecule(), FRONT, &data, None).unwrap();
+        let mut doc = diagram(&molecule(), FRONT, &data, None, &Document::default()).unwrap();
         doc.validate().unwrap();
         doc.group_selection(&doc.all_ids()).unwrap();
         let file = Document::from_json(&doc.file_json().unwrap()).unwrap();
@@ -45,13 +45,13 @@ fn contact_surface_and_plots_retain_native_paths_and_units() {
         let face = file
             .graphics
             .iter()
-            .find(|g| g.style.effects.opacity.is_some())
+            .find(|g| g.style.effects.opacity.is_some() && g.style.fill.is_some())
             .unwrap();
         assert!(face.is_fill_only_path());
         let [r, g, b] = face.style.fill.unwrap().rgb();
         assert!(b > g && b > r);
         assert!(file.annotations.iter().any(|a| a.text == SIGNED));
-        let graph = plot(&data).unwrap();
+        let graph = plot(&data, &Document::default()).unwrap();
         graph.validate().unwrap();
         assert!(graph.annotations.iter().any(|a| a.text == SIGNED));
         assert!(graph.annotations.iter().any(|a| a.angle == -90.
@@ -65,7 +65,7 @@ fn contact_surface_and_plots_retain_native_paths_and_units() {
                 graph
                     .graphics
                     .iter()
-                    .any(|g| g.style.stroke.rgb() == contact_color(value))
+                    .any(|g| g.style.stroke.rgb() == contact_color(&Palette::of(&graph), value))
             );
         }
     }
@@ -83,8 +83,15 @@ fn selected_critical_point_and_path_rotate_with_the_atoms() {
         }],
         source: String::new(),
     };
-    let original = diagram(&molecule(), FRONT, &data, None).unwrap();
-    let turned = diagram(&molecule(), [1., 0., 0., 1.], &data, Some(0)).unwrap();
+    let original = diagram(&molecule(), FRONT, &data, None, &Document::default()).unwrap();
+    let turned = diagram(
+        &molecule(),
+        [1., 0., 0., 1.],
+        &data,
+        Some(0),
+        &Document::default(),
+    )
+    .unwrap();
     turned.validate().unwrap();
     assert_eq!(turned.graphics.len(), original.graphics.len() + 1);
     assert!(turned.annotations.iter().any(|a| a.text == "1"));
@@ -109,7 +116,7 @@ fn current_projection_preserves_sign_and_out_of_plane_field() {
         mesh: None,
         iso: 0.05,
     };
-    let doc = diagram(&molecule(), FRONT, &data, None).unwrap();
+    let doc = diagram(&molecule(), FRONT, &data, None, &Document::default()).unwrap();
     doc.validate().unwrap();
     assert!(doc.annotations.iter().any(|a| a.text == "B (+Z)"));
     let arrows: Vec<_> = doc.graphics.iter().filter(|g| g.heads.is_some()).collect();

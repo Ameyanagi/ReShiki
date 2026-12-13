@@ -621,7 +621,7 @@ const HYDROGEN_DARK: [u8; 3] = [0xd9, 0xde, 0xe3];
 /// canvas, user themes included, or Presentation's where the theme has none
 /// (Publication), else the prototype's table. Where the theme greys hydrogen
 /// like carbon (Presentation, Pastel), hydrogen is a light grey instead.
-fn element_color(doc: &Document, symbol: &str) -> [u8; 3] {
+pub fn element_color(doc: &Document, symbol: &str) -> [u8; 3] {
     let canvas = doc.canvas_theme;
     let swatch = |element: &str| {
         crate::canvas_theme::element_swatch(doc, element, canvas).or_else(|| {

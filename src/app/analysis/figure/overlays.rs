@@ -6,7 +6,12 @@ use reshiki::{arrows::Head, graphics::PathHeads};
 /// faces of the same colour and lighting into a single transparent pen path.
 // The mesh builder supplies matching normals, scalar values and vertex indices.
 #[allow(clippy::indexing_slicing)]
-pub(super) fn surface(view: &ViewFrame, mesh: &Mesh, layers: &mut Vec<(f32, Graphic)>) {
+pub(super) fn surface(
+    view: &ViewFrame,
+    mesh: &Mesh,
+    palette: &Palette,
+    layers: &mut Vec<(f32, Graphic)>,
+) {
     let vertices: Vec<_> = mesh
         .positions
         .iter()
@@ -30,9 +35,9 @@ pub(super) fn surface(view: &ViewFrame, mesh: &Mesh, layers: &mut Vec<(f32, Grap
         let depth = ((a + b + c) / 3. / 20.).round() as i32;
         let rgb = if mesh.esp.is_some() {
             let band = ((x + y + z) / 3. / LIMIT * 12.).round();
-            contact_color(band * LIMIT / 12.)
+            contact_color(palette, band * LIMIT / 12.)
         } else {
-            [239, 173, 31]
+            palette.swatch(Hue::Amber, Row::Strong)
         };
         let shade = 0.71 + ((u + v + w) / 3. * 4.).round() * 0.095;
         let color = rgb.map(|channel| (f32::from(channel) * shade).round() as u8);
@@ -67,12 +72,16 @@ pub(super) fn topology(
     key: f32,
 ) {
     use CriticalKind::*;
+    let (_, _, tick_size, line_width) = Journal::for_style(&fig.0.drawing_style).metrics();
     let color = |kind| {
-        Color::Custom(match kind {
-            Bond => [10, 127, 116],
-            Ring => [185, 53, 101],
-            Cage => [92, 67, 188],
-        })
+        Color::Palette(
+            match kind {
+                Bond => Hue::Teal,
+                Ring => Hue::Red,
+                Cage => Hue::Purple,
+            },
+            Row::Strong,
+        )
     };
     let mut sites = vec![];
     let mut paths = vec![];
@@ -91,7 +100,14 @@ pub(super) fn topology(
                 .collect();
             fig.add(pen(
                 path,
-                line(color(cp.kind), if highlighted { 1.2 } else { 0.65 }),
+                line(
+                    color(cp.kind),
+                    if highlighted {
+                        2. * line_width
+                    } else {
+                        line_width
+                    },
+                ),
             ));
         }
         let p = view.project(xyz(cp.position)).0;
@@ -102,7 +118,7 @@ pub(super) fn topology(
     sites.sort_by_key(|&(selected, ..)| selected);
     for &(highlighted, index, p, _) in sites.iter().rev() {
         let label = (index + 1).to_string();
-        let radius = 5. + label.len() as f32 * 3.5;
+        let radius = fig.0.drawing_style.world(tick_size) * (0.4 + label.len() as f32 * 0.24);
         let mut placed = None;
         'candidate: for gap in [10., 18., 26.] {
             for angle in [0., 90., 180., 270., 45., 135., 225., 315.] {
@@ -118,7 +134,7 @@ pub(super) fn topology(
         // Crowded projections retain every marker. Selecting one always
         // reveals its number, even when there is no free space around it.
         if let Some(at) = placed.or_else(|| highlighted.then(|| p.offset(0., -23.))) {
-            fig.label(at, label, 5., 0.);
+            fig.label(at, label, tick_size, 0.);
             occupied.push((at, radius));
         }
     }
@@ -135,21 +151,22 @@ pub(super) fn topology(
             },
         ));
     }
-    for (x, kind, name) in [
-        (104., Bond, "Bond CP"),
-        (260., Ring, "Ring CP"),
-        (416., Cage, "Cage CP"),
-    ] {
+    let kinds: Vec<_> = [(Bond, "Bond CP"), (Ring, "Ring CP"), (Cage, "Cage CP")]
+        .into_iter()
+        .filter(|(kind, _)| points.iter().any(|p| p.kind == *kind))
+        .collect();
+    for (i, &(kind, name)) in kinds.iter().enumerate() {
+        let x = CENTER + 10. + (i as f32 - (kinds.len() - 1) as f32 / 2.) * 156.;
         let ink = color(kind);
         fig.add(circle(
-            Point::new(x - 54., key),
+            Point::new(x - 62., key),
             6.,
             GraphicStyle {
                 fill: Some(ink),
                 ..line(ink, 0.25)
             },
         ));
-        fig.label(Point::new(x, key), name, 6., 0.);
+        fig.label(Point::new(x, key), name, tick_size, 0.);
     }
 }
 
@@ -219,8 +236,9 @@ pub(super) fn current(
         }
     };
     for (_, p, vector) in peaks.into_values() {
-        direction(fig, p, vector, 16., Color::Custom([14, 68, 131]));
+        direction(fig, p, vector, 16., Color::Palette(Hue::Blue, Row::Strong));
     }
+    let (_, _, tick_size, _) = Journal::for_style(&fig.0.drawing_style).metrics();
     let axis = match data.axis {
         Axis::X => [1., 0., 0.],
         Axis::Y => [0., 1., 0.],
@@ -230,7 +248,7 @@ pub(super) fn current(
     fig.label(
         Point::new(124., key),
         format!("B (+{})", data.axis),
-        6.3,
+        tick_size,
         0.,
     );
     let mut items = vec![];
@@ -240,5 +258,5 @@ pub(super) fn current(
     if !data.arrows.is_empty() {
         items.push("J direction".into());
     }
-    fig.label(Point::new(334., key), items.join("   ·   "), 6.3, 0.);
+    fig.label(Point::new(334., key), items.join("   ·   "), tick_size, 0.);
 }

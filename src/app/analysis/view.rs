@@ -6,7 +6,7 @@ use iced::{
     Alignment, Element, Length, Rectangle, mouse,
     widget::{canvas, column, pick_list, row, scrollable, text, text_input},
 };
-use reshiki::{canvas_theme::CanvasTheme, scene};
+use reshiki::scene;
 use topology::CriticalKind;
 
 pub(super) struct Preview {
@@ -41,13 +41,18 @@ impl canvas::Program<Message> for Preview {
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let scale = (bounds.width / self.size.width).min(bounds.height / self.size.height);
-        frame.fill_rectangle(iced::Point::ORIGIN, bounds.size(), iced::Color::WHITE);
+        let canvas = self.doc.canvas_theme;
+        let [r, g, b] = canvas.background();
+        frame.fill_rectangle(
+            iced::Point::ORIGIN,
+            bounds.size(),
+            iced::Color::from_rgb8(r, g, b),
+        );
         let origin = iced::Point::new(
             (bounds.width - scale * self.size.width) * 0.5,
             (bounds.height - scale * self.size.height) * 0.5,
         );
-        self.image
-            .draw(&mut frame, origin, scale, CanvasTheme::Light);
+        self.image.draw(&mut frame, origin, scale, canvas);
         vec![frame.into_geometry()]
     }
 }

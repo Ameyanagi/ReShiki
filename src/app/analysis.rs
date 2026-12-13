@@ -139,15 +139,21 @@ impl State {
         self.plot = false;
     }
 
-    fn refresh(&mut self) -> Result<(), String> {
+    fn refresh(&mut self, drawing: &Document) -> Result<(), String> {
         self.preview = None;
         let Some(data) = self.data.as_deref() else {
             return Ok(());
         };
         let doc = if self.plot {
-            figure::plot(data)?
+            figure::plot(data, drawing)?
         } else {
-            figure::diagram(&self.input.frame, self.rotation, data, self.selected)?
+            figure::diagram(
+                &self.input.frame,
+                self.rotation,
+                data,
+                self.selected,
+                drawing,
+            )?
         };
         doc.validate()?;
         self.preview = Some(view::Preview::new(doc));
@@ -482,20 +488,20 @@ impl App {
                 if s.running.as_ref().is_some_and(|t| Arc::ptr_eq(t, &token)) {
                     s.running = None;
                     s.data = result?;
-                    s.refresh()?;
+                    s.refresh(&self.tab.doc)?;
                 }
             }
             Action::Turn(dx, dy) => {
                 s.rotation = models3d::turn(s.rotation, dx, dy, false);
-                s.refresh()?;
+                s.refresh(&self.tab.doc)?;
             }
             Action::Select(i) => {
                 s.selected = (s.selected != Some(i)).then_some(i);
-                s.refresh()?
+                s.refresh(&self.tab.doc)?
             }
             Action::Plot(show) => {
                 s.plot = show;
-                s.refresh()?
+                s.refresh(&self.tab.doc)?
             }
             Action::Place => {
                 let Some(preview) = &s.preview else {
