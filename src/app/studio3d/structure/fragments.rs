@@ -1,8 +1,44 @@
 //! Element and fragment placement, valence and hydrogen completion.
 use super::{
-    ElementGeometry, ElementPlacement, FragmentKind, Structure, add3, clean_element, cross3, dot3,
-    element_info, len3, pair_bond_cutoff, scale3, should_skip_ionic_pair, sub3,
+    Atom3, ElementGeometry, ElementPlacement, FragmentKind, Structure, add3, clean_element, cross3,
+    dot3, element_info, len3, lookup_atomic_number, pair_bond_cutoff, scale3,
+    should_skip_ionic_pair, sub3,
 };
+
+impl Atom3 {
+    /// Target for both hydrogen completion and trimming after atom replacement.
+    fn hydrogen_valence(&self) -> Option<i32> {
+        self.ion_valence().or(match self.element.as_str() {
+            "H" | "F" | "Cl" | "Br" | "I" => Some(1),
+            "O" | "S" | "Se" => Some(2),
+            "N" | "P" | "As" | "B" | "Al" => Some(3),
+            "C" | "Si" | "Ge" => Some(4),
+            _ => None,
+        })
+    }
+
+    /// Use the chemistry core's isoelectronic default for main-group ions.
+    /// Neutral sites retain separate limits for automatic and manual placement.
+    fn ion_valence(&self) -> Option<i32> {
+        if self.charge == 0 {
+            return None;
+        }
+        let z = lookup_atomic_number(&self.element)?;
+        match z {
+            1 => Some(0),
+            5..=9 | 13..=17 | 31..=35 | 49..=53 => {
+                let effective = usize::from(z).checked_add_signed(-isize::from(self.charge))?;
+                reshiki::chemistry::ELEMENTS
+                    .get(effective)?
+                    .valences
+                    .first()
+                    .copied()
+                    .filter(|&v| v >= 0)
+            }
+            _ => None,
+        }
+    }
+}
 
 impl Structure {
     /// Whether a selected atom can accept a substituent (e.g., terminal carbonyl =O cannot).
@@ -14,13 +50,13 @@ impl Structure {
             return true;
         }
         let bond_order_sum = self.bond_order_sum(idx);
-        let max_valence: i32 = match atom.element.as_str() {
+        let max_valence = atom.ion_valence().unwrap_or(match atom.element.as_str() {
             "O" | "S" => 2,
             "F" | "Cl" | "Br" | "I" => 1,
             "N" => 3,
             "C" | "Si" => 4,
             _ => 8,
-        };
+        });
         bond_order_sum < max_valence
     }
 
@@ -85,6 +121,11 @@ impl Structure {
             .map(|b| reshiki::bonds::valence_units(b.order, b.b == idx).div_ceil(2))
             .max()
             .unwrap_or(1);
+        let trigonal = max_order == 2
+            || matches!(
+                (anchor.element.as_str(), anchor.charge),
+                ("B" | "Al", 0) | ("C" | "Si", 1)
+            );
         if dirs.len() == 1
             && let Some(&u) = dirs.first()
         {
@@ -98,8 +139,7 @@ impl Structure {
             };
             let perp_raw = cross3(u, ref_v);
             let perp = scale3(perp_raw, 1.0 / len3(perp_raw).max(1e-6));
-            let (cos_a, sin_a) = if max_order == 2 || matches!(anchor.element.as_str(), "B" | "Al")
-            {
+            let (cos_a, sin_a) = if trigonal {
                 // 120° sp² trigonal angle.
                 (-0.5_f64, 3.0_f64.sqrt() * 0.5)
             } else {
@@ -125,7 +165,7 @@ impl Structure {
                 let p = cross3(u0, ref_v);
                 scale3(p, 1.0 / len3(p).max(1e-6))
             };
-            if max_order >= 2 || matches!(anchor.element.as_str(), "B" | "Al") {
+            if max_order >= 3 || trigonal {
                 return bisector;
             }
             // Exact sp³ tetrahedral out-of-plane tilt (half-angle 54.7356° from bisector).
@@ -203,18 +243,6 @@ impl Structure {
         }
     }
 
-    /// Typical neutral valence used when trimming excess H after in-place element mutation
-    /// (e.g. mutating benzene `C` → `N` yields neutral pyridine `C₅H₅N`).
-    fn neutral_valence(symbol: &str) -> Option<i32> {
-        match symbol {
-            "H" | "F" | "Cl" | "Br" | "I" => Some(1),
-            "O" | "S" | "Se" => Some(2),
-            "N" | "P" | "As" | "B" | "Al" => Some(3),
-            "C" | "Si" | "Ge" => Some(4),
-            _ => None,
-        }
-    }
-
     pub(in super::super) fn bond_order_sum(&self, idx: usize) -> i32 {
         self.bonded_images()
             .map(|(b, _)| {
@@ -229,7 +257,9 @@ impl Structure {
     /// Remaining open valence on atom `idx`, or `None` when coordination is unrestricted (metals).
     pub(in super::super) fn remaining_valence(&self, idx: usize) -> Option<i32> {
         let atom = self.atoms.get(idx)?;
-        let max_v = Self::max_standard_valence(&atom.element)?;
+        let max_v = atom
+            .ion_valence()
+            .or_else(|| Self::max_standard_valence(&atom.element))?;
         Some(max_v - self.bond_order_sum(idx))
     }
 
@@ -258,7 +288,7 @@ impl Structure {
     /// - `EmptySpace(pos)`: places a complete saturated element fragment (`CH₄`, `NH₃`, `H₂O`, etc.) at `pos`.
     /// - `ReplaceHydrogen(h_idx)`: substitutes a terminal H with the active element fragment in staggered conformation.
     /// - `AttachToAtom(parent_idx)` / `AttachAtPos { parent, pos }`: attaches along VSEPR or exact snap direction.
-    /// - `ReplaceAtomInPlace(idx)`: mutates element symbol and trims excess H to match neutral valence (e.g. benzene → pyridine).
+    /// - `ReplaceAtomInPlace(idx)`: mutates element symbol and trims excess H to match the new valence (e.g. benzene → pyridine).
     pub(in super::super) fn place_element_fragment(
         &mut self,
         element: &str,
@@ -294,16 +324,12 @@ impl Structure {
 
         match placement {
             ElementPlacement::ReplaceAtomInPlace(idx) => {
-                if idx >= self.atoms.len() {
-                    return Err("Target atom not found".into());
-                }
+                let atom = self.atoms.get_mut(idx).ok_or("Target atom not found")?;
                 self.display_formula = None;
-                if let Some(atom) = self.atoms.get_mut(idx) {
-                    atom.replace_element(&sym);
-                }
+                atom.replace_element(&sym);
                 // Trim excess single-bonded hydrogens when mutating to a lower-valence element
                 // (e.g. replacing a benzene C with N removes its C-H to yield pyridine).
-                if let Some(target_v) = Self::neutral_valence(&sym) {
+                if let Some(target_v) = atom.hydrogen_valence() {
                     let excess = self.bond_order_sum(idx) - target_v;
                     if excess > 0 {
                         let mut to_remove = Vec::new();
@@ -1017,42 +1043,16 @@ impl Structure {
             let Some(atom) = self.atoms.get(i).cloned() else {
                 continue;
             };
-            let target_valence: i32 = match atom.element.as_str() {
-                "C" | "Si" => 4,
-                "N" | "P" => 3,
-                "O" | "S" => 2,
-                "B" => 3,
-                _ => continue,
-            };
-            let bond_order_sum = self.bond_order_sum(i);
-            let missing = (target_valence - bond_order_sum).max(0) as usize;
-            if missing == 0 {
+            if !matches!(
+                atom.element.as_str(),
+                "C" | "Si" | "N" | "P" | "O" | "S" | "B"
+            ) {
                 continue;
             }
-            // Use the same local geometry as +H, including the in-plane
-            // bisector for the last open valence of an aromatic carbon.
-            let dirs = if missing == 1 {
-                vec![self.best_open_valence_dir(i)]
-            } else {
-                let neighbor_dirs: Vec<[f64; 3]> = self
-                    .bonds
-                    .iter()
-                    .filter_map(|b| {
-                        let other = if b.a == i {
-                            b.b
-                        } else if b.b == i {
-                            b.a
-                        } else {
-                            return None;
-                        };
-                        let other_pos = self.atoms.get(other)?.xyz;
-                        let d = sub3(other_pos, atom.xyz);
-                        let l = len3(d);
-                        (l > 1e-6).then(|| scale3(d, 1.0 / l))
-                    })
-                    .collect();
-                open_directions(&neighbor_dirs, missing)
+            let Some(target) = atom.hydrogen_valence() else {
+                continue;
             };
+            let missing = target - self.bond_order_sum(i);
             let bond_len = match atom.element.as_str() {
                 "O" => 0.97,
                 "N" => 1.01,
@@ -1060,7 +1060,9 @@ impl Structure {
                 "Si" => 1.48,
                 _ => 1.09,
             };
-            for dir in dirs {
+            // Each new H participates in the next direction, as with repeated +H.
+            for _ in 0..missing {
+                let dir = self.best_open_valence_dir(i);
                 let pos = add3(atom.xyz, scale3(dir, bond_len));
                 self.add_atom("H", pos, Some(i));
                 added += 1;
@@ -1080,47 +1082,4 @@ impl Structure {
         self.delete_atoms(&h_indices);
         count
     }
-}
-
-fn open_directions(existing: &[[f64; 3]], count: usize) -> Vec<[f64; 3]> {
-    let mut dirs = existing.to_vec();
-    let candidates: [[f64; 3]; 14] = [
-        [1.0, 0.0, 0.0],
-        [-1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, -1.0, 0.0],
-        [0.0, 0.0, 1.0],
-        [0.0, 0.0, -1.0],
-        [0.577, 0.577, 0.577],
-        [-0.577, 0.577, 0.577],
-        [0.577, -0.577, 0.577],
-        [0.577, 0.577, -0.577],
-        [-0.577, -0.577, 0.577],
-        [-0.577, 0.577, -0.577],
-        [0.577, -0.577, -0.577],
-        [-0.577, -0.577, -0.577],
-    ];
-    let mut chosen = Vec::with_capacity(count);
-    for _ in 0..count {
-        let mut best = [0.0, 0.0, 1.0];
-        let mut best_score = f64::NEG_INFINITY;
-        for cand in candidates {
-            let l = len3(cand);
-            let unit = scale3(cand, 1.0 / l);
-            let min_angle_score = if dirs.is_empty() {
-                1.0
-            } else {
-                dirs.iter()
-                    .map(|d| -dot3(unit, *d))
-                    .fold(f64::INFINITY, f64::min)
-            };
-            if min_angle_score > best_score {
-                best_score = min_angle_score;
-                best = unit;
-            }
-        }
-        dirs.push(best);
-        chosen.push(best);
-    }
-    chosen
 }

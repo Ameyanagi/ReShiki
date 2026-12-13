@@ -1098,3 +1098,82 @@ fn dative_crossing_can_be_saved_in_studio_but_cannot_be_sent_as_a_drawing_crossi
     assert_eq!(app.tab.id, tab);
     assert!(app.error && app.status.contains("across cells"));
 }
+
+#[test]
+fn crossing_only_edits_keep_the_original_crystal_on_update() {
+    for reopen in [false, true] {
+        for order in [0, 2] {
+            let (mut app, _) = App::new();
+            let _ = app.studio3d_action(Action::OpenNewTab);
+            let tab = app.tab.id;
+            let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+            s.add_atom("C", [0.7, 0., 0.], None);
+            s.add_atom("C", [9.3, 0., 0.], Some(0));
+            s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+            let _ = app.studio3d_action(Action::SendTo2d);
+            let original = app.tab.doc.models[0].clone();
+            assert!(app.tab.doc.bonds.is_empty());
+            assert_eq!(original.cell.as_ref().unwrap().crossing.len(), 1);
+            if reopen {
+                let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+            } else {
+                app.select_tab(app.tab_index(tab).unwrap());
+            }
+            let studio = app.tab.studio3d.as_mut().unwrap();
+            studio.selection = vec![0, 1];
+            let _ = app.studio3d_action(if order == 0 {
+                Action::RemoveSelectedBond
+            } else {
+                Action::SetSelectedBond(order)
+            });
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert!(!app.error, "{}", app.status);
+            let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+            assert_eq!(doc.models.len(), 2, "reopen={reopen} order={order}");
+            assert_eq!(doc.models[0], original);
+            let edited = &doc.models[1].cell.as_ref().unwrap().crossing;
+            if order == 0 {
+                assert!(edited.is_empty());
+            } else {
+                assert_eq!(edited[0].order, order);
+            }
+        }
+    }
+}
+
+#[test]
+fn ferrocene_rings_remain_separate_in_the_drawing_and_keep_the_3d_frame() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ferrocene));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let xyz: Vec<_> = studio
+        .structure
+        .atoms
+        .iter()
+        .filter(|atom| atom.element != "H")
+        .map(|atom| atom.xyz.map(|v| v as f32))
+        .collect();
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(doc.atoms.len(), 11);
+    assert_eq!(
+        doc.models[0]
+            .atoms
+            .iter()
+            .map(|a| a.xyz)
+            .collect::<Vec<_>>(),
+        xyz
+    );
+    for (i, a) in doc.atoms.iter().enumerate() {
+        for b in doc.atoms.iter().skip(i + 1) {
+            assert!(
+                a.position.distance(b.position) > doc.drawing_style.font_size(),
+                "overlap {} and {}",
+                a.id,
+                b.id
+            );
+        }
+    }
+}

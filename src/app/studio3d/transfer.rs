@@ -1,7 +1,7 @@
 //! Transfers between Studio and drawing tabs, including source links and atom order.
 
-use super::{App, Origin, Structure, Studio, plural};
-use reshiki::document::{Document, Point as World};
+use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
+use reshiki::document::Document;
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 
 /// Drawing-side state at the last successful transfer. Camera, style and
@@ -50,6 +50,22 @@ impl LinkedModel {
     }
 }
 
+/// Closest projected atom centers in Å. Implicit hydrogens have no drawing sites.
+fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
+    let mut min_squared = f64::INFINITY;
+    let mut projected = Vec::with_capacity(sites.len());
+    for &site in sites {
+        let [x, y, _] = view.rotate_vec(site);
+        for &(qx, qy) in &projected {
+            let dx: f64 = x - qx;
+            let dy: f64 = y - qy;
+            min_squared = min_squared.min(dx * dx + dy * dy);
+        }
+        projected.push((x, y));
+    }
+    min_squared.sqrt() as f32
+}
+
 impl App {
     pub(super) fn studio_drawing_index(&self, origin: &Origin) -> Option<usize> {
         self.strip().position(|tab| {
@@ -82,7 +98,7 @@ impl App {
                     model: LinkedModel::capture(&self.tab.doc, idx),
                     model_frame_order: (0..s.atoms.len()).collect(),
                     original_nuclei: Origin::nuclei(&s),
-                    original_bonds: s.bonds.clone(),
+                    original_bonds: Origin::bonds(&s),
                 });
                 s
             } else if !self.tab.selected.is_empty()
@@ -94,7 +110,7 @@ impl App {
                     model: None,
                     model_frame_order: (0..s.atoms.len()).collect(),
                     original_nuclei: Origin::nuclei(&s),
-                    original_bonds: s.bonds.clone(),
+                    original_bonds: Origin::bonds(&s),
                 });
                 s
             } else {
@@ -125,8 +141,13 @@ impl App {
             self.error = true;
             return;
         }
-        let structure = studio.structure.clone();
-        let rotation = studio.camera.rotation;
+        let mut structure = studio.structure.clone();
+        // Snapshot exactly the graph we send. An inferred bond can be a
+        // crossing even before the first edit materializes the image list.
+        structure.store_periodic_bonds();
+        let bonds = Origin::bonds(&structure);
+        let camera = studio.camera;
+        let rotation = camera.rotation;
         let render_style = studio.render_style;
         let repeat = studio.repeat;
         let copy_opacity = studio.copy_opacity;
@@ -202,9 +223,7 @@ impl App {
             let index = linked.unchanged_index(&self.tab.doc)?;
             // Drawing edits invalidate file-derived geometry on a topology change.
             // Keep the original and insert a separate model with the edited bonds.
-            if self.tab.doc.models.get(index)?.is_file_derived()
-                && orig.original_bonds != structure.bonds
-            {
+            if self.tab.doc.models.get(index)?.is_file_derived() && orig.original_bonds != bonds {
                 return None;
             }
             Some(index)
@@ -228,9 +247,7 @@ impl App {
             // Orbital figures and sampled fields depend on geometry and formal
             // charges. Keep them on camera and style edits.
             let mut fields_stale = structure.cell.is_some()
-                || origin
-                    .as_ref()
-                    .is_some_and(|o| o.original_bonds != structure.bonds)
+                || origin.as_ref().is_some_and(|o| o.original_bonds != bonds)
                 || model
                     .frame_positions()
                     .iter()
@@ -361,7 +378,7 @@ impl App {
                     && let Some(origin) = &mut studio.origin
                 {
                     origin.model = refreshed;
-                    origin.original_bonds = structure.bonds;
+                    origin.original_bonds = bonds;
                 }
                 self.status = format!(
                     "Updated linked 3D model ({})",
@@ -381,7 +398,47 @@ impl App {
         let center = structure.center_of_mass();
         let insert_origin = self.tab.camera.center;
         let is_periodic = structure.cell.is_some();
-        let scale_2d = 32.0_f32;
+        let mut scale_2d = self.tab.doc.drawing_style.molecular_units_per_angstrom();
+        // Keep planar drawings face-on. When the XY view superimposes sites,
+        // try the Studio, principal-axis and tilted views. Only the
+        // drawing positions change, never the physical conformer or camera.
+        let mut projection = camera;
+        projection.rotation = [1., 0., 0., 0.];
+        if !is_periodic {
+            let sites = structure
+                .atoms
+                .iter()
+                .zip(&implicit_parents)
+                .filter(|(_, parent)| parent.is_none())
+                .map(|(a, _)| sub3(a.xyz, center))
+                .collect::<Vec<_>>();
+            let mut best = projected_spacing(projection, &sites) * scale_2d;
+            let label = self.tab.doc.drawing_style.font_size();
+            if best < label {
+                let xyz = sites
+                    .iter()
+                    .map(|p| p.map(|v| v as f32))
+                    .collect::<Vec<_>>();
+                // A 60° tilt separates stacked rings without turning them edge-on.
+                let (s, c) = std::f32::consts::FRAC_PI_6.sin_cos();
+                for rotation in [
+                    camera.rotation,
+                    models3d::initial_rotation(&xyz),
+                    [c, s, 0., 0.],
+                    [c, 0., s, 0.],
+                ] {
+                    let view = Camera3d { rotation, ..camera };
+                    let score = projected_spacing(view, &sites) * scale_2d;
+                    if score > best {
+                        projection = view;
+                        best = score;
+                    }
+                }
+                // Allow a little more space for labels in foreshortened views,
+                // without letting a single crowded pair dominate a large drawing.
+                scale_2d *= (1.1 * label / best).clamp(1., 2.);
+            }
+        }
         let mut placed = Vec::with_capacity(structure.atoms.len());
         let mut hydrogens: Vec<Hydrogen> = Vec::new();
         let mut placed_studio_indices: Vec<usize> = Vec::with_capacity(structure.atoms.len());
@@ -393,10 +450,8 @@ impl App {
             if parent.is_some() {
                 continue;
             }
-            let p2d = World::new(
-                insert_origin.x + ((atom.xyz[0] - center[0]) as f32) * scale_2d,
-                insert_origin.y - ((atom.xyz[1] - center[1]) as f32) * scale_2d,
-            );
+            let [x, y, _] = projection.rotate_vec(sub3(atom.xyz, center));
+            let p2d = insert_origin.offset(x as f32 * scale_2d, -y as f32 * scale_2d);
             let id = self.tab.doc.add_atom(&atom.element, p2d);
             if let Some(a) = self.tab.doc.atom_mut(id) {
                 a.charge = i32::from(atom.charge);
@@ -508,7 +563,7 @@ impl App {
                 model: linked_model,
                 model_frame_order,
                 original_nuclei: Origin::nuclei(&structure),
-                original_bonds: structure.bonds,
+                original_bonds: bonds,
             });
         }
 

@@ -182,15 +182,26 @@ document and its Undo history intact.
 **Update 2D model** checks the original drawing before applying edits.
 If the linked model’s chemistry, hydrogen attachments, coordinates or cell
 changed in the drawing, Studio preserves those edits and inserts a separate
-model. Studio also makes a copy when you change the atoms or isotopes,
-give an implicit hydrogen a charge or a second bond, or edit the bonds of
-file-derived geometry. If you closed or replaced the source drawing, Studio
-sends the result to a new drawing. A standalone Studio uses the first open
-drawing tab, or creates one if none is open.
+model. Studio also makes a copy when you change the atoms or isotopes
+or when you edit bonds in file-derived geometry, including bonds across
+cell boundaries. To update in place, each implicit hydrogen must remain
+neutral and have exactly one single bond to a heavy atom.
+
+If you closed or replaced the source drawing, Studio sends the result to
+a new drawing. A standalone Studio uses the first open drawing tab, or
+creates one if none is open.
+
+When atoms overlap in a molecule’s XY projection, **Send to 2D** tries
+other viewing angles and can increase the drawing scale. The attached
+3D model retains its original coordinates.
 
 Opening a model keeps the drawing’s bonds even if you deleted the last one.
-Use **Auto-bond** to infer new bonds from distances. Studio keeps aromatic,
-dative (including donor direction), quadruple and partial bonds within a cell.
+**Auto-bond** replaces the entire bond network using distances, including
+bond orders and periodic images. Use **Undo** to restore the previous bonds.
+**+H** accounts for formal charge when filling common main-group valences.
+
+Studio keeps aromatic, dative (including donor direction), quadruple and
+partial bonds within a cell.
 The 3D view shows these as single sticks. Hydrogen interactions stay on the
 linked drawing. Across cell boundaries a drawing can store only single, double
 and triple bonds. Save a Studio file to retain other types across cells.

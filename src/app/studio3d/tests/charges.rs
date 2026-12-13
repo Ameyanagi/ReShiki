@@ -4,6 +4,86 @@ use reshiki::document::Point;
 use reshiki::models3d::surface::{Figure, OrbitalRef, Panel};
 
 #[test]
+fn hydrogen_completion_respects_formal_charge_and_existing_bonds() {
+    for (symbol, charge, expected) in [
+        ("N", 1, 4),
+        ("N", -1, 2),
+        ("O", 1, 3),
+        ("O", -1, 1),
+        ("O", -2, 0),
+        ("C", 1, 3),
+        ("C", -1, 3),
+        ("B", -1, 4),
+        ("S", -1, 1),
+        ("P", 1, 4),
+    ] {
+        let mut s = super::Structure::empty();
+        let site = s.add_atom(symbol, [0.; 3], None);
+        s.atoms[site].charge = charge;
+        assert_eq!(s.add_hydrogens(), expected, "{symbol} {charge:+}");
+        assert_eq!(s.atoms[site].charge, charge);
+        assert_eq!(s.add_hydrogens(), 0);
+        assert!(s.add_single_valence_h(site).is_err());
+        if expected == 4 {
+            for i in 1..=4 {
+                for j in 1..i {
+                    let angle = s.measure_angle_deg(i, site, j).unwrap();
+                    assert!((angle - 109.47).abs() < 0.01, "{symbol} {charge:+}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hydrogen_completion_distinguishes_hydroxide_from_hydronium() {
+    let mut s = super::Structure::empty();
+    let oxygen = s.add_atom("O", [0.; 3], None);
+    s.add_atom("H", [0.97, 0., 0.], Some(oxygen));
+    s.atoms[oxygen].charge = -1;
+    assert_eq!(s.remaining_valence(oxygen), Some(0));
+    assert!(s.add_single_valence_h(oxygen).is_err());
+    assert_eq!(s.add_hydrogens(), 0);
+
+    s.atoms[oxygen].charge = 1;
+    s.add_atom("H", [-0.24, 0.94, 0.], Some(oxygen));
+    s.add_single_valence_h(oxygen).unwrap();
+    assert_eq!(s.add_hydrogens(), 0);
+    assert!(s.add_single_valence_h(oxygen).is_err());
+}
+
+#[test]
+fn replacing_ammonium_nitrogen_with_oxygen_leaves_hydronium() {
+    use super::super::structure::{ElementGeometry, ElementPlacement};
+    let mut s = super::Structure::empty();
+    let n = s.add_atom("N", [0.; 3], None);
+    s.atoms[n].charge = 1;
+    assert_eq!(s.add_hydrogens(), 4);
+    s.place_element_fragment(
+        "O",
+        ElementGeometry::Bare,
+        ElementPlacement::ReplaceAtomInPlace(n),
+    )
+    .unwrap();
+    assert_eq!(s.atoms[n].charge, 1);
+    assert_eq!(s.bond_order_sum(n), 3);
+    assert_eq!(s.add_hydrogens(), 0);
+}
+
+#[test]
+fn hydrogen_completion_keeps_manual_hypervalent_placement_available() {
+    for (symbol, typical, maximum) in [("P", 3, 5), ("S", 2, 6)] {
+        let mut s = super::Structure::empty();
+        let site = s.add_atom(symbol, [0.; 3], None);
+        assert_eq!(s.add_hydrogens(), typical);
+        for _ in typical..maximum {
+            s.add_single_valence_h(site).unwrap();
+        }
+        assert!(s.add_single_valence_h(site).is_err());
+    }
+}
+
+#[test]
 fn linked_charges_follow_drawing_ids_past_interleaved_hydrogens() {
     let (mut app, _) = App::new();
     let sodium = app.tab.doc.add_atom("Na", Point::new(100., 0.));
@@ -301,4 +381,40 @@ fn element_replacement_clears_only_changed_isotope_labels() {
     )
     .unwrap();
     assert_eq!(s.atoms[h].isotope, None);
+}
+
+#[test]
+fn symmetric_top_eclipsed_ferrocene_keeps_d5h_after_rotation() {
+    let mut s = super::Structure::preset(super::Preset::Ferrocene);
+    assert_eq!(s.detect_point_group(0.25), "D5h");
+    let all = (0..s.atoms.len()).collect::<Vec<_>>();
+    s.rotate_atoms(&all, [2., -1., 3.], 41.);
+    assert_eq!(s.detect_point_group(0.05), "D5h");
+    s.atoms[1].isotope = Some(13);
+    assert_ne!(s.detect_point_group(0.25), "D5h");
+}
+
+#[test]
+fn symmetric_top_prolate_methyl_chloride_has_c3v_symmetry() {
+    let mut s = super::Structure::empty();
+    let c = s.add_atom("C", [0.; 3], None);
+    s.add_atom("Cl", [0., 0., 1.78], Some(c));
+    for i in 0..3 {
+        let angle = f64::from(i) * std::f64::consts::TAU / 3.;
+        s.add_atom("H", [angle.cos(), angle.sin(), -0.36], Some(c));
+    }
+    s.rotate_atoms(&[0, 1, 2, 3, 4], [1., 2., 3.], 37.);
+    assert_eq!(s.detect_point_group(0.05), "C3v");
+}
+
+#[test]
+fn symmetric_top_oblate_boron_trifluoride_keeps_d3h_symmetry() {
+    let mut s = super::Structure::empty();
+    let b = s.add_atom("B", [0.; 3], None);
+    for i in 0..3 {
+        let angle = f64::from(i) * std::f64::consts::TAU / 3.;
+        s.add_atom("F", [1.3 * angle.cos(), 1.3 * angle.sin(), 0.], Some(b));
+    }
+    s.rotate_atoms(&[0, 1, 2, 3], [3., 2., -1.], 23.);
+    assert_eq!(s.detect_point_group(0.05), "D3h");
 }

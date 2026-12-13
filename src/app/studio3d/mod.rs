@@ -347,10 +347,18 @@ struct Origin {
     /// Maps each `Model3d` frame atom slot `k` to its Studio atom index `model_frame_order[k]`.
     model_frame_order: Vec<usize>,
     original_nuclei: Vec<(String, Option<u16>)>,
-    original_bonds: Vec<structure::Bond3>,
+    original_bonds: Vec<(structure::Bond3, [i8; 3])>,
 }
 
 impl Origin {
+    // Capture all periodic connections, including multiple images of one pair.
+    fn bonds(structure: &Structure) -> Vec<(structure::Bond3, [i8; 3])> {
+        structure
+            .bonded_images()
+            .map(|(bond, image)| (bond, image.unwrap_or_default()))
+            .collect()
+    }
+
     fn nuclei(structure: &Structure) -> Vec<(String, Option<u16>)> {
         structure
             .atoms

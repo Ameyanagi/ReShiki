@@ -607,9 +607,14 @@ impl Structure {
             );
         }
 
-        // Sort eigenvectors by descending eigenvalue so planar molecules always put the normal on axis 2 (z').
+        // Put the closest pair of eigenvalues in the xy plane. The unique
+        // axis of a prolate top has the largest covariance eigenvalue,
+        // whereas the unique axis of an oblate top has the smallest.
         let mut cols = [(s00, e0), (s11, e1), (s22, e2)];
         cols.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if cols[0].0 - cols[1].0 > cols[1].0 - cols[2].0 {
+            cols.rotate_left(1);
+        }
         let norm = |v: [f64; 3], fallback: [f64; 3]| -> [f64; 3] {
             let l = len3(v);
             if l > 1e-12 {
@@ -664,7 +669,7 @@ impl Structure {
         let has_inv = matches_op(&|p| [-p[0], -p[1], -p[2]]);
         // On a linear molecule, even a half-turn around the long axis
         // leaves each nucleus in place without exchanging it for another.
-        if rel.iter().all(|&(_, [_, y, z])| 2.0 * y.hypot(z) <= tol) {
+        if rel.iter().all(|&(_, [x, y, _])| 2.0 * x.hypot(y) <= tol) {
             return if has_inv { "D∞h" } else { "C∞v" }.into();
         }
         let mirror_x = matches_op(&|p| [-p[0], p[1], p[2]]);
@@ -673,12 +678,13 @@ impl Structure {
         let c2_x = matches_op(&|p| [p[0], -p[1], -p[2]]);
         let c2_y = matches_op(&|p| [-p[0], p[1], -p[2]]);
         let c2_z = matches_op(&|p| [-p[0], -p[1], p[2]]);
-        let c3_z =
-            matches_op(&|p| rotate_around_axis(p, [0.0, 0.0, 1.0], std::f64::consts::TAU / 3.0));
-        let c4_z =
-            matches_op(&|p| rotate_around_axis(p, [0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2));
-        let c6_z =
-            matches_op(&|p| rotate_around_axis(p, [0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_3));
+        let rotation_z = |order| {
+            matches_op(&|p| rotate_around_axis(p, [0., 0., 1.], std::f64::consts::TAU / order))
+        };
+        let c3_z = rotation_z(3.);
+        let c4_z = rotation_z(4.);
+        let c5_z = rotation_z(5.);
+        let c6_z = rotation_z(6.);
         let c3_diag = matches_op(&|p| {
             let u = scale3([1.0, 1.0, 1.0], 1.0 / 3.0_f64.sqrt());
             rotate_around_axis(p, u, std::f64::consts::TAU / 3.0)
@@ -691,7 +697,7 @@ impl Structure {
         // planes, so rotating a regular ring cannot hide its symmetry.
         let vertical_mirror = mirror_x
             || mirror_y
-            || ((c3_z || c6_z) && {
+            || ((c3_z || c5_z || c6_z) && {
                 let radial = rel
                     .iter()
                     .map(|&(_, [x, y, _])| [x, y, 0.])
@@ -711,6 +717,8 @@ impl Structure {
             "Td".into()
         } else if c6_z && dihedral {
             "D6h".into()
+        } else if c5_z && dihedral {
+            "D5h".into()
         } else if c3_z && dihedral {
             "D3h".into()
         } else if c3_z && vertical_mirror {
