@@ -63,7 +63,9 @@ fn wrapped_ch_fragment_replaces_the_hydrogen_on_the_same_side() {
     let site = s.attach_fragment(Some(0), FragmentKind::Methyl);
     assert_eq!(s.atoms.len(), 5);
     assert_eq!(s.bond_order_sum(0), 1);
-    assert!((s.atoms[site].xyz[0] - 11.).abs() < 1e-6);
+    assert!((s.atoms[site].xyz[0] - 1.).abs() < 1e-6);
+    let edge = &s.crossings.as_ref().unwrap()[0];
+    assert_eq!((edge.a, edge.b, edge.image), (0, site, [1, 0, 0]));
 }
 
 #[test]

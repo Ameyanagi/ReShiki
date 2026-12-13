@@ -1,6 +1,42 @@
 use super::super::{Action, ViewportEvent, handle_studio_local_action};
 use super::{ComputeConfig, ComputeTask, FragmentKind, Structure, Studio, run_local_calculation};
 
+#[test]
+fn inversion_preserves_the_ring_and_the_next_stereocenter() {
+    use super::super::structure::{cross3, dot3, sub3};
+    let mut s = Structure::empty();
+    let center = s.add_atom("C", [0.; 3], None);
+    let a = s.add_atom("N", [1., 1., 1.], Some(center));
+    let b = s.add_atom("C", [1., -1., -1.], Some(center));
+    let c = s.add_atom("C", [2., 1., 0.], Some(a));
+    let d = s.add_atom("C", [2., -1., 0.], Some(b));
+    s.set_bond_order(c, d, 1);
+    let h = s.add_atom("H", [-1., 1., -1.], Some(center));
+    let next = s.add_atom("C", [-1., -1., 1.], Some(center));
+    let f = s.add_atom("F", [-2., -2., 0.], Some(next));
+    let cl = s.add_atom("Cl", [-2., 0., 2.], Some(next));
+    s.add_atom("H", [0., -2., 2.], Some(next));
+    let volume = |s: &Structure, i: usize, neighbors: [usize; 3]| {
+        let [p, q, r] = neighbors.map(|j| sub3(s.atoms[j].xyz, s.atoms[i].xyz));
+        dot3(p, cross3(q, r))
+    };
+    let before = s.clone();
+    s.invert_stereocenter(center).unwrap();
+    assert_eq!(s.atoms[..=d], before.atoms[..=d]);
+    assert!(volume(&s, center, [a, b, h]) * volume(&before, center, [a, b, h]) < 0.);
+    assert!(volume(&s, next, [center, f, cl]) * volume(&before, next, [center, f, cl]) > 0.);
+    for bond in &s.bonds {
+        let length = |st: &Structure| st.measure_distance(bond.a, bond.b).unwrap();
+        assert!((length(&s) - length(&before)).abs() < 1e-10);
+    }
+
+    // Only one free branch remains. A ring atom must never move in its place.
+    s.atoms[cl].frozen = true;
+    let locked = s.clone();
+    assert!(s.invert_stereocenter(center).is_err());
+    assert_eq!(s, locked);
+}
+
 fn fragment_controls(index: usize) -> [Action; 3] {
     [
         Action::AttachActiveFragmentToSelected,
@@ -48,6 +84,23 @@ fn all_fragment_controls_accept_a_nine_coordinate_platinum_surface_site() {
 }
 
 #[test]
+fn metal_ions_accept_ligands_without_adding_automatic_hydrogens() {
+    for (element, charge) in [("Al", 3), ("Ga", 3), ("In", 3), ("Sn", 4)] {
+        let mut s = Structure::empty();
+        let metal = s.add_atom(element, [0.; 3], None);
+        s.atoms[metal].charge = charge;
+        assert_eq!(s.add_hydrogens(), 0);
+        let mut tab = Studio::new(None, s, None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SelectAtomFromList(metal));
+        handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Bipy));
+        handle_studio_local_action(&mut tab, Action::AttachActiveFragmentToSelected);
+        assert_eq!(tab.structure.atoms.len(), 21, "{element}: {}", tab.status);
+        assert_eq!(tab.structure.bond_order_sum(metal), 2);
+        assert_eq!(tab.structure.atoms[metal].charge, charge);
+    }
+}
+
+#[test]
 fn all_fragment_controls_respect_ammonium_valence() {
     let mut s = Structure::empty();
     let n = s.add_atom("N", [0.; 3], None);
@@ -81,6 +134,9 @@ fn eta_five_cp_coordinates_all_ring_sites_like_the_ferrocene_preset() {
     let fe = s.add_atom("Fe", [0.; 3], None);
     for n in [1, 2] {
         let start = s.attach_fragment(Some(fe), FragmentKind::Cp);
+        if n == 1 {
+            assert_eq!(s.detect_point_group(0.05), "C5v");
+        }
         assert_eq!(s.bond_order_sum(fe), 5 * n);
         for carbon in start..start + 5 {
             assert_eq!(s.bond_order_sum(carbon), 4);
@@ -90,6 +146,18 @@ fn eta_five_cp_coordinates_all_ring_sites_like_the_ferrocene_preset() {
     assert_eq!(s.atoms.len(), 21);
     // Reversing the attachment axis staggers the second ring.
     assert_eq!(s.detect_point_group(0.05), "D5d");
+}
+
+#[test]
+fn a_third_cp_on_ferrocene_warns_about_overlap_and_can_be_undone() {
+    let s = Structure::preset(super::Preset::Ferrocene);
+    let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+    handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Cp));
+    handle_studio_local_action(&mut tab, Action::AttachActiveFragmentToSelected);
+    assert!(tab.status.contains("overlap"), "{}", tab.status);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, s);
 }
 
 #[test]

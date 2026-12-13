@@ -513,8 +513,7 @@ impl Structure {
         sigs.len() == 4
     }
 
-    /// Invert a verified tetrahedral stereocenter (GaussView Invert Chiral Center) by reflecting two
-    /// non-ring, non-frozen substituent groups across the plane spanned by the center and its other two neighbors.
+    /// Invert only the selected center. Ring bonds and frozen branches stay fixed.
     pub(in super::super) fn invert_stereocenter(
         &mut self,
         center_idx: usize,
@@ -522,71 +521,55 @@ impl Structure {
         if !self.is_tetrahedral_stereocenter(center_idx) {
             return Err("Selected atom is not a 4-distinct-substituent stereocenter".into());
         }
-        let Some(center_xyz) = self.atoms.get(center_idx).map(|a| a.xyz) else {
-            return Err("Center atom not found".into());
-        };
-        let neighbors: Vec<usize> = self
-            .bonds
-            .iter()
-            .filter_map(|b| {
-                if b.a == center_idx {
-                    Some(b.b)
-                } else if b.b == center_idx {
-                    Some(b.a)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let mut frags: Vec<(usize, Vec<usize>)> = neighbors
-            .iter()
-            .map(|&nb| (nb, self.connected_fragment(nb, center_idx)))
-            .collect();
-        // Sort by fragment size so the two smallest (acyclic) substituents are reflected.
-        frags.sort_by_key(|(_, f)| f.len());
-        let (Some(&(n0, ref f0)), Some(&(n1, ref f1)), Some(&(n2, _)), Some(&(n3, _))) =
-            (frags.first(), frags.get(1), frags.get(2), frags.get(3))
-        else {
-            return Err("Insufficient neighbors".into());
-        };
-        // Reject ring-coupled branches (if f0 or f1 reaches n2, n3, or each other through a cycle).
-        if f0.contains(&n2)
-            || f0.contains(&n3)
-            || f1.contains(&n2)
-            || f1.contains(&n3)
-            || f0.contains(&n1)
-            || f1.contains(&n0)
-        {
-            return Err("Cannot invert ring-locked stereocenter without breaking ring".into());
+        let graph = self.adjacency();
+        let center = self
+            .atoms
+            .get(center_idx)
+            .ok_or("Center atom not found")?
+            .xyz;
+        let mut branches = Vec::new();
+        for &nb in graph.get(center_idx).into_iter().flatten() {
+            // Unlike a bond-length edit, a cyclic branch cannot fall back to
+            // moving just the first atom. Cutting its bond must detach it.
+            let sites = bfs_component(&graph, nb, Some((nb, center_idx)));
+            let fixed = sites.contains(&center_idx)
+                || sites
+                    .iter()
+                    .any(|&i| self.atoms.get(i).is_some_and(|a| a.frozen));
+            let bond = sub3(self.atoms.get(nb).ok_or("Missing neighbor")?.xyz, center);
+            branches.push((bond, sites, fixed));
         }
-        let (Some(p2), Some(p3)) = (
-            self.atoms.get(n2).map(|a| a.xyz),
-            self.atoms.get(n3).map(|a| a.xyz),
-        ) else {
-            return Err("Neighbor coordinates missing".into());
+        branches.sort_by_key(|(_, sites, fixed)| (*fixed, sites.len()));
+        let [(a, first, false), (b, second, false), (p, _, _), (q, _, _)] = branches.as_slice()
+        else {
+            return Err(
+                "Inversion needs two movable branches free of ring bonds and frozen atoms".into(),
+            );
         };
-        let normal_raw = cross3(sub3(p2, center_xyz), sub3(p3, center_xyz));
-        let n_len = len3(normal_raw);
-        if n_len < 1e-6 {
+        let normal = cross3(*p, *q);
+        let length = len3(normal);
+        if length < 1e-6 {
             return Err("Reference substituents are collinear".into());
         }
-        let n_hat = scale3(normal_raw, 1.0 / n_len);
-        let mut to_reflect: Vec<usize> = Vec::new();
-        for &idx in f0.iter().chain(f1.iter()) {
-            if idx != center_idx && idx != n2 && idx != n3 && !to_reflect.contains(&idx) {
-                if self.atoms.get(idx).is_some_and(|a| a.frozen) {
-                    return Err(
-                        "Cannot invert stereocenter: substituent contains frozen atom".into(),
+        let normal = scale3(normal, 1. / length);
+        for (&bond, sites) in [(a, first), (b, second)] {
+            // Rotate the entire branch to the reflected bond direction. A
+            // reflection of the branch itself would invert its stereocenters.
+            let axis = cross3(bond, normal);
+            let in_plane = len3(axis);
+            let axis = if in_plane > 1e-10 {
+                scale3(axis, 1. / in_plane)
+            } else {
+                scale3(*p, 1. / len3(*p))
+            };
+            let angle = -2. * dot3(bond, normal).atan2(in_plane);
+            for &i in sites {
+                if let Some(atom) = self.atoms.get_mut(i) {
+                    atom.xyz = add3(
+                        center,
+                        rotate_around_axis(sub3(atom.xyz, center), axis, angle),
                     );
                 }
-                to_reflect.push(idx);
-            }
-        }
-        for idx in to_reflect {
-            if let Some(atom) = self.atoms.get_mut(idx) {
-                let rel = sub3(atom.xyz, center_xyz);
-                let proj = dot3(rel, n_hat);
-                atom.xyz = add3(center_xyz, sub3(rel, scale3(n_hat, 2.0 * proj)));
             }
         }
         Ok(())
@@ -748,34 +731,44 @@ impl Structure {
             }
         }
 
-        for n in [6, 5, 3] {
+        for n in [6, 5, 4, 3] {
             let rotation = rotation_z(n);
             let Some(next) = rotation.permutation(rel, tol) else {
                 continue;
             };
-            // A symmetric top has no unique in-plane principal axes. Test a
-            // vertical plane through an outer atom as well as the coordinate
-            // planes, so rotating a regular ring cannot hide its symmetry.
-            let radial = rel
+            // A vertical mirror either fixes the outermost site or swaps
+            // it with a matching site at the same height and radius. In
+            // both cases its trace bisects the two azimuths.
+            let radius = |(_, [x, y, _]): &SymmetrySite<'_>| x.hypot(*y);
+            let vertical = rel
                 .iter()
-                .map(|&(_, [x, y, _])| [x, y, 0.])
-                .max_by(|a, b| len3(*a).total_cmp(&len3(*b)))
-                .unwrap_or_default();
-            let r = len3(radial);
-            let vertical = if r > tol {
-                let mirror = SymmetryOp::Mirror([-radial[1] / r, radial[0] / r, 0.]);
-                mirror.permutation(rel, tol).map(|next| (mirror, next))
-            } else {
-                None
-            };
+                .max_by(|a, b| radius(a).total_cmp(&radius(b)))
+                .and_then(|outer @ &(nucleus, [x, y, z])| {
+                    let r = radius(outer);
+                    let phi = y.atan2(x);
+                    std::iter::once(outer)
+                        .chain(rel)
+                        .find_map(|site @ &(other, [a, b, h])| {
+                            if nucleus != other || (z - h).hypot(r - radius(site)) > tol {
+                                return None;
+                            }
+                            let theta = 0.5 * (phi + b.atan2(a));
+                            let mirror = SymmetryOp::Mirror([-theta.sin(), theta.cos(), 0.]);
+                            mirror.permutation(rel, tol).map(|next| (mirror, next))
+                        })
+                });
             let vertical_mirror = mirror_x || mirror_y || vertical.is_some();
             let dihedral = mirror_z && (c2_x || c2_y || vertical_mirror);
             let group = match n {
                 6 if dihedral => "D6h",
                 5 if dihedral => "D5h",
+                4 if dihedral => "D4h",
                 3 if dihedral => "D3h",
                 5 if has_inv && vertical_mirror => "D5d",
                 3 if has_inv && vertical_mirror => "D3d",
+                6 if vertical_mirror => "C6v",
+                5 if vertical_mirror => "C5v",
+                4 if vertical_mirror => "C4v",
                 3 if vertical_mirror => "C3v",
                 _ => continue,
             };

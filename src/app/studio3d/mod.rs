@@ -836,7 +836,7 @@ impl Studio {
             return;
         }
         self.push_undo();
-        let index = self.structure.attach_fragment_at(anchor, world, kind);
+        let (index, overlap) = self.structure.attach_fragment_at(anchor, world, kind);
         self.select_atom(index);
         let verb = if anchor.is_some() {
             "Attached"
@@ -844,6 +844,10 @@ impl Studio {
             "Placed"
         };
         self.status = format!("{verb} {} fragment", kind.label());
+        if overlap {
+            self.status
+                .push_str(" · Atoms overlap. Adjust the geometry or use Undo.");
+        }
     }
 
     fn select_atom(&mut self, index: usize) {
@@ -2103,21 +2107,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::InvertStereocenter => {
-            if studio.selection.len() == 1
-                && let Some(&idx) = studio.selection.first()
+            if let [idx] = *studio.selection.as_slice()
+                && studio.try_edit(|s| s.invert_stereocenter(idx)).is_some()
             {
-                let mut next = studio.structure.clone();
-                match next.invert_stereocenter(idx) {
-                    Ok(()) => {
-                        studio.push_undo();
-                        studio.structure = next;
-                        studio.sync_selection_inputs();
-                        studio.status = format!("Inverted stereocenter #{}", idx + 1);
-                    }
-                    Err(err) => {
-                        studio.status = err;
-                    }
-                }
+                studio.sync_selection_inputs();
+                studio.status = format!("Inverted stereocenter #{}", idx + 1);
             }
         }
         Action::SymmetrizeStructure => {

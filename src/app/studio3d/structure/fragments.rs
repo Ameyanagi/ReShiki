@@ -1,8 +1,8 @@
 //! Element and fragment placement, valence and hydrogen completion.
 use super::{
-    Atom3, Bond3, ElementGeometry, ElementPlacement, FragmentKind, Structure, add3, clean_element,
-    cross3, dot3, element_info, is_metal_element, len3, lookup_atomic_number, pair_bond_cutoff,
-    scale3, should_skip_ionic_pair, sub3,
+    Atom3, Bond3, ElementGeometry, ElementPlacement, FragmentKind, ImageBond, Structure, add3,
+    clean_element, cross3, dot3, element_info, is_metal_element, len3, lookup_atomic_number,
+    pair_bond_cutoff, scale3, should_skip_ionic_pair, sub3,
 };
 
 impl Atom3 {
@@ -63,14 +63,17 @@ impl Structure {
         if atom.element == "H" {
             return None;
         }
-        // Metal–metal contacts in a slab do not exhaust a site's ligand capacity.
+        // A metal ion's hydrogen valence (e.g. zero for Al³⁺) does not
+        // determine its capacity to coordinate ligands.
+        if is_metal_element(&atom.element) {
+            return None;
+        }
         let max_valence = match (atom.ion_valence(), atom.element.as_str()) {
             (Some(limit), _) => limit,
             (_, "O" | "S") => 2,
             (_, "F" | "Cl" | "Br" | "I") => 1,
             (_, "N") => 3,
             (_, "C" | "Si") => 4,
-            (_, element) if is_metal_element(element) => return None,
             _ => 8,
         };
         (self.bond_order_sum(idx) >= max_valence).then_some("Selected atom has no open valence")
@@ -536,7 +539,7 @@ impl Structure {
         anchor_idx: Option<usize>,
         kind: FragmentKind,
     ) -> usize {
-        self.attach_fragment_at(anchor_idx, [0.0, 0.0, 0.0], kind)
+        self.attach_fragment_at(anchor_idx, [0.0, 0.0, 0.0], kind).0
     }
 
     pub(in super::super) fn attach_fragment_at(
@@ -544,20 +547,22 @@ impl Structure {
         anchor_idx: Option<usize>,
         free_pos: [f64; 3],
         kind: FragmentKind,
-    ) -> usize {
+    ) -> (usize, bool) {
         self.display_formula = None;
+        let mut parent_image = [0; 3];
         let (parent_idx, base_pos, dir) = if let Some(idx) = anchor_idx
             && let Some(anchor) = self.atoms.get(idx).cloned()
         {
             if anchor.element == "H"
                 && let [nb] = self.bonded_neighbors(idx).as_slice()
-                && let Some(p_atom) = self.atoms.get(nb.index).cloned()
             {
                 let parent = nb.index;
+                parent_image = nb.image;
+                let parent_pos = add3(anchor.xyz, nb.delta);
                 let unit = scale3(nb.delta, -1. / len3(nb.delta).max(1e-6));
                 self.delete_atoms(&[idx]);
                 let new_parent = if parent > idx { parent - 1 } else { parent };
-                (Some(new_parent), p_atom.xyz, unit)
+                (Some(new_parent), parent_pos, unit)
             } else {
                 let dir = self.best_open_valence_dir(idx);
                 (Some(idx), anchor.xyz, dir)
@@ -996,19 +1001,34 @@ impl Structure {
             o.charge = -1;
         }
         if let Some(parent) = parent_idx {
+            // A replacement stays in the selected H's image. Only the links
+            // back to the parent can cross a cell boundary.
+            let mut connect = |site, order| {
+                let (a, b, image) = if order == reshiki::bonds::DATIVE {
+                    (site, parent, parent_image)
+                } else {
+                    (parent, site, parent_image.map(|n| -n))
+                };
+                if image != [0; 3] {
+                    self.crossings
+                        .get_or_insert_default()
+                        .push(ImageBond { a, b, image, order });
+                } else {
+                    self.bonds.push(Bond3::normalized(a, b, order));
+                }
+            };
             match kind {
                 FragmentKind::Cp => {
                     for c in base_idx..base_idx + 5 {
-                        self.bonds.push(Bond3::normalized(parent, c, 1));
+                        connect(c, 1);
                     }
                 }
                 FragmentKind::Bipy => {
                     for donor in [base_idx, base_idx + 6] {
-                        self.bonds
-                            .push(Bond3::normalized(donor, parent, reshiki::bonds::DATIVE));
+                        connect(donor, reshiki::bonds::DATIVE);
                     }
                 }
-                _ => self.bonds.push(Bond3::normalized(parent, base_idx, 1)),
+                _ => connect(base_idx, 1),
             }
         }
         // When placed freely in empty space (no parent atom), cap the attachment valence with H
@@ -1029,7 +1049,25 @@ impl Structure {
             let cap_pos = add3(root.xyz, scale3(dir, -h_len));
             self.add_atom("H", cap_pos, Some(base_idx));
         }
-        base_idx
+        let mut overlap = false;
+        if let Some(parent) = parent_idx
+            && self
+                .atoms
+                .get(parent)
+                .is_some_and(|a| is_metal_element(&a.element))
+        {
+            let image = reshiki::materials3d::minimum_image_search(self.cell.map(|c| c.vectors));
+            let (existing, added) = self.atoms.split_at(base_idx);
+            overlap = added.iter().any(|a| {
+                let radius = element_info(&a.element).1;
+                existing.iter().enumerate().any(|(i, b)| {
+                    i != parent
+                        && len3(image(sub3(a.xyz, b.xyz)))
+                            < 0.72 * f64::from(radius + element_info(&b.element).1)
+                })
+            });
+        }
+        (base_idx, overlap)
     }
 
     pub(in super::super) fn add_hydrogens(&mut self) -> usize {

@@ -384,6 +384,38 @@ fn element_replacement_clears_only_changed_isotope_labels() {
 }
 
 #[test]
+fn symmetric_top_mirror_can_bisect_two_outer_sites() {
+    // Six equivalent pairs, with neither atom on a vertical mirror.
+    let mut s = super::Structure::empty();
+    for i in 0..6 {
+        for offset in [-11., 11.] {
+            let phi = (17. + 60. * f64::from(i) + offset).to_radians();
+            s.add_atom("C", [3. * phi.cos(), 3. * phi.sin(), 0.], None);
+        }
+    }
+    s.rotate_atoms(&(0..12).collect::<Vec<_>>(), [3., -1., 2.], 41.);
+    assert_eq!(s.detect_point_group(0.05), "D6h");
+    assert_eq!(s.symmetrize(0.05), "D6h");
+    assert_eq!(s.detect_point_group(1e-8), "D6h");
+}
+
+#[test]
+fn symmetric_top_square_planar_and_pyramidal_groups_survive_rotation() {
+    for (sides, height, group) in [(4, 0., "D4h"), (4, 1., "C4v"), (6, 1., "C6v")] {
+        let mut s = super::Structure::empty();
+        let center = s.add_atom("Pt", [0., 0., height], None);
+        for i in 0..sides {
+            let phi = f64::from(i) * std::f64::consts::TAU / f64::from(sides);
+            s.add_atom("Cl", [2. * phi.cos(), 2. * phi.sin(), 0.], Some(center));
+        }
+        s.rotate_atoms(&(0..s.atoms.len()).collect::<Vec<_>>(), [2., -1., 3.], 41.);
+        assert_eq!(s.detect_point_group(0.05), group);
+        assert_eq!(s.symmetrize(0.05), group);
+        assert_eq!(s.detect_point_group(1e-8), group);
+    }
+}
+
+#[test]
 fn symmetric_top_eclipsed_ferrocene_keeps_d5h_after_rotation() {
     let mut s = super::Structure::preset(super::Preset::Ferrocene);
     assert_eq!(s.detect_point_group(0.25), "D5h");

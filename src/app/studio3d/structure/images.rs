@@ -1,7 +1,7 @@
 //! Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 use super::{
     Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, is_metal_element, len3,
-    pair_bond_cutoff, scale3, sub3,
+    pair_bond_cutoff, sub3,
 };
 use std::borrow::Cow;
 
@@ -43,6 +43,8 @@ pub(super) fn neighbor_images(
 pub(super) struct BondedNeighbor {
     pub index: usize,
     pub delta: [f64; 3],
+    /// Image of the neighbor relative to the queried site.
+    pub image: [i8; 3],
     pub order: u8,
     pub valence_units: u32,
 }
@@ -94,13 +96,19 @@ impl Structure {
                     continue;
                 };
                 let mut delta = sub3(nb.xyz, atom.xyz);
-                if let (Some(cell), Some(offset)) = (self.cell, image) {
-                    let shift = cell.cartesian(offset.map(f64::from));
-                    delta = add3(delta, scale3(shift, if second { -1. } else { 1. }));
+                let mut offset = image.unwrap_or_default();
+                if second {
+                    offset = offset.map(|n| -n);
+                }
+                if let Some(cell) = self.cell
+                    && image.is_some()
+                {
+                    delta = add3(delta, cell.cartesian(offset.map(f64::from)));
                 }
                 neighbors.push(BondedNeighbor {
                     index: to,
                     delta,
+                    image: offset,
                     order,
                     valence_units: reshiki::bonds::valence_units(order, second),
                 });

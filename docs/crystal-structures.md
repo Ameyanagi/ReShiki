@@ -187,7 +187,8 @@ or when you edit bonds in file-derived geometry, including bonds across
 cell boundaries. To update in place, each implicit hydrogen must remain
 neutral and have exactly one single bond to a heavy atom.
 If Studio detects a new conflict with a drawn stereocenter or a double
-bond’s E/Z configuration, it inserts the edited geometry separately.
+bond’s E/Z configuration, or cannot check the stereochemistry, it inserts
+the edited geometry separately.
 If you make a molecule with implicit hydrogens periodic, Studio inserts
 a separate model with explicit hydrogen sites.
 
@@ -200,17 +201,29 @@ other viewing angles and can increase the drawing scale. The attached
 3D model retains its original coordinates.
 
 Opening a model keeps the drawing’s bonds even if you deleted the last one.
+Studio expands a fixed multicenter bond into individual contacts, such as
+the five iron–carbon contacts per ring in ferrocene. Coordinate updates
+preserve the drawing’s centroid anchors. If you edit the bonds of such a
+model, Studio inserts a separate copy with individual contacts.
 **Auto-bond** replaces the entire bond network using distances, including
 bond orders and periodic images. Use **Undo** to restore the previous bonds.
 **+H** accounts for formal charge when filling common main-group valences.
 In a crystal, hydrogen placement and replacement use the bond order and
 direction of each bonded image, including bonds across cell boundaries.
+Replacing a hydrogen with an atom or a fragment keeps it in that hydrogen’s
+cell image.
+
+**Invert stereocenter** rotates the two smallest movable branches as rigid
+groups, preserving the handedness of other centers. If ring bonds or frozen
+atoms leave fewer than two movable branches, the structure stays unchanged.
 
 The fragment picker and canvas use the same valence check. Click a terminal
 hydrogen to replace it on a saturated atom. For **η⁵-Cp** or **bpy**, click a
 metal to attach the ligand or empty space to place it separately. Bound Cp
 uses five metal contacts as in the ferrocene preset. Bipyridine uses two
 nitrogen-to-metal dative bonds. These templates give starting geometries.
+Ligand attachment to metals, including metal ions, has no fixed coordination cap.
+Studio warns if the new ligand overlaps existing atoms near the metal.
 Check the charge, spin and coordination before running a calculation.
 
 Studio keeps aromatic, dative (including donor direction), quadruple and
@@ -219,9 +232,11 @@ New partial bonds in a drawing have one solid line and one dashed line.
 Updating an unchanged bond keeps its drawing style. Hydrogen interactions stay on the
 linked drawing. Across cell boundaries a drawing can store only single, double
 and triple bonds. Save a Studio file to retain other types across cells.
-Local Preview uses approximate harmonic springs. Aromatic and partial
-bonds have target lengths between single and double bonds. Quadruple
-bonds use a shorter, stiffer spring than triple bonds.
+Local Preview uses approximate harmonic springs. By default, aromatic and
+partial bonds have target lengths between single and double bonds, and
+quadruple bonds use a shorter, stiffer spring than triple bonds. Some
+element pairs use fixed target lengths regardless of order. For example,
+Pt–Pt always uses a 2.775 Å target and the same spring stiffness.
 
 Studio’s **Import** reads XYZ files up to 128 MiB. It checks the entire
 trajectory before replacing the working structure. A trajectory can have
@@ -235,7 +250,7 @@ the isotopes. Studio uses the labelled masses for density and the
 molecular center of mass. The point group is an
 estimate for the working structure. Symmetry detection and **Symmetrize**
 distinguish isotopes of the same element. For recognized threefold,
-fivefold and sixfold molecular axes, **Symmetrize** averages the matching
+fourfold, fivefold and sixfold molecular axes, **Symmetrize** averages the matching
 sites around the axis. It leaves frozen atoms in place, so the resulting
 geometry may retain less symmetry than the initial estimate.
 
