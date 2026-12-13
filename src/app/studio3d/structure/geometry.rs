@@ -347,7 +347,12 @@ impl Structure {
                 if len3(sub3(rotated, cell.minimum_image([0.; 3], rotated))) > 1e-6 {
                     return false;
                 }
-                let Some(centers) = structure.rotation_pivots(anchor, sub3(atom.xyz, relative))
+                // Only unwrap the moving side of the cut. A finite adsorbate
+                // may be bonded to an extended surface on the fixed side.
+                let moving: std::collections::HashSet<_> = indices.iter().copied().collect();
+                let Some(centers) =
+                    structure
+                        .rotation_pivots(anchor, sub3(atom.xyz, relative), |i| moving.contains(&i))
                 else {
                     return false;
                 };
@@ -375,11 +380,17 @@ impl Structure {
     /// Use the pivot in the anchor's image, translated along its bonded
     /// component. This is equivalent to unwrapping, rotating and restoring
     /// the original offsets, including for branches longer than half a cell.
-    fn rotation_pivots(&self, anchor: usize, pivot_xyz: [f64; 3]) -> Option<Vec<[f64; 3]>> {
+    fn rotation_pivots(
+        &self,
+        anchor: usize,
+        pivot_xyz: [f64; 3],
+        include: impl Fn(usize) -> bool,
+    ) -> Option<Vec<[f64; 3]>> {
         let mut pivots = vec![pivot_xyz; self.atoms.len()];
         if let Some(cell) = self.cell {
             let links = self
                 .bonded_images()
+                .filter(|(bond, _)| include(bond.a) && include(bond.b))
                 .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
             for component in reshiki::materials3d::periodic_components(self.atoms.len(), links) {
                 let Some(&(_, origin)) = component.sites.iter().find(|(i, _)| *i == anchor) else {
@@ -491,7 +502,7 @@ impl Structure {
             .xyz;
         self.store_periodic_bonds();
         let pivots = self
-            .rotation_pivots(center_idx, center)
+            .rotation_pivots(center_idx, center, |_| true)
             .ok_or("Inversion requires a finite molecule")?;
         let graph = self.adjacency();
         let mut branches = Vec::new();

@@ -64,6 +64,21 @@ fn periodic_bond_edits_move_atoms_and_groups_along_the_measured_image() {
 }
 
 #[test]
+fn surface_angle_moves_only_the_adsorbate_end() {
+    use CoordMoveMode::{Atom, Fixed, Group};
+
+    let slab = Structure::preset(Preset::Pt111Slab);
+    let co = slab.measure_distance(12, 13).unwrap();
+    for mode in [Atom, Group] {
+        let mut edited = slab.clone();
+        assert!(edited.set_bond_angle_deg_with_modes(8, 12, 13, 135., Fixed, mode));
+        assert!((edited.measure_angle_deg(8, 12, 13).unwrap() - 135.).abs() < 1e-8);
+        assert!((edited.measure_distance(12, 13).unwrap() - co).abs() < 1e-8);
+        assert_eq!(edited.atoms[..13], slab.atoms[..13]);
+    }
+}
+
+#[test]
 fn periodic_angles_and_dihedrals_rotate_the_whole_wrapped_branch() {
     use super::super::structure::{add3, len3, sub3};
     use CoordMoveMode::{Fixed, Group};
