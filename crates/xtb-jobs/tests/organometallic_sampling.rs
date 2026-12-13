@@ -16,6 +16,9 @@ use reshiki_xtb_worker::{
 };
 use std::{env, f64::consts::TAU, fmt::Write, path::PathBuf, time::Instant};
 
+#[path = "organometallic_sampling/diruthenium.rs"]
+mod diruthenium;
+
 struct Complex {
     name: &'static str,
     xyz: String,
@@ -122,6 +125,8 @@ fn complexes() -> Vec<Complex> {
     for (name, metal, n, radius, height) in [
         ("CpMn(CO)3", "Mn", 5, 1.21, 1.77),
         ("(C6H6)Cr(CO)3", "Cr", 6, 1.40, 1.72),
+        ("[CpFe(CO)ClBr]-", "Fe", 5, 1.21, 1.72),
+        ("(C6H6)Ru(CO)ClBr", "Ru", 6, 1.40, 1.72),
     ] {
         let mut atoms = vec![(metal, V::ZERO)];
         for i in 0..n {
@@ -129,13 +134,19 @@ fn complexes() -> Vec<Complex> {
             atoms.push(("C", height * z + radius * axis));
             atoms.push(("H", height * z + (radius + 1.08) * axis));
         }
-        carbonyls(
-            &mut atoms,
-            V::ZERO,
-            1.85,
-            &equatorial.map(|a| (a - 0.75 * z).normalize()),
-        );
-        cases.push(Complex::new(name, atoms, 0));
+        let legs = equatorial.map(|a| (a - 0.75 * z).normalize());
+        if matches!(metal, "Fe" | "Ru") {
+            carbonyls(&mut atoms, V::ZERO, 1.85, &[legs[0]]);
+            atoms.push(("Cl", 2.35 * legs[1]));
+            atoms.push(("Br", 2.48 * legs[2]));
+        } else {
+            carbonyls(&mut atoms, V::ZERO, 1.85, &legs);
+        }
+        cases.push(Complex::new(
+            name,
+            atoms,
+            if metal == "Fe" { -1 } else { 0 },
+        ));
     }
     let ferrocene = include_str!("../../../tests/fixtures/xtb/ferrocene.xyz");
     for (name, charge, uhf) in [("ferrocene", 0, 0), ("ferrocenium", 1, 1)] {
@@ -213,6 +224,7 @@ fn complexes() -> Vec<Complex> {
         charge: 0,
         uhf: 0,
     });
+    cases.extend(diruthenium::variants());
     cases
 }
 
@@ -272,6 +284,28 @@ fn metal_xyz_models_keep_the_complete_complex() {
         )
         .unwrap_or_else(|e| panic!("{}: {e:?}", case.name));
         assert!(sampler.accepts(&seed.positions_angstrom), "{}", case.name);
+        if case.name.contains("(CO)ClBr") {
+            // The CO leg is in the xz plane. Reflect only the two halides,
+            // preserving the arene, atom order and each metal–ligand distance.
+            let mut other = seed.clone();
+            other.charge = case.charge;
+            for p in other.positions_angstrom.iter_mut().rev().take(2) {
+                p[1] = -p[1];
+            }
+            inspect(&seed, &other).unwrap();
+            assert!(
+                !sampler.accepts(&other.positions_angstrom),
+                "{} inverted",
+                case.name
+            );
+            // A rotation of the cap about its normal must remain accessible.
+            let mut rotated = seed.positions_angstrom.clone();
+            let end = rotated.len() - 4;
+            for p in &mut rotated[1..end] {
+                *p = [-p[1], p[0], p[2]];
+            }
+            assert!(sampler.accepts(&rotated), "{} cap rotation", case.name);
+        }
         if case.name == "cis-Rh" {
             // The swap keeps all metal–donor distances and every attached CO.
             let trans = cases.iter().find(|case| case.name == "trans-Rh").unwrap();
@@ -279,6 +313,15 @@ fn metal_xyz_models_keep_the_complete_complex() {
             other.charge = trans.charge;
             inspect(&seed, &other).unwrap();
             assert!(!sampler.accepts(&other.positions_angstrom));
+        }
+        if case.name.ends_with("Ru2H4") {
+            let mut lost_bridge = seed.positions_angstrom.clone();
+            lost_bridge.last_mut().unwrap()[2] += 1.3;
+            assert!(
+                !sampler.accepts(&lost_bridge),
+                "{} lost a bridge",
+                case.name
+            );
         }
         if case.name == "Cp*2Ru2H4" {
             let two_bridges = qc_input::parse_xyz(include_str!(
@@ -354,7 +397,11 @@ fn organometallic_metadynamics() {
                     model_id: "orbmol-v2-fp16".into(),
                     model_name: "OrbMol-v2".into(),
                     weights_sha256: None,
-                    device: MlipDevice::Cpu,
+                    device: if env::var_os("RESHIKI_SEARCH_GPU").is_some() {
+                        MlipDevice::Gpu
+                    } else {
+                        MlipDevice::Cpu
+                    },
                     low_memory: false,
                     electronic_properties: None,
                 }),
@@ -363,12 +410,14 @@ fn organometallic_metadynamics() {
         let name = case.name;
         let seconds = started.elapsed().as_secs_f64();
         match found {
-            // GFN2 relaxes this particular four-bridge seed to the two-bridge isomer.
-            // A contact-preserving result is also valid if the minimum changes.
+            // GFN2 can change coordination during relaxation of the four-bridge
+            // diruthenium seeds. A rejected seed is safer than ranking a new isomer.
             Err(RequestError::Calculation(err))
                 if method == XtbMethod::Gfn2Xtb
-                    && name == "Cp*2Ru2H4"
-                    && err.to_string().contains("coordination") =>
+                    && name.ends_with("Ru2H4")
+                    && err.to_string().contains(
+                        "Initial relaxation changed connectivity, coordination or stereochemistry",
+                    ) =>
             {
                 excluded += 1;
                 eprintln!("{name} {seconds:.2}s excluded: {err}");
@@ -402,6 +451,9 @@ fn organometallic_metadynamics() {
                 assert!(spread <= 15.0);
                 for i in 0..path.steps() {
                     let frame = path.frame(i).unwrap();
+                    if frame.numbers.starts_with(&[44, 44]) {
+                        diruthenium::distances(&frame);
+                    }
                     if frame.numbers[0] == 45 {
                         // The two chloride ligands must remain cis or trans as supplied.
                         let positions = &frame.positions_angstrom;

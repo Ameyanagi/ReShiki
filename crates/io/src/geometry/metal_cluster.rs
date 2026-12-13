@@ -1,4 +1,4 @@
-//! Topology-based starts for fixed η5 Cp/Cp* diruthenium hydride drawings.
+//! Topology-based starts for fixed η5 cyclopentadienyl diruthenium drawings.
 //! These metric templates are starting guesses for a quantum refinement;
 //! no ordinary valence model or UFF haptic parameters are asserted.
 use super::Error;
@@ -12,18 +12,9 @@ use std::f64::consts::TAU;
 
 type V = [f64; 3];
 
-struct Substituent {
-    carbon: u64,
-    methyl: Option<u64>,
-    hydrogens: Vec<u64>,
-    folded: usize,
-}
-
-struct Ligand {
-    anchor: u64,
-    ring: Vec<u64>,
-    substituents: Vec<Substituent>,
-}
+mod bridged;
+mod ligand;
+use ligand::{Ligand, ligands, place_ligand};
 
 struct Cluster {
     metals: [u64; 2],
@@ -31,9 +22,11 @@ struct Cluster {
     bridges: Vec<u64>,
 }
 
-/// Build an approximate physical starting model for a fixed η5 Cp/Cp* Ru₂
-/// core with two to four explicitly drawn bridging hydrides. Each ring may
-/// be Cp or Cp*, with folded or explicit ligand hydrogens. The ring-centre
+/// Build an approximate physical starting model for a fixed η5 cyclopentadienyl Ru₂
+/// core with two to four bridging hydrides, two or three bridging chlorides,
+/// or two methyl-substituted carbon bridges and an optional hydride. Each ring may
+/// carry methyl and tert-butyl groups at arbitrary positions, with folded
+/// or explicit ligand hydrogens. The ring-centre
 /// anchors remain source links and never become physical calculation atoms.
 ///
 /// Retained depth guides the orientation and ligand/hydride phases. Flat
@@ -52,8 +45,28 @@ pub fn starting_model(source: &Document, selection: &[u64]) -> Result<Option<Mod
     }
     source.validate().map_err(Error::Invalid)?;
     let selected = super::component(source, selection)?;
-    let Some(cluster) = recognize(source, &selected) else {
+    let doc = source;
+    if doc.generic.links.iter().any(|l| selected.contains(&l.atom))
+        || doc
+            .generic
+            .repeats
+            .iter()
+            .any(|r| r.members.iter().any(|id| selected.contains(id)))
+        || doc.atoms.iter().any(|a| {
+            (!a.centroid.is_empty()
+                && a.attachment != Some(Kind::MultiCenter)
+                && a.centroid.iter().any(|id| selected.contains(id)))
+                || selected.contains(&a.id)
+                    && (a.stereo.is_some()
+                        || a.stereo_group.is_some()
+                        || a.radical_electrons != 0
+                        || a.display.variable.is_some())
+        })
+    {
         return Ok(None);
+    }
+    let Some(cluster) = recognize(source, &selected) else {
+        return bridged::start(source, &selected);
     };
     let units = f64::from(source.drawing_style.molecular_units_per_angstrom());
     let hint = |id| {
@@ -83,64 +96,7 @@ pub fn starting_model(source: &Document, selection: &[u64]) -> Result<Option<Mod
     let mut folded = Vec::new();
     for (ligand, sign) in cluster.ligands.iter().zip([-1., 1.]) {
         let center = scale(axis, sign * (metal_half + 1.80));
-        let hints: Vec<_> = ligand
-            .ring
-            .iter()
-            .enumerate()
-            .filter_map(|(i, id)| Some((sub(hint(*id)?, hint(ligand.anchor)?), i)))
-            .collect();
-        let (u, v, _) = fit_circle(axis, &hints, 5);
-        for (i, substituent) in ligand.substituents.iter().enumerate() {
-            let angle = TAU * i as f64 / 5.;
-            let radial = add(scale(u, angle.cos()), scale(v, angle.sin()));
-            let carbon = add(center, scale(radial, 1.20));
-            positions.insert(substituent.carbon, carbon);
-            let parent = substituent.methyl.unwrap_or(substituent.carbon);
-            let parent_position = if let Some(methyl) = substituent.methyl {
-                let position = add(carbon, scale(radial, 1.49));
-                positions.insert(methyl, position);
-                position
-            } else {
-                carbon
-            };
-            let methyl = substituent.methyl.is_some();
-            let count = if methyl { 3 } else { 1 };
-            let h_hints: Vec<_> = substituent
-                .hydrogens
-                .iter()
-                .enumerate()
-                .filter_map(|(i, id)| Some((sub(hint(*id)?, hint(parent)?), i)))
-                .collect();
-            let (hu, hv, _) = fit_circle(radial, &h_hints, count);
-            let hydrogens = (0..count).map(|i| {
-                let direction = if methyl {
-                    let angle = TAU * i as f64 / 3.;
-                    add(
-                        scale(radial, 1. / 3.),
-                        scale(
-                            add(scale(hu, angle.cos()), scale(hv, angle.sin())),
-                            (8_f64 / 9.).sqrt(),
-                        ),
-                    )
-                } else {
-                    radial
-                };
-                add(
-                    parent_position,
-                    scale(direction, if methyl { 1.09 } else { 1.08 }),
-                )
-            });
-            for (i, position) in hydrogens.enumerate() {
-                if let Some(id) = substituent.hydrogens.get(i) {
-                    positions.insert(*id, position);
-                } else if i < substituent.hydrogens.len() + substituent.folded {
-                    folded.push(Hydrogen {
-                        parent,
-                        xyz: position.map(|x| x as f32),
-                    });
-                }
-            }
-        }
+        place_ligand(ligand, center, axis, hint, &mut positions, &mut folded);
     }
     let bridge_hints: Vec<_> = cluster
         .bridges
@@ -174,6 +130,22 @@ pub fn starting_model(source: &Document, selection: &[u64]) -> Result<Option<Mod
             ),
         );
     }
+    finish(
+        source,
+        &selected,
+        positions,
+        folded,
+        "Approximate η5 cyclopentadienyl diruthenium hydride starting geometry",
+    )
+}
+
+fn finish(
+    source: &Document,
+    selected: &HashSet<u64>,
+    positions: HashMap<u64, V>,
+    folded: Vec<Hydrogen>,
+    note: &str,
+) -> Result<Option<Model3d>, Error> {
     let atoms = source
         .atoms
         .iter()
@@ -196,32 +168,11 @@ pub fn starting_model(source: &Document, selection: &[u64]) -> Result<Option<Mod
     model.seed = super::DEFAULT_SEED;
     model.coordination_guess = true;
     model.rotation = [1., 0., 0., 0.];
-    model
-        .notes
-        .push("Approximate η5 Cp/Cp* diruthenium hydride starting geometry".into());
+    model.notes.push(note.into());
     Ok(Some(model))
 }
 
 fn recognize(doc: &Document, selected: &HashSet<u64>) -> Option<Cluster> {
-    if doc.generic.links.iter().any(|l| selected.contains(&l.atom))
-        || doc
-            .generic
-            .repeats
-            .iter()
-            .any(|r| r.members.iter().any(|id| selected.contains(id)))
-        || doc.atoms.iter().any(|a| {
-            (!a.centroid.is_empty()
-                && a.attachment != Some(Kind::MultiCenter)
-                && a.centroid.iter().any(|id| selected.contains(id)))
-                || selected.contains(&a.id)
-                    && (a.stereo.is_some()
-                        || a.stereo_group.is_some()
-                        || a.radical_electrons != 0
-                        || a.display.variable.is_some())
-        })
-    {
-        return None;
-    }
     let topology = crate::models3d::coordination_topology(doc, selected.clone())?;
     if topology.metals.iter().any(|id| {
         doc.atom(*id)
@@ -241,60 +192,9 @@ fn recognize(doc: &Document, selected: &HashSet<u64>) -> Option<Cluster> {
     {
         return None;
     }
-    let mut ligands = Vec::new();
-    for face in topology.ligands {
-        if doc.atom(face.anchor)?.charge != 0 {
-            return None;
-        }
-        let mut substituents = Vec::new();
-        for &carbon in &face.ring {
-            let methyl = face.methyls.iter().copied().find(|id| {
-                doc.bonds
-                    .iter()
-                    .any(|b| (b.a == carbon && b.b == *id) || (b.b == carbon && b.a == *id))
-            });
-            if methyl.is_some() && doc.atom(carbon)?.explicit_h != 0 {
-                return None;
-            }
-            let parent = methyl.unwrap_or(carbon);
-            let hydrogens: Vec<_> = face
-                .hydrogens
-                .iter()
-                .filter_map(|&(id, p)| (p == parent).then_some(id))
-                .collect();
-            let atom = doc.atom(parent)?;
-            if hydrogens
-                .iter()
-                .any(|id| doc.atom(*id).is_none_or(|a| a.charge != 0))
-                || methyl.is_some() && atom.charge != 0
-            {
-                return None;
-            }
-            let expected: usize = if methyl.is_some() { 3 } else { 1 };
-            let folded = if atom.explicit_h == 0 && !atom.no_implicit {
-                expected.checked_sub(hydrogens.len())?
-            } else {
-                usize::try_from(atom.explicit_h).ok()?
-            };
-            if hydrogens.len() + folded != expected {
-                return None;
-            }
-            substituents.push(Substituent {
-                carbon,
-                methyl,
-                hydrogens,
-                folded,
-            });
-        }
-        ligands.push(Ligand {
-            anchor: face.anchor,
-            ring: face.ring,
-            substituents,
-        });
-    }
     Some(Cluster {
         metals: topology.metals,
-        ligands: ligands.try_into().ok()?,
+        ligands: ligands(doc, topology.ligands)?,
         bridges: topology.bridges,
     })
 }

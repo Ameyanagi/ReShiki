@@ -284,3 +284,238 @@ fn unsupported_attachments_compositions_and_hydrogen_counts_do_not_get_a_templat
         assert!(starting_model(&doc, &[1]).unwrap().is_none());
     }
 }
+
+// Draw every atom on the page from scratch. H, M and T label ring sites
+// carrying hydrogen, methyl and tert-butyl groups respectively.
+fn substituted_pair(patterns: [&str; 2]) -> Document {
+    let mut doc = Document::default();
+    let metals = [
+        doc.add_atom("Ru", Point::new(-48., 0.)),
+        doc.add_atom("Ru", Point::new(48., 0.)),
+    ];
+    for ((metal, x), pattern) in metals.into_iter().zip([-180., 180.]).zip(patterns) {
+        let anchor = doc.add_atom("C", Point::new(x, 0.));
+        doc.add_bond(anchor, metal, 1, "plain");
+        doc = crate::ligands::replace(&doc, anchor, "Cp").unwrap();
+        doc.abbreviations.clear();
+        let ring = doc.atom(anchor).unwrap().centroid.clone();
+        for (id, group) in ring.into_iter().zip(pattern.chars()) {
+            if group == 'H' {
+                continue;
+            }
+            let c = doc.atom_mut(id).unwrap();
+            c.explicit_h = 0;
+            c.label_h = 0;
+            let pos = Point::new(x + 2. * (c.position.x - x), 2. * c.position.y);
+            let root = doc.add_atom("C", pos);
+            doc.add_bond(id, root, 1, "plain");
+            if group == 'T' {
+                for i in 0..3 {
+                    let a = std::f32::consts::TAU * i as f32 / 3.;
+                    let methyl = doc.add_atom("C", pos.offset(32. * a.cos(), 32. * a.sin()));
+                    doc.add_bond(root, methyl, 1, "plain");
+                }
+            }
+        }
+    }
+    for y in [-75., -25., 25., 75.] {
+        let h = doc.add_atom("H", Point::new(0., y));
+        for metal in metals {
+            doc.add_bond(metal, h, 1, "plain");
+        }
+    }
+    doc
+}
+
+#[test]
+fn flat_tert_butyl_cp_mixes_seed_separated_ligands_and_retain_the_hydride_core() {
+    for (patterns, carbons, folded) in [
+        (["TTHTH", "TTHTH"], 34, 58),
+        (["MMMMM", "TTHTH"], 27, 44),
+        (["THTHT", "HHHHH"], 22, 34),
+        (["HHTHT", "THHMH"], 23, 36),
+    ] {
+        let mut doc = substituted_pair(patterns);
+        assert!(doc.atoms.iter().all(|a| a.depth == 0.));
+        let model = starting_model(&doc, &[]).unwrap().unwrap();
+        assert_eq!(model.atoms.len(), carbons + 6);
+        assert_eq!(model.hydrogens.len(), folded);
+        assert_eq!(model.linked_atoms.len(), doc.atoms.len());
+        assert!(!model.is_stale(&doc));
+        let xyz = coordinates(&model);
+        close(distance(xyz[&1], xyz[&2]), 2.45);
+        for a in doc.atoms.iter().filter(|a| a.element == "H") {
+            for metal in [1, 2] {
+                close(distance(xyz[&a.id], xyz[&metal]), 1.76);
+            }
+        }
+        let hs: Vec<_> = model
+            .hydrogens
+            .iter()
+            .map(|h| h.xyz.map(f64::from))
+            .collect();
+        for (i, &p) in hs.iter().enumerate() {
+            for &q in &hs[..i] {
+                assert!(
+                    distance(p, q) > 1.5,
+                    "{patterns:?} short H–H {}",
+                    distance(p, q)
+                );
+            }
+        }
+        for b in &doc.bonds {
+            if let (Some(&p), Some(&q)) = (xyz.get(&b.a), xyz.get(&b.b)) {
+                assert!((1.4..1.8).contains(&distance(p, q)));
+            }
+        }
+        doc.models.push(model);
+        crate::models3d::require_version(&mut doc);
+        doc.validate().unwrap();
+    }
+}
+
+#[test]
+fn tert_butyl_hydrogens_can_be_partly_explicit_and_bad_roots_are_rejected() {
+    let mut doc = substituted_pair(["TTHTH", "MMMMM"]);
+    let ids = doc.atoms.iter().map(|a| a.id).collect();
+    let face = &crate::models3d::coordination_topology(&doc, ids)
+        .unwrap()
+        .ligands[0];
+    let (root, [parent, ..]) = face.tert_butyls[0];
+    let h = doc.add_atom("H", Point::new(0., 150.));
+    doc.add_bond(parent, h, 1, "plain");
+    doc.atom_mut(h).unwrap().isotope = 2;
+    let model = starting_model(&doc, &[h]).unwrap().unwrap();
+    assert_eq!(model.hydrogens.len(), 43);
+    let xyz = coordinates(&model);
+    close(distance(xyz[&parent], xyz[&h]), 1.09);
+    assert!(!model.is_stale(&doc));
+    doc.atom_mut(root).unwrap().explicit_h = 1;
+    assert!(starting_model(&doc, &[]).unwrap().is_none());
+    doc.atom_mut(root).unwrap().explicit_h = 0;
+    doc.atom_mut(parent).unwrap().explicit_h = 3;
+    assert!(starting_model(&doc, &[]).unwrap().is_none());
+}
+
+#[test]
+fn face_only_recognition_requires_the_extra_core_to_have_been_removed() {
+    let mut doc = substituted_pair(["TTHTH", "MMMMM"]);
+    let ids = |doc: &Document| doc.atoms.iter().map(|a| a.id).collect();
+    assert!(crate::models3d::coordination_faces(&doc, ids(&doc)).is_none());
+    doc.atoms.retain(|a| a.element != "H");
+    let kept: HashSet<_> = ids(&doc);
+    doc.bonds
+        .retain(|b| kept.contains(&b.a) && kept.contains(&b.b));
+    assert!(crate::models3d::coordination_topology(&doc, kept.clone()).is_none());
+    let topology = crate::models3d::coordination_faces(&doc, kept).unwrap();
+    assert_eq!(topology.ligands[0].tert_butyls.len(), 3);
+    assert_eq!(topology.ligands[1].methyls.len(), 5);
+}
+
+#[test]
+fn substituted_faces_do_not_collapse_onto_the_carbon_or_chloride_bridges() {
+    for (chloride, count, total) in [
+        (true, 2, 96),
+        (true, 3, 97),
+        (false, 2, 104),
+        (false, 3, 106),
+    ] {
+        let mut doc = substituted_pair(["TTHTH"; 2]);
+        let hs: Vec<_> = doc
+            .atoms
+            .iter()
+            .filter(|a| a.element == "H")
+            .map(|a| a.id)
+            .collect();
+        doc.atoms.retain(|a| !hs[count..].contains(&a.id));
+        doc.bonds
+            .retain(|b| !hs[count..].contains(&b.a) && !hs[count..].contains(&b.b));
+        for (i, &id) in hs[..count].iter().enumerate() {
+            if !chloride && i == 2 {
+                continue;
+            }
+            let a = doc.atom_mut(id).unwrap();
+            a.element = if chloride { "Cl" } else { "C" }.into();
+            a.no_implicit = true;
+            if !chloride {
+                a.explicit_h = if i == 1 && count == 3 { 1 } else { 0 };
+                let methyl = doc.add_atom("C", Point::new(0., 140. - 280. * i as f32));
+                doc.add_bond(id, methyl, 1, "plain");
+            }
+        }
+        let model = starting_model(&doc, &[]).unwrap().unwrap();
+        assert_eq!(model.atoms.len() + model.hydrogens.len(), total);
+        let coords = coordinates(&model);
+        for &bridge in &hs[..count] {
+            close(
+                distance(coords[&1], coords[&bridge]),
+                distance(coords[&2], coords[&bridge]),
+            );
+        }
+        let xyz = model.frame_positions();
+        for (i, p) in xyz.iter().enumerate() {
+            for q in &xyz[..i] {
+                assert!(
+                    distance(p.map(f64::from), q.map(f64::from)) > 1.,
+                    "collapsed pair {p:?} {q:?}"
+                );
+            }
+        }
+        doc.models.push(model);
+        crate::models3d::require_version(&mut doc);
+        doc.validate().unwrap();
+    }
+}
+
+#[test]
+fn terminal_chlorides_point_away_from_the_opposite_metal_and_its_ligands() {
+    for (bridge, count, per_metal) in [("Cl", 2, 1), ("O", 1, 2), ("O", 1, 1)] {
+        let mut doc = substituted_pair(["TTHTH"; 2]);
+        let hs: Vec<_> = doc
+            .atoms
+            .iter()
+            .filter(|a| a.element == "H")
+            .map(|a| a.id)
+            .collect();
+        doc.atoms.retain(|a| !hs[count..].contains(&a.id));
+        doc.bonds
+            .retain(|b| !hs[count..].contains(&b.a) && !hs[count..].contains(&b.b));
+        for id in &hs[..count] {
+            let a = doc.atom_mut(*id).unwrap();
+            a.element = bridge.into();
+            a.no_implicit = true;
+        }
+        let mut terminals = Vec::new();
+        for metal in [1, 2] {
+            for i in 0..per_metal {
+                let id = doc.add_atom(
+                    "Cl",
+                    Point::new(120. * metal as f32, 180. - 360. * i as f32),
+                );
+                doc.add_bond(metal, id, 1, "plain");
+                terminals.push((metal, id));
+            }
+        }
+        let model = starting_model(&doc, &[]).unwrap().unwrap();
+        let xyz = coordinates(&model);
+        for id in &hs[..count] {
+            for m in [1, 2] {
+                close(
+                    distance(xyz[id], xyz[&m]),
+                    if bridge == "Cl" { 2.45 } else { 1.85 },
+                );
+            }
+        }
+        for &(metal, id) in &terminals {
+            close(distance(xyz[&id], xyz[&metal]), 2.38);
+            for &(other, j) in &terminals {
+                if metal != other {
+                    assert!(distance(xyz[&id], xyz[&j]) > distance(xyz[&1], xyz[&2]));
+                }
+            }
+        }
+        doc.models.push(model);
+        crate::models3d::require_version(&mut doc);
+        doc.validate().unwrap();
+    }
+}

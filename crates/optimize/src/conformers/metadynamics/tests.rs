@@ -125,11 +125,9 @@ fn a_disconnected_counterion_may_move_without_leaving_the_complex() {
     assert!(!search.accepts(&model));
 }
 
-#[test]
-fn diruthenium_model_retains_both_contacts_of_each_bridging_hydride() {
+fn diruthenium() -> (Vec<u8>, Vec<Vector>) {
     let xyz = include_str!("../../../../../tests/fixtures/xtb/diruthenium_tetrahydride_gxtb.xyz");
-    let (numbers, mut model): (Vec<_>, Vec<Vector>) = xyz
-        .lines()
+    xyz.lines()
         .skip(2)
         .map(|line| {
             let mut fields = line.split_whitespace();
@@ -141,7 +139,12 @@ fn diruthenium_model_retains_both_contacts_of_each_bridging_hydride() {
             };
             (number, from_fn(|_| fields.next().unwrap().parse().unwrap()))
         })
-        .unzip();
+        .unzip()
+}
+
+#[test]
+fn diruthenium_model_retains_both_contacts_of_each_bridging_hydride() {
+    let (numbers, mut model) = diruthenium();
     let search = Metadynamics::new(&numbers, &[], &model).unwrap();
     assert!(search.accepts(&model));
     let h = model.len() - 1;
@@ -153,12 +156,13 @@ fn diruthenium_model_retains_both_contacts_of_each_bridging_hydride() {
 
 // Pair springs are invariant to rigid motion and exactly at equilibrium at the
 // input, making a convenient reference independent of a particular worker.
-struct Springs {
+struct Springs<'a> {
+    reference: &'a [Vector],
     calls: usize,
     cancel_at: Option<usize>,
 }
 
-impl Potential for Springs {
+impl Potential for Springs<'_> {
     fn evaluate(&mut self, x: &[f64], gradient: &mut [f64], _: Accuracy) -> Result<f64, EvalError> {
         self.calls += 1;
         if Some(self.calls) == self.cancel_at {
@@ -168,11 +172,12 @@ impl Potential for Springs {
         let x = x.as_chunks::<3>().0;
         let gradient = gradient.as_chunks_mut::<3>().0;
         let mut energy = 0.;
-        for i in 0..4 {
-            for j in i + 1..4 {
+        for i in 0..x.len() {
+            for j in i + 1..x.len() {
                 let delta = subtract(x[i], x[j]);
                 let r = length(delta);
-                let dr = r - length(subtract(CHAIN[i], CHAIN[j])) / ANGSTROM_PER_BOHR;
+                let dr =
+                    r - length(subtract(self.reference[i], self.reference[j])) / ANGSTROM_PER_BOHR;
                 energy += 0.05 * dr * dr;
                 for (k, d) in delta.into_iter().enumerate() {
                     let force = 0.1 * dr * d / r;
@@ -190,6 +195,7 @@ fn dynamics_is_reproducible_and_uses_the_potential_for_every_step() {
     let search = Metadynamics::new(&[6; 4], &BONDS, &CHAIN).unwrap();
     let sample = |seed| {
         let mut p = Springs {
+            reference: &CHAIN,
             calls: 0,
             cancel_at: None,
         };
@@ -207,6 +213,7 @@ fn dynamics_is_reproducible_and_uses_the_potential_for_every_step() {
     assert_eq!(pool, sample(42));
     assert_ne!(pool[1], sample(43)[1]);
     let mut p = Springs {
+        reference: &CHAIN,
         calls: 0,
         cancel_at: Some(4),
     };
@@ -244,4 +251,133 @@ fn five_coordinate_hydride_keeps_its_site_even_at_equal_bond_lengths() {
         model[3] = [0., 0., 1.8];
         assert!(!search.accepts(&model));
     }
+}
+
+#[test]
+fn long_trajectory_rolls_the_bias_without_extra_potential_calls() {
+    let search = Metadynamics::new(&[6; 4], &BONDS, &CHAIN).unwrap();
+    let mut p = Springs {
+        reference: &CHAIN,
+        calls: 0,
+        cancel_at: None,
+    };
+    let pool = search.sample(&mut p, &[12.; 4], 43, 42, |_| {}).unwrap();
+    assert_eq!(p.calls, 1 + 28 * 40);
+    assert!(pool.len() > 24 + 14);
+    assert!(pool.iter().all(|x| search.accepts(x)));
+}
+
+#[test]
+fn torsion_budget_covers_each_flexible_ligand_axis_before_repeating() {
+    // Heavy-atom model of a linear Ag(I) complex with one hexylamine ligand.
+    let mut model = vec![[-3.58, 2.22, 0.], [-1.79, 1.11, 0.]];
+    model.extend((0..7).map(|i| [1.28 * f64::from(i), 0.82 * f64::from(i % 2), 0.]));
+    let bonds: Vec<_> = (0..8).map(|i| (i, i + 1, 1)).collect();
+    let search = Metadynamics::new(&[7, 47, 7, 6, 6, 6, 6, 6, 6], &bonds, &model).unwrap();
+    assert_eq!(search.screen.rotors.len(), 5);
+    for seed in 0..16 {
+        let mut p = Springs {
+            reference: &model,
+            calls: 0,
+            cancel_at: None,
+        };
+        let pool = search
+            .sample(
+                &mut p,
+                &[14., 108., 14., 12., 12., 12., 12., 12., 12.],
+                16,
+                seed,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(p.calls, 1 + 10 * 40);
+        assert_eq!(pool.len(), 16);
+        // The fixed end identifies the parent. The first atom displaced
+        // beyond each axis distinguishes its rotation from the other four.
+        let (parents, children) = pool.split_at(11);
+        let mut moved = children
+            .iter()
+            .map(|child| {
+                let parent = parents.iter().find(|x| x[0] == child[0]).unwrap();
+                parent
+                    .iter()
+                    .zip(child)
+                    .position(|(&a, &b)| length(subtract(a, b)) > 1e-6)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        moved.sort_unstable();
+        assert_eq!(moved, [4, 5, 6, 7, 8], "seed {seed}");
+    }
+}
+
+#[test]
+fn substituted_cp_turns_as_one_face_or_only_at_the_ethyl_arm() {
+    let (mut numbers, mut model) = diruthenium();
+    // Present all five Ru–C, ring and Cp–methyl bonds as possible single
+    // bonds. Ring edges, metal contacts and hydrogen-only ends cannot turn.
+    let mut bonds = Vec::new();
+    for i in 0..5 {
+        bonds.extend([
+            (0, 2 + i, 1),
+            (2 + i, 2 + (i + 1) % 5, 1),
+            (2 + i, 7 + i, 1),
+        ]);
+    }
+    let methyl = Metadynamics::new(&numbers, &bonds, &model).unwrap();
+    assert!(methyl.screen.rotors.is_empty());
+
+    // Replace one terminal H with a united-atom methyl group.
+    numbers[14] = 6;
+    let arm = subtract(model[14], model[7]);
+    model[14] = from_fn(|i| model[7][i] + 1.53 * arm[i] / length(arm));
+    bonds.push((7, 14, 1));
+    let ethyl = Metadynamics::new(&numbers, &bonds, &model).unwrap();
+    assert_eq!(ethyl.screen.rotors.len(), 2);
+    // With just three starts, retain a dynamics step and give the
+    // collective move priority over the pendant single bond.
+    let mut springs = Springs {
+        reference: &model,
+        calls: 0,
+        cancel_at: None,
+    };
+    let trials = ethyl
+        .sample(&mut springs, &vec![100.; model.len()], 3, 42, |_| {})
+        .unwrap();
+    assert_eq!(springs.calls, 41);
+    assert!(
+        trials
+            .iter()
+            .any(|trial| length(subtract(trial[2], model[2])) > 1.)
+    );
+    let mut face = model.clone();
+    ethyl.screen.rotors[0].cross(&mut face, &model, &mut Random(3));
+    assert!(ethyl.accepts(&face));
+    assert_eq!(face[..2], model[..2]);
+    assert_eq!(face[27..], model[27..]);
+    assert!(length(subtract(face[2], model[2])) > 1.);
+    for i in 2..27 {
+        for j in 2..i {
+            assert!(
+                (length(subtract(face[i], face[j])) - length(subtract(model[i], model[j]))).abs()
+                    < 1e-10
+            );
+        }
+    }
+    // An extra contact to the other metal tethers the face.
+    let mut tethered = bonds.clone();
+    tethered.push((14, 1, 1));
+    assert!(
+        Metadynamics::new(&numbers, &tethered, &model)
+            .unwrap()
+            .screen
+            .rotors
+            .is_empty()
+    );
+    let mut child = model.clone();
+    ethyl.screen.rotors[1].cross(&mut child, &model, &mut Random(3));
+    assert!(ethyl.accepts(&child));
+    assert!(length(subtract(child[14], model[14])) > 2.);
+    assert_eq!(child[..7], model[..7]);
+    assert_eq!(child[15..], model[15..]);
 }

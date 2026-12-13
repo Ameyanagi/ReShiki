@@ -64,6 +64,25 @@ impl Screen {
         };
         let mut opposite = vec![];
         for (i, adjacent) in graph.iter().enumerate() {
+            // In an η⁵/η⁶ piano stool the cap carbons each touch two other
+            // donors, whereas the three legs are independent. Exchanging two
+            // legs preserves distances to the metal but inverts its configuration.
+            if metal(i) && matches!(adjacent.len(), 8 | 9) {
+                let mut legs = Vec::new();
+                let stool = adjacent.iter().all(|&j| {
+                    match graph[j].iter().filter(|k| adjacent.contains(k)).count() {
+                        0 => {
+                            legs.push(j);
+                            true
+                        }
+                        2 => numbers[j] == 6,
+                        _ => false,
+                    }
+                });
+                if stool && let &[a, b, c] = legs.as_slice() {
+                    record_handedness([a, b, c, i]);
+                }
+            }
             if metal(i) && matches!(adjacent.len(), 4..=6) {
                 // Identify opposite pairs at clearly resolved centres. A site
                 // exchange can preserve every metal–donor distance.
@@ -116,6 +135,63 @@ impl Screen {
             }
         }
         let mut rotors = vec![];
+        // A substituted η5 face has a collective rotation which cannot be
+        // represented by turning any single metal–carbon contact. Only move
+        // a pendant ligand, never a bridge, tether or another bound donor.
+        for (m, donors) in graph.iter().enumerate().filter(|(i, _)| metal(*i)) {
+            let mut seen = vec![false; numbers.len()];
+            for &root in donors {
+                if seen[root] || numbers[root] != 6 {
+                    continue;
+                }
+                let mut moved = vec![root];
+                seen[root] = true;
+                let mut bound = Vec::new();
+                let mut next = 0;
+                let mut shared = false;
+                while next < moved.len() {
+                    let i = moved[next];
+                    next += 1;
+                    for &j in &graph[i] {
+                        if j == m {
+                            bound.push(i);
+                        } else if metal(j) {
+                            shared = true;
+                        } else if !seen[j] {
+                            seen[j] = true;
+                            moved.push(j);
+                        }
+                    }
+                }
+                let Ok(face) = <[usize; 5]>::try_from(bound) else {
+                    continue;
+                };
+                if shared
+                    || !face.iter().all(|&i| {
+                        numbers[i] == 6 && graph[i].iter().filter(|j| face.contains(j)).count() == 2
+                    })
+                {
+                    continue;
+                }
+                // Cp and Cp* are invariant under a one-site rotation.
+                let heavy = moved.iter().filter(|&&i| numbers[i] != 1).count();
+                if heavy == 5
+                    || (heavy == 10
+                        && face
+                            .iter()
+                            .all(|&i| graph[i].iter().filter(|&&j| numbers[j] == 6).count() == 3))
+                {
+                    continue;
+                }
+                rotors.push(Rotor {
+                    axis: Axis::Face {
+                        metal: m,
+                        ring: face,
+                    },
+                    moved,
+                });
+            }
+        }
         for &(a, b, order) in bonds {
             if order != 1 || metal(a) || metal(b) || numbers[a] == 1 || numbers[b] == 1 {
                 continue;
@@ -147,7 +223,7 @@ impl Screen {
             };
             if let (Some(left), Some(right)) = (neighbor(a, b), neighbor(b, a)) {
                 rotors.push(Rotor {
-                    indices: [left, a, b, right],
+                    axis: Axis::Bond([left, a, b, right]),
                     moved,
                 });
             }
@@ -215,37 +291,62 @@ fn volume(x: &[Vector], [a, b, c, d]: [usize; 4]) -> f64 {
     )
 }
 
+enum Axis {
+    Bond([usize; 4]),
+    Face { metal: usize, ring: [usize; 5] },
+}
+
 pub(super) struct Rotor {
-    indices: [usize; 4],
+    axis: Axis,
     moved: Vec<usize>,
 }
 
 impl Rotor {
+    pub(super) fn is_face(&self) -> bool {
+        matches!(self.axis, Axis::Face { .. })
+    }
+
     pub(super) fn cross(&self, child: &mut [Vector], donor: &[Vector], rng: &mut Random) {
-        let [left, a, b, right] = self.indices;
-        let axis = |x: &[Vector]| {
-            let v = subtract(x[b], x[a]);
-            v.map(|c| c / length(v))
+        let (origin, u, rotation) = match self.axis {
+            Axis::Face { metal, ring } => {
+                let origin = child[metal];
+                let centroid = from_fn(|k| ring.iter().map(|&i| child[i][k]).sum::<f64>() / 5.);
+                let v = subtract(centroid, origin);
+                let len = length(v);
+                if len < 1e-8 {
+                    return;
+                }
+                (
+                    origin,
+                    v.map(|q| q / len),
+                    TAU * (1 + rng.index(4)) as f64 / 5.,
+                )
+            }
+            Axis::Bond([left, a, b, right]) => {
+                let axis = |x: &[Vector]| {
+                    let v = subtract(x[b], x[a]);
+                    v.map(|c| c / length(v))
+                };
+                let angle = |x: &[Vector]| {
+                    let u = axis(x);
+                    let p = cross(u, subtract(x[left], x[a]));
+                    let q = cross(u, subtract(x[right], x[b]));
+                    dot(u, cross(p, q)).atan2(dot(p, q))
+                };
+                let mut rotation = angle(donor) - angle(child);
+                // When both parents remain in the same well, mutate the torsion by
+                // one staggered interval instead of repeatedly cloning that geometry.
+                if rotation.cos() > 0.94 {
+                    rotation = if rng.uniform() < 0.5 {
+                        TAU / 3.
+                    } else {
+                        -TAU / 3.
+                    };
+                }
+                (child[a], axis(child), rotation)
+            }
         };
-        let angle = |x: &[Vector]| {
-            let u = axis(x);
-            let p = cross(u, subtract(x[left], x[a]));
-            let q = cross(u, subtract(x[right], x[b]));
-            dot(u, cross(p, q)).atan2(dot(p, q))
-        };
-        let mut rotation = angle(donor) - angle(child);
-        // When both parents remain in the same well, mutate the torsion by
-        // one staggered interval instead of repeatedly cloning that geometry.
-        if rotation.cos() > 0.94 {
-            rotation = if rng.uniform() < 0.5 {
-                TAU / 3.
-            } else {
-                -TAU / 3.
-            };
-        }
         let (s, c) = rotation.sin_cos();
-        let u = axis(child);
-        let origin = child[a];
         for &i in &self.moved {
             let v = subtract(child[i], origin);
             let normal = cross(u, v);

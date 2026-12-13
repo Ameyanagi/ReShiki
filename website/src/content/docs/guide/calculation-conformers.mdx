@@ -31,7 +31,7 @@ Click **Run · Conformers**. The status shows the progress, for example `Embeddi
 
 ## Search a 3D model or metal complex
 
-1. Open a 3D file such as an XYZ containing the entire complex, including hydrogens. Select an atom in the model. If you start from a drawing, ReShiki first tries to build a model.
+1. Select an atom in the drawing or open an XYZ containing the entire complex and its hydrogens. For a flat drawing, use a fixed multi-centre attachment for each η⁵ ring and draw both contacts of each bridging atom. ReShiki builds a starting model from this connectivity.
 2. Under **Conformers → Sampling**, choose **Metadynamics**. The search uses the whole model, including ligands that appear disconnected in the drawing. An existing model bypasses ETKDG and MMFF.
 3. Check the **Level**, charge and number of unpaired electrons for the whole complex. Choose a method that supports the elements and spin state. GFN-FF requires a closed shell. GFN2-xTB metadynamics supports up to 120 atoms.
 4. Set **Starting structures** and click **Run · Conformers**. One start optimizes the input alone. Use more than one to explore other shapes. For a large complex, begin with a small number to check the geometry and runtime.
@@ -41,6 +41,8 @@ Metadynamics steers the model away from shapes it has already visited. The searc
 If initial relaxation changes coordination, the search stops. Check the input and try another suitable method. For example, in a test of a diruthenium complex, GFN2-xTB moved two of four bridging hydrogens to terminal sites. OrbMol-v2 kept all four bridges. The two results describe different arrangements.
 
 Repeat a short search with more starts before relying on the ranking. In a butylmagnesium bromide test, both four and twelve GFN2-xTB starts gave two conformers, but twelve starts found a minimum 2.06 kcal/mol lower.
+
+For example, to model a diruthenium tetrahydride, draw one cyclopentadienyl ring per Ru. Add methyl or tert-butyl groups at the intended ring positions. Draw four H atoms, each connected to both Ru atoms. After the search, check that each H still bridges both metals and each ring still has five nearby carbon atoms on its Ru. A single low-energy geometry can miss other orientations of a bulky ligand.
 
 Inspect the metal–ligand contacts and stereochemistry in the retained structures. The search explores conformations for the chosen charge and spin state. Run separate searches to compare other spin states or coordination arrangements.
 

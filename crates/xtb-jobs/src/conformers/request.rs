@@ -177,7 +177,16 @@ impl Request {
                 if !dynamics && generation.target.is_none() {
                     generation.force_field = starting_force_field(self.config.minimizer);
                 }
-                let model = generate_model(&doc, &ids, generation, &client, cancel)?;
+                // Match the desktop calculation path. Fixed haptic anchors describe
+                // contacts, not atoms that can go through an organic embedder.
+                let model = if dynamics
+                    && let Some(seed) = reshiki_io::geometry::coordination_start(&doc, &ids)
+                        .map_err(|error| invalid(error.to_string()))?
+                {
+                    seed
+                } else {
+                    generate_model(&doc, &ids, generation, &client, cancel)?
+                };
                 doc.models
                     .retain(|model| !ids.iter().any(|&id| model.contains(id)));
                 doc.models.push(model);

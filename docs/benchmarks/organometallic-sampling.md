@@ -2,12 +2,18 @@
 
 The [integration suite](../../crates/xtb-jobs/tests/organometallic_sampling.rs)
 imports XYZ models and runs the shared conformer request through the calculation
-worker. It uses 21 starting geometries, counting the two Rh configurations and
+worker. It uses 27 starting geometries, counting the two Rh configurations and
 the two Ru hydride arrangements separately. The idealized coordinates are
 constructed in the test, except for the repository's
 [ferrocene](../../tests/fixtures/xtb/ferrocene.xyz) and
 [diruthenium](../../tests/fixtures/xtb/diruthenium_tetrahydride.md) fixtures.
 The inputs represent isolated species without solvent or counterions.
+
+The timing tables below cover the original 21 inputs. Six later cases
+test Cl/Br exchange at two piano-stool centres and four additional Ru₂H₄
+ligand pairs. The substituted ring positions in the synthetic examples
+are specified by connectivity. These tests do not measure recovery from
+a 2D drawing.
 
 ## What the checks measure
 
@@ -114,3 +120,39 @@ pairs reduces the possibilities for six equivalent octahedral donors from
 720 to 48. Metal metadynamics now permits 256 mappings, enough for the 200
 graph symmetries of ferrocene. If symmetry matching still reaches its limit,
 RMSDs can be too large and equivalent structures can occupy separate clusters.
+
+## Expanded Ru₂H₄ sampling
+
+In separate three-start OrbMol-v2 FP16 runs, all five ligand pairs retained
+ten Ru–ring carbon contacts and four hydride bridges in their lowest-energy
+structure. The second column counts starts reaching minimization.
+
+| Ligands                               | Minimized | Retained | Lowest Ru–Ru (Å) |
+| ------------------------------------- | --------: | -------: | ---------------: |
+| Cp* / Cp*                             |         3 |        2 |            2.441 |
+| Cp / Cp                               |         3 |        1 |            2.436 |
+| MeCp / MeCp                           |         2 |        1 |            2.438 |
+| 1,3-Me₂Cp / Cp*                       |         3 |        1 |            2.441 |
+| 1,2,4-tri-tert-butyl Cp on both sides |         3 |        1 |            2.436 |
+
+The Cp* reference starts from a constructed geometry based on published
+metrics. The other four are synthetic checks. Symmetry enumeration for
+the bulky pair reached the cap, so clustering may overestimate RMSD.
+GFN2-xTB rejected all five four-bridge seeds during initial relaxation.
+A separately supplied two-bridge Cp* geometry retained two bridges.
+The energy ranking therefore depends on which coordination environment
+the input and method preserve.
+
+## From drawing to model
+
+For the Ru₂ series in [Shimogawa, Takao and Suzuki](https://doi.org/10.1021/om401035y),
+draw both five-membered faces with fixed multi-centre contacts. Show every
+bridging atom explicitly, bonded to both metals. The regression cases in
+[metal_cluster/tests.rs](../../crates/io/src/geometry/metal_cluster/tests.rs)
+start at zero depth with no saved model. Check formula, the two contacts
+of every bridge, and separation between substituents before launching
+a calculation. Compare predictions to the [deposited structures](https://doi.org/10.1021/om401035y.s001)
+only after ranking. A relaxation begun from a crystal is a separate control.
+
+For the ML potential, see the [OrbMol-v2 model card](https://huggingface.co/Orbital-Materials/orbmol-v2)
+and [Orb-v3 architecture](https://arxiv.org/abs/2504.06231).

@@ -30,8 +30,8 @@ pub struct Metadynamics {
 }
 
 impl Metadynamics {
-    /// Bonds carry frame indices and order. Drawn single bonds are the only
-    /// rotation candidates. Nearby metal contacts and missing bonds in partial
+    /// Bonds carry frame indices and order. Rotate drawn single bonds and
+    /// pendant substituted η5 faces as complete units. Nearby metal contacts and missing bonds in partial
     /// 3D models also participate in connectivity checks and symmetry matching.
     pub fn new(
         numbers: &[u8],
@@ -147,18 +147,24 @@ impl Metadynamics {
         let mut velocity: Vec<_> = (0..x.len())
             .map(|i| rng.normal() * (KT / masses[i / 3]).sqrt())
             .collect();
+        const HISTORY: usize = 24;
+        let mut unbiased = Vec::new();
         let mut hills = vec![Centered::new(&self.topology, x.as_chunks::<3>().0)];
         // A fixed atom correspondence makes the bias smooth as atoms move.
         // Symmetry permutations are used later for clustering and deduplication.
         let identity = self.topology.automorphisms(1);
         let total = starts as usize;
+        // In a short search, ordinary side chains can otherwise consume
+        // every proposal before either bulky Cp ligand turns even once.
+        // Always leave at least one step for dynamics.
+        let faces = self.screen.rotors.iter().filter(|r| r.is_face()).count();
         let children = if self.screen.rotors.is_empty() {
             0
         } else {
-            (total - 1) / 3
+            ((total - 1) / 3).max(faces.min((total - 1) / 2))
         };
         for done in 2..=total - children {
-            for _ in 0..40 {
+            for step in 1..=40 {
                 for i in 0..x.len() {
                     let m = masses[i / 3];
                     velocity[i] -= 0.5 * DT * g[i] / m;
@@ -171,6 +177,9 @@ impl Metadynamics {
                     return Err(EvalError::Failed(
                         "Non-finite metadynamics energy or gradient".into(),
                     ));
+                }
+                if step == 40 && hills.len() == HISTORY {
+                    unbiased.clone_from(&g);
                 }
                 self.add_bias(
                     &identity,
@@ -185,8 +194,18 @@ impl Metadynamics {
             let snapshot = to_angstrom(&x);
             if self.accepts(&snapshot) {
                 pool.push(snapshot);
-                if hills.len() == 24 {
+                if hills.len() == HISTORY {
                     hills.remove(0);
+                    // The outgoing half kick used the previous history. The
+                    // next one must omit the expired hill. The new hill has
+                    // zero derivative here, at its own centre.
+                    g.clone_from(&unbiased);
+                    self.add_bias(
+                        &identity,
+                        &hills,
+                        x.as_chunks::<3>().0,
+                        g.as_chunks_mut::<3>().0,
+                    );
                 }
                 hills.push(Centered::new(&self.topology, x.as_chunks::<3>().0));
             } else {
@@ -206,11 +225,22 @@ impl Metadynamics {
             progress(done);
         }
         let parents = pool.len();
+        // Visit each axis once per sweep, starting with collective turns.
+        let mut remaining = Vec::new();
+        let mut collective = Vec::new();
         for done in total - children + 1..=total {
             let a = rng.index(parents);
             let b = (a + 1 + rng.index((parents - 1).max(1))) % parents;
             let mut child = pool[a].clone();
-            let rotor = &self.screen.rotors[rng.index(self.screen.rotors.len())];
+            if remaining.is_empty() && collective.is_empty() {
+                (collective, remaining) = self.screen.rotors.iter().partition(|r| r.is_face());
+            }
+            let choices = if collective.is_empty() {
+                &mut remaining
+            } else {
+                &mut collective
+            };
+            let rotor = choices.swap_remove(rng.index(choices.len()));
             rotor.cross(&mut child, &pool[b], &mut rng);
             if self.accepts(&child) {
                 pool.push(child);
