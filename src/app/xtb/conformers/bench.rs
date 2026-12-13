@@ -208,15 +208,19 @@ fn benchmark(args: Args) -> Result<Value, String> {
         let began = Instant::now();
         // The pipeline's BASE_SEED has the same value as DEFAULT_SEED.
         let embedded = runtime
-            .block_on(Client::default().conformer_starts_with(
-                search.prepared().expect("the embedding probe uses ETKDG"),
-                ForceField::Mmff94s,
-                settings.starts,
-                DEFAULT_SEED,
-                Ensemble::Embedded,
-                began + Duration::from_secs(600),
-                |_| {},
-            ))
+            .block_on(
+                Client::default().conformer_starts_with(
+                    search
+                        .prepared()
+                        .ok_or("The embedding probe requires ETKDG")?,
+                    ForceField::Mmff94s,
+                    settings.starts,
+                    DEFAULT_SEED,
+                    Ensemble::Embedded,
+                    began + Duration::from_secs(600),
+                    |_| {},
+                ),
+            )
             .map_err(|error| format!("Embedding probe failed: {error}"))?;
         if let Some(reason) = embedded.stopped {
             return Err(format!("Embedding probe stopped early: {reason}"));
