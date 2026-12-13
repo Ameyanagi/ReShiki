@@ -1119,7 +1119,7 @@ impl Viewport<'_> {
             let can_snap = sel_atom.element == "H"
                 || self
                     .structure
-                    .remaining_valence(sel_idx)
+                    .attachment_valence(sel_idx)
                     .is_none_or(|r| r >= 1);
             if can_snap && dist > 0.35 && dist <= 2.55 {
                 let target_el = match self.tool {
@@ -2326,7 +2326,7 @@ fn draw_placement_ghost(
                     let order = vp.active_geometry.attach_bond_order(vp.active_element);
                     if vp
                         .structure
-                        .remaining_valence(hover_idx)
+                        .attachment_valence(hover_idx)
                         .is_some_and(|r| r < i32::from(order))
                     {
                         draw_ghost_tag(

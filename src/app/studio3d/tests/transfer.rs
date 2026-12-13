@@ -824,8 +824,15 @@ fn linked_update_preserves_stereo_when_the_drawing_cannot_be_sanitized() {
 
 #[test]
 fn linked_alkene_flip_or_unreadable_geometry_keeps_the_drawn_isomer() {
+    use reshiki::attachments::{self, Kind};
     use reshiki::models3d::{ForceField, Model3d, Placed};
-    for y in [-1., 0.] {
+    for (coordinated, y) in [
+        (false, -1.),
+        (false, 0.),
+        (true, -1.),
+        (true, 0.),
+        (true, 1.2),
+    ] {
         let (mut app, _) = App::new();
         let doc = &mut app.tab.doc;
         let coords = [
@@ -838,12 +845,22 @@ fn linked_alkene_flip_or_unreadable_geometry_keeps_the_drawn_isomer() {
         doc.add_bond(ids[0], ids[1], 1, "plain");
         doc.add_bond(ids[2], ids[1], 2, "plain");
         doc.add_bond(ids[2], ids[3], 1, "plain");
-        let placed = ids
+        let mut placed: Vec<_> = ids
             .into_iter()
             .zip(coords)
             .rev()
             .map(|(id, xyz)| Placed { id, xyz })
             .collect();
+        if coordinated {
+            // An η²-alkene still has a drawn cis geometry without stereo tags.
+            let metal = doc.add_atom("Fe", Point::new(0., 48.));
+            let anchor = attachments::add(doc, &ids[1..3], Kind::MultiCenter).unwrap();
+            doc.add_bond(anchor, metal, reshiki::bonds::DATIVE, "plain");
+            placed.push(Placed {
+                id: metal,
+                xyz: [0., 0., 2.],
+            });
+        }
         let model = Model3d::new(doc, placed, vec![], ForceField::Mmff94s);
         doc.models.push(model.clone());
         reshiki::models3d::require_version(doc);
@@ -856,8 +873,20 @@ fn linked_alkene_flip_or_unreadable_geometry_keeps_the_drawn_isomer() {
             .xyz[1] = y;
         let _ = app.studio3d_action(Action::SendTo2d);
         assert!(!app.error, "{}", app.status);
-        assert_eq!(app.tab.doc.models.len(), 2);
-        assert_eq!(app.tab.doc.models[0], model);
+        if y > 0. {
+            assert_eq!(app.tab.doc.models.len(), 1);
+            assert_ne!(
+                app.tab.doc.models[0].frame_positions(),
+                model.frame_positions()
+            );
+        } else {
+            assert_eq!(
+                app.tab.doc.models.len(),
+                2,
+                "coordinated={coordinated}, y={y}"
+            );
+            assert_eq!(app.tab.doc.models[0], model);
+        }
     }
 }
 
@@ -1430,6 +1459,19 @@ fn linked_ferrocene_keeps_centroids_and_sends_edited_contacts_separately() {
     assert!(doc.bonds.starts_with(&drawing.bonds));
     let copy = Structure::from_document_model(&doc, 1).unwrap();
     assert_eq!(copy.bonds.len(), 29);
+
+    // Subsequent coordinate edits should update the new link.
+    app.select_tab(app.tab_index(tab).unwrap());
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.atoms[metal].xyz[0] += 0.1;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 2, "{}", app.status);
+    assert_eq!(app.tab.doc.models[0], original);
+    assert_ne!(
+        app.tab.doc.models[1].frame_positions(),
+        doc.models[1].frame_positions()
+    );
 }
 
 #[test]

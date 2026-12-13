@@ -270,13 +270,21 @@ impl Structure {
             .div_ceil(2) as i32
     }
 
-    /// Remaining open valence on atom `idx`, or `None` when coordination is unrestricted (metals).
+    /// Remaining covalent valence for manual +H, including charged main-group sites.
     pub(in super::super) fn remaining_valence(&self, idx: usize) -> Option<i32> {
         let atom = self.atoms.get(idx)?;
         let max_v = atom
             .ion_valence()
             .or_else(|| Self::max_standard_valence(&atom.element))?;
         Some(max_v - self.bond_order_sum(idx))
+    }
+
+    /// Metal coordination is independent of the hydrogen valence, even for ions.
+    pub(in super::super) fn attachment_valence(&self, idx: usize) -> Option<i32> {
+        if is_metal_element(&self.atoms.get(idx)?.element) {
+            return None;
+        }
+        self.remaining_valence(idx)
     }
 
     /// GaussView-style **Add Valence** (`+H`): adds one hydrogen atom bonded to `idx`
@@ -415,7 +423,7 @@ impl Structure {
                 let extra_needed = i32::from(order) - 1;
                 let mut sibling_h_to_drop = None;
                 if extra_needed > 0
-                    && let Some(rem) = self.remaining_valence(parent_idx)
+                    && let Some(rem) = self.attachment_valence(parent_idx)
                     && rem < extra_needed
                 {
                     // For `=O` / `=S` substitution on a saturated C–H, drop one sibling H
@@ -486,7 +494,7 @@ impl Structure {
                     );
                 };
                 let order = geom.attach_bond_order(&sym);
-                if let Some(rem) = self.remaining_valence(parent_idx)
+                if let Some(rem) = self.attachment_valence(parent_idx)
                     && rem < i32::from(order)
                 {
                     return Err(format!(

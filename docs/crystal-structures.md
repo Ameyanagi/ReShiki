@@ -188,7 +188,10 @@ cell boundaries. To update in place, each implicit hydrogen must remain
 neutral and have exactly one single bond to a heavy atom.
 If Studio detects a new conflict with a drawn stereocenter or a double
 bond’s E/Z configuration, or cannot check the stereochemistry, it inserts
-the edited geometry separately.
+the edited geometry separately. This check includes E/Z configurations
+drawn on ligands with fixed multicenter attachments. The copy retains the
+edited 3D coordinates. Select **3D** to inspect them, since the new 2D
+projection does not assign wedge and hash bonds.
 If you make a molecule with implicit hydrogens periodic, Studio inserts
 a separate model with explicit hydrogen sites.
 
@@ -216,14 +219,19 @@ cell image.
 **Invert stereocenter** rotates the two smallest movable branches as rigid
 groups, preserving the handedness of other centers. If ring bonds or frozen
 atoms leave fewer than two movable branches, the structure stays unchanged.
+In a crystal, Studio follows the stored bond images of a finite molecule
+across cell faces. Inversion is unavailable for extended periodic networks.
 
 The fragment picker and canvas use the same valence check. Click a terminal
 hydrogen to replace it on a saturated atom. For **η⁵-Cp** or **bpy**, click a
 metal to attach the ligand or empty space to place it separately. Bound Cp
 uses five metal contacts as in the ferrocene preset. Bipyridine uses two
 nitrogen-to-metal dative bonds. These templates give starting geometries.
-Ligand attachment to metals, including metal ions, has no fixed coordination cap.
-Studio warns if the new ligand overlaps existing atoms near the metal.
+Attaching an element or fragment to a metal, including a metal ion, has
+no fixed coordination cap. Automatic hydrogen completion skips metals.
+When you attach a fragment to a metal, Studio checks for overlaps with
+all existing atoms except the anchor metal, including across cell faces.
+An overlap warning leaves the fragment in place. Use **Undo** to remove it.
 Check the charge, spin and coordination before running a calculation.
 
 Studio keeps aromatic, dative (including donor direction), quadruple and

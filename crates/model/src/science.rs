@@ -1966,7 +1966,9 @@ fn changes(
         return Err(ScienceError::ModelMismatch);
     }
     let ids: Vec<_> = atoms.iter().flatten().copied().collect();
-    let mut fixed = doc
+    let mut part = crate::editing::analysis_document(doc, &ids);
+    part.models.clear();
+    let fixed: HashSet<_> = doc
         .atoms
         .iter()
         .filter(|atom| {
@@ -1974,9 +1976,9 @@ fn changes(
                 && atom.centroid.iter().all(|id| ids.contains(id))
         })
         .map(|atom| atom.id)
-        .peekable();
-    if fixed.peek().is_some() {
-        let members: HashSet<_> = ids.iter().copied().chain(fixed).collect();
+        .collect();
+    if !fixed.is_empty() {
+        let members: HashSet<_> = ids.iter().copied().chain(fixed.iter().copied()).collect();
         let has_atom_stereo = doc.atoms.iter().any(|atom| {
             members.contains(&atom.id) && (atom.stereo.is_some() || atom.stereo_group.is_some())
         });
@@ -1993,16 +1995,19 @@ fn changes(
                                 .as_deref()
                                 .is_some_and(crate::bonds::is_stereo_marker)))
         });
-        // Fixed haptic complexes without assigned atom/bond stereo or
-        // non-projection stereochemical wedges have no conventional tetrahedral
-        // or E/Z centres to diff; semantic haptic anchors cannot enter the
-        // ordinary molecular stereo preparation below.
+        // Haptic anchors have no coordinates in the frame. In strict mode
+        // even an unannotated ligand can define E/Z through its drawing.
+        // Check the physical graph without the anchors or their metal
+        // contacts. Explicit stereo still requires the full, unmodified graph.
         if !has_atom_stereo && !has_bond_stereo {
-            return Ok(vec![]);
+            if !strict || !part.bonds.iter().any(|b| b.order == 2) {
+                return Ok(vec![]);
+            }
+            part.atoms.retain(|a| !fixed.contains(&a.id));
+            part.bonds
+                .retain(|b| !fixed.contains(&b.a) && !fixed.contains(&b.b));
         }
     }
-    let mut part = crate::editing::analysis_document(doc, &ids);
-    part.models.clear();
     let molecule = crate::chemistry::document::prepare(&part)
         .map_err(|e| ScienceError::Chemistry(e.to_string()))?;
     let state = &molecule.state;

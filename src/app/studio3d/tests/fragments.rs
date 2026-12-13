@@ -1,3 +1,4 @@
+use super::super::structure::{ElementGeometry, ElementPlacement, ImageBond};
 use super::super::{Action, ViewportEvent, handle_studio_local_action};
 use super::{ComputeConfig, ComputeTask, FragmentKind, Structure, Studio, run_local_calculation};
 
@@ -29,6 +30,42 @@ fn inversion_preserves_the_ring_and_the_next_stereocenter() {
         let length = |st: &Structure| st.measure_distance(bond.a, bond.b).unwrap();
         assert!((length(&s) - length(&before)).abs() < 1e-10);
     }
+
+    // Wrap just the distal atoms, then also a bond at the center. Inversion
+    // must give the same vectors along each stored bond as in the molecule.
+    let cell = super::Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
+    for z in [8.5, 9.5] {
+        use super::super::structure::{add3, len3};
+        let mut wrapped = before.clone();
+        for a in &mut wrapped.atoms {
+            a.xyz = add3(a.xyz, [5., 5., z]);
+        }
+        wrapped.cell = Some(cell);
+        wrapped.store_periodic_bonds();
+        wrapped.wrap_into_cell(cell).unwrap();
+        assert!(!wrapped.crossings.as_ref().unwrap().is_empty());
+        wrapped.invert_stereocenter(center).unwrap();
+        for (bond, image) in wrapped.bonded_images() {
+            let vector = |st: &Structure| sub3(st.atoms[bond.b].xyz, st.atoms[bond.a].xyz);
+            let actual = add3(
+                vector(&wrapped),
+                cell.cartesian(image.unwrap().map(f64::from)),
+            );
+            assert!(len3(sub3(actual, vector(&s))) < 1e-9, "{bond:?} {actual:?}");
+        }
+    }
+
+    let mut network = before.clone();
+    network.cell = Some(cell);
+    network.crossings = Some(vec![ImageBond {
+        a: c,
+        b: d,
+        order: 1,
+        image: [1, 0, 0],
+    }]);
+    let unchanged = network.clone();
+    assert!(network.invert_stereocenter(center).is_err());
+    assert_eq!(network, unchanged);
 
     // Only one free branch remains. A ring atom must never move in its place.
     s.atoms[cl].frozen = true;
@@ -78,6 +115,7 @@ fn all_fragment_controls_accept_a_nine_coordinate_platinum_surface_site() {
         );
         assert!(s.atoms[carbon].xyz[2] > s.atoms[pt].xyz[2]);
         assert_eq!(s.bond_order_sum(pt), 10);
+        assert!(!tab.status.contains("overlap"), "{}", tab.status);
         handle_studio_local_action(&mut tab, Action::Undo);
         assert_eq!(tab.structure, slab);
     }
@@ -90,6 +128,20 @@ fn metal_ions_accept_ligands_without_adding_automatic_hydrogens() {
         let metal = s.add_atom(element, [0.; 3], None);
         s.atoms[metal].charge = charge;
         assert_eq!(s.add_hydrogens(), 0);
+        // Al³⁺ has a defined zero hydrogen valence. The other ions have
+        // no tabulated limit for manually placing a single hydrogen.
+        if element == "Al" {
+            assert!(s.add_single_valence_h(metal).is_err());
+        }
+        let mut chloride = s.clone();
+        chloride
+            .place_element_fragment(
+                "Cl",
+                ElementGeometry::Terminal,
+                ElementPlacement::AttachToAtom(metal),
+            )
+            .unwrap();
+        assert_eq!(chloride.bond_order_sum(metal), 1);
         let mut tab = Studio::new(None, s, None, None, [1; 3]);
         handle_studio_local_action(&mut tab, Action::SelectAtomFromList(metal));
         handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Bipy));

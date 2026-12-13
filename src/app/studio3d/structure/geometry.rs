@@ -439,78 +439,47 @@ impl Structure {
         }
     }
 
-    /// Compute a depth-2 graph signature for a substituent branch starting at `start` (not crossing `blocked`),
-    /// used to verify that a 4-coordinate atom actually has four distinct substituents (a real stereocenter).
+    /// Compare substituents through two shells, including bonds across cell faces.
     fn substituent_signature(&self, start: usize, blocked: usize) -> String {
         let Some(root) = self.atoms.get(start) else {
             return String::new();
         };
-        let mut child_sigs: Vec<String> = self
-            .bonds
-            .iter()
-            .filter_map(|b| {
-                let nb = if b.a == start {
-                    b.b
-                } else if b.b == start {
-                    b.a
-                } else {
-                    return None;
-                };
-                if nb == blocked {
-                    return None;
+        let mut children = Vec::new();
+        for nb in self.bonded_neighbors(start) {
+            if nb.index == blocked {
+                continue;
+            }
+            let mut grand = Vec::new();
+            for next in self.bonded_neighbors(nb.index) {
+                if next.index != start
+                    && let Some(a) = self.atoms.get(next.index)
+                {
+                    grand.push(format!("{}:{}", next.order, a.display_symbol()));
                 }
-                let el = self.atoms.get(nb).map_or("?", |a| a.element.as_str());
-                let iso = self.atoms.get(nb).and_then(|a| a.isotope).unwrap_or(0);
-                let mut grand: Vec<String> = self
-                    .bonds
-                    .iter()
-                    .filter_map(|b2| {
-                        let nb2 = if b2.a == nb {
-                            b2.b
-                        } else if b2.b == nb {
-                            b2.a
-                        } else {
-                            return None;
-                        };
-                        if nb2 == start {
-                            return None;
-                        }
-                        let el2 = self.atoms.get(nb2).map_or("?", |a| a.element.as_str());
-                        Some(format!("{}:{el2}", b2.order))
-                    })
-                    .collect();
-                grand.sort();
-                Some(format!("{}:{el}:{iso}({})", b.order, grand.join(",")))
-            })
-            .collect();
-        child_sigs.sort();
-        let iso = root.isotope.unwrap_or(0);
-        format!("{}:{iso}[{}]", root.element, child_sigs.join(";"))
+            }
+            grand.sort();
+            if let Some(child) = self.atoms.get(nb.index) {
+                children.push(format!(
+                    "{}:{}({})",
+                    nb.order,
+                    child.display_symbol(),
+                    grand.join(",")
+                ));
+            }
+        }
+        children.sort();
+        format!("{}[{}]", root.display_symbol(), children.join(";"))
     }
 
-    /// True iff `center_idx` is a genuine 4-coordinate tetrahedral stereocenter with 4 distinct substituents.
     pub(in super::super) fn is_tetrahedral_stereocenter(&self, center_idx: usize) -> bool {
-        let neighbors: Vec<usize> = self
-            .bonds
-            .iter()
-            .filter_map(|b| {
-                if b.a == center_idx {
-                    Some(b.b)
-                } else if b.b == center_idx {
-                    Some(b.a)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if neighbors.len() != 4 {
-            return false;
-        }
-        let sigs: std::collections::BTreeSet<String> = neighbors
-            .iter()
-            .map(|&nb| self.substituent_signature(nb, center_idx))
-            .collect();
-        sigs.len() == 4
+        let neighbors = self.bonded_neighbors(center_idx);
+        neighbors.len() == 4
+            && neighbors
+                .iter()
+                .map(|nb| self.substituent_signature(nb.index, center_idx))
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                == 4
     }
 
     /// Invert only the selected center. Ring bonds and frozen branches stay fixed.
@@ -521,12 +490,38 @@ impl Structure {
         if !self.is_tetrahedral_stereocenter(center_idx) {
             return Err("Selected atom is not a 4-distinct-substituent stereocenter".into());
         }
-        let graph = self.adjacency();
         let center = self
             .atoms
             .get(center_idx)
             .ok_or("Center atom not found")?
             .xyz;
+        // Rotate each site about the image of the center in its own cell.
+        // This is equivalent to unwrapping the molecule, rotating it and
+        // restoring the offsets, without changing any stored image bonds.
+        let mut pivots = vec![center; self.atoms.len()];
+        if let Some(cell) = self.cell {
+            self.store_periodic_bonds();
+            let links = self
+                .bonded_images()
+                .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
+            for component in reshiki::materials3d::periodic_components(self.atoms.len(), links) {
+                let Some(&(_, origin)) = component.sites.iter().find(|(i, _)| *i == center_idx)
+                else {
+                    continue;
+                };
+                if component.extended {
+                    return Err("Inversion requires a finite molecule".into());
+                }
+                for (idx, shift) in component.sites {
+                    let offset = sub3(origin.map(f64::from), shift.map(f64::from));
+                    if let Some(pivot) = pivots.get_mut(idx) {
+                        *pivot = add3(center, cell.cartesian(offset));
+                    }
+                }
+                break;
+            }
+        }
+        let graph = self.adjacency();
         let mut branches = Vec::new();
         for &nb in graph.get(center_idx).into_iter().flatten() {
             // Unlike a bond-length edit, a cyclic branch cannot fall back to
@@ -536,11 +531,17 @@ impl Structure {
                 || sites
                     .iter()
                     .any(|&i| self.atoms.get(i).is_some_and(|a| a.frozen));
-            let bond = sub3(self.atoms.get(nb).ok_or("Missing neighbor")?.xyz, center);
-            branches.push((bond, sites, fixed));
+            let pivot = *pivots.get(nb).ok_or("Missing neighbor")?;
+            let bond = sub3(self.atoms.get(nb).ok_or("Missing neighbor")?.xyz, pivot);
+            branches.push((bond, sites, fixed, nb));
         }
-        branches.sort_by_key(|(_, sites, fixed)| (*fixed, sites.len()));
-        let [(a, first, false), (b, second, false), (p, _, _), (q, _, _)] = branches.as_slice()
+        branches.sort_by_key(|(_, sites, fixed, nb)| (*fixed, sites.len(), *nb));
+        let [
+            (a, first, false, _),
+            (b, second, false, _),
+            (p, ..),
+            (q, ..),
+        ] = branches.as_slice()
         else {
             return Err(
                 "Inversion needs two movable branches free of ring bonds and frozen atoms".into(),
@@ -564,10 +565,10 @@ impl Structure {
             };
             let angle = -2. * dot3(bond, normal).atan2(in_plane);
             for &i in sites {
-                if let Some(atom) = self.atoms.get_mut(i) {
+                if let (Some(atom), Some(&pivot)) = (self.atoms.get_mut(i), pivots.get(i)) {
                     atom.xyz = add3(
-                        center,
-                        rotate_around_axis(sub3(atom.xyz, center), axis, angle),
+                        pivot,
+                        rotate_around_axis(sub3(atom.xyz, pivot), axis, angle),
                     );
                 }
             }
