@@ -1729,46 +1729,27 @@ impl Structure {
     /// Concise image-aware coordination summary for a selected atom
     /// (e.g. `CN = 6 · avg 3.145 Å (I×6)` for Pb in cubic CsPbI₃).
     pub(super) fn atom_coordination_summary(&self, idx: usize) -> Option<String> {
-        let atom = self.atoms.get(idx)?;
-        let mut dists = Vec::new();
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        // Count the same images as the viewport, including both ends of a
-        // self-image bond. Manual deletions and orders are authoritative.
-        let mut resolved;
-        let network = if self.cell.is_some() && self.crossings.is_none() {
-            resolved = self.clone();
-            resolved.store_periodic_bonds();
-            &resolved
-        } else {
-            self
-        };
-        for (bond, image) in network.bonded_images() {
-            for (from, to, sign) in [(bond.a, bond.b, 1.), (bond.b, bond.a, -1.)] {
-                if from != idx {
-                    continue;
-                }
-                let Some(nb) = self.atoms.get(to) else {
-                    continue;
-                };
-                let mut delta = sub3(nb.xyz, atom.xyz);
-                if let (Some(cell), Some(offset)) = (self.cell, image) {
-                    delta = add3(delta, scale3(cell.cartesian(offset.map(f64::from)), sign));
-                }
-                dists.push(len3(delta));
-                *counts.entry(nb.element.as_str()).or_insert(0) += 1;
-            }
-        }
-        if dists.is_empty() {
+        self.atoms.get(idx)?;
+        let neighbors = self.bonded_neighbors(idx);
+        if neighbors.is_empty() {
             return Some("CN = 0 (unbonded)".into());
         }
-        let avg = dists.iter().sum::<f64>() / (dists.len() as f64);
+        let mut total = 0.;
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for nb in &neighbors {
+            total += len3(nb.delta);
+            *counts
+                .entry(&self.atoms.get(nb.index)?.element)
+                .or_insert(0) += 1;
+        }
+        let avg = total / neighbors.len() as f64;
         let breakdown: Vec<String> = counts
             .into_iter()
             .map(|(el, n)| format!("{el}×{n}"))
             .collect();
         Some(format!(
             "CN = {} · avg {avg:.3} Å ({})",
-            dists.len(),
+            neighbors.len(),
             breakdown.join(", ")
         ))
     }

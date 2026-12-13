@@ -1,6 +1,7 @@
 //! Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 use super::{
-    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, len3, pair_bond_cutoff, sub3,
+    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, is_metal_element, len3,
+    pair_bond_cutoff, scale3, sub3,
 };
 use std::borrow::Cow;
 
@@ -39,7 +40,79 @@ pub(super) fn neighbor_images(
         .filter_map(|(image, d)| (d > 0.4).then_some(image))
 }
 
+pub(super) struct BondedNeighbor {
+    pub index: usize,
+    pub delta: [f64; 3],
+    pub valence_units: u32,
+}
+
 impl Structure {
+    /// Use the displayed bond network for both valence and coordination.
+    /// Resolve only the incident pairs when the cell has no stored images.
+    pub(super) fn bonded_neighbors(&self, idx: usize) -> Vec<BondedNeighbor> {
+        let Some(atom) = self.atoms.get(idx) else {
+            return Vec::new();
+        };
+        let resolved;
+        let (direct, images) = if let Some(cell) = self.cell
+            && self.crossings.is_none()
+        {
+            let incident: Vec<_> = self
+                .bonds
+                .iter()
+                .copied()
+                .filter(|b| b.a == idx || b.b == idx)
+                .collect();
+            let ionic = is_metal_element(&atom.element)
+                && self
+                    .coordination(self.bonds.iter().copied())
+                    .ionic_metals
+                    .contains(&idx);
+            resolved = self.resolve_images(
+                cell,
+                &incident,
+                (!ionic).then_some(idx).into_iter(),
+                |_, a| a.xyz,
+                |_| true,
+            );
+            (resolved.0.as_slice(), resolved.1.as_slice())
+        } else {
+            (
+                self.bonds.as_slice(),
+                self.crossings.as_deref().unwrap_or_default(),
+            )
+        };
+        let mut neighbors = Vec::new();
+        let mut visit = |a: usize, b: usize, order, image: Option<[i8; 3]>| {
+            // The image translates b relative to a. A self-image occupies both directions.
+            for (from, to, second) in [(a, b, false), (b, a, true)] {
+                if from != idx {
+                    continue;
+                }
+                let Some(nb) = self.atoms.get(to) else {
+                    continue;
+                };
+                let mut delta = sub3(nb.xyz, atom.xyz);
+                if let (Some(cell), Some(offset)) = (self.cell, image) {
+                    let shift = cell.cartesian(offset.map(f64::from));
+                    delta = add3(delta, scale3(shift, if second { -1. } else { 1. }));
+                }
+                neighbors.push(BondedNeighbor {
+                    index: to,
+                    delta,
+                    valence_units: reshiki::bonds::valence_units(order, second),
+                });
+            }
+        };
+        for b in direct {
+            visit(b.a, b.b, b.order, None);
+        }
+        for b in images {
+            visit(b.a, b.b, b.order, Some(b.image));
+        }
+        neighbors
+    }
+
     /// Unlike a site adjacency list, every image contributes separately to
     /// the energy and virial, including a site's bond to its own copy.
     pub(in super::super) fn bonded_images(

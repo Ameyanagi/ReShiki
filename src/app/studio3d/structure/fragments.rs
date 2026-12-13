@@ -68,23 +68,13 @@ impl Structure {
             return [1.0, 0.0, 0.0];
         };
         let mut dirs: Vec<[f64; 3]> = Vec::new();
-        for bond in &self.bonds {
-            let other = if bond.a == idx {
-                bond.b
-            } else if bond.b == idx {
-                bond.a
-            } else {
-                continue;
-            };
-            if let Some(nb) = self.atoms.get(other) {
-                let d = match &self.cell {
-                    Some(cell) => cell.minimum_image(anchor.xyz, nb.xyz),
-                    None => sub3(nb.xyz, anchor.xyz),
-                };
-                let l = len3(d);
-                if l > 1e-6 {
-                    dirs.push(scale3(d, 1.0 / l));
-                }
+        let mut max_order = 1;
+        let neighbors = self.bonded_neighbors(idx);
+        for nb in &neighbors {
+            max_order = max_order.max(nb.valence_units.div_ceil(2));
+            let length = len3(nb.delta);
+            if length > 1e-6 {
+                dirs.push(scale3(nb.delta, 1. / length));
             }
         }
         // For periodic slabs/crystals, also consider periodic neighbor images so surface atoms
@@ -93,7 +83,11 @@ impl Structure {
             && self.atoms.len() <= 400
         {
             for (j, nb) in self.atoms.iter().enumerate() {
-                if j == idx || should_skip_ionic_pair(&anchor.element, &nb.element) {
+                // A closer copy must not override the explicitly bonded images.
+                if j == idx
+                    || neighbors.iter().any(|bonded| bonded.index == j)
+                    || should_skip_ionic_pair(&anchor.element, &nb.element)
+                {
                     continue;
                 }
                 let cutoff = pair_bond_cutoff(&anchor.element, &nb.element);
@@ -114,13 +108,6 @@ impl Structure {
                 [1.0, 0.0, 0.0]
             };
         }
-        let max_order = self
-            .bonds
-            .iter()
-            .filter(|b| b.a == idx || b.b == idx)
-            .map(|b| reshiki::bonds::valence_units(b.order, b.b == idx).div_ceil(2))
-            .max()
-            .unwrap_or(1);
         let trigonal = max_order == 2
             || matches!(
                 (anchor.element.as_str(), anchor.charge),
@@ -244,12 +231,9 @@ impl Structure {
     }
 
     pub(in super::super) fn bond_order_sum(&self, idx: usize) -> i32 {
-        self.bonded_images()
-            .map(|(b, _)| {
-                // A periodic self-image contributes at both endpoints.
-                u32::from(b.a == idx) * reshiki::bonds::valence_units(b.order, false)
-                    + u32::from(b.b == idx) * reshiki::bonds::valence_units(b.order, true)
-            })
+        self.bonded_neighbors(idx)
+            .iter()
+            .map(|nb| nb.valence_units)
             .sum::<u32>()
             .div_ceil(2) as i32
     }

@@ -186,6 +186,8 @@ model. Studio also makes a copy when you change the atoms or isotopes
 or when you edit bonds in file-derived geometry, including bonds across
 cell boundaries. To update in place, each implicit hydrogen must remain
 neutral and have exactly one single bond to a heavy atom.
+If you make a molecule with implicit hydrogens periodic, Studio inserts
+a separate model with explicit hydrogen sites.
 
 If you closed or replaced the source drawing, Studio sends the result to
 a new drawing. A standalone Studio uses the first open drawing tab, or
@@ -199,10 +201,13 @@ Opening a model keeps the drawing’s bonds even if you deleted the last one.
 **Auto-bond** replaces the entire bond network using distances, including
 bond orders and periodic images. Use **Undo** to restore the previous bonds.
 **+H** accounts for formal charge when filling common main-group valences.
+In a crystal, it uses the bond order and direction of each bonded image,
+including bonds across cell boundaries.
 
 Studio keeps aromatic, dative (including donor direction), quadruple and
-partial bonds within a cell.
-The 3D view shows these as single sticks. Hydrogen interactions stay on the
+partial bonds within a cell. The 3D view shows these as single sticks.
+New partial bonds in a drawing have one solid line and one dashed line.
+Updating an unchanged bond keeps its drawing style. Hydrogen interactions stay on the
 linked drawing. Across cell boundaries a drawing can store only single, double
 and triple bonds. Save a Studio file to retain other types across cells.
 

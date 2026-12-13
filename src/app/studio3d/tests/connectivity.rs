@@ -28,6 +28,68 @@ fn imported_ligand() -> Structure {
 }
 
 #[test]
+fn periodic_valence_h_uses_the_crossing_order_at_both_ends() {
+    for (order, length, angle) in [(2, 1.34, 120.), (3, 1.20, 180.), (4, 1.40, 120.)] {
+        let mut s = Structure::empty();
+        s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+        s.add_atom("C", [9.5, 0., 0.], None);
+        s.add_atom("C", [length - 0.5, 0., 0.], None);
+        s.crossings = Some(vec![ImageBond {
+            a: 0,
+            b: 1,
+            image: [1, 0, 0],
+            order,
+        }]);
+        for carbon in [0, 1] {
+            let h = s.add_single_valence_h(carbon).unwrap();
+            let actual = s.measure_angle_deg(1 - carbon, carbon, h).unwrap();
+            assert!(
+                (actual - angle).abs() < 1e-5,
+                "{order} at {carbon}: {actual}"
+            );
+        }
+        if order == 2 {
+            assert_eq!(s.add_hydrogens(), 2);
+            for carbon in [0, 1] {
+                let hch = s.measure_angle_deg(2 + carbon, carbon, 4 + carbon).unwrap();
+                assert!((hch - 120.).abs() < 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
+fn periodic_valence_h_respects_the_stored_copy_in_a_short_cell() {
+    // Moving the second carbon past half a cell changes which copy is
+    // nearest, but the stored bond still points to the original copy.
+    for (start, moved, sign) in [(1.2, 1.4, 1.), (1.4, 1.2, -1.)] {
+        let mut s = Structure::empty();
+        s.cell = Lattice::from_parameters(2.6, 8., 8., 90., 90., 90.);
+        s.add_atom("C", [0.; 3], None);
+        s.add_atom("C", [start, 0., 0.], None);
+        s.set_bond_order(0, 1, 3);
+        s.atoms[1].xyz[0] = moved;
+        let h = s.add_single_valence_h(0).unwrap();
+        assert!(sign * s.atoms[h].xyz[0] < -1.);
+    }
+}
+
+#[test]
+fn periodic_valence_h_avoids_both_ends_of_a_self_image() {
+    for stored in [false, true] {
+        let mut s = Structure::empty();
+        s.add_atom("C", [0.; 3], None);
+        s.cell = Lattice::from_parameters(1.54, 5., 5., 90., 90., 90.);
+        if stored {
+            s.store_periodic_bonds();
+        }
+        assert_eq!(s.bond_order_sum(0), 2);
+        assert_eq!(s.add_hydrogens(), 2);
+        assert!(s.atoms[1..].iter().all(|h| h.xyz[0].abs() < 1e-9));
+    }
+}
+
+#[test]
 fn baking_copies_benzene_orders_without_recreating_removed_bonds() {
     let mut s = Structure::preset(Preset::Benzene);
     s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);

@@ -949,6 +949,54 @@ fn coordinate_import_and_preset_leave_saved_studio_identity_intact() {
 }
 
 #[test]
+fn partial_bonds_have_a_dashed_rail_on_insert_and_update() {
+    use reshiki::bonds::BondPreset;
+
+    for linked in [false, true] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let tab = app.tab_index(app.tab.id).unwrap();
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        let c = s.add_atom("C", [0.; 3], None);
+        s.add_atom("O", [1.28, 0., 0.], Some(c));
+        if linked {
+            let _ = app.studio3d_action(Action::SendTo2d);
+            app.select_tab(tab);
+        }
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.structure.bonds[0].order = 7;
+        let json = StudioDocument::from_studio(studio)
+            .to_json_pretty()
+            .unwrap();
+        studio.structure = StudioDocument::from_json(&json).unwrap().structure;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(doc.bonds.len(), 1);
+        assert_eq!(
+            BondPreset::of(&doc.bonds[0]),
+            Some(BondPreset::DashedDouble)
+        );
+        if !linked {
+            let span = doc.atoms[0].position.distance(doc.atoms[1].position);
+            let dash = reshiki::style::DEFAULT.world(reshiki::graphics::DASH_PT);
+            assert!(span > doc.drawing_style.font_size() + 3. * dash);
+        }
+
+        // A style-only drawing edit must survive a linked geometry update.
+        BondPreset::DoubleDashed.apply(&mut app.tab.doc.bonds[0]);
+        app.select_tab(tab);
+        app.tab.studio3d.as_mut().unwrap().structure.atoms[1].xyz[0] += 0.02;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.bonds.len(), 1);
+        assert_eq!(
+            BondPreset::of(&app.tab.doc.bonds[0]),
+            Some(BondPreset::DoubleDashed)
+        );
+    }
+}
+
+#[test]
 fn special_drawing_bonds_survive_linked_updates_and_studio_files() {
     use reshiki::models3d::{ForceField, Model3d, Placed};
     for (left, right, order, native) in [

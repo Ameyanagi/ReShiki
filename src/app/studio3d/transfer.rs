@@ -1,6 +1,7 @@
 //! Transfers between Studio and drawing tabs, including source links and atom order.
 
 use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
+use reshiki::bonds::BondPreset;
 use reshiki::document::Document;
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 
@@ -47,6 +48,17 @@ impl LinkedModel {
             && model.frame_positions() == self.positions
             && model.cell == self.cell)
             .then_some(index)
+    }
+}
+
+/// Studio stores chemical order only. Give new partial bonds the drawing's
+/// solid/dashed appearance. Unchanged linked bonds retain their own styling.
+fn write_drawing_bond(doc: &mut Document, a: u64, b: u64, order: u8) {
+    doc.add_bond(a, b, order, "plain");
+    if order == 7
+        && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
+    {
+        BondPreset::DashedDouble.apply(bond);
     }
 }
 
@@ -322,7 +334,7 @@ impl App {
                             .bond_between(id_a, id_b)
                             .is_none_or(|(_, existing)| existing.order != bond.order)
                         {
-                            self.tab.doc.add_bond(id_a, id_b, bond.order, "plain");
+                            write_drawing_bond(&mut self.tab.doc, id_a, id_b, bond.order);
                         }
                     }
                 }
@@ -398,7 +410,9 @@ impl App {
         let center = structure.center_of_mass();
         let insert_origin = self.tab.camera.center;
         let is_periodic = structure.cell.is_some();
-        let mut scale_2d = self.tab.doc.drawing_style.molecular_units_per_angstrom();
+        let style = &self.tab.doc.drawing_style;
+        let base_scale = style.molecular_units_per_angstrom();
+        let mut scale_2d = base_scale;
         // Keep planar drawings face-on. When the XY view superimposes sites,
         // try the Studio, principal-axis and tilted views. Only the
         // drawing positions change, never the physical conformer or camera.
@@ -413,7 +427,7 @@ impl App {
                 .map(|(a, _)| sub3(a.xyz, center))
                 .collect::<Vec<_>>();
             let mut best = projected_spacing(projection, &sites) * scale_2d;
-            let label = self.tab.doc.drawing_style.font_size();
+            let label = style.font_size();
             if best < label {
                 let xyz = sites
                     .iter()
@@ -434,10 +448,22 @@ impl App {
                         best = score;
                     }
                 }
-                // Allow a little more space for labels in foreshortened views,
-                // without letting a single crowded pair dominate a large drawing.
-                scale_2d *= (1.1 * label / best).clamp(1., 2.);
+                scale_2d *= (1.1 * label / best).max(1.);
             }
+            // Leave room for two dashes and their gap after label clipping.
+            // Apply one uniform scale only on insertion, never on a linked edit.
+            let dash = reshiki::style::DEFAULT.world(reshiki::graphics::DASH_PT);
+            for bond in structure.bonds.iter().filter(|b| b.order == 7) {
+                let (Some(a), Some(b)) = (structure.atoms.get(bond.a), structure.atoms.get(bond.b))
+                else {
+                    continue;
+                };
+                let [x, y, _] = projection.rotate_vec(sub3(b.xyz, a.xyz));
+                let space = label + 2. * style.world(style.margin_width_pt) + 3. * dash;
+                scale_2d = scale_2d.max(space / x.hypot(y) as f32);
+            }
+            // A single crowded pair should not dominate a large drawing.
+            scale_2d = scale_2d.min(2. * base_scale);
         }
         let mut placed = Vec::with_capacity(structure.atoms.len());
         let mut hydrogens: Vec<Hydrogen> = Vec::new();
@@ -477,7 +503,7 @@ impl App {
             let id_b = idx_to_doc_id.get(bond.b).copied().flatten();
             let (parent, h) = match (id_a, id_b) {
                 (Some(a), Some(b)) => {
-                    self.tab.doc.add_bond(a, b, bond.order, "plain");
+                    write_drawing_bond(&mut self.tab.doc, a, b, bond.order);
                     continue;
                 }
                 (Some(parent), None) => (parent, bond.b),
