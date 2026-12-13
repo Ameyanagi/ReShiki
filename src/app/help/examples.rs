@@ -33,7 +33,7 @@ pub(crate) fn render(example: Example) -> Result<(Document, Document), String> {
     match example {
         Example::Atom(key) => {
             let (doc, ids) = chain(false);
-            let target = ids[3];
+            let target = if key == "," { ids[1] } else { ids[3] };
             let after = match hotkeys::atom_edit(&doc, target, key, length) {
                 Some(result) => result?.0,
                 None => {

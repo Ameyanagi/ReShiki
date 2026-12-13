@@ -39,7 +39,7 @@ impl Scope {
 /// A before/after drawing made by applying the key to a small fixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
-    /// The key at the end atom of butane.
+    /// The key at the end of butane, or an internal carbon for branching.
     Atom(&'static str),
     /// Ring-fusion keys act on a benzene bond. Other keys use the middle
     /// bond of butane, or of but-2-ene when they act on a double bond.
@@ -252,6 +252,13 @@ pub(crate) fn entries() -> Vec<Entry> {
             "Point with the mouse or use the arrows to navigate atom–bond–atom. Shift skips to the next target of the same kind.",
             KeyboardDrawing,
             &["navigate", "cursor", "arrow keys"],
+        ),
+        entry(
+            "000000 / 0o11 × 6",
+            "Close a ring while drawing",
+            "On a blank drawing, type 000000 for cyclohexane or repeat 0o11 six times for 18-crown-6. Keep the pointer still.",
+            KeyboardDrawing,
+            &["cyclic", "ring closure", "crown ether", "x6", "×6"],
         ),
         entry(
             "[ / ] / Esc",
@@ -854,13 +861,19 @@ fn atom_entries() -> Vec<Entry> {
         (
             "1",
             "Extend chain",
-            "Grow a carbon along the chain; the new end becomes active",
-            &["grow", "add carbon", "sprout"],
+            "Extend the zigzag and move to the new carbon",
+            &["grow", "add carbon", "sprout", "zigzag"],
         ),
         (
             "0",
+            "Turn a chain or add a long bond",
+            "Turn at a chain end. From a carbon with two or three carbon neighbors, add a 1.75× bond. Both move to the new carbon.",
+            &["turn", "cyclic", "add carbon", "ring closure"],
+        ),
+        (
+            ",",
             "Add branch",
-            "Add a carbon branch; the origin stays active",
+            "Add a carbon branch and keep the original atom active",
             &["grow", "substituent"],
         ),
         (

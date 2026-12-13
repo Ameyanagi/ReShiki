@@ -1586,8 +1586,25 @@ pub fn nearest_bond_where(
 /// Place a clicked bond using the local graph, keeping terminal chains zigzagged.
 /// Explicit drags still choose their own direction.
 pub fn bond_extension(doc: &Document, start: Point, atom: Option<u64>, order: u8) -> Point {
+    bond_extension_at_length(
+        doc,
+        start,
+        atom,
+        order,
+        crate::style::DEFAULT.bond_length_world,
+    )
+}
+
+/// Score collisions at the actual drawing length. Rescaling the chosen
+/// direction afterwards can steer a short chain away from a clear endpoint.
+pub fn bond_extension_at_length(
+    doc: &Document,
+    start: Point,
+    atom: Option<u64>,
+    order: u8,
+    length: f32,
+) -> Point {
     use std::f32::consts::{FRAC_PI_3, PI, TAU};
-    let length = crate::style::DEFAULT.bond_length_world;
     let neighbors: Vec<_> = doc
         .bonds
         .iter()
