@@ -190,7 +190,7 @@ pub enum Action {
     LoadPreset(Preset),
     ImportFile,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ImportedFile(TabId, Result<Option<(PathBuf, String, String)>, String>),
+    ImportedFile(TabId, Result<Option<persistence::StudioImport>, String>),
     SetPeriodic(bool),
     CellField(CellField, String),
     ApplyCellParameters,
@@ -1523,22 +1523,17 @@ impl App {
                     };
                     let studio = Studio::new(None, s, Some(preset), None, rep);
                     self.add_tab();
-                    self.tab.untitled_name = Some(studio.title_name().to_owned());
                     self.tab.studio3d = Some(Box::new(studio));
                     self.tab.forget_unsaved();
                 } else {
-                    let mut new_title = None;
                     let mut now_clean = false;
                     if let Some(studio) = &mut self.tab.studio3d {
                         handle_studio_local_action(studio, Action::LoadPreset(preset));
                         // Loading a preset into a clean tab starts a fresh clean document state.
                         studio.mark_saved();
                         now_clean = !studio.is_dirty();
-                        new_title = Some(studio.title_name().to_owned());
                     }
-                    if let Some(title) = new_title {
-                        self.tab.untitled_name = Some(title);
-                    }
+                    self.tab.untitled_name = None;
                     self.tab.revision = self.tab.revision.wrapping_add(1);
                     if now_clean {
                         self.clear_recovery();

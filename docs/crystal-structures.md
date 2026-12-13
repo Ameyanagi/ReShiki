@@ -177,13 +177,26 @@ your edits intact. **File → Open** brings the document to the front.
 If you switch tabs while Studio’s **Import** picker is open, the import
 keeps your current tab in front.
 
-Studio checks all frames of a multi-frame XYZ file before replacing the
-working structure. Both single frames and trajectories retain isotope
-labels such as `D`, `T` and `13C`. Keep the same atoms, isotopes and
-periodicity in each frame. Cell dimensions can change. Coordinates,
-lattice vectors, energies and forces must be finite when supplied.
-Studio shows ΔE only when both the first frame and the selected frame
-include an energy. Gaps in the plot indicate missing measurements.
+Studio’s **Import** reads XYZ files up to 128 MiB. It checks the entire
+trajectory before replacing the working structure. A trajectory can have
+up to 1,000 frames, 2,000 atoms per frame and 1,000,000 atom rows in total.
+Keep the same atoms, isotopes and periodicity in each frame. Cell dimensions
+can change. Use finite values for coordinates and cell vectors.
+
+Single structures and trajectories both retain isotope labels such as
+`D`, `T` and `13C`. The formula shows these labels. Studio uses the labelled
+masses for density and the molecular center of mass. The point group is an
+estimate for the working structure. Symmetry detection and **Symmetrize**
+distinguish isotopes of the same element.
+
+Trajectory energies and forces must be finite when supplied. Studio shows
+ΔE only when both the first frame and the selected frame include an energy.
+Gaps in the plot indicate missing measurements. For molecules, RMSD compares
+the selected frame with the first after fitting rotation and translation.
+For crystals, **RMS shift (PBC)** measures each atom’s shortest displacement
+from its starting fractional position in the selected cell. This excludes
+uniform cell deformation and does not accumulate motion across successive
+frames.
 
 **Apply cell** keeps fractional positions, bond orders and the full
 precision of cell parameters you leave untouched. Applying the unchanged

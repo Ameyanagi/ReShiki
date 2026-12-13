@@ -344,20 +344,26 @@ impl DocumentTab {
         }
     }
 
-    /// The file name, or the name of an unsaved drawing.
-    pub(super) fn name(&self) -> String {
-        if let Some(studio) = &self.studio3d {
-            return studio
-                .saved_path()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| studio.title_name().to_owned());
+    /// The displayed file identity. A Studio tab owns its path separately
+    /// from the drawing save machinery.
+    pub(super) fn display_path(&self) -> Option<&std::path::Path> {
+        match &self.studio3d {
+            Some(studio) => studio.saved_path().map(PathBuf::as_path),
+            None => self.path.as_deref(),
         }
-        self.path
-            .as_ref()
+    }
+
+    pub(super) fn name(&self) -> String {
+        self.display_path()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.untitled_name.as_deref().unwrap_or("Untitled").into())
+            .unwrap_or_else(|| {
+                self.untitled_name
+                    .as_deref()
+                    .or_else(|| self.studio3d.as_ref().map(|studio| studio.title_name()))
+                    .unwrap_or("Untitled")
+                    .to_owned()
+            })
     }
 
     /// The name on the tab: a ChemDraw or MOL file shows its format, as in

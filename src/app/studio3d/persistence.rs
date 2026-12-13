@@ -3,10 +3,78 @@
 use super::Action;
 use super::{
     App, Camera3d, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio,
-    StudioDocument, TabId, input::generate_files, is_studio3d_path, plural,
+    StudioDocument, TabId, compute::TrajectoryFrame, input::generate_files, is_studio3d_path,
+    plural,
 };
 use iced::Task;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone)]
+pub(crate) enum StudioImport {
+    Native(PathBuf, String),
+    Coordinates(Box<ImportedCoordinates>),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ImportedCoordinates {
+    structure: Structure,
+    frames: Option<Vec<TrajectoryFrame>>,
+}
+
+// The picker also treats unrecognized coordinate file names as XYZ.
+fn import_limit(path: &Path) -> u64 {
+    if !is_studio3d_path(path)
+        && matches!(
+            reshiki::crystal::format_of(&crate::app::import::name(path)),
+            Some("xyz") | None
+        )
+    {
+        reshiki::qcread::MAX_FILE_BYTES as u64
+    } else {
+        u64::MAX
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(super) fn prepare_import(
+    path: PathBuf,
+    contents: impl Into<Vec<u8>>,
+) -> Result<StudioImport, String> {
+    let name = crate::app::import::name(&path);
+    let bytes = contents.into();
+    let limit = import_limit(&path);
+    if bytes.len() as u64 > limit {
+        return Err(format!(
+            "{name} exceeds the {} MiB XYZ file limit",
+            limit / (1024 * 1024)
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| format!("{name} is not UTF-8 text: {e}"))?;
+    if is_studio3d_path(&path) {
+        return Ok(StudioImport::Native(path, text));
+    }
+    let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
+    if format == "xyz"
+        && let Some((structure, frames)) = Structure::parse_multiframe_xyz(&name, &text)
+            .map_err(|err| format!("Could not parse {name}: {err}"))?
+    {
+        return Ok(StudioImport::Coordinates(Box::new(ImportedCoordinates {
+            structure,
+            frames: Some(frames),
+        })));
+    }
+    let (doc, warnings) = reshiki::crystal::read(format, &text)
+        .map_err(|err| format!("Could not parse {name}: {err}"))?;
+    let mut structure = Structure::from_document_model(&doc, 0)
+        .ok_or_else(|| format!("Could not read 3D atoms from {name}"))?;
+    structure.restore_imported_metal_contacts();
+    structure.name = name;
+    structure.notes.extend(warnings);
+    Ok(StudioImport::Coordinates(Box::new(ImportedCoordinates {
+        structure,
+        frames: None,
+    })))
+}
 
 impl App {
     /// Restore a 3D Studio tab from an autosaved recovery snapshot.
@@ -26,7 +94,7 @@ impl App {
         // Recovered unsaved work must remain dirty until explicitly saved.
         studio.saved_state_id = 0;
         let base_name = source
-            .and_then(|p| p.file_stem())
+            .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| studio.title_name().to_owned());
         studio.status = format!("Recovered {base_name}");
@@ -126,6 +194,7 @@ impl App {
         if let Some(index) = open {
             if self.tabs.temporary_depth == 0 {
                 self.select_tab(index);
+                self.clear_file_open_error();
             }
             self.error = false;
             self.status = format!("{} is already open", path.display());
@@ -156,7 +225,6 @@ impl App {
         studio.mark_saved();
         studio.status = format!("Opened {}", path.display());
         let mut tab = self.fresh_tab();
-        tab.untitled_name = Some(studio.title_name().to_owned());
         tab.studio3d = Some(Box::new(studio));
         tab.forget_unsaved();
         self.tabs.background.push(tab);
@@ -164,6 +232,7 @@ impl App {
         // foreground tab while the originating tab is temporarily active.
         if self.tabs.temporary_depth == 0 {
             self.select_tab(self.tabs.background.len());
+            self.clear_file_open_error();
             self.error = false;
         }
     }
@@ -173,26 +242,26 @@ impl App {
         let tab_id = self.tab.id;
         Task::perform(
             async move {
-                let file = rfd::AsyncFileDialog::new()
-                    .set_title("Open 3D or Crystal Structure")
-                    .add_filter(
+                let mut files = crate::app::files::pick(
+                    "Open 3D or Crystal Structure",
+                    Some((
                         "3D Structures",
                         &[
                             "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
                             "pdb",
                         ],
-                    )
-                    .pick_file()
-                    .await;
-                let Some(handle) = file else {
+                    )),
+                    false,
+                    import_limit,
+                )
+                .await?;
+                let Some(file) = files.pop() else {
                     return Ok(None);
                 };
-                let path = handle.path().to_path_buf();
-                let name = handle.file_name();
-                let bytes = handle.read().await;
-                let text =
-                    String::from_utf8(bytes).map_err(|e| format!("File is not UTF-8 text: {e}"))?;
-                Ok(Some((path, name, text)))
+                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(Some)
             },
             move |res| {
                 Message::Tab(
@@ -214,55 +283,25 @@ impl App {
     pub(super) fn handle_studio3d_import(
         &mut self,
         tab_id: TabId,
-        result: Result<Option<(PathBuf, String, String)>, String>,
+        result: Result<Option<StudioImport>, String>,
     ) {
         self.in_tab(tab_id, |app| {
             let Some(studio) = &mut app.tab.studio3d else {
                 return;
             };
-            let (path, name, text) = match result {
-                Ok(Some(triple)) => triple,
+            let ImportedCoordinates { structure, frames } = match result {
+                Ok(Some(StudioImport::Native(path, text))) => {
+                    app.open_studio3d_from_file(path, text);
+                    return;
+                }
+                Ok(Some(StudioImport::Coordinates(coordinates))) => *coordinates,
                 Ok(None) => return,
                 Err(err) => {
                     studio.status = format!("Import failed: {err}");
                     return;
                 }
             };
-            if is_studio3d_path(&path) {
-                app.open_studio3d_from_file(path, text);
-                return;
-            }
-            let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
-            let trajectory = if format == "xyz" {
-                match Structure::parse_multiframe_xyz(&name, &text) {
-                    Ok(path) => path,
-                    Err(err) => {
-                        studio.status = format!("Could not parse {name}: {err}");
-                        return;
-                    }
-                }
-            } else {
-                None
-            };
-            let (structure, frames) = if let Some((s, frames)) = trajectory {
-                (s, Some(frames))
-            } else {
-                let (doc, warnings) = match reshiki::crystal::read(format, &text) {
-                    Ok(parsed) => parsed,
-                    Err(err) => {
-                        studio.status = format!("Could not parse {name}: {err}");
-                        return;
-                    }
-                };
-                let Some(mut s) = Structure::from_document_model(&doc, 0) else {
-                    studio.status = format!("Could not read 3D atoms from {name}");
-                    return;
-                };
-                s.restore_imported_metal_contacts();
-                s.name = name.clone();
-                s.notes.extend(warnings);
-                (s, None)
-            };
+            let name = structure.name.clone();
 
             studio.push_undo();
             studio.structure = structure;
@@ -307,7 +346,7 @@ impl App {
                     plural(studio.structure.atoms.len(), "atom", "atoms")
                 );
             }
-            app.tab.untitled_name = Some(name);
+            app.tab.untitled_name = None;
             app.tab.revision = app.tab.revision.wrapping_add(1);
             app.tab.forget_unsaved();
         });

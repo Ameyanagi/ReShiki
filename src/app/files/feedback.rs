@@ -225,7 +225,7 @@ impl App {
         self.file_feedback(message, true, Some(FollowUp::Open));
     }
 
-    pub(super) fn clear_file_open_error(&mut self) {
+    pub(in crate::app) fn clear_file_open_error(&mut self) {
         if self
             .file_feedback
             .as_ref()

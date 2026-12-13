@@ -4,7 +4,7 @@
 //! the first frame. The quantum chemistry reader uses the same tokenizer.
 use super::build::Lattice;
 use super::{Atom, Error, Structure, V3, elements, number};
-use reshiki_qcdata::MAX_FRAMES;
+use reshiki_qcdata::{MAX_FRAMES, MAX_TRAJECTORY_ATOMS};
 
 /// The `key=value` pairs of an extended XYZ comment line; keys and values
 /// may be quoted with double quotes.
@@ -256,8 +256,18 @@ pub fn read_xyz_trajectory(text: &str) -> Result<Option<XyzTrajectory>, Error> {
     while let Some(h) = next {
         let step = frames.len() + 1;
         let invalid = |reason: &str| Error::new(&format!("Trajectory frame {step}: {reason}"));
+        if step > MAX_FRAMES {
+            return Err(invalid(&format!(
+                "at most {MAX_FRAMES} frames are supported"
+            )));
+        }
         if !(1..=super::MAX_ATOMS).contains(&h.count) {
             return Err(invalid("invalid atom count"));
+        }
+        if frames.len() * nuclei.len() + h.count > MAX_TRAJECTORY_ATOMS {
+            return Err(invalid(&format!(
+                "at most {MAX_TRAJECTORY_ATOMS} atom rows are supported across all frames"
+            )));
         }
         let rows = lines.clone();
         let mut lattice = None;

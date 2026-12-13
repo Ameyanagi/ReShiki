@@ -1828,6 +1828,33 @@ fn aspirin_opens_on_a_view_whose_atom_labels_keep_apart() {
 }
 
 #[test]
+fn xyz_trajectory_refuses_extra_frames_instead_of_truncating() {
+    use reshiki_qcdata::MAX_FRAMES;
+    let frame = "1\n\nHe 0 0 0\n";
+    let mut text = frame.repeat(MAX_FRAMES);
+    let path = read_xyz_trajectory(&text).unwrap().unwrap();
+    assert_eq!(path.frames.len(), MAX_FRAMES);
+    text.push_str(frame);
+    let err = read_xyz_trajectory(&text).err().unwrap().to_string();
+    assert!(
+        err.contains(&format!("at most {MAX_FRAMES} frames")),
+        "{err}"
+    );
+}
+
+#[test]
+fn xyz_trajectory_limits_the_total_number_of_atom_rows() {
+    use reshiki_qcdata::MAX_TRAJECTORY_ATOMS;
+    let frame = format!("{MAX_ATOMS}\n\n{}", "1 0 0 0\n".repeat(MAX_ATOMS));
+    let text = frame.repeat(MAX_TRAJECTORY_ATOMS / MAX_ATOMS + 1);
+    let err = read_xyz_trajectory(&text).err().unwrap().to_string();
+    assert!(
+        err.contains(&format!("at most {MAX_TRAJECTORY_ATOMS} atom rows")),
+        "{err}"
+    );
+}
+
+#[test]
 fn trajectory_resolves_reordered_extxyz_columns_and_changing_cells() {
     let frames = "1\nLattice=\"4 0 0 0 4 0 0 0 5\" Properties=pos:R:3:Z:I:1:forces:R:3 energy=-10\n1 2 3 6 4 5 6\n\
                   1\nLattice=\"4 0 0 0 4 0 0 0 6\" Properties=force:R:3:species:S:1:pos:R:3 energy=-11\n7 8 9 C 1 2 4\n";

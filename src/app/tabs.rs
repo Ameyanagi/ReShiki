@@ -897,7 +897,7 @@ impl App {
         .padding(0)
         .style(tab_style(active))
         .on_press(Message::Tabs(Action::Select(tab.id)));
-        let mut hint = hint.unwrap_or_else(|| match &tab.path {
+        let mut hint = hint.unwrap_or_else(|| match tab.display_path() {
             Some(path) => path.display().to_string(),
             None => format!("{} · Not saved to a file", tab.name()),
         });

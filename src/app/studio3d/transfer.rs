@@ -57,7 +57,6 @@ impl App {
 
         let studio = Studio::new(origin, structure, active_preset, rotation, repeat);
         self.add_tab();
-        self.tab.untitled_name = Some(studio.title_name().to_owned());
         self.tab.studio3d = Some(Box::new(studio));
     }
 

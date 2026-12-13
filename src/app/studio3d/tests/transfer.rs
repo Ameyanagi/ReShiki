@@ -1,4 +1,4 @@
-use super::super::Action;
+use super::super::{Action, persistence::prepare_import};
 use super::{Lattice, Preset, Structure, StudioDocument};
 use crate::app::App;
 use reshiki::document::{Document, Point};
@@ -102,7 +102,7 @@ fn slab_import_preserves_the_readers_benzene_bonds_through_send_to_2d() {
     let name = "benzene-on-pt.extxyz";
     let _ = app.studio3d_action(Action::ImportedFile(
         app.tab.id,
-        Ok(Some((name.into(), name.into(), text))),
+        prepare_import(name.into(), text).map(Some),
     ));
     let imported = &mut app.tab.studio3d.as_mut().unwrap().structure;
     imported.store_periodic_bonds();
@@ -168,7 +168,7 @@ fn single_frame_slab_import_recovers_the_metal_network_under_co() {
         let _ = app.studio3d_action(Action::OpenNewTab);
         let _ = app.studio3d_action(Action::ImportedFile(
             app.tab.id,
-            Ok(Some((name.into(), name.into(), text))),
+            prepare_import(name.into(), text).map(Some),
         ));
         let studio = app.tab.studio3d.as_mut().unwrap();
         let s = &mut studio.structure;
@@ -393,7 +393,7 @@ fn periodic_import_and_history_switch_models_and_input_formats() {
     let name = "salt.rsk3d.json";
     for (action, periodic) in [
         (
-            Action::ImportedFile(app.tab.id, Ok(Some((name.into(), name.into(), text)))),
+            Action::ImportedFile(app.tab.id, prepare_import(name.into(), text).map(Some)),
             true,
         ),
         (Action::SetPeriodic(false), false),
@@ -453,8 +453,10 @@ fn native_import_keeps_each_documents_history_and_save_path_separate() {
         let front = app.tab.id;
         let count = app.strip().count();
         let name = "salt.rsk3d.json";
-        let imported =
-            Action::ImportedFile(original, Ok(Some((name.into(), name.into(), text.clone()))));
+        let imported = Action::ImportedFile(
+            original,
+            prepare_import(name.into(), text.clone()).map(Some),
+        );
         let _ = app.update(Message::Tab(
             original,
             Box::new(Message::Studio3d(imported)),
@@ -497,8 +499,10 @@ fn reopening_a_studio_path_reuses_the_unsaved_tab() {
     let salt = Studio::new(None, Structure::preset(Preset::NaCl), None, None, [1; 3]);
     let text = StudioDocument::from_studio(&salt).to_json_pretty().unwrap();
     std::fs::write(&path, &text).unwrap();
-    app.open_studio3d_from_file(path, text.clone());
+    app.open_studio3d_from_file(path.clone(), text.clone());
     assert_eq!(app.tab.name(), "salt.rsk3d.json");
+    assert_eq!(app.tab.display_path(), Some(path.as_path()));
+    assert_eq!(app.title(), "salt.rsk3d.json — ReShiki 3D");
     let original = app.tab.id;
     let _ = app.studio3d_action(Action::SelectAtomFromList(0));
     let _ = app.studio3d_action(Action::NudgeSelected([0.25, 0., 0.]));
@@ -506,14 +510,7 @@ fn reopening_a_studio_path_reuses_the_unsaved_tab() {
     let _ = app.studio3d_action(Action::OpenNewTab);
     let other = app.tab.id;
     let count = app.strip().count();
-    let import = Action::ImportedFile(
-        other,
-        Ok(Some((
-            alias.clone(),
-            "salt.rsk3d.json".into(),
-            text.clone(),
-        ))),
-    );
+    let import = Action::ImportedFile(other, prepare_import(alias.clone(), text.clone()).map(Some));
     let _ = app.update(Message::Studio3d(import.clone()));
     assert_eq!(app.strip().count(), count);
     assert_eq!(app.tab.id, original);
@@ -528,6 +525,7 @@ fn reopening_a_studio_path_reuses_the_unsaved_tab() {
     let s = app.tab.studio3d.as_ref().unwrap();
     assert!(s.is_dirty() && s.can_undo());
     assert_eq!(s.structure, edited);
+    assert_eq!(app.title(), "salt.rsk3d.json • — ReShiki 3D");
 }
 
 #[test]
@@ -556,7 +554,7 @@ fn invalid_trajectory_geometry_preserves_the_open_document() {
         let text = format!("1\nfirst\nH 0 0 0\n1\n{comment}\n{atom}\n");
         let _ = app.studio3d_action(Action::ImportedFile(
             app.tab.id,
-            Ok(Some((name.into(), name.into(), text))),
+            prepare_import(name.into(), text).map(Some),
         ));
         let studio = app.tab.studio3d.as_ref().unwrap();
         assert!(
@@ -570,6 +568,47 @@ fn invalid_trajectory_geometry_preserves_the_open_document() {
 }
 
 #[test]
+fn studio_rejects_an_oversized_xyz_before_decoding_coordinates() {
+    use reshiki::qcread::MAX_FILE_BYTES;
+    let bytes = vec![0; MAX_FILE_BYTES + 1];
+    let error = prepare_import("huge.ExtXYZ".into(), bytes).unwrap_err();
+    assert!(
+        error.contains("huge.ExtXYZ") && error.contains("MiB XYZ file limit"),
+        "{error}"
+    );
+}
+
+#[test]
+fn rejected_trajectory_does_not_replace_the_active_structure_or_cancel_computation() {
+    use reshiki::qcdata::MAX_FRAMES;
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.compute_running = true;
+    let before = studio.structure.clone();
+    let state = studio.state_id;
+    let name = "long.ExtXYZ";
+    let text = "1\n\nH 0 0 0\n".repeat(MAX_FRAMES + 1);
+    let _ = app.studio3d_action(Action::ImportedFile(
+        app.tab.id,
+        prepare_import(name.into(), text).map(Some),
+    ));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(
+        studio.status.contains(name)
+            && studio
+                .status
+                .contains(&format!("at most {MAX_FRAMES} frames")),
+        "{}",
+        studio.status
+    );
+    assert_eq!(studio.structure, before);
+    assert_eq!(studio.state_id, state);
+    assert!(studio.compute_running && studio.compute_result.is_none());
+}
+
+#[test]
 fn xyz_import_preserves_isotopes_in_single_frames_and_trajectories() {
     let (mut app, _) = App::new();
     let _ = app.studio3d_action(Action::OpenNewTab);
@@ -577,7 +616,7 @@ fn xyz_import_preserves_isotopes_in_single_frames_and_trajectories() {
     for (name, count) in [("heavy.XYZ", 2), ("heavy.extxyz", 1)] {
         let _ = app.studio3d_action(Action::ImportedFile(
             app.tab.id,
-            Ok(Some((name.into(), name.into(), frame.repeat(count)))),
+            prepare_import(name.into(), frame.repeat(count)).map(Some),
         ));
         let studio = app.tab.studio3d.as_ref().unwrap();
         assert_eq!(studio.structure.name, name, "{}", studio.status);
@@ -603,10 +642,7 @@ fn corrupt_studio_import_reports_to_the_originating_tab() {
         let front = app.tab.id;
         let count = app.strip().count();
         let name = "broken.rsk3d.json";
-        let import = Action::ImportedFile(
-            source,
-            Ok(Some((name.into(), name.into(), "{broken".into()))),
-        );
+        let import = Action::ImportedFile(source, prepare_import(name.into(), "{broken").map(Some));
         let _ = app.update(Message::Tab(source, Box::new(Message::Studio3d(import))));
         assert_eq!(app.tab.id, front);
         assert_eq!(app.strip().count(), count);
@@ -653,6 +689,25 @@ async fn studio_shows_file_open_errors_until_dismissal_or_success() {
     let opened = prepare_contents("good.rsk3d.json".into(), Ok(saved.into_bytes())).await;
     let _ = app.update(Message::FilePrepared(opened));
     assert_ne!(app.tab.id, original);
+    assert!(!app.error && app.file_feedback.is_none());
+
+    let failed = prepare_contents("bad.rsk3d.json".into(), Ok(b"{bad".to_vec())).await;
+    let _ = app.update(Message::FilePrepared(failed));
+    assert!(visible(&mut ui, &app));
+    let _ = app.studio3d_action(Action::ImportedFile(
+        app.tab.id,
+        prepare_import(
+            "import.rsk3d.json".into(),
+            app.tab
+                .studio3d
+                .as_ref()
+                .unwrap()
+                .to_recovery_json()
+                .unwrap(),
+        )
+        .map(Some),
+    ));
+    assert_eq!(app.tab.name(), "import.rsk3d.json");
     assert!(!app.error && app.file_feedback.is_none());
 }
 

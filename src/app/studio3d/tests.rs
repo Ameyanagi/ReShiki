@@ -382,6 +382,8 @@ fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
     app2.restore_candidate(cand);
     let restored = app2.tab.studio3d.as_ref().expect("restored 3D Studio tab");
     assert!(app2.dirty(), "recovered unsaved Studio tab must stay dirty");
+    assert!(app2.tab.display_path().is_none());
+    assert_eq!(app2.tab.name(), "my_mol.rsk3d.json (recovered)");
     assert!((restored.structure.atoms[0].xyz[0] - edited_x).abs() < 1e-6);
 }
 
@@ -397,11 +399,7 @@ fn import_targets_originating_tab_even_after_switching_tabs() {
     let xyz = "2\nH2\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n".to_owned();
     let _ = app.studio3d_action(super::Action::ImportedFile(
         tab_a,
-        Ok(Some((
-            std::path::PathBuf::from("h2.xyz"),
-            "h2.xyz".into(),
-            xyz,
-        ))),
+        super::persistence::prepare_import("h2.xyz".into(), xyz).map(Some),
     ));
     // Active tab B must be untouched.
     assert_eq!(
@@ -417,6 +415,12 @@ fn import_targets_originating_tab_even_after_switching_tabs() {
         .and_then(|t| t.studio3d.as_ref())
         .map(|s| s.structure.atoms.len());
     assert_eq!(tab_a_atoms, Some(2));
+    app.select_tab(app.tab_index(tab_a).unwrap());
+    assert_eq!(app.tab.name(), "h2.xyz");
+    let _ = app.studio3d_action(super::Action::Undo);
+    assert_eq!(app.tab.name(), "Untitled 3D");
+    let _ = app.studio3d_action(super::Action::Redo);
+    assert_eq!(app.tab.name(), "h2.xyz");
 }
 
 #[test]

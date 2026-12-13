@@ -855,9 +855,9 @@ impl App {
         (app, Task::batch([task, update_check, libraries, discovery]))
     }
     pub fn title(&self) -> String {
-        if let Some(studio) = &self.tab.studio3d {
+        if self.tab.studio3d.is_some() {
             let dot = if self.tab.shown_dirty() { " •" } else { "" };
-            return format!("{}{dot} — ReShiki 3D", studio.title_name());
+            return format!("{}{dot} — ReShiki 3D", self.document_name());
         }
         #[cfg(not(target_arch = "wasm32"))]
         let repo = self.github_title();
