@@ -107,10 +107,17 @@ fn sections() -> anyhow::Result<Vec<Section>> {
     ] {
         atoms.push(atom_sample(key, label, 2)?);
     }
-    let mut growth = Vec::new();
+    let mut growth = vec![
+        atom_sample("0", "Continue the turn", 3)?,
+        atom_sample("1", "Extend the zigzag", 3)?,
+    ];
+    let (doc, ids) = chain(3);
+    let id = *ids.get(1).context("Middle atom")?;
+    let (branched, _) = hotkeys::atom_edit(&doc, id, ",", 42.)
+        .context("Branch shortcut")?
+        .map_err(anyhow::Error::msg)?;
+    growth.push(sample(",  ·  Branch at the middle atom", branched));
     for (key, label) in [
-        ("0", "Branch"),
-        ("1", "Extend chain"),
         ("2", "Terminal carbonyl"),
         ("4", "Wedge growth"),
         ("5", "Hashed wedge growth"),
@@ -122,8 +129,6 @@ fn sections() -> anyhow::Result<Vec<Section>> {
     ] {
         growth.push(atom_sample(key, label, 2)?);
     }
-    let (doc, ids) = chain(3);
-    let id = *ids.get(1).context("Middle atom")?;
     let (ketone, _) = hotkeys::atom_edit(&doc, id, "2", 42.)
         .context("Carbonyl shortcut")?
         .map_err(anyhow::Error::msg)?;
@@ -323,7 +328,7 @@ fn sections() -> anyhow::Result<Vec<Section>> {
         },
         Section {
             title: "Grow a structure",
-            hint: "Hover the endpoint unless stated otherwise. The next edit continues from the new endpoint.",
+            hint: "At an atom, 0 and 1 advance to the new carbon. Comma adds a branch and keeps the same atom active.",
             samples: growth,
         },
         Section {
@@ -348,7 +353,7 @@ fn sections() -> anyhow::Result<Vec<Section>> {
         },
         Section {
             title: "Choose a drawing tool",
-            hint: "Move the pointer to empty canvas and clear the selection first. Then press the key and draw.",
+            hint: "Turn off keyboard drawing with F8. Clear the selection and point to empty canvas before pressing a key.",
             samples: tools,
         },
         Section {

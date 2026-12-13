@@ -729,7 +729,7 @@ fn stationary_hover_cannot_steal_the_hotspot_and_arrows_return_for_branching() {
     ));
     let _ = app.keyboard_drawing_action(Action::Navigate(Direction::Left, false));
     assert_eq!(app.tab.keyboard_drawing.target(), Target::Atom(start));
-    let _ = app.context_key("0");
+    let _ = app.context_key(",");
     assert_eq!(app.tab.keyboard_drawing.target(), Target::Atom(start));
     assert_eq!(
         app.tab
@@ -1582,9 +1582,9 @@ fn keys_edit_reaction_participants() {
         for (side, atoms) in [("reactant", reactant), ("product", product)] {
             for (place, id) in ["chain end", "chain middle", "ring"].into_iter().zip(atoms) {
                 for key in [
-                    "1", "2", "4", "5", "8", "9", "0", "z", "K", "k", "d", "+", "-", "3", "6", "7",
-                    "v", "u", "a", "j", "J", "o", "n", "m", "O", "P", "e", "A", "E", "F", "N", "y",
-                    "Z", "M", "H", "Q",
+                    "1", "2", "4", "5", "8", "9", "0", ",", "z", "K", "k", "d", "+", "-", "3", "6",
+                    "7", "v", "u", "a", "j", "J", "o", "n", "m", "O", "P", "e", "A", "E", "F", "N",
+                    "y", "Z", "M", "H", "Q",
                 ] {
                     cases.push((
                         format!("key {key} on {side} {place}"),

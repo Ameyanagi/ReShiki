@@ -213,6 +213,8 @@ struct Snapshot {
     target: Target,
     position: Point,
     marked: Option<u64>,
+    // Only uninterrupted keyboard growth may reconnect to this atom.
+    chain_start: Option<u64>,
 }
 
 /// Session-only state. Its history mirrors document commits, including edits
@@ -246,6 +248,7 @@ impl Default for State {
                 target: Target::Blank(Point::default()),
                 position: Point::default(),
                 marked: None,
+                chain_start: None,
             },
             undo: VecDeque::new(),
             redo: VecDeque::new(),
@@ -263,6 +266,19 @@ impl State {
     pub fn target(&self) -> Target {
         self.current.target
     }
+    pub fn chain_start(&self, tip: u64) -> Option<u64> {
+        self.current
+            .chain_start
+            .filter(|_| self.target() == Target::Atom(tip))
+    }
+
+    pub fn set_chain_start(&mut self, start: Option<u64>) {
+        // An explicit [ mark hands closure to the user until ] or Escape.
+        if self.current.marked.is_none() {
+            self.current.chain_start = start;
+        }
+    }
+
     pub fn marked(&self) -> Option<u64> {
         self.current.marked
     }
@@ -313,7 +329,7 @@ impl State {
     }
 
     pub fn hint() -> &'static str {
-        "Mouse or arrows: choose hotspot · Shift+arrows: skip · Digits/letters: draw · Enter: label · [: mark · ]: connect · F8: off for arrow nudging"
+        "Mouse or arrows: choose hotspot · Shift+arrows: skip · 0: turn or long bond · 1: zigzag · comma: branch · Enter: label · [: mark · ]: connect · F8: off for arrow nudging"
     }
 
     fn check_epoch(&mut self, epoch: u64) {
@@ -387,6 +403,7 @@ impl State {
         self.automatic_blank = false;
         self.current.target = Target::Blank(self.current.position);
         self.current.marked = None;
+        self.current.chain_start = None;
         self.pointer = None;
         self.pointer_owned = false;
     }
@@ -395,6 +412,7 @@ impl State {
         self.enabled = false;
         self.pointer_owned = false;
         self.current.marked = None;
+        self.current.chain_start = None;
     }
 
     pub fn set_target(&mut self, target: Target, doc: &Document) {
@@ -402,6 +420,7 @@ impl State {
         self.pointer_owned = false;
         self.initialized = true;
         self.automatic_blank = false;
+        self.current.chain_start = None;
         self.current.target = target;
         if let Some(position) = target.point(doc) {
             self.current.position = position;
@@ -425,6 +444,10 @@ impl State {
             return false;
         }
         self.pointer = Some(point);
+        // Small movements within the active atom do not start a new chain.
+        if !clicked && target == self.current.target && self.current.chain_start.is_some() {
+            return false;
+        }
         self.set_target(target, doc);
         self.pointer_owned = true;
         true
@@ -453,10 +476,12 @@ impl State {
 
     pub fn mark(&mut self, id: u64) {
         self.show_target();
+        self.current.chain_start = None;
         self.current.marked = Some(id);
     }
     pub fn clear_mark(&mut self) {
         self.current.marked = None;
+        self.current.chain_start = None;
     }
 
     pub fn move_target(&mut self, doc: &Document, direction: Direction, same_kind: bool) -> bool {
@@ -482,6 +507,7 @@ impl State {
             }
         };
         if !valid {
+            self.current.chain_start = None;
             self.current.target = Target::Blank(self.current.position);
         }
         if let Some(position) = self.current.target.point(doc) {
@@ -507,6 +533,9 @@ impl State {
             }
         }
         self.redo.clear();
+        // The atom-key handler resumes growth after a successful step or
+        // relabel. All other document changes end it.
+        self.current.chain_start = None;
         self.reconcile(after, epoch);
     }
 

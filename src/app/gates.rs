@@ -503,6 +503,7 @@ impl App {
             return Break(self.drawing_style_action(document_styles::Action::Cancel));
         }
         if matches!(message, Message::Escape) {
+            self.tab.keyboard_drawing.set_chain_start(None);
             return Break(if self.tab.inline_text.is_some() {
                 self.inline_action(inline_text::Action::Finish(false))
             } else if self.connecting().is_some() {

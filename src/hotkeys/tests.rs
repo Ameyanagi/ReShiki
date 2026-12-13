@@ -106,17 +106,29 @@ async fn carbonyl_hotkey_produces_acetone_and_a_secondary_ketone() -> Result<(),
 #[test]
 fn growth_respects_bond_length_and_focus_and_rejects_overvalence() -> Result<(), String> {
     let (doc, _, end) = ethane();
-    for key in ["0", "1", "4", "5", "8", "z"] {
+    for key in [",", "0", "1", "4", "5", "8", "z"] {
         let (candidate, focus) = atom_edit(&doc, end, key, 60.).ok_or("Missing growth")??;
         let new = candidate.atoms.last().ok_or("Missing new atom")?;
         let start = candidate.atom(end).ok_or("Missing start")?;
         assert!((start.position.distance(new.position) - 60.).abs() < 0.001);
-        assert_eq!(focus, if key == "0" { end } else { new.id });
+        assert_eq!(focus, if key == "," { end } else { new.id });
         candidate.validate()?;
     }
     let (candidate, focus) = atom_edit(&doc, end, "z", 42.).ok_or("Missing alkyne")??;
-    let (extended, _) = atom_edit(&candidate, focus, "1", 42.).ok_or("Missing continuation")??;
-    assert_eq!(extended.atoms.len(), 4);
+    for key in ["0", "1"] {
+        let (extended, tip) =
+            atom_edit(&candidate, focus, key, 42.).ok_or("Missing continuation")??;
+        assert_eq!(extended.atoms.len(), 4);
+        let distance = extended
+            .atom(end)
+            .unwrap()
+            .position
+            .distance(extended.atom(tip).unwrap().position);
+        assert!(
+            (distance - 84.).abs() < 0.001,
+            "keep the alkyne linear for {key}"
+        );
+    }
     // An alkyne carbon already has valence 4 at the original endpoint.
     assert!(
         atom_edit(&candidate, end, "1", 42.)
@@ -127,13 +139,59 @@ fn growth_respects_bond_length_and_focus_and_rejects_overvalence() -> Result<(),
 }
 
 #[test]
+fn only_zero_at_secondary_or_tertiary_carbon_extends_one_bond() -> Result<(), String> {
+    for (element, neighbors, long) in [
+        ("C", &["C"][..], false),
+        ("C", &["C", "O"], false),
+        ("N", &["C", "C"], false),
+        ("C", &["C", "C"], true),
+        ("C", &["C", "C", "C"], true),
+    ] {
+        let mut doc = Document::default();
+        let origin = doc.add_atom(element, Point::default());
+        for (i, neighbor) in neighbors.iter().enumerate() {
+            let angle = i as f32 * std::f32::consts::TAU / 3.;
+            let other = doc.add_atom(neighbor, Point::new(36. * angle.cos(), 36. * angle.sin()));
+            doc.add_bond(origin, other, 1, "plain");
+        }
+        for key in ["0", "1", ","] {
+            let (grown, focus) = atom_edit(&doc, origin, key, 36.).unwrap()?;
+            let tip = grown.atoms.last().unwrap();
+            let expected = if long && key == "0" { 63. } else { 36. };
+            assert!((tip.position.distance(Point::default()) - expected).abs() < 0.001);
+            assert_eq!(focus, if key == "," { origin } else { tip.id });
+            let (next, end) = atom_edit(&grown, tip.id, "1", 36.).unwrap()?;
+            assert!((next.atom(end).unwrap().position.distance(tip.position) - 36.).abs() < 0.001);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn crown_ether_closes_at_the_configured_bond_length() -> Result<(), String> {
+    for length in [18., 42., 60.] {
+        let mut doc = Document::default();
+        let home = doc.add_atom("C", Point::new(137., -83.));
+        let mut id = home;
+        for key in ["0", "o", "1", "1"].into_iter().cycle().take(24) {
+            (doc, id) =
+                atom_edit_from(&doc, id, key, length, Some(home)).ok_or("Missing step")??;
+        }
+        assert_eq!(id, home);
+        assert_eq!((doc.atoms.len(), doc.bonds.len()), (18, 18));
+    }
+    Ok(())
+}
+
+#[test]
 fn growth_at_silicon_and_boron_ring_atoms_with_implicit_hydrogens() -> Result<(), String> {
     let mut doc = Document::default();
     let id = editing::ring(&mut doc, Point::default(), 6, false, 5.)[0];
     for element in ["Si", "B"] {
         doc.atom_mut(id).ok_or("Missing ring atom")?.element = element.into();
         for key in ["1", "0"] {
-            let (candidate, _) = atom_edit(&doc, id, key, 42.).ok_or("Missing growth")??;
+            let (candidate, focus) = atom_edit(&doc, id, key, 42.).ok_or("Missing growth")??;
+            assert_eq!(Some(focus), candidate.atoms.last().map(|a| a.id));
             assert_eq!(
                 candidate.atoms.len(),
                 doc.atoms.len() + 1,
