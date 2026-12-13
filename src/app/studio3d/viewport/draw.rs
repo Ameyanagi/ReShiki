@@ -47,11 +47,10 @@ impl Viewport<'_> {
                 draw_polyhedra(&mut frame, self, &projection);
             }
 
-            let live = self.live_preview(state, turning);
-            if !live && let Some((image, image_lo)) = &scene.image {
-                image.draw_tiled(
+            if let Some(pose) = self.shaded_pose(state, scene) {
+                pose.image.draw_tiled(
                     &mut frame,
-                    projection.screen(image_lo.x, image_lo.y),
+                    projection.screen(pose.lo.x, pose.lo.y),
                     projection.px_per_unit,
                     bounds,
                     self.canvas_theme,
@@ -60,8 +59,6 @@ impl Viewport<'_> {
                 // Keep placement previews and labels above the model.
                 layers.push(frame.into_geometry());
                 frame = Frame::new(renderer, bounds.size());
-            } else {
-                self.draw_motion(&mut frame, &projection, dark);
             }
 
             // Live translucent Miller (hkl) cleavage plane preview over the bulk unit cell.
@@ -98,7 +95,6 @@ impl Viewport<'_> {
                 Color::from_rgb8(36, 112, 196)
             };
 
-            let overlay_symbols = live || self.overlay_symbols();
             // Paint back to front, reusing these positions for sphere occlusion.
             let mut atoms: Vec<_> = self.visible_atoms(&projection).collect();
             atoms.sort_by(|a, b| a.depth.total_cmp(&b.depth));
@@ -141,12 +137,10 @@ impl Viewport<'_> {
 
                 let show_overlay_label = match self.label_mode {
                     LabelMode::Indices => Some(format!("{}{}", atom.display_symbol(), i + 1)),
-                    LabelMode::Heteroatoms
-                        if overlay_symbols && !matches!(atom.element.as_str(), "C" | "H") =>
-                    {
+                    LabelMode::Heteroatoms if !matches!(atom.element.as_str(), "C" | "H") => {
                         Some(atom.display_symbol())
                     }
-                    LabelMode::Elements if overlay_symbols => Some(atom.display_symbol()),
+                    LabelMode::Elements => Some(atom.display_symbol()),
                     _ => None,
                 };
                 if let Some(label) = show_overlay_label
@@ -316,144 +310,6 @@ impl Viewport<'_> {
         );
         layers.push(frame.into_geometry());
         layers
-    }
-
-    /// Paint the press-time topology directly into the canvas. Only projection
-    /// and depth order change during a drag. Release restores the shaded model.
-    fn draw_motion(&self, frame: &mut Frame, projection: &Projection, dark: bool) {
-        let geometry = &projection.scene.geometry;
-        let edge = if dark {
-            Color::from_rgb8(160, 172, 189)
-        } else {
-            Color::from_rgb8(64, 74, 90)
-        };
-        if self.show_cell
-            && let Some(cell) = self.active_cell()
-        {
-            for axis in [1, 2, 4] {
-                let corner = |bits: usize| {
-                    let frac = std::array::from_fn(|i| {
-                        if bits & (1 << i) == 0 {
-                            0.
-                        } else {
-                            f64::from(self.repeat.get(i).copied().unwrap_or(1))
-                        }
-                    });
-                    projection.project_world(cell.cartesian(frac)).0
-                };
-                for bits in (0..8).filter(|b| b & axis == 0) {
-                    frame.stroke(
-                        &Path::line(corner(bits), corner(bits | axis)),
-                        Stroke::default()
-                            .with_width(if bits == 0 { 1.6 } else { 1. })
-                            .with_color(Color { a: 0.55, ..edge }),
-                    );
-                }
-            }
-        }
-
-        let mut layers = Vec::with_capacity(geometry.sites.len() + 2 * geometry.bonds.len());
-        for (i, site) in geometry.sites.iter().enumerate() {
-            if site.visible
-                && let Some((_, _, z)) = projection.atom_screen(i)
-            {
-                layers.push((z, i, None));
-            }
-        }
-        for &(i, j) in &geometry.bonds {
-            if let (Some((_, _, a)), Some((_, _, b))) =
-                (projection.atom_screen(i), projection.atom_screen(j))
-            {
-                // Draw each half just behind its own ball. Sorting a whole
-                // stick by its midpoint makes it flash across the far ball
-                // when the endpoints pass through the same depth.
-                layers.push((a, i, Some(j)));
-                layers.push((b, j, Some(i)));
-            }
-        }
-        layers.sort_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| a.2.is_none().cmp(&b.2.is_none()))
-        });
-        let opacity = |i| {
-            if i >= self.structure.atoms.len() {
-                self.copy_opacity
-            } else {
-                1.
-            }
-        };
-        let color = |i: usize| {
-            let [r, g, b] = geometry.sites.get(i).map_or([130; 3], |s| s.color);
-            Color::from_rgba8(r, g, b, opacity(i))
-        };
-        for (z, i, end) in layers {
-            let Some((p, r, _)) = projection.atom_screen(i) else {
-                continue;
-            };
-            if let Some(j) = end {
-                let Some((q, _, _)) = projection.atom_screen(j) else {
-                    continue;
-                };
-                let mid = p + (q - p) * 0.5;
-                let width = (2.
-                    * geometry.bond_radius
-                    * projection.pixels_per_angstrom(f64::from(z)) as f32)
-                    .max(1.6);
-                let stroke = Stroke::default()
-                    .with_width(width)
-                    .with_line_cap(LineCap::Round);
-                let path = Path::line(p, mid);
-                frame.stroke(&path, stroke.with_color(color(i)));
-                if width > 4. {
-                    frame.stroke(
-                        &path,
-                        stroke.with_width(width * 0.34).with_color(Color {
-                            a: 0.23 * opacity(i),
-                            ..Color::WHITE
-                        }),
-                    );
-                }
-            } else {
-                let r = if self.render_style == RenderStyle::Wireframe {
-                    2.
-                } else {
-                    r
-                };
-                let disc = Path::circle(p, r);
-                let c = color(i);
-                let shade = |light: f32, white: f32| {
-                    Color::from_rgba(
-                        c.r * light + white,
-                        c.g * light + white,
-                        c.b * light + white,
-                        c.a,
-                    )
-                };
-                let light = Vector::new(0.55, 0.83) * r;
-                let gloss = if self.look == reshiki::models3d::Look::Glossy {
-                    0.64
-                } else {
-                    0.36
-                };
-                frame.fill(
-                    &disc,
-                    canvas::gradient::Linear::new(p - light, p + light)
-                        .add_stop(0., shade(0.85, 0.12))
-                        .add_stop(0.24, shade(1. - gloss, gloss))
-                        .add_stop(0.55, c)
-                        .add_stop(1., shade(0.58, 0.)),
-                );
-                frame.stroke(
-                    &disc,
-                    Stroke::default()
-                        .with_color(Color {
-                            a: 0.75 * opacity(i),
-                            ..edge
-                        })
-                        .with_width(1.),
-                );
-            }
-        }
     }
 
     fn draw_pick_order(

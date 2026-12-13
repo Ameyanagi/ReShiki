@@ -160,14 +160,6 @@ impl LabelMode {
             Self::Indices => "#Idx",
         }
     }
-
-    pub(super) fn to_model3d_labels(self) -> models3d::Labels {
-        match self {
-            Self::None | Self::Indices => models3d::Labels::None,
-            Self::Heteroatoms => models3d::Labels::Heteroatoms,
-            Self::Elements => models3d::Labels::All,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -431,7 +423,7 @@ enum DragMode {
 /// Shaded model and the geometry shared by hit testing and live motion.
 struct CachedNativeScene {
     key: u64,
-    image: Option<(crate::canvas::ModelImage, reshiki::document::Point)>,
+    doc: reshiki::document::Document,
     owner: u64,
     geometry: models3d::InteractionGeometry,
     lo: reshiki::document::Point,
@@ -439,6 +431,13 @@ struct CachedNativeScene {
     center: [f64; 3],
     reach: f32,
     units_per_angstrom: f32,
+}
+
+#[derive(Clone)]
+struct ShadedPose {
+    key: u64,
+    image: crate::canvas::ModelImage,
+    lo: reshiki::document::Point,
 }
 
 /// Combine the cached model with the current pan, zoom and canvas size.
@@ -562,8 +561,7 @@ pub struct ViewportState {
     placement_depth: Option<(u64, u64, f64)>,
     free_fragment: RefCell<Option<CachedFragment>>,
     attached_fragment: RefCell<Option<CachedFragment>>,
-    last_frame: Option<(u64, usize)>,
-    settle_at: Option<Instant>,
+    pose: RefCell<Option<ShadedPose>>,
     scene_cache: RefCell<Option<Arc<CachedNativeScene>>>,
 }
 
@@ -660,16 +658,12 @@ impl Viewport<'_> {
         self.preview_frame_id.hash(&mut h);
         self.preview_coords.is_some().hash(&mut h);
         // During playback project displacement vectors against a fixed equilibrium
-        // frame. Only a paused pose needs its own shaded image.
+        // frame. Pausing lets the camera fit the displaced coordinates.
         (!self.animating && self.mode_displacement.is_some()).hash(&mut h);
         self.preview_cell.is_some().hash(&mut h);
-        for v in self.camera.rotation {
-            v.to_bits().hash(&mut h);
-        }
         self.camera.perspective.to_bits().hash(&mut h);
         (self.render_style as u8).hash(&mut h);
         (self.look as u8).hash(&mut h);
-        (self.label_mode.to_model3d_labels() as u8).hash(&mut h);
         self.repeat.hash(&mut h);
         self.copy_opacity.to_bits().hash(&mut h);
         self.show_cell.hash(&mut h);
@@ -680,27 +674,15 @@ impl Viewport<'_> {
         h.finish()
     }
 
-    // Native labels contain only the element. Use the Studio overlay for
-    // nuclide symbols and for space-filling spheres that obscure the centers.
-    fn overlay_symbols(&self) -> bool {
-        self.render_style == RenderStyle::SpaceFilling
-            || self.structure.atoms.iter().any(|a| a.isotope.is_some())
-    }
-
-    fn live_preview(&self, state: &ViewportState, turning: bool) -> bool {
-        turning || self.animating || state.settle_at.is_some()
-    }
-
     fn ensure_scene(&self, state: &ViewportState, turning: bool) -> Option<Arc<CachedNativeScene>> {
         if self.structure.atoms.is_empty() {
             return None;
         }
         let key = self.scene_key();
-        let live = self.live_preview(state, turning);
         if let Some(cached) = state.scene_cache.borrow().as_ref()
             // A drag changes only the camera or coordinates. Hold the press-time
             // scale and topology until release, including periodic copies.
-            && ((cached.key == key && (live || cached.image.is_some()))
+            && (cached.key == key
                 || (turning && cached.owner == self.image_owner))
         {
             return Some(cached.clone());
@@ -723,11 +705,7 @@ impl Viewport<'_> {
             show_hydrogens: self.effective_show_hydrogens(),
             style: self.render_style.to_model3d_style(),
             look: self.look,
-            labels: if self.overlay_symbols() {
-                models3d::Labels::None
-            } else {
-                self.label_mode.to_model3d_labels()
-            },
+            labels: models3d::Labels::None,
             perspective: self.camera.perspective,
             canvas_theme: self.canvas_theme,
             color_theme: self.color_theme,
@@ -736,66 +714,9 @@ impl Viewport<'_> {
         let model = doc.models.first()?;
         let geometry = models3d::interaction_geometry(&doc, model)?;
         let (lo, hi) = geometry.bounds;
-        // Call `models3d::primitives` directly (faster than full document `scene::primitives`).
-        let image = (!live).then(|| {
-            let mut prims = models3d::primitives(&doc);
-            // Cap Studio crystallographic a/b/c cell axis labels (and their matching `Primitive::Halo`)
-            // to refined UI size (~15 px fitted) and nudge them slightly outward from the cell center
-            // so `c` never interrupts a cell edge or leaves an orphaned halo cutout.
-            let frame_cx = (lo.x + hi.x) * 0.5;
-            let frame_cy = (lo.y + hi.y) * 0.5;
-            let adjust_axis_label = |p: &mut reshiki::scene::Primitive| -> bool {
-                if let reshiki::scene::Primitive::Text {
-                    position,
-                    text,
-                    size,
-                    ..
-                } = p
-                    && matches!(text.as_str(), "a" | "b" | "c")
-                {
-                    *size = (*size).min(5.6);
-                    let vx = position.x - frame_cx;
-                    let vy = position.y - frame_cy;
-                    let vl = (vx * vx + vy * vy).sqrt();
-                    if vl > 1.0 {
-                        let nudge = if text == "c" { 5.2 } else { 3.2 };
-                        position.x += (vx / vl) * nudge;
-                        position.y += (vy / vl) * nudge;
-                    }
-                    true
-                } else {
-                    false
-                }
-            };
-            for prim in &mut prims {
-                if let reshiki::scene::Primitive::Halo { radius, primitives } = prim {
-                    let mut touched = false;
-                    for inner in primitives.iter_mut() {
-                        if adjust_axis_label(inner) {
-                            touched = true;
-                        }
-                    }
-                    if touched {
-                        *radius = (*radius).min(5.6 * 0.15);
-                    }
-                } else {
-                    adjust_axis_label(prim);
-                }
-            }
-            // Expand image raster bounds slightly if axis labels extend past the rotation-invariant
-            // `frame` square, while keeping `lo..hi` fixed so rotation never pumps scale or center.
-            let (p_lo, p_hi) = reshiki::scene::bounds(&prims);
-            let image_lo =
-                reshiki::document::Point::new(lo.x.min(p_lo.x - 4.0), lo.y.min(p_lo.y - 4.0));
-            let image_hi =
-                reshiki::document::Point::new(hi.x.max(p_hi.x + 4.0), hi.y.max(p_hi.y + 4.0));
-            let image =
-                crate::canvas::ModelImage::new(prims, image_lo, image_hi).owned(self.image_owner);
-            (image, image_lo)
-        });
         let built = Arc::new(CachedNativeScene {
             key,
-            image,
+            doc,
             owner: self.image_owner,
             lo,
             hi,
@@ -808,6 +729,88 @@ impl Viewport<'_> {
         Some(built)
     }
 
+    // Hit tests use the cheap projection alone. Only paint a new pose on a
+    // redraw, and reuse it across pointer hover, pan, zoom and orbit release.
+    fn shaded_pose(&self, state: &ViewportState, scene: &CachedNativeScene) -> Option<ShadedPose> {
+        let mut h = DefaultHasher::new();
+        scene.key.hash(&mut h);
+        self.state_id.hash(&mut h);
+        self.camera.rotation.map(f32::to_bits).hash(&mut h);
+        self.mode_displacement
+            .map(|(_, a)| a.to_bits())
+            .hash(&mut h);
+        let key = h.finish();
+        if let Some(pose) = state.pose.borrow().as_ref().filter(|p| p.key == key) {
+            return Some(pose.clone());
+        }
+        let mut model = scene.doc.models.first()?.clone();
+        model.rotation = self.camera.rotation;
+        for (i, atom) in model.atoms.iter_mut().enumerate() {
+            atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
+        }
+        let mut prims = scene.geometry.primitives(&scene.doc, &model)?;
+        let (lo, hi) = (scene.lo, scene.hi);
+        // Cap Studio crystallographic a/b/c cell axis labels (and their matching `Primitive::Halo`)
+        // to refined UI size (~15 px fitted) and nudge them slightly outward from the cell center
+        // so `c` never interrupts a cell edge or leaves an orphaned halo cutout.
+        let frame_cx = (lo.x + hi.x) * 0.5;
+        let frame_cy = (lo.y + hi.y) * 0.5;
+        let adjust_axis_label = |p: &mut reshiki::scene::Primitive| -> bool {
+            if let reshiki::scene::Primitive::Text {
+                position,
+                text,
+                size,
+                ..
+            } = p
+                && matches!(text.as_str(), "a" | "b" | "c")
+            {
+                *size = (*size).min(5.6);
+                let vx = position.x - frame_cx;
+                let vy = position.y - frame_cy;
+                let vl = (vx * vx + vy * vy).sqrt();
+                if vl > 1.0 {
+                    let nudge = if text == "c" { 5.2 } else { 3.2 };
+                    position.x += (vx / vl) * nudge;
+                    position.y += (vy / vl) * nudge;
+                }
+                true
+            } else {
+                false
+            }
+        };
+        for prim in &mut prims {
+            if let reshiki::scene::Primitive::Halo { radius, primitives } = prim {
+                let mut touched = false;
+                for inner in primitives.iter_mut() {
+                    if adjust_axis_label(inner) {
+                        touched = true;
+                    }
+                }
+                if touched {
+                    *radius = (*radius).min(5.6 * 0.15);
+                }
+            } else {
+                adjust_axis_label(prim);
+            }
+        }
+        // Expand image raster bounds slightly if axis labels extend past the rotation-invariant
+        // `frame` square, while keeping `lo..hi` fixed so rotation never pumps scale or center.
+        let (p_lo, p_hi) = reshiki::scene::bounds(&prims);
+        let image_lo =
+            reshiki::document::Point::new(lo.x.min(p_lo.x - 4.0), lo.y.min(p_lo.y - 4.0));
+        let image_hi =
+            reshiki::document::Point::new(hi.x.max(p_hi.x + 4.0), hi.y.max(p_hi.y + 4.0));
+        let image =
+            crate::canvas::ModelImage::studio(prims, image_lo, image_hi, key, self.image_owner);
+        let pose = ShadedPose {
+            key,
+            image,
+            lo: image_lo,
+        };
+        *state.pose.borrow_mut() = Some(pose.clone());
+        Some(pose)
+    }
+
     fn projection(
         &self,
         state: &ViewportState,
@@ -817,10 +820,7 @@ impl Viewport<'_> {
         let mut projection =
             Projection::new(self.ensure_scene(state, turning)?, bounds, self.camera);
         let sites = &projection.scene.geometry.sites;
-        let count = if self.live_preview(state, turning)
-            || self.picks_copies()
-            || self.label_mode != LabelMode::None
-        {
+        let count = if self.picks_copies() || self.label_mode != LabelMode::None {
             sites.len()
         } else {
             self.structure.atoms.len()
@@ -1088,23 +1088,6 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<CanvasAction<ViewportEvent>> {
-        if let iced::Event::Window(iced::window::Event::RedrawRequested(now)) = event {
-            // Slider, keyboard and wheel scrubbing have no common release event.
-            // Keep the existing shaded tiles through zoom and window resizes.
-            let frame = self.preview_frame_id.map(|id| (self.image_owner, id));
-            if let (Some((owner, previous)), Some((current, next))) = (state.last_frame, frame)
-                && owner == current
-            {
-                if previous != next {
-                    state.settle_at = Some(*now + std::time::Duration::from_millis(100));
-                }
-            } else {
-                state.settle_at = None;
-            }
-            state.last_frame = frame;
-            state.settle_at = state.settle_at.filter(|until| until > now);
-            return state.settle_at.map(CanvasAction::request_redraw_at);
-        }
         if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
             let alt_changed = state.modifiers.alt() != m.alt();
             state.modifiers = *m;
@@ -1796,11 +1779,52 @@ mod tests {
         studio.camera.rotation = models3d::turn(studio.camera.rotation, 30., -25., false);
         let moving = project(&studio, true);
         assert!(Arc::ptr_eq(&moving.scene, &start.scene));
-        assert!(moving.sites.len() > start.sites.len());
+        let render = |p: &Projection| {
+            view::viewport(&studio, CanvasTheme::Light, ColorTheme::default())
+                .shaded_pose(&state, &p.scene)
+                .unwrap()
+                .image
+        };
+        let held = render(&moving);
         assert_ne!(moving.sites[0], start.sites[0]);
         let settled = project(&studio, false);
-        assert!(!Arc::ptr_eq(&moving.scene, &settled.scene));
+        assert!(Arc::ptr_eq(&moving.scene, &settled.scene));
+        assert!(held.same(&render(&settled)));
         assert_eq!(&moving.sites[..settled.sites.len()], &settled.sites);
+    }
+
+    #[tokio::test]
+    async fn orbit_release_keeps_the_same_pixels() {
+        use iced::advanced::{
+            Renderer as _, graphics::geometry::Renderer as _, renderer::Headless,
+        };
+        let mut renderer = <Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            Some("tiny-skia"),
+        )
+        .await
+        .unwrap();
+        let bounds = Rectangle::with_size(Size::new(360., 300.));
+        let studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        vp.label_mode = LabelMode::Elements;
+        let mut state = ViewportState::default();
+        let mut capture = |vp: &Viewport<'_>, state: &ViewportState| {
+            renderer.reset(bounds);
+            for layer in vp.draw_frame(state, &renderer, &Theme::Light, bounds) {
+                renderer.draw_geometry(layer);
+            }
+            Headless::screenshot(&mut renderer, Size::new(360, 300), 1., iced::Color::WHITE)
+        };
+        let before = capture(&vp, &state);
+        state.drag = Some(DragMode::Orbit);
+        state.moved = true;
+        vp.camera.rotation = models3d::turn(vp.camera.rotation, 30., -25., false);
+        let held = capture(&vp, &state);
+        assert!(before != held);
+        state.drag = None;
+        assert!(held == capture(&vp, &state));
     }
 
     #[test]
@@ -1863,13 +1887,11 @@ mod tests {
         vp.animating = false;
         let paused = vp.projection(&state, bounds, false).unwrap();
         assert!(!Arc::ptr_eq(&during.scene, &paused.scene));
-        assert!(paused.scene.image.is_some());
+        assert!(vp.shaded_pose(&state, &paused.scene).is_some());
     }
 
     #[test]
-    fn zoom_and_scrubbing_settle_on_the_latest_periodic_frame() {
-        use canvas::Program;
-        use std::time::Duration;
+    fn zoom_reuses_the_pose_and_scrubbing_repaints_the_latest_periodic_frame() {
         let studio = Studio::new(
             None,
             Structure::preset(Preset::Pt111Slab),
@@ -1878,33 +1900,17 @@ mod tests {
             [2, 1, 1],
         );
         let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
-        let mut state = ViewportState::default();
-        let bounds = Rectangle::with_size(Size::new(900., 700.));
-        let start = Instant::now();
-        let redraw = |vp: &Viewport<'_>, state: &mut ViewportState, ms| {
-            let event = iced::Event::Window(iced::window::Event::RedrawRequested(
-                start + Duration::from_millis(ms),
-            ));
-            vp.update(state, &event, bounds, mouse::Cursor::Unavailable)
-                .is_some()
+        let state = ViewportState::default();
+        let render = |vp: &Viewport<'_>| {
+            let scene = vp.ensure_scene(&state, false).unwrap();
+            vp.shaded_pose(&state, &scene).unwrap().image
         };
         vp.preview_frame_id = Some(0);
-        assert!(!redraw(&vp, &mut state, 0));
-        let start_scene = vp.projection(&state, bounds, false).unwrap().scene;
+        let first = render(&vp);
         vp.camera.zoom *= 1.2;
-        assert!(!redraw(&vp, &mut state, 15));
-        let zoomed = vp.projection(&state, bounds, false).unwrap();
-        assert!(Arc::ptr_eq(&start_scene, &zoomed.scene) && zoomed.scene.image.is_some());
+        assert!(first.same(&render(&vp)));
         vp.preview_frame_id = Some(1);
-        assert!(redraw(&vp, &mut state, 80));
-        assert!(redraw(&vp, &mut state, 120));
-        let live = vp.projection(&state, bounds, false).unwrap();
-        assert!(live.scene.image.is_none());
-        assert!(live.sites.len() > studio.structure.atoms.len());
-        assert!(!redraw(&vp, &mut state, 200));
-        let settled = vp.projection(&state, bounds, false).unwrap();
-        assert!(settled.scene.image.is_some());
-        assert_eq!(&live.sites[..settled.sites.len()], &settled.sites);
+        assert!(!first.same(&render(&vp)));
     }
 
     #[test]

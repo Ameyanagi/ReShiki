@@ -2,6 +2,8 @@
 //! primitives are rasterized at device resolution by resvg from the same SVG
 //! that figure export renders, then drawn as cached image tiles: smooth
 //! shading at any zoom and the same pixels as PNG export.
+mod raster;
+
 use crate::canvas::{Camera, World, layered};
 use iced::advanced::image::Handle;
 use iced::widget::canvas;
@@ -97,6 +99,7 @@ thread_local! {
 #[derive(Clone, Debug)]
 pub(crate) struct ModelImage {
     run: std::sync::Arc<[Primitive]>,
+    studio: bool,
     lo: World,
     hi: World,
     key: u64,
@@ -129,6 +132,20 @@ pub(crate) fn model_images_of(owner: u64) -> usize {
 }
 
 impl ModelImage {
+    /// A Studio pose already identifies both its document and exact geometry.
+    /// Avoid formatting and hashing the full set of primitives on every turn.
+    pub(crate) fn studio(run: Vec<Primitive>, lo: World, hi: World, key: u64, owner: u64) -> Self {
+        Self {
+            run: run.into(),
+            studio: true,
+            lo,
+            hi,
+            key,
+            oversample: OVERSAMPLE,
+            owner,
+        }
+    }
+
     pub(crate) fn new(run: Vec<Primitive>, lo: World, hi: World) -> Self {
         let mut hasher = DefaultHasher::new();
         // Keep thumbnails in a separate cache-key domain from paper tiles.
@@ -141,6 +158,7 @@ impl ModelImage {
         }
         Self {
             run: run.into(),
+            studio: false,
             lo,
             hi,
             key: hasher.finish(),
@@ -168,7 +186,7 @@ impl ModelImage {
     }
 
     /// Whether `other` is this very image, not one drawn again.
-    #[cfg(all(test, feature = "xtb"))]
+    #[cfg(test)]
     pub(crate) fn same(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.run, &other.run)
     }
@@ -319,49 +337,81 @@ impl ModelImage {
             }
         }
 
-        let tree = if miss_x0 < miss_x1 && miss_y0 < miss_y1 {
-            let union_lo = self
+        // Paint the visible region once. In particular a sphere or cylinder
+        // spanning a tile boundary must not be tessellated for every tile.
+        let render_missing = || {
+            use resvg::tiny_skia::{Pixmap, Transform};
+            let lo = self
                 .lo
                 .offset(miss_x0 as f32 / raster_scale, miss_y0 as f32 / raster_scale);
-            let union_hi = self
+            let hi = self
                 .lo
                 .offset(miss_x1 as f32 / raster_scale, miss_y1 as f32 / raster_scale);
-            let svg = scene::svg_part_on(&self.run, union_lo, union_hi, theme, None);
-            reshiki::export::parse_svg(svg).ok()
-        } else {
-            None
+            let mut pixels = Pixmap::new(miss_x1 - miss_x0, miss_y1 - miss_y0)?;
+            let mut svg_run = self.run.as_ref();
+            if self.studio {
+                // The cell's axis letters and halo are the final layer. Let
+                // resvg retain the drawing's font shaping for those alone.
+                let n = svg_run
+                    .iter()
+                    .position(|p| matches!(p, Primitive::Halo { .. }))
+                    .unwrap_or(svg_run.len());
+                let (shapes, labels) = svg_run.split_at(n);
+                let matrix = Transform::from_row(
+                    raster_scale,
+                    0.,
+                    0.,
+                    raster_scale,
+                    -lo.x * raster_scale,
+                    -lo.y * raster_scale,
+                );
+                if raster::paint(&mut pixels, shapes, matrix) {
+                    svg_run = labels;
+                } else {
+                    pixels.fill(resvg::tiny_skia::Color::TRANSPARENT);
+                }
+            }
+            if !svg_run.is_empty() {
+                let svg = scene::svg_part_on(svg_run, lo, hi, theme, None);
+                let tree = reshiki::export::parse_svg(svg).ok()?;
+                resvg::render(
+                    &tree,
+                    Transform::from_scale(raster_scale, raster_scale),
+                    &mut pixels.as_mut(),
+                );
+            }
+            Some(pixels)
         };
+        let missing = (miss_x0 < miss_x1 && miss_y0 < miss_y1)
+            .then(render_missing)
+            .flatten();
 
         for (tile_key, px0, py0, tw, th, cached) in specs {
             let handle = if let Some(h) = cached {
                 h
-            } else if let Some(tree) = &tree {
-                let dx = px0.saturating_sub(miss_x0) as f32;
-                let dy = py0.saturating_sub(miss_y0) as f32;
+            } else if let Some(pixels) = &missing {
                 let render = || {
-                    let mut pixmap = resvg::tiny_skia::Pixmap::new(tw, th)?;
-                    resvg::render(
-                        tree,
-                        resvg::tiny_skia::Transform::from_row(
-                            raster_scale,
-                            0.0,
-                            0.0,
-                            raster_scale,
-                            -dx,
-                            -dy,
-                        ),
-                        &mut pixmap.as_mut(),
-                    );
-                    Some(
-                        pixmap
-                            .pixels()
-                            .iter()
-                            .flat_map(|p| {
-                                let c = p.demultiply();
-                                [c.red(), c.green(), c.blue(), c.alpha()]
-                            })
-                            .collect(),
-                    )
+                    let x = (px0 - miss_x0) as usize * 4;
+                    let y = (py0 - miss_y0) as usize;
+                    let mut rgba = Vec::with_capacity((tw * th * 4) as usize);
+                    for row in pixels
+                        .data()
+                        .chunks_exact(pixels.width() as usize * 4)
+                        .skip(y)
+                        .take(th as usize)
+                    {
+                        rgba.extend_from_slice(row.get(x..x + tw as usize * 4)?);
+                    }
+                    // Only edge and translucent pixels need demultiplication.
+                    for p in rgba.as_chunks_mut::<4>().0 {
+                        let [r, g, b, a] = *p;
+                        if !matches!(a, 0 | 255) {
+                            let c = resvg::tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a)?
+                                .demultiply();
+                            *p = [c.red(), c.green(), c.blue(), a];
+                        }
+                    }
+                    Some(rgba)
                 };
                 let Some(h) = MODEL_IMAGES
                     .with_borrow_mut(|cache| cache.get(tile_key, self.owner, [tw, th], render))

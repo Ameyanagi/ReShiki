@@ -398,6 +398,7 @@ explains how the crates and modules fit together.
 - `src/canvas/markers.rs`: Selection decorations in world coordinates, retained with the current scene.
 - `src/canvas/models3d.rs`: 3D models on the paper (#386)
 - `src/canvas/models3d/tiles.rs`: 3D model images on the canvas (#386).
+- `src/canvas/models3d/tiles/raster.rs`: Direct TinySkia rendering of Studio atoms, bonds and unit cells.
 - `src/canvas/movement.rs`: A shared constraint for the drag preview and the committed movement.
 - `src/canvas/nmr.rs`: Session-only NMR assignments.
 - `src/canvas/optimization.rs`: Pointer interaction for a detached optimization preview.

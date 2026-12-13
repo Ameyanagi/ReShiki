@@ -1329,6 +1329,10 @@ struct View<'a> {
     orbital_snapshot: Option<(&'a surface::Snapshot, crate::canvas_theme::CanvasTheme)>,
 }
 
+fn camera_distance(reach: f32, perspective: f32) -> f32 {
+    reach * (1.2 + 9. * (1. - perspective))
+}
+
 fn wire_width(size: f32) -> f32 {
     (size / 190.).max(1.6)
 }
@@ -1468,7 +1472,7 @@ impl View<'_> {
             reach,
             origin,
             scale: 0.44 * model.size / reach,
-            camera: reach * (1.2 + 9. * (1. - model.perspective)),
+            camera: camera_distance(reach, model.perspective),
             perspective: model.perspective,
             wire: wire_width(model.size),
             orbital_meshes,
@@ -1617,15 +1621,16 @@ pub struct InteractionGeometry {
     pub reach: f32,
     pub scale: f32,
     pub sites: Vec<InteractionSite>,
-    pub bonds: Vec<(usize, usize)>,
-    pub bond_radius: f32,
+    bonds: Vec<(usize, usize)>,
+    copies: HashMap<(u64, [i32; 3]), usize>,
+    origin: Point,
 }
 
 pub struct InteractionSite {
+    symbol: String,
     pub source: usize,
     pub offset: [f32; 3],
     pub radius: f32,
-    pub color: [u8; 3],
     pub visible: bool,
 }
 
@@ -1642,7 +1647,7 @@ pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<Interacti
             source,
             offset: [0.; 3],
             radius: view.style.atom_radius(symbol),
-            color: element_color(doc, symbol),
+            symbol: (*symbol).to_owned(),
             visible,
         })
         .collect();
@@ -1666,8 +1671,53 @@ pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<Interacti
         scale: view.scale,
         sites,
         bonds: view.bonds,
-        bond_radius: view.style.bond_radius(),
+        copies: view.copies,
+        origin: view.origin,
     })
+}
+
+impl InteractionGeometry {
+    /// Repaint a Studio model after a rigid turn or coordinate edit. Keep the
+    /// interaction frame fixed so moving one atom cannot move all the others.
+    /// The editor supplies explicit atoms and no orbital or thermal surfaces.
+    pub fn primitives(&self, doc: &Document, model: &Model3d) -> Option<Vec<Primitive>> {
+        let mut rotated = Vec::with_capacity(self.sites.len());
+        let mut symbols = Vec::with_capacity(self.sites.len());
+        for site in &self.sites {
+            let atom = model.atoms.get(site.source)?;
+            let xyz = zip3(atom.xyz, site.offset, |p, t| p + t);
+            rotated.push(rotate(model.rotation, sub(xyz, self.center)));
+            symbols.push(site.symbol.as_str());
+        }
+        let originals = model.atoms.len();
+        let view = View {
+            center: self.center,
+            symbols,
+            rotated,
+            shown: self.sites.iter().map(|s| s.visible).collect(),
+            originals,
+            solid: if model.copy_opacity < 1. {
+                originals
+            } else {
+                usize::MAX
+            },
+            copies: self.copies.clone(),
+            bonds: self.bonds.clone(),
+            style: model.style,
+            ellipsoids: vec![None; self.sites.len()],
+            reach: self.reach,
+            origin: self.origin,
+            scale: self.scale,
+            camera: camera_distance(self.reach, model.perspective),
+            perspective: model.perspective,
+            wire: wire_width(model.size),
+            orbital_meshes: None,
+            orbital_snapshot: None,
+        };
+        let mut out = vec![];
+        paint_model(doc, model, view, 1., &mut out)?;
+        Some(out)
+    }
 }
 
 /// Each atom's place in the model's view as it is turned now, in ångström

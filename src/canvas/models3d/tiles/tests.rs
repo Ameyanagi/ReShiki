@@ -1021,3 +1021,59 @@ fn prepared_tile_plans_match_the_previous_scan_and_reuse_unchanged_inputs() {
     }
     SAMPLES.set(OVERSAMPLE);
 }
+
+#[test]
+fn studio_pose_keeps_the_export_shading_in_every_display_style() {
+    use resvg::tiny_skia::{Pixmap, Transform};
+    for style in [
+        Style::BallStick,
+        Style::Stick,
+        Style::Wireframe,
+        Style::SpaceFilling,
+    ] {
+        let mut doc = model(style);
+        doc.models[0].labels = reshiki::models3d::Labels::None;
+        // Span multiple raster bands with translucent periodic copies.
+        if style == Style::BallStick {
+            let model = &mut doc.models[0];
+            model.cell = Some(reshiki::models3d::Cell {
+                vectors: [[4., 0., 0.], [0., 4., 0.], [0., 0., 4.]],
+                crossing: vec![],
+            });
+            model.hide_cell_outline = true;
+            model.repeat = [4, 4, 1];
+            model.rotation = [1., 0., 0., 0.];
+            for atom in &mut model.atoms {
+                atom.xyz = atom.xyz.map(|x| x + 2.);
+            }
+        }
+        let run = reshiki::models3d::primitives(&doc);
+        let (lo, hi) = scene::bounds(&run);
+        let scale = 560. / (hi.y - lo.y);
+        let width = ((hi.x - lo.x) * scale).ceil() as u32;
+        let height = ((hi.y - lo.y) * scale).ceil() as u32;
+        if style == Style::BallStick {
+            assert!(
+                height >= 512 && run.len() >= 64,
+                "{height}px, {} shapes",
+                run.len()
+            );
+            assert!(run.iter().any(|p| matches!(p, Primitive::Opacity { .. })));
+        }
+        let mut pose = Pixmap::new(width, height).unwrap();
+        let camera = Transform::from_row(scale, 0., 0., scale, -lo.x * scale, -lo.y * scale);
+        assert!(raster::paint(&mut pose, &run, camera), "{style:?}");
+        let reference = render_export(&scene::svg(&doc), (lo, hi), scale, width, height);
+        // SVG rounds path coordinates before antialiasing. Compare the
+        // average error across the ink, excluding the transparent background.
+        let mut ink = 0;
+        let mut error = 0;
+        for (&a, &b) in pose.data().iter().zip(reference.data()) {
+            if b != 0 || a != 0 {
+                ink += 1;
+                error += usize::from(a.abs_diff(b));
+            }
+        }
+        assert!(ink > 0 && error < 2 * ink, "{style:?}: {error} / {ink}");
+    }
+}

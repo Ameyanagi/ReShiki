@@ -243,10 +243,10 @@ atoms leave fewer than two movable branches, the structure stays unchanged.
 In a crystal, Studio follows the stored bond images of a finite molecule
 across cell faces. Inversion is unavailable for extended periodic networks.
 
-Drag the canvas to rotate the model. Studio uses lighter shading while
-you rotate, move atoms, scrub through a trajectory or play a vibration.
-Full shading returns when motion stops. After you drag an atom, the
-inspector updates its coordination on release.
+Drag the canvas to rotate the model. Studio keeps the same shading and
+bond outlines while you rotate, move atoms, scrub through a trajectory
+or play a vibration. After you drag an atom, the inspector updates its
+coordination on release.
 Use the **+** and **−** controls in the inspector to open or close sections.
 
 Choose a functional group and move the pointer to preview its atoms and
