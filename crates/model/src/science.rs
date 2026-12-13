@@ -1968,45 +1968,46 @@ fn changes(
     let ids: Vec<_> = atoms.iter().flatten().copied().collect();
     let mut part = crate::editing::analysis_document(doc, &ids);
     part.models.clear();
-    let fixed: HashSet<_> = doc
+    // Selection includes fixed haptic anchors even though they have no
+    // frame position. Their members retain their full covalent graph when
+    // we omit the anchors. The sites bonded to the anchors lose a neighbor.
+    let fixed: HashSet<_> = part
         .atoms
         .iter()
-        .filter(|atom| {
-            atom.attachment == Some(crate::attachments::Kind::MultiCenter)
-                && atom.centroid.iter().all(|id| ids.contains(id))
-        })
-        .map(|atom| atom.id)
+        .filter(|a| a.attachment == Some(crate::attachments::Kind::MultiCenter))
+        .map(|a| a.id)
         .collect();
     if !fixed.is_empty() {
-        let members: HashSet<_> = ids.iter().copied().chain(fixed.iter().copied()).collect();
-        let has_atom_stereo = doc.atoms.iter().any(|atom| {
-            members.contains(&atom.id) && (atom.stereo.is_some() || atom.stereo_group.is_some())
-        });
-        let has_bond_stereo = doc.bonds.iter().any(|bond| {
-            members.contains(&bond.a)
-                && members.contains(&bond.b)
-                && (bond.stereo.is_some()
-                    || bond.stereo_authoritative
-                    || !bond.stereo_atoms.is_empty()
-                    || !bond.projection
-                        && (crate::bonds::is_stereo_marker(&bond.display)
-                            || bond
-                                .secondary_display
-                                .as_deref()
-                                .is_some_and(crate::bonds::is_stereo_marker)))
-        });
-        // Haptic anchors have no coordinates in the frame. In strict mode
-        // even an unannotated ligand can define E/Z through its drawing.
-        // Check the physical graph without the anchors or their metal
-        // contacts. Explicit stereo still requires the full, unmodified graph.
-        if !has_atom_stereo && !has_bond_stereo {
-            if !strict || !part.bonds.iter().any(|b| b.order == 2) {
-                return Ok(vec![]);
+        let mut affected = fixed.clone();
+        for b in &part.bonds {
+            if fixed.contains(&b.a) || fixed.contains(&b.b) {
+                affected.extend([b.a, b.b]);
             }
-            part.atoms.retain(|a| !fixed.contains(&a.id));
-            part.bonds
-                .retain(|b| !fixed.contains(&b.a) && !fixed.contains(&b.b));
         }
+        // Only the strict drawing check can compare ligand stereo in
+        // isolation. Keep the annotation guard for calculation results.
+        let checkable = |id| strict && !affected.contains(&id);
+        for a in &part.atoms {
+            if (a.stereo.is_some() || a.stereo_group.is_some()) && !checkable(a.id) {
+                return Err(ScienceError::ModelMismatch);
+            }
+        }
+        for b in &part.bonds {
+            let marked = b.specifies_stereo()
+                || (!b.projection
+                    && b.secondary_display
+                        .as_deref()
+                        .is_some_and(crate::bonds::is_stereo_marker));
+            if (marked || strict && b.order == 2) && !(checkable(b.a) && checkable(b.b)) {
+                return Err(ScienceError::ModelMismatch);
+            }
+        }
+        if !strict {
+            return Ok(vec![]);
+        }
+        part.atoms.retain(|a| !fixed.contains(&a.id));
+        part.bonds
+            .retain(|b| !fixed.contains(&b.a) && !fixed.contains(&b.b));
     }
     let molecule = crate::chemistry::document::prepare(&part)
         .map_err(|e| ScienceError::Chemistry(e.to_string()))?;

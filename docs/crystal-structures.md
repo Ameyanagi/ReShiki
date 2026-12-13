@@ -188,10 +188,12 @@ cell boundaries. To update in place, each implicit hydrogen must remain
 neutral and have exactly one single bond to a heavy atom.
 If Studio detects a new conflict with a drawn stereocenter or a double
 bond’s E/Z configuration, or cannot check the stereochemistry, it inserts
-the edited geometry separately. This check includes E/Z configurations
-drawn on ligands with fixed multicenter attachments. The copy retains the
-edited 3D coordinates. Select **3D** to inspect them, since the new 2D
-projection does not assign wedge and hash bonds.
+the edited geometry separately. Studio checks stereocenters and E/Z
+configurations on ligands with fixed multicenter attachments. If a stereo
+mark involves the attachment point or a site bonded directly to it,
+Studio keeps the original and inserts a copy. The copy retains the edited
+3D coordinates. Select **3D** to inspect them, since the new 2D projection
+does not assign wedge and hash bonds.
 If you make a molecule with implicit hydrogens periodic, Studio inserts
 a separate model with explicit hydrogen sites.
 

@@ -251,14 +251,15 @@ impl App {
             }
             // Unchanged drawing bonds keep their stereo. Plain double bonds
             // can specify E/Z through the positions of their substituents.
-            let has_stereo = doc
-                .atoms
-                .iter()
-                .any(|a| a.stereo.is_some() && model.contains(a.id))
-                || doc
-                    .bonds
-                    .iter()
-                    .any(|b| (b.order == 2 || b.specifies_stereo()) && model.contains(b.a));
+            // A multicenter anchor has no frame slot, so the linked atom
+            // can be at either end of the marked bond.
+            let has_stereo =
+                doc.atoms.iter().any(|a| {
+                    (a.stereo.is_some() || a.stereo_group.is_some()) && model.contains(a.id)
+                }) || doc.bonds.iter().any(|b| {
+                    (b.order == 2 || b.specifies_stereo())
+                        && (model.contains(b.a) || model.contains(b.b))
+                });
             if has_stereo {
                 // Keep the original if the drawing cannot be checked, e.g.
                 // while the user is still completing an atom's valence.

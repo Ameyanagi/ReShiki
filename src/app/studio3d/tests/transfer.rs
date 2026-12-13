@@ -891,10 +891,52 @@ fn linked_alkene_flip_or_unreadable_geometry_keeps_the_drawn_isomer() {
 }
 
 #[test]
-fn linked_rotation_updates_in_place_but_inversion_preserves_drawn_stereo() {
+fn stereo_on_the_multicenter_contact_preserves_the_source_model() {
+    use reshiki::attachments::{self, Kind};
     use reshiki::models3d::{ForceField, Model3d, Placed};
-    use reshiki::science::{StereoChange, stereo_changes};
 
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let atoms = [
+        ("C", [-0.7, 0., 0.]),
+        ("C", [0.7, 0., 0.]),
+        ("Fe", [0., 2., 0.]),
+    ];
+    let placed = atoms.map(|(element, xyz)| Placed {
+        id: doc.add_atom(element, Point::new(xyz[0] * 28., xyz[1] * 28.)),
+        xyz,
+    });
+    let pair = [placed[0].id, placed[1].id];
+    doc.add_bond(pair[0], pair[1], 1, "plain");
+    let anchor = attachments::add(doc, &pair, Kind::MultiCenter).unwrap();
+    doc.add_bond(anchor, placed[2].id, 1, "wedge");
+    let original = Model3d::new(doc, placed.to_vec(), vec![], ForceField::Mmff94s);
+    doc.models.push(original.clone());
+    reshiki::models3d::require_version(doc);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    app.tab.studio3d.as_mut().unwrap().structure.atoms[2].xyz[2] += 0.1;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 2, "{}", app.status);
+    assert_eq!(app.tab.doc.models[0], original);
+    assert!(app.status.contains("Could not verify stereochemistry"));
+}
+
+#[test]
+fn linked_rotation_updates_in_place_but_inversion_preserves_drawn_stereo() {
+    check_linked_rotation_and_inversion(false);
+}
+
+#[test]
+fn stereo_on_a_coordinated_ligand_survives_rotation_and_detects_inversion() {
+    check_linked_rotation_and_inversion(true);
+}
+
+fn check_linked_rotation_and_inversion(coordinated: bool) {
+    use reshiki::attachments::{self, Kind};
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    use reshiki::science::{StereoChange, stereo_changes_strict};
+
+    let fourth = if coordinated { "C" } else { "I" };
     let (mut app, _) = App::new();
     let doc = &mut app.tab.doc;
     let carbon = doc.add_atom("C", Point::default());
@@ -906,11 +948,29 @@ fn linked_rotation_updates_in_place_but_inversion_preserves_drawn_stereo() {
         ("F", "wedge", -18., -32., [0., 0.8, 1.1]),
         ("Cl", "hash", 18., -32., [0., 1., -1.4]),
         ("Br", "plain", -31., 18., [-1.6, -1.1, 0.]),
-        ("I", "plain", 31., 18., [1.7, -1.2, 0.]),
+        (fourth, "plain", 31., 18., [1.7, -1.2, 0.]),
     ] {
         let id = doc.add_atom(element, Point::new(x, y));
         doc.add_bond(carbon, id, 1, display);
         placed.push(Placed { id, xyz });
+    }
+    if coordinated {
+        // A stereocenter next to the coordinated alkene is defined entirely
+        // by physical atoms. The attachment point has no 3D position.
+        let inner = placed[4].id;
+        let outer = doc.add_atom("C", Point::new(62., 0.));
+        doc.add_bond(inner, outer, 2, "plain");
+        let anchor = attachments::add(doc, &[inner, outer], Kind::MultiCenter).unwrap();
+        let metal = doc.add_atom("Fe", Point::new(55., 48.));
+        doc.add_bond(anchor, metal, 1, "plain");
+        placed.push(Placed {
+            id: outer,
+            xyz: [2.9, -0.5, 0.],
+        });
+        placed.push(Placed {
+            id: metal,
+            xyz: [2.3, -0.85, 2.],
+        });
     }
     doc.models
         .push(Model3d::new(doc, placed, vec![], ForceField::Mmff94s));
@@ -919,16 +979,18 @@ fn linked_rotation_updates_in_place_but_inversion_preserves_drawn_stereo() {
     let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
     let tab = app.tab.id;
     let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
-    s.rotate_atoms(&[0, 1, 2, 3, 4], [1., 2., 3.], 117.);
-    let rotated = s.to_qc_frame(0, 1).unwrap();
+    s.rotate_atoms(&(0..s.atoms.len()).collect::<Vec<_>>(), [1., 2., 3.], 117.);
+    let mult = s.recommended_multiplicity();
+    let rotated = s.to_qc_frame(0, mult).unwrap();
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+    assert_eq!(app.tab.doc.bonds, drawing.bonds);
     assert!(
-        stereo_changes(&drawing, &rotated.drawing_atoms, &rotated)
+        stereo_changes_strict(&drawing, &rotated.drawing_atoms, &rotated)
             .unwrap()
             .is_empty()
     );
-    let _ = app.studio3d_action(Action::SendTo2d);
-    assert!(!app.error, "{}", app.status);
-    assert_eq!(app.tab.doc.models.len(), 1);
     let original = app.tab.doc.models[0].clone();
     assert_ne!(
         original.frame_positions(),
@@ -944,10 +1006,10 @@ fn linked_rotation_updates_in_place_but_inversion_preserves_drawn_stereo() {
         .as_ref()
         .unwrap()
         .structure
-        .to_qc_frame(0, 1)
+        .to_qc_frame(0, mult)
         .unwrap();
     assert_eq!(
-        stereo_changes(&drawing, &inverted.drawing_atoms, &inverted).unwrap(),
+        stereo_changes_strict(&drawing, &inverted.drawing_atoms, &inverted).unwrap(),
         [StereoChange::Centre {
             atom: carbon,
             inverted: true
