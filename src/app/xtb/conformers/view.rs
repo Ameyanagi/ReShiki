@@ -178,7 +178,7 @@ impl App {
             let source = if numbers.is_some() {
                 "Uses the whole 3D model, including separate ligands."
             } else {
-                "Builds a 3D model first. For metal complexes, open a 3D structure."
+                "Builds a 3D model from the drawing. For unsupported metal complexes, open a complete 3D structure."
             };
             body = body.push(starts).push(line(
                 format!("{source} {} samples and minimizes each start. Check charge and spin before running.", method.label()),

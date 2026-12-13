@@ -751,12 +751,6 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Orca(super::files::orca::Action::Finished(..)) => Some(Completion::FilePrepared),
         #[cfg(not(target_arch = "wasm32"))]
         Message::Orca(super::files::orca::Action::Cancel(..)) => None,
-        #[cfg(not(target_arch = "wasm32"))]
-        Message::Analysis(super::analysis::Action::Ready(..)) => Some(Completion::Models3d),
-        #[cfg(not(target_arch = "wasm32"))]
-        Message::Analysis(super::analysis::Action::Saved(..)) => Some(Completion::Export),
-        #[cfg(not(target_arch = "wasm32"))]
-        Message::Analysis(_) => None,
         Message::Cube(super::cube::Action::Built(..)) => Some(Completion::CubeMesh),
         Message::Cube(super::cube::Action::Edit(..) | super::cube::Action::RangeText(..)) => None,
         Message::OfficePrepared(..) => Some(Completion::OfficePrepared),

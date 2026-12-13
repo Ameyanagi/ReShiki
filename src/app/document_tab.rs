@@ -167,8 +167,6 @@ pub(super) struct DocumentTab {
     pub(super) bond_color_input: String,
     pub(super) isotope: String,
     pub(super) labels: atom_labels::State,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) density_analysis: Option<super::analysis::State>,
     pub(super) pictures: pictures::State,
     pub(super) numeric_transforms: numeric_transforms::State,
     pub(super) nmr: super::nmr::State,
@@ -330,8 +328,6 @@ impl DocumentTab {
             bond_color_input: "#000000".into(),
             isotope: String::new(),
             labels: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            density_analysis: None,
             pictures: pictures::State::default(),
             numeric_transforms: numeric_transforms::State::default(),
             nmr: super::nmr::State::default(),

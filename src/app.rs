@@ -56,8 +56,6 @@ mod document_tab;
 mod drawing_panel_capture;
 mod tables;
 use document_tab::DocumentTab;
-#[cfg(not(target_arch = "wasm32"))]
-mod analysis;
 mod cube;
 mod engine_jobs;
 pub(crate) mod equipment;
@@ -485,8 +483,6 @@ pub enum Message {
     FilePrepared(files::Opened),
     #[cfg(not(target_arch = "wasm32"))]
     Orca(files::orca::Action),
-    #[cfg(not(target_arch = "wasm32"))]
-    Analysis(analysis::Action),
     Cube(cube::Action),
     OfficePrepared(crate::session::Binding, files::Opened),
     #[cfg(any(windows, target_os = "linux"))]

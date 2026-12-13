@@ -286,7 +286,7 @@ must have the same index in every structure.
 
 Options:
   --program PROGRAM   gaussian, orca, gamess or xyz. Required.
-  --job JOB           single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts, excited-states, frequencies, stability, nmr, ring-current, hirshfeld, nbo, nbo7 or two-level.
+  --job JOB           single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts, excited-states, frequencies, stability, nmr, hirshfeld, nbo, nbo7 or two-level.
   --template N        Built-in template, 1 to 3. The default depends on the program.
   --method M          Method, given with --basis.
   --basis B           Basis; empty for an ORCA composite method.

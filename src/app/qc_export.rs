@@ -17,8 +17,8 @@ use iced::{Alignment, Border, Color, Element, Font, Length, Task};
 use reshiki::document::Document;
 use reshiki::models3d::Display;
 use reshiki::qc_input::{
-    self, CurrentPreset, Geometry, Job, Output, Program, Refinement, SAME_AS_MAIN, Settings,
-    Solvation, Solvent, Template,
+    self, Geometry, Job, Output, Program, Refinement, SAME_AS_MAIN, Settings, Solvation, Solvent,
+    Template,
 };
 use reshiki::qcdata::{CalcResult, Frame, FrameHash, Status, Task as CalcTask};
 use std::borrow::Cow;
@@ -1806,12 +1806,11 @@ impl App {
         }
         if let Ok(output) = &output {
             if !xyz {
-                let check = match (dialog.program, dialog.job) {
-                    (Program::Gaussian, Job::RingCurrent) => CurrentPreset::GaussianCsgt.guidance(),
-                    (Program::Orca, Job::RingCurrent) => CurrentPreset::OrcaGimic.guidance(),
-                    _ => qc_input::output_check(dialog.job, &dialog.method),
-                };
-                notes = notes.push(text(check).size(11).style(muted_text));
+                notes = notes.push(
+                    text(qc_input::output_check(dialog.job, &dialog.method))
+                        .size(11)
+                        .style(muted_text),
+                );
                 if dialog.ts_source.is_none()
                     && let Some(hint) = conformer_protomer_hint(&self.tab.doc, &dialog.atoms)
                 {

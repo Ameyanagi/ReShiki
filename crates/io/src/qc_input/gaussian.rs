@@ -108,13 +108,6 @@ fn write_route(
         }
         Job::Stability => text.push_str(" Stable=Opt"),
         Job::Nmr => text.push_str(" NMR=GIAO"),
-        Job::RingCurrent => {
-            // Gaussian 09 D.01 release notes, p. 3. Keep the input coordinate frame.
-            text.push_str(" NMR=CSGT IOp(10/93=1)");
-            if !gaussian_route_has_keyword(&extra, "NoSymm") {
-                text.push_str(" NoSymm");
-            }
-        }
         Job::Hirshfeld => text.push_str(" Pop=Hirshfeld"),
         Job::Nbo => text.push_str(" Pop=NBO"),
         Job::Nbo7 => text.push_str(" Pop=NBO7"),

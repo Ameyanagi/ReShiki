@@ -621,7 +621,7 @@ const HYDROGEN_DARK: [u8; 3] = [0xd9, 0xde, 0xe3];
 /// canvas, user themes included, or Presentation's where the theme has none
 /// (Publication), else the prototype's table. Where the theme greys hydrogen
 /// like carbon (Presentation, Pastel), hydrogen is a light grey instead.
-pub fn element_color(doc: &Document, symbol: &str) -> [u8; 3] {
+fn element_color(doc: &Document, symbol: &str) -> [u8; 3] {
     let canvas = doc.canvas_theme;
     let swatch = |element: &str| {
         crate::canvas_theme::element_swatch(doc, element, canvas).or_else(|| {
@@ -1562,17 +1562,13 @@ pub fn viewed(doc: &Document, model: &Model3d) -> Vec<(u64, [f32; 3])> {
 /// Where points in the model's own coordinates (ångström, as its atoms'
 /// `xyz`) are drawn now, in drawing units, or `None` without a linked source.
 pub fn project(doc: &Document, model: &Model3d, points: &[[f32; 3]]) -> Option<Vec<Point>> {
-    let project = projection(doc, model)?;
-    Some(points.iter().copied().map(project).collect())
-}
-
-/// Prepare the model view once for many overlays in model coordinates.
-pub fn projection<'a>(
-    doc: &'a Document,
-    model: &'a Model3d,
-) -> Option<impl Fn([f32; 3]) -> Point + 'a> {
     let view = View::new(doc, model)?;
-    Some(move |p| view.project(rotate(model.rotation, sub(p, view.center))).0)
+    Some(
+        points
+            .iter()
+            .map(|p| view.project(rotate(model.rotation, sub(*p, view.center))).0)
+            .collect(),
+    )
 }
 
 /// The frame's top-left and bottom-right corners in drawing units: a square
@@ -3879,9 +3875,6 @@ impl View<'_> {
             model,
             self,
             surface::draw::SurfacePaint {
-                contacts: model.volume.as_ref().filter(|v| v.is_contact()).map(|_| {
-                    surface::volume::nci::ContactRamp::new(&crate::palette::Palette::of(doc))
-                }),
                 colors: surface::draw::orbital_colors(model, paint.dark),
                 backdrop: float(paint.backdrop),
                 page: float(surface::draw::page(paint.backdrop)),
@@ -3994,10 +3987,6 @@ thread_local! {
 }
 
 fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec<Primitive> {
-    // The contact figure already includes the signed-density legend.
-    if model.volume.as_ref().is_some_and(|v| v.is_contact()) {
-        return vec![];
-    }
     let Some(units) = model
         .volume
         .as_ref()

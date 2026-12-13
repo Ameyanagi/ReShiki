@@ -138,41 +138,12 @@ impl App {
             crate::app::workspace::disclosure("xtb-esp-controls", "ESP controls", open)
                 .on_press(Action::EspControls(!open).into());
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let analysis = shown
-            .atoms
-            .iter()
-            .flatten()
-            .next()
-            .and_then(|&atom| self.xtb_model(atom))
-            .filter(|&i| {
-                self.tab.doc.models.get(i).is_some_and(|m| {
-                    m.cell.is_none()
-                        && super::super::super::model_matches(
-                            m,
-                            shown.atoms,
-                            &shown.frame.positions_angstrom,
-                        )
-                })
-            })
-            .map(|index| {
-                self.analysis_controls(index, Some(shown.stored.row), enabled && !shown.stale)
-            });
-        #[cfg(target_arch = "wasm32")]
-        let analysis: Option<Element<'a, Message>> = None;
-        // A fill-width analysis disclosure in the horizontal summary grid
-        // would squeeze the ESP action out of the narrow dock. Give both
-        // disclosures the same full-width area as the placed ESP controls.
-        if width.is_none() && (controls.is_some() || analysis.is_some()) {
-            let header = header.push(
-                controls
-                    .is_some()
-                    .then_some(disclosure.width(Length::Shrink)),
-            );
-            return column![header.wrap()]
-                .extend(progress)
-                .extend(controls.filter(|_| open))
-                .extend(analysis)
+        // Keep the disclosure in place when the two-column dock controls fold.
+        if width.is_none()
+            && let Some(controls) = controls
+        {
+            return column![header.push(disclosure.width(Length::Shrink)).wrap()]
+                .push(open.then_some(controls))
                 .push(summary(shown, width, false, None))
                 .spacing(6)
                 .into();
@@ -181,7 +152,6 @@ impl App {
             .extend(progress)
             .push(controls.is_some().then_some(disclosure))
             .extend(controls.filter(|_| open))
-            .push(analysis)
             .spacing(6);
         summary(shown, width, false, Some(surfaces.into()))
     }

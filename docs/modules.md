@@ -24,11 +24,6 @@ explains how the crates and modules fit together.
 - `src/app/add_panel.rs`: Shared search for templates, chemical names and SMILES in the Add tab.
 - `src/app/agent.rs`: Answers attached agents' requests on the UI thread.
 - `src/app/agent/view.rs`: The attached agent's status-bar pill, consent banner and access list.
-- `src/app/analysis.rs`: Density analysis and imported magnetic response for the current 3D geometry.
-- `src/app/analysis/current.rs`: Imported ACID scalar and Cartesian current density for one applied field.
-- `src/app/analysis/figure.rs`: Analysis figures use the same editable shapes and text for preview and placement.
-- `src/app/analysis/figure/overlays.rs`
-- `src/app/analysis/view.rs`: Controls shared by 3D model properties and calculation results.
 - `src/app/animation.rs`: Frame-by-frame playback and reaction-coordinate readouts.
 - `src/app/animation/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
 - `src/app/arcs.rs`
@@ -850,7 +845,9 @@ explains how the crates and modules fit together.
 - `crates/io/src/geometry.rs`: Detached molecular geometry, stable drawing identities and isolated solving.
 - `crates/io/src/geometry/client.rs`: One immutable native request per disposable process.
 - `crates/io/src/geometry/coordination_seed.rs`: General 3D template seeder for fixed multi-center haptic complexes (`Kind::MultiCenter`) and hypervalent VSEPR / coordination polyhedra.
-- `crates/io/src/geometry/metal_cluster.rs`: Topology-based starts for fixed η5 Cp/Cp\* diruthenium hydride drawings.
+- `crates/io/src/geometry/metal_cluster.rs`: Topology-based starts for fixed η5 cyclopentadienyl diruthenium drawings.
+- `crates/io/src/geometry/metal_cluster/bridged.rs`: Shared bridges must be placed relative to \*both\* metal centres.
+- `crates/io/src/geometry/metal_cluster/ligand.rs`: Local η5-ring coordinates from connectivity.
 - `crates/io/src/geometry/view.rs`: Proper rigid view transforms.
 - `crates/io/src/geometry/wire.rs`: Byte-bounded, versioned frames; native memory layouts never cross the pipe.
 - `crates/io/src/geometry/worker.rs`: Framed self-executable worker.
@@ -1115,12 +1112,8 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/visible/coverage.rs`
 - `crates/model/src/models3d/surface/visible/runs.rs`
 - `crates/model/src/models3d/surface/volume.rs`: Imported scalar fields and the surface displayed on their molecular model.
-- `crates/model/src/models3d/surface/volume/nci.rs`: Non-covalent interaction samples from an electron density grid.
-- `crates/model/src/models3d/surface/volume/nci/promolecule.rs`: Neutral, spherically averaged Slater atoms and interfragment IGM.
 - `crates/model/src/models3d/surface/volume/samples_wire.rs`: Exact little-endian f32 samples in a bounded Base64 string.
 - `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential sampled on a lattice for a density surface.
-- `crates/model/src/models3d/surface/volume/topology.rs`: Critical points and bond paths of a nonperiodic electron density grid.
-- `crates/model/src/models3d/surface/volume/topology/interpolation.rs`: Local tensor-product Hermite interpolation of the sampled density.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
 - `crates/model/src/molecule_names/axis_markers.rs`: Private naming identity for CIP-labelled biaryl axes.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
