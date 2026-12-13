@@ -686,16 +686,34 @@ impl Structure {
 
         let c2_count = usize::from(c2_x) + usize::from(c2_y) + usize::from(c2_z);
         let mirror_count = usize::from(mirror_x) + usize::from(mirror_y) + usize::from(mirror_z);
+        // A symmetric top has no unique in-plane principal axes. Test a
+        // vertical plane through an outer atom as well as the coordinate
+        // planes, so rotating a regular ring cannot hide its symmetry.
+        let vertical_mirror = mirror_x
+            || mirror_y
+            || ((c3_z || c6_z) && {
+                let radial = rel
+                    .iter()
+                    .map(|&(_, [x, y, _])| [x, y, 0.])
+                    .max_by(|a, b| len3(*a).total_cmp(&len3(*b)))
+                    .unwrap_or_default();
+                let r = len3(radial);
+                r > tol && {
+                    let normal = [-radial[1] / r, radial[0] / r, 0.];
+                    matches_op(&|p| sub3(p, scale3(normal, 2. * dot3(normal, p))))
+                }
+            });
+        let dihedral = mirror_z && (c2_x || c2_y || vertical_mirror);
 
         if c3_diag && c4_z && has_inv {
             "Oh".into()
         } else if c3_diag && c2_count == 3 {
             "Td".into()
-        } else if c6_z && mirror_z && (c2_x || c2_y) {
+        } else if c6_z && dihedral {
             "D6h".into()
-        } else if c3_z && mirror_z && (c2_x || c2_y) {
+        } else if c3_z && dihedral {
             "D3h".into()
-        } else if c3_z && (mirror_x || mirror_y) {
+        } else if c3_z && vertical_mirror {
             "C3v".into()
         } else if c2_count == 3 && mirror_count == 3 && has_inv {
             "D2h".into()

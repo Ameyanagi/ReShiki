@@ -547,6 +547,11 @@ fn linked_2d_update_matches_source_atoms_and_reconciles_bond_deletions() {
         let geometry = reshiki::models3d::export_geometry::geometry(doc, model).unwrap();
         assert_eq!(geometry.balls.len(), 2);
         assert!(geometry.bonds.is_empty());
+        let studio = Structure::from_document_model(doc, 0).unwrap();
+        assert!(
+            studio.bonds.is_empty(),
+            "reopening must keep the last bond deleted"
+        );
         assert_eq!(doc.models[1].generated.as_ref().unwrap().bonds, [[0, 1]]);
     }
 
@@ -563,6 +568,42 @@ fn linked_2d_update_matches_source_atoms_and_reconciles_bond_deletions() {
     // Model B at index 0 must NOT be overwritten; Studio inserts a new model instead.
     assert_eq!(app.tab.doc.models.len(), 2);
     assert_eq!(app.tab.doc.models[0].frame_positions(), b_pos_before);
+}
+
+#[test]
+fn linked_2d_update_preserves_a_hydrogen_reparented_in_another_studio() {
+    use super::Action;
+
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let first = app.tab.id;
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let left = s.add_atom("C", [0., 0., 0.], None);
+    let right = s.add_atom("C", [1.54, 0., 0.], Some(left));
+    let h = s.add_atom("H", [0.77, 0.8, 0.], Some(left));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let positions = app.tab.doc.models[0].frame_positions();
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let second = app.tab.id;
+
+    // Only the model hydrogen's parent changes. The drawing graph and coordinates stay fixed.
+    app.select_tab(app.tab_index(first).unwrap());
+    app.tab.studio3d.as_mut().unwrap().selection = vec![left, h];
+    let _ = app.studio3d_action(Action::RemoveSelectedBond);
+    app.tab.studio3d.as_mut().unwrap().selection = vec![right, h];
+    let _ = app.studio3d_action(Action::SetSelectedBond(1));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let updated = app.tab.doc.models[0].clone();
+    assert_eq!(updated.frame_positions(), positions);
+    assert_eq!(updated.hydrogens[0].parent, updated.atoms[right].id);
+
+    app.select_tab(app.tab_index(second).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 2);
+    assert_eq!(app.tab.doc.models[0], updated);
+    let copy = &app.tab.doc.models[1];
+    assert_eq!(copy.hydrogens[0].parent, copy.atoms[left].id);
 }
 
 #[test]

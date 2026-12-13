@@ -64,7 +64,10 @@ impl Structure {
 
     /// Stored offsets are authoritative. For inferred pairs only the nearest
     /// image can exceed the range, since images_within bounds all extra copies.
-    pub(in super::super) fn validate_bond_images(&self) -> Result<(), &'static str> {
+    pub(in super::super) fn validate_bond_images(
+        &self,
+        for_drawing: bool,
+    ) -> Result<(), &'static str> {
         let Some(cell) = self.cell else {
             return Ok(());
         };
@@ -79,6 +82,11 @@ impl Structure {
             };
             if !Crossing::supports_image(image) {
                 return Err("Bond spans more than 3 cells. Use Cell → Wrap and retry.");
+            }
+            if for_drawing && image != [0; 3] && bond.order > 3 {
+                return Err(
+                    "2D drawings support only single, double or triple bonds across cells. Keep this bond within one cell or save a Studio file.",
+                );
             }
         }
         Ok(())

@@ -24,7 +24,7 @@ fn ideal_bond_length(e1: &str, e2: &str, order: u8) -> f64 {
         ("Si", "Si") => 2.352,
         ("Pt", "Pt") => 2.775,
         ("Pt", "C") | ("C", "Pt") => 1.860,
-        ("C", "O") | ("O", "C") if order >= 3 => 1.150,
+        ("C", "O") | ("O", "C") if order == 3 => 1.150,
         ("C", "O") | ("O", "C") if order == 2 => 1.220,
         _ => {
             let ra = f64::from(element_info(e1).1);

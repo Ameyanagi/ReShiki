@@ -297,7 +297,7 @@ impl StudioDocument {
     }
 
     fn to_json_pretty(&self) -> Result<String, String> {
-        self.structure.validate_bond_images()?;
+        self.structure.validate_bond_images(false)?;
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
 

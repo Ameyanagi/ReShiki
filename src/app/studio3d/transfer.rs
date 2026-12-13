@@ -10,6 +10,8 @@ use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 pub(super) struct LinkedModel {
     index: usize,
     sources: Vec<Option<u64>>,
+    // Implicit H bonds live only on the conformer, outside the drawing fingerprint.
+    hydrogen_parents: Vec<u64>,
     chemistry: String,
     positions: Vec<[f32; 3]>,
     cell: Option<models3d::Cell>,
@@ -21,6 +23,7 @@ impl LinkedModel {
         Some(Self {
             index,
             sources: model.frame_sources(),
+            hydrogen_parents: model.hydrogens.iter().map(|h| h.parent).collect(),
             chemistry: model.source_chemistry(doc),
             positions: model.frame_positions(),
             cell: model.cell.clone(),
@@ -35,6 +38,11 @@ impl LinkedModel {
             .or_else(|| doc.models.iter().position(matches))?;
         let model = doc.models.get(index)?;
         (!model.is_stale(doc)
+            && model
+                .hydrogens
+                .iter()
+                .map(|h| h.parent)
+                .eq(self.hydrogen_parents.iter().copied())
             && model.source_chemistry(doc) == self.chemistry
             && model.frame_positions() == self.positions
             && model.cell == self.cell)
@@ -111,7 +119,7 @@ impl App {
         if studio.structure.atoms.is_empty() {
             return;
         }
-        if let Err(reason) = studio.structure.validate_bond_images() {
+        if let Err(reason) = studio.structure.validate_bond_images(true) {
             studio.status = reason.into();
             self.status = reason.into();
             self.error = true;
@@ -291,69 +299,46 @@ impl App {
                         (studio_to_doc.get(bond.a), studio_to_doc.get(bond.b))
                     {
                         desired_bonds.insert((id_a.min(id_b), id_a.max(id_b)));
-                        if let Some(existing) = self.tab.doc.bonds.iter_mut().find(|eb| {
-                            (eb.a == id_a && eb.b == id_b) || (eb.a == id_b && eb.b == id_a)
-                        }) {
-                            existing.order = bond.order.clamp(1, 3);
-                        } else {
-                            self.tab
-                                .doc
-                                .add_bond(id_a, id_b, bond.order.clamp(1, 3), "plain");
+                        if self
+                            .tab
+                            .doc
+                            .bond_between(id_a, id_b)
+                            .is_none_or(|(_, existing)| existing.order != bond.order)
+                        {
+                            self.tab.doc.add_bond(id_a, id_b, bond.order, "plain");
                         }
                     }
                 }
                 self.tab.doc.bonds.retain(|eb| {
-                    !(linked_charges.contains_key(&eb.a)
-                        && linked_charges.contains_key(&eb.b)
-                        && !desired_bonds.contains(&(eb.a.min(eb.b), eb.a.max(eb.b))))
+                    // Order zero is a drawing-only hydrogen interaction.
+                    eb.order == 0
+                        || !(linked_charges.contains_key(&eb.a)
+                            && linked_charges.contains_key(&eb.b)
+                            && !desired_bonds.contains(&(eb.a.min(eb.b), eb.a.max(eb.b))))
                 });
-                // Reconcile implicit-hydrogen parent assignments when a model H was reparented in 3D.
-                // Generated models store local geometry indices in `atoms[slot].id` and `hydrogens[h].parent`,
-                // while ungenerated models store drawing IDs in both; reading `model.atoms[slot].id`
-                // produces the exact valid parent identifier in both representations.
-                {
-                    let heavy_count = model.atoms.len();
-                    let mut studio_to_atom_id: Vec<Option<u64>> = vec![None; structure.atoms.len()];
-                    for frame_idx in 0..sources.len() {
-                        let studio_idx = frame_order
-                            .and_then(|o| o.get(frame_idx).copied())
-                            .unwrap_or(frame_idx);
-                        let slot_idx = model
-                            .frame_atom_order
-                            .get(frame_idx)
+                // Model slots put implicit hydrogens last. The frame and Studio
+                // can each use a different order. Resolve both permutations once.
+                // Atom IDs here are local for generated models and drawing IDs otherwise.
+                if !model.hydrogens.is_empty() {
+                    let mut studio_to_slot = vec![0; sources.len()];
+                    for frame in 0..sources.len() {
+                        let index = frame_order
+                            .and_then(|o| o.get(frame))
                             .copied()
-                            .unwrap_or(frame_idx);
-                        if let (Some(atom), Some(target)) = (
-                            model.atoms.get(slot_idx),
-                            studio_to_atom_id.get_mut(studio_idx),
-                        ) {
-                            *target = Some(atom.id);
+                            .unwrap_or(frame);
+                        if let Some(slot) = studio_to_slot.get_mut(index) {
+                            *slot = model.frame_atom_order.get(frame).copied().unwrap_or(frame);
                         }
                     }
-                    for frame_idx in 0..sources.len() {
-                        if sources.get(frame_idx).copied().flatten().is_some() {
-                            continue;
-                        }
-                        let studio_idx = frame_order
-                            .and_then(|o| o.get(frame_idx).copied())
-                            .unwrap_or(frame_idx);
-                        let slot_idx = model
-                            .frame_atom_order
-                            .get(frame_idx)
-                            .copied()
-                            .unwrap_or(frame_idx);
-                        let Some(h_idx) = slot_idx.checked_sub(heavy_count) else {
-                            continue;
-                        };
-                        let new_parent = implicit_parents
-                            .get(studio_idx)
-                            .copied()
-                            .flatten()
-                            .and_then(|i| studio_to_atom_id.get(i).copied().flatten());
-                        if let (Some(parent_id), Some(h_slot)) =
-                            (new_parent, model.hydrogens.get_mut(h_idx))
+                    for (&slot, parent) in studio_to_slot.iter().zip(&implicit_parents) {
+                        if let Some(h) = slot
+                            .checked_sub(model.atoms.len())
+                            .and_then(|i| model.hydrogens.get_mut(i))
+                            && let Some(&parent_slot) =
+                                parent.and_then(|idx| studio_to_slot.get(idx))
+                            && let Some(parent_atom) = model.atoms.get(parent_slot)
                         {
-                            h_slot.parent = parent_id;
+                            h.parent = parent_atom.id;
                         }
                     }
                 }
@@ -387,7 +372,7 @@ impl App {
         }
 
         // Insert into 2D tab:
-        // - Molecules arrive as crisp, directly editable 2D skeletal structures (heavy atoms + Kekulé bonds)
+        // - Molecules arrive as crisp, directly editable 2D skeletal structures (heavy atoms + drawing bonds)
         //   with their full 3D conformer and explicit hydrogens attached in `Model3d`.
         // - Periodic crystals arrive as rotatable 3D models with unit cell + supercell repeats preserved.
         let was_empty_unnamed = self.tab.doc.atoms.is_empty()
@@ -437,7 +422,7 @@ impl App {
             let id_b = idx_to_doc_id.get(bond.b).copied().flatten();
             let (parent, h) = match (id_a, id_b) {
                 (Some(a), Some(b)) => {
-                    self.tab.doc.add_bond(a, b, bond.order.clamp(1, 3), "plain");
+                    self.tab.doc.add_bond(a, b, bond.order, "plain");
                     continue;
                 }
                 (Some(parent), None) => (parent, bond.b),
@@ -479,14 +464,18 @@ impl App {
         let inserted_model_idx = self.tab.doc.models.len();
         self.tab.doc.models.push(model);
         models3d::require_version(&mut self.tab.doc);
-        // A fallback copy must not cover the model we just preserved.
-        if origin.as_ref().is_some_and(|o| o.model.is_some())
-            && target_index.is_some()
-            && let Some((left, _)) = reshiki::scene::selection_bounds(&self.tab.doc, &new_ids)
+        // Keep the camera-centered insertion if there is room. This also
+        // covers standalone files sent back to the drawing they came from.
+        if let Some((lo, hi)) = reshiki::scene::selection_bounds(&before, &before.all_ids())
+            && let Some((left, right)) = reshiki::scene::selection_bounds(&self.tab.doc, &new_ids)
         {
-            let right = before.bounds().1.x;
-            if left.x < right {
-                self.tab.doc.translate(&new_ids, right - left.x, 0.);
+            let gap = before.drawing_style.bond_length_world;
+            if left.x < hi.x + gap
+                && right.x > lo.x - gap
+                && left.y < hi.y + gap
+                && right.y > lo.y - gap
+            {
+                self.tab.doc.translate(&new_ids, hi.x + gap - left.x, 0.);
             }
         }
         self.set_selection(new_ids);

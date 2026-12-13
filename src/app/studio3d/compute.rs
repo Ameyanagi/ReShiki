@@ -954,14 +954,17 @@ pub(super) fn run_native_forcefield(
     })
 }
 
-fn forcefield_request(original: &Structure, config: &ComputeConfig) -> reshiki_geometry::Request {
+pub(super) fn forcefield_request(
+    original: &Structure,
+    config: &ComputeConfig,
+) -> reshiki_geometry::Request {
     let n_atoms = original.atoms.len();
     let field = match config.force_field {
         ForceFieldKind::Mmff94s => reshiki_geometry::ForceField::MMFF94s,
         ForceFieldKind::Uff => reshiki_geometry::ForceField::UFF,
     };
     let is_opt = config.task == ComputeTask::GeometryOpt;
-    let atoms_in: Vec<reshiki_geometry::AtomInput> = original
+    let mut atoms_in: Vec<reshiki_geometry::AtomInput> = original
         .atoms
         .iter()
         .map(|a| reshiki_geometry::AtomInput {
@@ -979,13 +982,29 @@ fn forcefield_request(original: &Structure, config: &ComputeConfig) -> reshiki_g
         .bonds
         .iter()
         .filter(|b| b.a < n_atoms && b.b < n_atoms && b.a != b.b)
-        .map(|b| reshiki_geometry::BondInput {
-            a: b.a,
-            b: b.b,
-            order: u32::from(b.order.clamp(1, 3)),
-            aromatic: false,
-            stereo: 0,
-            stereo_atoms: None,
+        .map(|b| {
+            let aromatic = b.order == 4;
+            if aromatic {
+                for idx in [b.a, b.b] {
+                    if let Some(atom) = atoms_in.get_mut(idx) {
+                        atom.aromatic = true;
+                    }
+                }
+            }
+            reshiki_geometry::BondInput {
+                a: b.a,
+                b: b.b,
+                // The native geometry worker uses RDKit bond codes.
+                order: match b.order {
+                    4 => 12,
+                    reshiki::bonds::DATIVE => 17,
+                    6 => 4,
+                    n => u32::from(n),
+                },
+                aromatic,
+                stereo: 0,
+                stereo_atoms: None,
+            }
         })
         .collect();
     reshiki_geometry::Request {

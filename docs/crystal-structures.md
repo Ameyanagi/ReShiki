@@ -180,9 +180,20 @@ from a saved or linked Studio tab opens a new tab and leaves the original
 document and its Undo history intact.
 
 **Update 2D model** checks the original drawing before applying edits.
-If the linked model’s chemistry, coordinates or cell changed in the drawing,
-Studio preserves those edits and inserts a separate model. If you closed
-or replaced the source drawing, Studio sends the result to a new drawing.
+If the linked model’s chemistry, hydrogen attachments, coordinates or cell
+changed in the drawing, Studio preserves those edits and inserts a separate
+model. Studio also makes a copy when you change the atoms or isotopes,
+give an implicit hydrogen a charge or a second bond, or edit the bonds of
+file-derived geometry. If you closed or replaced the source drawing, Studio
+sends the result to a new drawing. A standalone Studio uses the first open
+drawing tab, or creates one if none is open.
+
+Opening a model keeps the drawing’s bonds even if you deleted the last one.
+Use **Auto-bond** to infer new bonds from distances. Studio keeps aromatic,
+dative (including donor direction), quadruple and partial bonds within a cell.
+The 3D view shows these as single sticks. Hydrogen interactions stay on the
+linked drawing. Across cell boundaries a drawing can store only single, double
+and triple bonds. Save a Studio file to retain other types across cells.
 
 Studio’s **Import** reads XYZ files up to 128 MiB. It checks the entire
 trajectory before replacing the working structure. A trajectory can have

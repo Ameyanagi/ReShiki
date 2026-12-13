@@ -78,16 +78,16 @@ impl Structure {
                 [1.0, 0.0, 0.0]
             };
         }
+        let max_order = self
+            .bonds
+            .iter()
+            .filter(|b| b.a == idx || b.b == idx)
+            .map(|b| reshiki::bonds::valence_units(b.order, b.b == idx).div_ceil(2))
+            .max()
+            .unwrap_or(1);
         if dirs.len() == 1
             && let Some(&u) = dirs.first()
         {
-            let max_order = self
-                .bonds
-                .iter()
-                .filter(|b| b.a == idx || b.b == idx)
-                .map(|b| b.order)
-                .max()
-                .unwrap_or(1);
             if max_order >= 3 || matches!(anchor.element.as_str(), "Be" | "Mg") {
                 return scale3(u, -1.0);
             }
@@ -112,13 +112,6 @@ impl Structure {
         if dirs.len() == 2
             && let (Some(&u0), Some(&u1)) = (dirs.first(), dirs.get(1))
         {
-            let max_order = self
-                .bonds
-                .iter()
-                .filter(|b| b.a == idx || b.b == idx)
-                .map(|b| b.order)
-                .max()
-                .unwrap_or(1);
             let sum = add3(u0, u1);
             let sum_len = len3(sum);
             let bisector = if sum_len > 1e-4 {
@@ -224,8 +217,13 @@ impl Structure {
 
     pub(in super::super) fn bond_order_sum(&self, idx: usize) -> i32 {
         self.bonded_images()
-            .map(|(b, _)| i32::from(b.order) * (i32::from(b.a == idx) + i32::from(b.b == idx)))
-            .sum()
+            .map(|(b, _)| {
+                // A periodic self-image contributes at both endpoints.
+                u32::from(b.a == idx) * reshiki::bonds::valence_units(b.order, false)
+                    + u32::from(b.b == idx) * reshiki::bonds::valence_units(b.order, true)
+            })
+            .sum::<u32>()
+            .div_ceil(2) as i32
     }
 
     /// Remaining open valence on atom `idx`, or `None` when coordination is unrestricted (metals).
@@ -1031,23 +1029,30 @@ impl Structure {
             if missing == 0 {
                 continue;
             }
-            let neighbor_dirs: Vec<[f64; 3]> = self
-                .bonds
-                .iter()
-                .filter_map(|b| {
-                    let other = if b.a == i {
-                        b.b
-                    } else if b.b == i {
-                        b.a
-                    } else {
-                        return None;
-                    };
-                    let other_pos = self.atoms.get(other)?.xyz;
-                    let d = sub3(other_pos, atom.xyz);
-                    let l = len3(d);
-                    (l > 1e-6).then(|| scale3(d, 1.0 / l))
-                })
-                .collect();
+            // Use the same local geometry as +H, including the in-plane
+            // bisector for the last open valence of an aromatic carbon.
+            let dirs = if missing == 1 {
+                vec![self.best_open_valence_dir(i)]
+            } else {
+                let neighbor_dirs: Vec<[f64; 3]> = self
+                    .bonds
+                    .iter()
+                    .filter_map(|b| {
+                        let other = if b.a == i {
+                            b.b
+                        } else if b.b == i {
+                            b.a
+                        } else {
+                            return None;
+                        };
+                        let other_pos = self.atoms.get(other)?.xyz;
+                        let d = sub3(other_pos, atom.xyz);
+                        let l = len3(d);
+                        (l > 1e-6).then(|| scale3(d, 1.0 / l))
+                    })
+                    .collect();
+                open_directions(&neighbor_dirs, missing)
+            };
             let bond_len = match atom.element.as_str() {
                 "O" => 0.97,
                 "N" => 1.01,
@@ -1055,7 +1060,6 @@ impl Structure {
                 "Si" => 1.48,
                 _ => 1.09,
             };
-            let dirs = open_directions(&neighbor_dirs, missing);
             for dir in dirs {
                 let pos = add3(atom.xyz, scale3(dir, bond_len));
                 self.add_atom("H", pos, Some(i));

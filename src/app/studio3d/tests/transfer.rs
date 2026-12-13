@@ -947,3 +947,154 @@ fn coordinate_import_and_preset_leave_saved_studio_identity_intact() {
         assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, salt.structure);
     }
 }
+
+#[test]
+fn special_drawing_bonds_survive_linked_updates_and_studio_files() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    for (left, right, order, native) in [
+        ("C", "C", 4, 12),
+        ("O", "H", 0, 0),
+        ("Pt", "N", 5, 17),
+        ("Re", "Re", 6, 4),
+        ("C", "C", 7, 7),
+    ] {
+        let (mut app, _) = App::new();
+        let doc = &mut app.tab.doc;
+        let a = doc.add_atom(left, Point::new(0., 0.));
+        let b = doc.add_atom(right, Point::new(36., 0.));
+        doc.add_bond(b, a, order, "plain");
+        let flat = Structure::from_document_2d(doc, &[a, b]).unwrap();
+        doc.models.push(Model3d::new(
+            doc,
+            vec![
+                Placed {
+                    id: a,
+                    xyz: [0.; 3],
+                },
+                Placed {
+                    id: b,
+                    xyz: [1.4, 0., 0.],
+                },
+            ],
+            vec![],
+            ForceField::Mmff94s,
+        ));
+        reshiki::models3d::require_version(doc);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        let json = StudioDocument::from_studio(studio)
+            .to_json_pretty()
+            .unwrap();
+        let saved = StudioDocument::from_json(&json).unwrap().structure;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        let bond = &app.tab.doc.bonds[0];
+        assert_eq!(bond.order, order);
+        assert_eq!(flat.bonds, saved.bonds);
+        if order == 0 {
+            assert!(
+                saved.bonds.is_empty(),
+                "hydrogen interaction is drawing-only"
+            );
+            continue;
+        }
+        assert_eq!(saved.bonds[0].order, order);
+        let request = super::super::compute::forcefield_request(&saved, &Default::default());
+        assert_eq!(request.bonds[0].order, native);
+        assert!(
+            request
+                .atoms
+                .iter()
+                .all(|atom| atom.aromatic == (order == 4))
+        );
+        if order == 5 {
+            assert_eq!((bond.a, bond.b), (b, a));
+            assert_eq!(saved.bonds[0].a, 1);
+            assert_eq!(saved.bond_order_sum(1), 0);
+            assert_eq!(saved.bond_order_sum(0), 1);
+        }
+    }
+}
+
+#[test]
+fn aromatic_ring_takes_one_hydrogen_per_carbon_and_returns_as_aromatic() {
+    use super::super::compute::{ComputeConfig, ComputeTask, run_native_forcefield};
+    let mut doc = Document::default();
+    let ids = reshiki::editing::ring(&mut doc, Point::new(0., 0.), 6, true, 36.);
+    let mut ring = Structure::from_document_2d(&doc, &ids).unwrap();
+    assert_eq!(ring.bond_order_sum(0), 3);
+    assert_eq!(ring.add_hydrogens(), 6);
+    assert!(ring.atoms.iter().all(|a| a.xyz[2].abs() < 1e-8));
+    assert_eq!(ring.detect_point_group(0.05), "D6h");
+    let all = (0..ring.atoms.len()).collect::<Vec<_>>();
+    ring.rotate_atoms(&all, [1., 2., 3.], 37.);
+    assert_eq!(ring.detect_point_group(0.05), "D6h");
+    let result = run_native_forcefield(
+        &ring,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..ComputeConfig::default()
+        },
+    )
+    .expect("MMFF94s on aromatic benzene");
+    assert!(result.final_frame().unwrap().energy_ev.unwrap().is_finite());
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.tab.studio3d.as_mut().unwrap().structure = ring;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let reopened = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.bonds.len(), 6);
+    assert!(reopened.bonds.iter().all(|b| b.order == 4));
+    assert_eq!(reopened.models[0].hydrogens.len(), 6);
+}
+
+#[test]
+fn sending_a_standalone_model_keeps_the_existing_drawing_visible() {
+    let (mut app, _) = App::new();
+    let center = app.tab.camera.center;
+    let ids = reshiki::editing::ring(&mut app.tab.doc, center, 6, true, 36.);
+    let original = reshiki::scene::selection_bounds(&app.tab.doc, &ids).unwrap();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.tab.studio3d.as_mut().unwrap().structure = Structure::preset(Preset::Benzene);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let inserted = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+    assert!(inserted.0.x > original.1.x);
+    assert_eq!(
+        reshiki::scene::selection_bounds(&app.tab.doc, &ids).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn dative_crossing_can_be_saved_in_studio_but_cannot_be_sent_as_a_drawing_crossing() {
+    use super::super::structure::ImageBond;
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let s = &mut studio.structure;
+    s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+    s.add_atom("Pt", [1., 0., 0.], None);
+    s.add_atom("N", [9., 0., 0.], None);
+    s.crossings = Some(vec![ImageBond {
+        a: 1,
+        b: 0,
+        image: [1, 0, 0],
+        order: 5,
+    }]);
+    let json = StudioDocument::from_studio(studio)
+        .to_json_pretty()
+        .unwrap();
+    assert_eq!(
+        StudioDocument::from_json(&json)
+            .unwrap()
+            .structure
+            .crossings,
+        studio.structure.crossings
+    );
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.id, tab);
+    assert!(app.error && app.status.contains("across cells"));
+}

@@ -2108,7 +2108,7 @@ fn draw_multiple_bond_accents(
     };
 
     for bond in &vp.structure.bonds {
-        if bond.order < 2 {
+        if !matches!(bond.order, 2 | 3) {
             continue;
         }
         let (Some(a), Some(b)) = (
@@ -2138,7 +2138,7 @@ fn draw_multiple_bond_accents(
         let ny = ux;
         let start = Point::new(pa.x + ux * (ra * 0.92), pa.y + uy * (ra * 0.92));
         let end = Point::new(pb.x - ux * (rb * 0.92), pb.y - uy * (rb * 0.92));
-        if bond.order >= 3 {
+        if bond.order == 3 {
             for off in [-base_off, base_off] {
                 let p1 = Point::new(start.x + nx * off, start.y + ny * off);
                 let p2 = Point::new(end.x + nx * off, end.y + ny * off);

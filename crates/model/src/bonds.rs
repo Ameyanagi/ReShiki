@@ -5,6 +5,17 @@ use serde::{Deserialize, Serialize};
 /// The directed donor→acceptor coordination order.
 pub const DATIVE: u8 = 5;
 
+/// Contribution of a drawing bond to one endpoint, in half-bond units.
+/// A dative bond contributes only at its acceptor (the second endpoint).
+pub fn valence_units(order: u8, second: bool) -> u32 {
+    match order {
+        4 | 7 => 3,
+        DATIVE => 2 * u32::from(second),
+        6 => 8,
+        n => 2 * u32::from(n),
+    }
+}
+
 /// Encode a projection narrowed at its acceptor endpoint.
 pub fn narrowed_display(display: &str) -> String {
     format!("{display}_end")

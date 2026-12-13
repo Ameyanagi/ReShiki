@@ -95,12 +95,13 @@ pub(super) struct Bond3 {
 
 impl Bond3 {
     pub(super) fn normalized(a: usize, b: usize, order: u8) -> Self {
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        Self {
-            a: lo,
-            b: hi,
-            order: order.clamp(1, 3),
-        }
+        // The drawing stores a dative bond donor first, even when its index is higher.
+        let (a, b) = if a < b || order == reshiki::bonds::DATIVE {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        Self { a, b, order }
     }
 
     pub(super) fn connects(self, a: usize, b: usize) -> bool {
@@ -966,18 +967,18 @@ impl Structure {
         }
     }
 
-    /// Canonicalize stored bond endpoints (`a < b`), drop invalid/self-loop entries,
+    /// Canonicalize undirected bond endpoints, drop invalid/self-loop entries,
     /// and deduplicate repeated pairs.
     pub(super) fn normalize_bonds(&mut self) {
         let n = self.atoms.len();
         let mut seen = std::collections::HashSet::with_capacity(self.bonds.len());
         let mut normalized = Vec::with_capacity(self.bonds.len());
         for bond in &self.bonds {
-            if bond.a == bond.b || bond.a >= n || bond.b >= n {
+            if bond.a == bond.b || bond.a >= n || bond.b >= n || !(1..=7).contains(&bond.order) {
                 continue;
             }
             let canon = Bond3::normalized(bond.a, bond.b, bond.order);
-            if seen.insert((canon.a, canon.b)) {
+            if seen.insert((canon.a.min(canon.b), canon.a.max(canon.b))) {
                 normalized.push(canon);
             }
         }
@@ -986,9 +987,8 @@ impl Structure {
         if self.cell.is_none() {
             self.crossings = None;
         } else if let Some(crossings) = &mut self.crossings {
-            crossings.retain_mut(|edge| {
-                edge.order = edge.order.clamp(1, 3);
-                edge.a < n
+            crossings.retain(|edge| {
+                (1..=7).contains(&edge.order) && edge.a < n
                     && edge.b < n
                     && edge.image != [0; 3]
                     // Keep unwrapped bonds in older files and recovery drafts for
@@ -1146,13 +1146,9 @@ impl Structure {
             if let (Some(&a), Some(&b)) =
                 (source_to_frame.get(&bond.a), source_to_frame.get(&bond.b))
                 && a != b
+                && bond.order != 0
             {
-                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                bonds.push(Bond3 {
-                    a: lo,
-                    b: hi,
-                    order: bond.order.clamp(1, 3),
-                });
+                bonds.push(Bond3::normalized(a, b, bond.order));
             }
         }
         for (h_offset, h) in model.hydrogens.iter().enumerate() {
@@ -1214,9 +1210,7 @@ impl Structure {
                 s.formula_unicode()
             };
         }
-        if s.bonds.is_empty() && s.crossings.is_none() && s.atoms.len() > 1 {
-            s.detect_bonds();
-        }
+        // The drawing owns the bond graph, including an intentionally empty one.
         Some(s)
     }
 
@@ -1241,11 +1235,25 @@ impl Structure {
             .sum::<f64>()
             / n;
         let scale = 1.50 / f64::from(doc.drawing_style.bond_length_world.max(10.0));
+        // Keep aromatic sites in the drawing plane. The alternating offset
+        // seeds nonplanar relaxation elsewhere.
+        let aromatic: HashSet<_> = doc
+            .bonds
+            .iter()
+            .filter(|b| b.order == 4)
+            .flat_map(|b| [b.a, b.b])
+            .collect();
         let mut id_to_idx = BTreeMap::new();
         let mut atoms = Vec::with_capacity(selected.len());
         for (idx, atom) in selected.iter().enumerate() {
             id_to_idx.insert(atom.id, idx);
-            let z = if idx % 2 == 0 { 0.04 } else { -0.04 };
+            let z = if aromatic.contains(&atom.id) {
+                0.
+            } else if idx % 2 == 0 {
+                0.04
+            } else {
+                -0.04
+            };
             atoms.push(Atom3 {
                 element: clean_element(&atom.element),
                 adsorbate: false,
@@ -1266,13 +1274,9 @@ impl Structure {
         for bond in &doc.bonds {
             if let (Some(&a), Some(&b)) = (id_to_idx.get(&bond.a), id_to_idx.get(&bond.b))
                 && a != b
+                && bond.order != 0
             {
-                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                bonds.push(Bond3 {
-                    a: lo,
-                    b: hi,
-                    order: bond.order.clamp(1, 3),
-                });
+                bonds.push(Bond3::normalized(a, b, bond.order));
             }
         }
         let mut s = Self {
@@ -1515,7 +1519,11 @@ impl Structure {
     }
 
     pub(super) fn cycle_bond_order(&mut self, a: usize, b: usize) -> u8 {
-        self.edit_bond(a, b, |order| order % 3 + 1).1
+        self.edit_bond(a, b, |order| match order {
+            1 | 2 => order + 1,
+            _ => 1,
+        })
+        .1
     }
 
     pub(super) fn set_bond_order(&mut self, a: usize, b: usize, order: u8) -> bool {
@@ -1565,12 +1573,7 @@ impl Structure {
             .filter_map(|bond| {
                 let a = remap.get(bond.a).copied().flatten()?;
                 let b = remap.get(bond.b).copied().flatten()?;
-                let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                Some(Bond3 {
-                    a: lo,
-                    b: hi,
-                    order: bond.order,
-                })
+                Some(Bond3::normalized(a, b, bond.order))
             })
             .collect();
         if let Some(crossings) = &mut self.crossings {
@@ -1897,7 +1900,7 @@ impl Structure {
         let (direct, crossing) = self.drawing_bonds(active_cell, xyz_of, id);
         for bond in direct.iter() {
             if let (Some(a), Some(b)) = (id(bond.a), id(bond.b)) {
-                doc.add_bond(a, b, bond.order.clamp(1, 3), "plain");
+                doc.add_bond(a, b, bond.order, "plain");
             }
         }
 
