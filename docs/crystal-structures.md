@@ -192,8 +192,10 @@ open with 50% probability, Molecule only off and Include solvent on.
 ### In a 3D Studio tab
 
 Right-click an atom or bond in a drawing, or a 3D frame, and choose
-**Edit in 3D**. The linked tab opens the whole molecule. A flat drawing
-starts with approximate coordinates. Check the geometry before calculating.
+**Edit in 3D**. The linked tab opens the whole molecule. For a flat
+drawing, Studio adds the implicit and fixed-count hydrogens to their parent
+atoms. Hydrogens already drawn as atoms keep their identities and isotope
+labels. Check the approximate starting geometry before calculating.
 The inspector also offers **Open in ReShiki 3D…**.
 Each saved Studio document has its own tab, save path and Undo history.
 On desktop, reopening the same file takes you to its existing tab with
@@ -247,6 +249,10 @@ In a crystal, hydrogen placement and replacement use the bond order and
 direction of each bonded image, including bonds across cell boundaries.
 Replacing a hydrogen with an atom or a fragment keeps it in that hydrogen’s
 cell image.
+
+**Rotate ±15°** keeps selected atoms of a finite molecule together across
+cell faces and preserves their bond images. Studio refuses a rotation if
+the selected bonds form an extended periodic network.
 
 **Invert stereocenter** rotates the two smallest movable branches as rigid
 groups, preserving the handedness of other centers. If ring bonds or frozen

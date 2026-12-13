@@ -1315,6 +1315,25 @@ impl Structure {
             slab: false,
             constraints: Vec::new(),
         };
+        // Count folded H on the drawing graph, before haptic contacts become
+        // individual bonds. Drawn hydrogens already occupy their own sites.
+        let physical = Document {
+            atoms: selected.into_iter().cloned().collect(),
+            bonds: doc
+                .bonds
+                .iter()
+                .filter(|b| {
+                    b.order != 0 && id_to_idx.contains_key(&b.a) && id_to_idx.contains_key(&b.b)
+                })
+                .cloned()
+                .collect(),
+            ..Document::default()
+        };
+        let graph = reshiki::chemistry::document::drawing_graph(&physical).ok()?;
+        let graph = reshiki::chemistry::normalize::functional_groups(&graph).ok()?;
+        for (parent, fact) in graph.atom_facts().ok()?.into_iter().enumerate() {
+            s.append_hydrogens(parent, usize::from(fact.hydrogens));
+        }
         s.name = s.formula_unicode();
         Some(s)
     }

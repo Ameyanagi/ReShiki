@@ -377,6 +377,17 @@ impl Structure {
         true
     }
 
+    fn rotation_components<'a>(
+        &'a self,
+        include: impl Fn(usize) -> bool + 'a,
+    ) -> impl Iterator<Item = reshiki::materials3d::PeriodicComponent> {
+        let links = self
+            .bonded_images()
+            .filter(move |(bond, _)| include(bond.a) && include(bond.b))
+            .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
+        reshiki::materials3d::periodic_components(self.atoms.len(), links)
+    }
+
     /// Use the pivot in the anchor's image, translated along its bonded
     /// component. This is equivalent to unwrapping, rotating and restoring
     /// the original offsets, including for branches longer than half a cell.
@@ -388,11 +399,7 @@ impl Structure {
     ) -> Option<Vec<[f64; 3]>> {
         let mut pivots = vec![pivot_xyz; self.atoms.len()];
         if let Some(cell) = self.cell {
-            let links = self
-                .bonded_images()
-                .filter(|(bond, _)| include(bond.a) && include(bond.b))
-                .map(|(bond, image)| (bond.a, bond.b, image.unwrap_or_default().map(i32::from)));
-            for component in reshiki::materials3d::periodic_components(self.atoms.len(), links) {
+            for component in self.rotation_components(include) {
                 let Some(&(_, origin)) = component.sites.iter().find(|(i, _)| *i == anchor) else {
                     continue;
                 };
@@ -417,31 +424,55 @@ impl Structure {
         indices: &[usize],
         axis: [f64; 3],
         angle_deg: f64,
-    ) {
+    ) -> bool {
         let axis_len = len3(axis);
-        if indices.is_empty() || axis_len < 1e-8 || !angle_deg.is_finite() {
-            return;
+        if indices.len() < 2 || !axis_len.is_finite() || axis_len < 1e-8 || !angle_deg.is_finite() {
+            return false;
         }
+        // Unwrap each selected component before finding the common centroid.
+        // Translate the pivot back into each site's original image to rotate.
+        let mut offsets = Vec::new();
+        if let Some(cell) = self.cell {
+            self.store_periodic_bonds();
+            let moving: std::collections::HashSet<_> = indices.iter().copied().collect();
+            offsets.resize(self.atoms.len(), [0.; 3]);
+            for component in self.rotation_components(|i| moving.contains(&i)) {
+                if component.extended {
+                    return false;
+                }
+                for (i, shift) in component.sites {
+                    if let Some(offset) = offsets.get_mut(i) {
+                        *offset = cell.cartesian(shift.map(f64::from));
+                    }
+                }
+            }
+        }
+        let offset = |i: usize| offsets.get(i).copied().unwrap_or_default();
         let mut sum = [0.0; 3];
         let mut count = 0_usize;
         for &idx in indices {
             if let Some(a) = self.atoms.get(idx) {
-                sum = add3(sum, a.xyz);
+                sum = add3(sum, add3(a.xyz, offset(idx)));
                 count += 1;
             }
         }
-        if count == 0 {
-            return;
+        if count < 2 {
+            return false;
         }
         let center = scale3(sum, 1.0 / (count as f64));
         let u = scale3(axis, 1.0 / axis_len);
         let rad = angle_deg.to_radians();
+        let mut changed = false;
         for &idx in indices {
             if let Some(atom) = self.atoms.get_mut(idx) {
-                let rel = sub3(atom.xyz, center);
-                atom.xyz = add3(center, rotate_around_axis(rel, u, rad));
+                let pivot = sub3(center, offset(idx));
+                let rel = sub3(atom.xyz, pivot);
+                let xyz = add3(pivot, rotate_around_axis(rel, u, rad));
+                changed |= len3(sub3(xyz, atom.xyz)) > 1e-10;
+                atom.xyz = xyz;
             }
         }
+        changed
     }
 
     /// Compare substituents through two shells, including bonds across cell faces.

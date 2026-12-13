@@ -1417,7 +1417,13 @@ fn special_drawing_bonds_survive_linked_updates_and_studio_files() {
         assert_eq!(app.tab.doc.models.len(), 1);
         let bond = &app.tab.doc.bonds[0];
         assert_eq!(bond.order, order);
-        assert_eq!(flat.bonds, saved.bonds);
+        let drawn: Vec<_> = flat
+            .bonds
+            .iter()
+            .copied()
+            .filter(|b| b.a < 2 && b.b < 2)
+            .collect();
+        assert_eq!(drawn, saved.bonds);
         if order == 0 {
             assert!(
                 saved.bonds.is_empty(),
@@ -1449,8 +1455,9 @@ fn aromatic_ring_takes_one_hydrogen_per_carbon_and_returns_as_aromatic() {
     let mut doc = Document::default();
     let ids = reshiki::editing::ring(&mut doc, Point::new(0., 0.), 6, true, 36.);
     let mut ring = Structure::from_document_2d(&doc, &ids).unwrap();
-    assert_eq!(ring.bond_order_sum(0), 3);
-    assert_eq!(ring.add_hydrogens(), 6);
+    assert_eq!(ring.bond_order_sum(0), 4);
+    assert_eq!(ring.formula_unicode(), "C₆H₆");
+    assert_eq!(ring.add_hydrogens(), 0);
     assert!(ring.atoms.iter().all(|a| a.xyz[2].abs() < 1e-8));
     assert_eq!(ring.detect_point_group(0.05), "D6h");
     let all = (0..ring.atoms.len()).collect::<Vec<_>>();
@@ -1580,8 +1587,8 @@ fn fixed_contacts_preserve_direction_and_yield_to_direct_bonds() {
     doc.add_bond(anchor, metal, DATIVE, "plain");
     doc.add_bond(metal, left, 1, "plain");
     let flat = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
-    assert_eq!(flat.atoms.len(), 3);
-    assert_eq!(flat.bonds.len(), 2);
+    assert_eq!(flat.atoms.iter().filter(|a| a.source.is_some()).count(), 3);
+    assert_eq!(flat.bonds.iter().filter(|b| b.a < 3 && b.b < 3).count(), 2);
     assert!(flat.bonds.iter().any(|b| b.connects(0, 1) && b.order == 1));
     assert!(
         flat.bonds
@@ -1591,8 +1598,8 @@ fn fixed_contacts_preserve_direction_and_yield_to_direct_bonds() {
 
     doc.atom_mut(anchor).unwrap().attachment = Some(Kind::Variable);
     let flat = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
-    assert_eq!(flat.atoms.len(), 3);
-    assert_eq!(flat.bonds.len(), 1);
+    assert_eq!(flat.atoms.iter().filter(|a| a.source.is_some()).count(), 3);
+    assert_eq!(flat.bonds.iter().filter(|b| b.a < 3 && b.b < 3).count(), 1);
     assert!(flat.bonds[0].connects(0, 1));
 }
 
@@ -1626,8 +1633,8 @@ fn linked_ferrocene_keeps_centroids_and_sends_edited_contacts_separately() {
         .collect();
     assert_eq!(contacts.len(), 10);
     let flat = Structure::from_document_2d(&drawing, &drawing.all_ids()).unwrap();
-    assert_eq!(flat.atoms.len(), 11);
-    assert_eq!(flat.bonds.len(), 20);
+    assert_eq!(flat.atoms.len(), 21);
+    assert_eq!(flat.bonds.len(), 30);
 
     s.atoms[metal].xyz[0] += 0.1;
     let _ = app.studio3d_action(Action::SendTo2d);
@@ -1725,7 +1732,7 @@ fn flat_edit_in_3d_targets_the_whole_clicked_molecule_and_reuses_its_atoms() {
         s.atoms.iter().filter_map(|a| a.source).collect::<Vec<_>>(),
         [c, n]
     );
-    s.attach_fragment(Some(0), super::super::structure::FragmentKind::Methyl);
+    s.attach_fragment(Some(2), super::super::structure::FragmentKind::Methyl);
     let _ = app.studio3d_action(Action::SendTo2d);
     let doc = &app.tab.doc;
     assert_eq!(doc.models.len(), 2, "{}", app.status);
@@ -1819,8 +1826,10 @@ fn linked_rebuild_resets_fixed_hydrogens_and_radicals_only_on_replaced_atoms() {
         nitrogen.singlet = radicals == 2;
         app.set_selection(vec![n]);
         let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
-        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
-        s.substitute_atoms(&[1], "O");
+        let _ = app.studio3d_action(Action::SelectAtomFromList(1));
+        let _ = app.studio3d_action(Action::SubstituteSelected("O".into()));
+        let s = &app.tab.studio3d.as_ref().unwrap().structure;
+        assert!(s.bond_order_sum(1) <= 2);
         let _ = app.studio3d_action(Action::SendTo2d);
         let doc = &app.tab.doc;
         let oxygen = doc.atom(n).unwrap();
@@ -1841,8 +1850,9 @@ fn linked_rebuild_places_sibling_fragments_in_separate_directions() {
     app.set_selection(vec![c]);
     let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
     let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
-    s.attach_fragment(Some(0), FragmentKind::Hydroxyl);
-    s.attach_fragment(Some(0), FragmentKind::Amino);
+    // Replace two terminal hydrogens on methane.
+    s.attach_fragment(Some(1), FragmentKind::Hydroxyl);
+    s.attach_fragment(Some(1), FragmentKind::Amino);
     let _ = app.studio3d_action(Action::SendTo2d);
     let doc = &app.tab.doc;
     assert_eq!(doc.models.len(), 1, "{}", app.status);
@@ -1856,4 +1866,53 @@ fn linked_rebuild_places_sibling_fragments_in_separate_directions() {
         tips.push(root.position);
     }
     assert!(tips[0].distance(tips[1]) > length);
+}
+
+#[test]
+fn flat_ethane_opens_with_all_hydrogens_and_returns_to_the_same_carbons() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let c1 = doc.add_atom("C", Point::default());
+    let c2 = doc.add_atom("C", Point::new(30., 0.));
+    doc.add_bond(c1, c2, 1, "plain");
+    app.set_selection(vec![c1]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let s = &app.tab.studio3d.as_ref().unwrap().structure;
+    assert_eq!(s.to_qc_frame(0, 1).unwrap().positions_angstrom.len(), 8);
+    assert_eq!(s.name, "C₂H₆");
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.atoms.len(), 2);
+    let reopened = Structure::from_document_model(doc, 0).unwrap();
+    assert_eq!(reopened.atoms.len(), 8);
+    for (i, source) in [c1, c2].into_iter().enumerate() {
+        assert_eq!(reopened.atoms[i].source, Some(source));
+        assert_eq!(
+            reopened
+                .bonds
+                .iter()
+                .filter(|b| b.a == i && reopened.atoms[b.b].element == "H")
+                .count(),
+            3
+        );
+    }
+}
+
+#[test]
+fn flat_drawing_honors_fixed_h_counts_and_keeps_drawn_deuterium() {
+    let mut doc = Document::default();
+    let c = doc.add_atom("C", Point::default());
+    let d = doc.add_atom("H", Point::new(30., 0.));
+    doc.atom_mut(d).unwrap().isotope = 2;
+    doc.add_bond(c, d, 1, "plain");
+    doc.atom_mut(c).unwrap().no_implicit = true;
+    for count in [1, 0] {
+        doc.atom_mut(c).unwrap().explicit_h = count;
+        let s = Structure::from_document_2d(&doc, &[c, d]).unwrap();
+        assert_eq!(s.atoms.len(), 2 + count as usize);
+        assert_eq!(s.atoms[1].source, Some(d));
+        assert_eq!(s.atoms[1].isotope, Some(2));
+        assert_eq!(s.bonds.len(), 1 + count as usize);
+    }
 }

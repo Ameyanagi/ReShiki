@@ -31,6 +31,44 @@ fn boundary_pair(x: f32, y: f32) -> Structure {
 }
 
 #[test]
+fn rotating_a_wrapped_selection_preserves_the_bond_and_undo_restores_its_images() {
+    for inferred in [false, true] {
+        let mut s = boundary_pair(0.7, 9.3);
+        if inferred {
+            s.detect_bonds();
+            assert!(s.crossings.is_none());
+        }
+        let mut tab = super::Studio::new(None, s.clone(), None, None, [1; 3]);
+        tab.selection = vec![0, 1];
+        handle_studio_local_action(&mut tab, Action::RotateSelected([0., 0., 1.], 15.));
+        let rotated = &tab.structure;
+        assert!((rotated.measure_distance(0, 1).unwrap() - 1.4).abs() < 1e-6);
+        let dy = 0.7 * 15_f64.to_radians().sin();
+        assert!((rotated.atoms[0].xyz[1] - dy).abs() < 1e-6);
+        assert!((rotated.atoms[1].xyz[1] + dy).abs() < 1e-6);
+        assert_eq!(rotated.crossings.as_ref().unwrap()[0].image, [-1, 0, 0]);
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure, s);
+    }
+}
+
+#[test]
+fn rotating_an_extended_network_preserves_redo_and_active_jobs() {
+    let mut s = boundary_pair(0., 1.4);
+    s.cell = Lattice::from_parameters(2.8, 10., 10., 90., 90., 90.);
+    s.detect_bonds();
+    let mut tab = super::Studio::new(None, s.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::CenterStructure);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    tab.selection = vec![0, 1];
+    tab.compute_job.start();
+    handle_studio_local_action(&mut tab, Action::RotateSelected([0., 0., 1.], 15.));
+    assert_eq!(tab.structure, s);
+    assert!(tab.can_redo() && !tab.can_undo() && tab.compute_job.running());
+    assert!(tab.status.contains("extended"), "{}", tab.status);
+}
+
+#[test]
 fn imported_boundary_spring_matches_direct_forces_and_local_relaxation() {
     let s = boundary_pair(0.7, 9.3);
     assert!(s.bonds.is_empty());

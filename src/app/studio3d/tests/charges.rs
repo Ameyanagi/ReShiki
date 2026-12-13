@@ -230,7 +230,10 @@ fn isotope_labels_survive_both_import_paths_and_linked_edits() {
     let c = sources[carbon].unwrap();
     let o = sources[oxygen].unwrap();
     let lifted = super::Structure::from_document_2d(&app.tab.doc, &[c, o]).unwrap();
-    assert_eq!(lifted.to_qc_frame(0, 1).unwrap().isotopes, [13, 0]);
+    assert_eq!(
+        lifted.to_qc_frame(0, 1).unwrap().isotopes,
+        [13, 0, 0, 0, 0, 0]
+    );
 
     let model = app.tab.doc.models[0]
         .clone()

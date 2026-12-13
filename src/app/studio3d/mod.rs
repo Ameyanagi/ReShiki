@@ -1516,10 +1516,19 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::RotateSelected(axis, deg) => {
-            if !studio.selection.is_empty() {
-                studio.push_undo();
-                let sel = studio.selection.clone();
-                studio.structure.rotate_atoms(&sel, axis, deg);
+            let sel = studio.selection.clone();
+            if !sel.is_empty()
+                && studio
+                    .try_edit(|s| {
+                        s.rotate_atoms(&sel, axis, deg)
+                            .then_some(())
+                            .ok_or_else(|| {
+                                "No rotation. Check the axis and avoid extended bond networks."
+                                    .into()
+                            })
+                    })
+                    .is_some()
+            {
                 studio.sync_selection_inputs();
                 studio.status = format!("Rotated selection by {deg:+.0}°");
             }
@@ -1839,18 +1848,32 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::SubstituteSelected(el) => {
             let sel = studio.selection.clone();
+            let geometry = studio.active_geometry;
             if !sel.is_empty()
-                && studio
-                    .try_edit(|s| {
-                        s.substitute_atoms(&sel, &el);
-                        Ok(())
-                    })
-                    .is_some()
+                && let Some(updated) = studio.try_edit(|s| {
+                    // Use the element tool's H trimming on a linked molecular site.
+                    if let [i] = sel[..]
+                        && s.cell.is_none()
+                        && s.atoms
+                            .get(i)
+                            .is_some_and(|a| a.source.is_some() && a.element != el)
+                    {
+                        let index = s.place_element_fragment(
+                            &el,
+                            geometry,
+                            ElementPlacement::ReplaceAtomInPlace(i),
+                        )?;
+                        return Ok(vec![index]);
+                    }
+                    s.substitute_atoms(&sel, &el);
+                    Ok(sel)
+                })
             {
+                studio.selection = updated;
                 studio.sync_selection_inputs();
                 studio.status = format!(
                     "Substituted {} with {el}",
-                    plural(sel.len(), "atom", "atoms")
+                    plural(studio.selection.len(), "atom", "atoms")
                 );
             }
         }

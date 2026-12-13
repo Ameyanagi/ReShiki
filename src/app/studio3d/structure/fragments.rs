@@ -378,8 +378,18 @@ impl Structure {
                 if let Some(target_v) = atom.hydrogen_valence() {
                     let excess = self.bond_order_sum(idx) - target_v;
                     if excess > 0 {
-                        let to_remove: Vec<_> =
-                            self.attached_hydrogens(idx).take(excess as usize).collect();
+                        let to_remove: Vec<_> = self
+                            .attached_hydrogens(idx)
+                            .filter(|&h| {
+                                self.atoms.get(h).is_some_and(|a| {
+                                    a.source.is_none()
+                                        && a.isotope.is_none()
+                                        && a.charge == 0
+                                        && !a.frozen
+                                })
+                            })
+                            .take(excess as usize)
+                            .collect();
                         if !to_remove.is_empty() {
                             let shift = to_remove.iter().filter(|&&h| h < idx).count();
                             self.delete_atoms(&to_remove);
@@ -1105,9 +1115,8 @@ impl Structure {
 
     pub(in super::super) fn add_hydrogens(&mut self) -> usize {
         let orig_len = self.atoms.len();
-        let mut added = 0usize;
         for i in 0..orig_len {
-            let Some(atom) = self.atoms.get(i).cloned() else {
+            let Some(atom) = self.atoms.get(i) else {
                 continue;
             };
             if !matches!(
@@ -1116,26 +1125,32 @@ impl Structure {
             ) {
                 continue;
             }
-            let Some(target) = atom.hydrogen_valence() else {
-                continue;
-            };
-            let missing = target - self.bond_order_sum(i);
-            let bond_len = match atom.element.as_str() {
-                "O" => 0.97,
-                "N" => 1.01,
-                "S" => 1.34,
-                "Si" => 1.48,
-                _ => 1.09,
-            };
-            // Each new H participates in the next direction, as with repeated +H.
-            for _ in 0..missing {
-                let dir = self.best_open_valence_dir(i);
-                let pos = add3(atom.xyz, scale3(dir, bond_len));
-                self.add_atom("H", pos, Some(i));
-                added += 1;
+            if let Some(target) = atom.hydrogen_valence() {
+                self.append_hydrogens(i, (target - self.bond_order_sum(i)).max(0) as usize);
             }
         }
-        added
+        self.atoms.len() - orig_len
+    }
+
+    pub(super) fn append_hydrogens(&mut self, parent: usize, count: usize) {
+        let Some(atom) = self.atoms.get(parent) else {
+            return;
+        };
+        let origin = atom.xyz;
+        let bond_len = match atom.element.as_str() {
+            "O" => 0.97,
+            "N" => 1.01,
+            "S" => 1.34,
+            "Si" => 1.48,
+            "C" | "P" | "B" => 1.09,
+            sym => Self::ideal_attach_distance(sym, "H", 1),
+        };
+        // Each new H participates in the next direction, as with repeated +H.
+        for _ in 0..count {
+            let dir = self.best_open_valence_dir(parent);
+            let pos = add3(origin, scale3(dir, bond_len));
+            self.add_atom("H", pos, Some(parent));
+        }
     }
 
     pub(in super::super) fn remove_hydrogens(&mut self) -> usize {
