@@ -207,13 +207,16 @@ pub(super) fn jvec(bytes: &[u8]) -> Result<Vec<Arrow>, String> {
     let mut peaks = std::collections::BTreeMap::new();
     for sample in samples() {
         let arrow = sample?;
-        let bin: [u8; 3] = std::array::from_fn(|i| {
-            if hi[i] > lo[i] {
-                ((8. * (arrow.position[i] - lo[i]) / (hi[i] - lo[i])) as u8).min(7)
-            } else {
-                0
+        let mut bin = [0u8; 3];
+        for ((slot, value), (low, high)) in bin
+            .iter_mut()
+            .zip(arrow.position)
+            .zip(lo.into_iter().zip(hi))
+        {
+            if high > low {
+                *slot = ((8. * (value - low) / (high - low)) as u8).min(7);
             }
-        });
+        }
         let [x, y, z] = arrow.vector;
         let magnitude = x.hypot(y).hypot(z);
         if magnitude > 0. {
