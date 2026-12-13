@@ -4,7 +4,7 @@ use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
 use reshiki::bonds::BondPreset;
 use reshiki::document::Document;
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
-use reshiki::science::stereo_changes;
+use reshiki::science::stereo_changes_strict;
 
 /// Drawing-side state at the last successful transfer. Camera, style and
 /// display changes do not invalidate a link.
@@ -165,6 +165,7 @@ impl App {
         let repeat = studio.repeat;
         let copy_opacity = studio.copy_opacity;
         let origin = studio.origin.clone();
+        let bonds_changed = origin.as_ref().is_some_and(|o| o.original_bonds != bonds);
 
         // Only a standalone Studio can choose an arbitrary open drawing.
         let target_index = match &origin {
@@ -204,6 +205,7 @@ impl App {
             }
         }
 
+        let mut copy_reason = None;
         let matched_model_idx = origin.as_ref().and_then(|orig| {
             let linked = orig.model.as_ref()?;
             let basic_match = self.tab.id == orig.tab
@@ -236,9 +238,15 @@ impl App {
             let doc = &self.tab.doc;
             let index = linked.unchanged_index(doc)?;
             let model = doc.models.get(index)?;
-            // Drawing edits invalidate file-derived geometry on a topology change.
-            // Keep the original and insert a separate model with the edited bonds.
-            if model.is_file_derived() && orig.original_bonds != bonds {
+            // A topology change invalidates file geometry. For multi-center
+            // drawings we also can't infer new anchors from individual contacts.
+            if bonds_changed
+                && (model.is_file_derived()
+                    || doc.atoms.iter().any(|a| {
+                        a.attachment == Some(reshiki::attachments::Kind::MultiCenter)
+                            && a.centroid.iter().any(|&member| model.contains(member))
+                    }))
+            {
                 return None;
             }
             // Unchanged drawing bonds keep their stereo. Plain double bonds
@@ -251,28 +259,31 @@ impl App {
                     .bonds
                     .iter()
                     .any(|b| (b.order == 2 || b.specifies_stereo()) && model.contains(b.a));
-            if has_stereo
-                && let Some(mut frame) = structure.to_qc_frame(
+            if has_stereo {
+                // Keep the original if the drawing cannot be checked, e.g.
+                // while the user is still completing an atom's valence.
+                copy_reason = Some("Could not verify stereochemistry");
+                let mut frame = structure.to_qc_frame(
                     structure.total_charge(),
                     structure.recommended_multiplicity(),
-                )
-            {
+                )?;
                 // Use the same frame order as the coordinate update below.
                 for (&index, id) in orig.model_frame_order.iter().zip(&linked.sources) {
                     *frame.drawing_atoms.get_mut(index)? = *id;
                 }
-                if let Ok(changes) = stereo_changes(doc, &frame.drawing_atoms, &frame)
-                    && !changes.is_empty()
-                {
+                let changes = stereo_changes_strict(doc, &frame.drawing_atoms, &frame).ok()?;
+                if !changes.is_empty() {
                     // Imported geometry may already disagree with the drawing.
                     for (&index, xyz) in orig.model_frame_order.iter().zip(&linked.positions) {
                         *frame.positions_angstrom.get_mut(index)? = xyz.map(f64::from);
                     }
-                    let prior = stereo_changes(doc, &frame.drawing_atoms, &frame).ok()?;
+                    let prior = stereo_changes_strict(doc, &frame.drawing_atoms, &frame).ok()?;
                     if changes.iter().any(|c| !prior.contains(c)) {
+                        copy_reason = Some("Stereochemistry differs from the drawing");
                         return None;
                     }
                 }
+                copy_reason = None;
             }
             Some(index)
         });
@@ -295,7 +306,7 @@ impl App {
             // Orbital figures and sampled fields depend on geometry and formal
             // charges. Keep them on camera and style edits.
             let mut fields_stale = structure.cell.is_some()
-                || origin.as_ref().is_some_and(|o| o.original_bonds != bonds)
+                || bonds_changed
                 || model
                     .frame_positions()
                     .iter()
@@ -357,30 +368,34 @@ impl App {
                         fields_stale = true;
                     }
                 }
-                let mut desired_bonds: std::collections::HashSet<(u64, u64)> =
-                    std::collections::HashSet::new();
-                for bond in direct.iter() {
-                    if let (Some(&Some(id_a)), Some(&Some(id_b))) =
-                        (studio_to_doc.get(bond.a), studio_to_doc.get(bond.b))
-                    {
-                        desired_bonds.insert((id_a.min(id_b), id_a.max(id_b)));
-                        if self
-                            .tab
-                            .doc
-                            .bond_between(id_a, id_b)
-                            .is_none_or(|(_, existing)| existing.order != bond.order)
+                // Expanded contacts belong to Studio only. Rewriting an unchanged
+                // graph would add ordinary bonds alongside the drawing anchors.
+                if bonds_changed {
+                    let mut desired_bonds: std::collections::HashSet<(u64, u64)> =
+                        std::collections::HashSet::new();
+                    for bond in direct.iter() {
+                        if let (Some(&Some(id_a)), Some(&Some(id_b))) =
+                            (studio_to_doc.get(bond.a), studio_to_doc.get(bond.b))
                         {
-                            write_drawing_bond(&mut self.tab.doc, id_a, id_b, bond.order);
+                            desired_bonds.insert((id_a.min(id_b), id_a.max(id_b)));
+                            if self
+                                .tab
+                                .doc
+                                .bond_between(id_a, id_b)
+                                .is_none_or(|(_, existing)| existing.order != bond.order)
+                            {
+                                write_drawing_bond(&mut self.tab.doc, id_a, id_b, bond.order);
+                            }
                         }
                     }
+                    self.tab.doc.bonds.retain(|eb| {
+                        // Order zero is a drawing-only hydrogen interaction.
+                        eb.order == 0
+                            || !(linked_charges.contains_key(&eb.a)
+                                && linked_charges.contains_key(&eb.b)
+                                && !desired_bonds.contains(&(eb.a.min(eb.b), eb.a.max(eb.b))))
+                    });
                 }
-                self.tab.doc.bonds.retain(|eb| {
-                    // Order zero is a drawing-only hydrogen interaction.
-                    eb.order == 0
-                        || !(linked_charges.contains_key(&eb.a)
-                            && linked_charges.contains_key(&eb.b)
-                            && !desired_bonds.contains(&(eb.a.min(eb.b), eb.a.max(eb.b))))
-                });
                 // Model slots put implicit hydrogens last. The frame and Studio
                 // can each use a different order. Resolve both permutations once.
                 // Atom IDs here are local for generated models and drawing IDs otherwise.
@@ -631,6 +646,8 @@ impl App {
 
         self.status = if origin.is_some() && target_index.is_none() {
             "Source drawing no longer open. Sent to a new drawing.".into()
+        } else if let Some(reason) = copy_reason {
+            format!("{reason}. Inserted a separate 2D model.")
         } else if origin.as_ref().is_some_and(|o| o.model.is_some()) {
             "Preserved the source and sent a separate 2D model".into()
         } else if implicit_h_count > 0 {

@@ -77,6 +77,35 @@ fn drawing_isotope(atom: &reshiki::document::Atom) -> Option<u16> {
     u16::try_from(atom.isotope).ok().filter(|&mass| mass != 0)
 }
 
+/// Drawn bonds take precedence over overlapping multi-center contacts.
+fn bonds_from_drawing(doc: &Document, indices: &BTreeMap<u64, usize>) -> Vec<Bond3> {
+    let mut bonds = Vec::new();
+    let mut attachments = Vec::new();
+    for bond in doc.bonds.iter().filter(|b| b.order != 0) {
+        match (indices.get(&bond.a), indices.get(&bond.b)) {
+            (Some(&a), Some(&b)) if a != b => bonds.push(Bond3::normalized(a, b, bond.order)),
+            // An attachment always connects to a physical atom outside its members.
+            (Some(_), None) | (None, Some(_)) => attachments.push(bond),
+            _ => {}
+        }
+    }
+    if attachments.is_empty() {
+        return bonds;
+    }
+    let mut seen: HashSet<_> = bonds.iter().map(|b| (b.a.min(b.b), b.a.max(b.b))).collect();
+    for bond in attachments {
+        for (a, b) in reshiki::attachments::bond_pairs(doc, bond) {
+            if let (Some(&a), Some(&b)) = (indices.get(&a), indices.get(&b))
+                && a != b
+                && seen.insert((a.min(b), a.max(b)))
+            {
+                bonds.push(Bond3::normalized(a, b, bond.order));
+            }
+        }
+    }
+    bonds
+}
+
 /// Internal coordinate freeze or 1D relaxed PES scan (Gaussian ModRedundant / ORCA Scan).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct InternalConstraint {
@@ -1148,21 +1177,12 @@ impl Structure {
             });
         }
 
-        let mut bonds = Vec::new();
         let source_to_frame: BTreeMap<u64, usize> = atoms
             .iter()
             .enumerate()
             .filter_map(|(idx, atom)| atom.source.map(|id| (id, idx)))
             .collect();
-        for bond in &doc.bonds {
-            if let (Some(&a), Some(&b)) =
-                (source_to_frame.get(&bond.a), source_to_frame.get(&bond.b))
-                && a != b
-                && bond.order != 0
-            {
-                bonds.push(Bond3::normalized(a, b, bond.order));
-            }
-        }
+        let mut bonds = bonds_from_drawing(doc, &source_to_frame);
         for (h_offset, h) in model.hydrogens.iter().enumerate() {
             let h_slot = model.atoms.len() + h_offset;
             let parent_slot = model.atoms.iter().position(|p| p.id == h.parent);
@@ -1230,7 +1250,7 @@ impl Structure {
         let selected: Vec<&reshiki::document::Atom> = doc
             .atoms
             .iter()
-            .filter(|a| atom_ids.contains(&a.id))
+            .filter(|a| a.attachment.is_none() && atom_ids.contains(&a.id))
             .collect();
         if selected.is_empty() {
             return None;
@@ -1282,15 +1302,7 @@ impl Structure {
                 isotope: drawing_isotope(atom),
             });
         }
-        let mut bonds = Vec::new();
-        for bond in &doc.bonds {
-            if let (Some(&a), Some(&b)) = (id_to_idx.get(&bond.a), id_to_idx.get(&bond.b))
-                && a != b
-                && bond.order != 0
-            {
-                bonds.push(Bond3::normalized(a, b, bond.order));
-            }
-        }
+        let bonds = bonds_from_drawing(doc, &id_to_idx);
         let mut s = Self {
             name: String::new(),
             display_formula: None,

@@ -786,40 +786,79 @@ fn missing_source_never_inserts_into_an_unrelated_drawing() {
 }
 
 #[test]
-fn linked_alkene_flip_keeps_the_drawn_isomer() {
+fn linked_update_preserves_stereo_when_the_drawing_cannot_be_sanitized() {
     use reshiki::models3d::{ForceField, Model3d, Placed};
     let (mut app, _) = App::new();
     let doc = &mut app.tab.doc;
-    let coords = [
-        [-1.5, 1., 0.],
-        [-0.67, 0., 0.],
-        [0.67, 0., 0.],
-        [1.5, 1., 0.],
-    ];
-    let ids = coords.map(|[x, y, _]| doc.add_atom("C", Point::new(x * 28., -y * 28.)));
-    doc.add_bond(ids[0], ids[1], 1, "plain");
-    doc.add_bond(ids[2], ids[1], 2, "plain");
-    doc.add_bond(ids[2], ids[3], 1, "plain");
-    let placed = ids
-        .into_iter()
-        .zip(coords)
-        .rev()
-        .map(|(id, xyz)| Placed { id, xyz })
-        .collect();
+    // An unfinished drawing with five bonds to carbon cannot be checked for stereo.
+    let carbon = doc.add_atom("C", Point::default());
+    let mut placed = vec![Placed {
+        id: carbon,
+        xyz: [0.; 3],
+    }];
+    for i in 0..5 {
+        let angle = i as f32 * std::f32::consts::TAU / 5.;
+        let (x, y) = angle.sin_cos();
+        let id = doc.add_atom("F", Point::new(x * 28., y * 28.));
+        doc.add_bond(carbon, id, 1, if i == 0 { "wedge" } else { "plain" });
+        placed.push(Placed {
+            id,
+            xyz: [x, y, 0.],
+        });
+    }
     let model = Model3d::new(doc, placed, vec![], ForceField::Mmff94s);
     doc.models.push(model.clone());
     reshiki::models3d::require_version(doc);
+    let drawing = doc.clone();
     let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
     let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
-    s.atoms
-        .iter_mut()
-        .find(|a| a.source == Some(ids[0]))
-        .unwrap()
-        .xyz[1] *= -1.;
+    s.atoms[1].xyz[2] = 0.7;
+    let frame = s.to_qc_frame(0, 2).unwrap();
+    assert!(reshiki::science::stereo_changes(&drawing, &frame.drawing_atoms, &frame).is_err());
     let _ = app.studio3d_action(Action::SendTo2d);
     assert!(!app.error, "{}", app.status);
     assert_eq!(app.tab.doc.models.len(), 2);
     assert_eq!(app.tab.doc.models[0], model);
+    assert!(app.status.contains("stereo"), "{}", app.status);
+}
+
+#[test]
+fn linked_alkene_flip_or_unreadable_geometry_keeps_the_drawn_isomer() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    for y in [-1., 0.] {
+        let (mut app, _) = App::new();
+        let doc = &mut app.tab.doc;
+        let coords = [
+            [-1.5, 1., 0.],
+            [-0.67, 0., 0.],
+            [0.67, 0., 0.],
+            [1.5, 1., 0.],
+        ];
+        let ids = coords.map(|[x, y, _]| doc.add_atom("C", Point::new(x * 28., -y * 28.)));
+        doc.add_bond(ids[0], ids[1], 1, "plain");
+        doc.add_bond(ids[2], ids[1], 2, "plain");
+        doc.add_bond(ids[2], ids[3], 1, "plain");
+        let placed = ids
+            .into_iter()
+            .zip(coords)
+            .rev()
+            .map(|(id, xyz)| Placed { id, xyz })
+            .collect();
+        let model = Model3d::new(doc, placed, vec![], ForceField::Mmff94s);
+        doc.models.push(model.clone());
+        reshiki::models3d::require_version(doc);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        s.atoms
+            .iter_mut()
+            .find(|a| a.source == Some(ids[0]))
+            .unwrap()
+            .xyz[1] = y;
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert_eq!(app.tab.doc.models[0], model);
+    }
 }
 
 #[test]
@@ -1303,6 +1342,94 @@ fn crossing_only_edits_keep_the_original_crystal_on_update() {
             }
         }
     }
+}
+
+#[test]
+fn fixed_contacts_preserve_direction_and_yield_to_direct_bonds() {
+    use reshiki::attachments::{self, Kind};
+    use reshiki::bonds::DATIVE;
+    let mut doc = Document::default();
+    let metal = doc.add_atom("Fe", Point::default());
+    let left = doc.add_atom("C", Point::new(-20., 40.));
+    let right = doc.add_atom("C", Point::new(20., 40.));
+    let anchor = attachments::add(&mut doc, &[left, right], Kind::MultiCenter).unwrap();
+    doc.add_bond(anchor, metal, DATIVE, "plain");
+    doc.add_bond(metal, left, 1, "plain");
+    let flat = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+    assert_eq!(flat.atoms.len(), 3);
+    assert_eq!(flat.bonds.len(), 2);
+    assert!(flat.bonds.iter().any(|b| b.connects(0, 1) && b.order == 1));
+    assert!(
+        flat.bonds
+            .iter()
+            .any(|b| (b.a, b.b, b.order) == (2, 0, DATIVE))
+    );
+
+    doc.atom_mut(anchor).unwrap().attachment = Some(Kind::Variable);
+    let flat = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+    assert_eq!(flat.atoms.len(), 3);
+    assert_eq!(flat.bonds.len(), 1);
+    assert!(flat.bonds[0].connects(0, 1));
+}
+
+#[test]
+fn linked_ferrocene_keeps_centroids_and_sends_edited_contacts_separately() {
+    let (mut app, _) = App::new();
+    let doc = &mut app.tab.doc;
+    let fe = doc.add_atom("Fe", Point::default());
+    for _ in 0..2 {
+        *doc = reshiki::hotkeys::atom_edit(doc, fe, "j", 42.)
+            .unwrap()
+            .unwrap()
+            .0;
+    }
+    let model = reshiki::geometry::coordination_start(doc, &[fe])
+        .unwrap()
+        .unwrap();
+    doc.models.push(model);
+    reshiki::models3d::require_version(doc);
+    let drawing = doc.clone();
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.id;
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    assert_eq!(s.atoms.len(), 21);
+    let metal = s.atoms.iter().position(|a| a.source == Some(fe)).unwrap();
+    let contacts: Vec<_> = s
+        .bonds
+        .iter()
+        .filter(|b| b.a == metal || b.b == metal)
+        .copied()
+        .collect();
+    assert_eq!(contacts.len(), 10);
+    let flat = Structure::from_document_2d(&drawing, &drawing.all_ids()).unwrap();
+    assert_eq!(flat.atoms.len(), 11);
+    assert_eq!(flat.bonds.len(), 20);
+
+    s.atoms[metal].xyz[0] += 0.1;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 1);
+    assert_eq!(doc.atoms, drawing.atoms);
+    assert_eq!(doc.bonds, drawing.bonds);
+    assert_ne!(
+        doc.models[0].frame_positions(),
+        drawing.models[0].frame_positions()
+    );
+    assert!(!doc.models[0].is_stale(doc));
+    let original = doc.models[0].clone();
+
+    app.select_tab(app.tab_index(tab).unwrap());
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    assert!(s.remove_bond(contacts[0].a, contacts[0].b));
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(doc.models.len(), 2);
+    assert_eq!(doc.models[0], original);
+    assert!(doc.bonds.starts_with(&drawing.bonds));
+    let copy = Structure::from_document_model(&doc, 1).unwrap();
+    assert_eq!(copy.bonds.len(), 29);
 }
 
 #[test]
