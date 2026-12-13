@@ -1799,3 +1799,61 @@ fn newer_flat_drawing_edits_survive_a_fragment_update() {
     assert!(!app.tab.doc.models[0].contains(c));
     assert!(app.status.contains("separate"), "{}", app.status);
 }
+
+#[test]
+fn linked_rebuild_resets_fixed_hydrogens_and_radicals_only_on_replaced_atoms() {
+    for (fixed_h, radicals) in [(2, 0), (0, 2)] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let c = doc.add_atom("C", Point::default());
+        let n = doc.add_atom("N", Point::new(30., 0.));
+        doc.add_bond(c, n, 1, "plain");
+        for (id, h) in [(c, 3), (n, fixed_h)] {
+            let a = doc.atom_mut(id).unwrap();
+            a.explicit_h = h;
+            a.no_implicit = true;
+        }
+        let nitrogen = doc.atom_mut(n).unwrap();
+        nitrogen.radical_electrons = radicals;
+        nitrogen.singlet = radicals == 2;
+        app.set_selection(vec![n]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+        s.substitute_atoms(&[1], "O");
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let doc = &app.tab.doc;
+        let oxygen = doc.atom(n).unwrap();
+        assert_eq!(oxygen.element, "O", "{}", app.status);
+        assert_eq!((oxygen.explicit_h, oxygen.no_implicit), (0, false));
+        assert_eq!((oxygen.radical_electrons, oxygen.singlet), (0, false));
+        assert_eq!(doc.atom(c).unwrap().explicit_h, 3);
+        assert!(doc.atom(c).unwrap().no_implicit);
+    }
+}
+
+#[test]
+fn linked_rebuild_places_sibling_fragments_in_separate_directions() {
+    use super::super::structure::FragmentKind;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let c = app.tab.doc.add_atom("C", Point::default());
+    app.set_selection(vec![c]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    s.attach_fragment(Some(0), FragmentKind::Hydroxyl);
+    s.attach_fragment(Some(0), FragmentKind::Amino);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 1, "{}", app.status);
+    let center = doc.atom(c).unwrap().position;
+    let length = doc.drawing_style.bond_length_world;
+    let mut tips = Vec::new();
+    for element in ["O", "N"] {
+        let root = doc.atoms.iter().find(|a| a.element == element).unwrap();
+        assert!(doc.bond_between(c, root.id).is_some());
+        assert!((root.position.distance(center) - length).abs() < 0.001);
+        tips.push(root.position);
+    }
+    assert!(tips[0].distance(tips[1]) > length);
+}

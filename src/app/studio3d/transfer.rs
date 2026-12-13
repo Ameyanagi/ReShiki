@@ -62,6 +62,21 @@ impl LinkedModel {
 
 /// Studio stores chemical order only. Give new partial bonds the drawing's
 /// solid/dashed appearance. Unchanged linked bonds retain their own styling.
+fn write_drawing_bond(doc: &mut Document, a: u64, b: u64, order: u8) {
+    if doc
+        .bond_between(a, b)
+        .is_some_and(|(_, old)| old.order == order && (order != 5 || old.a == a))
+    {
+        return;
+    }
+    doc.add_bond(a, b, order, "plain");
+    if order == 7
+        && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
+    {
+        BondPreset::DashedDouble.apply(bond);
+    }
+}
+
 fn sync_drawing_bonds(
     doc: &mut Document,
     bonds: &[super::structure::Bond3],
@@ -74,18 +89,7 @@ fn sync_drawing_bonds(
             continue;
         };
         desired.insert((a.min(b), a.max(b)));
-        if doc
-            .bond_between(a, b)
-            .is_some_and(|(_, old)| old.order == bond.order && (bond.order != 5 || old.a == a))
-        {
-            continue;
-        }
-        doc.add_bond(a, b, bond.order, "plain");
-        if bond.order == 7
-            && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
-        {
-            BondPreset::DashedDouble.apply(bond);
-        }
+        write_drawing_bond(doc, a, b, bond.order);
     }
     // Order zero is a drawing-only hydrogen interaction.
     doc.bonds.retain(|b| {
@@ -598,7 +602,16 @@ impl App {
                 self.tab.doc.invalidate_chemistry(&[id]);
             }
             if let Some(a) = self.tab.doc.atom_mut(id) {
-                a.element.clone_from(&atom.element);
+                if a.element != atom.element {
+                    // Fixed H counts and radical states belong to the old element.
+                    a.element.clone_from(&atom.element);
+                    a.explicit_h = 0;
+                    a.label_h = 0;
+                    a.no_implicit = false;
+                    a.radical_electrons = 0;
+                    a.singlet = false;
+                    a.display.set_variable(None);
+                }
                 a.charge = i32::from(atom.charge);
                 a.isotope = u32::from(atom.isotope.unwrap_or(0));
             }
@@ -647,8 +660,13 @@ impl App {
                 let Some(child) = structure.atoms.get(first) else {
                     continue;
                 };
-                let Some(from) = id(first)
-                    .and_then(|id| self.tab.doc.atom(id))
+                let (Some(a), Some(b)) = (id(bond.a), id(bond.b)) else {
+                    continue;
+                };
+                let Some(from) = self
+                    .tab
+                    .doc
+                    .atom(if first == bond.a { a } else { b })
                     .map(|a| a.position)
                 else {
                     continue;
@@ -657,12 +675,14 @@ impl App {
                     continue;
                 }
                 let to = reshiki::editing::bond_extension_at_length(
-                    &before,
+                    &self.tab.doc,
                     start.position,
                     parent.source,
                     bond.order,
                     before.drawing_style.bond_length_world,
                 );
+                // The next branch must see this direction as occupied.
+                write_drawing_bond(&mut self.tab.doc, a, b, bond.order);
                 let [x, y, _] = projection.rotate_vec(sub3(child.xyz, parent.xyz));
                 let angle = (to.y - start.position.y).atan2(to.x - start.position.x)
                     - (-y as f32).atan2(x as f32);
