@@ -118,14 +118,15 @@ async fn empty_canvas_keeps_drawing_tabs_and_drop_feedback_without_startup_widge
     }
 }
 
+fn send_mouse(ui: &mut Ui, app: &mut App, point: iced::Point, event: mouse::Event) {
+    let (_, messages) = ui.event(app, Event::Mouse(event), mouse::Cursor::Available(point));
+    apply(app, messages);
+}
+
 #[tokio::test]
 #[ignore = "Opt-in drawing gestures across real tab shortcuts"]
 async fn switching_drawings_during_a_bond_or_move_drops_the_old_gesture() {
     let mut ui = Ui::new().await;
-    let send = |ui: &mut Ui, app: &mut App, point, event| {
-        let (_, messages) = ui.event(app, Event::Mouse(event), mouse::Cursor::Available(point));
-        apply(app, messages);
-    };
     #[derive(Clone, Copy, Debug)]
     enum Drag {
         Bond,
@@ -200,7 +201,7 @@ async fn switching_drawings_during_a_bond_or_move_drops_the_old_gesture() {
                 (start, mouse::Event::ButtonPressed(mouse::Button::Left)),
                 (end, mouse::Event::CursorMoved { position: end }),
             ] {
-                send(ui, app, p, event);
+                send_mouse(ui, app, p, event);
             }
             assert!(app.canvas_pointer.held());
         };
@@ -221,7 +222,7 @@ async fn switching_drawings_during_a_bond_or_move_drops_the_old_gesture() {
         apply(&mut app, messages);
         assert_eq!(app.tab.id, second);
         if !batched {
-            send(&mut ui, &mut app, end, release);
+            send_mouse(&mut ui, &mut app, end, release);
         }
         assert_eq!(app.tab.doc, before, "{drag:?} landed in the next drawing");
         assert_eq!(app.tab.revision, revision);
@@ -231,7 +232,7 @@ async fn switching_drawings_during_a_bond_or_move_drops_the_old_gesture() {
         assert!(!source.history.can_undo());
 
         begin(&mut ui, &mut app);
-        send(&mut ui, &mut app, end, release);
+        send_mouse(&mut ui, &mut app, end, release);
         assert_ne!(app.tab.doc, before, "fresh {drag:?} was lost");
         match drag {
             Drag::Turn => assert_ne!(app.tab.doc.models[0].rotation, before.models[0].rotation),
@@ -245,4 +246,101 @@ async fn switching_drawings_during_a_bond_or_move_drops_the_old_gesture() {
         let _ = app.update(Message::Undo);
         assert_eq!(app.tab.doc, before);
     }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in drawing gestures across file replacement and history shortcuts"]
+async fn replacing_or_undoing_a_drawing_ends_the_held_gesture() {
+    let mut ui = Ui::new().await;
+    for replace in [false, true] {
+        for batched in [false, true] {
+            let (mut app, _) = App::new();
+            app.tab.busy = false;
+            app.inspector_open = false;
+            app.tab.fit_to_view = false;
+            app.tool = if replace { Tool::Erase } else { Tool::Bond(1) };
+            let mut bounds = CanvasBounds(None);
+            ui.inspect(&app, &mut bounds);
+            let middle = app.guides.paper(bounds.0.unwrap()).center();
+            let end = middle + iced::Vector::new(64., 0.);
+            let down = mouse::Event::ButtonPressed(mouse::Button::Left);
+            let up = mouse::Event::ButtonReleased(mouse::Button::Left);
+            if !replace {
+                send_mouse(&mut ui, &mut app, middle, down);
+                send_mouse(&mut ui, &mut app, middle, up);
+                assert!(app.tab.history.can_undo());
+            }
+            let original = app.tab.doc.clone();
+            let tab = app.tab.id;
+            for (p, event) in [
+                (middle, mouse::Event::CursorMoved { position: middle }),
+                (middle, down),
+                (end, mouse::Event::CursorMoved { position: end }),
+            ] {
+                send_mouse(&mut ui, &mut app, p, event);
+            }
+            assert!(app.canvas_pointer.held());
+            assert_eq!(app.tab.erase_stroke, replace);
+
+            let cursor = mouse::Cursor::Available(end);
+            let mut messages = if replace {
+                Vec::new()
+            } else {
+                let undo = press(
+                    Key::Character("z".into()),
+                    Code::KeyZ,
+                    Modifiers::COMMAND,
+                    Some("z"),
+                );
+                ui.event(&app, undo, cursor).1
+            };
+            if batched {
+                messages.extend(ui.event(&app, Event::Mouse(up), cursor).1);
+            }
+            if replace {
+                let doc = reshiki::document::Document::from_native_file(include_bytes!(
+                    "../../../tests/fixtures/models3d/model-frame-methanol.rsk"
+                ))
+                .unwrap();
+                app.target_tab();
+                assert_eq!(app.tab.id, tab, "the blank tab must be reused");
+                app.show_opened(doc, None);
+            }
+            apply(&mut app, messages);
+            let restored = app.tab.doc.clone();
+            if !batched {
+                send_mouse(&mut ui, &mut app, end, up);
+            }
+            assert!(!app.tab.erase_stroke, "old stroke blocked the new file");
+            assert!(!app.canvas_pointer.held());
+            assert_eq!(app.tab.doc, restored);
+            assert!(!app.tab.history.can_undo());
+            if replace {
+                assert_eq!(app.tab.doc.models.len(), 1);
+                assert!(!app.tab.history.can_redo());
+            } else {
+                assert!(app.tab.doc.atoms.is_empty());
+                assert!(app.tab.history.can_redo());
+                let _ = app.update(Message::Redo);
+                assert_eq!(app.tab.doc, original);
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_a_background_file_leaves_the_foreground_gesture_alone() {
+    let (mut app, _) = App::new();
+    let background = app.tab.id;
+    app.add_tab();
+    app.canvas_pointer.press();
+    let scope = app.canvas_scope();
+    app.in_tab(background, |app| {
+        app.tab.erase_stroke = true;
+        app.show_opened(Default::default(), None);
+        assert!(!app.tab.erase_stroke);
+    })
+    .unwrap();
+    assert_eq!(scope, app.canvas_scope());
+    assert!(app.canvas_pointer.held());
 }

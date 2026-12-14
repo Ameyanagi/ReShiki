@@ -936,7 +936,7 @@ impl Pointer {
 pub struct MoleculeCanvas<'a> {
     /// Where the app learns that a pointer gesture is in progress.
     pub(crate) pointer: Option<&'a Pointer>,
-    /// Foreground generation and file epoch for gestures and delayed selection reveals.
+    /// Canvas generation and file epoch for gestures and delayed selection reveals.
     pub(crate) selection_scope: (u64, u64),
     /// Width to keep clear when opening a compact inspector, including its reveal margin.
     pub(crate) selection_inspector_inset: f32,

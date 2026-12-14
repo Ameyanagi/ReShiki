@@ -678,6 +678,7 @@ fn window_size_event(event: &iced::window::Event) -> Option<Message> {
 impl App {
     /// Starts a file epoch, dropping per-file work so late results are ignored and new work can start.
     pub(super) fn begin_file_epoch(&mut self) {
+        self.cancel_canvas_gesture();
         if self.tabs.temporary_depth == 0 {
             self.view_open = false;
             self.status_style_open = false;
@@ -1270,8 +1271,19 @@ impl App {
         }
         self.update(message)
     }
+
     fn canvas_scope(&self) -> (u64, u64) {
-        (self.tabs.front_generation, self.tab.file_epoch)
+        (self.tabs.canvas_generation, self.tab.file_epoch)
+    }
+
+    // A batch can still contain a release for the drawing we just left
+    // or undid. A background file load never owns the visible pointer.
+    fn cancel_canvas_gesture(&mut self) {
+        self.tab.erase_stroke = false;
+        if self.tabs.temporary_depth == 0 {
+            self.tabs.canvas_generation = self.tabs.canvas_generation.wrapping_add(1);
+            self.canvas_pointer.forget();
+        }
     }
 
     // A tab shortcut and a release can arrive in a single batch, before

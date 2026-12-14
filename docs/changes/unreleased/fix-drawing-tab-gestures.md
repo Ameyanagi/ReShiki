@@ -3,7 +3,7 @@ section: Fixes
 issues: []
 ---
 
-- Switching tabs while drawing a bond or moving a selection now cancels the unfinished gesture. Releasing the mouse in another drawing leaves that drawing and its Undo history unchanged.
+- Switching tabs while drawing a bond or moving a selection now cancels the unfinished gesture. Releasing the mouse in another drawing leaves that drawing and its Undo history unchanged. Undo also cancels a bond in progress, and opening a file ends an active eraser stroke.
 
   ![Toluene stays intact when you release a bond started in another drawing](images/drawing-tab-gestures/after.png)
 
