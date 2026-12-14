@@ -44,8 +44,7 @@ impl App {
                 Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::Rerun))
             ) && !self.xtb_has_work_or_results()))
         {
-            self.status =
-                "Click 2D in the toolbar to show all tools before running a calculation".into();
+            self.status = "Click 2D in the toolbar to enable calculations".into();
             self.error = false;
             return Some(Task::none());
         }
