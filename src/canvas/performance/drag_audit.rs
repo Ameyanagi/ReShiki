@@ -1059,6 +1059,84 @@ async fn busy_rigid_drags_reuse_scene_and_layouts() {
     );
 }
 
+#[tokio::test]
+async fn busy_cube_drag_reuses_only_its_frame_until_contact() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let fixture = placed_figures();
+    let (mut doc, probe) = setup(
+        AuditKind::Cube,
+        Mode::ModelView,
+        &fixture,
+        &fixture,
+        &placed_cube_figure(),
+        true,
+        false,
+    );
+    assert_eq!(doc.models.len(), 2);
+    let contact = reshiki::models3d::frame_origin(&doc, &doc.models[0]).unwrap();
+    let id = probe.ids[0];
+    let mut cube = doc.clone();
+    cube.models.retain(|model| model.contains(id));
+    let expected = reshiki::models3d::primitives(&cube);
+    for cube_first in [false, true] {
+        if cube_first {
+            doc.models.reverse();
+        }
+        // The complete cube travels, including its ESP legend and both
+        // captioned panels. Everything else stays in document paint order.
+        let (rest, moving) = reshiki::scene::FigureTarget::ModelView(id)
+            .layers(&doc, &Default::default())
+            .unwrap();
+        assert!(moving == expected);
+        let mut whole = reshiki::scene::primitives(&doc);
+        let start = whole
+            .windows(moving.len())
+            .position(|w| w == moving.as_slice())
+            .unwrap();
+        whole.drain(start..start + moving.len());
+        assert!(rest == whole);
+
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        let (lo, hi) = doc.bounds();
+        canvas.camera = Camera {
+            center: lo.lerp(hi, 0.5),
+            zoom: 1.,
+        };
+        let warm = warm_drag_work(
+            &canvas,
+            &renderer,
+            Rectangle::with_size(iced::Size::new(3600., 2500.)),
+            || probe.edit_gesture(),
+            [12., 18., 24.],
+            |dx| probe.point.offset(dx, 9.),
+        );
+        for (dx, work, routes) in warm {
+            assert_eq!(routes, [0, 1, 0, 0, 0], "cube_first={cube_first}, dx={dx}");
+            assert_eq!(work, [0; 10], "cube_first={cube_first}, dx={dx}");
+        }
+
+        // A collision with the other frame restores the ordered painter.
+        canvas.camera.center = contact;
+        let bounds = Rectangle::with_size(iced::Size::new(640., 480.));
+        let state = State {
+            gesture: Some(probe.edit_gesture()),
+            cursor: Some(canvas.camera.screen(contact, bounds)),
+            ..Default::default()
+        };
+        DRAG_ROUTES.set([0; 5]);
+        let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+        assert_eq!(DRAG_ROUTES.get(), [0, 0, 0, 0, 1]);
+        assert!(actual == drag_pixels(&canvas, &state, &mut renderer, bounds, false));
+    }
+}
+
 /// Run the real writers and both audits in one libtest process, even under
 /// nextest. Both timed registrations are private to that process.
 #[test]

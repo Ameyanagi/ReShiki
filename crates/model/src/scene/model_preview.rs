@@ -34,19 +34,16 @@ impl FigureTarget<'_> {
                 ..Default::default()
             },
             Self::ModelView(id) => {
-                let mut shown = raw
-                    .models
-                    .iter()
-                    .filter(|m| m.display != crate::models3d::Display::TwoD);
-                let model = shown.next()?;
-                if shown.next().is_some()
-                    || model.display != crate::models3d::Display::Both
-                    || !model.contains(*id)
+                // Translation follows the linked atom. An ambiguous link
+                // cannot identify a single independent frame.
+                let mut linked = raw.models.iter().filter(|model| model.contains(*id));
+                if linked.next()?.display != crate::models3d::Display::Both
+                    || linked.next().is_some()
                 {
                     return None;
                 }
                 SceneGraphics {
-                    model_range: Some(&range),
+                    model_view: Some((*id, &range)),
                     ..Default::default()
                 }
             }
@@ -346,6 +343,21 @@ mod tests {
         let flat = models3d::drawn(doc);
         let paint = crate::rear_opacity::Paint::new(&flat);
         ModelScene::new(doc, &flat, &paint)
+    }
+
+    #[test]
+    fn a_model_view_drag_requires_one_unambiguous_link_to_a_both_frame() {
+        let mut doc = drawing();
+        let target = FigureTarget::ModelView(doc.models[0].linked_atoms[0]);
+        let plots = PlotLayouts::default();
+        for display in [Display::TwoD, Display::ThreeD] {
+            doc.models[0].display = display;
+            assert!(target.layers(&doc, &plots).is_none());
+        }
+        doc.models[0].display = Display::Both;
+        assert!(target.layers(&doc, &plots).is_some());
+        doc.models.push(doc.models[0].clone());
+        assert!(target.layers(&doc, &plots).is_none());
     }
 
     #[test]
