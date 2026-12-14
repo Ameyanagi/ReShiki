@@ -670,6 +670,15 @@ impl MoleculeCanvas<'_> {
                     .is_some_and(|(x, y)| (x == *a && y == *b) || (x == *b && y == *a))
             {
                 Edit::SelectBond(*a, *b, p)
+            } else if !state.modifiers.alt()
+                && selected.len() >= 2
+                && !clicked.is_empty()
+                && clicked.len() < selected.len()
+                && clicked.iter().all(|id| selected.contains(id))
+            {
+                // A plain click on a piece of a 2+ selection designates it as
+                // the key object; a drag above already moved the selection.
+                Edit::DesignateKeyObject(clicked)
             } else {
                 Edit::Select(clicked)
             }

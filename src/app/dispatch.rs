@@ -214,7 +214,6 @@ impl App {
                 return Some(self.numeric_transform_action(action));
             }
             Message::Arrange(arrange) => self.arrange_selection(arrange),
-            Message::AlignToKeyObject => self.align_to_key_object(),
             Message::BondDepth(front) => self.layer_objects(front, false, true),
             Message::ReverseBonds => self.reverse_selected_bonds(),
             Message::Purpose(purpose) => self.set_purpose(purpose),

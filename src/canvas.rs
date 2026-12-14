@@ -257,6 +257,9 @@ pub enum Edit {
     ArrowTarget(World, bool),
     CancelArrowSource,
     Select(Vec<u64>),
+    /// A plain click inside a 2+ selection makes the clicked piece of it the
+    /// key object Align and Distribute reference; the selection is untouched.
+    DesignateKeyObject(Vec<u64>),
     /// Preserve the exact mouse position for a keyboard hotspot handoff.
     SelectAt(Vec<u64>, World),
     /// A direct bond pick keeps its identity distinct from two selected atoms.

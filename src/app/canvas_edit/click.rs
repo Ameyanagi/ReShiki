@@ -1,5 +1,5 @@
 //! Clicks on the canvas, by tool.
-use crate::app::{App, key_object, palettes::R_GROUP};
+use crate::app::{App, palettes::R_GROUP};
 use crate::canvas::{self, Edit, Tool};
 use reshiki::document::{Annotation, Document, Point};
 use reshiki::editing;
@@ -7,11 +7,6 @@ use reshiki::editing;
 impl App {
     pub(super) fn canvas_click(&mut self, p: Point, before: Document) {
         let hit = canvas::hit_object(&self.tab.doc, p, 10.0 / self.tab.camera.zoom);
-        // While picking a key object, an empty click cancels the mode.
-        if self.tab.key_object.mode == key_object::Mode::Picking && self.tool.selects() {
-            self.designate_key_object(hit.into_iter().collect());
-            return;
-        }
         let mut charge_kept = None;
         match self.tool {
             Tool::Atom if self.element == R_GROUP => {

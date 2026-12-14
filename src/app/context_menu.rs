@@ -382,8 +382,6 @@ impl App {
             // Two objects can already make a lasting row or column.
             Page::AlignObjects => {
                 let mut entries = self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]);
-                entries.push(Entry::Separator);
-                entries.extend(self.key_object_entry());
                 entries.extend(self.layout_entries());
                 entries
             }
@@ -1290,8 +1288,6 @@ impl App {
             ] {
                 entries.push(command(label, Message::Arrange(action), true));
             }
-            entries.push(Separator);
-            entries.extend(self.key_object_entry());
         }
         let group = self.can_group();
         let ungroup = !self
@@ -1378,17 +1374,6 @@ impl App {
                 .map(|preset| command(preset.name(), Message::ApplyBondPreset(preset), bonds)),
         );
         entries
-    }
-
-    /// "Align to key object": the entry under the Align menu and in Arrange &
-    /// transform that starts picking the Align and Distribute reference.
-    fn key_object_entry(&self) -> Vec<Entry> {
-        let command = Command::KeyObject;
-        vec![Entry::command(
-            command.name(),
-            command.message(),
-            command.enabled(self, self.alignment_count()),
-        )]
     }
 
     /// Lasting layouts: rows, columns and grids that keep their gutters.

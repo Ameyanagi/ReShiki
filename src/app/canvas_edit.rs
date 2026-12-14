@@ -1,5 +1,5 @@
 //! Canvas edits: gesture dispatch, direct manipulation, placement and clicks.
-use crate::app::{App, context_menu, key_object};
+use crate::app::{App, context_menu};
 use crate::canvas::{Edit, Tool};
 use reshiki::document::{Arrow, Point};
 use reshiki::{editing, graphics::GraphicKind};
@@ -470,6 +470,10 @@ impl App {
                 self.select_from_canvas(ids, None);
                 return;
             }
+            Edit::DesignateKeyObject(ids) => {
+                self.designate_key_object(ids);
+                return;
+            }
             Edit::SelectAt(ids, point) => {
                 self.select_from_canvas(ids, Some(point));
                 return;
@@ -628,11 +632,6 @@ impl App {
         self.tab.selected = vec![id];
     }
     pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>, point: Option<Point>) {
-        // While picking a key object, the clicked object designates it.
-        if self.tab.key_object.mode == key_object::Mode::Picking {
-            self.designate_key_object(ids);
-            return;
-        }
         let reveal = self.compact_inspector() && !self.inspector_open;
         let inspector_width = self.inspector_docked_width();
         self.set_selection(ids);

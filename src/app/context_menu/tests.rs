@@ -2132,7 +2132,7 @@ fn a_shapes_arrange_menu_offers_its_stacking_order() {
 }
 
 #[test]
-fn align_to_key_object_entry_sits_with_the_align_commands() {
+fn the_align_menus_offer_the_align_commands_and_no_key_object_entry() {
     let (mut app, _) = App::new();
     // A molecule plus an arrow: two objects, as the align commands expect.
     app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
@@ -2145,21 +2145,17 @@ fn align_to_key_object_entry_sits_with_the_align_commands() {
         Default::default(),
     ));
     app.tab.selected = app.tab.doc.all_ids();
-    assert!(labels(&app, Page::AlignObjects).contains(&"Align to key object"));
-    assert!(labels(&app, Page::Align).contains(&"Align to key object"));
-    assert_eq!(
-        enabled(&app, Page::AlignObjects, "Align to key object"),
-        Some(true)
-    );
-    run_item(&mut app, Page::AlignObjects, "Align to key object").unwrap();
-    assert_eq!(
-        app.tab.key_object.mode,
-        super::super::key_object::Mode::Picking
-    );
-    assert!(
-        !app.tab.history.can_undo(),
-        "Picking the key pushes no undo step"
-    );
+    // The key object is designated by clicking a selected object, never from
+    // a menu entry.
+    for page in [Page::AlignObjects, Page::Align] {
+        assert!(
+            !labels(&app, page)
+                .iter()
+                .any(|label| label.contains("key object")),
+            "{page:?} kept a key-object entry"
+        );
+    }
+    assert!(labels(&app, Page::AlignObjects).contains(&"Align left"));
 }
 
 #[test]

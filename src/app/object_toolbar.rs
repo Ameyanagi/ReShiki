@@ -30,8 +30,6 @@ pub(super) enum Command {
     Align(Arrange),
     Reflect(bool),
     Rotate,
-    /// "Align to key object": designate the object Align and Distribute reference.
-    KeyObject,
 }
 
 impl Command {
@@ -68,7 +66,6 @@ impl Command {
             Self::Reflect(true) => "Flip horizontal",
             Self::Reflect(false) => "Flip vertical",
             Self::Rotate => "Rotate 180°",
-            Self::KeyObject => "Align to key object",
         }
     }
 
@@ -81,7 +78,6 @@ impl Command {
             }
             Self::Align(_) => "Select at least two objects",
             Self::Reflect(_) | Self::Rotate => "Select objects first",
-            Self::KeyObject => "Select objects first",
         }
     }
 
@@ -94,7 +90,6 @@ impl Command {
             }
             Self::Align(_) => "Align needs 2 objects",
             Self::Reflect(_) | Self::Rotate => "Flip and rotate need a selection",
-            Self::KeyObject => "Align to key object needs a selection",
         }
     }
 
@@ -108,7 +103,6 @@ impl Command {
                 Transform::FlipVertical
             }),
             Self::Rotate => Message::Transform(Transform::Rotate(180.)),
-            Self::KeyObject => Message::AlignToKeyObject,
         }
     }
 
@@ -138,7 +132,6 @@ impl Command {
             }
             Self::Align(_) => objects >= 2,
             Self::Reflect(_) | Self::Rotate => !app.tab.selected.is_empty(),
-            Self::KeyObject => !app.tab.selected.is_empty(),
         }
     }
 }
@@ -430,16 +423,6 @@ impl<Message> canvas::Program<Message> for Glyph {
                     &mut frame,
                     &[map(16., 5.), map(21., 18.), map(16., 18.), map(16., 5.)],
                 );
-            }
-            Command::KeyObject => {
-                // A key glyph on the glyph grid: ring, shaft and two teeth.
-                frame.stroke(
-                    &Path::circle(Point::new(8., 8.), 4.5),
-                    Stroke::default().with_width(1.5).with_color(ink),
-                );
-                line(&mut frame, &[(11., 11.), (21., 21.)]);
-                line(&mut frame, &[(15., 14.), (18., 11.)]);
-                line(&mut frame, &[(18., 17.), (21., 14.)]);
             }
             Command::Rotate => {
                 frame.stroke(

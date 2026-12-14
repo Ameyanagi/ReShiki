@@ -420,9 +420,6 @@ pub enum Message {
     Duplicate,
     Transform(Transform),
     Arrange(Arrange),
-    /// Enters "align to key object" mode: the next canvas click designates
-    /// the object that Align and Distribute reference.
-    AlignToKeyObject,
     /// Give the selected molecules and arrows this purpose.
     Purpose(reshiki::purpose::Purpose),
     ReverseBonds,
