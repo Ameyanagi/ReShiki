@@ -3497,16 +3497,28 @@ const BLACK: [f32; 3] = [0.; 3];
 /// colours faded toward the paper or card. A port of the approved prototype.
 pub fn primitives(doc: &Document) -> Vec<Primitive> {
     let mut out = vec![];
+    push_models(doc, &mut out, |_, _, _| {});
+    out
+}
+
+/// Report each model's complete paint range, including its legend, panels
+/// and captions, in the scene's original order.
+pub(crate) fn push_models(
+    doc: &Document,
+    out: &mut Vec<Primitive>,
+    mut painted: impl FnMut(&Model3d, usize, usize),
+) {
     for model in doc.models.iter().filter(|m| m.display != Display::TwoD) {
-        push_model(doc, model, &mut out);
+        let start = out.len();
+        push_model(doc, model, out);
         for (panel, caption) in panels(doc, model) {
-            push_model(doc, &panel, &mut out);
+            push_model(doc, &panel, out);
             if model.show_panel_labels {
                 out.push(caption);
             }
         }
+        painted(model, start, out.len());
     }
-    out
 }
 
 /// Share of the model's frame side each panel takes.
