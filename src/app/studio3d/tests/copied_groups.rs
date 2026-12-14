@@ -1058,3 +1058,96 @@ fn centering_before_substitution_still_restores_step_zero_after_undo() {
         "centering is not a new chemical identity"
     );
 }
+
+#[test]
+fn studio_clean_resolves_lifted_stereocenter_for_copy_and_preserves_seed_on_undo() {
+    use super::super::compute::CleanOutcome;
+    use reshiki::document::Document;
+
+    let clean = |coords| CleanOutcome {
+        coords,
+        engine_label: "MMFF94s".into(),
+        delta_e_ev: -0.5,
+        fallback_note: None,
+        internal_constraint_count: 0,
+        held_frozen: 0,
+    };
+
+    for mirror in [-1., 1.] {
+        let (mut app, center) = lifted_haloethane();
+        let tab = app.tab.id;
+        assert!(studio(&app).structure.atoms[0].drawing_seed());
+
+        // A rigid translation from Clean must not fabricate a stereocenter.
+        let shifted = studio(&app)
+            .structure
+            .atoms
+            .iter()
+            .map(|a| [a.xyz[0] + 2., a.xyz[1] - 1., a.xyz[2] + 3.])
+            .collect();
+        assert!(
+            app.tab
+                .studio3d
+                .as_mut()
+                .unwrap()
+                .apply_clean_result(Ok(clean(shifted)), false)
+        );
+        assert!(studio(&app).structure.atoms[0].drawing_seed());
+
+        // A real 3D conformer from Clean clears the flat drawing seed so copying
+        // transfers the resolved wedge without first sending back to 2D.
+        let resolved = haloethane_conformer(studio(&app).structure.clone(), mirror);
+        assert!(
+            app.tab
+                .studio3d
+                .as_mut()
+                .unwrap()
+                .apply_clean_result(Ok(clean(resolved.positions_angstrom)), false)
+        );
+        assert!(!studio(&app).structure.atoms[0].drawing_seed());
+        copy_side(&mut app, 1, 0);
+        assert!(!app.studio_group.as_ref().unwrap().group.structure.atoms[0].drawing_seed());
+        let (_, b) = replace_terminal_methyl(&mut app, 2);
+        let doc = &app.tab.doc;
+        assert!(
+            doc.bonds
+                .iter()
+                .any(|bond| bond.a == b && bond.specifies_stereo()),
+            "mirror={mirror}: expected wedge after Studio Clean"
+        );
+
+        // Sending the cleaned model to 2D and reopening keeps the resolved center.
+        app.select_tab(app.tab_index(tab).unwrap());
+        act(&mut app, Action::SendTo2d);
+        let saved = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        let mut reopened = App::new().0;
+        reopened.tab.busy = false;
+        reopened.tab.doc = saved;
+        act(&mut reopened, Action::OpenLinkedModel(center));
+        assert!(!studio(&reopened).structure.atoms[0].drawing_seed());
+        copy_side(&mut reopened, 1, 0);
+        assert_marked_ethane_copy(reopened);
+
+        // Undoing Clean restores the flat drawing seed so copying stays unassigned.
+        app.select_tab(app.tab_index(tab).unwrap());
+        act(&mut app, Action::Undo);
+        assert!(studio(&app).structure.atoms[0].drawing_seed());
+        act(&mut app, Action::ClearCopiedGroup);
+        copy_side(&mut app, 1, 0);
+        assert!(app.studio_group.as_ref().unwrap().group.structure.atoms[0].drawing_seed());
+        replace_terminal_methyl(&mut app, 2);
+        assert!(
+            app.tab
+                .doc
+                .bonds
+                .iter()
+                .all(|bond| !bond.specifies_stereo()),
+            "mirror={mirror}: Undo of Studio Clean must restore the flat drawing seed"
+        );
+
+        // Redoing Clean brings the resolved 3D center back.
+        app.select_tab(app.tab_index(tab).unwrap());
+        act(&mut app, Action::Redo);
+        assert!(!studio(&app).structure.atoms[0].drawing_seed());
+    }
+}

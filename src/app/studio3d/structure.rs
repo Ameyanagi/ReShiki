@@ -130,6 +130,27 @@ impl Atom3 {
         )
     }
 
+    pub(super) fn resolvable_drawing_seed(&self) -> bool {
+        matches!(
+            self.group_source,
+            Some(
+                GroupSource::Drawing
+                    | GroupSource::Copied {
+                        from_drawing: true,
+                        ..
+                    }
+            )
+        )
+    }
+
+    pub(super) fn clear_resolved_drawing_seed(&mut self) {
+        match &mut self.group_source {
+            Some(GroupSource::Drawing) => self.group_source = None,
+            Some(GroupSource::Copied { from_drawing, .. }) => *from_drawing = false,
+            _ => {}
+        }
+    }
+
     pub(super) fn display_symbol(&self) -> String {
         display_symbol(&self.element, self.isotope)
     }
@@ -1324,61 +1345,12 @@ impl Structure {
         // Decide while the applied frame still has its original neighbors.
         // Subsequent substitutions can remove one or change every index.
         if !model.drawing_seed_positions.is_empty() && s.cell.is_none() {
-            let graph = s.adjacency();
-            for (i, neighbors) in graph.into_iter().enumerate() {
-                let site = s.atoms.get(i)?;
-                if site.group_source != Some(GroupSource::Drawing)
-                    || !matches!(neighbors.len(), 3 | 4)
-                {
-                    continue;
-                }
-                let origin = site.drawing_input?.1.map(f64::from);
-                let mut local = Vec::with_capacity(neighbors.len());
-                let mut vectors = Vec::with_capacity(neighbors.len());
-                for j in neighbors {
-                    let neighbor = s.atoms.get(j)?;
-                    let v = sub3(neighbor.xyz, site.xyz);
-                    vectors.push(v);
-                    if let Some((_, p)) = neighbor.drawing_input {
-                        local.push((sub3(p.map(f64::from), origin), v));
-                    }
-                }
-                // Synthetic hydrogen positions cannot resolve a methylene.
-                let [(a, x), (b, y), (c, z), ..] = local.as_slice() else {
-                    continue;
-                };
-                // A regular tetrahedron gives 0.77. For a drawing's ±0.04 Å
-                // depths and bonds ≥ 0.6 Å the determinant is at most 0.4.
-                let volume = |u, v, w| dot3(cross3(u, v), w) / (len3(u) * len3(v) * len3(w));
-                let spatial = match *vectors.as_slice() {
-                    [a, b, c] => volume(a, b, c).abs() > 0.4,
-                    [a, b, c, d] => {
-                        let faces = [
-                            volume(a, b, c),
-                            volume(a, d, b),
-                            volume(a, c, d),
-                            volume(b, d, c),
-                        ];
-                        faces.iter().all(|&v| v > 0.4) || faces.iter().all(|&v| v < -0.4)
-                    }
-                    _ => false,
-                };
-                // Distances and orientation survive proper rigid motions. Allow
-                // for f32 rounding when the calculation translates the model.
-                let tolerance =
-                    1e-4 + 4. * f64::from(f32::EPSILON) * len3(origin).max(len3(site.xyz));
-                if spatial
-                    && (dot3(cross3(*a, *b), *c) * dot3(cross3(*x, *y), *z) < 0.
-                        || local.iter().enumerate().any(|(j, &(u, v))| {
-                            (len3(u) - len3(v)).abs() > tolerance
-                                || local.iter().take(j).any(|&(p, q)| {
-                                    (len3(sub3(u, p)) - len3(sub3(v, q))).abs() > tolerance
-                                })
-                        }))
-                {
-                    s.atoms.get_mut(i)?.group_source = None;
-                }
-            }
+            let origins: Vec<_> = s
+                .atoms
+                .iter()
+                .map(|atom| atom.drawing_input.map(|(_, p)| p.map(f64::from)))
+                .collect();
+            s.resolve_drawing_seeds(&origins);
         }
         if s.name.is_empty() {
             s.name = if s.cell.is_some() {
