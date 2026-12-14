@@ -1143,13 +1143,16 @@ fn segmented_pair<'a>(
 ) -> Element<'a, Action> {
     container(
         row([left, right].map(|(label, selected, action)| {
-            button(
+            reshiki::accessibility::button(
+                format!("studio3d-option-{action:?}"),
+                label,
                 text(label)
                     .size(11.5)
                     .width(Length::Fill)
                     .center()
                     .wrapping(text::Wrapping::None),
             )
+            .checked(selected)
             .width(Length::Fill)
             .padding([4, 6])
             .style(segment(selected))

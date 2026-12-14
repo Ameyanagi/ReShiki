@@ -614,6 +614,12 @@ pub enum FragmentKind {
     Aldehyde,
     Cyano,
     Methoxy,
+    Ethyl,
+    Isopropyl,
+    TertButyl,
+    Vinyl,
+    Ethynyl,
+    Acetyl,
     // Rings
     Phenyl,
     Cyclohexyl,
@@ -645,7 +651,7 @@ impl FragmentKind {
         }
     }
 
-    pub(super) const GROUPS: [Self; 9] = [
+    pub(super) const GROUPS: [Self; 15] = [
         Self::Methyl,
         Self::Hydroxyl,
         Self::Amino,
@@ -655,6 +661,12 @@ impl FragmentKind {
         Self::Aldehyde,
         Self::Cyano,
         Self::Methoxy,
+        Self::Ethyl,
+        Self::Isopropyl,
+        Self::TertButyl,
+        Self::Vinyl,
+        Self::Ethynyl,
+        Self::Acetyl,
     ];
 
     pub(super) const RINGS: [Self; 6] = [
@@ -693,7 +705,13 @@ impl FragmentKind {
             | Self::Nitro
             | Self::Aldehyde
             | Self::Cyano
-            | Self::Methoxy => FragmentCategory::Groups,
+            | Self::Methoxy
+            | Self::Ethyl
+            | Self::Isopropyl
+            | Self::TertButyl
+            | Self::Vinyl
+            | Self::Ethynyl
+            | Self::Acetyl => FragmentCategory::Groups,
             Self::Phenyl
             | Self::Cyclohexyl
             | Self::Cyclopentyl
@@ -717,6 +735,12 @@ impl FragmentKind {
             Self::Aldehyde => "−CHO",
             Self::Cyano => "−CN",
             Self::Methoxy => "−OCH₃",
+            Self::Ethyl => "−Et",
+            Self::Isopropyl => "−iPr",
+            Self::TertButyl => "−tBu",
+            Self::Vinyl => "−CH=CH₂",
+            Self::Ethynyl => "−C≡CH",
+            Self::Acetyl => "−Ac",
             Self::Phenyl => "−Ph",
             Self::Cyclohexyl => "−Cy",
             Self::Cyclopentyl => "−cPent",
@@ -743,6 +767,12 @@ impl FragmentKind {
             Self::Aldehyde => "Aldehyde (−CHO)",
             Self::Cyano => "Cyano (−CN)",
             Self::Methoxy => "Methoxy (−OCH₃)",
+            Self::Ethyl => "Ethyl (−CH₂CH₃)",
+            Self::Isopropyl => "Isopropyl (−CH(CH₃)₂)",
+            Self::TertButyl => "tert-Butyl (−C(CH₃)₃)",
+            Self::Vinyl => "Vinyl (−CH=CH₂)",
+            Self::Ethynyl => "Ethynyl (−C≡CH)",
+            Self::Acetyl => "Acetyl (−COCH₃)",
             Self::Phenyl => "Phenyl (−Ph)",
             Self::Cyclohexyl => "Cyclohexyl (−C₆H₁₁)",
             Self::Cyclopentyl => "Cyclopentyl (−C₅H₉)",

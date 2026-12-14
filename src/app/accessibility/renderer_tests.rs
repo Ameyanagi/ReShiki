@@ -270,3 +270,81 @@ async fn about_names_the_data_folder_with_an_open_button() {
             .any(|node| node.id == "updates-data-folder")
     );
 }
+
+#[tokio::test]
+#[ignore = "Opt-in Studio inspector accessibility and layout check"]
+async fn studio_gallery_can_be_opened_browsed_and_applied_by_native_controls() {
+    use crate::app::studio3d::Action as StudioAction;
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let size = crate::MIN_DESKTOP_SIZE;
+    let _ = app.update(Message::WindowSize(size));
+    let carbon = app
+        .tab
+        .doc
+        .add_atom("C", reshiki::document::Point::default());
+    let hydrogen = app
+        .tab
+        .doc
+        .add_atom("H", reshiki::document::Point::new(30., 0.));
+    app.tab.doc.add_bond(carbon, hydrogen, 1, "plain");
+    app.set_selection(vec![carbon, hydrogen]);
+    let _ = app.studio3d_action(StudioAction::OpenLinkedFromSelection);
+    let _ = app.studio3d_action(StudioAction::SelectAtomFromList(1));
+    app.inspector_open = true;
+    let fits = |n: &reshiki::accessibility::Node| {
+        n.visible_bounds.is_some_and(|v| {
+            (v.width - n.bounds.width).abs() < 0.01 && (v.height - n.bounds.height).abs() < 0.01
+        })
+    };
+    for id in [
+        "studio3d-option-SetBuildPalette(FunctionalGroup)",
+        "studio3d-category-Rings",
+        "studio3d-fragment-Phenyl",
+        "studio3d-category-Ligands",
+        "studio3d-fragment-Bipy",
+        "studio3d-category-Groups",
+        "studio3d-fragment-TertButyl",
+        "studio3d-attach-fragment",
+    ] {
+        let tree = snapshot(&app, &mut renderer, size);
+        let node = tree
+            .nodes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(fits(node), "{node:?}");
+        if id == "studio3d-attach-fragment" {
+            assert!(node.name.contains("−tBu"), "{node:?}");
+            assert_eq!(
+                tree.nodes
+                    .iter()
+                    .filter(|n| n.id.starts_with("studio3d-fragment-") && fits(n))
+                    .count(),
+                15
+            );
+        }
+        let mut ui = UserInterface::build(app.view(), size, Cache::new(), &mut renderer);
+        let mut action = activation(id.to_owned());
+        ui.operate(&renderer, &mut operation::black_box(&mut action));
+        let operation::Outcome::Some(Message::Studio3d(message)) = action.finish() else {
+            panic!("no Studio action for {id}");
+        };
+        drop(ui);
+        let _ = app.studio3d_action(message);
+    }
+    assert!(app.tab.studio3d.as_ref().unwrap().can_undo());
+    let tree = snapshot(&app, &mut renderer, size);
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|n| n.id == "studio3d-attach-fragment" && !n.enabled)
+    );
+}

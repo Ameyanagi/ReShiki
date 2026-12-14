@@ -1,7 +1,7 @@
 //! Build inspector for fragments, selections, internal coordinates and atom editing.
-use super::super::structure::{
-    CoordMoveMode, ElementGeometry, FragmentCategory, FragmentKind, SmartSelectKind,
-};
+mod templates;
+
+use super::super::structure::{CoordMoveMode, ElementGeometry, FragmentCategory, SmartSelectKind};
 use super::super::viewport::Tool;
 use super::super::{Action, BuildPalette, Studio};
 #[cfg(not(target_arch = "wasm32"))]
@@ -82,41 +82,28 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
         BuildPalette::FunctionalGroup => {
             let cat_track = container(
                 row(FragmentCategory::ALL.into_iter().map(|cat| {
-                    full_button(cat.label(), 10.5, [3, 4])
-                        .style(segment(studio.fragment_category == cat))
-                        .on_press(Action::SelectFragmentCategory(cat))
-                        .into()
+                    let selected = studio.fragment_category == cat;
+                    reshiki::accessibility::button(
+                        format!("studio3d-category-{cat:?}"),
+                        cat.label(),
+                        text(cat.label()).size(10.5).width(Length::Fill).center(),
+                    )
+                    .checked(selected)
+                    .width(Length::Fill)
+                    .padding([3, 4])
+                    .style(segment(selected))
+                    .on_press(Action::SelectFragmentCategory(cat))
+                    .into()
                 }))
                 .spacing(2),
             )
             .width(Length::Fill)
             .padding(2)
             .style(segment_track);
-            let mut tray = column![].spacing(2);
-            for chunk in FragmentKind::for_category(studio.fragment_category).chunks(3) {
-                let mut r = row![].spacing(2);
-                for &kind in chunk {
-                    let active = studio.active_fragment == kind;
-                    let btn = full_button(kind.label(), 11.5, [5, 4])
-                        .style(segment(active))
-                        .on_press(Action::SelectFragmentKind(kind));
-                    r = r.push(studio_hint(btn, kind.full_label(), tooltip::Position::Top));
-                }
-                tray = tray.push(r);
-            }
-            build_card = build_card
-                .push(cat_track)
-                .push(
-                    text(studio.active_fragment.full_label())
-                        .size(12)
-                        .font(semibold()),
-                )
-                .push(
-                    container(tray)
-                        .width(Length::Fill)
-                        .padding(3)
-                        .style(segment_track),
-                );
+            build_card = build_card.push(cat_track).push(templates::picker(
+                studio.fragment_category,
+                studio.active_fragment,
+            ));
             if let &[idx] = studio.selection.as_slice()
                 && let Some(atom) = studio.structure.atoms.get(idx)
             {
@@ -132,13 +119,19 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
                     )
                 };
                 build_card = build_card.push(
-                    full_button(action_label, 11.5, [6, 10])
-                        .style(secondary)
-                        .on_press_maybe(
-                            error
-                                .is_none()
-                                .then_some(Action::AttachActiveFragmentToSelected),
-                        ),
+                    reshiki::accessibility::button(
+                        "studio3d-attach-fragment",
+                        action_label.clone(),
+                        text(action_label).size(11.5).width(Length::Fill).center(),
+                    )
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .style(secondary)
+                    .on_press_maybe(
+                        error
+                            .is_none()
+                            .then_some(Action::AttachActiveFragmentToSelected),
+                    ),
                 );
             }
             build_card = build_card.push(

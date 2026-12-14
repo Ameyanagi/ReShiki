@@ -29,6 +29,19 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static EVENTS: event_slot::Slot<mpsc::Receiver<Action>> = event_slot::Slot::new();
 const EVENT_CAPACITY: usize = 64;
 
+fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
+    // Element::map wraps Studio's events, but widget operations still see
+    // the button's local Action. Resolve it against the current tree first.
+    if id.starts_with("studio3d-") {
+        Box::new(iced::advanced::widget::operation::map(
+            Activate::<super::studio3d::Action>::new(id),
+            Message::Studio3d,
+        ))
+    } else {
+        Box::new(Activate::<Message>::new(id))
+    }
+}
+
 fn window_geometry(id: window::Id) -> Task<Message> {
     window::size(id).then(move |size| {
         window::scale_factor(id)
@@ -66,6 +79,7 @@ struct Context {
     inline_session: Option<iced::widget::Id>,
     table_target: Option<(reshiki::graphics::table::CellRef, u64)>,
     tlc_target: Option<(u64, usize, Option<usize>)>,
+    studio_target: Option<(u64, Vec<usize>, super::studio3d::FragmentKind)>,
     surface: (
         super::InspectorTab,
         crate::canvas::Tool,
@@ -239,6 +253,11 @@ impl App {
         let tlc_target = self
             .tlc_target()
             .map(super::tlc::Target::accessibility_identity);
+        let studio_target = self
+            .tab
+            .studio3d
+            .as_deref()
+            .map(super::studio3d::Studio::accessibility_context);
         let state = &mut self.accessibility;
         let identity_changed = state.context.as_ref().is_none_or(|context| {
             (context.document.0, context.document.1) != (document.0, document.1)
@@ -249,6 +268,7 @@ impl App {
                 || context.inline_session != inline_session
                 || context.table_target != table_target
                 || context.tlc_target != tlc_target
+                || context.studio_target != studio_target
                 || context.surface != surface
         });
         if identity_changed {
@@ -261,6 +281,7 @@ impl App {
                 inline_session,
                 table_target,
                 tlc_target,
+                studio_target,
                 surface,
             });
             state.context_version = state.context_version.wrapping_add(1);
@@ -434,13 +455,10 @@ impl App {
                     && !self.accessibility.closed =>
             {
                 match self.accessibility.tree.resolve(&request) {
-                    Some(Request::Activate(id)) => {
-                        iced::advanced::widget::operate(Activate::<Message>::new(id)).map(
-                            move |message| {
-                                Message::Accessibility(Action::Dispatch(version, Box::new(message)))
-                            },
-                        )
-                    }
+                    Some(Request::Activate(id)) => iced::advanced::widget::operate(activation(id))
+                        .map(move |message| {
+                            Message::Accessibility(Action::Dispatch(version, Box::new(message)))
+                        }),
                     Some(Request::SetValue(id, value)) => iced::advanced::widget::operate(
                         SetValue::<Message>::new(id, value),
                     )
