@@ -366,6 +366,54 @@ fn opposite_images_cancel_forces_but_both_contribute_to_strain_energy() {
 }
 
 #[test]
+fn identical_frames_and_revert_keep_view_redo_but_cell_changes_are_edits() {
+    let original = boundary_pair(0.7, 9.3);
+    let mut tab = super::Studio::new(None, original.clone(), None, None, [1; 3]);
+    let mut result = run_local_calculation(
+        &original,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        },
+    );
+    let mut repeated = result.frames[0].clone();
+    repeated.cell = None; // Inherit the run's cell.
+    let mut strained = result.frames[0].clone();
+    strained.cell.as_mut().unwrap().vectors[0][0] += 0.1;
+    result.frames.extend([repeated, strained.clone(), strained]);
+    tab.compute_result = Some(result);
+    tab.compute_source_state_id = Some(tab.geometry_state_id);
+    handle_studio_local_action(&mut tab, Action::ToggleShowCell);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    for index in [0, 1] {
+        handle_studio_local_action(&mut tab, Action::ScrubTrajectory(index));
+        handle_studio_local_action(&mut tab, Action::ApplyTrajectoryFrame);
+        assert_eq!(
+            tab.compute_result.as_ref().unwrap().applied_frame,
+            Some(index)
+        );
+        assert!(tab.can_redo() && !tab.can_undo() && !tab.is_dirty());
+    }
+    handle_studio_local_action(&mut tab, Action::RevertTrajectory);
+    assert_eq!(tab.structure, original);
+    assert_eq!(tab.compute_result.as_ref().unwrap().applied_frame, None);
+    assert!(tab.can_redo() && !tab.can_undo() && !tab.is_dirty());
+
+    for index in [2, 3] {
+        handle_studio_local_action(&mut tab, Action::ScrubTrajectory(index));
+        handle_studio_local_action(&mut tab, Action::ApplyTrajectoryFrame);
+        assert_ne!(tab.structure.cell, original.cell);
+        assert_eq!(tab.structure.crossings, original.crossings);
+        assert_eq!(tab.undo_stack.len(), 1);
+        assert!(!tab.can_redo() && tab.is_dirty());
+    }
+    handle_studio_local_action(&mut tab, Action::RevertTrajectory);
+    assert_eq!(tab.undo_stack.len(), 2);
+    assert_eq!(tab.structure, original);
+    assert_eq!(tab.compute_source_state_id, Some(tab.geometry_state_id));
+}
+
+#[test]
 fn trajectory_symmetry_follows_the_original_structure_across_applies() {
     use super::{Preset, Studio, StudioDocument};
     let original = Structure::preset(Preset::NaCl);

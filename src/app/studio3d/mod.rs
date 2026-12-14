@@ -739,8 +739,16 @@ impl Studio {
         self.record_undo(self.snapshot(), true, true);
     }
 
-    fn push_undo_keeping_compute(&mut self) {
-        self.record_undo(self.snapshot(), true, false);
+    fn finish_trajectory_edit(&mut self, before: StudioSnapshot) {
+        // Applying an identical frame changes the preview controls only.
+        // Compare after resolving the cell, bond images and symmetry.
+        if self.structure != before.structure {
+            self.record_undo(before, true, false);
+            self.compute_source_state_id = Some(self.geometry_state_id);
+            self.sync_cell_inputs();
+            self.sync_selection_inputs();
+        }
+        self.bump_compute_rev();
     }
 
     fn push_undo_view_setting(&mut self) {
@@ -2480,14 +2488,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Cleared stale calculation result after edits".into();
                 return;
             }
-            let snapshot = studio.compute_result.as_ref().and_then(|res| {
-                let frame = res.current_frame()?;
-                Some((res.active_frame, frame.coords.clone(), frame.cell))
-            });
-            if let Some((idx, coords, cell)) = snapshot
-                && coords.len() == studio.structure.atoms.len()
+            if let Some(res) = &studio.compute_result
+                && let Some(frame) = res.current_frame()
+                && frame.coords.len() == studio.structure.atoms.len()
             {
-                studio.push_undo_keeping_compute();
+                let idx = res.active_frame;
+                let before = studio.snapshot();
                 // Both image indices and symmetry refer to the run's starting
                 // structure, even when the previous frame is on the undo stack.
                 let source = if let Some(source) = &studio.pre_apply_structure {
@@ -2496,30 +2502,24 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 } else {
                     studio.pre_apply_structure.insert(studio.structure.clone())
                 };
-                studio.structure.apply_frame(&coords, cell);
+                studio.structure.apply_frame(&frame.coords, frame.cell);
                 studio.structure.retire_changed_symmetry(source);
                 if let Some(res) = &mut studio.compute_result {
                     res.applied_frame = Some(idx);
                 }
-                studio.bump_compute_rev();
-                studio.compute_source_state_id = Some(studio.geometry_state_id);
-                studio.sync_cell_inputs();
-                studio.sync_selection_inputs();
+                studio.finish_trajectory_edit(before);
                 studio.status = format!("Applied trajectory frame {idx} to working structure");
             }
         }
         Action::RevertTrajectory => {
             if let Some(prev) = studio.pre_apply_structure.take() {
-                studio.push_undo_keeping_compute();
+                let before = studio.snapshot();
                 studio.structure = prev;
                 if let Some(res) = &mut studio.compute_result {
                     res.applied_frame = None;
                     res.active_frame = 0;
                 }
-                studio.bump_compute_rev();
-                studio.compute_source_state_id = Some(studio.geometry_state_id);
-                studio.sync_cell_inputs();
-                studio.sync_selection_inputs();
+                studio.finish_trajectory_edit(before);
                 studio.status = "Reverted applied frame back to pre-run structure".into();
             } else if let Some(res) = &mut studio.compute_result {
                 res.active_frame = 0;
