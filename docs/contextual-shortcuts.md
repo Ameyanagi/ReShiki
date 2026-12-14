@@ -290,7 +290,8 @@ Choose an element in **Atoms**, then drag from an existing atom to add it with a
 | g / ?                     | Select target / open its properties                         |
 
 With nothing selected, **Delete** or **Backspace** removes the atom or bond under
-the pointer, or at the keyboard drawing hotspot. Over a heteroatom, the first
+the pointer, or at a visible keyboard drawing hotspot (a hidden automatic
+starting point is ignored until shown). Over a heteroatom, the first
 press changes it to carbon and the second deletes it. Clicking a bond selects
 that bond: Delete, the Properties **Delete bond** button and the context
 menu's **Delete** remove only the bond, keeping both endpoint atoms. Selecting

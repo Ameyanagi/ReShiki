@@ -258,6 +258,75 @@ fn hidden_automatic_keyboard_target_does_not_delete_without_pointer_interaction(
 }
 
 #[test]
+fn delete_keys_ignore_a_hidden_nitrogen_target_after_switching_tabs() {
+    use reshiki::keyboard_drawing::Target;
+
+    for named in [Named::Delete, Named::Backspace] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let mut doc = Document::default();
+        let nitrogen = doc.add_atom("N", Point::default());
+        app.show_opened(doc, None);
+        app.sync_keyboard_drawing();
+        let original = app.tab.id;
+        let _ = app.update(Message::New);
+        assert_ne!(app.tab.id, original);
+        let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(original)));
+        assert_eq!(app.tab.id, original);
+        assert_eq!(app.tool, Tool::Select);
+        assert!(app.tab.selected.is_empty() && app.tab.hover.is_none());
+        assert!(app.keyboard_drawing_active());
+        assert_eq!(app.tab.keyboard_drawing.target(), Target::Atom(nitrogen));
+        assert!(!app.tab.keyboard_drawing.shown());
+        let before = app.tab.doc.clone();
+        let revision = app.tab.revision;
+
+        delete_key(&mut app, named);
+
+        assert_eq!(app.tab.doc, before);
+        assert_eq!(app.tab.revision, revision);
+        assert!(app.tab.selected.is_empty());
+        assert!(!app.tab.history.can_undo());
+
+        // Select All leaves the automatic target hidden. Delete must remove
+        // the selection, including the nitrogen, in one operation.
+        let _ = app.update(Message::SelectAll);
+        delete_key(&mut app, named);
+        assert!(app.tab.doc.atoms.is_empty());
+        one_undo(&mut app, &before);
+    }
+}
+
+#[test]
+fn delete_keys_reset_a_visible_keyboard_or_hovered_nitrogen_before_removing_it() {
+    use reshiki::keyboard_drawing::Target;
+
+    for named in [Named::Delete, Named::Backspace] {
+        for keyboard in [false, true] {
+            let (mut app, [_, nitrogen, _]) = drawing();
+            let atom = app.tab.doc.atom_mut(nitrogen).unwrap();
+            atom.element = "N".into();
+            let position = atom.position;
+            if keyboard {
+                let right = Key::Named(Named::ArrowRight);
+                let _ = app.update(key_message(&right, &right, Modifiers::SHIFT).unwrap());
+                assert!(app.tab.hover.is_none());
+            } else {
+                let _ = app.update(Message::Canvas(Edit::Hover(Some(position))));
+            }
+            assert_eq!(app.tab.keyboard_drawing.target(), Target::Atom(nitrogen));
+            assert!(app.tab.keyboard_drawing.shown());
+            assert!(app.tab.selected.is_empty());
+
+            delete_key(&mut app, named);
+            assert_eq!(app.tab.doc.atom(nitrogen).unwrap().element, "C");
+            delete_key(&mut app, named);
+            assert!(app.tab.doc.atom(nitrogen).is_none());
+        }
+    }
+}
+
+#[test]
 fn picked_bond_delete_commands_preserve_its_atoms_and_neighboring_bonds() {
     for command in [None, Some(Named::Delete), Some(Named::Backspace)] {
         let (mut app, ids) = drawing();
