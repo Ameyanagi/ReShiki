@@ -212,15 +212,6 @@ impl Studio {
             self.context_menu = None;
         }
         match ev {
-            ViewportEvent::Resized(size) => {
-                if size.width > 100. && size.height > 100. {
-                    self.viewport_size = size;
-                    if !self.viewport_measured {
-                        self.viewport_measured = true;
-                        self.fit_camera();
-                    }
-                }
-            }
             ViewportEvent::Orbit(dx, dy, roll) => {
                 self.hover = None;
                 self.camera.rotation = models3d::turn(self.camera.rotation, dx, dy, roll);

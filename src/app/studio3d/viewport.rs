@@ -372,7 +372,6 @@ struct ClickMods {
 
 #[derive(Debug, Clone)]
 pub enum ViewportEvent {
-    Resized(Size),
     Orbit(f32, f32, bool),
     EndOrbit,
     Pan(f32, f32),

@@ -156,9 +156,10 @@ pub enum Action {
     TogglePerspective,
     LookAlong(ViewDirection),
     FitCamera,
+    ViewportSize(u64, Size),
+    Viewport(ViewportEvent),
     /// Physical input belongs to the foreground visit that produced it.
     ViewportInput((u64, u64), ViewportEvent),
-    Viewport(ViewportEvent),
     SelectAtomFromList(usize),
     SetAtomFilter(String),
     SetAtomTableFractional(bool),
@@ -1390,6 +1391,21 @@ impl App {
                     iced::widget::operation::RelativeOffset::START,
                 )
             }
+            // The resize sensor spans tabs and can report a size after a tab switch.
+            Action::ViewportSize(owner, size) => {
+                if let Some(studio) = &mut self.tab.studio3d
+                    && studio.image_owner == owner
+                    && size.width > 100.
+                    && size.height > 100.
+                {
+                    studio.viewport_size = size;
+                    if !studio.viewport_measured {
+                        studio.viewport_measured = true;
+                        studio.fit_camera();
+                    }
+                }
+                Task::none()
+            }
             other => {
                 let Some(studio) = &mut self.tab.studio3d else {
                     self.tab.forget_unsaved();
@@ -1442,11 +1458,13 @@ impl App {
 
 fn handle_studio_local_action(studio: &mut Studio, action: Action) {
     // A shortcut and mouse events can arrive in the same batch.
-    if let Action::ViewportInput(scope, _) = &action
-        && *scope != studio.viewport_scope()
-    {
-        return;
-    }
+    let action = match action {
+        Action::ViewportInput(scope, event) if scope == studio.viewport_scope() => {
+            Action::Viewport(event)
+        }
+        Action::ViewportInput(..) => return,
+        action => action,
+    };
     let previous_geometry = studio.geometry_state_id;
     let preserve_group = matches!(
         action,
@@ -1480,7 +1498,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
 }
 
 fn apply_local_action(studio: &mut Studio, action: Action) {
-    if !matches!(action, Action::Viewport(_) | Action::ViewportInput(..)) {
+    if !matches!(action, Action::Viewport(_)) {
         studio.context_menu = None;
     }
     if !matches!(
@@ -1839,7 +1857,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::FitCamera => {
             studio.fit_camera();
         }
-        Action::ViewportInput(_, ev) | Action::Viewport(ev) => studio.handle_viewport_event(ev),
+        Action::Viewport(ev) => studio.handle_viewport_event(ev),
         Action::SelectAtomFromList(idx) => {
             if idx < studio.structure.atoms.len() {
                 studio.select_atom(idx);
@@ -2662,8 +2680,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::OpenLinkedModel(_)
         | Action::SendTo2d
         | Action::OpenHelp
+        | Action::ViewportInput(..)
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
+        | Action::ViewportSize(..)
         | Action::ImportFile
         | Action::ImportedFile(..)
         | Action::CopyActiveInput

@@ -1274,6 +1274,10 @@ impl App {
             self.resize_inspector(width);
             return Task::none();
         }
+        // A layout notification must not dismiss menus or commit pending edits.
+        if let Message::Studio3d(action @ studio3d::Action::ViewportSize(..)) = message {
+            return self.studio3d_action(action);
+        }
         if let Message::ProfileAnimation(profile_animation::Action::Tick { deadline, now }) =
             message
         {

@@ -190,15 +190,78 @@ fn losing_focus_commits_the_move_once_and_forgets_the_drag() {
 
 #[test]
 fn resizing_through_the_initial_dimensions_preserves_the_camera() {
-    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
-    studio.handle_viewport_event(ViewportEvent::Resized(Size::ZERO));
-    assert!(!studio.viewport_measured);
-    studio.handle_viewport_event(ViewportEvent::Resized(Size::new(860., 660.)));
+    use crate::app::{App, Message};
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Pt111Slab));
+    let owner = app.tab.studio3d.as_ref().unwrap().image_owner;
+    let resize = |size| Message::Studio3d(Action::ViewportSize(owner, size));
+    let _ = app.update(resize(Size::ZERO));
+    assert!(!app.tab.studio3d.as_ref().unwrap().viewport_measured);
+    let _ = app.update(resize(Size::new(860., 660.)));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert!(studio.viewport_measured);
     studio.camera.pan = [45., 20.];
     studio.camera.zoom = 2.5;
-    studio.handle_viewport_event(ViewportEvent::Resized(Size::new(920., 660.)));
+    let _ = app.studio3d_action(Action::SetCopyOpacity(0.5));
+    let _ = app.update(resize(Size::new(920., 660.)));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.viewport_size, Size::new(920., 660.));
+    assert!(studio.active_slider.is_some());
     assert_eq!(studio.camera.pan, [45., 20.]);
     assert_eq!(studio.camera.zoom, 2.5);
+}
+
+#[test]
+fn a_previous_tabs_measurement_cannot_dismiss_a_menu_or_finish_a_move() {
+    use crate::app::{App, Message};
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let owner = app.tab.studio3d.as_ref().unwrap().image_owner;
+    let stale = || Message::Studio3d(Action::ViewportSize(owner, Size::new(480., 370.)));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::Viewport(ViewportEvent::ContextMenu {
+        pos: Point::new(80., 55.),
+        atom: Some(0),
+    }));
+    app.view_open = true;
+    let _ = app.update(stale());
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.viewport_measured && !studio.is_dirty());
+    assert!(app.view_open && studio.context_menu.is_some());
+    let current = studio.image_owner;
+    let actual = Size::new(720., 570.);
+    let _ = app.update(Message::Studio3d(Action::ViewportSize(current, actual)));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.viewport_size, actual);
+    assert!(app.view_open && studio.context_menu.is_some());
+    app.view_open = false;
+
+    let _ = app.studio3d_action(Action::SetTool(Tool::Move));
+    let _ = app.studio3d_action(Action::Viewport(ViewportEvent::BeginAtomDrag {
+        index: 0,
+        frame: None,
+    }));
+    let _ = app.studio3d_action(Action::Viewport(ViewportEvent::DragAtom {
+        index: 0,
+        delta_world: [0.3, 0., 0.],
+    }));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    let scope = studio.viewport_scope();
+    let undo = studio.undo_stack.len();
+    let revision = app.tab.revision;
+    let _ = app.update(stale());
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.viewport_scope(), scope);
+    assert_eq!(app.tab.revision, revision);
+    assert_eq!(studio.viewport_size, actual);
+    assert!(studio.dragging_snapshot.is_some());
+    assert_eq!(studio.undo_stack.len(), undo);
+    let _ = app.studio3d_gate(&Message::Escape);
+    assert!(!app.tab.studio3d.as_ref().unwrap().is_dirty());
 }
 
 #[test]

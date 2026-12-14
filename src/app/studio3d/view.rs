@@ -423,8 +423,7 @@ fn viewport_area(
     )
     .map(|event| Action::ViewportInput(studio.viewport_scope(), event));
 
-    let scope = studio.viewport_scope();
-    let resized = move |size| Action::ViewportInput(scope, super::ViewportEvent::Resized(size));
+    let resized = |size| Action::ViewportSize(studio.image_owner, size);
     let tracked_vp = sensor(vp)
         .key(studio.image_owner)
         .on_show(resized)
