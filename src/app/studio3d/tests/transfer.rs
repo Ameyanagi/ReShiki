@@ -2734,6 +2734,29 @@ fn restoring_the_original_drawing_places_new_ring_and_terminal_bonds_in_its_fram
     }
 }
 
+fn add_ortho_xylene(d: &mut Document) -> ([u64; 6], [u64; 2]) {
+    let l = d.drawing_style.bond_length_world;
+    let at = |i: usize, r: f32| {
+        let angle = std::f32::consts::TAU * i as f32 / 6.;
+        Point::new(r * l * angle.cos(), r * l * angle.sin())
+    };
+    let ring = std::array::from_fn(|i| d.add_atom("C", at(i, 1.)));
+    for i in 0..6 {
+        d.add_bond(
+            ring[i],
+            ring[(i + 1) % 6],
+            if i % 2 == 0 { 2 } else { 1 },
+            "plain",
+        );
+    }
+    let pair = [0, 1].map(|i| {
+        let site = d.add_atom("C", at(i, 2.));
+        d.add_bond(ring[i], site, 1, "plain");
+        site
+    });
+    (ring, pair)
+}
+
 #[test]
 fn adjacent_substitutions_avoid_a_ring_clash_and_overlapping_fluorine_labels() {
     use super::super::structure::{FragmentKind, len3, sub3};
@@ -2743,26 +2766,8 @@ fn adjacent_substitutions_avoid_a_ring_clash_and_overlapping_fluorine_labels() {
             app.tab.busy = false;
             let d = &mut app.tab.doc;
             let l = d.drawing_style.bond_length_world;
-            let at = |i: usize, r: f32| {
-                let angle = std::f32::consts::TAU * i as f32 / 6.;
-                Point::new(r * l * angle.cos(), r * l * angle.sin())
-            };
-            let ring = (0..6)
-                .map(|i| d.add_atom("C", at(i, 1.)))
-                .collect::<Vec<_>>();
-            for i in 0..6 {
-                d.add_bond(
-                    ring[i],
-                    ring[(i + 1) % 6],
-                    if i % 2 == 0 { 2 } else { 1 },
-                    "plain",
-                );
-            }
-            let mut pair = [0, 1].map(|i| {
-                let site = d.add_atom("C", at(i, 2.));
-                d.add_bond(ring[i], site, 1, "plain");
-                site
-            });
+            let (ring, mut pair) = add_ortho_xylene(d);
+            let original = ring.map(|id| d.atom(id).unwrap().position);
             if reverse {
                 pair.reverse();
             }
@@ -2804,7 +2809,7 @@ fn adjacent_substitutions_avoid_a_ring_clash_and_overlapping_fluorine_labels() {
             }
             let doc = &app.tab.doc;
             for (i, &id) in ring.iter().enumerate() {
-                assert_eq!(doc.atom(id).unwrap().position, at(i, 1.));
+                assert_eq!(doc.atom(id).unwrap().position, original[i]);
             }
             if kind == FragmentKind::Trifluoromethyl {
                 let fluorines = doc
@@ -2860,4 +2865,134 @@ fn replacing_a_drawn_hydrogen_returns_to_the_same_side_on_redo() {
         assert_eq!(app.tab.doc.models.len(), 1);
     }
     assert_eq!(oxygen_position(&app.tab.doc), first);
+}
+
+#[test]
+fn resending_adjacent_groups_after_reopening_preserves_the_ring_and_each_arm() {
+    use super::super::structure::FragmentKind::{Phenyl, Trifluoromethyl};
+    for first in [Phenyl, Trifluoromethyl] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        // Old drawing IDs overlap with different sites in a new document.
+        doc.add_atom("Ne", Point::new(-480., 0.));
+        doc.drawing_style.set_bond_length(19.2);
+        let (_, pair) = add_ortho_xylene(doc);
+        app.set_selection(vec![pair[0]]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        for (id, kind) in pair.into_iter().zip([first, Trifluoromethyl]) {
+            let s = app.tab.studio3d.as_mut().unwrap();
+            let i = s
+                .structure
+                .atoms
+                .iter()
+                .position(|a| a.source == Some(id))
+                .unwrap();
+            s.select_atom(i);
+            let _ = app.studio3d_action(Action::SelectFragmentKind(kind));
+            let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let source = app.tab.id;
+        let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        // Compare by the actual 3D site, not by atom list or frame order.
+        let layout = |d: &Document| {
+            let m = &d.models[0];
+            let mut sites = m
+                .atoms
+                .iter()
+                .zip(m.geometry_sources())
+                .map(|(a, id)| (a.xyz, d.atom(id.unwrap()).unwrap().position))
+                .collect::<Vec<_>>();
+            let origin = sites[0].1;
+            let l = d.drawing_style.bond_length_world;
+            for (_, p) in &mut sites {
+                *p = Point::new((p.x - origin.x) / l, (p.y - origin.y) / l);
+            }
+            sites
+        };
+        let expected = layout(&reopened);
+        assert_eq!(expected.len(), if first == Phenyl { 16 } else { 14 });
+        app.show_opened(reopened.clone(), None);
+        let mut dest = None;
+        for (n, action) in [
+            None,
+            Some(Action::Undo),
+            Some(Action::Undo),
+            Some(Action::Redo),
+            Some(Action::Redo),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.select_tab(app.tab_index(studio).unwrap());
+            if let Some(action) = action {
+                let _ = app.studio3d_action(action);
+            }
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_ne!(app.tab.id, source);
+            assert_eq!(*dest.get_or_insert(app.tab.id), app.tab.id);
+            let d = &app.tab.doc;
+            assert_eq!(d.models.len(), 1, "{}", app.status);
+            assert!(!d.models[0].is_stale(d));
+            let actual = layout(d);
+            if n == 0 || n == 4 {
+                assert_eq!(actual.len(), expected.len());
+            }
+            for (xyz, p) in &actual {
+                let (_, q) = expected.iter().find(|(a, _)| a == xyz).unwrap();
+                assert!(
+                    p.distance(*q) < 1e-4,
+                    "{first:?} step {n} at {xyz:?}: {p:?} vs {q:?}"
+                );
+            }
+            assert_eq!(app.strip().find(|t| t.id == source).unwrap().doc, reopened);
+        }
+    }
+}
+
+#[test]
+fn a_detached_flat_drawing_keeps_its_site_for_unsent_branches_but_reprojects_moved_atoms() {
+    use super::super::structure::FragmentKind;
+    for moved in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let d = &mut app.tab.doc;
+        d.add_atom("Ne", Point::new(-400., 0.));
+        let c = d.add_atom("C", Point::new(12., 15.));
+        let methyl = d.add_atom(
+            "C",
+            Point::new(12., 15. + d.drawing_style.bond_length_world),
+        );
+        d.add_bond(c, methyl, 1, "plain");
+        let source = app.tab.id;
+        app.set_selection(vec![methyl]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let _ = app.studio3d_action(Action::SelectFragmentKind(FragmentKind::Trifluoromethyl));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        if moved {
+            for a in &mut app.tab.studio3d.as_mut().unwrap().structure.atoms {
+                a.xyz[1] = -a.xyz[1];
+            }
+        }
+        app.tabs.background.retain(|t| t.id != source);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let d = &app.tab.doc;
+        assert_eq!(d.models.len(), 1, "{}", app.status);
+        assert_eq!(d.atoms.len(), 5);
+        let [c, root] = [0, 1].map(|i| d.atoms[i].position);
+        assert_eq!(c.y > root.y, moved);
+        if !moved {
+            let l = d.drawing_style.bond_length_world;
+            for bond in &d.bonds {
+                let length = d
+                    .atom(bond.a)
+                    .unwrap()
+                    .position
+                    .distance(d.atom(bond.b).unwrap().position);
+                assert!((length - l).abs() < 0.001, "bond {bond:?}: {length} vs {l}");
+            }
+        }
+    }
 }

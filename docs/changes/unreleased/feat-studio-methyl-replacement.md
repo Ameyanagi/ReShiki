@@ -10,3 +10,5 @@ issues: []
   [Previous control](images/studio-methyl-replacement/before.png) · [Replace CH₃](images/studio-methyl-replacement/ready.png) · [Edited model](images/studio-methyl-replacement/attached.png)
 
   [Adjacent phenyl groups before adjustment](images/studio-methyl-replacement/phenyl-first.png) · [After rotation](images/studio-methyl-replacement/phenyl.png) · [Adjacent CF₃ groups before adjustment](images/studio-methyl-replacement/cf3-first.png) · [After spacing](images/studio-methyl-replacement/cf3.png)
+
+  [Sending again after reopening, before](images/studio-methyl-replacement/resend-before.png) · [With the original ring preserved](images/studio-methyl-replacement/resend-after.png)

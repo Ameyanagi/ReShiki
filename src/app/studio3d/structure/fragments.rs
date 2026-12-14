@@ -315,6 +315,33 @@ impl Structure {
         self.remaining_valence(idx)
     }
 
+    /// The scaffold bond and atoms of an ordinary terminal CH₃ at `idx`, carbon
+    /// first. Labeled, charged or frozen sites and protected hydrogens do not count.
+    pub(super) fn terminal_methyl(&self, idx: usize) -> Option<(BondedNeighbor, [usize; 4])> {
+        let carbon = self.atoms.get(idx)?;
+        if carbon.element != "C" || carbon.charge != 0 || carbon.isotope.is_some() || carbon.frozen
+        {
+            return None;
+        }
+        let [h1, h2, h3] =
+            <[usize; 3]>::try_from(self.removable_hydrogens(idx).collect::<Vec<_>>()).ok()?;
+        let mut others = self
+            .bonded_neighbors(idx)
+            .into_iter()
+            .filter(|nb| ![h1, h2, h3].contains(&nb.index));
+        let scaffold = others.next()?;
+        let removed = [idx, h1, h2, h3];
+        (scaffold.order == 1
+            && others.next().is_none()
+            && scaffold.index != idx
+            && self.atoms.get(scaffold.index)?.element != "H"
+            && !self
+                .constraints
+                .iter()
+                .any(|c| c.atoms.iter().any(|i| removed.contains(i))))
+        .then_some((scaffold, removed))
+    }
+
     /// GaussView-style **Add Valence** (`+H`): adds one hydrogen atom bonded to `idx`
     /// along the optimal open-valence direction, rejecting already-saturated main-group sites.
     pub(in super::super) fn add_single_valence_h(&mut self, idx: usize) -> Result<usize, String> {
@@ -352,33 +379,6 @@ impl Structure {
                     && self.bonded_neighbors(nb.index).len() == 1)
                     .then_some(nb.index)
             })
-    }
-
-    /// The scaffold bond and atoms of an ordinary terminal CH₃ at `idx`, carbon
-    /// first. Labeled, charged or frozen sites and protected hydrogens do not count.
-    fn terminal_methyl(&self, idx: usize) -> Option<(BondedNeighbor, [usize; 4])> {
-        let carbon = self.atoms.get(idx)?;
-        if carbon.element != "C" || carbon.charge != 0 || carbon.isotope.is_some() || carbon.frozen
-        {
-            return None;
-        }
-        let [h1, h2, h3] =
-            <[usize; 3]>::try_from(self.removable_hydrogens(idx).collect::<Vec<_>>()).ok()?;
-        let mut others = self
-            .bonded_neighbors(idx)
-            .into_iter()
-            .filter(|nb| ![h1, h2, h3].contains(&nb.index));
-        let scaffold = others.next()?;
-        let removed = [idx, h1, h2, h3];
-        (scaffold.order == 1
-            && others.next().is_none()
-            && scaffold.index != idx
-            && self.atoms.get(scaffold.index)?.element != "H"
-            && !self
-                .constraints
-                .iter()
-                .any(|c| c.atoms.iter().any(|i| removed.contains(i))))
-        .then_some((scaffold, removed))
     }
 
     /// Atoms that `kind` deletes when it replaces the ordinary terminal methyl

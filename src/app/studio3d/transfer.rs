@@ -25,18 +25,34 @@ pub(super) struct LinkedModel {
     hydrogen_parents: Vec<u64>,
     chemistry: String,
     positions: Vec<[f32; 3]>,
+    drawing: HashMap<u64, layout::Site>,
     cell: Option<models3d::Cell>,
 }
 
 impl LinkedModel {
     fn capture(doc: &Document, index: usize) -> Option<Self> {
         let model = doc.models.get(index)?;
+        let sources = model.frame_sources();
+        let positions = model.frame_positions();
+        let drawing = if model.cell.is_none() {
+            layout::drawing_sites(
+                doc,
+                sources
+                    .iter()
+                    .zip(&positions)
+                    .filter_map(|(&id, &p)| Some((id?, p))),
+                model.drawn.as_ref(),
+            )
+        } else {
+            HashMap::new()
+        };
         Some(Self {
             index: Some(index),
-            sources: model.frame_sources(),
+            sources,
+            drawing,
             hydrogen_parents: model.hydrogens.iter().map(|h| h.parent).collect(),
             chemistry: model.source_chemistry(doc),
-            positions: model.frame_positions(),
+            positions,
             cell: model.cell.clone(),
         })
     }
@@ -232,6 +248,14 @@ impl App {
             let link = LinkedModel {
                 index: None,
                 sources: ids.iter().copied().map(Some).collect(),
+                drawing: layout::drawing_sites(
+                    doc,
+                    structure
+                        .atoms
+                        .iter()
+                        .filter_map(|a| Some((a.source?, a.xyz.map(|v| v as f32)))),
+                    None,
+                ),
                 chemistry: models3d::generated_fingerprint(doc, &ids),
                 positions: Vec::new(),
                 hydrogen_parents: Vec::new(),
@@ -721,12 +745,59 @@ impl App {
         let style = &self.tab.doc.drawing_style;
         let base_scale = style.molecular_units_per_angstrom();
         let mut scale_2d = base_scale;
+        // A reopened source has a different epoch. Keep its last known
+        // scaffold on the new page, but never reuse its document IDs. If
+        // the geometry itself changed, project it normally (e.g. E/Z edits).
+        let detached = origin.as_ref().and_then(|origin| {
+            use super::structure::{dot3, len3};
+            let link = origin.model.as_ref()?;
+            if target_index.is_some() || is_periodic || link.drawing.is_empty() {
+                return None;
+            }
+            let mut graph = None;
+            for (i, atom) in structure.atoms.iter().enumerate() {
+                let Some(id) = atom.source else {
+                    continue;
+                };
+                let site = link.drawing.get(&id)?;
+                if site.xyz == atom.xyz.map(|v| v as f32) {
+                    continue;
+                }
+                // A replacement root can shift along its single bond to
+                // the scaffold. A change of direction requires a new pose.
+                if !bonds_changed {
+                    return None;
+                }
+                let neighbors = graph.get_or_insert_with(|| structure.adjacency());
+                let mut kept = neighbors
+                    .get(i)?
+                    .iter()
+                    .filter_map(|&j| structure.atoms.get(j))
+                    .filter(|a| a.source.is_some());
+                let parent = kept.next()?;
+                let start = link.drawing.get(&parent.source?)?;
+                let old = sub3(site.xyz.map(f64::from), start.xyz.map(f64::from));
+                let new = sub3(atom.xyz, parent.xyz);
+                if kept.next().is_some() || dot3(old, new) <= (1. - 1e-8) * len3(old) * len3(new) {
+                    return None;
+                }
+            }
+            Some(&link.drawing)
+        });
+        let length = style.bond_length_world;
         // Keep planar drawings face-on. When the XY view superimposes sites,
         // try the Studio, principal-axis and tilted views. Only the
         // drawing positions change, never the physical conformer or camera.
         let mut projection = camera;
         projection.rotation = [1., 0., 0., 0.];
-        if !is_periodic {
+        // Reusing every drawn site needs no pairwise projection search.
+        let needs_projection = (existing.is_empty() && detached.is_none())
+            || structure
+                .atoms
+                .iter()
+                .zip(&implicit_parents)
+                .any(|(a, parent)| a.source.is_none() && parent.is_none());
+        if !is_periodic && needs_projection {
             let sites = structure
                 .atoms
                 .iter()
@@ -784,8 +855,12 @@ impl App {
             if parent.is_some() {
                 continue;
             }
-            let [x, y, _] = projection.rotate_vec(sub3(atom.xyz, center));
-            let p2d = insert_origin.offset(x as f32 * scale_2d, -y as f32 * scale_2d);
+            let p2d = if let Some(site) = detached.and_then(|sites| sites.get(&atom.source?)) {
+                insert_origin.offset(site.offset.x * length, site.offset.y * length)
+            } else {
+                let [x, y, _] = projection.rotate_vec(sub3(atom.xyz, center));
+                insert_origin.offset(x as f32 * scale_2d, -y as f32 * scale_2d)
+            };
             let id = atom
                 .source
                 .filter(|id| existing.contains(id))
@@ -852,6 +927,11 @@ impl App {
                     .delete(&removed.iter().copied().collect::<Vec<_>>());
                 fixed_h.retain(|id, _| !removed.contains(id));
             }
+        }
+        sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
+            existing.contains(&id)
+        });
+        if !existing.is_empty() || detached.is_some() {
             let positions = attached_positions(&self.tab.doc, None);
             for atom in &mut self.tab.doc.atoms {
                 if let Some(&position) = positions.get(&atom.id) {
@@ -859,9 +939,6 @@ impl App {
                 }
             }
         }
-        sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
-            existing.contains(&id)
-        });
         for bond in direct.iter() {
             let (parent, h) = match (id(bond.a), id(bond.b)) {
                 (Some(_), Some(_)) => continue,

@@ -6,6 +6,49 @@ use reshiki::document::{Bond, Document, Point};
 use reshiki::models3d::Drawn;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Site {
+    pub offset: Point,
+    pub xyz: [f32; 3],
+}
+
+/// Carry the editable layout across a detached send, even if the model
+/// currently shows a flattened projection. Offsets use the source page's
+/// bond length so a destination with a different style keeps its proportions.
+pub(super) fn drawing_sites(
+    doc: &Document,
+    sites: impl Iterator<Item = (u64, [f32; 3])>,
+    saved: Option<&Drawn>,
+) -> HashMap<u64, Site> {
+    let positions: HashMap<_, _> = sites.collect();
+    let mut drawing = HashMap::with_capacity(positions.len());
+    let mut lo = Point::new(f32::MAX, f32::MAX);
+    let mut hi = Point::new(f32::MIN, f32::MIN);
+    let mut capture = |id, p: Point| {
+        if let Some(&xyz) = positions.get(&id) {
+            lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+            hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+            drawing.insert(id, Site { offset: p, xyz });
+        }
+    };
+    if let Some(drawing) = saved {
+        for &(id, p, ..) in &drawing.atoms {
+            capture(id, p);
+        }
+    } else {
+        for a in &doc.atoms {
+            capture(a.id, a.position);
+        }
+    }
+    let length = doc.drawing_style.bond_length_world;
+    for site in drawing.values_mut() {
+        let center = lo.lerp(hi, 0.5);
+        let p = site.offset;
+        site.offset = Point::new((p.x - center.x) / length, (p.y - center.y) / length);
+    }
+    drawing
+}
+
 /// Plan against one 2D layout at a time. A saved drawing can face in the
 /// opposite direction from the current projection. Unplaced atoms must not
 /// influence the choice of a free direction, even on a subsequent Redo.
@@ -72,15 +115,11 @@ pub(super) fn attached_positions(
         if fixed.contains(&first) || id(first).is_none() {
             continue;
         }
-        let Some(start) = parent
-            .source
-            .and_then(|id| paper.atom(id))
-            .map(|a| a.position)
-        else {
+        let Some(start) = id(anchor).and_then(|id| paper.atom(id)).map(|a| a.position) else {
             continue;
         };
         let scaffold = neighbors(anchor)
-            .filter_map(|i| paper.atom(structure.atoms.get(i)?.source?))
+            .filter_map(|i| paper.atom(id(i)?))
             .map(|a| a.position)
             .collect::<Vec<_>>();
         let branches = neighbors(anchor)
@@ -166,7 +205,7 @@ pub(super) fn attached_positions(
                 let to = reshiki::editing::bond_extension_at_length(
                     &paper,
                     start,
-                    parent.source,
+                    id(anchor),
                     bond.order,
                     length,
                 );
