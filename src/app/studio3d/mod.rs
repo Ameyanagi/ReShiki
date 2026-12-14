@@ -1315,6 +1315,19 @@ impl App {
                     self.tab.forget_unsaved();
                     return Task::none();
                 };
+                // History can precede the release in the same input batch.
+                // Finish at key-down and ignore later motion until a new press.
+                match other {
+                    Action::Undo | Action::Redo if studio.dragging_snapshot.is_some() => {
+                        studio.handle_viewport_event(ViewportEvent::EndAtomDrag);
+                    }
+                    Action::Viewport(ViewportEvent::DragAtom { .. })
+                        if studio.dragging_snapshot.is_none() =>
+                    {
+                        return Task::none();
+                    }
+                    _ => {}
+                }
                 let before = studio.state_id;
                 // A slider has already committed its edit by the time the drag ends.
                 let released = matches!(other, Action::EndSliderDrag);

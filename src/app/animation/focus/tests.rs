@@ -190,8 +190,8 @@ async fn a_captured_text_field_press_clears_the_scrolled_timeline() {
             .width(200)
             .on_input(|_| Message::Escape),
     ];
-    let (app, _) = crate::app::App::new();
-    let mut root = crate::app::file_shortcuts::wrap(&app, content.into(), None, None, false);
+    let mut root =
+        crate::app::file_shortcuts::wrap(content.into(), None, None, false, false, false, false);
     let mut tree = Tree::new(root.as_widget());
     let node = root.as_widget_mut().layout(
         &mut tree,

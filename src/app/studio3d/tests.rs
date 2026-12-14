@@ -259,6 +259,40 @@ fn save_undo_then_different_edit_remains_dirty() {
 }
 
 #[test]
+fn undo_during_an_atom_move_keeps_the_position_at_key_down_for_redo() {
+    use super::{Action, ViewportEvent};
+    use crate::app::{App, Message};
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    let _ = app.studio3d_action(Action::NudgeSelected([0.2, 0., 0.]));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let before = studio.structure.clone();
+    studio.dragging_snapshot = Some(studio.snapshot());
+    let movement = |x| {
+        Message::Studio3d(Action::Viewport(ViewportEvent::DragAtom {
+            index: 0,
+            delta_world: [x, 0., 0.],
+        }))
+    };
+    let _ = app.update(movement(0.4));
+    let held = app.tab.studio3d.as_ref().unwrap().structure.clone();
+    assert_ne!(held, before);
+    let _ = app.update(Message::Undo);
+    let _ = app.update(movement(0.7));
+    let _ = app.update(Message::Studio3d(Action::Viewport(
+        ViewportEvent::EndAtomDrag,
+    )));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.structure, before);
+    assert!(studio.can_undo() && studio.can_redo());
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, held);
+}
+
+#[test]
 fn slider_drags_group_into_one_undo_step_and_track_saved_fields() {
     let mut studio = Studio::new(
         None,

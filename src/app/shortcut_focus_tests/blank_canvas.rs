@@ -457,3 +457,99 @@ async fn history_precedes_a_batched_mouse_or_touch_bond_release() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "Opt-in drawing and Studio shortcuts delivered in one retained UI update"]
+async fn history_and_tab_shortcuts_preserve_key_order() {
+    use crate::app::{studio3d::Action as Studio, tabs};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use reshiki::document::Point;
+
+    let mut ui = Ui::new().await;
+    for from_studio in [false, true] {
+        for switch_first in [false, true] {
+            let (mut app, _) = App::new();
+            app.tab.busy = false;
+            app.inspector_open = false;
+            let drawing = app.tab.id;
+            let before = app.tab.doc.clone();
+            let atom = app.tab.doc.add_atom("Ne", Point::default());
+            app.changed(before);
+            app.set_selection(vec![atom]);
+            let _ = app.update(Message::Studio3d(Studio::OpenLinkedFromSelection));
+            let studio = app.tab.id;
+            for action in [
+                Studio::SelectAtomFromList(0),
+                Studio::SetAtomCoord(0, "2.5".into()),
+                Studio::ApplyAtomCoords,
+            ] {
+                let _ = app.update(Message::Studio3d(action));
+            }
+            let (source, dest, switch) = if from_studio {
+                (
+                    studio,
+                    drawing,
+                    press(
+                        Key::Character("1".into()),
+                        Code::Digit1,
+                        Modifiers::COMMAND,
+                        None,
+                    ),
+                )
+            } else {
+                (
+                    drawing,
+                    studio,
+                    press(
+                        Key::Character("2".into()),
+                        Code::Digit2,
+                        Modifiers::COMMAND,
+                        None,
+                    ),
+                )
+            };
+            let mut cache = Cache::new();
+            for redo in [false, true] {
+                let _ = app.update(Message::Tabs(tabs::Action::Select(source)));
+                let mods = if redo {
+                    Modifiers::COMMAND | Modifiers::SHIFT
+                } else {
+                    Modifiers::COMMAND
+                };
+                let history = press(Key::Character("z".into()), Code::KeyZ, mods, None);
+                let mut events = [history, switch.clone()];
+                if switch_first {
+                    events.reverse();
+                }
+                let mut retained =
+                    UserInterface::build(app.view(), ui.viewport.size(), cache, &mut ui.renderer);
+                let mut messages = Vec::new();
+                let (_, statuses) = retained.update(
+                    &events,
+                    mouse::Cursor::Unavailable,
+                    &mut ui.renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut messages,
+                );
+                cache = retained.into_cache();
+                // Ignored keys reach the subscription after the whole widget batch.
+                assert_eq!(statuses, [iced::event::Status::Captured; 2]);
+                apply(&mut app, messages);
+                assert_eq!(app.tab.id, dest);
+                let edited_studio = from_studio != switch_first;
+                let paper = app.strip().find(|t| t.id == drawing).unwrap();
+                let model = app
+                    .strip()
+                    .find(|t| t.id == studio)
+                    .unwrap()
+                    .studio3d
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(paper.doc.atoms.len(), usize::from(redo || edited_studio));
+                assert_eq!(paper.history.can_redo(), !redo && !edited_studio);
+                assert_eq!(model.can_undo(), redo || !edited_studio);
+                assert_eq!(model.can_redo(), !redo && edited_studio);
+            }
+        }
+    }
+}
