@@ -26,8 +26,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use structure::{
     AdsorbateKind, AdsorbateSite, CoordMoveMode, ElementGeometry, ElementPlacement,
-    FragmentCategory, FragmentKind, Lattice, Preset, SmartSelectKind, SolventKind, Structure, add3,
+    FragmentCategory, Lattice, SmartSelectKind, SolventKind, Structure, add3,
 };
+pub(super) use structure::{FragmentKind, Preset};
 use viewport::{Camera3d, LabelMode, RenderStyle, Tool, ViewportEvent};
 
 const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
@@ -636,6 +637,14 @@ impl Studio {
             state_id: self.state_id,
             geometry_state_id: self.geometry_state_id,
         }
+    }
+
+    pub(super) fn accessibility_context(&self) -> (u64, Vec<usize>, FragmentKind) {
+        (
+            self.geometry_state_id,
+            self.selection.clone(),
+            self.active_fragment,
+        )
     }
 
     fn restore_snapshot(&mut self, snap: StudioSnapshot) {
