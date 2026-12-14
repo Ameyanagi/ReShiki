@@ -296,6 +296,11 @@ Clicking a single H instead keeps the carbon and replaces only that H.
 Studio leaves a methyl group in place if it includes a frozen, constrained,
 charged or isotope-labeled atom, or if any of its H atoms were drawn in 2D.
 
+In close quarters, Studio tries rotating the incoming group about the
+attachment bond to ease crowding. The preview shows the placement you
+will get. Check the geometry before calculation, especially for adjacent
+rings. Relaxation remains a separate step.
+
 For example, select the terminal carbon of toluene in a drawing and use
 **Edit in 3D**. Choose **−CF₃**, then **Replace CH₃** and **Update 2D model**.
 The ring stays in place. To reverse the change in Studio, use **Undo** there

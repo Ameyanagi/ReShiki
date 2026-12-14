@@ -488,7 +488,8 @@ fn methyl_replacement_skips_protected_bridging_and_non_substituent_sites() {
     assert_eq!(ordinary.methyl_replacement(1, hydroxyl), None);
     assert_eq!(ordinary.methyl_replacement(2, hydroxyl), None);
 
-    let edits: [(&str, fn(&mut Structure)); 8] = [
+    type EditSite = fn(&mut Structure);
+    let edits: [(&str, EditSite); 8] = [
         ("frozen carbon", |s| s.atoms[0].frozen = true),
         ("13C", |s| s.atoms[0].isotope = Some(13)),
         ("charged carbon", |s| s.atoms[0].charge = -1),

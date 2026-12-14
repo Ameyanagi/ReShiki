@@ -1096,6 +1096,64 @@ impl Structure {
             bonds.push((0, atoms.len(), 1));
             atoms.push(("H", [-h_len, 0., 0.]));
         }
+        // A free rotation about the old C–scaffold bond can move a new
+        // ring out of its neighbor. Keep the template orientation when it
+        // already fits. The clearance is a fraction of the van der Waals
+        // radius sum. Relaxation remains a separate operation.
+        if removed.len() == 4 {
+            const CLEARANCE: f64 = 0.65;
+            let image = reshiki::materials3d::minimum_image_search(self.cell.map(|c| c.vectors));
+            let moving = atoms
+                .iter()
+                .filter(|(_, p)| p[1] != 0. || p[2] != 0.)
+                .map(|(sym, p)| (*p, f64::from(element_info(sym).2)))
+                .collect::<Vec<_>>();
+            let reach = moving
+                .iter()
+                .map(|(p, r)| len3(*p) + CLEARANCE * r)
+                .fold(0., f64::max);
+            let nearby = self
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, atom)| {
+                    if Some(i) == parent_idx || removed.contains(&i) {
+                        return None;
+                    }
+                    let radius = f64::from(element_info(&atom.element).2);
+                    let d = image(sub3(atom.xyz, base_pos));
+                    (len3(d) <= reach + CLEARANCE * radius).then_some((atom.xyz, radius))
+                })
+                .collect::<Vec<_>>();
+            let rotate =
+                |[x, y, z]: [f64; 3], (s, c): (f64, f64)| [x, c * y - s * z, s * y + c * z];
+            let mut best = 0.;
+            let mut turn = (0., 1.);
+            'angles: for step in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6] {
+                let angle = (f64::from(step) * std::f64::consts::FRAC_PI_6).sin_cos();
+                let mut score = CLEARANCE * CLEARANCE;
+                for &(p, r) in &moving {
+                    let xyz = to_world(rotate(p, angle));
+                    for &(q, rq) in &nearby {
+                        let d = image(sub3(xyz, q));
+                        score = score.min(dot3(d, d) / (r + rq).powi(2));
+                        if score <= best {
+                            continue 'angles;
+                        }
+                    }
+                }
+                best = score;
+                turn = angle;
+                if score >= CLEARANCE * CLEARANCE {
+                    break;
+                }
+            }
+            if turn != (0., 1.) {
+                for (_, p) in &mut atoms {
+                    *p = rotate(*p, turn);
+                }
+            }
+        }
         for (_, pos) in &mut atoms {
             *pos = to_world(*pos);
         }
