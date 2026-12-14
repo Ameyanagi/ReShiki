@@ -693,7 +693,9 @@ async fn turning_one_model_keeps_stationary_pixels_and_only_rasterizes_the_turn(
         let pixels =
             Headless::screenshot(&mut renderer, Size::new(2048, 640), 2., iced::Color::WHITE);
         let left: Vec<_> = pixels
-            .chunks_exact(2048 * 4)
+            .as_chunks::<{ 2048 * 4 }>()
+            .0
+            .iter()
             .flat_map(|row| row[..1024 * 4].iter().copied())
             .collect();
         (left, pixels, TILE_RENDERS.get())
