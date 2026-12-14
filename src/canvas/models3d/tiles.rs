@@ -140,7 +140,7 @@ impl ModelImage {
         scale: f32,
         theme: reshiki::canvas_theme::CanvasTheme,
     ) -> Option<()> {
-        use resvg::tiny_skia::{BlendMode, IntRect, Pixmap, PixmapPaint, Transform};
+        use resvg::tiny_skia::{IntRect, Pixmap, Transform};
         let zoom = Transform::from_scale(scale, scale);
         let mut run = self.run.as_ref();
         if self.studio {
@@ -177,17 +177,12 @@ impl ModelImage {
                             zoom.post_translate(-x as f32, -y as f32),
                             &mut mask.as_mut(),
                         );
-                        let paint = PixmapPaint {
-                            blend_mode: BlendMode::DestinationOut,
-                            ..PixmapPaint::default()
-                        };
-                        pixels.draw_pixmap(
-                            x,
-                            y,
+                        raster::composite(
+                            &mut pixels.as_mut(),
+                            x as usize,
+                            y as usize,
                             mask.as_ref(),
-                            &paint,
-                            Transform::identity(),
-                            None,
+                            raster::Blend::DestinationOut,
                         );
                     }
                     run = letters;

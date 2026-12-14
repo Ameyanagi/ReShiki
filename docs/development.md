@@ -223,7 +223,7 @@ The other naming tests do start helper processes; run them as CI does, with `RES
 
 ## Opt-in renderer tests
 
-Tests that need a real renderer or a baseline folder are marked `#[ignore]`. Run them with `-- --ignored`, or with `-- --include-ignored` to run the ordinary tests too. Add `--test-threads=1` for renderer pixel tests. On macOS the only headless renderer is WGPU on Metal; Tiny Skia is built only on Windows.
+Tests that need a real renderer or a baseline folder are marked `#[ignore]`. Run them with `-- --ignored`, or with `-- --include-ignored` to run the ordinary tests too. Add `--test-threads=1` for renderer pixel tests. Headless desktop tests can use WGPU or Tiny Skia on macOS, Linux and Windows. The macOS app uses WGPU on Metal. Windows also ships the Tiny Skia fallback.
 
 | Variable                | Used by                                                                          | Meaning                                                                                                                                                                                                                                                |
 | ----------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -232,7 +232,8 @@ Tests that need a real renderer or a baseline folder are marked `#[ignore]`. Run
 | `RESHIKI_UI_QA_SCALE`   | `manual_ui_layout_snapshots`, `manual_settings_snapshots`                        | Pixel density of the snapshots, such as `2` for 2× images. Without it, they are 1×.                                                                                                                                                                    |
 | `RESHIKI_VIEW_PARITY`   | `manual_views_match_captured_baseline`, `manual_entries_match_captured_baseline` | Baseline folder for view and right-click menu parity. `RESHIKI_VIEW_PARITY_CAPTURE=1` writes the baseline; otherwise the test compares. `RESHIKI_VIEW_PARITY_ONLY` limits a capture to a case-name prefix during development; compare mode refuses it. |
 | `RESHIKI_CANVAS_PIXELS` | Canvas, paper-layer, text-placement and icon pixel baselines                     | Baseline folder. `RESHIKI_CANVAS_CAPTURE_BASELINE=1` writes the baseline; otherwise the test compares.                                                                                                                                                 |
-| `RESHIKI_PERF_RENDERER` | Pixel, view-parity and canvas performance tests                                  | Headless backend: `wgpu`, or `tiny-skia` on Windows. Without it, the default backend runs.                                                                                                                                                             |
+| `RESHIKI_PERF_RENDERER` | Pixel, view-parity and canvas performance tests                                  | Choose `wgpu` or `tiny-skia` for headless tests. Omit the variable to use the default for that test.                                                                                                                                                   |
+| `RESHIKI_PERF_READBACK` | `manual_studio_motion`                                                           | Set to `1` to include drawing the frame offscreen and reading its pixels.                                                                                                                                                                              |
 | `RESHIKI_MODEL_PARITY`  | `reshiki-model` captured-baseline tests                                          | Baseline folder for model output. `RESHIKI_MODEL_CAPTURE_BASELINE=1` writes it.                                                                                                                                                                        |
 
 Capture a baseline on the parent commit, then compare on your change:
@@ -256,6 +257,25 @@ cargo nextest run --locked --no-default-features --lib --bin reshiki --profile c
 Start a test's name with `manual_` when it is a tool and not a check: a benchmark or profile, a baseline comparison, or a capture that needs its own folder or variables. Nothing in CI runs a `manual_` test, so keep its assertions few.
 
 End a test's name with `_child` when another test starts it in a new process and sets its environment, as `define_group_child` is started. CI runs it only through that parent test.
+
+### Measuring 3D Studio motion
+
+Run the release benchmark with a fixed backend. Keep other CPU and GPU work
+idle when comparing revisions.
+
+```sh
+RESHIKI_PERF_RENDERER=wgpu cargo test --release --locked --bin reshiki -- \
+  app::studio3d::viewport::performance::manual_studio_motion --ignored --exact --nocapture --test-threads=1
+```
+
+The benchmark pans and rotates caffeine, rotates a platinum slab and its
+3 × 3 repeat with and without element labels, and rotates a 4 × 4 × 4
+silicon crystal. It sends five warm-up moves and measures 60 moves per case
+at 960 × 700. Each CSV row reports the median, 95th percentile and mean
+in milliseconds from the mouse move through Studio's update and canvas
+geometry preparation. With `RESHIKI_PERF_READBACK=1`, timing also includes
+the offscreen draw and pixel copy. Both measurements exclude mouse delivery,
+window presentation and display refresh.
 
 ## Optional RDKit reference tests
 

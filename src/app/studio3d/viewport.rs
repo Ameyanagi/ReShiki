@@ -1527,6 +1527,9 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
 }
 
 #[cfg(test)]
+mod performance;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::studio3d::{Studio, structure::Preset, view};
