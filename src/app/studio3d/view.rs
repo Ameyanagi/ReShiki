@@ -7,6 +7,8 @@ mod build;
 mod cache;
 mod cell;
 mod compute;
+#[cfg(test)]
+mod hud_tests;
 mod input;
 
 use super::icons::{StudioGlyph, StudioIcon};
@@ -24,8 +26,8 @@ pub(super) use cache::ViewCache;
 use cell::cell_page;
 use compute::compute_page;
 use iced::widget::{
-    Space, button, canvas, column, container, mouse_area, row, scrollable, sensor, stack, text,
-    text_input, tooltip,
+    Space, button, canvas, column, container, mouse_area, responsive, row, scrollable, sensor,
+    stack, text, text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector};
 use input::input_page;
@@ -422,6 +424,23 @@ fn viewport_area(
         .on_show(Action::ViewportSize)
         .on_resize(Action::ViewportSize);
 
+    let mut layers = stack![tracked_vp, viewport_controls(studio)]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    if let Some(menu) = studio.context_menu {
+        layers = layers.push(context_menu_overlay(studio, menu));
+    }
+
+    layers.into()
+}
+
+// Lay out against the canvas's actual allocation, even before a resize notification.
+fn viewport_controls(studio: &Studio) -> Element<'_, Action> {
+    responsive(move |size| viewport_hud(studio, size.width)).into()
+}
+
+fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
     // Top-left structure summary badge with Unicode formula and compact periodic metadata.
     let analysis = studio.analysis();
     let n_atoms = studio.structure.atoms.len();
@@ -444,7 +463,7 @@ fn viewport_area(
         }
     } else {
         if let Some(sg) = &studio.structure.space_group {
-            // Keep compact Hermann-Mauguin symbol (e.g. "Pm3̄m" or "(111) slab") so HUD never overflows.
+            // Keep the compact Hermann-Mauguin symbol or slab name.
             let short_sg = sg.split(" (").next().unwrap_or(sg);
             subtitle_parts.push(short_sg.to_owned());
         }
@@ -458,16 +477,23 @@ fn viewport_area(
 
     let mut hud_left_row = if n_atoms == 0 {
         row![
-            text(studio.title_name()).size(12).font(semibold()),
+            text(studio.title_name())
+                .size(12)
+                .font(semibold())
+                .wrapping(text::Wrapping::WordOrGlyph),
             text("· Empty").size(11.5).style(muted_text),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
     } else {
         row![
-            text(analysis.formula.clone()).size(12.5).font(semibold()),
+            text(analysis.formula.clone())
+                .size(12.5)
+                .font(semibold())
+                .wrapping(text::Wrapping::WordOrGlyph),
             text(format!("· {}", subtitle_parts.join(" · ")))
                 .size(11.5)
+                .wrapping(text::Wrapping::WordOrGlyph)
                 .style(muted_text),
         ]
         .spacing(6)
@@ -491,14 +517,17 @@ fn viewport_area(
                 ..Default::default()
             }
         });
-        hud_left_row = hud_left_row
-            .push(text("·").size(11.5).style(muted_text))
-            .push(frozen_swatch)
-            .push(
+        hud_left_row = hud_left_row.push(
+            row![
+                text("·").size(11.5).style(muted_text),
+                frozen_swatch,
                 text(format!("{frozen_n} frozen"))
                     .size(11.5)
                     .style(muted_text),
-            );
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
     }
 
     if matches!(studio.tool, Tool::Select | Tool::BoxSelect | Tool::Lasso) {
@@ -563,7 +592,9 @@ fn viewport_area(
         );
     }
 
-    let hud_left = container(hud_left_row).padding([5, 9]).style(hud_card);
+    let hud_left = container(hud_left_row.wrap())
+        .padding([5, 9])
+        .style(hud_card);
 
     // Top-right display bar: segmented style track and ReShiki-native look/label toggles.
     let style_track = container(
@@ -629,7 +660,21 @@ fn viewport_area(
         ));
     }
 
-    let hud_right = container(hud_right_row).padding([3, 5]).style(hud_card);
+    let hud_right = container(hud_right_row.wrap())
+        .padding([3, 5])
+        .style(hud_card);
+
+    // Reserve the display controls' natural width first. Below that plus a
+    // typical summary and tool selector, give each card a full line.
+    let top: Element<'_, Action> = if width < 760. {
+        column![hud_left, container(hud_right).align_right(Length::Fill)]
+            .spacing(6)
+            .into()
+    } else {
+        row![container(hud_left).align_left(Length::Fill), hud_right]
+            .spacing(8)
+            .into()
+    };
 
     // Bottom-right axis view and projection controls.
     let view_dirs: &[(&str, ViewDirection)] = if studio.structure.cell.is_some() {
@@ -679,13 +724,11 @@ fn viewport_area(
     .padding([4, 6])
     .style(hud_card);
 
-    let mut overlay_col = column![
-        row![hud_left, Space::new().width(Length::Fill), hud_right].align_y(Alignment::Start),
-    ]
-    .spacing(8)
-    .padding(12)
-    .width(Length::Fill)
-    .height(Length::Fill);
+    let mut overlay_col = column![top]
+        .spacing(8)
+        .padding(12)
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     if studio.periodic_picker_open {
         overlay_col = overlay_col.push(periodic_table_popover(studio));
@@ -695,15 +738,7 @@ fn viewport_area(
         .push(Space::new().height(Length::Fill))
         .push(row![Space::new().width(Length::Fill), cam_bar].align_y(Alignment::End));
 
-    let mut layers = stack![tracked_vp, overlay_col]
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    if let Some(menu) = studio.context_menu {
-        layers = layers.push(context_menu_overlay(studio, menu));
-    }
-
-    layers.into()
+    overlay_col.into()
 }
 
 fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Element<'_, Action> {
