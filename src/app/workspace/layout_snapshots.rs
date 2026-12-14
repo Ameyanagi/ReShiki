@@ -1270,12 +1270,13 @@ async fn command_keys_never_type_into_fields_and_enter_leaves_them() {
             (undo.clone(), mouse::Cursor::Unavailable),
         ],
     );
-    assert!(messages.is_empty(), "{messages:?}");
+    assert_eq!(messages, ["Undo"], "⌘Z reaches the drawing's Undo");
     assert_eq!(
         status,
-        iced::event::Status::Ignored,
-        "⌘Z reaches the drawing's Undo"
+        iced::event::Status::Captured,
+        "⌘Z queues Undo in key order once no field is focused"
     );
+    assert_eq!(app.tab.doc, before, "⌘Z restores the drawing");
 
     // The color popover's Color field, in an overlay.
     let (mut app, _) = App::new();
