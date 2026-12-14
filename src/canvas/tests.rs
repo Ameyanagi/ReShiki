@@ -2946,6 +2946,55 @@ fn bond_picks_are_distinct_from_two_atoms_selected_with_shift_or_a_region() {
 }
 
 #[test]
+fn a_bond_click_inside_a_multi_molecule_selection_designates_the_key_not_a_bond_pick() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-63., 0.));
+    let b = doc.add_atom("C", World::new(-21., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    let c = doc.add_atom("C", World::new(21., 0.));
+    let d = doc.add_atom("C", World::new(63., 0.));
+    doc.add_bond(c, d, 1, "plain");
+    // All four atoms are selected: the bond at screen x 158 is a piece of the
+    // 2+ selection, so the click designates instead of picking the bond.
+    let selected = [a, b, c, d];
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &selected,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::DesignateKeyObject(ids) if ids.len() == 2 && ids.contains(&a) && ids.contains(&b)
+    ));
+    // The other molecule's bond designates the same way.
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(242., 150.), Point::new(242., 150.)),
+        Edit::DesignateKeyObject(ids) if ids.len() == 2 && ids.contains(&c) && ids.contains(&d)
+    ));
+
+    // Bond-pick still works when not designating: no selection at all, and a
+    // selection the clicked bond covers completely.
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::SelectBond(x, y, _) if (x, y) == (a, b) || (x, y) == (b, a)
+    ));
+    let pair = [a, b];
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &pair,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::SelectBond(x, y, _) if (x, y) == (a, b) || (x, y) == (b, a)
+    ));
+}
+
+#[test]
 fn dragging_blank_space_in_the_selection_box_moves_an_open_chain() {
     use iced::keyboard::Modifiers;
 

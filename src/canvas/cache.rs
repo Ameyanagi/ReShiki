@@ -26,6 +26,8 @@ pub(super) struct SceneCache {
     ids: Vec<u64>,
     /// The key-object ids the cached [`SceneCache::markers`] were built with.
     markers_key: Vec<u64>,
+    /// The key-object ids the cached [`SceneCache::object_outlines`] were built with.
+    object_outlines_key: Vec<u64>,
     selection: Option<Option<SelectionBox>>,
     markers: Option<Rc<super::markers::Markers>>,
     object_outlines: Option<Rc<super::markers::Markers>>,
@@ -381,10 +383,26 @@ impl SceneCache {
             .clone()
     }
 
-    pub fn object_outlines(&mut self, doc: &Document, ids: &[u64]) -> Rc<super::markers::Markers> {
+    /// The standalone artwork outlines, with the designated key object's own
+    /// artwork skipped. A designation never changes the document, so the
+    /// cached outlines are rebuilt when the key ids differ.
+    pub fn object_outlines(
+        &mut self,
+        doc: &Document,
+        ids: &[u64],
+        key: &[u64],
+    ) -> Rc<super::markers::Markers> {
         self.selected(doc, ids);
+        if self.object_outlines_key != key {
+            self.object_outlines = None;
+            self.object_outlines_key = key.to_vec();
+        }
         self.object_outlines
-            .get_or_insert_with(|| Rc::new(super::markers::Markers::object_outlines(doc, ids)))
+            .get_or_insert_with(|| {
+                Rc::new(super::markers::Markers::object_outlines_with_key(
+                    doc, ids, key,
+                ))
+            })
             .clone()
     }
 

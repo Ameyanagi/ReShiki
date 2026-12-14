@@ -665,20 +665,23 @@ impl MoleculeCanvas<'_> {
                 Edit::Select(reshiki::selection_region::combine(
                     selected, &clicked, true, remove,
                 ))
-            } else if let [a, b] = clicked.as_slice()
-                && selected_bond_at(self.doc, start, self.camera.world_len(PICK_RADIUS_PX))
-                    .is_some_and(|(x, y)| (x == *a && y == *b) || (x == *b && y == *a))
-            {
-                Edit::SelectBond(*a, *b, p)
             } else if !state.modifiers.alt()
                 && selected.len() >= 2
                 && !clicked.is_empty()
                 && clicked.len() < selected.len()
                 && clicked.iter().all(|id| selected.contains(id))
             {
-                // A plain click on a piece of a 2+ selection designates it as
-                // the key object; a drag above already moved the selection.
+                // A plain click on a piece of a 2+ selection designates the
+                // whole object it belongs to as the key object, ahead of the
+                // bond-pick below: a bond inside the selection is a piece of
+                // its molecule, not a fresh selection. A drag above already
+                // moved the selection.
                 Edit::DesignateKeyObject(clicked)
+            } else if let [a, b] = clicked.as_slice()
+                && selected_bond_at(self.doc, start, self.camera.world_len(PICK_RADIUS_PX))
+                    .is_some_and(|(x, y)| (x == *a && y == *b) || (x == *b && y == *a))
+            {
+                Edit::SelectBond(*a, *b, p)
             } else {
                 Edit::Select(clicked)
             }

@@ -42,16 +42,103 @@ impl State {
 
 impl App {
     /// A plain click inside a 2+ selection made the clicked piece the key:
-    /// Align and Distribute reference it. The selection itself stays exactly
-    /// as it was; designation changes no geometry and pushes no undo step.
+    /// Align and Distribute reference it. The clicked piece expands to the
+    /// whole object it belongs to — the connected molecule for atoms and
+    /// bonds, the group for grouped members, the graphic with its linked
+    /// text — so alignment uses that object's full bounding box. The
+    /// selection itself stays exactly as it was; designation changes no
+    /// geometry and pushes no undo step.
     pub(super) fn designate_key_object(&mut self, ids: Vec<u64>) {
         debug_assert!(
             !ids.is_empty()
                 && self.tab.selected.len() >= 2
                 && ids.iter().all(|id| self.tab.selected.contains(id))
         );
+        let ids = whole_object(&self.tab.doc, &ids, &self.tab.selected);
         self.tab.key_object.key = Some(key_object::KeyObject { ids });
         self.status = "Key object set · Align and Distribute use it".into();
+    }
+}
+
+/// The whole object a clicked piece belongs to, kept inside `selected` so the
+/// designation stays active and Align/Distribute can reference it: a drawing
+/// group for grouped members, the graphic with its linked text for graphics,
+/// the connected molecule for atoms and bond ends, with linked names and
+/// labels folded in.
+fn whole_object(doc: &reshiki::document::Document, clicked: &[u64], selected: &[u64]) -> Vec<u64> {
+    let mut candidates: Vec<u64> = Vec::new();
+    // A drawing group is one object: every member joins the key.
+    for id in clicked {
+        if let Some(group) = doc.groups.iter().find(|g| g.members.contains(id)) {
+            for member in &group.members {
+                push_unique(&mut candidates, *member);
+            }
+        }
+    }
+    // A graphic is one object and carries its linked text with it.
+    for id in clicked {
+        if let Some(g) = doc.graphics.iter().find(|g| g.id == *id) {
+            push_unique(&mut candidates, g.id);
+            if let Some(text) = g.text {
+                push_unique(&mut candidates, text);
+            }
+        }
+    }
+    // Atoms — including the two ends of a clicked bond — belong to one
+    // connected molecule.
+    let seeds = clicked.iter().copied().filter(|id| doc.atom(*id).is_some());
+    for component in reshiki::molecule_names::components(doc, seeds) {
+        for id in component {
+            push_unique(&mut candidates, id);
+        }
+    }
+    // Linked names, compound numbers and arrow labels are part of their object.
+    let linked: Vec<u64> = doc
+        .molecule_names
+        .iter()
+        .filter(|name| name.atoms.iter().any(|id| candidates.contains(id)))
+        .map(|name| name.annotation)
+        .chain(
+            doc.compound_numbers
+                .iter()
+                .filter(|number| number.atoms.iter().any(|id| candidates.contains(id)))
+                .map(|number| number.annotation),
+        )
+        .chain(
+            doc.arrow_labels
+                .iter()
+                .filter(|label| candidates.contains(&label.arrow))
+                .map(|label| label.annotation),
+        )
+        .collect();
+    for id in linked {
+        push_unique(&mut candidates, id);
+    }
+    for id in clicked {
+        push_unique(&mut candidates, *id);
+    }
+    // Linked captions and attachments fold in around the candidates, then the
+    // key keeps only ids still inside the selection.
+    let mut whole: Vec<u64> = Vec::new();
+    for object in reshiki::editing::groups(doc, &candidates) {
+        for id in object {
+            if !whole.contains(&id) {
+                whole.push(id);
+            }
+        }
+    }
+    whole.retain(|id| selected.contains(id));
+    if whole.is_empty() {
+        whole = clicked.to_vec();
+        whole.retain(|id| selected.contains(id));
+    }
+    whole
+}
+
+/// Appends `id` to `candidates` unless it is already there.
+fn push_unique(candidates: &mut Vec<u64>, id: u64) {
+    if !candidates.contains(&id) {
+        candidates.push(id);
     }
 }
 
@@ -203,5 +290,92 @@ mod tests {
         let _ = app.update(Message::Canvas(Edit::Select(vec![ids[2]])));
         assert_eq!(app.tab.selected, vec![ids[2]]);
         assert_eq!(app.tab.key_object, State::default());
+    }
+
+    #[test]
+    fn clicking_an_atom_or_a_bond_designates_the_whole_molecule() {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = Document::default();
+        let a = app.tab.doc.add_atom("C", Point::new(0., 0.));
+        let b = app.tab.doc.add_atom("C", Point::new(42., 0.));
+        app.tab.doc.add_bond(a, b, 1, "plain");
+        let c = app.tab.doc.add_atom("C", Point::new(200., 0.));
+        let selected = vec![a, b, c];
+        app.set_selection(selected.clone());
+
+        // An atom click keys the connected molecule, not just the atom, and
+        // keeps the selection exactly as it was.
+        let _ = app.update(Message::Canvas(Edit::DesignateKeyObject(vec![a])));
+        assert_eq!(app.tab.key_object.key, Some(KeyObject { ids: vec![a, b] }));
+        assert_eq!(app.tab.selected, selected);
+
+        // A bond click — both of its atoms — keys the same whole molecule.
+        let _ = app.update(Message::Canvas(Edit::DesignateKeyObject(vec![a, b])));
+        assert_eq!(app.tab.key_object.key, Some(KeyObject { ids: vec![a, b] }));
+        assert_eq!(app.tab.selected, selected);
+
+        // A partially selected molecule keys its selected portion, so the
+        // designation stays inside the selection.
+        app.set_selection(vec![a, c]);
+        let _ = app.update(Message::Canvas(Edit::DesignateKeyObject(vec![a])));
+        assert_eq!(app.tab.key_object.key, Some(KeyObject { ids: vec![a] }));
+        assert_eq!(app.tab.selected, vec![a, c]);
+    }
+
+    #[test]
+    fn a_group_click_designates_the_whole_group() {
+        let (mut app, ids) = app_with_atoms();
+        app.tab.doc.group_selection(&ids[..2]).unwrap();
+        app.set_selection(ids.clone());
+        let _ = app.update(Message::Canvas(Edit::DesignateKeyObject(vec![ids[0]])));
+        assert_eq!(
+            app.tab.key_object.key,
+            Some(KeyObject {
+                ids: ids[..2].to_vec()
+            })
+        );
+        assert_eq!(app.tab.selected, ids);
+    }
+
+    #[test]
+    fn a_graphic_click_designates_the_graphic_with_its_linked_text() {
+        use reshiki::{
+            document::Annotation,
+            graphics::{Graphic, GraphicKind},
+        };
+        let (mut app, ids) = app_with_atoms();
+        let text = Annotation {
+            id: app.tab.doc.next_id(),
+            position: Point::new(-40., -10.),
+            text: "label".into(),
+            format: Default::default(),
+            angle: 0.,
+        };
+        app.tab.doc.annotations.push(text.clone());
+        let mut graphic = Graphic::dragged(
+            app.tab.doc.next_id(),
+            GraphicKind::Rectangle,
+            Point::new(-60., -30.),
+            Point::new(60., 30.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        graphic.text = Some(text.id);
+        let (graphic_id, text_id) = (graphic.id, text.id);
+        app.tab.doc.graphics.push(graphic);
+        app.set_selection(vec![graphic_id, text_id, ids[0]]);
+
+        // The graphic and its linked text are the whole object; the atoms in
+        // the selection stay untouched and the selection is preserved.
+        let _ = app.update(Message::Canvas(Edit::DesignateKeyObject(vec![graphic_id])));
+        assert_eq!(
+            app.tab.key_object.key,
+            Some(KeyObject {
+                ids: vec![graphic_id, text_id]
+            })
+        );
+        assert_eq!(app.tab.selected, vec![graphic_id, text_id, ids[0]]);
     }
 }

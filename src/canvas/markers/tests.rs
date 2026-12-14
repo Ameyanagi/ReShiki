@@ -466,3 +466,55 @@ fn the_key_object_split_its_own_bonds_and_atom_ids_out_of_the_selection() {
     assert!(outside.key_bonds.is_empty());
     assert!(outside.key.is_empty());
 }
+
+#[test]
+fn a_graphic_key_object_gets_key_artwork_and_leaves_the_teal_outline() {
+    use reshiki::{
+        arrows::{ArrowStyle, Preset},
+        document::Arrow,
+        graphics::{Graphic, GraphicKind},
+    };
+    let mut doc = Document::default();
+    doc.arrows.push(Arrow::new(
+        1,
+        World::new(0., 0.),
+        World::new(90., 30.),
+        Preset::Curved,
+        ArrowStyle::default(),
+    ));
+    doc.graphics.push(Graphic::dragged(
+        3,
+        GraphicKind::Rectangle,
+        World::new(-20., -20.),
+        World::new(60., 40.),
+        Default::default(),
+        Default::default(),
+        false,
+    ));
+    let ids = [1, 3];
+    let plain = Markers::object_outlines(&doc, &ids);
+    assert_eq!(
+        plain.artwork,
+        [doc.arrows[0].bounds(), doc.graphics[0].bounds()]
+    );
+
+    // The key graphic's extents carry the key treatment, and the teal object
+    // outline skips it so only the key's own artwork remains outlined.
+    let keyed = Markers::with_key(&doc, &ids, &[3]);
+    assert_eq!(keyed.key_artwork, [doc.graphics[0].bounds()]);
+    let outlines = Markers::object_outlines_with_key(&doc, &ids, &[3]);
+    assert_eq!(outlines.artwork, [doc.arrows[0].bounds()]);
+
+    // An arrow key works the same way.
+    let keyed = Markers::with_key(&doc, &ids, &[1]);
+    assert_eq!(keyed.key_artwork, [doc.arrows[0].bounds()]);
+    let outlines = Markers::object_outlines_with_key(&doc, &ids, &[1]);
+    assert_eq!(outlines.artwork, [doc.graphics[0].bounds()]);
+
+    // A chemical key leaves the artwork outlines untouched: groups keep their
+    // existing behavior.
+    let outlines = Markers::object_outlines_with_key(&doc, &ids, &[99]);
+    assert_eq!(outlines.artwork, plain.artwork);
+    let keyed = Markers::with_key(&doc, &ids, &[99]);
+    assert!(keyed.key_artwork.is_empty());
+}

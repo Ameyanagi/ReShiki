@@ -179,9 +179,15 @@ impl Preview {
             .get_or_init(|| Rc::new(Markers::with_key(&self.draft.preview, selected, key)))
     }
 
-    pub(super) fn object_outlines(&self, selected: &[u64]) -> Rc<Markers> {
+    pub(super) fn object_outlines(&self, selected: &[u64], key: &[u64]) -> Rc<Markers> {
         self.artwork
-            .get_or_init(|| Rc::new(Markers::object_outlines(&self.draft.preview, selected)))
+            .get_or_init(|| {
+                Rc::new(Markers::object_outlines_with_key(
+                    &self.draft.preview,
+                    selected,
+                    key,
+                ))
+            })
             .clone()
     }
 

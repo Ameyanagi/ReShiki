@@ -25,6 +25,10 @@ pub(super) struct Markers {
     /// The designated key object's selected ids: their atom markers are
     /// stroked and tinted in [`KEY`] instead of the teal [`ACCENT`].
     key: HashSet<u64>,
+    /// The extents of the key object's non-chemical pieces — standalone
+    /// arrows and graphics — outlined and tinted in [`KEY`], the graphic
+    /// counterpart of the key atom markers and [`Markers::key_bonds`].
+    key_artwork: Vec<(World, World)>,
     /// Each selected caption's turned box, clipped when owned by a table cell.
     captions: Vec<CaptionOutline>,
     artwork: Vec<(World, World)>,
@@ -52,11 +56,19 @@ impl Markers {
 
     /// In a multi-selection, outline each selected group and standalone arrow or graphic.
     /// The extents stay in drawing coordinates so the layer can pan or drag as a unit.
-    pub fn object_outlines(doc: &Document, ids: &[u64]) -> Self {
+    /// The designated key object's own standalone artwork is skipped: its
+    /// [`Markers::key_artwork`] carries the key color instead of the teal
+    /// outline.
+    pub fn object_outlines_with_key(doc: &Document, ids: &[u64], key: &[u64]) -> Self {
         if ids.len() < 2 {
             return Self::default();
         }
         let selected: HashSet<_> = ids.iter().copied().collect();
+        let key: HashSet<_> = key
+            .iter()
+            .copied()
+            .filter(|id| selected.contains(id))
+            .collect();
         let groups = outlined_groups(doc, ids);
         let grouped: HashSet<_> = groups
             .iter()
@@ -75,7 +87,7 @@ impl Markers {
                 .collect();
             reshiki::scene::drawing_selections_bounds(doc, &members, None)
         };
-        let outlined = |id| selected.contains(&id) && !grouped.contains(&id);
+        let outlined = |id| selected.contains(&id) && !grouped.contains(&id) && !key.contains(&id);
         let text = doc.drawing_style.text_style();
         let artwork = doc
             .arrows
@@ -98,6 +110,12 @@ impl Markers {
 
     pub fn has_object_outlines(&self) -> bool {
         !self.artwork.is_empty()
+    }
+
+    /// [`Markers::object_outlines_with_key`] with no designated key.
+    #[cfg(test)]
+    pub fn object_outlines(doc: &Document, ids: &[u64]) -> Self {
+        Self::object_outlines_with_key(doc, ids, &[])
     }
 
     pub fn text_hover(
@@ -191,10 +209,26 @@ impl Markers {
                 bonds.push(ends);
             }
         }
+        // A key that is a standalone arrow or graphic has no atom markers: its
+        // extents carry the key treatment instead.
+        let text = doc.drawing_style.text_style();
+        let key_artwork: Vec<_> = doc
+            .arrows
+            .iter()
+            .filter(|a| key.contains(&a.id))
+            .map(|a| a.bounds())
+            .chain(
+                doc.graphics
+                    .iter()
+                    .filter(|g| key.contains(&g.id))
+                    .map(|g| g.bounds_with_text_style(&text)),
+            )
+            .collect();
         Self {
             multiple: ids.len() > 1,
             bonds,
             key_bonds,
+            key_artwork,
             key,
             // Preserve selection order, including its behavior for repeated IDs.
             atoms: ids
@@ -342,6 +376,28 @@ impl Markers {
                     frame.stroke(&path, Stroke::default().with_width(1.).with_color(OUTLINE));
                 }
             }
+            // The key graphic's soft fill sits below the drawing ink, like an
+            // atom halo; its stroke matches the key atom markers' prominence.
+            if !self.key_artwork.is_empty() {
+                let scale = camera.zoom.clamp(0.15, 1.);
+                for &(lo, hi) in &self.key_artwork {
+                    let lo = camera.screen(lo, bounds);
+                    let hi = camera.screen(hi, bounds);
+                    if visible(lo, hi, PAD + 1.) {
+                        let path = Path::rectangle(
+                            Point::new(lo.x - PAD, lo.y - PAD),
+                            Size::new(hi.x - lo.x + 2. * PAD, hi.y - lo.y + 2. * PAD),
+                        );
+                        frame.fill(&path, Color { a: 0.12, ..KEY });
+                        frame.stroke(
+                            &path,
+                            Stroke::default()
+                                .with_width(1.8 * scale.sqrt())
+                                .with_color(KEY),
+                        );
+                    }
+                }
+            }
             for caption in &self.captions {
                 let mut points = caption.points().iter().map(|p| camera.screen(*p, bounds));
                 let Some(first) = points.next() else {
@@ -382,6 +438,19 @@ impl Markers {
                     Point::new(hi.x.max(point.x), hi.y.max(point.y)),
                 ),
                 None => (point, point),
+            });
+        }
+        // A graphic or arrow key has no atoms: its outlined extents anchor
+        // the badge instead.
+        for &(lo, hi) in &self.key_artwork {
+            let lo = camera.screen(lo, bounds);
+            let hi = camera.screen(hi, bounds);
+            box_ = Some(match box_ {
+                Some((outer_lo, outer_hi)) => (
+                    Point::new(outer_lo.x.min(lo.x), outer_lo.y.min(lo.y)),
+                    Point::new(outer_hi.x.max(hi.x), outer_hi.y.max(hi.y)),
+                ),
+                None => (lo, hi),
             });
         }
         let Some((lo, _)) = box_ else { return };

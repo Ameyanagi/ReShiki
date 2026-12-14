@@ -1393,11 +1393,15 @@ impl MoleculeCanvas<'_> {
                     || !preview.groups.is_empty())
             {
                 let outlines = if artwork_offset.is_some() {
-                    state.scene.borrow_mut().object_outlines(self.doc, selected)
+                    state
+                        .scene
+                        .borrow_mut()
+                        .object_outlines(self.doc, selected, self.key_object)
                 } else if let Some(memo) = memo {
-                    memo.object_outlines(selected)
+                    memo.object_outlines(selected, self.key_object)
                 } else {
-                    markers::Markers::object_outlines(preview, selected).into()
+                    markers::Markers::object_outlines_with_key(preview, selected, self.key_object)
+                        .into()
                 };
                 if outlines.has_object_outlines() {
                     let offset = artwork_offset.unwrap_or_default();
