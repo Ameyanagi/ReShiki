@@ -169,9 +169,9 @@ pub(super) struct Camera3d {
     pub rotation: [f32; 4],
     /// Relative zoom multiplier (`1.0` fits cleanly inside the viewport).
     pub zoom: f32,
-    /// An explicit Fit may include a group longer than the target molecule.
-    /// Keep the wheel zoom relative to that fitted scale.
-    pub preview_fit: Option<f32>,
+    /// Projected bounds at the last explicit group Fit, relative to the model
+    /// center in drawing units. Window size and wheel zoom remain independent.
+    pub preview_fit: Option<Rectangle>,
     /// Pan offset in screen pixels.
     pub pan: [f32; 2],
     /// Perspective strength (`0.0` orthographic .. `0.45` perspective).
@@ -463,19 +463,33 @@ impl Projection {
         let avail_w = (bounds.width - 72.0).max(80.0);
         let avail_h = (bounds.height - 96.0).max(80.0);
         let mut base_fit = (avail_w / span_x).min(avail_h / span_y);
-        // Prevent a tiny 1-atom or diatomic structure from inflating to a 300px sphere that
-        // leaves no room around it for building new fragments.
-        let max_base_px_per_ang = camera.preview_fit.unwrap_or(68.);
+        let mut focus = Point::new(span_x * 0.5, span_y * 0.5);
         if scene.units_per_angstrom > 0.01 {
-            base_fit = base_fit.min(max_base_px_per_ang / scene.units_per_angstrom);
+            // Leave space to build around small molecules.
+            base_fit = base_fit.min(68. / scene.units_per_angstrom);
+            // Measure against the canvas being drawn. This also covers Fit
+            // before the first redraw after a tab switch or window resize.
+            if let Some(frame) = camera.preview_fit {
+                let w = (bounds.width - 40.).max(2.);
+                let h = (bounds.height - 128.).max(2.);
+                base_fit = base_fit.min(w / frame.width).min(h / frame.height);
+                // Pan only as far as needed. Crossing the fit threshold
+                // during a resize should not snap the model to a new center.
+                let shift = |center: f32, span: f32, available: f32| {
+                    let room = (available / base_fit - span).max(0.) * 0.5;
+                    center - center.clamp(-room, room)
+                };
+                focus.x += shift(frame.center_x(), frame.width, w);
+                focus.y += shift(frame.center_y(), frame.height, h);
+            }
         }
         // Camera zoom is already bounded. A second clamp here would pan
         // the scene after the image stopped scaling at the pointer. Visible
         // tiles bound raster work independently of the projection.
         let px_per_unit = base_fit * camera.zoom;
         let origin = Point::new(
-            bounds.width * 0.5 + camera.pan[0] - span_x * 0.5 * px_per_unit,
-            bounds.height * 0.5 + camera.pan[1] - span_y * 0.5 * px_per_unit,
+            bounds.width * 0.5 + camera.pan[0] - focus.x * px_per_unit,
+            bounds.height * 0.5 + camera.pan[1] - focus.y * px_per_unit,
         );
         Self {
             scene,
@@ -834,40 +848,26 @@ impl Viewport<'_> {
             return self.camera;
         };
         let center = bounds.center();
-        // Fit the target and the entire preview between the viewport controls.
-        let half_w = (center.x - 20.).max(1.);
-        let half_h = (center.y - 64.).max(1.);
         let mut lo = center;
         let mut hi = center;
-        for &position in positions {
-            let p = projection.project_world(position).0;
-            lo.x = lo.x.min(p.x);
-            lo.y = lo.y.min(p.y);
-            hi.x = hi.x.max(p.x);
-            hi.y = hi.y.max(p.y);
-        }
-        if lo.x >= center.x - half_w
-            && lo.y >= center.y - half_h
-            && hi.x <= center.x + half_w
-            && hi.y <= center.y + half_h
-        {
-            return self.camera;
-        }
-        for &(p, r, _) in &projection.sites {
+        let preview = positions
+            .iter()
+            .map(|&xyz| (projection.project_world(xyz).0, 0.));
+        let target = projection.sites.iter().map(|&(p, r, _)| (p, r));
+        for (p, r) in target.chain(preview) {
             lo.x = lo.x.min(p.x - r);
             lo.y = lo.y.min(p.y - r);
             hi.x = hi.x.max(p.x + r);
             hi.y = hi.y.max(p.y + r);
         }
-        let scale = (2. * half_w / (hi.x - lo.x).max(1.))
-            .min(2. * half_h / (hi.y - lo.y).max(1.))
-            .min(1.);
+        let scale = projection.px_per_unit;
         Camera3d {
-            preview_fit: Some(scale * projection.scene.units_per_angstrom * projection.px_per_unit),
-            pan: [
-                scale * (center.x - (lo.x + hi.x) * 0.5),
-                scale * (center.y - (lo.y + hi.y) * 0.5),
-            ],
+            preview_fit: Some(Rectangle {
+                x: (lo.x - center.x) / scale,
+                y: (lo.y - center.y) / scale,
+                width: (hi.x - lo.x) / scale,
+                height: (hi.y - lo.y) / scale,
+            }),
             ..self.camera
         }
     }
@@ -1686,9 +1686,10 @@ mod tests {
 
             let _ = app.update(Message::Tabs(tabs::Action::Select(destination)));
             assert_eq!(app.tab.id, destination);
-            let measured = redraw(&mut app, compact);
             assert_eq!(app.tab.studio3d.as_ref().unwrap().camera.zoom, 1.75);
+            // Fit can arrive before the first redraw has reported this tab's size.
             let _ = app.update(Message::Fit);
+            let measured = redraw(&mut app, compact);
             let studio = app.tab.studio3d.as_ref().unwrap();
             let (_, plan) = view::group_preview(
                 studio,

@@ -1035,7 +1035,18 @@ impl App {
         );
         // The alternating seed depths of a drawing are not experimental
         // coordinates. Retain that distinction when the drawing is reopened.
-        if structure.atoms.iter().any(|a| a.drawing_seed()) {
+        // A resolved site is spatial for copying, but its original Step 0
+        // may still be unassigned. Restore only a complete input, never a
+        // mixture of input coordinates and new substituent positions.
+        if !is_periodic
+            && let Some(input) = model_frame_order
+                .iter()
+                .take(skeletal_count)
+                .map(|&i| structure.atoms.get(i)?.drawing_input)
+                .collect::<Option<Vec<_>>>()
+        {
+            (model.drawing_seeds, model.drawing_seed_positions) = input.into_iter().unzip();
+        } else if structure.atoms.iter().any(|a| a.drawing_seed()) {
             model.drawing_seeds = model_frame_order
                 .iter()
                 .take(skeletal_count)

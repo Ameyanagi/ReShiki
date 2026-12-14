@@ -78,6 +78,10 @@ pub(super) struct Atom3 {
     /// An Undo snapshot can restore a drawn H after its old drawing ID was retired.
     #[serde(skip)]
     pub was_drawn_hydrogen: bool,
+    /// The loaded conformer's Step 0, independent of its current handedness.
+    /// Undo restores this with the original atom, even after ID reassignment.
+    #[serde(skip)]
+    pub(super) drawing_input: Option<(bool, [f32; 3])>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_source: Option<GroupSource>,
     pub label: String,
@@ -1242,6 +1246,11 @@ impl Structure {
                 charge,
                 source,
                 was_drawn_hydrogen: false,
+                drawing_input: model
+                    .drawing_seeds
+                    .get(slot_idx)
+                    .copied()
+                    .zip(model.drawing_seed_positions.get(slot_idx).copied()),
                 group_source: if model.drawing_seeds.get(slot_idx) == Some(&true) {
                     source.map(&*seed_source)
                 } else {
@@ -1315,28 +1324,23 @@ impl Structure {
         // Decide while the applied frame still has its original neighbors.
         // Subsequent substitutions can remove one or change every index.
         if !model.drawing_seed_positions.is_empty() && s.cell.is_none() {
-            let input = |index: usize| {
-                let slot = model.frame_atom_order.get(index).copied().unwrap_or(index);
-                model
-                    .drawing_seed_positions
-                    .get(slot)
-                    .map(|p| p.map(f64::from))
-            };
             let graph = s.adjacency();
-            for (i, (site, neighbors)) in s.atoms.iter_mut().zip(graph).enumerate() {
+            for (i, neighbors) in graph.into_iter().enumerate() {
+                let site = s.atoms.get(i)?;
                 if site.group_source != Some(GroupSource::Drawing)
                     || !matches!(neighbors.len(), 3 | 4)
                 {
                     continue;
                 }
-                let origin = input(i)?;
+                let origin = site.drawing_input?.1.map(f64::from);
                 let mut local = Vec::with_capacity(neighbors.len());
                 let mut vectors = Vec::with_capacity(neighbors.len());
                 for j in neighbors {
-                    let v = sub3(positions.get(j)?.map(f64::from), site.xyz);
+                    let neighbor = s.atoms.get(j)?;
+                    let v = sub3(neighbor.xyz, site.xyz);
                     vectors.push(v);
-                    if let Some(p) = input(j) {
-                        local.push((sub3(p, origin), v));
+                    if let Some((_, p)) = neighbor.drawing_input {
+                        local.push((sub3(p.map(f64::from), origin), v));
                     }
                 }
                 // Synthetic hydrogen positions cannot resolve a methylene.
@@ -1372,7 +1376,7 @@ impl Structure {
                                 })
                         }))
                 {
-                    site.group_source = None;
+                    s.atoms.get_mut(i)?.group_source = None;
                 }
             }
         }
@@ -1439,6 +1443,7 @@ impl Structure {
                 charge: atom.charge.clamp(-8, 8) as i8,
                 source: Some(atom.id),
                 was_drawn_hydrogen: false,
+                drawing_input: None,
                 group_source: Some(seed_source(atom.id)),
                 label: String::new(),
                 frozen: false,
@@ -1850,6 +1855,7 @@ impl Structure {
                 self.atoms.push(Atom3 {
                     xyz: add3(atom.xyz, shift),
                     source: None,
+                    drawing_input: None,
                     ..atom
                 });
                 old_to_new.insert(old_idx, new_idx);
@@ -2445,6 +2451,7 @@ fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
         charge: 0,
         source: None,
         was_drawn_hydrogen: false,
+        drawing_input: None,
         group_source: None,
         label: String::new(),
         frozen: false,

@@ -920,3 +920,141 @@ fn copying_through_a_generated_methylene_h_does_not_invent_a_stereocenter() {
         assert!(app.tab.doc.bonds.iter().all(|b| !b.specifies_stereo()));
     }
 }
+
+#[test]
+fn copied_substitution_undo_keeps_applied_and_step_zero_stereo_distinct() {
+    use super::super::Structure;
+    use reshiki::{document::Document, science::move_model};
+
+    for (replace_methyl, mirror) in [(false, 1.), (true, -1.)] {
+        let (mut app, center) = lifted_haloethane();
+        let methyl = studio(&app).structure.atoms[1].source.unwrap();
+        act(&mut app, Action::SendTo2d);
+        let drawing = app.tab.id;
+        let before = app.tab.doc.clone();
+        let s = Structure::from_document_model(&before, 0).unwrap();
+        let input = s.to_qc_frame(0, 1).unwrap();
+        let frame = haloethane_conformer(s, mirror);
+        move_model(&mut app.tab.doc, &frame.drawing_atoms, &frame).unwrap();
+        app.changed(before.clone());
+        app.tab.doc = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        let applied = app.tab.doc.models[0].clone();
+        act(&mut app, Action::OpenLinkedModel(center));
+        let tab = app.tab.id;
+
+        // Take just the hydroxyl from ethanol in a separate Studio tab.
+        act(&mut app, Action::OpenNewTab);
+        act(&mut app, Action::LoadPreset(Preset::Ethanol));
+        copy_side(&mut app, 1, 2);
+        app.select_tab(app.tab_index(tab).unwrap());
+        let s = &studio(&app).structure;
+        let target = if replace_methyl {
+            1
+        } else {
+            s.adjacency()[1]
+                .iter()
+                .copied()
+                .find(|&j| s.atoms[j].element == "H")
+                .unwrap()
+        };
+        act(&mut app, Action::SelectAtomFromList(target));
+        let edit = attach(&app, target);
+        act(&mut app, edit);
+        for action in [
+            None,
+            Some(Action::Undo),
+            Some(Action::Redo),
+            Some(Action::Undo),
+        ] {
+            let restored = matches!(action, Some(Action::Undo));
+            app.select_tab(app.tab_index(tab).unwrap());
+            if let Some(action) = action {
+                act(&mut app, action);
+            }
+            act(&mut app, Action::SendTo2d);
+            assert_eq!(app.tab.id, drawing, "{}", app.status);
+            let doc = &app.tab.doc;
+            assert_eq!(doc.models.len(), 1);
+            assert_eq!(doc.atoms.iter().any(|a| a.element == "O"), !restored);
+            let s = Structure::from_document_model(doc, 0).unwrap();
+            let [a, b] = [methyl, center]
+                .map(|id| s.atoms.iter().position(|a| a.source == Some(id)).unwrap());
+            assert!(
+                !s.copy_group([a, b]).unwrap().structure.atoms[0].drawing_seed(),
+                "lost active conformer"
+            );
+        }
+
+        let restored = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(
+            restored.models[0].frame_positions(),
+            applied.frame_positions()
+        );
+        assert_eq!(restored.models[0].frame_sources(), applied.frame_sources());
+        let mut flat = restored.clone();
+        move_model(&mut flat, &input.drawing_atoms, &input).unwrap();
+        assert_eq!(
+            flat.models[0].frame_positions(),
+            before.models[0].frame_positions()
+        );
+        app.tab.doc = flat;
+        app.changed(restored);
+        act(&mut app, Action::ClearCopiedGroup);
+        act(&mut app, Action::OpenLinkedModel(center));
+        copy_drawing_bond(&mut app, methyl, center);
+        replace_terminal_methyl(&mut app, 3);
+        assert!(
+            app.tab.doc.bonds.iter().all(|b| !b.specifies_stereo()),
+            "Step 0 invented a wedge after Undo (methyl={replace_methyl})"
+        );
+    }
+}
+
+#[test]
+fn centering_before_substitution_still_restores_step_zero_after_undo() {
+    use super::super::{FragmentKind, Structure};
+    use reshiki::{document::Document, science::move_model};
+    let (mut app, center) = lifted_haloethane();
+    let methyl = studio(&app).structure.atoms[1].source.unwrap();
+    act(&mut app, Action::SendTo2d);
+    let drawing = app.tab.id;
+    let before = app.tab.doc.clone();
+    let s = Structure::from_document_model(&before, 0).unwrap();
+    let input = s.to_qc_frame(0, 1).unwrap();
+    let frame = haloethane_conformer(s, -1.);
+    move_model(&mut app.tab.doc, &frame.drawing_atoms, &frame).unwrap();
+    app.changed(before);
+    act(&mut app, Action::OpenLinkedModel(center));
+    let tab = app.tab.id;
+    act(&mut app, Action::CenterStructure);
+    assert!(studio(&app).can_undo());
+    act(&mut app, Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    let centered = app.tab.doc.models[0].clone();
+    app.select_tab(app.tab_index(tab).unwrap());
+    act(&mut app, Action::SelectAtomFromList(1));
+    act(&mut app, Action::SelectFragmentKind(FragmentKind::Hydroxyl));
+    act(&mut app, Action::AttachActiveFragmentToSelected);
+    act(&mut app, Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.atom(methyl).unwrap().element, "O");
+    app.select_tab(app.tab_index(tab).unwrap());
+    act(&mut app, Action::Undo);
+    act(&mut app, Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing);
+    let saved = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(
+        saved.models[0].frame_positions(),
+        centered.frame_positions()
+    );
+    app.tab.doc = saved.clone();
+    move_model(&mut app.tab.doc, &input.drawing_atoms, &input).unwrap();
+    app.changed(saved);
+    act(&mut app, Action::OpenLinkedModel(center));
+    copy_drawing_bond(&mut app, methyl, center);
+    replace_terminal_methyl(&mut app, 3);
+    assert!(
+        app.tab.doc.bonds.iter().all(|b| !b.specifies_stereo()),
+        "centering is not a new chemical identity"
+    );
+}
