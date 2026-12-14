@@ -425,6 +425,55 @@ fn import_targets_originating_tab_even_after_switching_tabs() {
 }
 
 #[test]
+fn applying_the_initial_frame_leaves_undo_empty_and_the_next_frame_usable() {
+    use super::{Action, handle_studio_local_action};
+
+    let mut studio = Studio::new(None, Structure::preset(Preset::Benzene), None, None, [1; 3]);
+    let result = run_local_calculation(
+        &studio.structure,
+        &ComputeConfig {
+            task: ComputeTask::GeometryOpt,
+            steps_input: "8".into(),
+            ..Default::default()
+        },
+    );
+    let original = studio.structure.clone();
+    let next = result.frames[1].coords.clone();
+    let source = studio.geometry_state_id;
+    studio.compute_result = Some(result);
+    studio.compute_source_state_id = Some(source);
+
+    handle_studio_local_action(&mut studio, Action::ScrubTrajectory(0));
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    assert_eq!(studio.structure, original);
+    assert!(!studio.is_dirty() && !studio.can_undo());
+    assert_eq!(studio.geometry_state_id, source);
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().applied_frame,
+        Some(0)
+    );
+
+    handle_studio_local_action(&mut studio, Action::Undo);
+    handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    assert!(studio.structure.atoms.iter().map(|a| a.xyz).eq(next));
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().applied_frame,
+        Some(1)
+    );
+    assert_eq!(
+        studio.compute_source_state_id,
+        Some(studio.geometry_state_id)
+    );
+    assert!(studio.is_dirty() && studio.can_undo());
+
+    handle_studio_local_action(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, original);
+    assert!(!studio.is_dirty() && !studio.can_undo());
+    assert!(studio.compute_result.is_none());
+}
+
+#[test]
 fn stale_compute_results_are_discarded_and_refused_after_edits() {
     let (mut app, _) = crate::app::App::new();
     let _ = app.studio3d_action(super::Action::OpenNewTab);
