@@ -424,9 +424,7 @@ fn viewport_area(
         .on_show(Action::ViewportSize)
         .on_resize(Action::ViewportSize);
 
-    // Lay out against the canvas's actual allocation, even before a resize notification.
-    let overlay = responsive(move |size| viewport_hud(studio, size.width));
-    let mut layers = stack![tracked_vp, overlay]
+    let mut layers = stack![tracked_vp, viewport_controls(studio)]
         .width(Length::Fill)
         .height(Length::Fill);
 
@@ -435,6 +433,11 @@ fn viewport_area(
     }
 
     layers.into()
+}
+
+// Lay out against the canvas's actual allocation, even before a resize notification.
+fn viewport_controls(studio: &Studio) -> Element<'_, Action> {
+    responsive(move |size| viewport_hud(studio, size.width)).into()
 }
 
 fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {

@@ -52,7 +52,7 @@ async fn studio_hud_controls_fit_and_respond_after_resizing_the_inspector() {
 
     for studio in [&molecule, &periodic] {
         let mut ui = UserInterface::build(
-            viewport_area(studio, CanvasTheme::Light, ColorTheme::default()),
+            viewport_controls(studio),
             studio.viewport_size,
             Cache::new(),
             &mut renderer,
