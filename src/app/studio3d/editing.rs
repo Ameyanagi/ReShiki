@@ -201,15 +201,23 @@ impl Studio {
         }
         match ev {
             ViewportEvent::Orbit(dx, dy, roll) => {
+                self.hover = None;
                 self.camera.rotation = models3d::turn(self.camera.rotation, dx, dy, roll);
             }
             ViewportEvent::EndOrbit => {}
             ViewportEvent::Pan(dx, dy) => {
+                self.hover = None;
                 self.camera.pan[0] += dx;
                 self.camera.pan[1] += dy;
             }
-            ViewportEvent::Zoom(factor) => {
-                self.camera.zoom = (self.camera.zoom * factor).clamp(0.25, 16.0);
+            ViewportEvent::Zoom { factor, offset } => {
+                // The point under the pointer stays put, even at a zoom limit.
+                let zoom = (self.camera.zoom * factor).clamp(0.25, 16.);
+                let ratio = zoom / self.camera.zoom;
+                for (pan, anchor) in self.camera.pan.iter_mut().zip(offset) {
+                    *pan += (anchor - *pan) * (1. - ratio);
+                }
+                self.camera.zoom = zoom;
             }
             ViewportEvent::HoverAtom(h) => {
                 self.hover = h;
@@ -237,6 +245,7 @@ impl Studio {
                 };
             }
             ViewportEvent::BeginAtomDrag { index } => {
+                self.hover = None;
                 self.dragging_snapshot = Some(self.snapshot());
                 if !self.selection.contains(&index) {
                     self.select_atom(index);
@@ -268,15 +277,19 @@ impl Studio {
                     self.status = "Atom is frozen — unfreeze to move".into();
                 }
             }
-            ViewportEvent::EndAtomDrag => {
+            ViewportEvent::EndAtomDrag(frame) => {
                 if let Some(before) = self.dragging_snapshot.take() {
                     if before.structure != self.structure {
                         // DragAtom already invalidated calculations while moving.
                         self.record_undo(before, true, false);
-                        self.status = format!(
-                            "Moved {} in 3D",
-                            plural(self.selection.len().max(1), "atom", "atoms")
-                        );
+                        self.interaction_frame = frame;
+                        let moved = self
+                            .selection
+                            .iter()
+                            .filter_map(|&i| self.structure.atoms.get(i))
+                            .filter(|a| !a.frozen)
+                            .count();
+                        self.status = format!("Moved {} in 3D", plural(moved, "atom", "atoms"));
                     } else {
                         self.state_id = before.state_id;
                         self.geometry_state_id = before.geometry_state_id;

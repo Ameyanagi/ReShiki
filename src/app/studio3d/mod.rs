@@ -20,7 +20,7 @@ use compute::{
 };
 use iced::{Element, Size, Subscription, Task, time::Instant};
 use input::{InputConfig, InputFormat};
-use reshiki::models3d::Look;
+use reshiki::models3d::{InteractionFrame, Look};
 use reshiki::qc_input::Job as QcJob;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -331,6 +331,7 @@ enum SliderKind {
 #[derive(Debug, Clone)]
 struct StudioSnapshot {
     structure: Structure,
+    interaction_frame: Option<InteractionFrame>,
     repeat: [u8; 3],
     copy_opacity: f32,
     show_cell: bool,
@@ -399,7 +400,9 @@ pub(super) struct Studio {
     dragging_snapshot: Option<StudioSnapshot>,
     context_menu: Option<ContextMenuState>,
     camera: Camera3d,
+    interaction_frame: Option<InteractionFrame>,
     viewport_size: Size,
+    viewport_measured: bool,
     render_style: RenderStyle,
     look: Look,
     label_mode: LabelMode,
@@ -559,7 +562,9 @@ impl Studio {
             dragging_snapshot: None,
             context_menu: None,
             camera,
+            interaction_frame: None,
             viewport_size,
+            viewport_measured: false,
             render_style: RenderStyle::BallAndStick,
             look: Look::Flat,
             label_mode: LabelMode::None,
@@ -629,6 +634,7 @@ impl Studio {
     fn snapshot(&self) -> StudioSnapshot {
         StudioSnapshot {
             structure: self.structure.clone(),
+            interaction_frame: self.interaction_frame,
             repeat: self.repeat,
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
@@ -642,6 +648,7 @@ impl Studio {
         let structure_changed = self.structure != snap.structure;
         let periodicity_changed = self.structure.cell.is_some() != snap.structure.cell.is_some();
         self.structure = snap.structure;
+        self.interaction_frame = snap.interaction_frame;
         self.bond_anchor = None;
         if periodicity_changed {
             self.compute.sync_for_structure(&self.structure);
@@ -665,6 +672,9 @@ impl Studio {
         if structure_changed {
             self.bond_anchor = None;
             self.geometry_state_id = self.state_id;
+            if self.dragging_snapshot.is_none() {
+                self.interaction_frame = None;
+            }
         }
         self.state_id
     }
@@ -782,6 +792,7 @@ impl Studio {
     }
 
     fn fit_camera(&mut self) {
+        self.interaction_frame = None;
         self.camera
             .fit(&self.structure, self.repeat, self.viewport_size);
     }
@@ -1750,11 +1761,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.fit_camera();
         }
         Action::ViewportSize(size) => {
-            let first_measure = (studio.viewport_size.width - 860.0).abs() < 1.0
-                && (studio.viewport_size.height - 660.0).abs() < 1.0;
-            studio.viewport_size = size;
-            if first_measure && size.width > 100.0 && size.height > 100.0 {
-                studio.fit_camera();
+            if size.width > 100. && size.height > 100. {
+                studio.viewport_size = size;
+                if !studio.viewport_measured {
+                    studio.viewport_measured = true;
+                    studio.fit_camera();
+                }
             }
         }
         Action::Viewport(ev) => studio.handle_viewport_event(ev),

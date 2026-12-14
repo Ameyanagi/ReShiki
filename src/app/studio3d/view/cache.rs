@@ -148,7 +148,7 @@ mod tests {
         assert!(Arc::ptr_eq(&atom, &studio.atom_analysis(0)));
         let viewport = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
         assert!(viewport.polyhedra.is_empty() && viewport.clashes.is_empty());
-        gesture(&mut studio, ViewportEvent::EndAtomDrag);
+        gesture(&mut studio, ViewportEvent::EndAtomDrag(None));
         assert!(!Arc::ptr_eq(&original, &studio.analysis()));
         let updated = studio.atom_analysis(0);
         assert!(!Arc::ptr_eq(&atom, &updated));

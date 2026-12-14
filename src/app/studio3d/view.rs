@@ -375,6 +375,9 @@ pub(super) fn viewport(
         }),
         preview_cell,
         camera: studio.camera,
+        interaction_frame: studio
+            .interaction_frame
+            .filter(|_| preview_coords.is_none() && mode.is_none() && !studio.mode_animating),
         selection: &studio.selection,
         hover: studio.hover,
         bond_anchor: studio.bond_anchor,
@@ -419,6 +422,7 @@ fn viewport_area(
     .map(Action::Viewport);
 
     let tracked_vp = sensor(vp)
+        .key(studio.image_owner)
         .on_show(Action::ViewportSize)
         .on_resize(Action::ViewportSize);
 

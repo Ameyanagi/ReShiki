@@ -1313,7 +1313,7 @@ fn move_click_without_drag_refreshes_the_selected_atom_fields() {
         super::Tool::Move,
         &[
             super::ViewportEvent::BeginAtomDrag { index: 1 },
-            super::ViewportEvent::EndAtomDrag,
+            super::ViewportEvent::EndAtomDrag(None),
         ],
     );
 }
