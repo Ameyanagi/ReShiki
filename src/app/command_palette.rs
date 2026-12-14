@@ -55,6 +55,8 @@ pub(super) const START_HERE: [&str; 8] = [
 /// A whole word of a command's name scores 60; weaker best matches also
 /// offer to insert the query as a chemical name or SMILES.
 const STRONG: u32 = 60;
+const HIDDEN_COMMAND: &str =
+    "This command is hidden in 2D drawing mode. Search for “Show all tools” to enable it.";
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -85,6 +87,8 @@ pub(super) struct State {
     /// The catalog, then rows made from this query.
     items: Vec<Command>,
     catalog: usize,
+    hidden_names: Vec<String>,
+    hidden_query: bool,
     /// Ranked indexes into `items`, in every category.
     hits: Vec<usize>,
     /// The hits in the filtered category.
@@ -641,7 +645,7 @@ impl App {
                 self.help_open = false;
                 self.palette = None;
                 self.context_menu = None;
-                let items = catalog::build(self);
+                let (items, hidden_names) = catalog::for_palette(self);
                 let state = &mut self.commands;
                 state.open = true;
                 state.query.clear();
@@ -649,6 +653,7 @@ impl App {
                 state.viewport_height = 0.;
                 state.catalog = items.len();
                 state.items = items;
+                state.hidden_names = hidden_names;
                 self.rank_commands();
                 return iced::widget::operation::focus(SEARCH);
             }
@@ -711,6 +716,27 @@ impl App {
 
     /// Rank the catalog for the query, favoring commands for the target.
     pub(super) fn rank_commands(&mut self) {
+        let typed = self.commands.query().to_owned();
+        let extra = catalog::parameterised(self, &typed);
+        let hidden_tilt = !self.show_tilt() && extra.as_ref().is_some_and(Command::is_tilt);
+        let state = &mut self.commands;
+        state.hidden_query = hidden_tilt
+            || state.hidden_names.iter().any(|name| {
+                let mut words = typed.trim_end_matches(['.', '…']).split_whitespace();
+                name.trim_end_matches('…').split_whitespace().all(|word| {
+                    words
+                        .next()
+                        .is_some_and(|typed| word.eq_ignore_ascii_case(typed))
+                }) && words.next().is_none()
+            });
+        if state.hidden_query {
+            // No selected row for Enter, including after a filter change.
+            state.items.truncate(state.catalog);
+            state.start_here = 0;
+            state.hits.clear();
+            state.set_filter(state.filter);
+            return;
+        }
         let target = self.command_target();
         let boost = |category: Category| match category {
             Category::Bond if !target.bonds.is_empty() => 30,
@@ -719,7 +745,6 @@ impl App {
             Category::Insert | Category::Tool if target.atoms.is_empty() => 10,
             _ => 0,
         };
-        let typed = self.commands.query().to_owned();
         let prefer_selection = !typed.is_empty() && !self.tab.selected.is_empty();
         let use_outcome_titles = super::xtb::available()
             && prefer_selection
@@ -733,7 +758,6 @@ impl App {
                 .or_insert_with(|| self.need_unavailable(need, &target))
                 .is_some()
         };
-        let extra = catalog::parameterised(self, &typed);
         // A blocked scale or flip keeps its explanation first, followed by the
         // explicit display switch. Only one whole model can use that switch.
         let display_recovery = extra
@@ -1383,6 +1407,7 @@ impl App {
                     .map(|reason| format!(", unavailable: {reason}"))
                     .unwrap_or_default()
             ),
+            None if state.hidden_query => HIDDEN_COMMAND.into(),
             None => "Run a command; no results".into(),
         };
         let search = reshiki::accessibility::text_input(
@@ -1442,9 +1467,13 @@ impl App {
         }
         if state.results.is_empty() {
             list = list.push(
-                text("No command matches. Try benzene, wedge, nmr or save.")
-                    .size(12)
-                    .style(muted_text),
+                text(if state.hidden_query {
+                    HIDDEN_COMMAND
+                } else {
+                    "No command matches. Try benzene, wedge, nmr or save."
+                })
+                .size(12)
+                .style(muted_text),
             );
         }
         let entry = current.and_then(|command| {

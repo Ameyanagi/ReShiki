@@ -401,6 +401,7 @@ impl App {
         self.sync_drawing_panel_context();
         self.sync_drawing_style_unit();
         self.show_repeat_label_offset();
+        self.sync_drawing_focus();
         if self.nmr_enter_tab() {
             return;
         }

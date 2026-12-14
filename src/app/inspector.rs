@@ -738,12 +738,49 @@ impl App {
             .map_or(&[], |(_, _, hints)| hints.as_slice())
     }
 
-    /// Whole drawing work keeps its debounce identity when only the selection changes.
-    /// One pending job bounds the work; cached failures are settled until the drawing changes.
+    /// Normally keep whole-drawing work stable across selection changes. In
+    /// drawing focus only schedule the scope shown by the molecular card.
     fn next_property_request(&self) -> Option<PropertyKey> {
+        if !self.inspector_open
+            || self.inspector_tab != InspectorTab::Properties
+            || self.tab.busy
+            || self.tab.erase_stroke
+            || self.tab.optimization.is_some()
+            || self.tab.inspector_ui.pending.is_some()
+        {
+            return None;
+        }
+        let focused = self.drawing_focus();
+        if focused {
+            if self.tab.joining.is_some()
+                || self.tab.equipment_authoring.is_some()
+                || self.tube_bend_active()
+                || (self.tab.inspector_ui.model_controls && self.selected_visible_model())
+            {
+                return None;
+            }
+            let visible = if self.tab.selected.is_empty() {
+                self.requested_molecular_properties()
+            } else if self.selected_cycle().is_some() {
+                self.tab.cycle_inputs.purpose_open
+            } else {
+                self.properties_molecular_selection(
+                    &self.tab.selected.iter().copied().collect(),
+                    self.selected_existing_model().is_some(),
+                )
+            };
+            if !visible {
+                return None;
+            }
+        }
+        if reshiki::attachments::present(&self.tab.doc) {
+            return None;
+        }
         let whole = self.whole_property_key();
-        [whole.clone(), self.property_request_key()]
+        (!focused)
+            .then(|| whole.clone())
             .into_iter()
+            .chain(std::iter::once_with(|| self.property_request_key()))
             .find(|key| {
                 !key.atoms.is_empty()
                     && !reshiki::models3d::crystal::touches(&self.tab.doc, &key.atoms)
@@ -753,16 +790,6 @@ impl App {
     }
 
     pub(super) fn properties_subscription(&self) -> Subscription<Message> {
-        if reshiki::attachments::present(&self.tab.doc)
-            || !self.inspector_open
-            || self.inspector_tab != InspectorTab::Properties
-            || self.tab.busy
-            || self.tab.erase_stroke
-            || self.tab.optimization.is_some()
-            || self.tab.inspector_ui.pending.is_some()
-        {
-            return Subscription::none();
-        }
         let Some(key) = self.next_property_request() else {
             return Subscription::none();
         };
@@ -889,6 +916,13 @@ impl App {
                 let before = self.tab.doc.clone();
                 reshiki::projection::depth_bonds(&mut self.tab.doc, &self.tab.selected);
                 self.changed(before);
+                Task::none()
+            }
+            // A timer can already be queued when the user hides the card or
+            // switches into drawing focus. Explicit recalculation stays available.
+            Action::RefreshPropertiesFor(key)
+                if self.drawing_focus() && self.next_property_request().as_ref() != Some(&key) =>
+            {
                 Task::none()
             }
             Action::RefreshProperties | Action::RefreshPropertiesFor(_) => {
@@ -1727,31 +1761,34 @@ impl App {
 
     fn molecular_actions(&self) -> Element<'_, Message> {
         let key = self.property_key();
-        column![
-            reshiki::accessibility::button(
-                "nmr.open",
-                "Predict NMR shifts for the selected molecule",
-                text("Predict NMR…").size(12).width(Length::Fill).center(),
+        column![]
+            .push((!self.drawing_focus()).then(|| {
+                reshiki::accessibility::button(
+                    "nmr.open",
+                    "Predict NMR shifts for the selected molecule",
+                    text("Predict NMR…").size(12).width(Length::Fill).center(),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .on_press(Message::Nmr(super::nmr::Action::Open))
+                .style(crate::appearance::secondary)
+            }))
+            .push(
+                panel_action(
+                    if key.is_some() {
+                        "Recalculate selection"
+                    } else {
+                        "Recalculate"
+                    },
+                    Message::InspectorAction(Action::RefreshProperties),
+                )
+                .on_press_maybe(
+                    (!self.tab.busy && self.tab.inspector_ui.pending.is_none())
+                        .then_some(Message::InspectorAction(Action::RefreshProperties)),
+                ),
             )
-            .padding([6, 8])
-            .width(Length::Fill)
-            .on_press(Message::Nmr(super::nmr::Action::Open))
-            .style(crate::appearance::secondary),
-            panel_action(
-                if key.is_some() {
-                    "Recalculate selection"
-                } else {
-                    "Recalculate"
-                },
-                Message::InspectorAction(Action::RefreshProperties),
-            )
-            .on_press_maybe(
-                (!self.tab.busy && self.tab.inspector_ui.pending.is_none())
-                    .then_some(Message::InspectorAction(Action::RefreshProperties)),
-            ),
-        ]
-        .spacing(6)
-        .into()
+            .spacing(6)
+            .into()
     }
 
     pub(super) fn alignment_count(&self) -> usize {

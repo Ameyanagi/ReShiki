@@ -320,6 +320,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Query(..)
                 | Action::ClearQuery
                 | Action::NewCanvas(..)
+                | Action::DrawingFocus(..)
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)
                 | Action::CopyBackground(..)
