@@ -3512,6 +3512,63 @@ fn drawing_mode_filters_fixed_and_typed_tilt_commands_only_in_plain_drawings() {
 }
 
 #[test]
+fn drawing_mode_enter_on_a_hidden_command_never_runs_a_fuzzy_match() {
+    let mut app = app();
+    run(&mut app, "Use 2D drawing mode");
+    run(&mut app, "Benzene");
+    assert_eq!(app.tab.doc.atoms.len(), 6);
+    let before = app.tab.doc.clone();
+    let notes = app.appearance.iupac_style_notes;
+    let frames = app.tab.history.frames();
+    open(&mut app);
+    for query in [
+        "Tilt tool",
+        "tilt tool",
+        "  :tilt   TOOL ",
+        "Tilt up",
+        "Tilt down",
+        ":TILT LEFT",
+        "Tilt right",
+        "tilt y 15",
+        "ti up 20",
+        "Show as 3D model",
+        "Show as 2D and 3D",
+        "Show as 2D from the 3D view",
+        "Predict NMR",
+        "Predict panel",
+        if super::super::xtb::available() {
+            "Force-field 3D model (MMFF94s)"
+        } else {
+            "3D optimize..."
+        },
+    ] {
+        let _ = app.update(Message::Commands(Action::Query(query.into())));
+        let _ = app.update(Message::Commands(Action::Submit));
+        assert_eq!(app.tab.doc, before, "{query}");
+        assert_eq!(app.tab.history.frames(), frames, "{query}");
+        assert_eq!(app.appearance.iupac_style_notes, notes, "{query}");
+        assert!(
+            app.commands.open && app.commands.current().is_none(),
+            "{query}"
+        );
+    }
+    // A filter cannot bring back an unrelated insert. Editing the query
+    // immediately restores ordinary fuzzy matching in the same palette.
+    let _ = app.update(Message::Commands(Action::Query("Tilt tool".into())));
+    let _ = app.update(Message::Commands(Action::Filter(Some(Category::Insert))));
+    let _ = app.update(Message::Commands(Action::Submit));
+    assert!(app.commands.open && app.commands.current().is_none());
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Commands(Action::Filter(None)));
+    let _ = app.update(Message::Commands(Action::Query("zo in".into())));
+    assert_eq!(top(&app).name, "Zoom in");
+    let zoom = app.tab.camera.zoom;
+    let _ = app.update(Message::Commands(Action::Submit));
+    assert!(app.tab.camera.zoom > zoom);
+    assert!(!app.commands.open);
+}
+
+#[test]
 fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
     let mut app = app();
     app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);

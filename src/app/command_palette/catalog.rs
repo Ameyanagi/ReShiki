@@ -226,6 +226,13 @@ impl Command {
         self.aliases = aliases;
         self
     }
+    pub(super) fn is_tilt(&self) -> bool {
+        matches!(&self.run, Run::Send(messages) if messages.iter().any(|message| matches!(
+            message,
+            Message::Tool(Tool::Tilt)
+                | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_))
+        )))
+    }
     /// The key hint: vim aliases first, then the chord.
     pub(crate) fn hint(&self) -> String {
         let aliases = self
@@ -389,9 +396,14 @@ const ATOM_KEYS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-/// Every command; built when the palette opens, so toggles describe their
-/// current state and the template library is current.
+#[cfg(test)]
 pub(crate) fn build(app: &App) -> Vec<Command> {
+    for_palette(app).0
+}
+
+/// Built on opening. Keep the names of commands hidden by drawing mode so
+/// typing one exactly cannot run a fuzzy match in its place.
+pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     let mut list = inserts(app);
     list.extend(bonds());
     list.extend(atoms());
@@ -445,19 +457,28 @@ pub(crate) fn build(app: &App) -> Vec<Command> {
     }));
     list.extend(view(app));
     list.extend(tools());
+    let mut hidden = Vec::new();
     if app.drawing_focus() {
         let structure = app.structure_controls().is_some();
-        list.retain(|command| match &command.run {
-            Run::Send(messages) => !messages.iter().any(|message| match message {
-                Message::Optimization(_) | Message::Xtb(_) | Message::OpenScanExample(_) => true,
-                Message::Nmr(nmr::Action::Open) => true,
-                Message::Inspector(InspectorTab::Predict) => !app.show_predict_tab(),
-                Message::Models3d(_) => !structure,
-                Message::Tool(Tool::Tilt)
-                | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_)) => !app.show_tilt(),
-                _ => false,
-            }),
-            _ => true,
+        list.retain(|command| {
+            let Run::Send(messages) = &command.run else {
+                return true;
+            };
+            let hide = (!app.show_tilt() && command.is_tilt())
+                || messages.iter().any(|message| match message {
+                    Message::Optimization(_) | Message::Xtb(_) | Message::OpenScanExample(_) => {
+                        true
+                    }
+                    Message::Nmr(nmr::Action::Open) => true,
+                    Message::Inspector(InspectorTab::Predict) => !app.show_predict_tab(),
+                    Message::Models3d(_) => !structure,
+                    _ => false,
+                });
+            if hide {
+                hidden.push(command.name.clone());
+                hidden.extend(command.search_title.map(String::from));
+            }
+            !hide
         });
     }
     if cfg!(target_arch = "wasm32") {
@@ -466,7 +487,7 @@ pub(crate) fn build(app: &App) -> Vec<Command> {
             _ => true,
         });
     }
-    list
+    (list, hidden)
 }
 
 /// A row that opens a drawing or repository known here, or a link.
@@ -2710,7 +2731,7 @@ fn command_with(app: &App, word: Word, number: Option<f32>, value: &str) -> Opti
         }
         // As the Tilt X and Y fields and the fixed tilt rows: molecules shown
         // as 3D models turn their model.
-        (Word::Tilt(field, sign), Some(n)) if app.show_tilt() => {
+        (Word::Tilt(field, sign), Some(n)) => {
             let degrees = sign * n;
             let (way, transform) = match field {
                 Field::TiltX if degrees < 0. => ("up", Transform::TiltX(degrees)),
