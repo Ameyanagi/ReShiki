@@ -86,6 +86,13 @@ impl Studio {
         }
     }
 
+    // Keep named structures and saved files independent of the composition badge.
+    pub(super) fn named_by_formula(&self) -> bool {
+        self.origin.is_some()
+            && self.saved_path.is_none()
+            && self.structure.name == self.structure.formula_unicode()
+    }
+
     pub(super) fn place_fragment(&mut self, anchor: Option<usize>, world: [f64; 3]) {
         let kind = self.active_fragment;
         if let Some(reason) = anchor.and_then(|i| self.structure.fragment_attachment_error(i, kind))
@@ -95,11 +102,7 @@ impl Studio {
         }
         let replaces_methyl =
             anchor.is_some_and(|idx| self.structure.methyl_replacement(idx, kind).is_some());
-        // Drawing links start with a formula title. Keep named structures
-        // and saved files independent of the composition badge.
-        let named_by_formula = self.origin.is_some()
-            && self.saved_path.is_none()
-            && self.structure.name == self.structure.formula_unicode();
+        let named_by_formula = self.named_by_formula();
         self.push_undo();
         let (index, overlap) = self.structure.attach_fragment_at(anchor, world, kind);
         if named_by_formula {

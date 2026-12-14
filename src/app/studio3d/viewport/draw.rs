@@ -205,6 +205,59 @@ impl Viewport<'_> {
                 draw_force_vectors(&mut frame, self, forces, &projection, dark);
             }
 
+            // The target is selected. Keep the plan in view when orbiting or panning.
+            if !self.suppress_placement_ghost
+                && let Some((copy, plan)) = &self.copied_group
+            {
+                let points: Vec<_> = plan
+                    .positions
+                    .iter()
+                    .map(|&world| projection.project_world(world).0)
+                    .collect();
+                if let Some(&root) = points.first()
+                    && let Some((parent, _, _)) = projection.atom_screen(plan.parent)
+                {
+                    for &index in &plan.removed {
+                        if let Some((p, radius, _)) = projection.atom_screen(index) {
+                            frame.stroke(
+                                &Path::circle(p, radius + 3.),
+                                dashed_stroke(accent, 1.4, &[3., 4.]),
+                            );
+                        }
+                    }
+                    frame.stroke(
+                        &Path::line(parent, root),
+                        dashed_stroke(accent, 1.8, &[5., 3.]),
+                    );
+                    draw_group_atoms(
+                        &mut frame,
+                        (self.color_theme, self.canvas_theme),
+                        &points,
+                        copy.structure
+                            .atoms
+                            .iter()
+                            .map(|atom| atom.element.as_str()),
+                        copy.structure
+                            .bonds
+                            .iter()
+                            .map(|bond| (bond.a, bond.b, bond.order)),
+                        accent,
+                        8.,
+                    );
+                    let label = "Group preview";
+                    let x = (root.x - ghost_tag_width(label) * 0.5)
+                        .clamp(5., (frame.width() - ghost_tag_width(label) - 5.).max(5.));
+                    let top = points.iter().map(|point| point.y).fold(root.y, f32::min);
+                    let bottom = points.iter().map(|point| point.y).fold(root.y, f32::max);
+                    let y = if top > 68. {
+                        top - 34.
+                    } else {
+                        (bottom + 35.).min(frame.height() - 14.)
+                    };
+                    draw_ghost_tag(&mut frame, Point::new(x, y), label, dark);
+                }
+            }
+
             // GaussView live placement ghost preview for Atom / AddValence / Fragment tools.
             if !self.suppress_placement_ghost
                 && state.drag.is_none()
@@ -582,6 +635,151 @@ fn draw_measurement_overlay(
     Some(draw_ghost_tag(frame, pos, &label, dark))
 }
 
+/// Show the open valence on the left. Project the branch onto the plane
+/// containing its attachment axis and the furthest heavy atom off that axis.
+struct GroupIcon(std::sync::Arc<super::super::structure::CopiedGroup>);
+
+#[derive(Default)]
+struct IconState {
+    cache: canvas::Cache,
+    group: std::cell::RefCell<std::sync::Weak<super::super::structure::CopiedGroup>>,
+    colors: std::cell::Cell<Option<(bool, Color)>>,
+}
+
+pub(in super::super) fn group_thumbnail(
+    group: std::sync::Arc<super::super::structure::CopiedGroup>,
+) -> iced::Element<'static, super::super::Action> {
+    iced::widget::canvas(GroupIcon(group))
+        .width(86.)
+        .height(46.)
+        .into()
+}
+
+impl canvas::Program<super::super::Action> for GroupIcon {
+    type State = IconState;
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        use super::{CanvasTheme, ColorTheme, dot3};
+        use std::sync::Arc;
+        let accent = theme.palette().primary;
+        let dark = crate::appearance::is_dark(theme);
+        let key = Some((dark, accent));
+        let current = Arc::downgrade(&self.0);
+        if state.colors.replace(key) != key || !current.ptr_eq(&state.group.borrow()) {
+            state.cache.clear();
+            state.group.replace(current);
+        }
+        vec![state.cache.draw(renderer, bounds.size(), |frame| {
+            let group = &self.0;
+            let axis = group.direction;
+            let atoms = &group.structure.atoms;
+            let side = atoms
+                .iter()
+                .map(|atom| {
+                    let p = sub3(atom.xyz, scale3(axis, dot3(atom.xyz, axis)));
+                    let rank = if atom.element == "H" { 0.1 } else { 1. };
+                    (p, len3(p) * rank)
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or([0.; 3], |(p, _)| scale3(p, len3(p).max(1e-6).recip()));
+            let mut points = atoms
+                .iter()
+                .map(|a| Point::new(dot3(a.xyz, axis) as f32, -dot3(a.xyz, side) as f32))
+                .collect::<Vec<_>>();
+            let marker: Point = Point::new(-1.35, 0.);
+            let mut lo = marker;
+            let mut hi = marker;
+            for p in &points {
+                lo.x = lo.x.min(p.x);
+                lo.y = lo.y.min(p.y);
+                hi.x = hi.x.max(p.x);
+                hi.y = hi.y.max(p.y);
+            }
+            let scale = ((frame.width() - 12.) / (hi.x - lo.x).max(0.1))
+                .min((frame.height() - 12.) / (hi.y - lo.y).max(0.1))
+                .min(18.);
+            let center = frame.center();
+            let fit = |p: Point| {
+                center + Vector::new(p.x - (lo.x + hi.x) * 0.5, p.y - (lo.y + hi.y) * 0.5) * scale
+            };
+            for p in &mut points {
+                *p = fit(*p);
+            }
+            let anchor = fit(marker);
+            frame.stroke(
+                &Path::line(anchor, fit(Point::ORIGIN)),
+                dashed_stroke(accent, 1.5, &[3., 3.]),
+            );
+            frame.stroke(
+                &Path::circle(anchor, 2.8),
+                Stroke::default().with_color(accent).with_width(1.4),
+            );
+            let canvas = if dark {
+                CanvasTheme::Dark
+            } else {
+                CanvasTheme::Light
+            };
+            draw_group_atoms(
+                frame,
+                (ColorTheme::Presentation, canvas),
+                &points,
+                atoms.iter().map(|a| a.element.as_str()),
+                group.structure.bonds.iter().map(|b| (b.a, b.b, b.order)),
+                accent,
+                (scale * 0.32).clamp(1.3, 5.),
+            );
+        })]
+    }
+}
+
+fn draw_group_atoms<'a>(
+    frame: &mut Frame,
+    (palette, canvas): (super::ColorTheme, super::CanvasTheme),
+    points: &[Point],
+    symbols: impl Iterator<Item = &'a str>,
+    bonds: impl Iterator<Item = (usize, usize, u8)>,
+    accent: Color,
+    radius: f32,
+) {
+    let stroke = Stroke::default()
+        .with_color(Color { a: 0.84, ..accent })
+        .with_width((radius * 0.26).clamp(0.9, 1.8));
+    for (i, j, order) in bonds {
+        let (Some(&a), Some(&b)) = (points.get(i), points.get(j)) else {
+            continue;
+        };
+        let delta = b - a;
+        let normal = Vector::new(-delta.y, delta.x)
+            * ((radius * 0.5).clamp(1.3, 3.3) / a.distance(b).max(1.));
+        let count = if matches!(order, 2 | 3) { order } else { 1 };
+        for n in 0..count {
+            let offset = normal * (f32::from(n) - f32::from(count - 1) * 0.5);
+            frame.stroke(&Path::line(a + offset, b + offset), stroke);
+        }
+    }
+    for (sym, &point) in symbols.zip(points) {
+        // As in the shaded model, Publication uses the Presentation swatches.
+        // Label ink alone makes the entire preview grey in that theme.
+        let [r, g, b] = if sym == "H" {
+            [235, 239, 244]
+        } else {
+            palette
+                .element_swatch(sym, canvas)
+                .or_else(|| super::ColorTheme::Presentation.element_swatch(sym, canvas))
+                .unwrap_or_else(|| palette.element_color(sym, canvas))
+        };
+        let circle = Path::circle(point, if sym == "H" { radius * 0.58 } else { radius });
+        frame.fill(&circle, Color::from_rgba8(r, g, b, 0.94));
+        frame.stroke(&circle, stroke);
+    }
+}
+
 fn draw_placement_ghost(
     frame: &mut Frame,
     vp: &Viewport<'_>,
@@ -631,28 +829,18 @@ fn draw_placement_ghost(
                 for &point in plan.contacts.iter().filter_map(|&site| points.get(site)) {
                     frame.stroke(&Path::line(project(plan.parent_pos), point), dashed);
                 }
-                let stroke = Stroke::default()
-                    .with_color(Color { a: 0.78, ..accent })
-                    .with_width(1.8);
-                for &(i, j, order) in &plan.bonds {
-                    let (Some(&a), Some(&b)) = (points.get(i), points.get(j)) else {
-                        continue;
-                    };
-                    let delta = b - a;
-                    let normal = Vector::new(-delta.y, delta.x) * (3.3 / a.distance(b).max(1.));
-                    let count = if matches!(order, 2 | 3) { order } else { 1 };
-                    for n in 0..count {
-                        let offset = normal * (f32::from(n) - f32::from(count - 1) * 0.5);
-                        frame.stroke(&Path::line(a + offset, b + offset), stroke);
-                    }
-                }
-                for (&(sym, _), point) in plan.atoms.iter().zip(points) {
+                draw_group_atoms(
+                    frame,
+                    (vp.color_theme, vp.canvas_theme),
+                    &points,
+                    plan.atoms.iter().map(|(sym, _)| *sym),
+                    plan.bonds.iter().copied(),
+                    accent,
+                    7.,
+                );
+                for point in points {
                     top = top.min(point.y);
                     bottom = bottom.max(point.y);
-                    let [r, g, b] = vp.color_theme.element_color(sym, vp.canvas_theme);
-                    let circle = Path::circle(point, if sym == "H" { 4. } else { 7. });
-                    frame.fill(&circle, Color::from_rgba8(r, g, b, 0.68));
-                    frame.stroke(&circle, stroke);
                 }
                 if let Some(i) = anchor
                     && let Some(atom) = vp.structure.atoms.get(i)

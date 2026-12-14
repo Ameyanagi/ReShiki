@@ -627,6 +627,8 @@ pub struct App {
     #[cfg(test)]
     profile_reduced_motion: Option<bool>,
     cif_imports: std::collections::VecDeque<studio3d::cif::Dialog>,
+    // A detached substituent for this session, shared by the Studio tabs.
+    studio_group: Option<studio3d::GroupClipboard>,
     frames_import: Option<frames_import::Dialog>,
     cubes: cube::State,
     #[cfg(not(target_arch = "wasm32"))]
@@ -810,6 +812,7 @@ impl App {
             #[cfg(test)]
             profile_reduced_motion: Some(false),
             cif_imports: Default::default(),
+            studio_group: None,
             frames_import: None,
             cubes: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]

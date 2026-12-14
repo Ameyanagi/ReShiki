@@ -57,6 +57,124 @@ pub(super) fn assert_keys_palette(snapshot: &Snapshot) {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in real Studio widget tree and native action routing"]
+async fn studio_copied_group_controls_focus_and_activate_only_while_present() {
+    use crate::app::studio3d::Action as StudioAction;
+    use reshiki::{accessibility::Role, document::Point};
+
+    const SWAP: &str = "studio3d-reverse-copy";
+    const COPY: &str = "studio3d-copy-group";
+    const REPLACE: &str = "studio3d-attach-copied-group";
+    const CLEAR: &str = "studio3d-clear-copied-group";
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref(),
+    )
+    .await
+    .expect("headless renderer");
+    let size = crate::MIN_DESKTOP_SIZE;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open_pair = |app: &mut App, a: &str, b: &str| {
+        let doc = &mut app.tab.doc;
+        let first = doc.add_atom(a, Point::default());
+        let second = doc.add_atom(b, Point::new(doc.drawing_style.bond_length_world, 0.));
+        doc.add_bond(first, second, 1, "plain");
+        app.set_selection(vec![first]);
+        let _ = app.studio3d_action(StudioAction::OpenLinkedFromSelection);
+        assert!(app.active_is_studio3d());
+        app.inspector_open = true;
+    };
+
+    // Select All gives a known pick order without synthesizing viewport clicks.
+    open_pair(&mut app, "Cl", "F");
+    let _ = app.update(Message::SelectAll);
+    let initial = snapshot(&app, &mut renderer, size);
+    assert!(
+        initial
+            .nodes
+            .iter()
+            .any(|n| n.id == COPY && n.name == "Copy group from F #2")
+    );
+
+    let mut cache = Cache::new();
+    let bounds = iced::Rectangle::with_size(size);
+    let mut press = |app: &mut App, id: &str, name: Option<&str>| {
+        let mut ui =
+            UserInterface::build(app.view(), size, std::mem::take(&mut cache), &mut renderer);
+        if name.is_some() {
+            let mut focus: Box<dyn iced::advanced::widget::Operation> =
+                Box::new(FocusControl::new(id));
+            loop {
+                ui.operate(&renderer, focus.as_mut());
+                let operation::Outcome::Chain(next) = focus.finish() else {
+                    break;
+                };
+                focus = next;
+            }
+        }
+        let mut collect = Collect::new(bounds);
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        let tree = collect.snapshot();
+        assert!(tree.duplicate_ids.is_empty(), "{:?}", tree.duplicate_ids);
+        NativeTree::default()
+            .update(tree, "ReShiki", bounds, 2.)
+            .expect("valid native tree");
+        let mut action = activation(id.to_owned());
+        ui.operate(&renderer, &mut operation::black_box(&mut action));
+        cache = ui.into_cache();
+        let Some(name) = name else {
+            assert!(!tree.nodes.iter().any(|node| node.id == id), "removed {id}");
+            assert!(
+                matches!(action.finish(), operation::Outcome::None),
+                "stale {id}"
+            );
+            return;
+        };
+        let mut focused = tree.nodes.iter().filter(|node| node.focused);
+        let node = focused.next().unwrap_or_else(|| panic!("no focus on {id}"));
+        assert!(focused.next().is_none(), "multiple controls focused");
+        assert_eq!(node.id, id);
+        assert_eq!(node.name, name);
+        assert_eq!(node.role, Role::Button);
+        assert!(node.enabled && node.visible_bounds.is_some(), "{node:?}");
+        let operation::Outcome::Some(message @ Message::Studio3d(_)) = action.finish() else {
+            panic!("no Studio action for {id}");
+        };
+        let version = app.accessibility.context_version;
+        let _ = app.accessibility_action(Action::Dispatch(version, Box::new(message)));
+    };
+
+    press(&mut app, SWAP, Some("Reverse atom order"));
+    press(&mut app, COPY, Some("Copy group from Cl #1"));
+    assert!(app.studio_group.is_some());
+    assert!(!app.tab.studio3d.as_ref().unwrap().can_undo());
+    press(&mut app, COPY, None);
+    press(&mut app, SWAP, None);
+
+    // The linked ethane opens with the first methyl selected.
+    app.add_tab();
+    open_pair(&mut app, "C", "C");
+    press(&mut app, REPLACE, Some("Replace CH₃ #1 with Cl"));
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().title_name(), "CH₃Cl");
+    press(&mut app, REPLACE, None);
+    let _ = app.update(Message::Undo);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.title_name(), "C₂H₆");
+    assert!(!studio.can_undo());
+
+    // Undo restores the target. Clearing the clipboard removes both actions.
+    press(&mut app, CLEAR, Some("Clear copied group"));
+    assert!(app.studio_group.is_none());
+    press(&mut app, CLEAR, None);
+    press(&mut app, REPLACE, None);
+    assert!(app.tab.studio3d.as_ref().unwrap().can_redo());
+}
+
+#[tokio::test]
 #[ignore = "Opt-in real App widget tree and overlay check"]
 async fn changed_surfaces_expose_live_controls_and_mask_foreground_backgrounds() {
     let mut renderer =

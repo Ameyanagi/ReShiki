@@ -543,6 +543,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SelectFragmentCategory(..)
                 | Action::SelectFragmentKind(..)
                 | Action::AttachActiveFragmentToSelected
+                | Action::CopyGroup
+                | Action::ClearCopiedGroup
+                | Action::AttachCopiedGroup { .. }
                 | Action::QuickCleanGeometry
                 | Action::CancelClean
                 | Action::ToggleRelaxAfterEdit

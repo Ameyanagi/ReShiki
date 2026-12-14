@@ -23,11 +23,13 @@ use input::{InputConfig, InputFormat};
 use reshiki::models3d::Look;
 use reshiki::qc_input::Job as QcJob;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use structure::{
     AdsorbateKind, AdsorbateSite, CoordMoveMode, ElementGeometry, ElementPlacement,
     FragmentCategory, FragmentKind, Lattice, Preset, SmartSelectKind, SolventKind, Structure, add3,
 };
+pub(super) use view::GroupClipboard;
 use viewport::{Camera3d, LabelMode, RenderStyle, Tool, ViewportEvent};
 
 const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
@@ -123,6 +125,13 @@ pub enum Action {
     SelectFragmentCategory(FragmentCategory),
     SelectFragmentKind(FragmentKind),
     AttachActiveFragmentToSelected,
+    CopyGroup,
+    ClearCopiedGroup,
+    AttachCopiedGroup {
+        owner: u64,
+        target: usize,
+        group: Arc<structure::CopiedGroup>,
+    },
     QuickCleanGeometry,
     CancelClean,
     CleanFinished(TabId, u64, u64, bool, Result<CleanOutcome, String>),
@@ -357,6 +366,10 @@ struct Origin {
     original_bonds: Vec<(structure::Bond3, [i8; 3])>,
     /// A replaced element can return via Studio Undo, with its typed H policy.
     fixed_h: std::collections::HashMap<u64, (String, bool)>,
+    // Only an unchanged bond drawn by the most recent group transfer
+    // may be removed on Undo without discarding the entire link.
+    copied_sites: std::collections::HashMap<u64, u64>,
+    copied_wedges: Vec<reshiki::document::Bond>,
 }
 
 impl Origin {
@@ -947,6 +960,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|origin| self.studio_drawing_index(origin).is_some()),
                 &self.settings.mlip,
+                self.studio_group.as_ref(),
             )
             .map(Message::Studio3d),
         )
@@ -1135,6 +1149,54 @@ impl App {
                 Task::none()
             }
             Action::CopyActiveInput => self.copy_studio3d_input(),
+            Action::FitCamera => {
+                let width = self.studio_inspector_width();
+                if let Some(studio) = &mut self.tab.studio3d {
+                    handle_studio_local_action(studio, Action::FitCamera);
+                    if let Some((_, plan)) =
+                        view::group_preview(studio, width, self.studio_group.as_ref())
+                    {
+                        let vp = view::viewport(
+                            studio,
+                            self.tab.doc.canvas_theme,
+                            self.tab.doc.color_theme,
+                        );
+                        studio.camera.zoom = vp.preview_zoom(studio.viewport_size, &plan.positions);
+                    }
+                }
+                Task::none()
+            }
+            Action::CopyGroup => {
+                let Some(studio) = &mut self.tab.studio3d else {
+                    return Task::none();
+                };
+                match studio.selected_group() {
+                    Ok(group) => {
+                        let clipboard = GroupClipboard::new(group);
+                        studio.status = format!("Copied {} for reuse in Studio", clipboard.formula);
+                        self.studio_group = Some(clipboard);
+                        studio.tool = Tool::Select;
+                        studio.selection.clear();
+                        studio.bond_anchor = None;
+                        studio.context_menu = None;
+                        iced::widget::operation::snap_to(
+                            INSPECTOR_SCROLL_ID,
+                            iced::widget::operation::RelativeOffset::START,
+                        )
+                    }
+                    Err(reason) => {
+                        studio.status = reason;
+                        Task::none()
+                    }
+                }
+            }
+            Action::ClearCopiedGroup => {
+                self.studio_group = None;
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.status = "Cleared copied group".into();
+                }
+                Task::none()
+            }
             Action::CopySelectedXyz => {
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.context_menu = None;
@@ -1470,6 +1532,34 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.active_fragment = kind;
             studio.fragment_category = kind.category();
             studio.activate_palette(BuildPalette::FunctionalGroup);
+        }
+        Action::AttachCopiedGroup {
+            owner,
+            target,
+            group,
+        } => {
+            if studio.image_owner != owner || studio.selection.as_slice() != [target] {
+                return;
+            }
+            let named_by_formula = studio.named_by_formula();
+            if let Some(root) = studio.try_edit(|s| s.attach_copied_group(&group, target)) {
+                for site in studio.structure.atoms.iter_mut().skip(root) {
+                    if let Some(structure::GroupSource::Copied { edit, .. }) =
+                        &mut site.group_source
+                    {
+                        *edit = studio.geometry_state_id;
+                    }
+                }
+                if named_by_formula {
+                    studio.structure.name = studio.structure.formula_unicode();
+                }
+                studio.select_atom(root);
+                studio.tool = Tool::Select;
+                studio.status = format!(
+                    "Attached copied group {}",
+                    group.structure.formula_unicode()
+                );
+            }
         }
         Action::AttachActiveFragmentToSelected => {
             if let Some(&anchor) = studio.selection.first() {
@@ -2592,6 +2682,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ImportedFile(..)
         | Action::CopyActiveInput
         | Action::CopySelectedXyz
+        | Action::CopyGroup
+        | Action::ClearCopiedGroup
         | Action::CopyWorkerCmd
         | Action::SaveActiveInput
         | Action::SaveInputBundle

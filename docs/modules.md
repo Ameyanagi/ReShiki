@@ -230,6 +230,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.
+- `src/app/studio3d/structure/copied_group.rs`: A detached substituent for reuse across Studio tabs.
 - `src/app/studio3d/structure/fragments.rs`: Element and fragment placement, valence and hydrogen completion.
 - `src/app/studio3d/structure/geometry.rs`: Internal coordinates, stereochemistry and molecular symmetry.
 - `src/app/studio3d/structure/images.rs`: Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
@@ -238,6 +239,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
 - `src/app/studio3d/surface.rs`: Per-tab adsorption preview, site markers and placement feedback.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
+- `src/app/studio3d/transfer/handedness.rs`: Check the copied double bonds and draw new tetrahedral centers without changing user marks.
 - `src/app/studio3d/transfer/layout.rs`: Position new branches without moving any retained drawing atom.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
 - `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.

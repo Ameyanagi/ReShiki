@@ -74,6 +74,14 @@ pub(super) fn attached_positions(
     if added.is_empty() {
         return HashMap::new();
     }
+    if structure
+        .atoms
+        .iter()
+        .any(|a| a.copy_edit().is_some() && a.source.is_none())
+        && let Some(positions) = copied_positions(doc, saved, structure, ids, &added)
+    {
+        return positions;
+    }
     let mut paper = Document {
         atoms: doc
             .atoms
@@ -236,4 +244,137 @@ pub(super) fn attached_positions(
         }
     }
     result
+}
+
+// Use the same 2D solver as Clean Up. Only the new atoms move. The
+// coordinates of the 3D model decide which side of an alkene a branch is on.
+fn copied_positions(
+    doc: &Document,
+    saved: Option<&Drawn>,
+    structure: &Structure,
+    ids: &[Option<u64>],
+    added: &HashSet<u64>,
+) -> Option<HashMap<u64, Point>> {
+    use reshiki::chemistry::{
+        depict,
+        document::{WORLD_PER_DEPICT_UNIT, prepare},
+    };
+    let sites: HashMap<_, _> = ids
+        .iter()
+        .zip(&structure.atoms)
+        .filter_map(|(&id, atom)| Some((id?, atom)))
+        .collect();
+    let mut part = reshiki::editing::analysis_document(
+        doc,
+        &ids.iter().flatten().copied().collect::<Vec<_>>(),
+    );
+    part.models.clear();
+    if let Some(saved) = saved {
+        let original: HashMap<_, _> = saved.atoms.iter().map(|(id, p, ..)| (*id, *p)).collect();
+        for atom in &mut part.atoms {
+            if let Some(&p) = original.get(&atom.id) {
+                atom.position = p;
+            }
+        }
+    }
+    let molecule = prepare(&part).ok()?;
+    let mut state = molecule.state;
+    let at = |i: usize| sites.get(molecule.ids.get(i)?).copied();
+    let mut neighbors = vec![Vec::new(); molecule.ids.len()];
+    for edge in &state.graph.bonds {
+        neighbors.get_mut(edge.a)?.push(edge.b);
+        neighbors.get_mut(edge.b)?.push(edge.a);
+    }
+    // On reuse of a methyl ID the alkene can start on a fixed site.
+    // Use its fixed neighbor as the reference, even when another arm
+    // has higher CIP priority. That bond is already drawn.
+    let control = |a: usize, b: usize| {
+        neighbors
+            .get(a)?
+            .iter()
+            .copied()
+            .filter(|&i| i != b)
+            .min_by_key(|&i| at(i).is_none_or(|a| a.source.is_none()))
+    };
+    for (edge, meta) in state.graph.bonds.iter().zip(&mut state.metadata.bonds) {
+        if edge.order != 2
+            || (at(edge.a)?.copy_edit().is_none() && at(edge.b)?.copy_edit().is_none())
+        {
+            continue;
+        }
+        if state
+            .rings
+            .atoms
+            .iter()
+            .any(|ring| ring.contains(&edge.a) && ring.contains(&edge.b))
+        {
+            continue;
+        }
+        let Some((left, right)) = control(edge.a, edge.b).zip(control(edge.b, edge.a)) else {
+            continue;
+        };
+        meta.stereo_atoms = vec![left, right];
+        let cosine = reshiki::qcdata::double_bond_cosine([
+            at(left)?.xyz,
+            at(edge.a)?.xyz,
+            at(edge.b)?.xyz,
+            at(right)?.xyz,
+        ])?;
+        meta.stereo = if cosine > 0. { 4 } else { 5 };
+    }
+    let ranks = state
+        .properties
+        .atoms
+        .iter()
+        .map(|a| a.cip_rank)
+        .collect::<Vec<_>>();
+    let fixed = molecule
+        .ids
+        .iter()
+        .zip(&molecule.positions)
+        .enumerate()
+        .filter(|(_, (id, _))| !added.contains(id))
+        .map(|(i, (_, p))| (i, depict::geometry::Point { x: p.x, y: p.y }))
+        .collect::<depict::geometry::Coordinates>();
+    let result = depict::compute(
+        &state,
+        &ranks,
+        Some(&fixed),
+        depict::Options {
+            canonical_orientation: false,
+            bond_length: f64::from(doc.drawing_style.bond_length_world) / WORLD_PER_DEPICT_UNIT,
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    // A first send from an independent Studio tab has no fixed atom.
+    // Keep the center chosen on the destination page.
+    let (dx, dy) = if fixed.is_empty() {
+        let (x, y) = molecule
+            .positions
+            .iter()
+            .zip(&result.positions)
+            .fold((0., 0.), |(x, y), (a, b)| (x + a.x - b.x, y + a.y - b.y));
+        let count = molecule.ids.len() as f64;
+        (x / count, y / count)
+    } else {
+        (0., 0.)
+    };
+    Some(
+        molecule
+            .ids
+            .into_iter()
+            .zip(result.positions)
+            .filter(|(id, _)| added.contains(id))
+            .map(|(id, p)| {
+                (
+                    id,
+                    Point::new(
+                        ((p.x + dx) * WORLD_PER_DEPICT_UNIT) as f32,
+                        (-(p.y + dy) * WORLD_PER_DEPICT_UNIT) as f32,
+                    ),
+                )
+            })
+            .collect(),
+    )
 }

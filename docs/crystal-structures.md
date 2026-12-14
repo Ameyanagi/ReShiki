@@ -306,6 +306,35 @@ For example, select the terminal carbon of toluene in a drawing and use
 The ring stays in place. To reverse the change in Studio, use **Undo** there
 and update the drawing again. The drawing also has its own **Undo**.
 
+**Copy a group from a molecule**
+
+1. Open the molecule in Studio and choose **Build**. In **Rotate / Select**
+   or **Measure**, click the atom that will stay behind. Shift-click the
+   neighboring atom where the group starts.
+2. Check the small structure beside **Copy group**. The open circle marks
+   the attachment point. Choose **Swap** to take the other side of the bond.
+   Copying leaves the original molecule unchanged.
+3. In the same Studio tab or another one, select an ordinary terminal H
+   or a terminal CH₃ carbon. Rotate the model to check the preview. If
+   the group extends past the window, use **Fit**. Choose **Replace H**
+   or **Replace CH₃** in the **Copied group** card.
+4. Use **Update 2D model** to send a linked edit back to the drawing. You can
+   reuse the group until you copy another, choose **Clear** or quit ReShiki.
+
+For example, in ethanol, pick one H on the methyl carbon and then that
+carbon. The copied group is –CH₂CH₂OH. Replacing the methyl group of
+toluene with it gives 2-phenylethanol.
+
+![Preview of a copied hydroxyethyl group replacing the methyl on toluene](images/studio-copy-group/preview.png)
+
+Use a single bond outside a ring in a nonperiodic molecule. This lets you
+copy a whole ring by selecting its connecting bond. A frozen or constrained
+group cannot be copied. For a flat drawing with stereochemical marks on the
+group, generate a 3D model first. Studio uses the copied 3D coordinates
+to draw stereocenters and stops the transfer if it cannot establish their
+configuration. The clipboard belongs to this ReShiki session and leaves
+your system clipboard alone.
+
 When an element change needs fewer bonds, Studio can remove ordinary
 terminal hydrogens. It keeps drawn, isotope-labeled, charged and frozen
 hydrogens. If the new element would still have too many bonds, Studio

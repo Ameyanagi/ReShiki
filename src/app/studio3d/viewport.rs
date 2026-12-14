@@ -12,6 +12,7 @@ use super::structure::{
     Atom3, ElementGeometry, FragmentKind, FragmentPlan, Lattice, RenderSceneOptions, Structure,
     add3, cross3, dot3, len3, scale3, sub3,
 };
+pub(super) use draw::group_thumbnail;
 use iced::mouse;
 use iced::time::Instant;
 use iced::widget::canvas::{self, Action as CanvasAction, Geometry};
@@ -565,6 +566,11 @@ pub struct ViewportState {
     scene_cache: RefCell<Option<Arc<CachedNativeScene>>>,
 }
 
+pub(super) type GroupPreview = (
+    Arc<super::structure::CopiedGroup>,
+    Arc<super::structure::CopiedGroupPlan>,
+);
+
 pub(super) struct Viewport<'a> {
     pub structure: &'a Structure,
     pub state_id: u64,
@@ -595,6 +601,7 @@ pub(super) struct Viewport<'a> {
     pub adsorption_sites: Arc<[reshiki::materials3d::SurfaceSite]>,
     pub miller_preview: Option<(i32, i32, i32)>,
     pub adsorbate_preview: Option<([f64; 3], [f64; 3], String)>,
+    pub copied_group: Option<GroupPreview>,
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
     pub canvas_theme: CanvasTheme,
@@ -809,6 +816,26 @@ impl Viewport<'_> {
         };
         *state.pose.borrow_mut() = Some(pose.clone());
         Some(pose)
+    }
+
+    // Fit is explicit. Selecting another site or rotating the molecule
+    // must never move the camera to follow a changing group preview.
+    pub(super) fn preview_zoom(&self, size: Size, positions: &[[f64; 3]]) -> f32 {
+        let Some(scene) = self.ensure_scene(&ViewportState::default(), false) else {
+            return self.camera.zoom;
+        };
+        let bounds = Rectangle::with_size(size);
+        let projection = Projection::new(scene, bounds, self.camera);
+        let center = bounds.center();
+        let mut zoom = self.camera.zoom;
+        for &position in positions {
+            let delta = projection.project_world(position).0 - center;
+            // Leave the preview atoms clear of the top and bottom controls.
+            zoom = zoom
+                .min((center.x - 20.) / delta.x.abs().max(1.))
+                .min((center.y - 64.) / delta.y.abs().max(1.));
+        }
+        zoom.max(0.25)
     }
 
     fn projection(
