@@ -1255,6 +1255,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         hidden_annotation: None,
         doc,
         selected: &[],
+        key_object: &[],
         selected_model_view: None,
         tool: Tool::Chain(mode),
         camera: Camera {

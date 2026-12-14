@@ -666,7 +666,9 @@ impl App {
         if self.tab.doc != before {
             self.tab.erase_stroke = false;
             self.tab.selected.clear();
-            self.tab.key_object.refresh(&self.tab.doc, &self.tab.selected);
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             let revision = self.tab.revision;
             self.changed_continuing(before, self.tab.erase_committed);
             self.tab.erase_committed |= self.tab.revision != revision;

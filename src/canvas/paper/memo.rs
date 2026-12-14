@@ -171,9 +171,12 @@ impl Preview {
             .then(|| self.draft.preview.into_owned())
     }
 
-    pub(super) fn markers(&self, selected: &[u64]) -> &Rc<Markers> {
+    /// The selection markers, with the designated key object's ids drawn in
+    /// the key color. The memo is rebuilt whenever its inputs change, so the
+    /// key ids are captured when the markers are first built.
+    pub(super) fn markers(&self, selected: &[u64], key: &[u64]) -> &Rc<Markers> {
         self.markers
-            .get_or_init(|| Rc::new(Markers::new(&self.draft.preview, selected)))
+            .get_or_init(|| Rc::new(Markers::with_key(&self.draft.preview, selected, key)))
     }
 
     pub(super) fn object_outlines(&self, selected: &[u64]) -> Rc<Markers> {

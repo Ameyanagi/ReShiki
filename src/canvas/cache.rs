@@ -24,6 +24,8 @@ pub(super) struct SceneCache {
     stretch_key: Option<(u64, u64)>,
     opacity: Option<Rc<Paint>>,
     ids: Vec<u64>,
+    /// The key-object ids the cached [`SceneCache::markers`] were built with.
+    markers_key: Vec<u64>,
     selection: Option<Option<SelectionBox>>,
     markers: Option<Rc<super::markers::Markers>>,
     object_outlines: Option<Rc<super::markers::Markers>>,
@@ -400,12 +402,34 @@ impl SceneCache {
             .clone()
     }
 
+    /// [`SceneCache::markers`], with the designated key object's ids drawn in
+    /// the key color. A designation never changes the document, so the cached
+    /// markers are rebuilt when the key ids differ.
+    fn keyed_markers(
+        &mut self,
+        doc: &Document,
+        ids: &[u64],
+        key: &[u64],
+    ) -> Rc<super::markers::Markers> {
+        self.selected(doc, ids);
+        if self.markers_key != key {
+            self.markers = None;
+            self.markers_key = key.to_vec();
+        }
+        self.markers
+            .get_or_insert_with(|| Rc::new(super::markers::Markers::with_key(doc, ids, key)))
+            .clone()
+    }
+
+    /// The retained markers and scene; `key` is the designated key object's
+    /// ids, drawn in the key color, or empty without a designation.
     pub fn render(
         &mut self,
         doc: &Document,
         ids: &[u64],
+        key: &[u64],
     ) -> (Rc<super::markers::Markers>, Rc<[Primitive]>) {
-        let markers = self.markers(doc, ids);
+        let markers = self.keyed_markers(doc, ids, key);
         (markers, self.scene(doc))
     }
 
@@ -414,8 +438,9 @@ impl SceneCache {
         doc: &Document,
         ids: &[u64],
         hidden: (u64, usize),
+        key: &[u64],
     ) -> (Rc<super::markers::Markers>, Rc<[Primitive]>) {
-        let markers = self.markers(doc, ids);
+        let markers = self.keyed_markers(doc, ids, key);
         if let Some(scene) = &self.profile_scene
             && scene.hidden == hidden
         {

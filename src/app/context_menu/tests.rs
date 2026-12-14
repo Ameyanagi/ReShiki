@@ -2132,6 +2132,37 @@ fn a_shapes_arrange_menu_offers_its_stacking_order() {
 }
 
 #[test]
+fn align_to_key_object_entry_sits_with_the_align_commands() {
+    let (mut app, _) = App::new();
+    // A molecule plus an arrow: two objects, as the align commands expect.
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let arrow = app.tab.doc.next_id();
+    app.tab.doc.arrows.push(Arrow::new(
+        arrow,
+        World::new(100., 100.),
+        World::new(160., 100.),
+        Default::default(),
+        Default::default(),
+    ));
+    app.tab.selected = app.tab.doc.all_ids();
+    assert!(labels(&app, Page::AlignObjects).contains(&"Align to key object"));
+    assert!(labels(&app, Page::Align).contains(&"Align to key object"));
+    assert_eq!(
+        enabled(&app, Page::AlignObjects, "Align to key object"),
+        Some(true)
+    );
+    run_item(&mut app, Page::AlignObjects, "Align to key object").unwrap();
+    assert_eq!(
+        app.tab.key_object.mode,
+        super::super::key_object::Mode::Picking
+    );
+    assert!(
+        !app.tab.history.can_undo(),
+        "Picking the key pushes no undo step"
+    );
+}
+
+#[test]
 fn select_structures_in_cycle_picks_every_part_and_not_the_circle() -> Result<(), String> {
     let (mut app, _) = App::new();
     let mut parts = vec![];

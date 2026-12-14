@@ -152,7 +152,7 @@ fn wrapped_cell_caption_markers_and_cached_handles_follow_the_painted_layout() {
         reshiki::editing::rotation_center(&doc, &[a.id]).unwrap()
     );
     let mut cache = SceneCache::default();
-    let (cached_markers, drawing) = cache.render(&doc, &[a.id]);
+    let (cached_markers, drawing) = cache.render(&doc, &[a.id], &[]);
     assert_eq!(*cached_markers, markers);
     assert_eq!(
         cache
@@ -433,4 +433,36 @@ fn a_group_outline_includes_its_3d_only_model_and_caption() {
         Markers::object_outlines(&doc, &[a, b, caption, other]).artwork,
         [polygon_bounds(&corners)]
     );
+}
+
+#[test]
+fn the_key_object_split_its_own_bonds_and_atom_ids_out_of_the_selection() {
+    let mut doc = Document::default();
+    let atoms: Vec<_> = (0..3)
+        .map(|i| doc.add_atom("C", reshiki::document::Point::new(i as f32 * 42., 0.)))
+        .collect();
+    for pair in atoms.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let ids = doc.all_ids();
+    let key = [atoms[0], atoms[1]];
+
+    let plain = Markers::new(&doc, &ids);
+    assert_eq!(plain.key_bonds, []);
+    assert!(plain.key.is_empty());
+
+    let markers = Markers::with_key(&doc, &ids, &key);
+    assert_eq!(markers.bonds, [(World::new(42., 0.), World::new(84., 0.))]);
+    assert_eq!(
+        markers.key_bonds,
+        [(World::new(0., 0.), World::new(42., 0.))]
+    );
+    assert_eq!(markers.atoms.len(), plain.atoms.len());
+    assert!(markers.key.contains(&atoms[0]) && markers.key.contains(&atoms[1]));
+
+    // Key ids outside the selection never mark anything.
+    let outside = Markers::with_key(&doc, &ids, &[u64::MAX]);
+    assert_eq!(outside.bonds, plain.bonds);
+    assert!(outside.key_bonds.is_empty());
+    assert!(outside.key.is_empty());
 }

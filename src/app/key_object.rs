@@ -93,7 +93,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::Message;
+    use crate::canvas::Edit;
     use reshiki::document::{Document, Point};
+    use reshiki::editing::Arrange;
 
     fn doc_with_atoms(count: usize) -> Document {
         let mut doc = Document::default();
@@ -161,5 +164,81 @@ mod tests {
         };
         state.cancel();
         assert_eq!(state, State::default());
+    }
+
+    /// Three separate carbon atoms far apart: (0, 0), (300, -80) and (-150, 120).
+    fn app_with_atoms() -> (App, Vec<u64>) {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = Document::default();
+        let ids: Vec<u64> = [
+            Point::new(0., 0.),
+            Point::new(300., -80.),
+            Point::new(-150., 120.),
+        ]
+        .into_iter()
+        .map(|p| app.tab.doc.add_atom("C", p))
+        .collect();
+        (app, ids)
+    }
+
+    #[test]
+    fn end_to_end_picking_click_and_arrangement_relative_to_the_key() {
+        let (mut app, ids) = app_with_atoms();
+        let (left, key_id, above) = (ids[0], ids[1], ids[2]);
+        app.set_selection(vec![left, key_id, above]);
+
+        // The Align menu entry enters pick mode.
+        let _ = app.update(Message::AlignToKeyObject);
+        assert_eq!(app.tab.key_object.mode, Mode::Picking);
+
+        // The canvas click designates the object under the cursor; picking is
+        // transient and pushes no undo step of its own.
+        let before = app.tab.doc.clone();
+        let revision = app.tab.revision;
+        let _ = app.update(Message::Canvas(Edit::Click(Point::new(300., -80.))));
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.key_object.mode, Mode::Idle);
+        assert_eq!(
+            app.tab.key_object.key,
+            Some(KeyObject { ids: vec![key_id] })
+        );
+        assert_eq!(app.tab.doc, before, "designation changes no geometry");
+        assert_eq!(app.tab.revision, revision, "no undo step was pushed");
+        assert_eq!(app.tab.selected, vec![left, key_id, above]);
+
+        // Align relative to the key: the other atoms move onto the key's edge,
+        // then onto its centre line; the key atom itself never moves.
+        let _ = app.update(Message::Arrange(Arrange::AlignLeft));
+        let at = |app: &App, id: u64| app.tab.doc.atom(id).unwrap().position;
+        assert_eq!(at(&app, key_id), Point::new(300., -80.));
+        assert!((at(&app, left).x - 300.).abs() < 1e-3);
+        assert!((at(&app, above).x - 300.).abs() < 1e-3);
+        assert!(at(&app, left).y.abs() < 1e-3);
+        assert!((at(&app, above).y - 120.).abs() < 1e-3);
+
+        let _ = app.update(Message::Arrange(Arrange::AlignVertical));
+        assert_eq!(at(&app, key_id), Point::new(300., -80.));
+        for id in [left, above] {
+            let position = at(&app, id);
+            assert!((position.x - 300.).abs() < 1e-3);
+            assert!((position.y - (-80.)).abs() < 1e-3);
+        }
+
+        // A selection that leaves the key clears it silently.
+        let _ = app.update(Message::Canvas(Edit::Select(vec![left, above])));
+        assert_eq!(app.tab.key_object.key, None);
+        assert_eq!(app.tab.key_object.mode, Mode::Idle);
+    }
+
+    #[test]
+    fn empty_click_while_picking_cancels_without_designating() {
+        let (mut app, ids) = app_with_atoms();
+        app.set_selection(ids.clone());
+        let _ = app.update(Message::AlignToKeyObject);
+        assert_eq!(app.tab.key_object.mode, Mode::Picking);
+        let _ = app.update(Message::Canvas(Edit::Click(Point::new(5_000., 5_000.))));
+        assert_eq!(app.tab.key_object, State::default());
+        assert_eq!(app.tab.selected, ids);
     }
 }

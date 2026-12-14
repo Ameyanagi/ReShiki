@@ -1,6 +1,6 @@
 //! Selection decorations in world coordinates, retained with the current scene.
 use super::{Camera, Document, Point, Rectangle, World, layered};
-use crate::canvas::overlay::ACCENT;
+use crate::canvas::overlay::{ACCENT, KEY};
 use iced::widget::canvas::{Path, Stroke};
 use iced::{Color, Size};
 use std::collections::{HashMap, HashSet};
@@ -19,7 +19,12 @@ fn outlined_groups<'a>(doc: &'a Document, ids: &[u64]) -> Vec<&'a reshiki::group
 pub(super) struct Markers {
     multiple: bool,
     bonds: Vec<(World, World)>,
+    /// Bonds wholly inside the designated key object, stroked in [`KEY`].
+    key_bonds: Vec<(World, World)>,
     atoms: Vec<(u64, World)>,
+    /// The designated key object's selected ids: their atom markers are
+    /// stroked and tinted in [`KEY`] instead of the teal [`ACCENT`].
+    key: HashSet<u64>,
     /// Each selected caption's turned box, clipped when owned by a table cell.
     captions: Vec<CaptionOutline>,
     artwork: Vec<(World, World)>,
@@ -124,18 +129,29 @@ impl Markers {
     }
 
     pub fn new(doc: &Document, ids: &[u64]) -> Self {
-        Self::build(doc, ids, true)
+        Self::build(doc, ids, true, &[])
+    }
+
+    /// [`Markers::new`], with the designated key object's ids drawn in [`KEY`]
+    /// rather than the teal selection color.
+    pub fn with_key(doc: &Document, ids: &[u64], key: &[u64]) -> Self {
+        Self::build(doc, ids, true, key)
     }
 
     pub fn hover(doc: &Document, ids: &[u64]) -> Self {
-        Self::build(doc, ids, false)
+        Self::build(doc, ids, false, &[])
     }
 
-    fn build(doc: &Document, ids: &[u64], captions: bool) -> Self {
+    fn build(doc: &Document, ids: &[u64], captions: bool, key: &[u64]) -> Self {
         if ids.is_empty() {
             return Self::default();
         }
         let selected: HashSet<_> = ids.iter().copied().collect();
+        let key: HashSet<_> = key
+            .iter()
+            .copied()
+            .filter(|id| selected.contains(id))
+            .collect();
         let grouped: HashSet<_> = if captions && !doc.annotations.is_empty() {
             outlined_groups(doc, ids)
                 .into_iter()
@@ -155,24 +171,31 @@ impl Markers {
             .flat_map(|group| group.members.iter().filter(|id| **id != group.anchor))
             .copied()
             .collect();
+        let mut bonds = Vec::new();
+        let mut key_bonds = Vec::new();
+        for bond in doc.bonds.iter().filter(|bond| {
+            selected.contains(&bond.a)
+                && selected.contains(&bond.b)
+                && doc.bond_drawn(bond.a, bond.b)
+        }) {
+            let Some((from, to)) = atoms
+                .get(&doc.abbreviation_endpoint(bond.a, bond.b))
+                .zip(atoms.get(&doc.abbreviation_endpoint(bond.b, bond.a)))
+            else {
+                continue;
+            };
+            let ends = (from.position, to.position);
+            if key.contains(&bond.a) && key.contains(&bond.b) {
+                key_bonds.push(ends);
+            } else {
+                bonds.push(ends);
+            }
+        }
         Self {
             multiple: ids.len() > 1,
-            bonds: doc
-                .bonds
-                .iter()
-                .filter(|bond| selected.contains(&bond.a) && selected.contains(&bond.b))
-                .filter(|bond| doc.bond_drawn(bond.a, bond.b))
-                .filter_map(|bond| {
-                    Some((
-                        atoms
-                            .get(&doc.abbreviation_endpoint(bond.a, bond.b))?
-                            .position,
-                        atoms
-                            .get(&doc.abbreviation_endpoint(bond.b, bond.a))?
-                            .position,
-                    ))
-                })
-                .collect(),
+            bonds,
+            key_bonds,
+            key,
             // Preserve selection order, including its behavior for repeated IDs.
             atoms: ids
                 .iter()
@@ -260,6 +283,18 @@ impl Markers {
                     );
                 }
             }
+            for &(a, b) in &self.key_bonds {
+                let a = camera.screen(a, bounds);
+                let b = camera.screen(b, bounds);
+                if visible(a, b, 3.5 * scale + 2.) {
+                    frame.stroke(
+                        &Path::line(a, b),
+                        Stroke::default()
+                            .with_width(7. * scale)
+                            .with_color(Color { a: 0.16, ..KEY }),
+                    );
+                }
+            }
             for &(id, atom) in &self.atoms {
                 let center = camera.screen(atom, bounds);
                 if !visible(center, center, 8. * scale + 3.) {
@@ -267,12 +302,15 @@ impl Markers {
                 }
                 let circle = Path::circle(center, 8. * scale);
                 let nmr_owner = nmr_ids.binary_search(&id).is_ok();
+                let key_atom = self.key.contains(&id);
                 if selected {
                     let fill = if nmr_owner {
                         // A display tint keeps this soft halo visibly teal;
                         // low-alpha ink becomes nearly gray under linear-light
                         // compositing. The frame adapts it to the page once.
                         Color::from_rgb8(208, 241, 235)
+                    } else if key_atom {
+                        Color { a: 0.12, ..KEY }
                     } else {
                         Color { a: 0.12, ..ACCENT }
                     };
@@ -283,12 +321,15 @@ impl Markers {
                         &circle,
                         Stroke::default()
                             .with_width((if selected { 1.8 } else { 1.4 }) * scale.sqrt())
-                            .with_color(ACCENT),
+                            .with_color(if key_atom { KEY } else { ACCENT }),
                     );
                 }
             }
         }
         if selected {
+            if !self.key.is_empty() {
+                self.draw_key_badge(frame, camera, bounds);
+            }
             const PAD: f32 = 3.;
             for &(lo, hi) in &self.artwork {
                 let lo = camera.screen(lo, bounds);
@@ -324,6 +365,45 @@ impl Markers {
                 }
             }
         }
+    }
+
+    /// A small key glyph just outside the key object's upper-left corner, so
+    /// the designated object stays identifiable without obscuring the drawing.
+    fn draw_key_badge(&self, frame: &mut layered::Frame<'_>, camera: Camera, bounds: Rectangle) {
+        let mut box_: Option<(Point, Point)> = None;
+        for &(id, atom) in &self.atoms {
+            if !self.key.contains(&id) {
+                continue;
+            }
+            let point = camera.screen(atom, bounds);
+            box_ = Some(match box_ {
+                Some((lo, hi)) => (
+                    Point::new(lo.x.min(point.x), lo.y.min(point.y)),
+                    Point::new(hi.x.max(point.x), hi.y.max(point.y)),
+                ),
+                None => (point, point),
+            });
+        }
+        let Some((lo, _)) = box_ else { return };
+        let scale = camera.zoom.clamp(0.15, 1.);
+        let radius = 3. * scale.sqrt();
+        let center = Point::new(lo.x - radius - 4., lo.y - radius - 4.);
+        let stroke = Stroke::default()
+            .with_width(1.4 * scale.sqrt())
+            .with_color(KEY);
+        // The bow, the shaft and one tooth: a key silhouette in about 10 px.
+        frame.stroke(&Path::circle(center, radius), stroke);
+        let shaft = Path::line(
+            Point::new(center.x + radius, center.y),
+            Point::new(center.x + radius + 5. * scale, center.y),
+        );
+        frame.stroke(&shaft, stroke);
+        let tooth_x = center.x + radius + 3. * scale;
+        let tooth = Path::line(
+            Point::new(tooth_x, center.y),
+            Point::new(tooth_x, center.y + 2.5 * scale),
+        );
+        frame.stroke(&tooth, stroke);
     }
 }
 
