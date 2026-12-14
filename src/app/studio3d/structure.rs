@@ -33,6 +33,7 @@ pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum GroupSource {
     Drawing,
+    AppliedFrame,
     MarkedDrawing,
     Copied {
         from_drawing: bool,
@@ -117,6 +118,7 @@ impl Atom3 {
             self.group_source,
             Some(
                 GroupSource::Drawing
+                    | GroupSource::AppliedFrame
                     | GroupSource::MarkedDrawing
                     | GroupSource::Copied {
                         from_drawing: true,
@@ -1243,7 +1245,12 @@ impl Structure {
                 source,
                 was_drawn_hydrogen: false,
                 group_source: if model.drawing_seeds.get(slot_idx) == Some(&true) {
-                    source.map(&*seed_source)
+                    match source.map(&*seed_source) {
+                        Some(GroupSource::Drawing) if model.drawing_seed_input.is_some() => {
+                            Some(GroupSource::AppliedFrame)
+                        }
+                        origin => origin,
+                    }
                 } else {
                     None
                 },

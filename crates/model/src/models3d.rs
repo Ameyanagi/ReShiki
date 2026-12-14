@@ -214,6 +214,11 @@ pub struct Model3d {
     /// small seed depths must never determine a copied stereocenter.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drawing_seeds: Vec<bool>,
+    /// Original f32 positions, fingerprinted only while a calculated frame
+    /// is applied to a lifted drawing. Returning to the input restores its
+    /// unassigned centers even after saving and reopening the document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawing_seed_input: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hydrogens: Vec<Hydrogen>,
     /// File atom order, as indices into atoms followed by hydrogens.
@@ -785,6 +790,7 @@ impl Model3d {
             file_geometry: false,
             coordination_guess: false,
             drawing_seeds: Vec::new(),
+            drawing_seed_input: None,
             encounter: None,
             seed: 0,
             cell: None,

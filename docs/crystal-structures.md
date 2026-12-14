@@ -224,8 +224,9 @@ the edited geometry separately. Studio checks stereocenters and E/Z
 configurations on ligands with fixed multicenter attachments. If a stereo
 mark involves the attachment point or a site bonded directly to it,
 Studio keeps the original and inserts a copy. The copy retains the edited
-3D coordinates. Select **3D** to inspect them, since the new 2D projection
-does not assign wedge and hash bonds.
+3D coordinates. Select **3D** to inspect them. The new projection leaves
+the original sites unmarked. It can add wedge and hash bonds within a
+newly copied group.
 If you make a molecule with implicit hydrogens periodic, Studio inserts
 a separate model with explicit hydrogen sites.
 
@@ -331,9 +332,14 @@ Use a single bond outside a ring in a nonperiodic molecule. This lets you
 copy a whole ring by selecting its connecting bond. A frozen or constrained
 group cannot be copied. For a flat drawing with stereochemical marks on the
 group, generate a 3D model first. Studio uses the copied 3D coordinates
-to draw stereocenters and stops the transfer if it cannot establish their
-configuration. The clipboard belongs to this ReShiki session and leaves
-your system clipboard alone.
+to draw stereocenters and stops the transfer if their configuration is
+ambiguous. Sites lifted from an unmarked drawing remain unmarked. Applying
+a calculated conformer can resolve a site when at least three neighbors
+came from the drawing and their positions clearly define the center.
+Returning to the input geometry restores the unassigned site.
+
+The clipboard belongs to this ReShiki session and leaves your system
+clipboard alone.
 
 When an element change needs fewer bonds, Studio can remove ordinary
 terminal hydrogens. It keeps drawn, isotope-labeled, charged and frozen
