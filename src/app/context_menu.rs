@@ -942,7 +942,7 @@ impl App {
                 entries.push(command("Bracket ion", Message::BracketIon, true));
             }
         }
-        if tilt && (!self.drawing_focus() || !self.tab.doc.models.is_empty()) {
+        if tilt && self.show_tilt() {
             entries.push(submenu("3D tilt", Page::Tilt));
         }
         if self.structure_controls().is_some() {

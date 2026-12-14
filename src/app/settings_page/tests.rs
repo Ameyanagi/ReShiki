@@ -1629,20 +1629,51 @@ fn drawing_mode_is_opt_in_persistent_and_reversible_without_editing_the_document
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn hardware_probe_waits_until_the_compute_device_row_is_visible() {
-    for query in [true, false] {
+fn hardware_probe_waits_for_calculations_or_an_explicit_device_search() {
+    for action in [
+        Action::Open(Some(Section::Calculations)),
+        Action::Section(Section::Calculations),
+        Action::Query("compute device".into()),
+        Action::Query("GPU".into()),
+        Action::Query("cpu".into()),
+        Action::Query("hardware".into()),
+    ] {
         let mut app = app();
         for section in [Section::Appearance, Section::Drawing] {
             let _ = app.settings_action(Action::Open(Some(section)));
             assert!(!app.settings.mlip.probing_hardware);
         }
-        let _ = app.settings_action(Action::Query("drawing mode".into()));
-        assert!(!app.settings.mlip.probing_hardware);
-        let _ = app.settings_action(if query {
-            Action::Query("compute device".into())
-        } else {
-            Action::Section(Section::Calculations)
-        });
+        let _ = app.settings_action(action);
         assert!(app.settings.mlip.probing_hardware);
+    }
+    let mut app = app();
+    let _ = app.settings_action(Action::Open(Some(Section::Drawing)));
+    for query in ["compute dev", "gpu drawing mode"] {
+        let _ = app.settings_action(Action::Query(query.into()));
+        assert!(!app.settings.mlip.probing_hardware, "{query}");
+    }
+    let _ = app.settings_action(Action::Query("gpu".into()));
+    let _ = app.settings_action(Action::Mlip(crate::app::mlip::Action::HardwareDetected(
+        "CPU (faer)".into(),
+    )));
+    assert!(found(
+        &["gpu".into()],
+        Section::Calculations,
+        Some(COMPUTE_GROUP),
+        &app.compute_device_setting(),
+    ));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn typing_drawing_mode_does_not_start_a_hardware_probe() {
+    let mut app = app();
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));
+    let mut query = String::new();
+    for ch in "drawing mode".chars() {
+        query.push(ch);
+        let _ = app.update(Message::Settings(Action::Query(query.clone())));
+        assert_eq!(app.settings.query, query);
+        assert!(!app.settings.mlip.probing_hardware, "{query}");
     }
 }

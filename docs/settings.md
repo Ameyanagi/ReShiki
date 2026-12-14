@@ -37,6 +37,10 @@ active calculations and saved results stay accessible. The Properties panel
 requests molecular analysis when it can show the result. You can also request
 molecular properties directly.
 
+In drawings without models, the tilt tool, commands and shortcuts are hidden
+or inactive. A tilt value you already typed stays available in **Transform**
+until you finish the edit. Regular 2D rotation stays available.
+
 Click **2D** in the toolbar or run **Show all tools** to restore the full
 workspace. Switching modes leaves the drawing, its 3D coordinates and its
 undo history intact. The full workspace remains the default.

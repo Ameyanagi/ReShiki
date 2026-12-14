@@ -3459,6 +3459,59 @@ fn drawing_mode_only_offers_model_commands_for_the_linked_selection() {
 }
 
 #[test]
+fn drawing_mode_filters_fixed_and_typed_tilt_commands_only_in_plain_drawings() {
+    let mut app = app();
+    let (doc, modeled, plain) = crate::canvas::tilt::shown(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    app.appearance.drawing_focus = true;
+    for (ids, visible) in [(modeled, true), (plain, true), (plain, false)] {
+        if !visible {
+            app.tab.doc.models.clear();
+        }
+        app.set_selection(ids.to_vec());
+        search(&mut app, "Tilt up");
+        for name in [
+            "Tilt tool",
+            "Tilt up",
+            "Tilt down",
+            "Tilt left",
+            "Tilt right",
+        ] {
+            assert_eq!(
+                app.commands.catalog().iter().any(|c| c.name == name),
+                visible,
+                "{name}"
+            );
+        }
+        for query in ["tilt y 15", "ti up 20"] {
+            let _ = app.update(Message::Commands(Action::Query(query.into())));
+            assert_eq!(
+                app.commands
+                    .results
+                    .iter()
+                    .any(|&i| app.commands.items[i].name.starts_with("Tilt selection ")),
+                visible,
+                "{query}"
+            );
+        }
+        let _ = app.update(Message::Commands(Action::Close));
+    }
+    let before = app.tab.doc.clone();
+    let key = Key::Named(iced::keyboard::key::Named::ArrowUp);
+    let shortcut =
+        crate::app::shortcuts::key_message(&key, &key, Modifiers::ALT | Modifiers::SHIFT).unwrap();
+    let _ = app.update(shortcut.clone());
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+    assert!(app.status.contains("before tilting"));
+    assert!(catalog::parameterised(&app, "rotate 15").is_some());
+    app.appearance.drawing_focus = false;
+    let _ = app.update(shortcut);
+    assert_ne!(app.tab.doc, before);
+    assert!(catalog::parameterised(&app, "tilt y 15").is_some());
+}
+
+#[test]
 fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
     let mut app = app();
     app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);

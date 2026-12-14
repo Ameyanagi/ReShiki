@@ -24,6 +24,17 @@ impl App {
     }
 
     pub(super) fn dispatch_message(&mut self, message: Message) -> Option<Task<Message>> {
+        use reshiki::editing::Transform;
+        if matches!(
+            message,
+            Message::Tool(Tool::Tilt)
+                | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_))
+        ) && !self.show_tilt()
+        {
+            self.status = "Click 2D in the toolbar to show all tools before tilting".into();
+            self.error = false;
+            return Some(Task::none());
+        }
         if self.drawing_focus()
             && (matches!(
                 message,

@@ -679,6 +679,10 @@ impl App {
         self.appearance.drawing_focus && !self.active_is_studio3d()
     }
 
+    fn show_tilt(&self) -> bool {
+        !self.drawing_focus() || !self.tab.doc.models.is_empty()
+    }
+
     fn show_predict_tab(&self) -> bool {
         !self.drawing_focus()
             || self.tab.nmr.is_pending()

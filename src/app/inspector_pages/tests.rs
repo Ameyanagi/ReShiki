@@ -97,6 +97,50 @@ fn assistant_returns_to_the_preceding_page_and_keeps_its_parent_tab() {
 }
 
 #[test]
+fn drawing_focus_skips_hidden_predict_on_back_and_escape() {
+    use crate::app::settings_page::{Action, Section};
+
+    for close in [
+        Message::InspectorAction(inspector::Action::BackPage),
+        Message::Escape,
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let _ = app.update(Message::Inspector(InspectorTab::Predict));
+        let _ = app.update(Message::Assistant(assistant::Action::Open));
+        assert_eq!(app.inspector_page_back_label(), Some("Predict"));
+        let _ = app.update(Message::Settings(Action::Open(Some(Section::Drawing))));
+        let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+        let _ = app.update(Message::Settings(Action::Close));
+        assert_eq!(app.inspector_tab, InspectorTab::Assistant);
+        assert_eq!(app.inspector_page_back_label(), Some("Properties"));
+        assert_eq!(app.inspector_parent_tab(), InspectorTab::Properties);
+        let _ = app.update(close);
+        assert_eq!(app.inspector_tab, InspectorTab::Properties);
+        assert!(!app.show_predict_tab());
+    }
+}
+
+#[test]
+fn drawing_focus_keeps_nested_back_routes_to_pending_predictions() {
+    use crate::app::settings_page::Action;
+
+    let mut app = drawing();
+    let _ = app.update(Message::Inspector(InspectorTab::Predict));
+    assert!(app.tab.nmr.is_pending());
+    let _ = app.update(Message::Inspector(InspectorTab::Assistant));
+    let _ = app.update(Message::Inspector(InspectorTab::Names));
+    let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+    assert_eq!(app.inspector_parent_tab(), InspectorTab::Predict);
+    assert_eq!(app.inspector_page_back_label(), Some("Assistant"));
+    let _ = app.update(Message::Escape);
+    assert_eq!(app.inspector_page_back_label(), Some("Predict"));
+    let _ = app.update(Message::InspectorAction(inspector::Action::BackPage));
+    assert_eq!(app.inspector_tab, InspectorTab::Predict);
+    assert!(app.tab.nmr.is_pending());
+}
+
+#[test]
 fn new_selection_returns_from_either_page_through_canvas_and_context_routes() {
     for page in [InspectorTab::Names, InspectorTab::Assistant] {
         for route in 0..3 {

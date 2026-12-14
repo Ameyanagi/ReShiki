@@ -1025,9 +1025,9 @@ impl App {
             (Tool::Icons, "Icons"),
         ];
         let mut grid = column![].spacing(TOOL_GAP);
-        let mut tools = tools.into_iter().filter(|(tool, _)| {
-            *tool != Tool::Tilt || !self.drawing_focus() || !self.tab.doc.models.is_empty()
-        });
+        let mut tools = tools
+            .into_iter()
+            .filter(|(tool, _)| *tool != Tool::Tilt || self.show_tilt());
         while let Some((tool, hint)) = tools.next() {
             let mut line = row![self.tool_palette_button(tool, hint)].spacing(4);
             if let Some((tool, hint)) = tools.next() {

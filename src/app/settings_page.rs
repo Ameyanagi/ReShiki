@@ -19,6 +19,7 @@ use reshiki::style::units::Unit;
 
 #[cfg(not(target_arch = "wasm32"))]
 const COMPUTE_GROUP: &str = "ML potentials · Compute";
+const COMPUTE_DEVICE: &str = "Compute device";
 const SEARCH: &str = "settings-search";
 const COLOR: &str = "settings-color";
 const PANE: &str = "settings-pane";
@@ -416,7 +417,9 @@ impl App {
                         .split_whitespace()
                         .map(str::to_lowercase)
                         .collect();
-                    if !words.is_empty()
+                    // A substring can match rows far below the visible search results.
+                    // Only an explicit device search should start hardware detection.
+                    if words.iter().any(|word| device_word(word))
                         && found(
                             &words,
                             Section::Calculations,
@@ -850,9 +853,15 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn compute_device_setting(&self) -> Item<'_> {
         use crate::appearance::MlipDevicePref;
+        let detail =
+            if self.settings.mlip.hardware.is_none() && !self.settings.mlip.probing_hardware {
+                "Choose CPU or GPU hardware. Compute precision is always FP32.".to_owned()
+            } else {
+                self.mlip_hardware_detail()
+            };
         Item::choice(
-            "Compute device",
-            self.mlip_hardware_detail(),
+            COMPUTE_DEVICE,
+            detail,
             choices(
                 "settings-mlip-device",
                 &MlipDevicePref::ALL.map(|dev| (dev, dev.label().to_owned())),
@@ -1598,6 +1607,10 @@ impl<'a> Item<'a> {
     }
 }
 
+fn device_word(word: &str) -> bool {
+    matches!(word, "device" | "devices" | "hardware" | "gpu" | "cpu")
+}
+
 /// Whether every search word is in the setting's section, group, name or detail.
 fn found(words: &[String], section: Section, group: Option<&str>, item: &Item<'_>) -> bool {
     let haystack = format!(
@@ -1612,7 +1625,9 @@ fn found(words: &[String], section: Section, group: Option<&str>, item: &Item<'_
         let stem = word
             .strip_suffix('s')
             .filter(|stem| stem.chars().nth(2).is_some());
-        haystack.contains(word.as_str())
+        // The detected hardware summary may not include the original search term.
+        (item.name == COMPUTE_DEVICE && device_word(word))
+            || haystack.contains(word.as_str())
             || stem.is_some_and(|stem| {
                 haystack
                     .split(|ch: char| !ch.is_alphanumeric())

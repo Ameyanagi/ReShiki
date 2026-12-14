@@ -453,7 +453,8 @@ pub(crate) fn build(app: &App) -> Vec<Command> {
                 Message::Nmr(nmr::Action::Open) => true,
                 Message::Inspector(InspectorTab::Predict) => !app.show_predict_tab(),
                 Message::Models3d(_) => !structure,
-                Message::Tool(Tool::Tilt) => app.tab.doc.models.is_empty(),
+                Message::Tool(Tool::Tilt)
+                | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_)) => !app.show_tilt(),
                 _ => false,
             }),
             _ => true,
@@ -2709,7 +2710,7 @@ fn command_with(app: &App, word: Word, number: Option<f32>, value: &str) -> Opti
         }
         // As the Tilt X and Y fields and the fixed tilt rows: molecules shown
         // as 3D models turn their model.
-        (Word::Tilt(field, sign), Some(n)) => {
+        (Word::Tilt(field, sign), Some(n)) if app.show_tilt() => {
             let degrees = sign * n;
             let (way, transform) = match field {
                 Field::TiltX if degrees < 0. => ("up", Transform::TiltX(degrees)),
