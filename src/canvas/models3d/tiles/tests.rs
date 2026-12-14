@@ -16,6 +16,33 @@ fn software_tile_drag_rounds_half_samples_consistently_across_the_viewport_edge(
 }
 
 #[test]
+fn half_sample_tile_split_keeps_stationary_tile_position_fixed() {
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(1024., 512.));
+    let camera = Camera {
+        center: World::new(0.25, 0.25),
+        zoom: 1.,
+    };
+    let scale = camera.zoom * OVERSAMPLE;
+    let world = |x: i64, y: i64| World::new(x as f32 / scale, y as f32 / scale);
+    let place = |anchor_x: i64, tile_x: i64, software: bool| {
+        let anchor = tile_anchor(
+            camera.screen(world(anchor_x, 0), bounds),
+            Vector::ZERO,
+            OVERSAMPLE,
+            software,
+        );
+        anchor.x + (tile_x - anchor_x) as f32 / OVERSAMPLE
+    };
+    for software in [false, true] {
+        assert_eq!(
+            place(-1024, 0, software),
+            place(0, 0, software),
+            "Splitting off a tile at raster x=-1024 must not shift a stationary tile at x=0"
+        );
+    }
+}
+
+#[test]
 fn turning_tile_keeps_paint_order_and_the_upload_budget() {
     let first = Tile {
         key: 1,
@@ -82,7 +109,7 @@ fn turning_an_orbital_diagram_uses_the_coarse_tile_grid_until_release() {
     let mut prepared = PreparedRun::new(run);
     for (drawing, samples) in [(&doc, OVERSAMPLE), (&preview, TURNING), (&doc, OVERSAMPLE)] {
         begin(drawing);
-        let tiles = prepared.plan(canvas.camera, bounds, doc.canvas_theme);
+        let tiles = prepared.plan(canvas.camera, bounds, doc.canvas_theme, SAMPLES.get());
         assert!(!tiles.is_empty());
         assert_eq!(
             prepared.plan.as_ref().unwrap().0.scale,
@@ -93,6 +120,56 @@ fn turning_an_orbital_diagram_uses_the_coarse_tile_grid_until_release() {
         assert_eq!(SAMPLES.get(), OVERSAMPLE);
         assert!(!ROTATING.get());
     }
+
+    // The detached diagram has its own pictures. Its resting surface stays
+    // on the fine grid even though another diagram is actively turning.
+    let unchanged = scene::primitives(&preview);
+    let sibling = scene
+        .iter()
+        .find(|p| matches!(p, Primitive::Surface { .. }) && *p != surface && unchanged.contains(p))
+        .unwrap();
+    let (lo, hi) = scene::bounds(std::slice::from_ref(sibling));
+    canvas.camera.center = lo.lerp(hi, 0.5);
+    let mut sibling = PreparedRun::new(std::slice::from_ref(sibling));
+    let fine = sibling.plan(canvas.camera, bounds, doc.canvas_theme, OVERSAMPLE);
+    assert!(!fine.is_empty());
+    warm_tiles(&fine);
+    begin(&preview);
+    let mut grids = Vec::new();
+    sibling.grids(
+        canvas.camera,
+        bounds,
+        doc.canvas_theme,
+        |tiles, samples, _| {
+            grids.push((tiles.to_vec(), samples));
+        },
+    );
+    assert_eq!(grids, [(fine.to_vec(), OVERSAMPLE)]);
+    end();
+}
+
+// Grid choice depends only on a matching content key. The headless test
+// below also checks the actual handles and the pixels they produce.
+fn warm_tiles(tiles: &[Tile]) {
+    TILES.with_borrow_mut(|cache| {
+        *cache = Cache::default();
+        for tile in tiles {
+            cache.get(tile.key, 0, [1, 1], || Some(vec![0; 4])).unwrap();
+        }
+    });
+}
+
+fn sample_grids(
+    run: &[Primitive],
+    camera: Camera,
+    bounds: Rectangle,
+    theme: reshiki::canvas_theme::CanvasTheme,
+) -> Vec<(Vec<Tile>, f32)> {
+    let mut grids = Vec::new();
+    PreparedRun::new(run).grids(camera, bounds, theme, |tiles, samples, _| {
+        grids.push((tiles.to_vec(), samples));
+    });
+    grids
 }
 
 #[test]
@@ -564,6 +641,189 @@ fn tiles_survive_a_pan_and_another_models_edit() {
 }
 
 #[test]
+fn turning_or_morphing_one_model_reuses_the_other_models_tiles_in_the_same_run() {
+    let mut doc = model(Style::Stick);
+    add_ethanol(&mut doc, 600.);
+    let bounds = Rectangle::with_size(Size::new(1600., 900.));
+    let camera = Camera {
+        center: World::new(300., 0.),
+        zoom: 1.5,
+    };
+    let rest = scene::primitives(&doc);
+    assert!(rest.iter().all(is_model));
+    let fine = plan(&rest, camera, bounds);
+    for turning in [true, false] {
+        let mut preview = doc.clone();
+        let active = &mut preview.models[1];
+        if turning {
+            active.turning = true;
+            active.rotation = reshiki::models3d::turn(active.rotation, 30., 11., false);
+        } else {
+            active.morph = Some(0.6);
+        }
+        let mut run = scene::primitives(&preview);
+        // The last visible coarse cell extends past the last fine cell.
+        // Keep the full contents of that cell for a subsequent pan.
+        let edge = (run.len(), None);
+        run.push(Primitive::Wire {
+            from: World::new(900., 20.),
+            to: World::new(940., 30.),
+            width: 2.,
+            color: [40; 3],
+            dash: 0.,
+        });
+        assert!(
+            !plan(&run, camera, bounds)
+                .iter()
+                .any(|t| t.parts.contains(&edge))
+        );
+        warm_tiles(&fine);
+        begin(&preview);
+        let grids = sample_grids(&run, camera, bounds, doc.canvas_theme);
+        let left: Vec<_> = fine.iter().filter(|t| t.rect[2] < 900).cloned().collect();
+        let right: Vec<_> = plan(&run, camera, bounds)
+            .into_iter()
+            .filter(|t| t.rect[0] > 450)
+            .collect();
+        assert!(!left.is_empty() && right.iter().any(|t| t.parts.contains(&edge)));
+        assert_eq!(grids, [(left, OVERSAMPLE), (right, TURNING)]);
+        end();
+    }
+}
+
+#[tokio::test]
+#[ignore = "Mixed model rotation pixels and cache misses; requires a headless renderer"]
+async fn turning_one_model_keeps_stationary_pixels_and_only_rasterizes_the_turn() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
+    let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        backend.as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    let mut doc = model(Style::Stick);
+    add_ethanol(&mut doc, 600.);
+    let bounds = Rectangle::with_size(Size::new(1024., 320.));
+    let camera = Camera {
+        center: World::new(300.25, 0.25),
+        zoom: 1.125,
+    };
+    TILES.take();
+    let mut render = |doc: &Document| {
+        let run = scene::primitives(doc);
+        renderer.reset(bounds);
+        let mut frame = layered::Frame::new(&renderer, bounds.size());
+        begin(doc);
+        TILE_RENDERS.set(0);
+        crate::canvas::render::draw_primitives(&mut frame, &run, camera, bounds, 0.);
+        end();
+        for geometry in frame.finish() {
+            renderer.draw_geometry(geometry);
+        }
+        let pixels =
+            Headless::screenshot(&mut renderer, Size::new(2048, 640), 2., iced::Color::WHITE);
+        let left: Vec<_> = pixels
+            .as_chunks::<{ 2048 * 4 }>()
+            .0
+            .iter()
+            .flat_map(|row| row[..1024 * 4].iter().copied())
+            .collect();
+        (left, pixels, TILE_RENDERS.get())
+    };
+    let (rest, before, _) = render(&doc);
+    assert!(rest.iter().any(|&v| v < 200));
+    let active = &mut doc.models[1];
+    active.turning = true;
+    active.rotation = reshiki::models3d::turn(active.rotation, 30., 11., false);
+    let (still, during, rendered) = render(&doc);
+    assert!(during != before && still == rest);
+    let mut only_active = doc.clone();
+    only_active.models.remove(0);
+    let mut active = PreparedRun::new(&reshiki::models3d::primitives(&only_active));
+    let expected = active.plan(camera, bounds, doc.canvas_theme, TURNING);
+    assert!(!expected.is_empty());
+    assert_eq!(rendered, expected.len());
+    doc.models[1].turning = false;
+    let (after, _, _) = render(&doc);
+    assert!(after == rest);
+}
+
+#[test]
+fn a_change_at_one_end_keeps_the_entire_crossing_wire_on_one_grid() {
+    let mut doc = model(Style::Wireframe);
+    add_ethanol(&mut doc, 600.);
+    doc.models[1].turning = true;
+    let camera = Camera {
+        center: World::new(360., 30.),
+        zoom: 1.,
+    };
+    let bounds = Rectangle::with_size(Size::new(800., 100.));
+    let wire = |x, y| Primitive::Wire {
+        from: World::new(x, 30.),
+        to: World::new(710., y),
+        width: 2.,
+        color: [40; 3],
+        dash: 0.,
+    };
+    let rest = plan(&[wire(10., 30.), wire(680., 40.)], camera, bounds);
+    let run = [wire(10., 30.), wire(680., 50.)];
+    let changed = plan(&run, camera, bounds);
+    // A miss at the right end must propagate through several untouched
+    // cells of the long wire, including those beyond its immediate neighbor.
+    let unchanged = changed
+        .iter()
+        .take_while(|tile| rest.contains(tile))
+        .count();
+    assert!(unchanged >= 2 && unchanged < changed.len());
+    warm_tiles(&rest);
+    begin(&doc);
+    let grids = sample_grids(&run, camera, bounds, doc.canvas_theme);
+    assert_eq!(grids, [(plan(&run, camera, bounds), TURNING)]);
+    end();
+}
+
+#[test]
+fn motion_reuses_equal_raster_scales_and_keeps_cold_or_evicted_runs_coarse() {
+    let mut doc = model(Style::Stick);
+    add_ethanol(&mut doc, 600.);
+    doc.models[1].turning = true;
+    let camera = Camera {
+        center: World::new(200., 100.),
+        zoom: 1.,
+    };
+    let bounds = Rectangle::with_size(Size::new(400., 200.));
+    let run = [Primitive::Wire {
+        from: World::new(60., 100.),
+        to: World::new(340., 100.),
+        width: 2.,
+        color: [40; 3],
+        dash: 0.,
+    }];
+    let fine = plan(&run, camera, bounds);
+    assert!(fine.len() > 1);
+    begin(&doc);
+    let coarse = plan(&run, camera, bounds);
+    let grids = || sample_grids(&run, camera, bounds, doc.canvas_theme);
+    for cache in [&fine[..0], &fine[1..]] {
+        warm_tiles(cache);
+        assert_eq!(grids(), [(coarse.clone(), TURNING)]);
+    }
+    // At twice the zoom, a turning tile has exactly the same device pixels
+    // and drawing coordinates as this resting tile.
+    let previous = plan(
+        &run,
+        Camera { zoom: 2., ..camera },
+        Rectangle::with_size(Size::new(800., 400.)),
+    );
+    assert_eq!(previous, fine);
+    warm_tiles(&previous);
+    assert_eq!(grids(), [(fine, OVERSAMPLE)]);
+    end();
+}
+
+#[test]
 fn the_tile_cache_keeps_to_its_budget() {
     let mut cache = Cache::default();
     let bytes = (TILE * TILE * 4) as usize;
@@ -990,10 +1250,10 @@ fn prepared_tile_plans_match_the_previous_scan_and_reuse_unchanged_inputs() {
                 ] {
                     let camera = Camera { center, zoom };
                     for theme in CanvasTheme::ALL {
-                        let actual = prepared.plan(camera, bounds, theme);
+                        let actual = prepared.plan(camera, bounds, theme, samples);
                         assert_eq!(&*actual, reference_plan_on(&run, camera, bounds, theme));
                         let count = prepared.plans;
-                        let warm = prepared.plan(camera, bounds, theme);
+                        let warm = prepared.plan(camera, bounds, theme, samples);
                         assert!(std::rc::Rc::ptr_eq(&actual, &warm));
                         assert_eq!(count, prepared.plans);
                     }
@@ -1005,7 +1265,7 @@ fn prepared_tile_plans_match_the_previous_scan_and_reuse_unchanged_inputs() {
             center: World::new(15., 17.),
             zoom: 1.,
         };
-        let first = prepared.plan(camera, bounds, CanvasTheme::Light);
+        let first = prepared.plan(camera, bounds, CanvasTheme::Light, OVERSAMPLE);
         let panned = prepared.plan(
             Camera {
                 center: camera.center.offset(1., -1.),
@@ -1013,6 +1273,7 @@ fn prepared_tile_plans_match_the_previous_scan_and_reuse_unchanged_inputs() {
             },
             bounds,
             CanvasTheme::Light,
+            OVERSAMPLE,
         );
         assert!(
             std::rc::Rc::ptr_eq(&first, &panned),
