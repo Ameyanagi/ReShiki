@@ -87,6 +87,7 @@ thread_local! {
     static MODEL_IMAGES: RefCell<Cache> = RefCell::default();
     static SAMPLES: std::cell::Cell<f32> = const { std::cell::Cell::new(OVERSAMPLE) };
     static ROTATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REUSE_STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -580,7 +581,8 @@ fn held(primitive: &Primitive) -> usize {
         }
 }
 
-/// Models render coarser while one turns or morphs.
+/// A lone model can go straight to the coarse grid. With other figures
+/// present, look for resting tiles that can stay sharp during the gesture.
 pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
     HAS_RASTER_RUN.set(false);
     // Orbital pictures turn together on the diagram's preview copy. Their
@@ -593,6 +595,7 @@ pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
                 .any(|g| g.mo.as_ref().is_some_and(|mo| mo.turning)));
     let moving = turning || doc.models.iter().any(|m| m.morph.is_some_and(|t| t < 1.));
     ROTATING.set(turning);
+    REUSE_STILL.set(moving && (doc.models.len() > 1 || !doc.graphics.is_empty()));
     SAMPLES.set(if moving { TURNING } else { OVERSAMPLE });
 }
 
@@ -601,7 +604,9 @@ pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
 pub(in crate::canvas) fn coarse(turning: bool, draw: impl FnOnce()) {
     let samples = SAMPLES.replace(TURNING);
     let rotating = ROTATING.replace(turning);
+    let reuse = REUSE_STILL.replace(false);
     draw();
+    REUSE_STILL.set(reuse);
     ROTATING.set(rotating);
     SAMPLES.set(samples);
 }
@@ -614,6 +619,7 @@ pub(in crate::canvas) fn end() {
     }
     SAMPLES.set(OVERSAMPLE);
     ROTATING.set(false);
+    REUSE_STILL.set(false);
 }
 
 /// A model primitive, or one fading in during the 2D → 3D morph.
@@ -826,6 +832,7 @@ fn key(primitive: &Primitive, hasher: &mut DefaultHasher) {
 
 /// Bounds and hashes of an immutable scene run. The paper owns this alongside
 /// the Rc scene, so neither pointer reuse nor an edited preview can stale it.
+#[derive(Default)]
 pub(in crate::canvas) struct PreparedRun {
     parts: Vec<PreparedPart>,
     plan: Option<(PlanKey, std::rc::Rc<[Tile]>)>,
@@ -833,6 +840,7 @@ pub(in crate::canvas) struct PreparedRun {
     plans: usize,
 }
 
+#[derive(Clone)]
 struct PreparedPart {
     lo: World,
     hi: World,
@@ -882,9 +890,7 @@ impl PreparedRun {
             .collect();
         Self {
             parts,
-            plan: None,
-            #[cfg(test)]
-            plans: 0,
+            ..Default::default()
         }
     }
 
@@ -893,8 +899,9 @@ impl PreparedRun {
         camera: Camera,
         bounds: Rectangle,
         theme: reshiki::canvas_theme::CanvasTheme,
+        samples: f32,
     ) -> std::rc::Rc<[Tile]> {
-        let scale = camera.zoom * SAMPLES.get();
+        let scale = camera.zoom * samples;
         let cells = [Point::ORIGIN, Point::new(bounds.width, bounds.height)].map(|p| {
             let p = camera.world(p, bounds);
             [p.x, p.y].map(|v| ((v * scale).floor() as i64).div_euclid(TILE))
@@ -982,6 +989,67 @@ impl PreparedRun {
         tiles
     }
 
+    fn grids(
+        &mut self,
+        camera: Camera,
+        bounds: Rectangle,
+        theme: reshiki::canvas_theme::CanvasTheme,
+        mut draw: impl FnMut(&[Tile], f32),
+    ) {
+        if REUSE_STILL.get() && TILES.with_borrow(|cache| !cache.tiles.is_empty()) {
+            let fine = self.plan(camera, bounds, theme, OVERSAMPLE);
+            let (mut still, mut moving): (Vec<&Tile>, Vec<&Tile>) = TILES.with_borrow(|cache| {
+                fine.iter()
+                    .partition(|tile| cache.tiles.contains_key(&tile.key))
+            });
+            if moving.is_empty() {
+                draw(&fine, OVERSAMPLE);
+                return;
+            }
+            // Adjacent models can share one run. Keep touching tiles together:
+            // a primitive crossing a grid boundary must be sampled and snapped
+            // the same way on both sides. The bounds include the ink margin.
+            while let Some(changed) = moving.pop() {
+                if still.is_empty() {
+                    break;
+                }
+                let [x0, y0, x1, y1] = changed.rect;
+                still.retain(|tile| {
+                    let [a, b, c, d] = tile.rect;
+                    if a <= x1 && c >= x0 && b <= y1 && d >= y0 {
+                        moving.push(*tile);
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            if !still.is_empty() {
+                let tiles: Vec<_> = still.into_iter().cloned().collect();
+                draw(&tiles, OVERSAMPLE);
+                // Remove only what we drew. The coarser grid can reach other
+                // parts just outside the visible fine cells at a viewport edge.
+                let retained: std::collections::HashSet<_> = tiles
+                    .iter()
+                    .flat_map(|tile| tile.parts.iter().copied())
+                    .collect();
+                let mut changed = Self {
+                    parts: self
+                        .parts
+                        .iter()
+                        .filter(|p| !retained.contains(&p.part))
+                        .cloned()
+                        .collect(),
+                    ..Default::default()
+                };
+                draw(&changed.plan(camera, bounds, theme, TURNING), TURNING);
+                return;
+            }
+        }
+        let samples = SAMPLES.get();
+        draw(&self.plan(camera, bounds, theme, samples), samples);
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut layered::Frame<'_>,
@@ -992,8 +1060,17 @@ impl PreparedRun {
         drag_origin: Option<Camera>,
     ) {
         HAS_RASTER_RUN.set(true);
-        let tiles = self.plan(camera, bounds, frame.canvas_theme());
-        draw_tiles(frame, run, &tiles, camera, bounds, opacity, drag_origin);
+        self.grids(camera, bounds, frame.canvas_theme(), |tiles, samples| {
+            draw_tiles(
+                frame,
+                run,
+                (tiles, samples),
+                camera,
+                bounds,
+                opacity,
+                drag_origin,
+            );
+        });
     }
 }
 
@@ -1010,7 +1087,7 @@ fn plan_on(
     theme: reshiki::canvas_theme::CanvasTheme,
 ) -> Vec<Tile> {
     let mut prepared = PreparedRun::new(run);
-    prepared.plan(camera, bounds, theme).to_vec()
+    prepared.plan(camera, bounds, theme, SAMPLES.get()).to_vec()
 }
 
 /// Draw a run of consecutive model primitives as the tiles that show.
@@ -1039,16 +1116,23 @@ fn tile_anchor(origin: Point, delta: Vector, samples: f32, software: bool) -> Po
 fn draw_tiles(
     frame: &mut layered::Frame<'_>,
     run: &[Primitive],
-    tiles: &[Tile],
+    (tiles, oversample): (&[Tile], f32),
     camera: Camera,
     bounds: Rectangle,
     opacity: f32,
     drag_origin: Option<Camera>,
 ) {
-    let oversample = SAMPLES.get();
     let scale = camera.zoom * oversample;
     let theme = frame.canvas_theme();
-    let merged = if ROTATING.get() && run.iter().any(has_orbital) {
+    let merged = if oversample == TURNING
+        && ROTATING.get()
+        && tiles.len() > 1
+        && tiles
+            .iter()
+            .flat_map(|tile| &tile.parts)
+            .filter_map(|&(i, _)| run.get(i))
+            .any(has_orbital)
+    {
         turning_tile(tiles)
     } else {
         None
