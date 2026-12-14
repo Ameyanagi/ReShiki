@@ -1880,6 +1880,7 @@ impl App {
         let workspace = self.with_gif_export(workspace);
         reshiki::accessibility::focus_scope_with(
             file_shortcuts::wrap(
+                self,
                 // The command palette and Settings sit above the floating NMR
                 // panel so their modals also keep that panel from taking clicks.
                 self.with_prompt(self.with_github_dialog(self.with_recovery_manager(
@@ -1940,9 +1941,6 @@ impl App {
                 } else {
                     None
                 },
-                self.assistant.viewed_image.is_some(),
-                self.updates.open,
-                self.tab.atom_text.is_some(),
                 self.inspector_open
                     && (self.tube_bend_active()
                         || (self.inspector_tab == InspectorTab::DrawingStyle

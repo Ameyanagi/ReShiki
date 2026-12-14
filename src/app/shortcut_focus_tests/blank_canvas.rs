@@ -344,3 +344,116 @@ fn replacing_a_background_file_leaves_the_foreground_gesture_alone() {
     assert_eq!(scope, app.canvas_scope());
     assert!(app.canvas_pointer.held());
 }
+
+#[tokio::test]
+#[ignore = "Opt-in retained drawing UI with a history shortcut and release in one event batch"]
+async fn history_precedes_a_batched_mouse_or_touch_bond_release() {
+    use iced::touch;
+    use iced_runtime::{UserInterface, user_interface::Cache};
+
+    let mut ui = Ui::new().await;
+    for (letter, code, modifiers) in [
+        ("z", Code::KeyZ, Modifiers::COMMAND),
+        ("z", Code::KeyZ, Modifiers::COMMAND | Modifiers::SHIFT),
+        ("y", Code::KeyY, Modifiers::COMMAND),
+    ] {
+        if letter == "y" && !crate::platform::windows() {
+            continue;
+        }
+        let key = Key::Character(letter.into());
+        let history = shortcuts::key_message(&key, &key, modifiers).unwrap();
+        let redo = matches!(history, Message::Redo);
+        for finger in [false, true] {
+            let (mut app, _) = App::new();
+            app.tab.busy = false;
+            app.inspector_open = false;
+            app.tool = Tool::Bond(1);
+            let mut bounds = CanvasBounds(None);
+            ui.inspect(&app, &mut bounds);
+            let start = app.guides.paper(bounds.0.unwrap()).center();
+            let right = start + iced::Vector::new(64., 0.);
+            let down = mouse::Event::ButtonPressed(mouse::Button::Left);
+            let up = mouse::Event::ButtonReleased(mouse::Button::Left);
+            send_mouse(&mut ui, &mut app, start, down);
+            send_mouse(
+                &mut ui,
+                &mut app,
+                right,
+                mouse::Event::CursorMoved { position: right },
+            );
+            send_mouse(&mut ui, &mut app, right, up);
+            let horizontal = app.tab.doc.clone();
+            assert_eq!(horizontal.bonds.len(), 1);
+            if redo {
+                let _ = app.update(Message::Undo);
+            }
+
+            let end = start + iced::Vector::new(0., 64.);
+            let id = touch::Finger(1);
+            let (begin, drag, release) = if finger {
+                (
+                    Event::Touch(touch::Event::FingerPressed {
+                        id,
+                        position: start,
+                    }),
+                    Event::Touch(touch::Event::FingerMoved { id, position: end }),
+                    Event::Touch(touch::Event::FingerLifted { id, position: end }),
+                )
+            } else {
+                (
+                    Event::Mouse(down),
+                    Event::Mouse(mouse::Event::CursorMoved { position: end }),
+                    Event::Mouse(up),
+                )
+            };
+            let shortcut = press(key.clone(), code, modifiers, None);
+            let mut cache = Cache::new();
+            for (point, events) in [
+                (start, vec![begin]),
+                (end, vec![drag]),
+                (end, vec![shortcut, release]),
+            ] {
+                let mut retained =
+                    UserInterface::build(app.view(), ui.viewport.size(), cache, &mut ui.renderer);
+                let mut messages = Vec::new();
+                let cursor = if finger {
+                    mouse::Cursor::Unavailable
+                } else {
+                    mouse::Cursor::Available(point)
+                };
+                let (_, statuses) = retained.update(
+                    &events,
+                    cursor,
+                    &mut ui.renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut messages,
+                );
+                cache = retained.into_cache();
+                // Winit delivers widget messages for the entire batch before
+                // shortcuts from the ignored-key subscription can arrive.
+                if events.len() == 2 {
+                    assert!(
+                        messages
+                            .iter()
+                            .any(|m| matches!(m, Message::CanvasInput(..)))
+                    );
+                    if statuses[0] == iced::event::Status::Ignored {
+                        messages.push(history.clone());
+                    }
+                }
+                apply(&mut app, messages);
+            }
+            assert!(!app.canvas_pointer.held());
+            if !redo {
+                assert!(
+                    app.tab.doc.atoms.is_empty(),
+                    "Undo left a bond, finger={finger}"
+                );
+                assert!(!app.tab.history.can_undo());
+                let _ = app.update(Message::Redo);
+            }
+            assert_eq!(app.tab.doc, horizontal, "redo={redo}, finger={finger}");
+            assert!(!app.tab.history.can_redo());
+        }
+    }
+}

@@ -21,22 +21,21 @@ use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, key
 /// search field.
 pub type ModalKeys = fn(&keyboard::Key, keyboard::Modifiers) -> Option<Message>;
 
-pub fn wrap(
-    content: Element<'_, Message>,
+pub fn wrap<'a>(
+    app: &'a super::App,
+    content: Element<'a, Message>,
     modal: Option<ModalKeys>,
     leftover: Option<ModalKeys>,
-    image_open: bool,
-    updates_open: bool,
-    atom_text_open: bool,
     escape_first: bool,
-) -> Element<'_, Message> {
+) -> Element<'a, Message> {
     Element::new(FileShortcuts {
         content,
         modal,
         leftover,
-        image_open,
-        updates_open,
-        atom_text_open,
+        canvas_pointer: &app.canvas_pointer,
+        image_open: app.assistant.viewed_image.is_some(),
+        updates_open: app.updates.open,
+        atom_text_open: app.tab.atom_text.is_some(),
         escape_first,
     })
 }
@@ -46,6 +45,7 @@ struct FileShortcuts<'a> {
     modal: Option<ModalKeys>,
     /// Keys of the modal dialog that none of its widgets took.
     leftover: Option<ModalKeys>,
+    canvas_pointer: &'a crate::canvas::Pointer,
     image_open: bool,
     updates_open: bool,
     atom_text_open: bool,
@@ -259,6 +259,23 @@ impl Widget<Message, Theme, Renderer> for FileShortcuts<'_> {
                 .as_widget_mut()
                 .operate(tree, layout, renderer, &mut fields);
             fields.finish(shell);
+            // A release later in this input batch publishes its edit before
+            // ignored shortcuts reach the subscription. Queue history here
+            // so it can invalidate that release, after fields had first say.
+            if !shell.is_event_captured()
+                && self.canvas_pointer.down()
+                && let Event::Keyboard(keyboard::Event::KeyPressed {
+                    key,
+                    modified_key,
+                    modifiers,
+                    ..
+                }) = event
+                && let Some(message @ (Message::Undo | Message::Redo)) =
+                    super::shortcuts::key_message(key, modified_key, *modifiers)
+            {
+                shell.publish(message);
+                shell.capture_event();
+            }
         }
     }
     fn mouse_interaction(

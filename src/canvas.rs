@@ -909,6 +909,11 @@ impl Pointer {
         self.0.set(Held::Up);
     }
 
+    /// A live canvas gesture, excluding the grace period for an edit already queued.
+    pub(crate) fn down(&self) -> bool {
+        matches!(self.0.get(), Held::Down)
+    }
+
     /// Down, or let go so recently that the release's edit may be queued.
     #[cfg_attr(
         target_arch = "wasm32",
