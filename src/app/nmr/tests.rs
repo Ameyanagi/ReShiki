@@ -638,6 +638,13 @@ impl NmrUi {
             &mut messages,
         );
         self.cache = ui.into_cache();
+        let messages = messages
+            .into_iter()
+            .map(|m| {
+                app.resolve_canvas_input(m)
+                    .expect("input from the current drawing")
+            })
+            .collect();
         (statuses, messages)
     }
     fn redraw(&mut self, app: &mut App) {

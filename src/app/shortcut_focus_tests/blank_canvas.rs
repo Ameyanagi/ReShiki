@@ -117,3 +117,132 @@ async fn empty_canvas_keeps_drawing_tabs_and_drop_feedback_without_startup_widge
         assert!(!app.tab.history.can_undo());
     }
 }
+
+#[tokio::test]
+#[ignore = "Opt-in drawing gestures across real tab shortcuts"]
+async fn switching_drawings_during_a_bond_or_move_drops_the_old_gesture() {
+    let mut ui = Ui::new().await;
+    let send = |ui: &mut Ui, app: &mut App, point, event| {
+        let (_, messages) = ui.event(app, Event::Mouse(event), mouse::Cursor::Available(point));
+        apply(app, messages);
+    };
+    #[derive(Clone, Copy, Debug)]
+    enum Drag {
+        Bond,
+        Atom,
+        ModelFrame,
+        Turn,
+    }
+
+    for (drag, batched) in [
+        (Drag::Bond, false),
+        (Drag::Atom, false),
+        (Drag::Bond, true),
+        (Drag::ModelFrame, false),
+        (Drag::Turn, true),
+    ] {
+        let (mut app, _) = App::new();
+        app.inspector_open = false;
+        app.tool = if matches!(drag, Drag::Bond) {
+            Tool::Bond(1)
+        } else {
+            Tool::Select
+        };
+        app.tab.busy = false;
+        // Both drawings allocate the same IDs, so an unscoped move or
+        // turn can find a real but unrelated target in the second drawing.
+        let prepare = |app: &mut App, element| {
+            app.tab.fit_to_view = false;
+            app.tab.camera.zoom = 1.;
+            match drag {
+                Drag::Bond => {}
+                Drag::Atom => {
+                    app.tab.doc.add_atom(element, Default::default());
+                }
+                Drag::ModelFrame | Drag::Turn => {
+                    app.tab.doc = reshiki::document::Document::from_native_file(include_bytes!(
+                        "../../../tests/fixtures/models3d/model-frame-methanol.rsk"
+                    ))
+                    .unwrap();
+                    app.tab.selected = app.tab.doc.atoms.iter().map(|atom| atom.id).collect();
+                }
+            }
+        };
+        prepare(&mut app, "O");
+        let first = app.tab.id;
+        let original = app.tab.doc.clone();
+        app.add_tab();
+        prepare(&mut app, "N");
+        let second = app.tab.id;
+        let before = app.tab.doc.clone();
+        let revision = app.tab.revision;
+        app.select_tab(0);
+
+        let mut bounds = CanvasBounds(None);
+        ui.inspect(&app, &mut bounds);
+        let paper = app.guides.paper(bounds.0.unwrap());
+        let start = if let Some(model) = original.models.first() {
+            let (lo, hi) = reshiki::models3d::frame(&original, model).unwrap();
+            let x = if matches!(drag, Drag::Turn) {
+                (lo.x + hi.x) / 2.
+            } else {
+                lo.x - 8.
+            };
+            let p = reshiki::document::Point::new(x, (lo.y + hi.y) / 2.);
+            app.tab.camera.screen(p, paper) + iced::Vector::new(paper.x, paper.y)
+        } else {
+            paper.center()
+        };
+        let end = start + iced::Vector::new(60., 0.);
+        let begin = |ui: &mut Ui, app: &mut App| {
+            for (p, event) in [
+                (start, mouse::Event::CursorMoved { position: start }),
+                (start, mouse::Event::ButtonPressed(mouse::Button::Left)),
+                (end, mouse::Event::CursorMoved { position: end }),
+            ] {
+                send(ui, app, p, event);
+            }
+            assert!(app.canvas_pointer.held());
+        };
+        begin(&mut ui, &mut app);
+        let release = mouse::Event::ButtonReleased(mouse::Button::Left);
+        let switch = press(
+            Key::Character("2".into()),
+            Code::Digit2,
+            Modifiers::COMMAND,
+            Some("2"),
+        );
+        let cursor = mouse::Cursor::Available(end);
+        let (_, mut messages) = ui.event(&app, switch, cursor);
+        if batched {
+            // The runtime can publish both messages before rebuilding the tree.
+            messages.extend(ui.event(&app, Event::Mouse(release), cursor).1);
+        }
+        apply(&mut app, messages);
+        assert_eq!(app.tab.id, second);
+        if !batched {
+            send(&mut ui, &mut app, end, release);
+        }
+        assert_eq!(app.tab.doc, before, "{drag:?} landed in the next drawing");
+        assert_eq!(app.tab.revision, revision);
+        assert!(!app.tab.history.can_undo());
+        let source = app.strip().find(|t| t.id == first).unwrap();
+        assert_eq!(source.doc, original);
+        assert!(!source.history.can_undo());
+
+        begin(&mut ui, &mut app);
+        send(&mut ui, &mut app, end, release);
+        assert_ne!(app.tab.doc, before, "fresh {drag:?} was lost");
+        match drag {
+            Drag::Turn => assert_ne!(app.tab.doc.models[0].rotation, before.models[0].rotation),
+            Drag::ModelFrame => {
+                assert_ne!(app.tab.doc.atoms, before.atoms);
+                assert_eq!(app.tab.doc.models[0].rotation, before.models[0].rotation);
+            }
+            _ => {}
+        }
+        assert_eq!(app.tab.history.undo_frames().len(), 1);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, before);
+    }
+}

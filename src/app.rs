@@ -319,6 +319,7 @@ pub enum Message {
     OpenScanExample(shortcut_examples::ScanExample),
     Viewport(iced::Size),
     ResizeInspector(f32),
+    CanvasInput((u64, u64), Edit),
     Canvas(Edit),
     Tool(Tool),
     Element(String),
@@ -1269,7 +1270,25 @@ impl App {
         }
         self.update(message)
     }
+    fn canvas_scope(&self) -> (u64, u64) {
+        (self.tabs.front_generation, self.tab.file_epoch)
+    }
+
+    // A tab shortcut and a release can arrive in a single batch, before
+    // the widget tree has been reconciled with the new drawing.
+    fn resolve_canvas_input(&self, message: Message) -> Option<Message> {
+        match message {
+            Message::CanvasInput(scope, edit) => {
+                (scope == self.canvas_scope()).then_some(Message::Canvas(edit))
+            }
+            message => Some(message),
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let Some(message) = self.resolve_canvas_input(message) else {
+            return Task::none();
+        };
         if let Message::ResizeInspector(width) = message {
             self.resize_inspector(width);
             return Task::none();

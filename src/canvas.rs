@@ -478,6 +478,7 @@ pub struct State {
     /// The runtime font count the caches were laid out with.
     fonts: std::cell::Cell<usize>,
     orbit_guide: std::cell::RefCell<paper::OrbitGuideCache>,
+    pointer_scope: (u64, u64),
     gesture: Option<Gesture>,
     relaxation: Option<optimization::Drag>,
     cursor: Option<Point>,
@@ -524,6 +525,19 @@ impl State {
         self.selection_press = None;
         self.end_gesture()
     }
+
+    fn reset_pointer(&mut self) {
+        self.cancel_gesture();
+        self.touch = Default::default();
+        self.equipment_trial = None;
+        self.tube_bend_capture = None;
+        self.cursor = None;
+        self.last_click = None;
+        self.selection_reveal = None;
+        self.shift_click = None;
+        self.last_transform_click = None;
+        self.relaxation = None;
+    }
 }
 
 /// A context menu suspends pointer gestures, not the expensive drawing caches.
@@ -533,17 +547,7 @@ pub(crate) fn reset_menu_pointer(tree: &mut iced::advanced::widget::Tree) {
     if let iced::advanced::widget::tree::State::Some(state) = &mut tree.state
         && let Some(state) = state.downcast_mut::<State>()
     {
-        state.end_gesture();
-        state.touch = Default::default();
-        state.equipment_trial = None;
-        state.tube_bend_capture = None;
-        state.cursor = None;
-        state.last_click = None;
-        state.selection_reveal = None;
-        state.selection_press = None;
-        state.shift_click = None;
-        state.last_transform_click = None;
-        state.relaxation = None;
+        state.reset_pointer();
     }
     for child in &mut tree.children {
         reset_menu_pointer(child);
@@ -901,7 +905,6 @@ impl Pointer {
         self.0.set(Held::Down);
     }
 
-    #[cfg(test)]
     pub(crate) fn forget(&self) {
         self.0.set(Held::Up);
     }
@@ -933,7 +936,7 @@ impl Pointer {
 pub struct MoleculeCanvas<'a> {
     /// Where the app learns that a pointer gesture is in progress.
     pub(crate) pointer: Option<&'a Pointer>,
-    /// Foreground generation and file epoch for a delayed selection reveal.
+    /// Foreground generation and file epoch for gestures and delayed selection reveals.
     pub(crate) selection_scope: (u64, u64),
     /// Width to keep clear when opening a compact inspector, including its reveal margin.
     pub(crate) selection_inspector_inset: f32,
@@ -999,6 +1002,15 @@ pub struct MoleculeCanvas<'a> {
 }
 
 impl<'a> MoleculeCanvas<'a> {
+    pub(crate) fn sync_pointer(&self, state: &mut State) {
+        if state.pointer_scope != self.selection_scope {
+            state.reset_pointer();
+            state.hovering = false;
+            state.pull_out = false;
+            state.pointer_scope = self.selection_scope;
+        }
+    }
+
     fn arrow_attach_mode(&self) -> bool {
         self.tool == Tool::Arrow
             && self.arrows.attach_targets

@@ -365,13 +365,11 @@ impl App {
             }
         };
         let mut content = column![background(self.command_bar())];
-        let drawing: Element<'_, Edit> = self.drawing_canvas();
-        // Keyed by tab, so that switching tabs ends a drag or other gesture.
-        let drawing: Element<'_, Edit> = iced::widget::keyed_column([(self.tab.id, drawing)])
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
-        let canvas = self.with_star_prompt(self.with_model_notice(drawing.map(Message::Canvas)));
+        let scope = self.canvas_scope();
+        let drawing = self
+            .drawing_canvas()
+            .map(move |edit| Message::CanvasInput(scope, edit));
+        let canvas = self.with_star_prompt(self.with_model_notice(drawing));
         #[cfg(not(target_arch = "wasm32"))]
         let canvas = self.with_agent_banner(canvas);
         let paper = self.with_drop_overlay(
@@ -424,7 +422,7 @@ impl App {
         let show_keyboard_target = tube_bend.is_none() && self.keyboard_drawing_active();
         canvas(MoleculeCanvas {
             pointer: Some(&self.canvas_pointer),
-            selection_scope: (self.tabs.front_generation, self.tab.file_epoch),
+            selection_scope: self.canvas_scope(),
             selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
                 self.inspector_preferred_width
                     .min(self.max_inspector_width())
@@ -534,6 +532,7 @@ impl App {
                 Some((c.ids.as_slice(), s, m))
             }),
         })
+        .sync_state(MoleculeCanvas::sync_pointer)
         .shifted(crate::canvas::State::shifts)
         .describe(MoleculeCanvas::describe_energy_profiles)
         .width(Length::Fill)

@@ -61,6 +61,7 @@ pub struct LayeredCanvas<P: Program<M>, M> {
     inner: canvas::Canvas<Shared<P>, M>,
     shifts: Option<fn(&P::State) -> Shifts>,
     describe: Option<Describe<P>>,
+    sync_state: Option<fn(&P, &mut P::State)>,
 }
 pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
     let program = Rc::new(program);
@@ -69,12 +70,18 @@ pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
         program,
         shifts: None,
         describe: None,
+        sync_state: None,
     }
 }
 impl<P: Program<M>, M> LayeredCanvas<P, M> {
     /// Read the [`Shifts`] of the layers the program just drew from its state.
     pub fn shifted(mut self, shifts: fn(&P::State) -> Shifts) -> Self {
         self.shifts = Some(shifts);
+        self
+    }
+    /// Reconcile a retained canvas with its current program before drawing or input.
+    pub fn sync_state(mut self, sync: fn(&P, &mut P::State)) -> Self {
+        self.sync_state = Some(sync);
         self
     }
     pub fn describe(mut self, describe: Describe<P>) -> Self {
@@ -95,7 +102,16 @@ impl<P: Program<M>, M> Widget<M, Theme, Renderer> for LayeredCanvas<P, M> {
         self.inner.tag()
     }
     fn state(&self) -> tree::State {
-        self.inner.state()
+        let mut state = self.inner.state();
+        if let Some(sync) = self.sync_state {
+            sync(&self.program, state.downcast_mut());
+        }
+        state
+    }
+    fn diff(&self, tree: &mut Tree) {
+        if let Some(sync) = self.sync_state {
+            sync(&self.program, tree.state.downcast_mut());
+        }
     }
     fn size(&self) -> Size<Length> {
         self.inner.size()

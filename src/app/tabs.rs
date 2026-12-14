@@ -370,6 +370,8 @@ impl App {
         self.check_results = false;
         self.clear_bond_text_hint();
         self.tab.arrows.cancel_source();
+        self.tab.erase_stroke = false;
+        self.canvas_pointer.forget();
         self.cancel_reference_stretch();
         self.nmr_leave_tab();
         self.xtb_vibrations_leave();
