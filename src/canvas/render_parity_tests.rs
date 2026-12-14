@@ -1321,6 +1321,51 @@ async fn windows_half_pixel_bond_edges_keep_their_contrast() {
 }
 
 #[tokio::test]
+async fn fill_only_paths_keep_their_edges_clear_with_a_minimum_preview_stroke() {
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+            .await
+            .expect("Software renderer");
+    let bounds = Rectangle::with_size(iced::Size::new(32., 16.));
+    renderer.reset(bounds);
+    let camera = Camera {
+        center: World::new(16., 8.),
+        zoom: 1.,
+    };
+    let square = |x: f32, width_pt| Primitive::Path {
+        commands: vec![
+            PathCommand::Move(World::new(x, 4.)),
+            PathCommand::Line(World::new(x + 8., 4.)),
+            PathCommand::Line(World::new(x + 8., 12.)),
+            PathCommand::Line(World::new(x, 12.)),
+            PathCommand::Close,
+        ],
+        style: GraphicStyle {
+            fill: Some(reshiki::palette::Color::Ink),
+            width_pt,
+            ..Default::default()
+        },
+        filled: true,
+    };
+    let mut frame = layered::Frame::new(&renderer, bounds.size());
+    draw_primitives(
+        &mut frame,
+        &[square(4., 0.), square(20., 0.1)],
+        camera,
+        bounds,
+        2.,
+    );
+    for geometry in frame.finish() {
+        renderer.draw_geometry(geometry);
+    }
+    let pixels = Headless::screenshot(&mut renderer, iced::Size::new(32, 16), 1., Color::WHITE);
+    let red = |x: usize| pixels[(8 * 32 + x) * 4];
+    assert_eq!(red(8), 0, "The fill is visible");
+    assert_eq!(red(3), 255, "The fill has no outline");
+    assert_eq!(red(19), 0, "A narrow outline uses the preview minimum");
+}
+
+#[tokio::test]
 #[ignore = "Actual native renderer alpha pixels; requires a headless renderer"]
 async fn rear_opacity_canvas_matches_reference_alpha_and_keeps_cage_rim_and_marks_clean() {
     let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
