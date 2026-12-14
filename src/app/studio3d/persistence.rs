@@ -493,6 +493,23 @@ impl App {
         format!("{stem}.rsk3d.json")
     }
 
+    fn prepare_studio3d_save(
+        &mut self,
+    ) -> Option<(
+        super::super::document_tab::TabId,
+        u64,
+        Result<String, String>,
+    )> {
+        // Save the same revision that a later Undo or Redo will restore.
+        self.end_studio_gesture();
+        let studio = self.tab.studio3d.as_ref()?;
+        Some((
+            self.tab.id,
+            studio.state_id,
+            StudioDocument::from_studio(studio).to_json_pretty(),
+        ))
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn save_studio3d_document(&mut self, force_save_as: bool) -> Task<Message> {
         if self.file_io.saving {
@@ -507,18 +524,17 @@ impl App {
             self.status = msg.into();
             return Task::none();
         }
-        // Save the same revision that a later Undo or Redo will restore.
-        self.end_studio_gesture();
-        let Some(studio) = &self.tab.studio3d else {
+        let Some((tab_id, saved_state_id, json)) = self.prepare_studio3d_save() else {
             return Task::none();
         };
-        let tab_id = self.tab.id;
-        let saved_state_id = studio.state_id;
-        let json = match StudioDocument::from_studio(studio).to_json_pretty() {
+        let json = match json {
             Ok(json) => json,
             Err(err) => {
                 return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
             }
+        };
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
         };
         let existing_path = (!force_save_as)
             .then(|| studio.saved_path.clone())
@@ -565,16 +581,17 @@ impl App {
 
     #[cfg(target_arch = "wasm32")]
     pub(super) fn save_studio3d_document(&mut self, _force_save_as: bool) -> Task<Message> {
-        let Some(studio) = &self.tab.studio3d else {
+        let Some((tab_id, saved_state_id, json)) = self.prepare_studio3d_save() else {
             return Task::none();
         };
-        let tab_id = self.tab.id;
-        let saved_state_id = studio.state_id;
-        let json = match StudioDocument::from_studio(studio).to_json_pretty() {
+        let json = match json {
             Ok(json) => json,
             Err(err) => {
                 return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
             }
+        };
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
         };
         let path = studio.saved_path.clone().unwrap_or_else(|| {
             PathBuf::from(Self::studio3d_default_filename(&studio.structure.name))
