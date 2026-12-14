@@ -575,7 +575,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::TogglePerspective
                 | Action::LookAlong(..)
                 | Action::FitCamera
-                | Action::ViewportSize(..)
+                | Action::ViewportInput(..)
                 | Action::Viewport(..)
                 | Action::SelectAtomFromList(..)
                 | Action::SetAtomFilter(..)

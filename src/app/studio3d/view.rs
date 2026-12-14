@@ -363,6 +363,7 @@ pub(super) fn viewport(
         structure,
         state_id: studio.state_id,
         image_owner: studio.image_owner,
+        scope: studio.viewport_scope(),
         compute_result_rev: studio.compute_result_rev,
         preview_frame_id,
         preview_coords,
@@ -414,17 +415,19 @@ fn viewport_area(
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
 ) -> Element<'_, Action> {
+    let scope = studio.viewport_scope();
     let vp: Element<'_, Action> = Element::from(
         canvas(viewport(studio, canvas_theme, color_theme))
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .map(Action::Viewport);
+    .map(move |event| Action::ViewportInput(scope, event));
 
+    let resized = move |size| Action::ViewportInput(scope, super::ViewportEvent::Resized(size));
     let tracked_vp = sensor(vp)
         .key(studio.image_owner)
-        .on_show(Action::ViewportSize)
-        .on_resize(Action::ViewportSize);
+        .on_show(resized)
+        .on_resize(resized);
 
     // Top-left structure summary badge with Unicode formula and compact periodic metadata.
     let analysis = studio.analysis();

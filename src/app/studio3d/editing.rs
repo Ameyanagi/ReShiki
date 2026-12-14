@@ -200,6 +200,15 @@ impl Studio {
             self.context_menu = None;
         }
         match ev {
+            ViewportEvent::Resized(size) => {
+                if size.width > 100. && size.height > 100. {
+                    self.viewport_size = size;
+                    if !self.viewport_measured {
+                        self.viewport_measured = true;
+                        self.fit_camera();
+                    }
+                }
+            }
             ViewportEvent::Orbit(dx, dy, roll) => {
                 self.hover = None;
                 self.camera.rotation = models3d::turn(self.camera.rotation, dx, dy, roll);
@@ -244,14 +253,18 @@ impl Studio {
                     format!("Selected {}", plural(self.selection.len(), "atom", "atoms"))
                 };
             }
-            ViewportEvent::BeginAtomDrag { index } => {
+            ViewportEvent::BeginAtomDrag { index, frame } => {
                 self.hover = None;
                 self.dragging_snapshot = Some(self.snapshot());
+                self.interaction_frame = frame;
                 if !self.selection.contains(&index) {
                     self.select_atom(index);
                 }
             }
             ViewportEvent::DragAtom { index, delta_world } => {
+                if self.dragging_snapshot.is_none() {
+                    return;
+                }
                 let targets = if self.selection.contains(&index) {
                     self.selection.as_slice()
                 } else {
@@ -277,10 +290,11 @@ impl Studio {
                     self.status = "Atom is frozen — unfreeze to move".into();
                 }
             }
-            ViewportEvent::EndAtomDrag(frame) => {
+            ViewportEvent::EndAtomDrag => {
                 if let Some(before) = self.dragging_snapshot.take() {
                     if before.structure != self.structure {
                         // DragAtom already invalidated calculations while moving.
+                        let frame = self.interaction_frame;
                         self.record_undo(before, true, false);
                         self.interaction_frame = frame;
                         let moved = self
@@ -291,6 +305,7 @@ impl Studio {
                             .count();
                         self.status = format!("Moved {} in 3D", plural(moved, "atom", "atoms"));
                     } else {
+                        self.interaction_frame = before.interaction_frame;
                         self.state_id = before.state_id;
                         self.geometry_state_id = before.geometry_state_id;
                     }

@@ -152,12 +152,12 @@ fn losing_focus_commits_the_move_once_and_forgets_the_drag() {
 #[test]
 fn resizing_through_the_initial_dimensions_preserves_the_camera() {
     let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
-    handle_studio_local_action(&mut studio, Action::ViewportSize(Size::ZERO));
+    studio.handle_viewport_event(ViewportEvent::Resized(Size::ZERO));
     assert!(!studio.viewport_measured);
-    handle_studio_local_action(&mut studio, Action::ViewportSize(Size::new(860., 660.)));
+    studio.handle_viewport_event(ViewportEvent::Resized(Size::new(860., 660.)));
     studio.camera.pan = [45., 20.];
     studio.camera.zoom = 2.5;
-    handle_studio_local_action(&mut studio, Action::ViewportSize(Size::new(920., 660.)));
+    studio.handle_viewport_event(ViewportEvent::Resized(Size::new(920., 660.)));
     assert_eq!(studio.camera.pan, [45., 20.]);
     assert_eq!(studio.camera.zoom, 2.5);
 }
@@ -331,4 +331,248 @@ fn dragging_a_mixed_selection_on_a_repeated_slab_keeps_frozen_sites_and_the_cell
     assert_eq!(studio.structure, moved);
     handle_studio_local_action(&mut studio, Action::SetRepeat(0, 2));
     assert!(studio.interaction_frame.is_none());
+}
+
+#[tokio::test]
+#[ignore = "Opt-in Studio tab switch and pointer capture regression"]
+async fn studio_tab_switch_ends_the_gesture_in_the_originating_tab() {
+    use crate::app::{App, Message, shortcut_focus_tests::Ui};
+    use iced::keyboard::{Key, Modifiers, key::Code};
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::{Event, Vector};
+
+    fn pointer(ui: &mut Ui, app: &mut App, at: Point, event: Mouse) {
+        let pressed = matches!(event, Mouse::ButtonPressed(_));
+        let (status, messages) = ui.event(app, Event::Mouse(event), mouse::Cursor::Available(at));
+        if pressed {
+            assert_eq!(status, iced::event::Status::Captured);
+        }
+        for message in messages {
+            let _ = app.update(message);
+        }
+    }
+
+    async fn switch(ui: &mut Ui, app: &mut App, digit: &str, code: Code) {
+        ui.key(
+            app,
+            Key::Character(digit.into()),
+            code,
+            Modifiers::COMMAND,
+            None,
+        )
+        .await;
+    }
+
+    let motion = |position| Mouse::CursorMoved { position };
+    let mut ui = Ui::new().await;
+    for (tool, button, via_drawing) in [
+        (Tool::Move, Button::Left, false),
+        (Tool::Move, Button::Left, true),
+        (Tool::Select, Button::Middle, false),
+        (Tool::Atom, Button::Left, false),
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let drawing = app.tab.id;
+        for element in ["C", "O"] {
+            let _ = app.studio3d_action(Action::OpenNewTab);
+            let studio = app.tab.studio3d.as_mut().unwrap();
+            studio.tool = tool;
+            if tool != Tool::Atom {
+                studio.structure.add_atom(element, [0.; 3], None);
+            }
+        }
+        let b = app.tab.id;
+        let target = app.tab.studio3d.as_ref().unwrap();
+        let untouched = target.structure.clone();
+        let camera = target.camera;
+        app.select_tab(1);
+        let a = app.tab.id;
+        let original = app.tab.studio3d.as_ref().unwrap().structure.clone();
+
+        // A zero wheel delta reports the real viewport center without applying
+        // a zoom. A lone atom sits there independently of inspector width.
+        let probe = Point::new(512., 450.);
+        let (_, messages) = ui.event(
+            &app,
+            Event::Mouse(Mouse::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0., y: 0. },
+            }),
+            mouse::Cursor::Available(probe),
+        );
+        let start = messages
+            .into_iter()
+            .find_map(|message| match message {
+                Message::Studio3d(Action::ViewportInput(
+                    _,
+                    ViewportEvent::Zoom { offset: [x, y], .. },
+                )) => Some(probe - Vector::new(x, y)),
+                _ => None,
+            })
+            .expect("wheel over the Studio viewport");
+        pointer(&mut ui, &mut app, start, motion(start));
+        pointer(&mut ui, &mut app, start, Mouse::ButtonPressed(button));
+        if tool != Tool::Atom {
+            let at = start + Vector::new(25., -12.);
+            pointer(&mut ui, &mut app, at, motion(at));
+        }
+        let source = app.tab.studio3d.as_ref().unwrap();
+        let moved = source.structure.clone();
+        let source_camera = source.camera;
+        if tool == Tool::Move {
+            assert!(source.dragging_snapshot.is_some());
+            assert_ne!(moved, original);
+        } else if button == Button::Middle {
+            assert_ne!(source.camera.pan, camera.pan);
+        }
+
+        // Keep the same Iced widget tree throughout the switch and release.
+        if via_drawing {
+            switch(&mut ui, &mut app, "1", Code::Digit1).await;
+            assert_eq!(app.tab.id, drawing);
+        }
+        switch(&mut ui, &mut app, "3", Code::Digit3).await;
+        assert_eq!(app.tab.id, b);
+        let end = if tool == Tool::Atom {
+            start
+        } else {
+            start + Vector::new(60., 18.)
+        };
+        pointer(&mut ui, &mut app, end, motion(end));
+        pointer(&mut ui, &mut app, end, Mouse::ButtonReleased(button));
+        let target = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(
+            target.structure, untouched,
+            "{tool:?} changed the other tab"
+        );
+        assert_eq!(target.camera, camera);
+        assert!(!target.can_undo() && target.dragging_snapshot.is_none());
+
+        switch(&mut ui, &mut app, "2", Code::Digit2).await;
+        assert_eq!(app.tab.id, a);
+        pointer(&mut ui, &mut app, start, motion(start));
+        let source = app.tab.studio3d.as_ref().unwrap();
+        assert!(source.dragging_snapshot.is_none());
+        assert_eq!(source.structure, moved);
+        assert_eq!(source.camera, source_camera);
+        assert_eq!(source.undo_stack.len(), usize::from(tool == Tool::Move));
+        if tool == Tool::Move {
+            let held_frame = source
+                .interaction_frame
+                .expect("keep the press-time framing");
+            let _ = app.update(Message::Undo);
+            let source = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(source.structure, original);
+            assert!(!source.can_undo());
+            assert!(source.interaction_frame.is_none());
+            let _ = app.update(Message::Redo);
+            let source = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(source.structure, moved);
+            assert_eq!(source.interaction_frame, Some(held_frame));
+        }
+    }
+}
+
+#[test]
+fn returning_to_the_same_tab_rejects_queued_clicks_and_stale_hover() {
+    use crate::app::{App, Message, tabs};
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    let _ = app.studio3d_action(Action::NudgeSelected([0.2, 0., 0.]));
+    assert!(app.dirty(), "closing will offer to save the edit");
+    let _ = app.studio3d_action(Action::SetTool(Tool::Atom));
+    let bounds = Rectangle::with_size(Size::new(680., 550.));
+    let mut state = ViewportState::default();
+    let pos = Point::new(48., 112.);
+    for close in [false, true] {
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.hover = Some(0);
+        let scope = studio.viewport_scope();
+        let before = studio.structure.clone();
+        let undo = studio.undo_stack.len();
+        send(
+            studio,
+            &mut state,
+            bounds,
+            pos,
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        );
+        state.last_click = Some((Instant::now(), 0, pos, 1));
+        if close {
+            let _ = app.tab_action(tabs::Action::Close(None));
+            assert!(app.pending.is_some());
+            let _ = app.update(Message::Cancel);
+        } else {
+            // There is no intervening update to the canvas between these two shortcuts.
+            app.select_tab(0);
+            app.select_tab(1);
+        }
+        let _ = app.studio3d_action(Action::ViewportInput(
+            scope,
+            ViewportEvent::ClickEmpty {
+                world: [9., 1., 0.],
+                snap_anchor: None,
+                additive: false,
+            },
+        ));
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        assert!(studio.hover.is_none());
+        send(
+            studio,
+            &mut state,
+            bounds,
+            pos,
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        );
+        assert!(state.drag.is_none() && state.last_click.is_none() && state.cursor_pos.is_none());
+        assert_eq!(studio.structure, before);
+        assert_eq!(studio.undo_stack.len(), undo);
+    }
+}
+
+#[test]
+fn motion_without_an_atom_press_cannot_change_a_structure() {
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = studio.structure.clone();
+    studio.handle_viewport_event(ViewportEvent::DragAtom {
+        index: 0,
+        delta_world: [1., 2., 3.],
+    });
+    assert_eq!(studio.structure, original);
+    assert!(!studio.is_dirty() && !studio.can_undo());
+}
+
+#[test]
+fn undo_while_holding_a_move_only_undoes_the_move() {
+    use crate::app::{App, Message};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+    let _ = app.studio3d_action(Action::SetTool(Tool::Move));
+    let before = app.tab.studio3d.as_ref().unwrap().structure.clone();
+    for event in [
+        ViewportEvent::BeginAtomDrag {
+            index: 0,
+            frame: None,
+        },
+        ViewportEvent::DragAtom {
+            index: 0,
+            delta_world: [1., 0., 0.],
+        },
+    ] {
+        let _ = app.studio3d_action(Action::Viewport(event));
+    }
+    let moved = app.tab.studio3d.as_ref().unwrap().structure.clone();
+    assert_ne!(before, moved);
+    let _ = app.update(Message::Undo);
+    let _ = app.studio3d_action(Action::Viewport(ViewportEvent::EndAtomDrag));
+    let current = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(current.structure.atoms.len(), before.atoms.len());
+    assert_eq!(current.structure, before);
+    assert!(!current.is_dirty());
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, moved);
 }

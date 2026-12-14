@@ -360,6 +360,7 @@ impl App {
     }
 
     fn leave_tab(&mut self) {
+        self.end_studio_gesture();
         self.clear_recovery_receipt();
         self.profile_animation = None;
         self.end_path_animation();
@@ -553,6 +554,9 @@ impl App {
                 let Some(index) = self.tab_index(id) else {
                     return Task::none();
                 };
+                if id == self.tab.id {
+                    self.end_studio_gesture();
+                }
                 self.select_tab(index);
                 if self.dirty() {
                     return self.ask(Pending::CloseTab(id));
@@ -570,6 +574,7 @@ impl App {
         window: iced::window::Id,
         discarded: Vec<TabId>,
     ) -> Task<Message> {
+        self.end_studio_gesture();
         let unsaved = self
             .strip()
             .position(|tab| !discarded.contains(&tab.id) && self.edited(tab));

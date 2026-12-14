@@ -136,7 +136,13 @@ mod tests {
         gesture(&mut studio, ViewportEvent::EndOrbit);
         assert!(Arc::ptr_eq(&original, &studio.analysis()));
 
-        gesture(&mut studio, ViewportEvent::BeginAtomDrag { index: 0 });
+        gesture(
+            &mut studio,
+            ViewportEvent::BeginAtomDrag {
+                index: 0,
+                frame: None,
+            },
+        );
         gesture(
             &mut studio,
             ViewportEvent::DragAtom {
@@ -148,7 +154,7 @@ mod tests {
         assert!(Arc::ptr_eq(&atom, &studio.atom_analysis(0)));
         let viewport = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
         assert!(viewport.polyhedra.is_empty() && viewport.clashes.is_empty());
-        gesture(&mut studio, ViewportEvent::EndAtomDrag(None));
+        gesture(&mut studio, ViewportEvent::EndAtomDrag);
         assert!(!Arc::ptr_eq(&original, &studio.analysis()));
         let updated = studio.atom_analysis(0);
         assert!(!Arc::ptr_eq(&atom, &updated));

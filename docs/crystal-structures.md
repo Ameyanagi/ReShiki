@@ -268,6 +268,11 @@ With **Move**, drag an atom or a selection. Frozen atoms stay in place.
 When you release the pointer, the view stays put and the inspector updates
 the coordination. Studio keeps the same shading and bond outlines while
 you rotate, move atoms, scrub through a trajectory or play a vibration.
+
+If you switch tabs during a move, the atoms stay where you left them.
+Return to that tab and choose **Undo** to reverse the move. Releasing the
+pointer in the next tab leaves its structure and camera unchanged.
+
 Use the **+** and **−** controls in the inspector to open or close sections.
 
 In the browser, **Clean** and **Local Preview** keep the cell and frozen

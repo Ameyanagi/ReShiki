@@ -372,6 +372,7 @@ struct ClickMods {
 
 #[derive(Debug, Clone)]
 pub enum ViewportEvent {
+    Resized(Size),
     Orbit(f32, f32, bool),
     EndOrbit,
     Pan(f32, f32),
@@ -407,12 +408,13 @@ pub enum ViewportEvent {
     HoverAtom(Option<usize>),
     BeginAtomDrag {
         index: usize,
+        frame: Option<models3d::InteractionFrame>,
     },
     DragAtom {
         index: usize,
         delta_world: [f64; 3],
     },
-    EndAtomDrag(Option<models3d::InteractionFrame>),
+    EndAtomDrag,
 }
 
 #[derive(Debug, Clone)]
@@ -556,6 +558,7 @@ impl Projection {
 
 #[derive(Default)]
 pub struct ViewportState {
+    scope: Option<(u64, u64)>,
     drag: Option<DragMode>,
     pressed_button: Option<mouse::Button>,
     last_pos: Option<Point>,
@@ -575,6 +578,7 @@ pub(super) struct Viewport<'a> {
     pub structure: &'a Structure,
     pub state_id: u64,
     pub image_owner: u64,
+    pub scope: (u64, u64),
     pub compute_result_rev: u64,
     pub preview_frame_id: Option<usize>,
     pub preview_coords: Option<&'a [[f64; 3]]>,
@@ -1061,16 +1065,6 @@ impl Viewport<'_> {
         placement
     }
 
-    fn end_atom_drag(&self, state: &ViewportState) -> ViewportEvent {
-        let frame = state
-            .scene_cache
-            .borrow()
-            .as_ref()
-            .filter(|scene| scene.owner == self.image_owner)
-            .map(|scene| scene.geometry.frame());
-        ViewportEvent::EndAtomDrag(frame)
-    }
-
     fn screen_delta_to_world(
         &self,
         state: &ViewportState,
@@ -1122,6 +1116,19 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<CanvasAction<ViewportEvent>> {
+        // Iced reuses the canvas across tabs. A press, hover, or click
+        // sequence ends with the visit, even when we return to the same tab.
+        if state
+            .scope
+            .replace(self.scope)
+            .is_some_and(|old| old != self.scope)
+        {
+            *state = ViewportState {
+                scope: Some(self.scope),
+                modifiers: state.modifiers,
+                ..ViewportState::default()
+            };
+        }
         if let iced::Event::Window(iced::window::Event::Unfocused) = event {
             // The pointer can be released in another window. Commit a moved
             // selection once and discard any pending click or marquee.
@@ -1135,7 +1142,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
             state.moved = false;
             return match drag {
                 Some(DragMode::MoveAtom(_)) => {
-                    Some(CanvasAction::publish(self.end_atom_drag(state)))
+                    Some(CanvasAction::publish(ViewportEvent::EndAtomDrag))
                 }
                 _ if self.hover.is_some() => {
                     Some(CanvasAction::publish(ViewportEvent::HoverAtom(None)))
@@ -1239,7 +1246,13 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                 };
                 let action = match drag {
                     DragMode::MoveAtom(index) => {
-                        CanvasAction::publish(ViewportEvent::BeginAtomDrag { index }).and_capture()
+                        let frame = state
+                            .scene_cache
+                            .borrow()
+                            .as_ref()
+                            .map(|scene| scene.geometry.frame());
+                        CanvasAction::publish(ViewportEvent::BeginAtomDrag { index, frame })
+                            .and_capture()
                     }
                     _ => CanvasAction::capture(),
                 };
@@ -1355,7 +1368,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                         Some(CanvasAction::capture())
                     }
                     (mouse::Button::Left, Some(DragMode::MoveAtom(_))) => {
-                        Some(CanvasAction::publish(self.end_atom_drag(state)).and_capture())
+                        Some(CanvasAction::publish(ViewportEvent::EndAtomDrag).and_capture())
                     }
                     (mouse::Button::Left, Some(DragMode::BoxSelect { start, current }))
                         if was_moved =>
@@ -1535,7 +1548,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if !cursor.is_over(bounds) {
+        if !cursor.is_over(bounds) || state.scope.is_some_and(|scope| scope != self.scope) {
             return mouse::Interaction::default();
         }
         match &state.drag {
@@ -1576,6 +1589,10 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
+        // A redraw can precede this visit's first input event.
+        if state.scope.is_some_and(|scope| scope != self.scope) {
+            return self.draw_frame(&ViewportState::default(), renderer, theme, bounds);
+        }
         self.draw_frame(state, renderer, theme, bounds)
     }
 }

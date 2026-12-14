@@ -156,7 +156,8 @@ pub enum Action {
     TogglePerspective,
     LookAlong(ViewDirection),
     FitCamera,
-    ViewportSize(Size),
+    /// Physical input belongs to the foreground visit that produced it.
+    ViewportInput((u64, u64), ViewportEvent),
     Viewport(ViewportEvent),
     SelectAtomFromList(usize),
     SetAtomFilter(String),
@@ -410,6 +411,7 @@ pub(super) struct Studio {
     show_polyhedra: bool,
     show_cell: bool,
     image_owner: u64,
+    viewport_visit: u64,
     repeat: [u8; 3],
     copy_opacity: f32,
     cell_inputs: [String; 6],
@@ -572,6 +574,7 @@ impl Studio {
             show_polyhedra: has_poly,
             show_cell: true,
             image_owner: NEXT_STUDIO_IMAGE_OWNER.fetch_add(1, Ordering::Relaxed),
+            viewport_visit: 0,
             repeat,
             copy_opacity: 0.34,
             cell_inputs,
@@ -629,6 +632,10 @@ impl Studio {
             input,
             status,
         }
+    }
+
+    fn viewport_scope(&self) -> (u64, u64) {
+        (self.image_owner, self.viewport_visit)
     }
 
     fn snapshot(&self) -> StudioSnapshot {
@@ -1010,12 +1017,14 @@ impl App {
                         studio.status = "Rotate / Select tool".into();
                     }
                 }
+                self.end_studio_gesture();
                 Some(Task::none())
             }
             Message::Shortcut(super::shortcuts::Action::DeleteKey) | Message::Delete => {
                 Some(self.studio3d_action(Action::DeleteSelected))
             }
             Message::SelectAll => {
+                self.end_studio_gesture();
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.selection = (0..studio.structure.atoms.len()).collect();
                     studio.context_menu = None;
@@ -1083,7 +1092,24 @@ impl App {
         }
     }
 
+    /// Finish a visible move before a tab change, close prompt or keyboard
+    /// edit can take the release away from the canvas.
+    pub(super) fn end_studio_gesture(&mut self) {
+        let Some(studio) = &mut self.tab.studio3d else {
+            return;
+        };
+        studio.viewport_visit = studio.viewport_visit.wrapping_add(1);
+        studio.hover = None;
+        studio.context_menu = None;
+        if studio.dragging_snapshot.is_some() {
+            let _ = self.studio3d_action(Action::Viewport(ViewportEvent::EndAtomDrag));
+        }
+    }
+
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
+        if matches!(action, Action::Undo | Action::Redo | Action::DeleteSelected) {
+            self.end_studio_gesture();
+        }
         match action {
             Action::OpenNewTab => {
                 self.add_tab();
@@ -1368,6 +1394,12 @@ impl App {
 }
 
 fn handle_studio_local_action(studio: &mut Studio, action: Action) {
+    // A shortcut and mouse events can arrive in the same batch.
+    if let Action::ViewportInput(scope, _) = &action
+        && *scope != studio.viewport_scope()
+    {
+        return;
+    }
     let previous_geometry = studio.geometry_state_id;
     let preserve_group = matches!(
         action,
@@ -1401,7 +1433,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
 }
 
 fn apply_local_action(studio: &mut Studio, action: Action) {
-    if !matches!(action, Action::Viewport(_)) {
+    if !matches!(action, Action::Viewport(_) | Action::ViewportInput(..)) {
         studio.context_menu = None;
     }
     if !matches!(
@@ -1760,16 +1792,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::FitCamera => {
             studio.fit_camera();
         }
-        Action::ViewportSize(size) => {
-            if size.width > 100. && size.height > 100. {
-                studio.viewport_size = size;
-                if !studio.viewport_measured {
-                    studio.viewport_measured = true;
-                    studio.fit_camera();
-                }
-            }
-        }
-        Action::Viewport(ev) => studio.handle_viewport_event(ev),
+        Action::ViewportInput(_, ev) | Action::Viewport(ev) => studio.handle_viewport_event(ev),
         Action::SelectAtomFromList(idx) => {
             if idx < studio.structure.atoms.len() {
                 studio.select_atom(idx);
