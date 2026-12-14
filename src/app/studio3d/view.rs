@@ -411,6 +411,8 @@ fn viewport_area(
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
 ) -> Element<'_, Action> {
+    // Give measurements and placement guides a separate renderer layer.
+    use crate::canvas::layered::canvas;
     let vp: Element<'_, Action> = Element::from(
         canvas(viewport(studio, canvas_theme, color_theme))
             .width(Length::Fill)
@@ -1426,3 +1428,6 @@ fn code_surface(theme: &Theme) -> container::Style {
     };
     bordered_surface(background, border, 6.0)
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod overlay_tests;
