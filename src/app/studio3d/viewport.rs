@@ -470,8 +470,10 @@ impl Projection {
         if scene.units_per_angstrom > 0.01 {
             base_fit = base_fit.min(max_base_px_per_ang / scene.units_per_angstrom);
         }
-        // Tiled drawing renders only visible <= 512px tiles, so high zoom stays sharp & flicker-free.
-        let px_per_unit = (base_fit * camera.zoom).clamp(0.15, 64.0);
+        // Camera zoom is already bounded. A second clamp here would pan
+        // the scene after the image stopped scaling at the pointer. Visible
+        // tiles bound raster work independently of the projection.
+        let px_per_unit = base_fit * camera.zoom;
         let origin = Point::new(
             bounds.width * 0.5 + camera.pan[0] - span_x * 0.5 * px_per_unit,
             bounds.height * 0.5 + camera.pan[1] - span_y * 0.5 * px_per_unit,

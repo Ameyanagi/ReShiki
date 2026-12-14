@@ -267,11 +267,13 @@ impl Studio {
             }
             ViewportEvent::BeginAtomDrag { index, frame } => {
                 self.hover = None;
-                self.dragging_snapshot = Some(self.snapshot());
-                self.interaction_frame = frame;
                 if !self.selection.contains(&index) {
                     self.select_atom(index);
                 }
+                // The press picks the atom. A click or Escape keeps that pick
+                // when restoring the geometry and camera frame before motion.
+                self.dragging_snapshot = Some(self.snapshot());
+                self.interaction_frame = frame;
             }
             ViewportEvent::DragAtom { index, delta_world } => {
                 if self.dragging_snapshot.is_none() {

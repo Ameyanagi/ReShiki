@@ -22,6 +22,8 @@ fn scrolling_keeps_the_target_under_the_pointer_in_a_panned_view() {
     for (preset, repeat, size) in [
         (Preset::Caffeine, [1; 3], Size::new(940., 730.)),
         (Preset::Pt111Slab, [3, 3, 1], Size::new(420., 290.)),
+        (Preset::Pt111Slab, [3, 3, 1], Size::new(440., 200.)),
+        (Preset::Pt111Slab, [3, 3, 1], Size::new(1600., 1200.)),
     ] {
         let bounds = Rectangle::new(Point::new(89., 43.), size);
         let mut studio = Studio::new(None, Structure::preset(preset), None, None, repeat);
@@ -87,6 +89,43 @@ fn pan_tracks_motion_outside_the_panel_and_ignores_another_button() {
     assert_eq!(studio.hover, None);
     assert!(state.drag.is_none() && state.cursor_pos.is_none());
     assert!(studio.selection.is_empty());
+}
+
+#[test]
+fn releasing_a_move_click_keeps_the_picked_atom_and_its_inspector_fields() {
+    let mut structure = Structure::empty();
+    structure.add_atom("C", [0.; 3], None);
+    structure.add_atom("C", [1.5, 0., 0.], Some(0));
+    structure.atoms[1].isotope = Some(13);
+    let mut studio = Studio::new(None, structure, None, None, [1; 3]);
+    studio.tool = Tool::Move;
+    studio.select_atom(0);
+    let original = studio.structure.clone();
+    let mut state = ViewportState::default();
+    let bounds = Rectangle::with_size(Size::new(640., 490.));
+    let point = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default())
+        .projection(&state, bounds, false)
+        .unwrap()
+        .atom_screen(1)
+        .unwrap()
+        .0;
+    for event in [
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+    ] {
+        send(
+            &mut studio,
+            &mut state,
+            bounds,
+            point,
+            iced::Event::Mouse(event),
+        );
+        assert_eq!(studio.selection, [1]);
+        assert_eq!(studio.atom_isotope_input, "13");
+    }
+    assert!(state.drag.is_none() && studio.dragging_snapshot.is_none());
+    assert_eq!(studio.structure, original);
+    assert!(!studio.can_undo() && !studio.can_redo());
 }
 
 #[test]
@@ -470,6 +509,119 @@ async fn studio_tab_switch_ends_the_gesture_in_the_originating_tab() {
             assert_eq!(source.structure, moved);
             assert_eq!(source.interaction_frame, Some(held_frame));
         }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in Studio Escape and pointer release in one retained UI update"]
+async fn escape_cancels_a_studio_move_before_batched_motion_and_release() {
+    use crate::app::{App, Message};
+    use iced::advanced::renderer::Headless;
+    use iced::keyboard::{
+        self, Key, Modifiers,
+        key::{Code, Named, Physical},
+    };
+    use iced::mouse::{Button, Event as Mouse};
+    use iced::{Event, Vector};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+
+    let mut renderer = <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), None)
+        .await
+        .expect("headless renderer");
+    let size = Size::new(1024., 640.);
+    for more_motion in [false, true] {
+        let (mut app, _) = App::new();
+        let _ = app.update(Message::WindowSize(size));
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.tool = Tool::Move;
+        studio.structure.add_atom("C", [0.; 3], None);
+        let original = studio.structure.clone();
+        let mut cache = Cache::new();
+        let mut batch = |app: &App, point, events: &[Event]| {
+            let mut ui =
+                UserInterface::build(app.view(), size, std::mem::take(&mut cache), &mut renderer);
+            let mut messages = Vec::new();
+            let (_, statuses) = ui.update(
+                events,
+                mouse::Cursor::Available(point),
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+            cache = ui.into_cache();
+            // Ignored keyboard shortcuts arrive via the subscription after
+            // the widget messages for the entire batch.
+            for (event, status) in events.iter().zip(statuses) {
+                if status == iced::event::Status::Ignored
+                    && let Event::Keyboard(keyboard::Event::KeyPressed {
+                        key,
+                        modified_key,
+                        modifiers,
+                        ..
+                    }) = event
+                    && let Some(message) =
+                        crate::app::shortcuts::key_message(key, modified_key, *modifiers)
+                {
+                    messages.push(message);
+                }
+            }
+            messages
+        };
+        // Probe the actual viewport center, where the only atom appears.
+        let probe = Point::new(512., 330.);
+        let wheel = Event::Mouse(Mouse::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0., y: 0. },
+        });
+        let start = batch(&app, probe, &[wheel])
+            .into_iter()
+            .find_map(|message| match message {
+                Message::Studio3d(Action::ViewportInput(
+                    _,
+                    ViewportEvent::Zoom { offset: [x, y], .. },
+                )) => Some(probe - Vector::new(x, y)),
+                _ => None,
+            })
+            .unwrap();
+        let end = start + Vector::new(40., 20.);
+        for (point, event) in [
+            (start, Mouse::ButtonPressed(Button::Left)),
+            (end, Mouse::CursorMoved { position: end }),
+        ] {
+            for message in batch(&app, point, &[Event::Mouse(event)]) {
+                let _ = app.update(message);
+            }
+        }
+        let held = app.tab.studio3d.as_ref().unwrap();
+        assert!(held.dragging_snapshot.is_some());
+        assert_eq!(held.selection, [0]);
+        assert_ne!(held.structure, original);
+        let scope = held.viewport_scope();
+        let mut events = vec![Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            modified_key: Key::Named(Named::Escape),
+            physical_key: Physical::Code(Code::Escape),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })];
+        let mut at = end;
+        if more_motion {
+            at = end + Vector::new(24., 13.);
+            events.push(Event::Mouse(Mouse::CursorMoved { position: at }));
+        }
+        events.push(Event::Mouse(Mouse::ButtonReleased(Button::Left)));
+        for message in batch(&app, at, &events) {
+            let _ = app.update(message);
+        }
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.structure, original, "more_motion={more_motion}");
+        assert_eq!(studio.selection, [0]);
+        assert_eq!(studio.tool, Tool::Move);
+        assert!(studio.undo_stack.is_empty() && studio.redo_stack.is_empty());
+        assert!(studio.dragging_snapshot.is_none());
+        assert_ne!(studio.viewport_scope(), scope);
     }
 }
 

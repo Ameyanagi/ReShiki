@@ -964,6 +964,13 @@ impl App {
         self.tab.studio3d.is_some()
     }
 
+    pub(super) fn studio_move_active(&self) -> bool {
+        self.tab
+            .studio3d
+            .as_ref()
+            .is_some_and(|studio| studio.dragging_snapshot.is_some())
+    }
+
     pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
         let studio = self.tab.studio3d.as_ref()?;
         Some(

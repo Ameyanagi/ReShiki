@@ -1920,7 +1920,10 @@ impl App {
                             && self.requested_molecular_properties())
                         || self.inspector_tab == InspectorTab::Icons)
                     && self.tab.inline_text.is_none()
-                    && self.context_menu.is_none(),
+                    && self.context_menu.is_none()
+                    // Queue Escape before a release in the same input batch.
+                    // The ignored-key subscription would arrive after it.
+                    || self.studio_move_active(),
             ),
             traverse,
         )
