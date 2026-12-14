@@ -29,6 +29,19 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static EVENTS: event_slot::Slot<mpsc::Receiver<Action>> = event_slot::Slot::new();
 const EVENT_CAPACITY: usize = 64;
 
+fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
+    // Element::map wraps Studio's events, but widget operations still see
+    // the button's local Action. Resolve it against the current tree first.
+    if id.starts_with("studio3d-") {
+        Box::new(iced::advanced::widget::operation::map(
+            Activate::<super::studio3d::Action>::new(id),
+            Message::Studio3d,
+        ))
+    } else {
+        Box::new(Activate::<Message>::new(id))
+    }
+}
+
 fn window_geometry(id: window::Id) -> Task<Message> {
     window::size(id).then(move |size| {
         window::scale_factor(id)
@@ -434,13 +447,10 @@ impl App {
                     && !self.accessibility.closed =>
             {
                 match self.accessibility.tree.resolve(&request) {
-                    Some(Request::Activate(id)) => {
-                        iced::advanced::widget::operate(Activate::<Message>::new(id)).map(
-                            move |message| {
-                                Message::Accessibility(Action::Dispatch(version, Box::new(message)))
-                            },
-                        )
-                    }
+                    Some(Request::Activate(id)) => iced::advanced::widget::operate(activation(id))
+                        .map(move |message| {
+                            Message::Accessibility(Action::Dispatch(version, Box::new(message)))
+                        }),
                     Some(Request::SetValue(id, value)) => iced::advanced::widget::operate(
                         SetValue::<Message>::new(id, value),
                     )

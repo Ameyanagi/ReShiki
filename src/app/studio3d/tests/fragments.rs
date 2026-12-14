@@ -204,6 +204,51 @@ fn all_fragment_controls_respect_ammonium_valence() {
 }
 
 #[test]
+fn carbon_substituents_keep_their_geometry_and_bond_orders_with_or_without_a_parent() {
+    use FragmentKind::{Acetyl, Ethyl, Ethynyl, Isopropyl, TertButyl, Vinyl};
+    for (kind, capped, attached, angle, multiple) in [
+        (Ethyl, "C₂H₆", "C₃H₈", 109.47, None),
+        (Isopropyl, "C₃H₈", "C₄H₁₀", 109.47, None),
+        (TertButyl, "C₄H₁₀", "C₅H₁₂", 109.47, None),
+        (Vinyl, "C₂H₄", "C₃H₆", 120., Some(("C", 2))),
+        (Ethynyl, "C₂H₂", "C₃H₄", 180., Some(("C", 3))),
+        (Acetyl, "C₂H₄O", "C₃H₆O", 120., Some(("O", 2))),
+    ] {
+        let mut free = Structure::empty();
+        free.attach_fragment(None, kind);
+        assert_eq!(free.formula_unicode(), capped, "{kind:?}");
+        assert_eq!(free.add_hydrogens(), 0);
+        assert!(free.steric_clashes().is_empty(), "{kind:?}");
+
+        let mut molecule = Structure::empty();
+        let c = molecule.add_atom("C", [0.; 3], None);
+        assert_eq!(molecule.add_hydrogens(), 4);
+        let root = molecule.attach_fragment(Some(1), kind);
+        assert_eq!(molecule.formula_unicode(), attached, "{kind:?}");
+        assert_eq!(molecule.add_hydrogens(), 0);
+        let actual = molecule.measure_angle_deg(c, root, root + 1).unwrap();
+        assert!((actual - angle).abs() < 0.1, "{kind:?} {actual}");
+        let mut unsaturated = molecule.bonds.iter().filter(|b| b.order > 1);
+        assert_eq!(
+            unsaturated
+                .next()
+                .map(|b| (molecule.atoms[b.b].element.as_str(), b.order)),
+            multiple
+        );
+        assert!(unsaturated.next().is_none());
+        for (i, atom) in molecule.atoms.iter().enumerate() {
+            let expected = match atom.element.as_str() {
+                "O" => 2,
+                "C" => 4,
+                "H" => 1,
+                _ => unreachable!(),
+            };
+            assert_eq!(molecule.bond_order_sum(i), expected, "{kind:?} atom {i}");
+        }
+    }
+}
+
+#[test]
 fn nitro_has_balanced_charges_and_no_hydroxyl() {
     let mut s = Structure::empty();
     let n = s.attach_fragment(None, FragmentKind::Nitro);

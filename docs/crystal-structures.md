@@ -275,6 +275,17 @@ Switching a crystal to **Molecule** brings each finite molecule together
 across cell boundaries and keeps its bonds. If a bond network extends
 through the crystal, Studio keeps the cell to avoid cutting that network.
 
+Open **Build → Functional Group** and choose **Groups**, **Rings** or
+**Ligands**. The open circle in a thumbnail marks the atom on your current
+structure. The dashed line shows where the fragment joins it. A ligand
+can have more than one contact. Hover over a tile to read its full name.
+
+To try it, load **Benzene**, select a hydrogen and choose **−tBu**.
+Use **Replace H** to add tert-butyl. **Undo** restores the hydrogen.
+The gallery also includes ethyl, isopropyl, vinyl, ethynyl and acetyl.
+
+![Studio group picker with the attachment point marked on each template](images/studio-fragment-gallery/groups.png)
+
 Choose a functional group and move the pointer to preview its atoms and
 bonds. Click an atom to attach, or click empty space to place a separate
 group. Hovering over a repeated crystal atom shows the preview on that
