@@ -553,7 +553,10 @@ impl MoleculeCanvas<'_> {
             }
             match &path {
                 Some((_, ink, true)) => {
-                    models3d::coarse(|| draw_primitives(frame, ink, camera, bounds, 0.));
+                    models3d::coarse(
+                        matches!(state.gesture, Some(super::Gesture::TurnPath(_))),
+                        || draw_primitives(frame, ink, camera, bounds, 0.),
+                    );
                 }
                 Some((_, ink, false)) => draw_primitives(frame, ink, camera, bounds, 0.),
                 None => {}

@@ -1109,10 +1109,25 @@ fn state_of(doc: &Document, ids: Vec<u64>) -> (i32, u32) {
     })
 }
 
+/// Atomic mass in u. Zero selects the standard atomic weight. For a labelled
+/// nuclide missing from the isotope table, approximate its mass by its mass number.
+pub fn atomic_mass_amu(z: u8, isotope: u16) -> f64 {
+    use crate::chemistry::{ELEMENTS, ISOTOPES};
+    if isotope == 0 {
+        return ELEMENTS
+            .get(usize::from(z))
+            .map_or(0., |element| element.average_mass_amu());
+    }
+    ISOTOPES
+        .binary_search_by_key(&(z, isotope), |&(n, i, _)| (n, i))
+        .ok()
+        .and_then(|found| ISOTOPES.get(found))
+        .map_or(f64::from(isotope), |&(_, _, mass)| mass)
+}
+
 /// Masses (u) for a frame with isotope labels: labelled atoms take their
 /// isotope's mass, the others the standard atomic weight; `None` without labels.
 pub fn isotope_masses(frame: &Frame) -> Option<Vec<f64>> {
-    use crate::chemistry::{ELEMENTS, ISOTOPES};
     if frame.isotopes.iter().all(|&isotope| isotope == 0) {
         return None;
     }
@@ -1121,18 +1136,7 @@ pub fn isotope_masses(frame: &Frame) -> Option<Vec<f64>> {
             .numbers
             .iter()
             .enumerate()
-            .map(
-                |(index, &z)| match frame.isotopes.get(index).copied().unwrap_or(0) {
-                    0 => ELEMENTS
-                        .get(usize::from(z))
-                        .map_or(0., |element| element.average_mass_amu()),
-                    isotope => ISOTOPES
-                        .binary_search_by_key(&(z, isotope), |&(n, i, _)| (n, i))
-                        .ok()
-                        .and_then(|found| ISOTOPES.get(found))
-                        .map_or(f64::from(isotope), |&(_, _, mass)| mass),
-                },
-            )
+            .map(|(index, &z)| atomic_mass_amu(z, frame.isotopes.get(index).copied().unwrap_or(0)))
             .collect(),
     )
 }
@@ -1934,7 +1938,7 @@ pub fn stereo_changes(
     atoms: &[Option<u64>],
     frame: &Frame,
 ) -> Result<Vec<StereoChange>, ScienceError> {
-    changes(doc, atoms, frame, false)
+    Ok(compare_stereo(doc, atoms, frame, false)?.changes)
 }
 
 /// [`stereo_changes`], refusing a double bond whose drawn E/Z the frame
@@ -1944,15 +1948,27 @@ pub fn stereo_changes_strict(
     atoms: &[Option<u64>],
     frame: &Frame,
 ) -> Result<Vec<StereoChange>, ScienceError> {
-    changes(doc, atoms, frame, true)
+    let comparison = compare_stereo(doc, atoms, frame, true)?;
+    if comparison.unreadable_ez {
+        return Err(ScienceError::Chemistry(
+            "a substituent lies on a double bond's axis".into(),
+        ));
+    }
+    Ok(comparison.changes)
 }
 
-fn changes(
+#[derive(Default)]
+pub(crate) struct StereoComparison {
+    pub(crate) changes: Vec<StereoChange>,
+    pub(crate) unreadable_ez: bool,
+}
+
+pub(crate) fn compare_stereo(
     doc: &Document,
     atoms: &[Option<u64>],
     frame: &Frame,
     strict: bool,
-) -> Result<Vec<StereoChange>, ScienceError> {
+) -> Result<StereoComparison, ScienceError> {
     use crate::chemistry::{
         kekulize::Direction,
         stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
@@ -1962,43 +1978,49 @@ fn changes(
         return Err(ScienceError::ModelMismatch);
     }
     let ids: Vec<_> = atoms.iter().flatten().copied().collect();
-    let mut fixed = doc
-        .atoms
-        .iter()
-        .filter(|atom| {
-            atom.attachment == Some(crate::attachments::Kind::MultiCenter)
-                && atom.centroid.iter().all(|id| ids.contains(id))
-        })
-        .map(|atom| atom.id)
-        .peekable();
-    if fixed.peek().is_some() {
-        let members: HashSet<_> = ids.iter().copied().chain(fixed).collect();
-        let has_atom_stereo = doc.atoms.iter().any(|atom| {
-            members.contains(&atom.id) && (atom.stereo.is_some() || atom.stereo_group.is_some())
-        });
-        let has_bond_stereo = doc.bonds.iter().any(|bond| {
-            members.contains(&bond.a)
-                && members.contains(&bond.b)
-                && (bond.stereo.is_some()
-                    || bond.stereo_authoritative
-                    || !bond.stereo_atoms.is_empty()
-                    || !bond.projection
-                        && (crate::bonds::is_stereo_marker(&bond.display)
-                            || bond
-                                .secondary_display
-                                .as_deref()
-                                .is_some_and(crate::bonds::is_stereo_marker)))
-        });
-        // Fixed haptic complexes without assigned atom/bond stereo or
-        // non-projection stereochemical wedges have no conventional tetrahedral
-        // or E/Z centres to diff; semantic haptic anchors cannot enter the
-        // ordinary molecular stereo preparation below.
-        if !has_atom_stereo && !has_bond_stereo {
-            return Ok(vec![]);
-        }
-    }
     let mut part = crate::editing::analysis_document(doc, &ids);
     part.models.clear();
+    // Selection includes fixed haptic anchors even though they have no
+    // frame position. Their members retain their full covalent graph when
+    // we omit the anchors. The sites bonded to the anchors lose a neighbor.
+    let fixed: HashSet<_> = part
+        .atoms
+        .iter()
+        .filter(|a| a.attachment == Some(crate::attachments::Kind::MultiCenter))
+        .map(|a| a.id)
+        .collect();
+    if !fixed.is_empty() {
+        let mut affected = fixed.clone();
+        for b in &part.bonds {
+            if fixed.contains(&b.a) || fixed.contains(&b.b) {
+                affected.extend([b.a, b.b]);
+            }
+        }
+        // Only the strict drawing check can compare ligand stereo in
+        // isolation. Keep the annotation guard for calculation results.
+        let checkable = |id| strict && !affected.contains(&id);
+        for a in &part.atoms {
+            if (a.stereo.is_some() || a.stereo_group.is_some()) && !checkable(a.id) {
+                return Err(ScienceError::ModelMismatch);
+            }
+        }
+        for b in &part.bonds {
+            let marked = b.specifies_stereo()
+                || (!b.projection
+                    && b.secondary_display
+                        .as_deref()
+                        .is_some_and(crate::bonds::is_stereo_marker));
+            if (marked || strict && b.order == 2) && !(checkable(b.a) && checkable(b.b)) {
+                return Err(ScienceError::ModelMismatch);
+            }
+        }
+        if !strict {
+            return Ok(StereoComparison::default());
+        }
+        part.atoms.retain(|a| !fixed.contains(&a.id));
+        part.bonds
+            .retain(|b| !fixed.contains(&b.a) && !fixed.contains(&b.b));
+    }
     let molecule = crate::chemistry::document::prepare(&part)
         .map_err(|e| ScienceError::Chemistry(e.to_string()))?;
     let state = &molecule.state;
@@ -2114,19 +2136,11 @@ fn changes(
             changes.push((bond.a.min(bond.b), change));
         }
     }
-    // A definite E/Z mismatch on any bond outweighs one that can't be read.
-    if strict
-        && unreadable
-        && !changes
-            .iter()
-            .any(|(_, change)| matches!(change, StereoChange::DoubleBond { .. }))
-    {
-        return Err(ScienceError::Chemistry(
-            "a substituent lies on a double bond's axis".into(),
-        ));
-    }
     changes.sort_by_key(|(index, _)| *index);
-    Ok(changes.into_iter().map(|(_, change)| change).collect())
+    Ok(StereoComparison {
+        changes: changes.into_iter().map(|(_, change)| change).collect(),
+        unreadable_ez: unreadable,
+    })
 }
 
 /// Classify potential tetrahedral centres in `ids` without requiring a 3D

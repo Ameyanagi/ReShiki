@@ -1004,11 +1004,14 @@ struct LiveEntry {
     primitive: Option<Primitive>,
 }
 
+type LastTurn = (std::sync::Weak<[Mesh; 2]>, [f32; 4]);
+
 thread_local! {
     static LIVE: RefCell<Vec<LiveEntry>> = const { RefCell::new(Vec::new()) };
-    static LAST_TURN: std::cell::Cell<Option<[f32; 4]>> = const { std::cell::Cell::new(None) };
+    static LAST_TURN: RefCell<Vec<LastTurn>> = const { RefCell::new(Vec::new()) };
 }
-const LIVE_LIMIT: usize = 4;
+// One complete multi-orbital picture must fit or each redraw evicts the next panel.
+const LIVE_LIMIT: usize = 16;
 
 pub(in crate::models3d) fn live(
     doc: &Document,
@@ -1029,9 +1032,22 @@ pub(in crate::models3d) fn live(
             .map(|figure| figure.look)
             .or_else(|| switch().map(|(_, _, look)| look))?
     };
-    // Changing angles need fresh coarse geometry. Skip key construction and
-    // retention until a turning view is requested again at the same angle.
-    if model.turning && LAST_TURN.replace(Some(model.rotation)) != Some(model.rotation) {
+    // Panels turn together. Only a repeat of the same mesh at the same
+    // angle is a held pose worth caching. Don't pin meshes after a turn.
+    if model.turning
+        && LAST_TURN.with_borrow_mut(|turns| {
+            let mesh = Arc::downgrade(meshes);
+            let previous = turns
+                .iter()
+                .position(|(m, _)| m.ptr_eq(&mesh))
+                .map(|i| turns.remove(i).1);
+            if turns.len() == LIVE_LIMIT {
+                turns.remove(0);
+            }
+            turns.push((mesh, model.rotation));
+            previous != Some(model.rotation)
+        })
+    {
         let (prepared, primitive) = prepare(meshes, model, view, look, &paint);
         return Some((Rc::new(prepared), primitive));
     }

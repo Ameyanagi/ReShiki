@@ -7,6 +7,7 @@ fn abandoned(directory: &Path, name: &str, saved_at: u64) -> Candidate {
         document,
         source: Some(PathBuf::from(name)),
         saved_at,
+        studio3d_json: None,
     };
     let path = directory.join(format!("4294967294-{name}-{saved_at}.json"));
     let bytes = serde_json::to_vec(&snapshot).unwrap();
@@ -45,6 +46,7 @@ fn recovering_a_version_49_mo_diagram_keeps_its_saved_label_size() {
         document: document.clone(),
         source: None,
         saved_at: 1,
+        studio3d_json: None,
     };
     let draft = directory.path().join("4294967294-old-mo.json");
     std::fs::write(draft, serde_json::to_vec(&snapshot).unwrap()).unwrap();
@@ -211,6 +213,7 @@ fn old_dark_drafts_convert_their_colors_once() {
         document: old.clone(),
         source: None,
         saved_at: 1,
+        studio3d_json: None,
     };
     std::fs::write(&draft, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     let restored = store.candidates().remove(0).snapshot.document;

@@ -57,9 +57,8 @@ impl CalcTask {
 
     pub fn limit(self) -> usize {
         match self {
-            Self::Energy | Self::Optimize => qcdata::MAX_CALC_ATOMS,
+            Self::Energy | Self::Optimize | Self::Conformers => qcdata::MAX_CALC_ATOMS,
             Self::OptFreq | Self::Frequencies => qcdata::MAX_HESSIAN_ATOMS,
-            Self::Conformers => reshiki_xtb_jobs::conformers::MAX_ATOMS,
         }
     }
 }

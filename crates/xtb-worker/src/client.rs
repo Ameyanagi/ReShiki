@@ -279,8 +279,10 @@ impl Session {
         if let Err(message) = remember_gfnff_topology(&mut self.gfnff, &computed) {
             return Err(self.protocol_error(message));
         }
-        // Only successful calculations advance the geometry used for admission.
-        if let Some(positions) = &compute.positions {
+        // A cell override and its coordinates apply only to this request.
+        if compute.cell_ang.is_none()
+            && let Some(positions) = &compute.positions
+        {
             self.geometry = Some((positions.clone(), compute.units));
         }
         Ok(computed)
@@ -723,7 +725,8 @@ fn validate_hello(hello: &Hello) -> std::result::Result<(), String> {
     }
     if hello.max_atoms == 0
         || hello.max_atoms > protocol::MAX_ATOMS
-        || hello.max_hessian_atoms != protocol::MAX_HESSIAN_ATOMS
+        || hello.max_hessian_atoms == 0
+        || hello.max_hessian_atoms > protocol::MAX_HESSIAN_ATOMS
         || hello.max_hessian_atoms > hello.max_atoms
     {
         return Err("Worker advertised an invalid atom limit".into());
@@ -847,7 +850,7 @@ fn validate_array_headers(
                 protocol::ArrayName::CoefficientsAlpha | protocol::ArrayName::CoefficientsBeta => {
                     reshiki_qcdata::MAX_COEFFICIENTS
                 }
-                _ => (3 * reshiki_qcdata::MAX_HESSIAN_ATOMS).pow(2),
+                _ => reshiki_qcdata::MAX_COMPACT_VALUES,
             };
             if values > max || header.chunks != protocol::chunk_count(values) {
                 return Err(
@@ -887,6 +890,12 @@ fn validate_computed_header(
         || computed.near_degenerate != protocol::is_near_degenerate(computed.homo_lumo_gap_ev)
     {
         return Err("Worker returned an invalid HOMO-LUMO gap or near-degenerate flag".into());
+    }
+    if computed
+        .stress_gpa
+        .is_some_and(|s| s.iter().flatten().any(|v| !v.is_finite()))
+    {
+        return Err("Worker returned a non-finite stress".into());
     }
     if !computed.seconds.is_finite() || computed.seconds < 0.0 {
         return Err("Worker returned an invalid elapsed time".into());

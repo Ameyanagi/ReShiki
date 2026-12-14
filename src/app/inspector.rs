@@ -530,7 +530,7 @@ fn deferred_generic_properties(error: &str) -> Option<&'static str> {
         .then_some(GENERIC_PROPERTIES)
 }
 
-pub(super) fn card<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(super) fn card<'a, M: 'a>(body: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(body)
         .width(Length::Fill)
         .style(|theme| {
@@ -3105,7 +3105,10 @@ impl App {
         self.inspector_open = !self.inspector_open;
         self.templates.add_menu_open = false;
         self.reset_export_panel_options();
-        if self.inspector_open && self.inspector_tab == InspectorTab::Assistant {
+        if self.inspector_open
+            && !self.active_is_studio3d()
+            && self.inspector_tab == InspectorTab::Assistant
+        {
             return self.assistant_action(super::assistant::Action::Open);
         }
         Task::none()

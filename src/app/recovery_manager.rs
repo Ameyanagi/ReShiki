@@ -4,7 +4,7 @@ use iced::{
     Task,
     keyboard::{Key, Modifiers},
 };
-use reshiki::recovery::{Candidate, Discovery, Draft, Recovery, Replacement};
+use reshiki::recovery::{Candidate, Discovery, Draft, Recovery, Replacement, Snapshot};
 use std::{collections::BTreeSet, path::PathBuf};
 
 mod view;
@@ -28,7 +28,7 @@ pub enum Action {
     /// Show the folder that holds the drafts a newer ReShiki made.
     #[cfg(not(target_arch = "wasm32"))]
     OpenFolder,
-    Discovered(u64, Result<Discovery, String>),
+    Discovered(u64, Result<Found, String>),
     Loaded(u64, Loaded),
     Finished(u64, Outcome),
     #[cfg(target_arch = "wasm32")]
@@ -49,6 +49,15 @@ pub struct Outcome {
     removed: Vec<PathBuf>,
     protected: Vec<PathBuf>,
     errors: Vec<String>,
+}
+
+/// What startup discovery found: drafts to offer, and blank ones to prune.
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    discovery: Discovery,
+    /// Untitled drafts with nothing drawn. They are never offered, and are
+    /// moved out of the recovery folder the same way Discard all does it.
+    blank: Vec<Draft>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -233,7 +242,7 @@ impl App {
         self.recovery_manager.discovery = Some(serial);
         Task::perform(
             async move {
-                reshiki::task::spawn_blocking(move || recovery.discover())
+                reshiki::task::spawn_blocking(move || find(&recovery))
                     .await
                     .map_err(|error| format!("Recovery worker failed: {error}"))
             },
@@ -248,10 +257,16 @@ impl App {
             }
             self.recovery_manager.discovery = None;
             match result {
-                Ok(discovery) => {
+                Ok(Found { discovery, blank }) => {
                     self.recovered = discovery.drafts;
                     self.recovery_manager.newer = discovery.newer;
                     self.prune_recovery_owners();
+                    if !blank.is_empty() {
+                        // Nothing to restore, so nothing to report. A draft
+                        // that fails to discard stays hidden and is retried
+                        // at the next launch.
+                        return Task::perform(discard(blank), |_| ()).discard();
+                    }
                 }
                 Err(error) => {
                     self.status = format!("Could not check recovery drafts · {error}");
@@ -481,6 +496,67 @@ impl App {
         }
         Task::none()
     }
+}
+
+/// Discover drafts, setting aside the blank ones. Only Untitled drafts with
+/// no atoms are hydrated to check, so a drawing with content is never touched.
+fn find(recovery: &Recovery) -> Found {
+    let mut discovery = recovery.discover();
+    let (blank, drafts) = discovery.drafts.into_iter().partition(|draft| {
+        draft.atoms == 0
+            && draft.source.is_none()
+            && draft
+                .load()
+                .is_ok_and(|candidate| is_blank(&candidate.snapshot))
+    });
+    discovery.drafts = drafts;
+    Found { discovery, blank }
+}
+
+/// Whether a draft holds nothing a person drew: no 2D content at all, and
+/// either no 3D studio document or a validated empty v1 3D studio document
+/// (no atoms, no custom lattice cell, no bonds, no internal constraints).
+/// Unrecognized or newer 3D schemas are conservatively kept.
+fn is_blank(snapshot: &Snapshot) -> bool {
+    let doc = &snapshot.document;
+    let studio_blank = snapshot.studio3d_json.as_deref().is_none_or(|json| {
+        serde_json::from_str::<serde_json::Value>(json).is_ok_and(|value| {
+            let format_ok = value
+                .get("format")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|f| f == "reshiki.studio3d.v1");
+            let Some(structure) = value.get("structure") else {
+                return false;
+            };
+            let atoms_empty = structure
+                .get("atoms")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(Vec::is_empty);
+            let cell_none = structure.get("cell").is_none_or(serde_json::Value::is_null);
+            let bonds_empty = structure
+                .get("bonds")
+                .is_none_or(|b| b.as_array().is_some_and(Vec::is_empty));
+            let constraints_empty = structure
+                .get("constraints")
+                .is_none_or(|c| c.as_array().is_some_and(Vec::is_empty));
+            format_ok && atoms_empty && cell_none && bonds_empty && constraints_empty
+        })
+    });
+    studio_blank
+        && doc.atoms.is_empty()
+        && doc.bonds.is_empty()
+        && doc.annotations.is_empty()
+        && doc.molecule_names.is_empty()
+        && doc.property_captions.is_empty()
+        && doc.compound_numbers.is_empty()
+        && doc.arrows.is_empty()
+        && doc.arrow_labels.is_empty()
+        && doc.graphics.is_empty()
+        && doc.groups.is_empty()
+        && doc.reactions.is_empty()
+        && doc.models.is_empty()
+        && doc.seats.is_empty()
+        && doc.science.is_empty()
 }
 
 fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {

@@ -27,7 +27,7 @@ mod delocalize;
 mod fragment;
 pub(crate) mod geometry;
 mod metric;
-mod primitive;
+pub(super) mod primitive;
 mod product;
 mod topology;
 

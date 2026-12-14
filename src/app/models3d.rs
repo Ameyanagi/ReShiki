@@ -516,6 +516,10 @@ impl App {
         !self.tab.busy && self.tab.optimization.is_none() && !self.tab.drawing_edit_active()
     }
 
+    pub(super) fn can_open_model_in_studio(&self) -> bool {
+        self.idle() && self.tab.model_job.is_none()
+    }
+
     /// A button of the Structure section: 2D follows the model's 2D layout.
     pub(super) fn show_as(&self, display: Display) -> Action {
         let model = self
@@ -862,7 +866,7 @@ impl App {
     /// Commit a change to the models' displays, views, frames or styles. A
     /// generation in flight for another molecule stays valid (unless already
     /// stale).
-    fn commit_model(&mut self, before: Document, continuing: bool) {
+    pub(super) fn commit_model(&mut self, before: Document, continuing: bool) {
         let current = self.model_key();
         if continuing {
             self.changed_continuing(before, true);
@@ -1730,6 +1734,18 @@ impl App {
                 ),
             );
         }
+        body = body.push(
+            accessible_command(
+                "model-open-studio-3d",
+                "Edit this 3D structure, unit cell, supercell, or MLIP calculation in a linked 3D Studio tab",
+                "Open in ReShiki 3D…",
+            )
+            .on_press_maybe(
+                self.can_open_model_in_studio().then_some(Message::Studio3d(
+                    super::studio3d::Action::OpenLinkedFromSelection,
+                )),
+            ),
+        );
         Some(self.inspector_section(Section::Model3d, "3D model", name(model.style), true, body))
     }
 }

@@ -88,10 +88,6 @@ pub(super) async fn run(
         let mut doc = Arc::unwrap_or_clone(doc);
         let (atom, ids) = request.component(&doc).map_err(request_error)?;
         let failed = |error: &dyn std::fmt::Display| CliError::Failed(error.to_string());
-        request
-            .config
-            .check_atoms(ids.len())
-            .map_err(|error| failed(&error))?;
         let (drawn_charge, drawn_multiplicity) = science::drawn_state(&doc, atom);
         let charge = request.charge.unwrap_or(drawn_charge);
         // Refuse an open shell for GFN-FF before building the model, like the desktop.
@@ -111,10 +107,6 @@ pub(super) async fn run(
                 .map_err(|error| failed(&error))?;
         let launch = start.launch;
         let frame = &launch.frame;
-        request
-            .config
-            .check_atoms(frame.numbers.len())
-            .map_err(|error| failed(&error))?;
         if let Some(staged) = start.staged {
             staged.apply(&mut doc);
         }

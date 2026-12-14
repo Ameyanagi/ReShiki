@@ -178,6 +178,8 @@ pub(super) struct DocumentTab {
     pub(super) autosave: autosave::State,
     pub(super) autosaved_revision: Option<u64>,
     pub(super) autosave_status: String,
+    /// When set, this tab is an independent ReShiki 3D Studio tab.
+    pub(super) studio3d: Option<Box<super::studio3d::Studio>>,
 }
 
 impl DocumentTab {
@@ -338,16 +340,30 @@ impl DocumentTab {
             autosave: autosave::State::default(),
             autosaved_revision: None,
             autosave_status: String::new(),
+            studio3d: None,
         }
     }
 
-    /// The file name, or the name of an unsaved drawing.
+    /// The displayed file identity. A Studio tab owns its path separately
+    /// from the drawing save machinery.
+    pub(super) fn display_path(&self) -> Option<&std::path::Path> {
+        match &self.studio3d {
+            Some(studio) => studio.saved_path().map(PathBuf::as_path),
+            None => self.path.as_deref(),
+        }
+    }
+
     pub(super) fn name(&self) -> String {
-        self.path
-            .as_ref()
+        self.display_path()
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.untitled_name.as_deref().unwrap_or("Untitled").into())
+            .unwrap_or_else(|| {
+                self.untitled_name
+                    .as_deref()
+                    .or_else(|| self.studio3d.as_ref().map(|studio| studio.title_name()))
+                    .unwrap_or("Untitled")
+                    .to_owned()
+            })
     }
 
     /// The name on the tab: a ChemDraw or MOL file shows its format, as in
@@ -368,6 +384,9 @@ impl DocumentTab {
     }
 
     pub(super) fn dirty(&self) -> bool {
+        if let Some(studio) = &self.studio3d {
+            return studio.is_dirty();
+        }
         self.inline_changed() || !super::same_drawing(&self.doc, &self.saved)
     }
 
@@ -431,6 +450,7 @@ impl DocumentTab {
             && self.atom_text.is_none()
             && self.joining.is_none()
             && self.pictures.active.is_none()
+            && self.studio3d.is_none()
     }
 }
 

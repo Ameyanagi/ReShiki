@@ -149,14 +149,15 @@ impl App {
                 self.tab.arrows.cancel_source();
                 let closed_inspector = (!self.inspector_open).then_some(self.inspector_tab);
                 self.tool = Tool::Select;
-                let model_view =
+                let model_hit =
                     crate::canvas::selected_model_at(&self.tab.doc, at, 10. / self.tab.camera.zoom)
                         .or_else(|| {
                             (hit.is_empty() && selected == self.tab.selected)
                                 .then(|| self.selected_model_view())
                                 .flatten()
-                        })
-                        .and_then(|atom| self.model_view_atoms(atom).map(|atoms| (atom, atoms)));
+                        });
+                let model_view = model_hit
+                    .and_then(|atom| self.model_view_atoms(atom).map(|atoms| (atom, atoms)));
                 let bond = match selected.as_slice() {
                     [a, b] => crate::canvas::selected_bond_at(
                         &self.tab.doc,
@@ -189,6 +190,7 @@ impl App {
                     self.inspector_tab = tab;
                 }
                 let mut menu = context_menu::State::new(position, Default::default());
+                menu.model_hit = model_hit;
                 menu.hit = Some(hit);
                 menu.at = Some(at);
                 self.context_menu = Some(menu);

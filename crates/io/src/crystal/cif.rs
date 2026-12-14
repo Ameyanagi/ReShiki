@@ -1,12 +1,13 @@
 //! CIF: the cell, fractional atom sites expanded by the listed symmetry
 //! operators, one disorder group per assembly (the major one by occupancy,
 //! or the lowest group number on mixed, missing or tied occupancies), and
-//! displacement parameters. Only those items are kept while reading; every
-//! other item, loop and data block is read past and dropped.
+//! displacement parameters. Keep only structural data and the metadata
+//! needed to choose a structure from a multi-block file.
 use super::build::{Lattice, same_site, wrap};
-use super::{Atom, Error, MAX_ATOMS, Structure, V3, elements, number};
+use super::{Atom, Document, Error, MAX_ATOMS, Structure, V3, elements, number};
 use crate::models3d::Adp;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 #[derive(Debug)]
 struct Token {
@@ -109,15 +110,39 @@ impl Loop {
 /// The items and loops of one data block that the structure needs.
 #[derive(Debug, Default)]
 struct Block {
+    name: String,
     items: HashMap<String, (usize, String)>,
     loops: Vec<Loop>,
 }
 
+impl Block {
+    fn sites(&self) -> Option<&Loop> {
+        self.loops
+            .iter()
+            .find(|l| l.column("_atom_site_fract_x").is_some())
+    }
+
+    fn item_text(&self, tag: &str) -> Option<&str> {
+        let value = self.items.get(tag)?.1.trim();
+        (!value.is_empty() && !missing(value)).then_some(value)
+    }
+
+    fn space_groups(&self) -> impl Iterator<Item = &str> {
+        [
+            "_space_group_name_h-m_alt",
+            "_symmetry_space_group_name_h-m",
+        ]
+        .into_iter()
+        .filter_map(|tag| self.item_text(tag))
+    }
+}
+
 /// Tags whose items or loops the reader keeps.
 fn wanted(tag: &str) -> bool {
-    ["_cell_", "_atom_site", "_space_group", "_symmetry_"]
-        .iter()
-        .any(|prefix| tag.starts_with(prefix))
+    tag == "_chemical_formula_sum"
+        || ["_cell_", "_atom_site", "_space_group", "_symmetry_"]
+            .iter()
+            .any(|prefix| tag.starts_with(prefix))
 }
 
 /// A tag or reserved word: `data_` and `save_` start one, while `loop_`,
@@ -131,9 +156,9 @@ fn keyword(token: &Token) -> bool {
             || matches!(lower.as_str(), "loop_" | "global_" | "stop_"))
 }
 
-fn blocks(tokens: Vec<Token>) -> Result<Vec<Block>, Error> {
+fn cell_blocks(text: &str) -> Result<Vec<Block>, Error> {
     let mut blocks: Vec<Block> = vec![];
-    let mut tokens = tokens.into_iter().peekable();
+    let mut tokens = tokens(text)?.into_iter().peekable();
     let mut current = Block::default();
     let mut started = false;
     while let Some(token) = tokens.next() {
@@ -145,6 +170,7 @@ fn blocks(tokens: Vec<Token>) -> Result<Vec<Block>, Error> {
             if started {
                 blocks.push(std::mem::take(&mut current));
             }
+            current.name = after(&token.text, 5).to_owned();
             started = true;
         } else if lower == "loop_" {
             let mut lp = Loop::default();
@@ -198,6 +224,7 @@ fn blocks(tokens: Vec<Token>) -> Result<Vec<Block>, Error> {
         }
     }
     blocks.push(current);
+    blocks.retain(|b| b.items.contains_key("_cell_length_a"));
     Ok(blocks)
 }
 
@@ -362,22 +389,86 @@ fn anisotropic(block: &Block) -> HashMap<String, [f32; 6]> {
     out
 }
 
+/// One selectable crystal. Clones share the parsed loops and source line numbers.
+#[derive(Debug, Clone)]
+pub struct CifBlock {
+    /// The original data block name without its `data_` prefix.
+    pub name: String,
+    /// The reported sum formula, before expansion or disorder selection.
+    pub formula: Option<String>,
+    /// The reported Hermann–Mauguin symbol, if present.
+    pub space_group: Option<String>,
+    /// Fractional site rows with occupancy strictly between zero and one.
+    pub partial_sites: usize,
+    block: Arc<Block>,
+}
+
+impl CifBlock {
+    /// Validate and expand only this block using the ordinary CIF import rules.
+    /// The returned space group omits non-P1 claims without symmetry expansion.
+    pub fn read(&self) -> Result<(Document, Vec<String>, Option<&str>), Error> {
+        let (structure, expanded) = structure(&self.block, vec![])?;
+        let group = self
+            .space_group
+            .as_deref()
+            .filter(|_| expanded || p1(&self.block));
+        let (doc, warnings) = super::finish(structure)?;
+        Ok((doc, warnings, group))
+    }
+}
+
+const NO_CELL: &str = "The CIF has no unit cell (_cell_length_a)";
+const NO_SITES: &str = "The CIF has no atom sites with fractional coordinates (_atom_site_fract_x)";
+
+/// Parse a CIF once and list its blocks with unit cells and fractional sites in file order.
+/// Syntax errors apply to the whole file. Structure validation waits until [`CifBlock::read`].
+pub fn cif_blocks(text: &str) -> Result<Vec<CifBlock>, Error> {
+    let mut result = vec![];
+    let cells = cell_blocks(text)?;
+    if cells.is_empty() {
+        return Err(Error::new(NO_CELL));
+    }
+    for mut block in cells {
+        let Some(sites) = block.sites() else { continue };
+        let partial_sites = sites.column("_atom_site_occupancy").map_or(0, |i| {
+            sites
+                .rows
+                .iter()
+                .filter(|(_, row)| {
+                    row.get(i)
+                        .and_then(|v| number(v))
+                        .is_some_and(|n| n > 0. && n < 1.)
+                })
+                .count()
+        });
+        let space_group = block.space_groups().next().map(str::to_owned);
+        result.push(CifBlock {
+            name: std::mem::take(&mut block.name),
+            formula: block.item_text("_chemical_formula_sum").map(str::to_owned),
+            space_group,
+            partial_sites,
+            block: Arc::new(block),
+        });
+    }
+    if result.is_empty() {
+        return Err(Error::new(NO_SITES));
+    }
+    Ok(result)
+}
+
 pub(super) fn read(text: &str) -> Result<Structure, Error> {
-    let blocks = blocks(tokens(text)?)?;
-    let mut with_cell = blocks
-        .into_iter()
-        .filter(|b| b.items.contains_key("_cell_length_a"));
-    let block = with_cell
-        .next()
-        .ok_or_else(|| Error::new("The CIF has no unit cell (_cell_length_a)"))?;
+    let blocks = cell_blocks(text)?;
     let mut warnings = vec![];
-    let others = with_cell.count();
-    if others > 0 {
+    if blocks.len() > 1 {
         warnings.push(format!(
             "Read the first of {} structures in the file",
-            others + 1
+            blocks.len()
         ));
     }
+    structure(blocks.first().ok_or_else(|| Error::new(NO_CELL))?, warnings).map(|(s, _)| s)
+}
+
+fn structure(block: &Block, mut warnings: Vec<String>) -> Result<(Structure, bool), Error> {
     let item = |tag: &str| -> Result<f64, Error> {
         let (line, value) = block
             .items
@@ -397,13 +488,7 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
     ];
     let lattice = Lattice::from_parameters(lengths, angles)?;
 
-    let sites = block
-        .loops
-        .iter()
-        .find(|l| l.column("_atom_site_fract_x").is_some())
-        .ok_or_else(|| {
-            Error::new("The CIF has no atom sites with fractional coordinates (_atom_site_fract_x)")
-        })?;
+    let sites = block.sites().ok_or_else(|| Error::new(NO_SITES))?;
     let column = |tag: &str| sites.column(tag);
     let (Some(x), Some(y), Some(z)) = (
         column("_atom_site_fract_x"),
@@ -422,7 +507,7 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
     let flag = column("_atom_site_calc_flag");
     let u_iso = column("_atom_site_u_iso_or_equiv");
     let b_iso = column("_atom_site_b_iso_or_equiv");
-    let aniso = anisotropic(&block);
+    let aniso = anisotropic(block);
 
     // Each assembly keeps its most occupied group when every group has a
     // uniform, known occupancy and no other group ties it; otherwise its
@@ -581,8 +666,8 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
         warnings.push(note);
     }
 
-    let operators = symmetry(&block)?;
-    if operators.is_empty() && !p1(&block) {
+    let operators = symmetry(block)?;
+    if operators.is_empty() && !p1(block) {
         warnings
             .push("The CIF lists no symmetry operators; only its listed atoms are shown".into());
     }
@@ -645,6 +730,7 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
             }
             atoms.push(Atom {
                 element: element.clone(),
+                isotope: 0,
                 charge,
                 label: name.clone(),
                 xyz,
@@ -656,22 +742,19 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
             });
         }
     }
-    Ok(Structure {
-        lattice: Some(lattice),
-        atoms,
-        warnings,
-    })
+    Ok((
+        Structure {
+            lattice: Some(lattice),
+            atoms,
+            warnings,
+        },
+        operators.len() > 1,
+    ))
 }
 
 /// Whether the space group is P1, which needs no operators.
 fn p1(block: &Block) -> bool {
-    [
-        "_space_group_name_h-m_alt",
-        "_symmetry_space_group_name_h-m",
-    ]
-    .iter()
-    .filter_map(|tag| block.items.get(*tag))
-    .any(|(_, name)| {
+    block.space_groups().any(|name| {
         name.split_whitespace()
             .collect::<String>()
             .eq_ignore_ascii_case("P1")

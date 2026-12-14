@@ -229,8 +229,8 @@ the `path` of a file in a granted read folder. Both forms are capped at
 default. Readers keep at most 1,000 geometries per file (for long optimizations, each job's first, last and result geometries) and at most 1,000 jobs.
 
 `calculate` runs xTB energy, optimization, frequencies or optimization
-followed by frequencies on the first XYZ frame. The limits are 500 atoms
-and 200 for frequencies, with a 30-minute cooperative deadline, checked at each accepted optimizer step (a run can end up to one worker request, at most 10 minutes, after it). Include an
+followed by frequencies on the first XYZ frame. The limits are 10,000 atoms
+and 682 for frequencies, with a 30-minute cooperative deadline, checked at each accepted optimizer step (a run can end up to one worker request, at most 10 minutes, after it). Include an
 MCP progress token to receive progress notifications. A host lists
 `calculate` only when it has the calculation hook on a build with xTB
 (macOS and Linux desktop). `info` reports the engine and method
@@ -304,7 +304,7 @@ The result, with the image data shortened:
     "content": [
       {
         "type": "text",
-        "text": "{\"validation\":{\"status\":\"valid\"},\"value\":{\"byte_len\":4445,\"height\":85,\"width\":177},\"versions\":{\"app\":\"0.18.0\",\"document\":59,\"engine_protocol\":1,\"operation_api\":2},\"warnings\":[]}"
+        "text": "{\"validation\":{\"status\":\"valid\"},\"value\":{\"byte_len\":4445,\"height\":85,\"width\":177},\"versions\":{\"app\":\"0.18.0\",\"document\":60,\"engine_protocol\":1,\"operation_api\":2},\"warnings\":[]}"
       },
       {
         "type": "image",
@@ -323,7 +323,7 @@ The result, with the image data shortened:
       },
       "versions": {
         "app": "0.18.0",
-        "document": 59,
+        "document": 60,
         "engine_protocol": 1,
         "operation_api": 2
       },
@@ -371,7 +371,7 @@ Every successful `structuredContent` is one envelope,
   },
   "versions": {
     "app": "0.18.0",
-    "document": 59,
+    "document": 60,
     "engine_protocol": 1,
     "operation_api": 2
   },
@@ -416,7 +416,7 @@ an old `base_revision`:
   },
   "versions": {
     "app": "0.18.0",
-    "document": 59,
+    "document": 60,
     "engine_protocol": 1,
     "operation_api": 2
   }
@@ -541,7 +541,7 @@ changes independently.
 | `app`             | 0.18.0 | The ReShiki build                                |
 | `operation_api`   | 2      | The operation tools and their results            |
 | `engine_protocol` | 1      | The internal chemistry engine's request protocol |
-| `document`        | 59     | The `.rsk` drawing format                        |
+| `document`        | 60     | The `.rsk` drawing format                        |
 
 Run the `info` tool or `reshiki --cli info` for the live values. CLI JSON lines
 carry `api.operation_api` and `api.stability`.

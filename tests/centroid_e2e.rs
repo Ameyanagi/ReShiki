@@ -196,6 +196,7 @@ fn real_e2e_2d_to_3d_metallocenes_and_cis_trans_pt_optimize_with_orbmol_v2() {
                 device: MlipDevice::Auto,
                 low_memory: false,
                 electronic_properties: None,
+                cell_ang: None,
             }),
             max_steps: Some(120),
             properties: None,

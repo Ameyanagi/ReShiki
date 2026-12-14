@@ -141,6 +141,11 @@ pub(in crate::app) fn finish_pending(app: &mut App) {
             document: Box::new(app.recovery_document()),
             source: app.tab.path.clone(),
             retire_candidate: None,
+            studio3d_json: app
+                .tab
+                .studio3d
+                .as_deref()
+                .and_then(|s| s.to_recovery_json()),
         }
     };
     let path = app.tab.recovery.as_ref().unwrap().session.clone();
@@ -161,6 +166,11 @@ fn finish_tab(app: &mut App, id: TabId) {
                     document: Box::new(app.recovery_document()),
                     source: app.tab.path.clone(),
                     retire_candidate: app.tab.autosave.retire_candidate.clone(),
+                    studio3d_json: app
+                        .tab
+                        .studio3d
+                        .as_deref()
+                        .and_then(|s| s.to_recovery_json()),
                 }
             };
             (
@@ -288,6 +298,7 @@ fn restored_drafts_keep_distinct_source_names_without_paths() {
             document,
             source: Some(name.into()),
             saved_at,
+            studio3d_json: None,
         };
         std::fs::write(
             directory.path().join(format!("4294967294-{name}.json")),
@@ -319,6 +330,7 @@ fn restore_opens_every_draft_as_a_tab_with_the_latest_in_front() {
             document,
             source: None,
             saved_at,
+            studio3d_json: None,
         };
         std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     };
@@ -577,6 +589,7 @@ fn source_at(path: &std::path::Path, document: &Document) -> Source {
         document: document.clone(),
         source: None,
         saved_at: 1,
+        studio3d_json: None,
     };
     std::fs::write(path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     Recovery::in_directory(path.parent().unwrap())
@@ -599,6 +612,7 @@ fn restoring_keeps_original_until_a_durable_copy_succeeds() {
         document: Box::new(app.tab.doc.clone()),
         source: None,
         retire_candidate: Some(original_source.clone()),
+        studio3d_json: None,
     };
     assert!(
         tokio::runtime::Runtime::new()
@@ -834,6 +848,7 @@ fn explicit_save_clear_does_not_lose_a_changed_restore_source_from_an_older_writ
         document: changed.clone(),
         source: None,
         saved_at: 2,
+        studio3d_json: None,
     };
     let bytes = serde_json::to_vec(&updated).unwrap();
     std::fs::write(&original, &bytes).unwrap();
@@ -863,6 +878,7 @@ fn closing_a_restored_tab_still_reoffers_a_source_kept_by_its_pending_write() {
         document: changed.clone(),
         source: None,
         saved_at: 2,
+        studio3d_json: None,
     };
     let bytes = serde_json::to_vec(&updated).unwrap();
     std::fs::write(&original, &bytes).unwrap();

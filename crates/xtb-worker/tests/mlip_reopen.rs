@@ -36,6 +36,7 @@ fn open(path: &str, numbers: Vec<u8>, positions: Vec<[f64; 3]>, limits: Limits) 
             device: MlipDevice::Cpu,
             low_memory: false,
             electronic_properties: None,
+            cell_ang: None,
         }),
         threads: 2,
         heap_bytes: limits.heap_bytes,

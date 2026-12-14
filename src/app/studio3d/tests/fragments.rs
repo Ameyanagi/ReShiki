@@ -1,0 +1,361 @@
+use super::super::structure::{ElementGeometry, ElementPlacement, ImageBond};
+use super::super::{Action, ViewportEvent, handle_studio_local_action};
+use super::{ComputeConfig, ComputeTask, FragmentKind, Structure, Studio, run_local_calculation};
+
+#[test]
+fn inversion_preserves_the_ring_and_the_next_stereocenter() {
+    use super::super::structure::{cross3, dot3, sub3};
+    let mut s = Structure::empty();
+    let center = s.add_atom("C", [0.; 3], None);
+    let a = s.add_atom("N", [1., 1., 1.], Some(center));
+    let b = s.add_atom("C", [1., -1., -1.], Some(center));
+    let c = s.add_atom("C", [2., 1., 0.], Some(a));
+    let d = s.add_atom("C", [2., -1., 0.], Some(b));
+    s.set_bond_order(c, d, 1);
+    let h = s.add_atom("H", [-1., 1., -1.], Some(center));
+    let next = s.add_atom("C", [-1., -1., 1.], Some(center));
+    let f = s.add_atom("F", [-2., -2., 0.], Some(next));
+    let cl = s.add_atom("Cl", [-2., 0., 2.], Some(next));
+    s.add_atom("H", [0., -2., 2.], Some(next));
+    let volume = |s: &Structure, i: usize, neighbors: [usize; 3]| {
+        let [p, q, r] = neighbors.map(|j| sub3(s.atoms[j].xyz, s.atoms[i].xyz));
+        dot3(p, cross3(q, r))
+    };
+    let before = s.clone();
+    s.invert_stereocenter(center).unwrap();
+    assert_eq!(s.atoms[..=d], before.atoms[..=d]);
+    assert!(volume(&s, center, [a, b, h]) * volume(&before, center, [a, b, h]) < 0.);
+    assert!(volume(&s, next, [center, f, cl]) * volume(&before, next, [center, f, cl]) > 0.);
+    for bond in &s.bonds {
+        let length = |st: &Structure| st.measure_distance(bond.a, bond.b).unwrap();
+        assert!((length(&s) - length(&before)).abs() < 1e-10);
+    }
+
+    // Wrap just the distal atoms, then also a bond at the center. Inversion
+    // must give the same vectors along each stored bond as in the molecule.
+    let cell = super::Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
+    for z in [8.5, 9.5] {
+        use super::super::structure::{add3, len3};
+        let mut wrapped = before.clone();
+        for a in &mut wrapped.atoms {
+            a.xyz = add3(a.xyz, [5., 5., z]);
+        }
+        wrapped.cell = Some(cell);
+        wrapped.store_periodic_bonds();
+        wrapped.wrap_into_cell(cell).unwrap();
+        assert!(!wrapped.crossings.as_ref().unwrap().is_empty());
+        wrapped.invert_stereocenter(center).unwrap();
+        for (bond, image) in wrapped.bonded_images() {
+            let vector = |st: &Structure| sub3(st.atoms[bond.b].xyz, st.atoms[bond.a].xyz);
+            let actual = add3(
+                vector(&wrapped),
+                cell.cartesian(image.unwrap().map(f64::from)),
+            );
+            assert!(len3(sub3(actual, vector(&s))) < 1e-9, "{bond:?} {actual:?}");
+        }
+    }
+
+    let mut network = before.clone();
+    network.cell = Some(cell);
+    network.crossings = Some(vec![ImageBond {
+        a: c,
+        b: d,
+        order: 1,
+        image: [1, 0, 0],
+    }]);
+    let unchanged = network.clone();
+    assert!(network.invert_stereocenter(center).is_err());
+    assert_eq!(network, unchanged);
+
+    // Only one free branch remains. A ring atom must never move in its place.
+    s.atoms[cl].frozen = true;
+    let locked = s.clone();
+    assert!(s.invert_stereocenter(center).is_err());
+    assert_eq!(s, locked);
+}
+
+fn fragment_controls(index: usize) -> [Action; 3] {
+    [
+        Action::AttachActiveFragmentToSelected,
+        Action::Viewport(ViewportEvent::ClickAtom {
+            index,
+            additive: false,
+            alt: false,
+        }),
+        Action::Viewport(ViewportEvent::ClickEmpty {
+            world: [1., 0., 0.],
+            snap_anchor: Some(index),
+            additive: false,
+        }),
+    ]
+}
+
+#[test]
+fn all_fragment_controls_accept_a_nine_coordinate_platinum_surface_site() {
+    let slab = Structure::preset(super::Preset::Pt111Slab);
+    let pt = 9; // Site 8 already carries the preset CO.
+    assert_eq!(slab.bond_order_sum(pt), 9);
+    for action in fragment_controls(pt) {
+        let mut tab = Studio::new(None, slab.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SelectAtomFromList(pt));
+        handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Carbonyl));
+        handle_studio_local_action(&mut tab, action);
+        let s = &tab.structure;
+        let carbon = slab.atoms.len();
+        assert_eq!(s.atoms.len(), carbon + 2, "{}", tab.status);
+        assert!(
+            s.bonds
+                .iter()
+                .any(|b| b.connects(pt, carbon) && b.order == 1)
+        );
+        assert!(
+            s.bonds
+                .iter()
+                .any(|b| b.connects(carbon, carbon + 1) && b.order == 3)
+        );
+        assert!(s.atoms[carbon].xyz[2] > s.atoms[pt].xyz[2]);
+        assert_eq!(s.bond_order_sum(pt), 10);
+        assert!(!tab.status.contains("overlap"), "{}", tab.status);
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure, slab);
+    }
+}
+
+#[test]
+fn metal_ions_accept_ligands_without_adding_automatic_hydrogens() {
+    for (element, charge) in [("Al", 3), ("Ga", 3), ("In", 3), ("Sn", 4)] {
+        let mut s = Structure::empty();
+        let metal = s.add_atom(element, [0.; 3], None);
+        s.atoms[metal].charge = charge;
+        assert_eq!(s.add_hydrogens(), 0);
+        // Al³⁺ has a defined zero hydrogen valence. The other ions have
+        // no tabulated limit for manually placing a single hydrogen.
+        if element == "Al" {
+            assert!(s.add_single_valence_h(metal).is_err());
+        }
+        let mut chloride = s.clone();
+        chloride
+            .place_element_fragment(
+                "Cl",
+                ElementGeometry::Terminal,
+                ElementPlacement::AttachToAtom(metal),
+            )
+            .unwrap();
+        assert_eq!(chloride.bond_order_sum(metal), 1);
+        let mut tab = Studio::new(None, s, None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SelectAtomFromList(metal));
+        handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Bipy));
+        handle_studio_local_action(&mut tab, Action::AttachActiveFragmentToSelected);
+        assert_eq!(tab.structure.atoms.len(), 21, "{element}: {}", tab.status);
+        assert_eq!(tab.structure.bond_order_sum(metal), 2);
+        assert_eq!(tab.structure.atoms[metal].charge, charge);
+    }
+}
+
+#[test]
+fn element_and_fragment_attachment_share_main_group_limits() {
+    for (element, charge, limit) in [
+        ("N", 0, 3),
+        ("N", 1, 4),
+        ("B", 0, 3),
+        ("B", -1, 4),
+        ("P", 0, 5),
+        ("S", 0, 6),
+        ("Ge", 0, 4),
+        ("Se", 0, 6),
+    ] {
+        let mut s = Structure::empty();
+        let site = s.add_atom(element, [0.; 3], None);
+        s.atoms[site].charge = charge;
+        for i in 0..=limit {
+            let open = i < limit;
+            assert_eq!(
+                s.fragment_attachment_error(site, FragmentKind::Methyl)
+                    .is_none(),
+                open,
+                "{element} {charge:+} at {i}"
+            );
+            let placed = s.place_element_fragment(
+                "Cl",
+                ElementGeometry::Terminal,
+                ElementPlacement::AttachToAtom(site),
+            );
+            assert_eq!(placed.is_ok(), open, "{element} {charge:+} at {i}");
+        }
+    }
+}
+
+#[test]
+fn all_fragment_controls_respect_ammonium_valence() {
+    let mut s = Structure::empty();
+    let n = s.add_atom("N", [0.; 3], None);
+    s.atoms[n].charge = 1;
+    assert_eq!(s.add_hydrogens(), 4);
+    for action in fragment_controls(n) {
+        let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SelectAtomFromList(n));
+        handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Methyl));
+        tab.compute_job.start();
+        handle_studio_local_action(&mut tab, action);
+        assert_eq!(tab.structure.atoms.len(), 5);
+        assert!(!tab.can_undo() && tab.compute_job.running());
+        assert!(tab.status.contains("valence"));
+    }
+}
+
+#[test]
+fn nitro_has_balanced_charges_and_no_hydroxyl() {
+    let mut s = Structure::empty();
+    let n = s.attach_fragment(None, FragmentKind::Nitro);
+    assert_eq!(s.atoms[n].charge, 1);
+    assert_eq!(s.atoms[n + 2].charge, -1);
+    assert_eq!(s.total_charge(), 0);
+    assert_eq!(s.add_hydrogens(), 0);
+}
+
+#[test]
+fn eta_five_cp_coordinates_all_ring_sites_like_the_ferrocene_preset() {
+    let mut s = Structure::empty();
+    let fe = s.add_atom("Fe", [0.; 3], None);
+    for n in [1, 2] {
+        let start = s.attach_fragment(Some(fe), FragmentKind::Cp);
+        if n == 1 {
+            assert_eq!(s.detect_point_group(0.05), "C5v");
+        }
+        assert_eq!(s.bond_order_sum(fe), 5 * n);
+        for carbon in start..start + 5 {
+            assert_eq!(s.bond_order_sum(carbon), 4);
+            assert!((s.measure_distance(fe, carbon).unwrap() - 2.05).abs() < 0.05);
+        }
+    }
+    assert_eq!(s.atoms.len(), 21);
+    // Reversing the attachment axis staggers the second ring.
+    assert_eq!(s.detect_point_group(0.05), "D5d");
+}
+
+#[test]
+fn a_third_cp_on_ferrocene_warns_about_overlap_and_can_be_undone() {
+    let s = Structure::preset(super::Preset::Ferrocene);
+    let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+    handle_studio_local_action(&mut tab, Action::SelectFragmentKind(FragmentKind::Cp));
+    handle_studio_local_action(&mut tab, Action::AttachActiveFragmentToSelected);
+    assert!(tab.status.contains("overlap"), "{}", tab.status);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, s);
+}
+
+#[test]
+fn bipyridine_has_complete_rings_and_two_nitrogen_donors() {
+    for bound in [false, true] {
+        let mut s = Structure::empty();
+        let anchor = bound.then(|| s.add_atom("Fe", [0.; 3], None));
+        s.attach_fragment(anchor, FragmentKind::Bipy);
+        assert_eq!(s.atoms.iter().filter(|a| a.element == "H").count(), 8);
+        for (i, a) in s.atoms.iter().enumerate() {
+            assert_eq!(
+                s.bond_order_sum(i),
+                match a.element.as_str() {
+                    "N" => 3,
+                    "C" => 4,
+                    "H" => 1,
+                    "Fe" => 2,
+                    _ => unreachable!(),
+                }
+            );
+            for j in 0..i {
+                assert!(s.measure_distance(i, j).unwrap() > 1., "overlap {i} {j}");
+            }
+        }
+        let donors = s
+            .bonds
+            .iter()
+            .filter(|b| b.order == reshiki::bonds::DATIVE)
+            .collect::<Vec<_>>();
+        assert_eq!(donors.len(), if bound { 2 } else { 0 });
+        for b in donors {
+            assert_eq!(s.atoms[b.a].element, "N");
+            assert_eq!(s.atoms[b.b].element, "Fe");
+            assert!((1.9..2.2).contains(&s.measure_distance(b.a, b.b).unwrap()));
+        }
+        assert_eq!(s.add_hydrogens(), 0);
+    }
+}
+
+#[test]
+fn local_preview_respects_aromatic_partial_and_quadruple_orders() {
+    let relaxed_length = |element: &str, order| {
+        let mut s = Structure::empty();
+        s.add_atom(element, [0.; 3], None);
+        s.add_atom(element, [1.5, 0., 0.], Some(0));
+        s.bonds[0].order = order;
+        let config = ComputeConfig {
+            task: ComputeTask::GeometryOpt,
+            ..Default::default()
+        };
+        let result = run_local_calculation(&s, &config);
+        let xyz = &result.frames.last().unwrap().coords;
+        xyz[1][0] - xyz[0][0]
+    };
+    for order in [4, 7] {
+        let length = relaxed_length("C", order);
+        assert!((1.37..1.43).contains(&length), "{order} {length}");
+    }
+    assert!(relaxed_length("Mo", 6) < relaxed_length("Mo", 3));
+}
+
+#[test]
+fn protected_hydrogens_block_overbonded_replacements_without_committing() {
+    let mut s = Structure::empty();
+    let c = s.add_atom("C", [0.; 3], None);
+    assert_eq!(s.add_hydrogens(), 4);
+    for (i, atom) in s.atoms.iter_mut().enumerate() {
+        atom.source = Some(i as u64 + 1);
+    }
+    let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(c));
+    handle_studio_local_action(&mut tab, Action::SetActiveElement("N".into()));
+    tab.compute_job.start();
+    for action in [
+        Action::Viewport(ViewportEvent::ClickAtom {
+            index: c,
+            additive: false,
+            alt: true,
+        }),
+        Action::SubstituteSelected("N".into()),
+    ] {
+        handle_studio_local_action(&mut tab, action);
+        assert_eq!(tab.structure, s);
+        assert!(tab.status.contains("valence"), "{}", tab.status);
+        assert!(!tab.can_undo() && tab.compute_job.running());
+    }
+}
+
+#[test]
+fn replacement_checks_all_required_hydrogens_before_removing_any() {
+    let mut s = Structure::empty();
+    let c = s.add_atom("C", [0.; 3], None);
+    assert_eq!(s.add_hydrogens(), 4);
+    s.atoms[1].isotope = Some(2);
+    s.atoms[2].frozen = true;
+    s.atoms[3].source = Some(5);
+    let before = s.clone();
+    for placement in [
+        ElementPlacement::ReplaceAtomInPlace(c),
+        ElementPlacement::ReplaceHydrogen(4),
+    ] {
+        assert!(
+            s.place_element_fragment("O", ElementGeometry::Terminal, placement)
+                .is_err()
+        );
+        assert_eq!(s, before);
+    }
+    let mut tab = Studio::new(None, s, None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(c));
+    handle_studio_local_action(&mut tab, Action::SubstituteSelected("O".into()));
+    assert_eq!(tab.structure, before);
+    handle_studio_local_action(&mut tab, Action::SubstituteSelected("N".into()));
+    assert_eq!(tab.structure.atoms[c].element, "N");
+    assert_eq!(tab.structure.bond_order_sum(c), 3);
+    assert_eq!(tab.structure.atoms[1..], before.atoms[1..4]);
+}

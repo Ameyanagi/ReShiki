@@ -1087,6 +1087,7 @@ fn mlip_scheme_cache_never_mixes_models_or_weights_digests() {
         device: reshiki_xtb_worker::protocol::MlipDevice::Auto,
         low_memory: false,
         electronic_properties: None,
+        cell_ang: None,
     };
     let open_a = make_open("orbmol-v2-fp16", "aaaa");
     let open_b_model = make_open("orb-v3-conservative-20-omat", "aaaa");

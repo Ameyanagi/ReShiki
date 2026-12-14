@@ -68,6 +68,7 @@ async fn manual_recovery_banner_evidence() -> anyhow::Result<()> {
                 document,
                 source: source.map(Into::into),
                 saved_at: saved_at.saturating_sub(index as u64 * 86400),
+                studio3d_json: None,
             };
             std::fs::write(path, serde_json::to_vec(&snapshot)?)?;
         }

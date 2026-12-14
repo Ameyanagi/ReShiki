@@ -774,19 +774,20 @@ fn hydrogen_and_total_charge_balance_are_checked() {
 #[test]
 fn atom_limit_includes_implicit_hydrogens() {
     let mut doc = Document::default();
-    let atoms: Vec<_> = (1..=40).map(|n| ("C", n)).collect();
-    let bonds: Vec<_> = (1..40).map(|n| (n, n + 1, 1)).collect();
+    // A saturated C227 chain has 683 atoms, one double bond takes it to 681.
+    let atoms: Vec<_> = (1..=227).map(|n| ("C", n)).collect();
+    let bonds: Vec<_> = (1..227).map(|n| (n, n + 1, 1)).collect();
     let left = molecule(&mut doc, &atoms, &bonds);
     let right = molecule(&mut doc, &atoms, &bonds);
     let arrow = assign(&mut doc, &[&left], &[&right]);
-    assert_eq!(plan(&doc, arrow), Err(TsPlanError::TooLarge { atoms: 122 }));
+    assert_eq!(plan(&doc, arrow), Err(TsPlanError::TooLarge { atoms: 683 }));
     let mut unmapped = doc.clone();
     for atom in &mut unmapped.atoms {
         atom.map_num = 0;
     }
     assert_eq!(
         plan_for_review(&unmapped, arrow),
-        Err(TsPlanError::TooLarge { atoms: 122 })
+        Err(TsPlanError::TooLarge { atoms: 683 })
     );
     doc.add_bond(left[&1], left[&2], 2, "plain");
     doc.add_bond(right[&1], right[&2], 2, "plain");
@@ -1093,10 +1094,10 @@ fn an_exact_tie_picks_the_same_pairs_after_renumbering() {
 
 #[test]
 fn too_many_moving_hydrogens_name_the_count_and_the_limit() {
-    // 121 separate acetaldehydes, each to vinyl alcohol.
+    // One transfer per acetaldehyde, each to vinyl alcohol.
     let mut doc = Document::default();
     let mut sides = [Vec::new(), Vec::new()];
-    for unit in 0..121u32 {
+    for unit in 0..=MAX_TS_ATOMS as u32 {
         let (a, b, o) = (3 * unit + 1, 3 * unit + 2, 3 * unit + 3);
         let atoms = [("C", a), ("C", b), ("O", o)];
         sides[0].push(molecule(&mut doc, &atoms, &[(a, b, 1), (b, o, 2)]));
@@ -1109,7 +1110,13 @@ fn too_many_moving_hydrogens_name_the_count_and_the_limit() {
         &right.iter().collect::<Vec<_>>(),
     );
     let error = map_review(&doc, arrow).err().unwrap();
-    assert_eq!(error.to_string(), "121 hydrogens move; the limit is 120");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{} hydrogens move; the limit is {MAX_TS_ATOMS}",
+            MAX_TS_ATOMS + 1
+        )
+    );
 }
 
 #[test]

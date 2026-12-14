@@ -1,0 +1,466 @@
+//! Coordinate editing, placement tools and viewport gestures for the active Studio tab.
+use super::{
+    BuildPalette, ContextMenuState, ElementGeometry, ElementPlacement, InternalConstraint,
+    SliderKind, SmartSelectKind, Studio, StudioSnapshot, Tool, ViewportEvent, add3, plural,
+    structure,
+};
+use reshiki::models3d;
+
+impl Studio {
+    pub(super) fn activate_element(&mut self, element: String) {
+        self.active_geometry = ElementGeometry::default_for(&element);
+        self.active_element = element;
+        self.activate_palette(BuildPalette::Element);
+    }
+
+    pub(super) fn activate_palette(&mut self, palette: BuildPalette) {
+        self.build_palette = palette;
+        match palette {
+            BuildPalette::Element => {
+                self.tool = Tool::Atom;
+                self.status = format!(
+                    "Element fragment: {} ({})",
+                    self.active_geometry
+                        .fragment_preview(&self.active_element, false),
+                    self.active_geometry.short_label()
+                );
+            }
+            BuildPalette::FunctionalGroup => {
+                self.tool = Tool::Fragment;
+                self.status = self.active_fragment.placement_hint().into();
+            }
+        }
+    }
+
+    fn extend_selection(&mut self, indices: Vec<usize>) {
+        for index in indices {
+            if !self.selection.contains(&index) {
+                self.selection.push(index);
+            }
+        }
+    }
+
+    pub(super) fn add_valence(&mut self, index: usize) {
+        if let Some(h) = self.try_edit(|s| s.add_single_valence_h(index)) {
+            self.select_atom(index);
+            if let Some(parent) = self.structure.atoms.get(index) {
+                self.status = format!("Added H #{} to {} #{}", h + 1, parent.element, index + 1);
+            }
+        }
+    }
+
+    fn place_element(&mut self, placement: ElementPlacement) {
+        use ElementPlacement::{
+            AttachAtPos, AttachToAtom, EmptySpace, ReplaceAtomInPlace, ReplaceHydrogen,
+        };
+        let element = self.active_element.clone();
+        let geometry = self.active_geometry;
+        let preview = |bonded| geometry.fragment_preview(&element, bonded);
+        let status = match placement {
+            ReplaceAtomInPlace(i) | AttachToAtom(i) => {
+                let Some(target) = self.structure.atoms.get(i) else {
+                    return;
+                };
+                if matches!(placement, ReplaceAtomInPlace(_)) {
+                    format!("Replaced {} #{} with {element}", target.element, i + 1)
+                } else {
+                    format!(
+                        "Attached {} to {} #{}",
+                        preview(true),
+                        target.element,
+                        i + 1
+                    )
+                }
+            }
+            ReplaceHydrogen(i) => format!("Replaced H #{} with {}", i + 1, preview(true)),
+            AttachAtPos { parent, .. } => format!("Snapped {} onto #{}", preview(true), parent + 1),
+            EmptySpace([x, y, z]) => {
+                format!("Placed {} at ({x:.1}, {y:.1}, {z:.1}) Å", preview(false))
+            }
+        };
+        if let Some(index) =
+            self.try_edit(|s| s.place_element_fragment(&element, geometry, placement))
+        {
+            self.select_atom(index);
+            self.status = status;
+        }
+    }
+
+    pub(super) fn place_fragment(&mut self, anchor: Option<usize>, world: [f64; 3]) {
+        let kind = self.active_fragment;
+        if let Some(reason) = anchor.and_then(|i| self.structure.fragment_attachment_error(i, kind))
+        {
+            self.status = reason.into();
+            return;
+        }
+        self.push_undo();
+        let (index, overlap) = self.structure.attach_fragment_at(anchor, world, kind);
+        self.select_atom(index);
+        let verb = if anchor.is_some() {
+            "Attached"
+        } else {
+            "Placed"
+        };
+        self.status = format!("{verb} {} fragment", kind.label());
+        if overlap {
+            self.status
+                .push_str(" · Atoms overlap. Adjust the geometry or use Undo.");
+        }
+    }
+
+    pub(super) fn record_slider(&mut self, kind: SliderKind, before: Option<StudioSnapshot>) {
+        let geometry = kind != SliderKind::CopyOpacity;
+        if self.active_slider != Some(kind) {
+            self.record_undo(
+                before.unwrap_or_else(|| self.snapshot()),
+                geometry,
+                geometry,
+            );
+            self.active_slider = Some(kind);
+        } else {
+            self.allocate_state_id(geometry);
+            if geometry {
+                self.invalidate_compute();
+            }
+        }
+    }
+
+    pub(super) fn edit_coordinate(&mut self, kind: SliderKind, slider: Option<f32>) {
+        use InternalConstraint::{Angle, Bond, Dihedral};
+        let Some(coordinate) = self.current_selection_constraint() else {
+            return;
+        };
+        let input = match (kind, coordinate) {
+            (SliderKind::BondLength, Bond { .. }) => &self.bond_length_input,
+            (SliderKind::BondAngle, Angle { .. }) => &self.bond_angle_input,
+            (SliderKind::Dihedral, Dihedral { .. }) => &self.dihedral_input,
+            _ => return,
+        };
+        let Some(target) = slider.map(f64::from).or_else(|| input.trim().parse().ok()) else {
+            return;
+        };
+        let before = self.snapshot();
+        let (left, right) = (self.coord_end1_mode, self.coord_end2_mode);
+        let applied = match coordinate {
+            Bond { a, b } => self
+                .structure
+                .set_bond_length_with_modes(a, b, target, left, right),
+            Angle { a, b, c } => self
+                .structure
+                .set_bond_angle_deg_with_modes(a, b, c, target, left, right),
+            Dihedral { a, b, c, d } => {
+                self.structure
+                    .set_dihedral_deg_with_modes([a, b, c, d], target, left, right)
+            }
+        };
+        if let Some(value) = slider {
+            if applied && self.structure != before.structure {
+                self.record_slider(kind, Some(before));
+                self.pending_slider_constraint = Some(coordinate);
+                match coordinate {
+                    Bond { .. } => self.bond_length_input = format!("{value:.3}"),
+                    Angle { .. } => self.bond_angle_input = format!("{value:.1}"),
+                    Dihedral { .. } => self.dihedral_input = format!("{value:.1}"),
+                }
+            }
+        } else if applied {
+            self.record_undo(before, true, true);
+            self.sync_selection_inputs();
+            self.status = match coordinate {
+                Bond { a, b } => format!("Set distance #{}–#{} to {target:.3} Å", a + 1, b + 1),
+                Angle { a, b, c } => {
+                    format!("Set angle #{}–#{}–#{} to {target:.1}°", a + 1, b + 1, c + 1)
+                }
+                Dihedral { .. } => format!("Set dihedral to {target:+.1}°"),
+            };
+        } else {
+            self.status = match coordinate {
+                Bond { .. } if !(0.4..=12.0).contains(&target) => {
+                    "Distance must be between 0.4 and 12.0 Å"
+                }
+                Angle { .. } if !(15.0..=179.5).contains(&target) => {
+                    "Angle must be between 15° and 179.5°"
+                }
+                Dihedral { .. } if !target.is_finite() => "Enter a valid dihedral angle (°)",
+                Bond { .. } if self.structure.cell.is_some() => {
+                    "Check frozen atoms or try a shorter periodic distance"
+                }
+                _ if self.structure.cell.is_some() => "Check frozen atoms and periodic bond images",
+                _ => "Cannot move frozen atoms — unfreeze or hold that side",
+            }
+            .into();
+        }
+    }
+
+    pub(super) fn handle_viewport_event(&mut self, ev: ViewportEvent) {
+        if !matches!(
+            ev,
+            ViewportEvent::HoverAtom(_) | ViewportEvent::ContextMenu { .. }
+        ) {
+            self.context_menu = None;
+        }
+        match ev {
+            ViewportEvent::Orbit(dx, dy, roll) => {
+                self.camera.rotation = models3d::turn(self.camera.rotation, dx, dy, roll);
+            }
+            ViewportEvent::EndOrbit => {}
+            ViewportEvent::Pan(dx, dy) => {
+                self.camera.pan[0] += dx;
+                self.camera.pan[1] += dy;
+            }
+            ViewportEvent::Zoom(factor) => {
+                self.camera.zoom = (self.camera.zoom * factor).clamp(0.25, 16.0);
+            }
+            ViewportEvent::HoverAtom(h) => {
+                self.hover = h;
+            }
+            ViewportEvent::ContextMenu { pos, atom } => {
+                if let Some(idx) = atom
+                    && idx < self.structure.atoms.len()
+                    && !self.selection.contains(&idx)
+                {
+                    self.select_atom(idx);
+                }
+                self.context_menu = Some(ContextMenuState { pos });
+            }
+            ViewportEvent::SelectRegion { indices, additive } => {
+                if additive {
+                    self.extend_selection(indices);
+                } else {
+                    self.selection = indices;
+                }
+                self.sync_selection_inputs();
+                self.status = if self.selection.is_empty() {
+                    "Selection cleared".into()
+                } else {
+                    format!("Selected {}", plural(self.selection.len(), "atom", "atoms"))
+                };
+            }
+            ViewportEvent::BeginAtomDrag { index } => {
+                self.dragging_snapshot = Some(self.snapshot());
+                if !self.selection.contains(&index) {
+                    self.select_atom(index);
+                }
+            }
+            ViewportEvent::DragAtom { index, delta_world } => {
+                let targets = if self.selection.contains(&index) {
+                    self.selection.as_slice()
+                } else {
+                    std::slice::from_ref(&index)
+                };
+                let mut moved = false;
+                let mut blocked_frozen = 0usize;
+                for &idx in targets {
+                    if let Some(atom) = self.structure.atoms.get_mut(idx) {
+                        if atom.frozen {
+                            blocked_frozen += 1;
+                        } else {
+                            atom.xyz = add3(atom.xyz, delta_world);
+                            moved = true;
+                        }
+                    }
+                }
+                if moved {
+                    self.allocate_state_id(true);
+                    self.invalidate_compute();
+                    self.sync_selection_inputs();
+                } else if blocked_frozen > 0 {
+                    self.status = "Atom is frozen — unfreeze to move".into();
+                }
+            }
+            ViewportEvent::EndAtomDrag => {
+                if let Some(before) = self.dragging_snapshot.take() {
+                    if before.structure != self.structure {
+                        // DragAtom already invalidated calculations while moving.
+                        self.record_undo(before, true, false);
+                        self.status = format!(
+                            "Moved {} in 3D",
+                            plural(self.selection.len().max(1), "atom", "atoms")
+                        );
+                    } else {
+                        self.state_id = before.state_id;
+                        self.geometry_state_id = before.geometry_state_id;
+                    }
+                }
+            }
+            ViewportEvent::DoubleClickAtom {
+                index,
+                additive,
+                triple,
+            } => match self.tool {
+                Tool::Select | Tool::BoxSelect | Tool::Lasso | Tool::Move => {
+                    let kind = if triple {
+                        SmartSelectKind::Molecule
+                    } else if self.structure.has_metals()
+                        && self
+                            .structure
+                            .atoms
+                            .get(index)
+                            .is_some_and(|a| !structure::is_metal_element(&a.element))
+                    {
+                        SmartSelectKind::Ligand
+                    } else {
+                        SmartSelectKind::Group
+                    };
+                    match self.structure.smart_select(&[index], kind) {
+                        Ok((picked, msg)) => {
+                            if additive {
+                                self.extend_selection(picked);
+                                self.status = format!(
+                                    "{}: selected {}",
+                                    kind.label(),
+                                    plural(self.selection.len(), "atom", "atoms")
+                                );
+                            } else if !picked.is_empty() {
+                                self.selection = picked;
+                                self.status = msg;
+                            }
+                            self.sync_selection_inputs();
+                        }
+                        Err(err) => {
+                            self.status = err;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            ViewportEvent::ClickAtom {
+                index,
+                additive,
+                alt,
+            } => match self.tool {
+                Tool::Select | Tool::BoxSelect | Tool::Lasso | Tool::Move => {
+                    if additive {
+                        if let Some(pos) = self.selection.iter().position(|&i| i == index) {
+                            self.selection.remove(pos);
+                        } else {
+                            self.selection.push(index);
+                        }
+                    } else {
+                        self.selection = vec![index];
+                    }
+                    self.sync_selection_inputs();
+                }
+                Tool::Measure => {
+                    if self.selection.len() >= 4 || self.selection.contains(&index) {
+                        self.selection = vec![index];
+                    } else {
+                        self.selection.push(index);
+                    }
+                    self.sync_selection_inputs();
+                    self.status = match self.selection.len() {
+                        1 => format!("Picked atom #{} — pick 1–3 more", index + 1),
+                        2 => "Editing bond length".into(),
+                        3 => "Editing bond angle".into(),
+                        _ => "Editing dihedral angle".into(),
+                    };
+                }
+                Tool::AddValence => self.add_valence(index),
+                Tool::Atom => {
+                    let Some(target) = self.structure.atoms.get(index) else {
+                        return;
+                    };
+                    let placement = if target.element == "H" {
+                        ElementPlacement::ReplaceHydrogen(index)
+                    } else if alt {
+                        ElementPlacement::ReplaceAtomInPlace(index)
+                    } else {
+                        ElementPlacement::AttachToAtom(index)
+                    };
+                    self.place_element(placement);
+                }
+                Tool::Fragment => self.place_fragment(Some(index), [0.; 3]),
+                Tool::Bond => {
+                    if let Some(anchor) = self.bond_anchor.take() {
+                        if anchor != index {
+                            self.push_undo();
+                            let order = self.structure.cycle_bond_order(anchor, index);
+                            self.status =
+                                format!("Bond #{}–#{} (order {order})", anchor + 1, index + 1);
+                        }
+                    } else {
+                        self.bond_anchor = Some(index);
+                        self.select_atom(index);
+                        self.status = format!("Bond from #{} — click a second atom", index + 1);
+                    }
+                }
+                Tool::Erase => {
+                    self.push_undo();
+                    self.structure.delete_atoms(&[index]);
+                    self.selection.clear();
+                    self.hover = None;
+                    self.bond_anchor = None;
+                    self.status = format!("Deleted atom #{}", index + 1);
+                }
+            },
+            ViewportEvent::ClickAdsorptionSite(site_idx) => {
+                let (h, tilt) = match self.adsorbate_inputs() {
+                    Ok(inputs) => inputs,
+                    Err(reason) => {
+                        self.status = reason.into();
+                        return;
+                    }
+                };
+                let sites = match self.adsorption_markers() {
+                    Ok(sites) => sites,
+                    Err(reason) => {
+                        self.status = reason;
+                        return;
+                    }
+                };
+                if let Some(site) = sites.get(site_idx)
+                    && !site.occupied
+                {
+                    let kind = self.adsorbate_kind;
+                    if let Some(added) = self.try_edit(|s| {
+                        s.place_adsorbate_at_position(site.position, site.normal, kind, tilt)
+                    }) {
+                        self.selection = added;
+                        self.sync_selection_inputs();
+                        let kind_lbl = match site.kind {
+                            reshiki::materials3d::SurfaceSiteKind::Top => "Top",
+                            reshiki::materials3d::SurfaceSiteKind::Bridge => "Bridge",
+                            reshiki::materials3d::SurfaceSiteKind::HollowFcc => "FCC hollow",
+                            reshiki::materials3d::SurfaceSiteKind::HollowHcp => "HCP hollow",
+                            reshiki::materials3d::SurfaceSiteKind::Hollow4Fold => "4-fold hollow",
+                        };
+                        self.status = format!(
+                            "Placed {} on {kind_lbl} site ({h:.2} Å)",
+                            self.adsorbate_kind.label()
+                        );
+                    }
+                }
+            }
+            ViewportEvent::ClickEmpty {
+                world,
+                snap_anchor,
+                additive,
+            } => match self.tool {
+                Tool::Atom => {
+                    let placement = match snap_anchor {
+                        Some(i)
+                            if self
+                                .structure
+                                .atoms
+                                .get(i)
+                                .is_some_and(|a| a.element == "H") =>
+                        {
+                            ElementPlacement::ReplaceHydrogen(i)
+                        }
+                        Some(parent) => ElementPlacement::AttachAtPos { parent, pos: world },
+                        None => ElementPlacement::EmptySpace(world),
+                    };
+                    self.place_element(placement);
+                }
+                Tool::Fragment => self.place_fragment(snap_anchor, world),
+                _ => {
+                    if !additive {
+                        self.selection.clear();
+                    }
+                    self.bond_anchor = None;
+                    self.periodic_picker_open = false;
+                }
+            },
+        }
+    }
+}

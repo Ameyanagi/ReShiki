@@ -5,7 +5,9 @@ description: Vibrational frequencies, animated normal modes, IR spectra and ther
 
 import Screenshot from "../../../components/Screenshot.astro";
 
-For molecules of up to 200 atoms, ReShiki calculates frequencies from the analytic Hessian of the chosen xTB method. If you select an [ML potential](/guide/calculation-mlip/), the model supplies the frequencies even when you enable xTB for electronic properties.
+For molecules of up to 682 atoms, ReShiki calculates frequencies from the analytic Hessian of the chosen xTB method. If you select an [ML potential](/guide/calculation-mlip/), the model supplies the frequencies even when you enable xTB for electronic properties.
+
+For more than 200 atoms, the bundled xTB engine assumes point group C1 and defaults to a rotational symmetry number of 1. This can affect entropy and Gibbs energy for symmetric molecules.
 
 ## Run a frequency calculation
 

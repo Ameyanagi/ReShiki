@@ -211,7 +211,7 @@ fn diagnostics_keep_the_last_four_kibibytes() {
 }
 
 #[test]
-fn hello_metadata_requires_exact_v2_capabilities_and_limits() {
+fn hello_metadata_requires_consistent_capabilities_and_accepts_smaller_limits() {
     let mut hello: Hello = serde_json::from_value(json!({
         "protocol": protocol::VERSION, "engine": null, "methods": [], "max_atoms": 500, "max_hessian_atoms": 200
     }))
@@ -231,9 +231,15 @@ fn hello_metadata_requires_exact_v2_capabilities_and_limits() {
     hello.methods.swap(0, 1);
     assert!(validate_hello(&hello).is_err());
     hello.methods = Method::ALL.to_vec();
-    hello.max_hessian_atoms = 201;
+    hello.max_hessian_atoms = hello.max_atoms + 1;
     assert!(validate_hello(&hello).is_err());
-    hello.max_hessian_atoms = 199;
+    hello.max_atoms = protocol::MAX_ATOMS;
+    hello.max_hessian_atoms = protocol::MAX_HESSIAN_ATOMS;
+    assert!(validate_hello(&hello).is_ok());
+    hello.max_atoms += 1;
+    assert!(validate_hello(&hello).is_err());
+    hello.max_atoms = protocol::MAX_ATOMS;
+    hello.max_hessian_atoms += 1;
     assert!(validate_hello(&hello).is_err());
     hello.max_hessian_atoms = 0;
     assert!(validate_hello(&hello).is_err());
@@ -478,6 +484,11 @@ fn array_headers_reject_missing_extra_order_shape_oversize_and_wrong_chunks() {
     invalid[0].chunks = 2;
     assert!(validate_array_headers(&invalid, &expected).is_err());
     let huge = header(ArrayName::CoefficientsAlpha, [2049, 2048]);
+    assert!(validate_array_headers(&[huge], &[(huge.name, huge.shape)]).is_err());
+    let axes = 3 * protocol::MAX_HESSIAN_ATOMS as u32;
+    let full = header(ArrayName::Hessian, [axes, axes]);
+    assert!(validate_array_headers(&[full], &[(full.name, full.shape)]).is_ok());
+    let huge = header(ArrayName::Hessian, [axes + 3, axes + 3]);
     assert!(validate_array_headers(&[huge], &[(huge.name, huge.shape)]).is_err());
     let empty = header(ArrayName::NormalModes, [0, 6]);
     assert!(validate_array_headers(&[empty], &[(empty.name, empty.shape)]).is_err());
@@ -909,6 +920,7 @@ fn mlip_failed_hybrid_fallback_is_accepted_while_unexpected_method_is_rejected()
         device: protocol::MlipDevice::Cpu,
         low_memory: false,
         electronic_properties: Some(reshiki_qcdata::XtbMethod::Gfn2Xtb),
+        cell_ang: None,
     });
     let mut result = computed(None);
     result.method = Method::Mlip;

@@ -5,10 +5,21 @@ use crate::linalg::{dot, norm};
 pub(super) struct Coordinates {
     pub indices: Vec<usize>,
     anchored: bool,
+    periodic: bool,
 }
 
 impl Coordinates {
+    #[cfg(test)]
     pub fn new(numbers: &[u8], positions: &[f64], fixed: &[usize]) -> Result<Self, String> {
+        Self::new_with_pbc(numbers, positions, fixed, false)
+    }
+
+    pub fn new_with_pbc(
+        numbers: &[u8],
+        positions: &[f64],
+        fixed: &[usize],
+        periodic: bool,
+    ) -> Result<Self, String> {
         if numbers.len().checked_mul(3) != Some(positions.len()) {
             return Err("expected three Cartesian coordinates per atom".into());
         }
@@ -33,6 +44,7 @@ impl Coordinates {
         Ok(Self {
             indices,
             anchored: !fixed.is_empty(),
+            periodic,
         })
     }
 
@@ -40,8 +52,27 @@ impl Coordinates {
         if self.anchored {
             return Vec::new();
         }
+        if self.periodic {
+            return translations(positions.len());
+        }
         rigid(positions)
     }
+}
+
+/// Orthonormal global translations in full Cartesian order (for periodic crystals
+/// where rotations inside a fixed unit cell are physical deformations, not rigid modes).
+pub(crate) fn translations(n: usize) -> Vec<Vec<f64>> {
+    let natoms = (n / 3) as f64;
+    let mut basis = Vec::with_capacity(3);
+    for axis in 0..3 {
+        let mut t = vec![0.; n];
+        t[axis..]
+            .iter_mut()
+            .step_by(3)
+            .for_each(|v| *v = 1. / natoms.sqrt());
+        basis.push(t);
+    }
+    basis
 }
 
 /// Orthonormal global translations and rotations in full Cartesian order.

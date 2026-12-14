@@ -96,6 +96,7 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
             };
             atoms.push(Atom {
                 element: symbol.clone(),
+                isotope: 0,
                 charge: 0,
                 label: String::new(),
                 xyz,

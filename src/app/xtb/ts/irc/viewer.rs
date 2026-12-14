@@ -749,6 +749,8 @@ impl Viewer {
             kept.look = doc.clone();
         }
         if !same_look || kept.drawn.as_ref() != Some(&drawn) {
+            // Old angles no longer have a frame here to reuse their tiles.
+            crate::canvas::forget_model_images(kept.owner.0);
             kept.images.clear();
             kept.bytes = 0;
             kept.drawn = Some(drawn);
@@ -908,8 +910,10 @@ impl canvas::Program<Message> for Viewer {
                 state.last = Some(at);
                 Some(canvas::Action::capture())
             }
-            mouse::Event::CursorMoved { .. } => {
-                let (last, at) = (state.last?, cursor.position_in(bounds)?);
+            mouse::Event::CursorMoved { position } => {
+                let last = state.last?;
+                // A captured drag continues across the edge of the small viewer.
+                let at = *position - (bounds.position() - Point::ORIGIN);
                 state.last = Some(at);
                 state.clicked = None;
                 Some(
@@ -954,7 +958,7 @@ impl canvas::Program<Message> for Viewer {
         // A dragged box draws the coarse mesh at the turning resolution.
         let dragged = pointer.last.is_some();
         self.image(bounds.width, bounds.height, dragged, canvas_theme)
-            .draw(&mut frame, Point::ORIGIN, 1., canvas_theme);
+            .draw_tiled(&mut frame, Point::ORIGIN, 1., bounds, canvas_theme);
         frame.fill_text(canvas::Text {
             content: self.caption(),
             position: Point::new(8., 6.),

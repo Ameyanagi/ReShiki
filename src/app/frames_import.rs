@@ -607,6 +607,9 @@ impl App {
         &'a self,
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
+        if let Some(cif) = self.cif_imports.front() {
+            return cif.view(base);
+        }
         let Some(dialog) = &self.frames_import else {
             return no_modal(base);
         };

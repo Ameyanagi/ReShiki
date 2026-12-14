@@ -1,9 +1,8 @@
 //! Conformer search settings and the desktop and Python pipeline.
 
-use crate::Failure;
 pub use reshiki_optimize::conformers::Effort;
 pub use reshiki_qcdata::KCAL_PER_HARTREE;
-use reshiki_qcdata::{MAX_HESSIAN_ATOMS, XtbMethod};
+use reshiki_qcdata::XtbMethod;
 
 mod export;
 pub use export::{RankedConformer, export_name, ranked_trajectory, xyz, xyz_with_relative_energy};
@@ -31,10 +30,6 @@ pub const BASE_SEED: i32 = 0x52534b;
 
 /// Starts ETKDG may make; the engine's limit.
 pub const MAX_STARTS: u32 = 300;
-/// xTB re-ranking (and so the whole search) works up to this many atoms.
-pub const MAX_ATOMS: usize = MAX_HESSIAN_ATOMS;
-/// GFN2-xTB may minimize every start only up to this many atoms.
-pub const MAX_GFN2_START_ATOMS: usize = 120;
 /// Representatives xTB re-ranks at most.
 pub const MAX_REPRESENTATIVES: usize = 60;
 /// xTB jobs a search may run concurrently.
@@ -217,37 +212,6 @@ impl Config {
 
     pub fn reranks(&self) -> bool {
         self.sampler == Sampler::Etkdg && self.minimizer.xtb().is_none()
-    }
-
-    pub fn check_method_atoms(&self, method: XtbMethod, count: usize) -> Result<(), Failure> {
-        self.check_atoms(count)?;
-        if self.sampler == Sampler::Metadynamics
-            && method == XtbMethod::Gfn2Xtb
-            && count > MAX_GFN2_START_ATOMS
-        {
-            return Err(Failure::Other(format!(
-                "GFN2-xTB metadynamics supports up to {MAX_GFN2_START_ATOMS} atoms"
-            )));
-        }
-        Ok(())
-    }
-
-    pub fn check_atoms(&self, count: usize) -> Result<(), Failure> {
-        if count > MAX_ATOMS {
-            return Err(Failure::TooMany {
-                count,
-                limit: MAX_ATOMS,
-            });
-        }
-        if self.sampler == Sampler::Etkdg
-            && self.minimizer == Minimizer::Gfn2
-            && count > MAX_GFN2_START_ATOMS
-        {
-            return Err(Failure::Other(format!(
-                "GFN2-xTB minimizes every start up to {MAX_GFN2_START_ATOMS} atoms; choose GFN-FF or MMFF94s"
-            )));
-        }
-        Ok(())
     }
 
     /// The method line's search part, kept as the result's method name:

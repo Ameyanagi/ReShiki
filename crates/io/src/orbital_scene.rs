@@ -37,10 +37,8 @@ pub const ISO_RANGE: std::ops::RangeInclusive<f32> = 0.005..=0.2;
 const MAX_SHOWN: usize = 8;
 /// Meshes kept for orbitals no longer shown, so showing them again is instant.
 const KEPT: usize = 8;
-/// Atoms a scene draws: twice the desktop's xTB limit (500), so every xTB
-/// result fits. Imported geometries go to 10,000 atoms, but bonding is
-/// quadratic and a single-threaded browser build meshing that many would take
-/// minutes, so larger frames are refused.
+/// Bonding is quadratic and meshing a full scientific frame can take minutes
+/// in a single-threaded browser, so scenes have a separate rendering limit.
 const MAX_ATOMS: usize = 1000;
 /// Bonded neighbours one atom may have: a close-packed metal's 12. More means
 /// atoms piled on one another; bonding stops there.

@@ -41,6 +41,61 @@ fn turning_tile_keeps_paint_order_and_the_upload_budget() {
 }
 
 #[test]
+fn path_motion_only_merges_orbital_tiles_while_turning_the_picture() {
+    begin(&Document::default());
+    for turning in [true, false] {
+        coarse(turning, || {
+            assert_eq!(SAMPLES.get(), TURNING);
+            assert_eq!(ROTATING.get(), turning);
+        });
+        assert_eq!(SAMPLES.get(), OVERSAMPLE);
+        assert!(!ROTATING.get());
+    }
+    end();
+}
+
+#[test]
+fn turning_an_orbital_diagram_uses_the_coarse_tile_grid_until_release() {
+    use crate::canvas::{State, Tool, performance::placed_figures, tests::chain_canvas};
+
+    let doc = placed_figures();
+    let scene = scene::primitives(&doc);
+    let surface = scene
+        .iter()
+        .find(|p| matches!(p, Primitive::Surface { .. }))
+        .unwrap();
+    let run = std::slice::from_ref(surface);
+    let (lo, hi) = scene::bounds(run);
+    let picture = World::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+    let mut canvas = chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.camera.center = picture;
+    let bounds = Rectangle::with_size(Size::new(400., 300.));
+    let mut state = State::default();
+    let _ = canvas
+        .press_mo_picture(&mut state, picture, bounds.center())
+        .unwrap();
+    state.cursor = Some(bounds.center() + Vector::new(24., 0.));
+    let preview = canvas.model_preview_document(&state, bounds);
+    assert!(preview.models.iter().all(|model| !model.turning));
+
+    let mut prepared = PreparedRun::new(run);
+    for (drawing, samples) in [(&doc, OVERSAMPLE), (&preview, TURNING), (&doc, OVERSAMPLE)] {
+        begin(drawing);
+        let tiles = prepared.plan(canvas.camera, bounds, doc.canvas_theme);
+        assert!(!tiles.is_empty());
+        assert_eq!(
+            prepared.plan.as_ref().unwrap().0.scale,
+            (canvas.camera.zoom * samples).to_bits()
+        );
+        assert_eq!(ROTATING.get(), samples == TURNING);
+        end();
+        assert_eq!(SAMPLES.get(), OVERSAMPLE);
+        assert!(!ROTATING.get());
+    }
+}
+
+#[test]
 fn native_table_tiles_share_export_clips_wrapped_fonts_and_canvas_colors() {
     use reshiki::{
         canvas_theme::CanvasTheme,
@@ -965,4 +1020,109 @@ fn prepared_tile_plans_match_the_previous_scan_and_reuse_unchanged_inputs() {
         );
     }
     SAMPLES.set(OVERSAMPLE);
+}
+
+#[test]
+fn studio_pose_keeps_the_export_shading_in_every_display_style() {
+    use resvg::tiny_skia::{Pixmap, Transform};
+    for style in [
+        Style::BallStick,
+        Style::Stick,
+        Style::Wireframe,
+        Style::SpaceFilling,
+    ] {
+        let mut doc = model(style);
+        doc.models[0].labels = reshiki::models3d::Labels::None;
+        // Span multiple raster bands with translucent periodic copies.
+        if style == Style::BallStick {
+            let model = &mut doc.models[0];
+            model.cell = Some(reshiki::models3d::Cell {
+                vectors: [[4., 0., 0.], [0., 4., 0.], [0., 0., 4.]],
+                crossing: vec![],
+            });
+            model.hide_cell_outline = true;
+            model.repeat = [4, 4, 1];
+            model.rotation = [1., 0., 0., 0.];
+            for atom in &mut model.atoms {
+                atom.xyz = atom.xyz.map(|x| x + 2.);
+            }
+        }
+        let run = reshiki::models3d::primitives(&doc);
+        let (lo, hi) = scene::bounds(&run);
+        let scale = 560. / (hi.y - lo.y);
+        let width = ((hi.x - lo.x) * scale).ceil() as u32;
+        let height = ((hi.y - lo.y) * scale).ceil() as u32;
+        if style == Style::BallStick {
+            assert!(
+                height >= 512 && run.len() >= 64,
+                "{height}px, {} shapes",
+                run.len()
+            );
+            assert!(run.iter().any(|p| matches!(p, Primitive::Opacity { .. })));
+        }
+        let mut pose = Pixmap::new(width, height).unwrap();
+        let camera = Transform::from_row(scale, 0., 0., scale, -lo.x * scale, -lo.y * scale);
+        assert!(raster::paint(&mut pose, &run, camera), "{style:?}");
+        let reference = render_export(&scene::svg(&doc), (lo, hi), scale, width, height);
+        // SVG rounds path coordinates before antialiasing. Compare the
+        // average error across the ink, excluding the transparent background.
+        let mut ink = 0;
+        let mut error = 0;
+        for (&a, &b) in pose.data().iter().zip(reference.data()) {
+            if b != 0 || a != 0 {
+                ink += 1;
+                error += usize::from(a.abs_diff(b));
+            }
+        }
+        assert!(ink > 0 && error < 2 * ink, "{style:?}: {error} / {ink}");
+    }
+}
+
+#[test]
+fn studio_axis_halo_clears_the_rasterized_model() {
+    use reshiki::canvas_theme::CanvasTheme;
+    use resvg::tiny_skia::Pixmap;
+
+    let label = Primitive::Text {
+        position: World::new(15., 10.),
+        text: "a".into(),
+        size: 24.,
+        color: [0; 3],
+        style: Default::default(),
+    };
+    let run = vec![
+        Primitive::Wire {
+            from: World::new(0., 25.),
+            to: World::new(50., 25.),
+            width: 48.,
+            color: [200, 100, 50],
+            dash: 0.,
+        },
+        Primitive::Halo {
+            radius: 4.,
+            primitives: vec![label.clone()],
+        },
+        label,
+    ];
+    let lo = World::new(0., 0.);
+    let hi = World::new(50., 50.);
+    let render = |image: ModelImage| {
+        let mut pixels = Pixmap::new(100, 100).unwrap();
+        image
+            .paint_region(&mut pixels, lo, hi, 2., CanvasTheme::Light)
+            .unwrap();
+        pixels
+    };
+    let expected = render(ModelImage::new(run.clone(), lo, hi));
+    let studio = render(ModelImage::studio(run, lo, hi, 0, 0));
+    let holes = |image: &Pixmap| {
+        image
+            .pixels()
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| (10..90).contains(&(i / 100)) && p.alpha() == 0)
+            .count()
+    };
+    assert!(holes(&expected) > 100);
+    assert!(holes(&expected).abs_diff(holes(&studio)) < 10);
 }

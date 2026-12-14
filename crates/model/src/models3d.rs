@@ -35,7 +35,7 @@ use crate::{
 pub use crystal::{Adp, Cell, Crossing, Site};
 use ellipsoids::Ellipsoid;
 pub use ellipsoids::Probability;
-pub use polish::{Generated, Labels};
+pub use polish::{Generated, Labels, generated_fingerprint};
 pub(crate) use polish::{deserialize_models, fingerprint};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -329,6 +329,9 @@ pub struct Model3d {
     /// it is let go. A morph keeps full detail. Never saved.
     #[serde(skip)]
     pub turning: bool,
+    /// Hide only the 3D cell outline and axis labels, keeping periodic bonds and copies.
+    #[serde(skip)]
+    pub hide_cell_outline: bool,
     /// Other geometries of the same atoms drawn faint behind the model, such as
     /// the kept conformers of a conformer search: each holds one position per
     /// atom, in calculation frame order. Set only on the
@@ -641,8 +644,9 @@ fn element_color(doc: &Document, symbol: &str) -> [u8; 3] {
     }
 }
 
-/// Prototype colour and ball & stick radius (Å). Elements it lacks use its
-/// grey with radii in proportion to the others.
+/// Prototype colour and ball & stick radius (Å). Organic/main-group entries stay
+/// exact to the prototype; metals & materials elements use distinct CPK hues and
+/// ~0.43 × covalent radius (capped at 0.65 Å) so alkali/heavy metals read naturally.
 fn element(symbol: &str) -> ([u8; 3], f32) {
     match symbol {
         "H" => ([0xee, 0xf0, 0xf2], 0.23),
@@ -655,14 +659,40 @@ fn element(symbol: &str) -> ([u8; 3], f32) {
         "Br" => ([0x9b, 0x4a, 0x2c], 0.44),
         "P" => ([0xef, 0x8a, 0x2f], 0.40),
         "B" => (GREY, 0.30),
-        "Si" => (GREY, 0.40),
+        "Si" => ([0xc9, 0xa8, 0x7a], 0.44),
         "As" | "Se" => (GREY, 0.42),
-        "I" => (GREY, 0.48),
-        _ => (GREY, 0.35),
+        "I" => ([0x82, 0x38, 0x9e], 0.48),
+        // Alkali & alkaline earth metals
+        "Li" => ([0xb8, 0x74, 0xe8], 0.48),
+        "Na" => ([0x8f, 0x63, 0xd6], 0.56),
+        "K" => ([0x7c, 0x4b, 0xc7], 0.62),
+        "Rb" => ([0x6a, 0x3b, 0xb5], 0.64),
+        "Cs" => ([0x5a, 0x2e, 0xa6], 0.65),
+        "Mg" => ([0x68, 0xb8, 0x4a], 0.52),
+        "Ca" => ([0x4c, 0xb5, 0x5c], 0.58),
+        "Ba" => ([0x2e, 0xa0, 0x43], 0.64),
+        // Post-transition & transition metals
+        "Al" => ([0xa8, 0xb2, 0xbe], 0.50),
+        "Ti" => ([0x8b, 0x98, 0xa8], 0.54),
+        "Cr" => ([0x72, 0x8a, 0xb2], 0.52),
+        "Mn" => ([0x8c, 0x6b, 0xa8], 0.52),
+        "Fe" => ([0xc8, 0x64, 0x36], 0.52),
+        "Co" => ([0xd0, 0x72, 0x88], 0.50),
+        "Ni" => ([0x52, 0xa8, 0x68], 0.50),
+        "Cu" => ([0xc4, 0x76, 0x42], 0.52),
+        "Zn" => ([0x6f, 0x7d, 0xa2], 0.50),
+        "Ru" | "Rh" | "Ir" => ([0x4c, 0x7c, 0x94], 0.55),
+        "Pd" => ([0x32, 0x6c, 0x88], 0.56),
+        "Ag" => ([0xb8, 0xc2, 0xcc], 0.58),
+        "Sn" => ([0x66, 0x80, 0x8a], 0.56),
+        "Pt" => ([0x9c, 0xa4, 0xb4], 0.56),
+        "Au" => ([0xd9, 0xa7, 0x36], 0.58),
+        "Pb" => ([0x52, 0x58, 0x66], 0.60),
+        _ => (GREY, 0.45),
     }
 }
 
-/// Van der Waals radius (Å) for space-filling: the prototype's, then Bondi's.
+/// Van der Waals radius (Å) for space-filling: prototype values, Bondi (1964), and Alvarez (2013) for metals.
 fn van_der_waals(symbol: &str) -> f32 {
     match symbol {
         "H" => 1.10,
@@ -677,7 +707,33 @@ fn van_der_waals(symbol: &str) -> f32 {
         "Si" => 2.10,
         "Se" => 1.90,
         "I" => 1.98,
-        _ => 1.80,
+        "Li" => 2.12,
+        "Na" => 2.50,
+        "K" => 2.73,
+        "Rb" => 3.21,
+        "Cs" => 3.48,
+        "Mg" => 2.51,
+        "Ca" => 2.62,
+        "Ba" => 3.03,
+        "Al" => 2.25,
+        "Ti" => 2.46,
+        "Cr" => 2.45,
+        "Mn" => 2.45,
+        "Fe" => 2.44,
+        "Co" => 2.40,
+        "Ni" => 2.40,
+        "Cu" => 2.38,
+        "Zn" => 2.39,
+        "Ru" => 2.46,
+        "Rh" => 2.44,
+        "Pd" => 2.15,
+        "Ag" => 2.53,
+        "Sn" => 2.42,
+        "Ir" => 2.41,
+        "Pt" => 2.29,
+        "Au" => 2.32,
+        "Pb" => 2.60,
+        _ => 1.95,
     }
 }
 
@@ -704,8 +760,17 @@ impl Model3d {
         hydrogens: Vec<Hydrogen>,
         force_field: ForceField,
     ) -> Self {
+        let mut model = Self::unfitted(atoms, hydrogens, force_field);
+        model.freeze_generated(doc);
+        model.fit(doc);
+        model
+    }
+
+    /// Live geometry in document atom order for an editor supplying its own
+    /// camera and size. Skip drawing layout and the initial orientation search.
+    pub fn unfitted(atoms: Vec<Placed>, hydrogens: Vec<Hydrogen>, force_field: ForceField) -> Self {
         let linked_atoms = atoms.iter().map(|a| a.id).collect();
-        let mut model = Self {
+        Self {
             display: Display::TwoD,
             atoms,
             hydrogens,
@@ -748,11 +813,9 @@ impl Model3d {
             drawn: None,
             morph: None,
             turning: false,
+            hide_cell_outline: false,
             overlay: vec![],
-        };
-        model.freeze_generated(doc);
-        model.fit(doc);
-        model
+        }
     }
 
     /// This model of the atoms read from a crystal or XYZ file, in `cell`
@@ -1266,6 +1329,10 @@ struct View<'a> {
     orbital_snapshot: Option<(&'a surface::Snapshot, crate::canvas_theme::CanvasTheme)>,
 }
 
+fn camera_distance(reach: f32, perspective: f32) -> f32 {
+    reach * (1.2 + 9. * (1. - perspective))
+}
+
 fn wire_width(size: f32) -> f32 {
     (size / 190.).max(1.6)
 }
@@ -1405,7 +1472,7 @@ impl View<'_> {
             reach,
             origin,
             scale: 0.44 * model.size / reach,
-            camera: reach * (1.2 + 9. * (1. - model.perspective)),
+            camera: camera_distance(reach, model.perspective),
             perspective: model.perspective,
             wire: wire_width(model.size),
             orbital_meshes,
@@ -1543,6 +1610,113 @@ impl View<'_> {
             0.
         };
         self.reach * self.scale * spread + dot
+    }
+}
+
+/// Rotation-independent layout for interactive editors. The original atoms
+/// come first, followed by any display-only periodic copies. Distances are Å.
+pub struct InteractionGeometry {
+    pub bounds: (Point, Point),
+    pub center: [f32; 3],
+    pub reach: f32,
+    pub scale: f32,
+    pub sites: Vec<InteractionSite>,
+    bonds: Vec<(usize, usize)>,
+    copies: HashMap<(u64, [i32; 3]), usize>,
+    origin: Point,
+}
+
+pub struct InteractionSite {
+    symbol: String,
+    pub source: usize,
+    pub offset: [f32; 3],
+    pub radius: f32,
+    pub visible: bool,
+}
+
+/// Reuse the renderer's visibility, bond topology and framing during a drag.
+/// An editor only needs to supply the current coordinates and camera.
+pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<InteractionGeometry> {
+    let view = View::new(doc, model)?;
+    let mut sites: Vec<_> = view
+        .symbols
+        .iter()
+        .zip(&view.shown)
+        .enumerate()
+        .map(|(source, (symbol, &visible))| InteractionSite {
+            source,
+            offset: [0.; 3],
+            radius: view.style.atom_radius(symbol),
+            symbol: (*symbol).to_owned(),
+            visible,
+        })
+        .collect();
+    if let Some(cell) = &model.cell {
+        let index: HashMap<_, _> = model
+            .atoms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (a.id, i))
+            .collect();
+        for ((id, image), i) in &view.copies {
+            let site = sites.get_mut(*i)?;
+            site.source = *index.get(id)?;
+            site.offset = cell.at(image.map(|v| v as f32));
+        }
+    }
+    Some(InteractionGeometry {
+        bounds: view.bounds(),
+        center: view.center,
+        reach: view.reach,
+        scale: view.scale,
+        sites,
+        bonds: view.bonds,
+        copies: view.copies,
+        origin: view.origin,
+    })
+}
+
+impl InteractionGeometry {
+    /// Repaint a Studio model after a rigid turn or coordinate edit. Keep the
+    /// interaction frame fixed so moving one atom cannot move all the others.
+    /// The editor supplies explicit atoms and no orbital or thermal surfaces.
+    pub fn primitives(&self, doc: &Document, model: &Model3d) -> Option<Vec<Primitive>> {
+        let mut rotated = Vec::with_capacity(self.sites.len());
+        let mut symbols = Vec::with_capacity(self.sites.len());
+        for site in &self.sites {
+            let atom = model.atoms.get(site.source)?;
+            let xyz = zip3(atom.xyz, site.offset, |p, t| p + t);
+            rotated.push(rotate(model.rotation, sub(xyz, self.center)));
+            symbols.push(site.symbol.as_str());
+        }
+        let originals = model.atoms.len();
+        let view = View {
+            center: self.center,
+            symbols,
+            rotated,
+            shown: self.sites.iter().map(|s| s.visible).collect(),
+            originals,
+            solid: if model.copy_opacity < 1. {
+                originals
+            } else {
+                usize::MAX
+            },
+            copies: self.copies.clone(),
+            bonds: self.bonds.clone(),
+            style: model.style,
+            ellipsoids: vec![None; self.sites.len()],
+            reach: self.reach,
+            origin: self.origin,
+            scale: self.scale,
+            camera: camera_distance(self.reach, model.perspective),
+            perspective: model.perspective,
+            wire: wire_width(model.size),
+            orbital_meshes: None,
+            orbital_snapshot: None,
+        };
+        let mut out = vec![];
+        paint_model(doc, model, view, 1., &mut out)?;
+        Some(out)
     }
 }
 
@@ -1792,6 +1966,7 @@ fn placement_bounds(
 }
 
 /// The document version a drawing's models need: none without models,
+/// [`crate::document::CROSSING_BOND_ORDERS`] for double or triple bonds between cells,
 /// [`crate::document::ENCOUNTER_COMPLEXES`] for a 2→2 search's encounter
 /// complex, [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
 /// [`crate::document::CUBE_SURFACES`] for sampled cube fields,
@@ -1800,6 +1975,9 @@ fn placement_bounds(
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if crystal::needs_crossing_orders(models) {
+        return Some(crate::document::CROSSING_BOND_ORDERS);
+    }
     if models.iter().any(|model| model.encounter.is_some()) {
         return Some(crate::document::ENCOUNTER_COMPLEXES);
     }
@@ -2162,6 +2340,14 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             crate::document::CRYSTALS
         ));
     }
+    if doc.version < crate::document::CROSSING_BOND_ORDERS
+        && crystal::needs_crossing_orders(&doc.models)
+    {
+        return Err(format!(
+            "Double and triple bonds between cells need document version {} or later",
+            crate::document::CROSSING_BOND_ORDERS
+        ));
+    }
     if doc.version < crate::document::ORTEP && doc.models.iter().any(Model3d::needs_ortep) {
         return Err(format!(
             "Thermal ellipsoid settings need document version {} or later",
@@ -2371,6 +2557,11 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
 }
 
 fn same_geometry(a: &Model3d, b: &Model3d) -> bool {
+    // A new lattice can turn a drawing bond into a periodic crossing even
+    // when every Cartesian coordinate stays fixed.
+    if a.cell.as_ref().map(|c| c.vectors) != b.cell.as_ref().map(|c| c.vectors) {
+        return false;
+    }
     a.atoms
         .iter()
         .map(|a| a.xyz)
@@ -2577,16 +2768,18 @@ fn e_z_check(before: &Document, doc: &Document, model: &Model3d) -> EzCheck {
             multiplicity: 1,
             drawing_atoms: vec![],
         };
-        match crate::science::stereo_changes_strict(doc, &atoms, &frame) {
-            Ok(changes)
-                if changes.iter().any(|change| {
+        // A known mismatch invalidates the file model even if another
+        // double bond cannot be read.
+        match crate::science::compare_stereo(doc, &atoms, &frame, true) {
+            Ok(result)
+                if result.changes.iter().any(|change| {
                     matches!(change, crate::science::StereoChange::DoubleBond { .. })
                 }) =>
             {
                 return EzCheck::Changed;
             }
-            Ok(_) => {}
-            Err(_) => check = EzCheck::Unread,
+            Ok(result) if !result.unreadable_ez => {}
+            _ => check = EzCheck::Unread,
         }
     }
     check
@@ -4758,7 +4951,7 @@ fn model_cell_ink(
     let Some((cell, whole)) = model
         .cell
         .as_ref()
-        .filter(|_| !model.molecule_only)
+        .filter(|_| !model.molecule_only && !model.hide_cell_outline)
         .zip(model.whole_cell())
     else {
         return (vec![], vec![]);
@@ -5432,22 +5625,27 @@ fn ghosts(
     }
     for (a, b, source) in site_bonds(doc, model, sites) {
         let (a, b) = (a as u64 + 1, b as u64 + 1);
-        let mut bond = source
-            .cloned()
-            .unwrap_or_else(|| Bond::plain(a, b, 1, "plain"));
+        let mut bond = match source {
+            SiteBond::Drawing(bond) => bond.clone(),
+            SiteBond::Crossing(order) => Bond::plain(a, b, order, "plain"),
+        };
         (bond.a, bond.b) = (a, b);
         ghost.bonds.push(bond);
     }
     (!ghost.atoms.is_empty()).then_some((ghost, index))
 }
 
-/// Bonds within and between the shown cells, with their source drawing bond
-/// when present. Both renderers use the same copy topology.
+enum SiteBond<'a> {
+    Drawing(&'a Bond),
+    Crossing(u8),
+}
+
+/// Bonds within and between the shown cells. Both renderers use the same copy topology.
 fn site_bonds<'a>(
     doc: &'a Document,
     model: &Model3d,
     sites: &[(u64, [i32; 3])],
-) -> Vec<(usize, usize, Option<&'a Bond>)> {
+) -> Vec<(usize, usize, SiteBond<'a>)> {
     let index: HashMap<_, _> = sites
         .iter()
         .enumerate()
@@ -5461,13 +5659,13 @@ fn site_bonds<'a>(
     for c in cells {
         for bond in doc.bonds.iter().filter(|b| ids.contains(&b.a)) {
             if let (Some(&a), Some(&b)) = (index.get(&(bond.a, c)), index.get(&(bond.b, c))) {
-                out.push((a, b, Some(bond)));
+                out.push((a, b, SiteBond::Drawing(bond)));
             }
         }
         for x in model.cell.iter().flat_map(|cell| &cell.crossing) {
             let to = zip3(c, x.image.map(i32::from), |c, i| c + i);
             if let (Some(&a), Some(&b)) = (index.get(&(x.a, c)), index.get(&(x.b, to))) {
-                out.push((a, b, None));
+                out.push((a, b, SiteBond::Crossing(x.order)));
             }
         }
     }

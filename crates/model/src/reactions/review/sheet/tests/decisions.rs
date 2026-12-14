@@ -131,12 +131,12 @@ fn an_inferred_hydrogenation_falls_back_after_automatic_mapping() {
 #[test]
 fn an_oversize_barrier_reports_the_plan_error() {
     // refused_barrier_runs_the_energy_batch_from_calculate_and_rerun: the mapped
-    // 41-carbon fixture reports the planner's size limit on its endpoint energy.
+    // 227-carbon fixture reports the planner's size limit on its endpoint energy.
     let (mut doc, arrow) = ions(false);
     doc.atoms.clear();
     for role in [Role::Reactant, Role::Product] {
         let mut atoms = Vec::new();
-        for i in 0..41 {
+        for i in 0..227 {
             let id = doc.add_atom("C", Point::new(i as f32 * 24., 0.));
             doc.atom_mut(id).unwrap().map_num = i + 1;
             if let Some(&previous) = atoms.last() {
@@ -155,7 +155,7 @@ fn an_oversize_barrier_reports_the_plan_error() {
             .barrier_refusal()
             .unwrap()
             .reason()
-            .contains("up to 120 atoms")
+            .contains("up to 682 atoms")
     );
 }
 

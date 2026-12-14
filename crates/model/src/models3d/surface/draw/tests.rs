@@ -800,8 +800,29 @@ fn finishing_a_turn_restores_the_same_surface_primitives() {
         // Build the resting baseline directly, without populating LIVE.
         let (_, baseline) = prepare(&meshes, model, &view, look, &inputs);
         let baseline = surface_groups(baseline);
+        // A diagram turns multiple distinct orbital meshes at the same angle.
+        // Its first moving frame must not evict already finished pictures.
+        if total == 31 {
+            LIVE.take();
+            let panels: Vec<_> = (0..6).map(|_| Arc::new((*meshes).clone())).collect();
+            let mut panel = View::new(&doc, model).unwrap();
+            let mut picture = |model: &Model3d, mesh: &Meshes| {
+                panel.orbital_meshes = Some(mesh.clone());
+                panel.live_surface(&doc, model, &paint).unwrap().0
+            };
+            let finished: Vec<_> = panels.iter().map(|m| picture(model, m)).collect();
+            let mut moving = model.clone();
+            moving.turning = true;
+            for mesh in &panels {
+                assert!(picture(&moving, mesh).turning);
+            }
+            assert!(LIVE.with_borrow(|entries| entries.iter().all(|entry| !entry.key.turning)));
+            for (mesh, previous) in panels.iter().zip(finished) {
+                assert!(Rc::ptr_eq(&picture(model, mesh), &previous));
+            }
+        }
         LIVE.take();
-        LAST_TURN.set(None);
+        LAST_TURN.take();
         doc.models[0].turning = true;
         let (_, preview) = render(&doc);
         assert!(surface_groups(preview) != baseline, "{total} atoms");

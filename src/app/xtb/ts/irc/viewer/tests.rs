@@ -913,6 +913,38 @@ async fn a_click_on_another_tabs_box_is_not_a_double_click() {
     assert_eq!(click(2), 1, "a second click on B is a double-click");
 }
 
+#[test]
+fn turning_past_the_viewer_edge_keeps_the_drag_and_retires_the_old_tiles() {
+    use iced::widget::canvas::Program;
+    let (app, _) = super::super::super::tests::irc_profile::finished();
+    let viewer = app.xtb_irc_viewer().unwrap();
+    let bounds = Rectangle::new(Point::new(50., 80.), iced::Size::new(240., 200.));
+    let mut pointer = Pointer::default();
+    let mut send = |event, at| {
+        viewer.update(
+            &mut pointer,
+            &iced::Event::Mouse(event),
+            bounds,
+            mouse::Cursor::Available(at),
+        )
+    };
+    let outside = Point::new(305., 180.);
+    send(
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+        bounds.center(),
+    )
+    .unwrap();
+    send(mouse::Event::CursorMoved { position: outside }, outside).unwrap();
+    assert_eq!(pointer.last, Some(Point::new(255., 100.)));
+
+    let theme = reshiki::canvas_theme::CanvasTheme::Light;
+    let image = viewer.image(240., 200., false, theme);
+    assert!(image.rasterize(theme));
+    assert!(crate::canvas::model_images_of(image.owner()) > 0);
+    let _ = viewer.image(240., 200., true, theme);
+    assert_eq!(crate::canvas::model_images_of(image.owner()), 0);
+}
+
 /// A box dragged round while its path plays draws at the turning
 /// resolution; released, the same phase in the same view is sharp again.
 #[test]
@@ -1044,6 +1076,37 @@ fn the_box_keeps_each_phase_image_for_its_view() {
     assert!(
         first.iter().zip(&turned).all(|(a, b)| !a.same(b)),
         "a turned box draws every phase again"
+    );
+}
+
+#[tokio::test]
+async fn large_vibration_frames_fit_the_synchronous_tile_upload_budget() {
+    use iced::widget::canvas::Program;
+    let app = crate::app::xtb::vibrations::tests::opened();
+    let viewer = app
+        .xtb_vibration_viewer(0, "Mode 1".into(), Some(0.4), true)
+        .unwrap();
+    let renderer = <iced::Renderer as iced::advanced::renderer::Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let owner = viewer
+        .image(480., 360., false, reshiki::canvas_theme::CanvasTheme::Light)
+        .owner();
+    let _ = viewer.draw(
+        &Pointer::default(),
+        &renderer,
+        &iced::Theme::Light,
+        Rectangle::with_size(iced::Size::new(480., 360.)),
+        mouse::Cursor::Unavailable,
+    );
+    assert_eq!(
+        crate::canvas::model_images_of(owner),
+        4,
+        "960 × 720 needs four 512px tiles"
     );
 }
 

@@ -392,6 +392,32 @@ fn plain_xyz_is_a_molecule_without_a_cell() {
 }
 
 #[test]
+fn plain_xyz_keeps_deuterium_distinct_from_natural_hydrogen() {
+    let (doc, _) = open("xyz", &WATER.replacen("\nH", "\nD", 1));
+    assert_eq!(count(&doc, "H"), 2);
+    assert_eq!(doc.atoms[1].isotope, 2);
+    assert_eq!(doc.atoms[2].isotope, 0);
+    assert_eq!(doc.bonds.len(), 2);
+    assert!(model(&doc).cell.is_none());
+}
+
+#[test]
+fn extended_xyz_keeps_isotopes_and_infers_bonds_by_element() {
+    let text = "4\nLattice=\"10 0 0 0 10 0 0 0 10\" Properties=pos:R:3:species:S:1\n\
+                5 5 5 13C\n6.2 5 5 O\n4.4 5.9 5 T\n4.4 4.1 5 H\n";
+    let (doc, _) = open("xyz", text);
+    assert!(model(&doc).cell.is_some());
+    let species: Vec<_> = doc
+        .atoms
+        .iter()
+        .map(|a| (a.element.as_str(), a.isotope))
+        .collect();
+    assert_eq!(species, [("C", 13), ("O", 0), ("H", 3), ("H", 0)]);
+    assert_eq!(doc.bonds.len(), 3);
+    assert_eq!(doc.bonds.iter().filter(|b| b.order == 2).count(), 1);
+}
+
+#[test]
 fn xyz_shows_first_frame_and_warns_about_the_frame_count() {
     // Append an altered copy of the existing water fixture.
     let text = format!("{WATER}{}", WATER.replace("0.1173", "0.2000"));
@@ -526,6 +552,50 @@ fn symmetry_operators_parse_in_their_usual_spellings() {
 }
 
 const CELL: &str = "data_t\n_cell_length_a 4\n_cell_length_b 4\n_cell_length_c 4\n_cell_angle_alpha 90\n_cell_angle_beta 90\n_cell_angle_gamma 90\n";
+
+#[test]
+fn cif_blocks_select_structures_without_losing_source_lines() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<CifBlock>();
+    let sites = "loop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n";
+    let text = format!("{NACL}\n{CELL}{sites}N1 ? 0 0 1\n{CO2}\n");
+    let blocks = cif_blocks(&text).unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0].name, "NaCl");
+    assert_eq!(blocks[0].formula.as_deref(), Some("Cl Na"));
+    assert_eq!(blocks[0].space_group.as_deref(), Some("F m -3 m"));
+    let (doc, warnings) = open("cif", &text);
+    assert_eq!(doc.atoms.len(), blocks[0].read().unwrap().0.atoms.len());
+    assert!(warnings.iter().any(|w| w.contains("first of 3 structures")));
+    let line = text.lines().position(|l| l.starts_with("N1 ?")).unwrap() + 1;
+    assert_eq!(
+        blocks[1].read().unwrap_err().to_string(),
+        format!("Line {line}: Atom 'N1' has no fractional coordinates")
+    );
+    let last = blocks[2].clone();
+    drop(blocks);
+    assert_eq!(last.space_group.as_deref(), Some("P a -3"));
+    assert_eq!(last.formula, None);
+    let (doc, warnings, group) = last.read().unwrap();
+    assert_eq!(group, Some("P a -3"));
+    assert_eq!(doc.atoms.len(), 12);
+    assert!(!warnings.iter().any(|w| w.contains("first of")));
+}
+
+#[test]
+fn cif_block_metadata_counts_partial_sites_before_expansion() {
+    let text = format!(
+        "{CELL}_note\n;\ndata_ignored\n;\n{CELL}_chemical_formula_sum '  H2 O  '\n\
+        loop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_occupancy\n\
+        H1 0 0 0 0.6(2)\nH2 0.2 0 0 0.4\nO1 0.5 0.5 0.5 1\nH3 0 0 0 0\nH4 0 0 0 ?\n"
+    );
+    let blocks = cif_blocks(&text).unwrap();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].partial_sites, 2);
+    assert_eq!(blocks[0].formula.as_deref(), Some("H2 O"));
+    assert!(cif_blocks(&format!("{text}loop_\n_a\n_b\n1\n")).is_err());
+    assert!(cif_blocks(CELL).is_err());
+}
 
 #[test]
 fn disorder_keeps_the_lowest_group_without_known_occupancy() {
@@ -969,6 +1039,29 @@ fn extended_xyz_follows_its_periodic_flags() {
     assert_eq!(doc.atoms.len(), 1);
     let error = read("xyz", &text("T T F")).unwrap_err().to_string();
     assert!(error.contains("pbc"), "{error}");
+}
+
+#[test]
+fn extended_xyz_validates_explicit_periodicity_in_single_and_later_frames() {
+    let frame = |comment: &str| format!("1\n{comment}\nAr 0 0 0\n");
+    let molecule = frame("pbc=\"F F F\" Lattice=\"0 0 0 0 0 0 0 0 0\"");
+    assert!(model(&open("xyz", &molecule).0).cell.is_none());
+    for comment in [
+        "pbc=\"F unknown F\"",
+        "pbc=\"F F F",
+        "pbc=\"T T T\"",
+        "pbc=\"F F F\" Lattice=\"0 0 0\"",
+        "pbc=\"F F F\" Lattice=\"0 0 0 0 NaN 0 0 0 0\"",
+        "pbc=\"F F F\" Lattice=\"0 0 0 0 0(bad 0 0 0 0\"",
+    ] {
+        let invalid = frame(comment);
+        assert!(read("xyz", &invalid).is_err(), "{comment}");
+        let trajectory = format!("{molecule}{invalid}");
+        assert!(read_xyz_trajectory(&trajectory).is_err(), "{comment}");
+    }
+    let periodic = frame("pbc=\"T T T\" Lattice=\"5 0 0 0 5 0 0 0 5\"");
+    let trajectory = format!("{molecule}{periodic}");
+    assert!(read_xyz_trajectory(&trajectory).is_err());
 }
 
 #[test]
@@ -1534,6 +1627,7 @@ fn bond_orders_do_not_depend_on_atom_order() {
     // outer ten-carbon ring alternates, the shared bond stays single.
     let atom = |element: &str| Atom {
         element: element.into(),
+        isotope: 0,
         charge: 0,
         label: String::new(),
         xyz: [0.; 3],
@@ -1775,4 +1869,64 @@ fn aspirin_opens_on_a_view_whose_atom_labels_keep_apart() {
     assert_eq!(model(&doc).notes, warnings);
     let reopened = Document::from_json(&doc.file_json().unwrap()).unwrap();
     assert_eq!(model(&reopened).notes, warnings);
+}
+
+#[test]
+fn xyz_trajectory_refuses_extra_frames_instead_of_truncating() {
+    use reshiki_qcdata::MAX_FRAMES;
+    let frame = "1\n\nHe 0 0 0\n";
+    let mut text = frame.repeat(MAX_FRAMES);
+    let path = read_xyz_trajectory(&text).unwrap().unwrap();
+    assert_eq!(path.frames.len(), MAX_FRAMES);
+    text.push_str(frame);
+    let err = read_xyz_trajectory(&text).err().unwrap().to_string();
+    assert!(
+        err.contains(&format!("at most {MAX_FRAMES} frames")),
+        "{err}"
+    );
+}
+
+#[test]
+fn large_xyz_frames_and_trajectories_can_bypass_drawing_construction() {
+    let count = reshiki_qcdata::MAX_FRAME_ATOMS;
+    let large = format!("{count}\n\n{}", "He 0 0 0\n".repeat(count));
+    for steps in [1, 2] {
+        let path = read_xyz_trajectory(&large.repeat(steps)).unwrap().unwrap();
+        assert_eq!(path.nuclei.len(), count);
+        assert_eq!(path.frames.len(), steps);
+    }
+    assert!(read_xyz_trajectory(&format!("{}\n\n", count + 1)).is_err());
+}
+
+#[test]
+fn xyz_trajectory_limits_the_total_number_of_atom_rows() {
+    use reshiki_qcdata::MAX_TRAJECTORY_ATOMS;
+    let frame = format!("{MAX_ATOMS}\n\n{}", "1 0 0 0\n".repeat(MAX_ATOMS));
+    let text = frame.repeat(MAX_TRAJECTORY_ATOMS / MAX_ATOMS + 1);
+    let err = read_xyz_trajectory(&text).err().unwrap().to_string();
+    assert!(
+        err.contains(&format!("at most {MAX_TRAJECTORY_ATOMS} atom rows")),
+        "{err}"
+    );
+}
+
+#[test]
+fn trajectory_resolves_reordered_extxyz_columns_and_changing_cells() {
+    let frames = "1\nLattice=\"4 0 0 0 4 0 0 0 5\" Properties=pos:R:3:Z:I:1:forces:R:3 energy=-10\n1 2 3 6 4 5 6\n\
+                  1\nLattice=\"4 0 0 0 4 0 0 0 6\" Properties=force:R:3:species:S:1:pos:R:3 energy=-11\n7 8 9 C 1 2 4\n";
+    let path = read_xyz_trajectory(frames).unwrap().unwrap();
+    assert_eq!(path.nuclei, [(6, 0)]);
+    assert_eq!(path.frames.len(), 2);
+    for (i, step) in path.frames.iter().enumerate() {
+        let shift = i as f64;
+        assert_eq!(step.positions, [[1., 2., 3. + shift]]);
+        assert_eq!(step.energy, Some(-10. - shift));
+        assert_eq!(step.lattice.unwrap()[2], [0., 0., 5. + shift]);
+        assert_eq!(step.forces, [[4., 5., 6.].map(|x| x + 3. * shift)]);
+    }
+    assert!(read_xyz_trajectory(&frames.replace("energy=-11", "energy=NaN")).is_err());
+    assert!(read_xyz_trajectory(&frames.replace("7 8 9 C", "7 8 9 Carbon")).is_err());
+    assert!(read_xyz_trajectory(&frames.replace("7 8 9 C", "7 8 9 13C")).is_err());
+    assert!(read_xyz_trajectory(&frames.replace("energy=-11", "pbc=\"F F F\"")).is_err());
+    assert!(read_xyz_trajectory(WATER).unwrap().is_none());
 }

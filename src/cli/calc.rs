@@ -12,12 +12,13 @@ pub(super) fn xyz(input: impl std::io::BufRead) -> Result<Geometry, String> {
     let mut lines = input
         .lines()
         .map(|line| line.map_err(|error| format!("cannot read XYZ: {error}")));
+    let max = reshiki_xtb_worker::protocol::MAX_ATOMS;
     let count = lines
         .next()
         .transpose()?
         .and_then(|line| line.trim().parse::<usize>().ok())
-        .filter(|count| (1..=reshiki_xtb_worker::protocol::MAX_ATOMS).contains(count))
-        .ok_or("the first XYZ line must be an atom count from 1 to 500")?;
+        .filter(|count| (1..=max).contains(count))
+        .ok_or_else(|| format!("the first XYZ line must be an atom count from 1 to {max}"))?;
     lines
         .next()
         .transpose()?
@@ -359,6 +360,7 @@ pub(super) fn compute(
                 } else {
                     OrbitalOutput::None
                 },
+                cell_ang: None,
             },
             &cancel,
         )
@@ -398,6 +400,20 @@ mod tests {
     fn reads_element_symbols_without_ascii_case_sensitivity() {
         let geometry = xyz(b"3\ncase variants\nh 0 0 0\nCL 1 0 0\ncl 2 0 0\n".as_slice()).unwrap();
         assert_eq!(geometry.numbers, [1, 17, 17]);
+    }
+
+    #[test]
+    fn accepts_large_xyz_frames_and_checks_the_header_before_allocating() {
+        let count = reshiki_xtb_worker::protocol::MAX_ATOMS;
+        let text = format!("{count}\n\n{}", "He 0 0 0\n".repeat(count));
+        assert_eq!(xyz(text.as_bytes()).unwrap().numbers.len(), count);
+        let oversized = format!("{}\n", count + 1);
+        assert!(
+            xyz(oversized.as_bytes())
+                .err()
+                .unwrap()
+                .contains(&format!("1 to {count}"))
+        );
     }
 
     #[test]

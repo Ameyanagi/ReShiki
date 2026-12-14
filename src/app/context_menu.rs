@@ -106,6 +106,8 @@ pub(super) struct State {
     pub page: Page,
     /// Raw hit IDs; `None` denotes a menu opened from the context toolbar.
     pub hit: Option<Vec<u64>>,
+    /// Source atom of the clicked frame, independent of group selection.
+    pub model_hit: Option<u64>,
     /// The exact secondary-click position on the drawing, before group expansion.
     pub at: Option<reshiki::document::Point>,
     children: Vec<Child>,
@@ -125,6 +127,7 @@ impl State {
             position,
             page,
             hit: None,
+            model_hit: None,
             at: None,
             children: vec![],
             focused: None,
@@ -254,6 +257,15 @@ impl App {
         shortcut(action)
     }
 
+    fn edit_in_3d_entry(&self, frame: Option<u64>) -> Entry {
+        use super::studio3d::Action::{OpenLinkedFromSelection, OpenLinkedModel};
+        Entry::command(
+            "Edit in 3D",
+            Message::Studio3d(frame.map_or(OpenLinkedFromSelection, OpenLinkedModel)),
+            self.can_open_model_in_studio(),
+        )
+    }
+
     fn context_entries(&self, page: Page) -> Vec<Entry> {
         use Entry::{Hint, Separator};
         let command = Entry::command;
@@ -273,9 +285,9 @@ impl App {
         let tilt = crate::canvas::tilt::available(&self.tab.doc, &self.tab.selected);
         let multiple = self.alignment_count() >= 2;
         match page {
-            Page::Main if self.selected_model_view().is_some() => {
+            Page::Main if let Some(atom) = self.selected_model_view() => {
                 let mut entries = vec![
-                    Hint("3D view"),
+                    self.edit_in_3d_entry(Some(atom)),
                     command(
                         "Rotate 180°",
                         Message::Transform(Transform::Rotate(180.)),
@@ -321,7 +333,13 @@ impl App {
                 command("Fit drawing", Message::Fit, true),
             ])
             .collect(),
-            Page::Main => self.main_entries(atoms, bonds, tilt),
+            Page::Main => {
+                let mut entries = self.main_entries(atoms, bonds, tilt);
+                if let Some(atom) = self.context_menu.as_ref().and_then(|menu| menu.model_hit) {
+                    entries.insert(0, self.edit_in_3d_entry(Some(atom)));
+                }
+                entries
+            }
             Page::CopyAs => self.copy_as_entries(),
             Page::CopyImageOn => self.copy_image_on_entries(),
             Page::Tilt => vec![
@@ -929,6 +947,21 @@ impl App {
         }
         if self.selected_model().is_some() {
             entries.push(submenu("Show as", Page::Model));
+            // A clicked 3D frame already has its own command. The molecule
+            // lookup ignores non-atoms, so exclude mixed selections here.
+            if self
+                .context_menu
+                .as_ref()
+                .is_none_or(|menu| menu.model_hit.is_none())
+                && self.tab.selected.iter().all(|id| {
+                    self.tab
+                        .doc
+                        .atom(*id)
+                        .is_some_and(|atom| atom.purpose.is_chemical() && atom.element != "*")
+                })
+            {
+                entries.push(self.edit_in_3d_entry(None));
+            }
         }
         // Builds that cannot calculate hide it, as they hide Run.
         if super::xtb::available() {

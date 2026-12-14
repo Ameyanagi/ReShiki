@@ -483,6 +483,7 @@ impl Session {
             hessian_method,
             vibrations,
             thermo: thermo_result,
+            stress_gpa: None,
             arrays,
             hessian,
             dipole_derivatives,

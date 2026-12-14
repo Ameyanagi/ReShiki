@@ -82,6 +82,7 @@ pub(super) enum Work {
         document: Box<Document>,
         source: Option<PathBuf>,
         retire_candidate: Option<Source>,
+        studio3d_json: Option<String>,
     },
     Clear,
 }
@@ -94,10 +95,16 @@ pub(super) async fn execute(path: PathBuf, work: Work) -> Result<Replacement, St
                 document,
                 source,
                 retire_candidate,
+                studio3d_json,
             } => {
                 // Keep the original recovery candidate until its replacement
                 // is durably written. A failed save must never lose it.
-                recovery.save_replacing(&document, source, retire_candidate.as_ref())
+                recovery.save_replacing_with_studio3d(
+                    &document,
+                    source,
+                    retire_candidate.as_ref(),
+                    studio3d_json.as_deref(),
+                )
             }
             Work::Clear => recovery.clear().map(|()| Replacement::default()),
         }
@@ -327,6 +334,11 @@ impl App {
             if !self.dirty() || self.tab.autosaved_revision == Some(self.tab.revision) {
                 return None;
             }
+            let (source, studio3d_json) = if let Some(studio) = &self.tab.studio3d {
+                (studio.saved_path().cloned(), studio.to_recovery_json())
+            } else {
+                (self.tab.path.clone(), None)
+            };
             Work::Save {
                 document: Box::new(
                     self.tab
@@ -334,8 +346,9 @@ impl App {
                         .orbitals
                         .save_snapshot(self.recovery_document()),
                 ),
-                source: self.tab.path.clone(),
+                source,
                 retire_candidate: self.tab.autosave.retire_candidate.clone(),
+                studio3d_json,
             }
         } else {
             return None;
@@ -423,6 +436,15 @@ impl App {
     /// unchanged empty Untitled drawing.
     pub(super) fn restore_candidate(&mut self, candidate: Candidate) {
         let original = candidate.source();
+        if let Some(json) = candidate.snapshot.studio3d_json.as_deref()
+            && self.restore_studio3d_candidate(
+                json,
+                candidate.snapshot.source.as_deref(),
+                original.clone(),
+            )
+        {
+            return;
+        }
         self.target_tab();
         let before = self.tab.doc.clone();
         self.tab.doc = candidate.snapshot.document;

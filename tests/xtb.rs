@@ -119,6 +119,69 @@ fn compute(positions: Option<Vec<[f64; 3]>>, gradient: bool) -> Compute {
 
 #[cfg(feature = "xtb")]
 #[test]
+fn studio_gradients_match_each_accepted_geometry_without_model_weights() {
+    use reshiki_xtb_jobs::run::{Job, run_with_step_gradients};
+    let mut water = molecule("water");
+    water.method = Method::Gfnff;
+    water.positions[1][1] += 0.15;
+    let job = Job {
+        optimize: true,
+        frequencies: true,
+        masses: None,
+        isotope_labels: vec![],
+        numbers: water.numbers.clone(),
+        positions: water.positions.clone(),
+        charge: 0,
+        uhf: 0,
+        method: water.method,
+        conventions: water.conventions,
+        scf: Default::default(),
+        solvent: None,
+        threads: 1,
+        fixed: vec![],
+        tight: false,
+        topology: None,
+        mlip: None,
+        max_steps: Some(50),
+        properties: None,
+        thermo: Default::default(),
+    };
+    let cancel = Cancel::default();
+    let (mut session, _) = Session::start(executable(), limits(), &cancel).unwrap();
+    session.open(&water, &cancel).unwrap();
+    let (report, gradients) = run_with_step_gradients(executable(), job, &cancel, |_| {}).unwrap();
+    assert!(report.converged);
+    assert!(gradients.len() > 2);
+    assert_eq!(gradients.len(), report.energies.len());
+    assert_eq!(report.path.len(), 9 * gradients.len());
+    assert_eq!(
+        &gradients.last().unwrap().gradient,
+        report.computed.gradient.as_ref().unwrap()
+    );
+
+    for (step, xyz) in gradients.iter().zip(report.path.as_chunks::<9>().0) {
+        assert_eq!(step.gradient.len(), 3);
+        assert!(step.max_projected_gradient.is_finite());
+        let request = compute(Some(xyz.as_chunks::<3>().0.to_vec()), true);
+        let reference = session
+            .compute(&request, &cancel)
+            .unwrap()
+            .gradient
+            .unwrap();
+        for (got, expected) in step
+            .gradient
+            .iter()
+            .flatten()
+            .zip(reference.iter().flatten())
+        {
+            assert!((got - expected).abs() < 1e-9, "{got} vs {expected}");
+        }
+    }
+    session.close(&cancel).unwrap();
+}
+
+#[cfg(feature = "xtb")]
+#[test]
 fn neb_retries_the_image_whose_first_scf_fails() {
     use reshiki::xtb_pool::{ScfTrace, Worker};
     use reshiki_optimize::ts::{self, Event, Search, TsError, TsOptions};
@@ -1711,6 +1774,7 @@ mod protocol_v2 {
             energy: -5.125,
             energy_terms: Default::default(),
             gradient: None,
+            stress_gpa: None,
             extra_charges: Vec::new(),
             charges: Some(AtomicCharges {
                 scheme: if gfnff {
@@ -2154,12 +2218,13 @@ mod protocol_v2 {
     #[test]
     fn hessian_atom_limit_leaves_the_next_response_for_energy() {
         let dir = tempfile::tempdir().expect("fake worker folder");
+        let count = protocol::MAX_HESSIAN_ATOMS + 1;
         let open = Open {
-            numbers: vec![2; 201],
-            positions: (0..201).map(|i| [f64::from(i) * 3.0, 0.0, 0.0]).collect(),
+            numbers: vec![2; count],
+            positions: (0..count).map(|i| [i as f64 * 3.0, 0.0, 0.0]).collect(),
             ..molecule("water")
         };
-        let opened = fake_opened(&open, Some(201));
+        let opened = fake_opened(&open, Some(count as u32));
         let energy = energy_result(&open, &opened);
         let response = ok_frame(3, &energy);
         let mut session = open_scripted_worker(dir.path(), &open, &opened, &response);
@@ -2168,12 +2233,12 @@ mod protocol_v2 {
             hessian: Some(HessianRequest::default()),
             ..compute(None, false)
         };
-        let result = timely_compute(&mut session, &request, "201-atom Hessian", PROMPT);
+        let result = timely_compute(&mut session, &request, "oversized Hessian", PROMPT);
         assert!(matches!(result, Err(Error::Limit(_))), "{result:?}");
         let result = timely_compute(
             &mut session,
             &compute(None, false),
-            "201-atom energy",
+            "energy without Hessian",
             PROMPT,
         )
         .expect("Hessian rejection left the energy reply unread");

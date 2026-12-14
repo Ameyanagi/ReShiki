@@ -1,0 +1,1966 @@
+//! Camera, scene cache and pointer interaction for the Studio 3D viewport.
+//!
+//! Default ergonomics:
+//! - Arrow (`Select`): Left-drag orbits 3D view, Left-click selects atom(s)
+//! - `BoxSelect` (`S`/`V`) & `Lasso` (`L`): Square marquee or freehand EvenOdd lasso
+//! - Middle-drag (scroll wheel click): Pans the 3D view from any tool
+//! - Right-click: Opens native ReShiki context menu at cursor (never mutates atoms)
+mod draw;
+
+use super::icons::StudioIcon;
+use super::structure::{
+    Atom3, ElementGeometry, FragmentKind, FragmentPlan, Lattice, RenderSceneOptions, Structure,
+    add3, cross3, dot3, len3, scale3, sub3,
+};
+use iced::mouse;
+use iced::time::Instant;
+use iced::widget::canvas::{self, Action as CanvasAction, Geometry};
+use iced::{Point, Rectangle, Renderer, Size, Theme};
+use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
+use reshiki::models3d;
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    BoxSelect,
+    Lasso,
+    Atom,
+    AddValence,
+    Bond,
+    Fragment,
+    Move,
+    Measure,
+    Erase,
+}
+
+impl Tool {
+    pub(super) const ALL: [Self; 10] = [
+        Self::Select,
+        Self::BoxSelect,
+        Self::Lasso,
+        Self::Atom,
+        Self::AddValence,
+        Self::Bond,
+        Self::Fragment,
+        Self::Move,
+        Self::Measure,
+        Self::Erase,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Select => "Rotate / Select",
+            Self::BoxSelect => "Box select",
+            Self::Lasso => "Lasso select",
+            Self::Atom => "Element fragment",
+            Self::AddValence => "Add valence (+H)",
+            Self::Bond => "Bond",
+            Self::Fragment => "Functional group",
+            Self::Move => "Move",
+            Self::Measure => "Measure & modify",
+            Self::Erase => "Erase",
+        }
+    }
+
+    pub(super) fn icon(self) -> StudioIcon {
+        match self {
+            Self::Select => StudioIcon::Arrow,
+            Self::BoxSelect => StudioIcon::BoxSelect,
+            Self::Lasso => StudioIcon::Lasso,
+            Self::Atom => StudioIcon::Atom,
+            Self::AddValence => StudioIcon::AddValence,
+            Self::Bond => StudioIcon::Bond,
+            Self::Fragment => StudioIcon::Fragment,
+            Self::Move => StudioIcon::Move,
+            Self::Measure => StudioIcon::Measure,
+            Self::Erase => StudioIcon::Erase,
+        }
+    }
+
+    pub(super) fn hint(self) -> &'static str {
+        match self {
+            Self::Select => {
+                "Drag: rotate 3D · Click atom: select · Middle-drag: move · Right-click: menu"
+            }
+            Self::BoxSelect => {
+                "Drag: box select (Shift adds) · Middle-drag: move · Right-click: menu"
+            }
+            Self::Lasso => {
+                "Drag: freehand lasso select (Shift adds) · Middle-drag: move · Right-click: menu"
+            }
+            Self::Atom => {
+                "Click H to substitute · Click atom to attach · Alt+click to replace · Alt+scroll for depth"
+            }
+            Self::AddValence => {
+                "Click any atom to add one valence H along its optimal open VSEPR direction"
+            }
+            Self::Bond => "Click two atoms to create or cycle bond order (1 → 2 → 3)",
+            Self::Fragment => {
+                "Click atom to attach · Alt for free placement · Alt+scroll for depth · Drag to rotate"
+            }
+            Self::Move => "Drag an atom (or selection) to reposition in the view plane",
+            Self::Measure => "Click 2–4 atoms to measure & edit bond length, angle, or dihedral",
+            Self::Erase => "Click an atom to delete it",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderStyle {
+    BallAndStick,
+    Stick,
+    SpaceFilling,
+    Wireframe,
+}
+
+impl RenderStyle {
+    pub(super) const ALL: [Self; 4] = [
+        Self::BallAndStick,
+        Self::Stick,
+        Self::SpaceFilling,
+        Self::Wireframe,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::BallAndStick => "Ball & stick",
+            Self::Stick => "Stick",
+            Self::SpaceFilling => "Space-fill",
+            Self::Wireframe => "Wire",
+        }
+    }
+
+    pub(super) fn to_model3d_style(self) -> models3d::Style {
+        match self {
+            Self::BallAndStick => models3d::Style::BallStick,
+            Self::Stick => models3d::Style::Stick,
+            Self::SpaceFilling => models3d::Style::SpaceFilling,
+            Self::Wireframe => models3d::Style::Wireframe,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelMode {
+    None,
+    Heteroatoms,
+    Elements,
+    Indices,
+}
+
+impl LabelMode {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::None => "Off",
+            Self::Heteroatoms => "Hetero",
+            Self::Elements => "All",
+            Self::Indices => "#Idx",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Camera3d {
+    /// Unit quaternion `[w, x, y, z]`.
+    pub rotation: [f32; 4],
+    /// Relative zoom multiplier (`1.0` fits cleanly inside the viewport).
+    pub zoom: f32,
+    /// Pan offset in screen pixels.
+    pub pan: [f32; 2],
+    /// Perspective strength (`0.0` orthographic .. `0.45` perspective).
+    pub perspective: f32,
+}
+
+impl Default for Camera3d {
+    fn default() -> Self {
+        let mut q = [1.0, 0.0, 0.0, 0.0];
+        q = models3d::turn(q, -38.0, 24.0, false);
+        Self {
+            rotation: normalize_quat(q),
+            zoom: 1.0,
+            pan: [0.0, 0.0],
+            perspective: 0.14,
+        }
+    }
+}
+
+impl Camera3d {
+    /// Choose the best default camera orientation & projection for a molecule, bulk crystal, or slab.
+    pub(super) fn for_structure(structure: &Structure) -> Self {
+        if structure.is_slab() {
+            Self::slab_default()
+        } else if structure.cell.is_some() {
+            Self {
+                perspective: 0.0,
+                ..Self::default()
+            }
+        } else {
+            Self::default()
+        }
+    }
+
+    /// Oblique crystallographic slab view (~16° above side elevation) framing the terrace layers
+    /// and upright adsorbate generously without wasting space on empty vacuum.
+    pub(super) fn slab_default() -> Self {
+        let yaw = (12.0_f32).to_radians() * 0.5;
+        let qz = [yaw.cos(), 0.0, 0.0, yaw.sin()];
+        let pitch = (-74.0_f32).to_radians() * 0.5;
+        let qx = [pitch.cos(), pitch.sin(), 0.0, 0.0];
+        Self {
+            rotation: normalize_quat(quat_mul(qx, qz)),
+            zoom: 1.24,
+            pan: [0.0, 6.0],
+            perspective: 0.0,
+        }
+    }
+
+    pub(super) fn is_ortho(&self) -> bool {
+        self.perspective < 0.01
+    }
+
+    /// Reset zoom and pan so the structure fits cleanly in the viewport (computing projected
+    /// occupied-slab and repeated-cell bounds dynamically so slabs stay generously framed
+    /// with full clearance below the top HUD).
+    pub(super) fn fit(&mut self, structure: &Structure, repeat: [u8; 3], viewport: Size) {
+        if structure.is_slab()
+            && let Some(cell) = structure.cell
+        {
+            let rx_n = f64::from(repeat[0].clamp(1, 4));
+            let ry_n = f64::from(repeat[1].clamp(1, 4));
+            let rz_n = f64::from(repeat[2].clamp(1, 4));
+            let mut corners = Vec::with_capacity(8);
+            for ix in [0.0, rx_n] {
+                for iy in [0.0, ry_n] {
+                    for iz in [0.0, rz_n] {
+                        corners.push(cell.cartesian([ix, iy, iz]));
+                    }
+                }
+            }
+            let cell_mid = cell.cartesian([rx_n * 0.5, ry_n * 0.5, rz_n * 0.5]);
+            let mut reach = 2.0_f64;
+            let mut min_x = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for &c in &corners {
+                let rel = sub3(c, cell_mid);
+                reach = reach.max(len3(rel));
+                let r = self.rotate_vec(rel);
+                min_x = min_x.min(r[0]);
+                max_x = max_x.max(r[0]);
+                min_y = min_y.min(r[1]);
+                max_y = max_y.max(r[1]);
+            }
+            let mut occ_min_y = f64::INFINITY;
+            let mut occ_max_y = f64::NEG_INFINITY;
+            for atom in &structure.atoms {
+                let rel = sub3(atom.xyz, cell_mid);
+                reach = reach.max(len3(rel));
+                let r = self.rotate_vec(rel);
+                occ_min_y = occ_min_y.min(r[1]);
+                occ_max_y = occ_max_y.max(r[1]);
+            }
+            let vw = f64::from(viewport.width.max(480.0));
+            let vh = f64::from(viewport.height.max(360.0));
+            let avail = (vw - 72.0).min(vh - 96.0).max(160.0);
+            // Match `models3d` base fit scale (`0.44 * avail / reach` px per Å).
+            let base_px_per_ang = (0.44 * avail / reach).max(1.0);
+            let span_x = (max_x - min_x).max(1.0);
+            let span_y = (max_y - min_y).max(1.0);
+            let zoom_w = (vw - 96.0) / (span_x * base_px_per_ang);
+            let zoom_h = (vh - 106.0) / (span_y * base_px_per_ang);
+            let zoom = zoom_w.min(zoom_h).clamp(1.0, 1.52);
+            let px_per_ang = base_px_per_ang * zoom;
+            // Bias toward centering the occupied slab and adsorbate while keeping the top cell edge
+            // below the top HUD and the bottom vertex above the footer.
+            let desired_cy_ang = if occ_min_y.is_finite() && occ_max_y.is_finite() {
+                0.65 * (occ_min_y + occ_max_y) * 0.5 + 0.35 * (min_y + max_y) * 0.5
+            } else {
+                (min_y + max_y) * 0.5
+            };
+            let ideal_pan_y = desired_cy_ang * px_per_ang;
+            let min_pan_y = 62.0 - vh * 0.5 + max_y * px_per_ang;
+            let max_pan_y = (vh - 44.0) - vh * 0.5 + min_y * px_per_ang;
+            let pan_y = if min_pan_y <= max_pan_y {
+                ideal_pan_y.clamp(min_pan_y, max_pan_y)
+            } else {
+                0.5 * (min_pan_y + max_pan_y)
+            };
+            let pan_x = -(min_x + max_x) * 0.5 * px_per_ang;
+            self.zoom = zoom as f32;
+            self.pan = [pan_x as f32, pan_y as f32];
+        } else {
+            self.pan = [0.0, 0.0];
+            self.zoom = 1.0;
+        }
+    }
+
+    pub(super) fn look_along_direction(&mut self, dir: [f64; 3]) {
+        let l = len3(dir);
+        if l < 1e-8 {
+            return;
+        }
+        let target = scale3(dir, 1.0 / l);
+        let z_axis = [0.0_f64, 0.0, 1.0];
+        let d = dot3(target, z_axis).clamp(-1.0, 1.0);
+        if d > 0.9999 {
+            self.rotation = [1.0, 0.0, 0.0, 0.0];
+            return;
+        }
+        if d < -0.9999 {
+            self.rotation = [0.0, 0.0, 1.0, 0.0];
+            return;
+        }
+        let axis = cross3(target, z_axis);
+        let axis_len = len3(axis).max(1e-9);
+        let angle = d.acos();
+        let half = (angle * 0.5) as f32;
+        let s = half.sin() / (axis_len as f32);
+        self.rotation = normalize_quat([
+            half.cos(),
+            (axis[0] as f32) * s,
+            (axis[1] as f32) * s,
+            (axis[2] as f32) * s,
+        ]);
+    }
+
+    pub(super) fn rotate_vec(&self, v: [f64; 3]) -> [f64; 3] {
+        quat_rotate(self.rotation, v)
+    }
+
+    pub(super) fn unrotate_vec(&self, v: [f64; 3]) -> [f64; 3] {
+        let [w, x, y, z] = self.rotation;
+        quat_rotate([w, -x, -y, -z], v)
+    }
+}
+
+fn normalize_quat(q: [f32; 4]) -> [f32; 4] {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if n > 1e-6 {
+        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    }
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+fn quat_rotate(q: [f32; 4], v: [f64; 3]) -> [f64; 3] {
+    let [w, qx, qy, qz] = q.map(f64::from);
+    let u = [qx, qy, qz];
+    let t = scale3(cross3(u, v), 2.0);
+    add3(v, add3(scale3(t, w), cross3(u, t)))
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ClickMods {
+    additive: bool,
+    alt: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ViewportEvent {
+    Orbit(f32, f32, bool),
+    EndOrbit,
+    Pan(f32, f32),
+    Zoom(f32),
+    ClickAtom {
+        index: usize,
+        additive: bool,
+        alt: bool,
+    },
+    DoubleClickAtom {
+        index: usize,
+        additive: bool,
+        triple: bool,
+    },
+    ClickEmpty {
+        world: [f64; 3],
+        snap_anchor: Option<usize>,
+        additive: bool,
+    },
+    ClickAdsorptionSite(usize),
+    ContextMenu {
+        pos: Point,
+        atom: Option<usize>,
+    },
+    SelectRegion {
+        indices: Vec<usize>,
+        additive: bool,
+    },
+    HoverAtom(Option<usize>),
+    BeginAtomDrag {
+        index: usize,
+    },
+    DragAtom {
+        index: usize,
+        delta_world: [f64; 3],
+    },
+    EndAtomDrag,
+}
+
+#[derive(Debug, Clone)]
+enum DragMode {
+    Pending { pan: bool, press_mods: ClickMods },
+    Orbit,
+    Pan,
+    MoveAtom(usize),
+    BoxSelect { start: Point, current: Point },
+    LassoSelect { points: Vec<Point> },
+    RightPending,
+}
+
+/// Shaded model and the geometry shared by hit testing and live motion.
+struct CachedNativeScene {
+    key: u64,
+    doc: reshiki::document::Document,
+    owner: u64,
+    geometry: models3d::InteractionGeometry,
+    lo: reshiki::document::Point,
+    hi: reshiki::document::Point,
+    center: [f64; 3],
+    reach: f32,
+    units_per_angstrom: f32,
+}
+
+#[derive(Clone)]
+struct ShadedPose {
+    key: u64,
+    image: crate::canvas::ModelImage,
+    lo: reshiki::document::Point,
+}
+
+/// Combine the cached model with the current pan, zoom and canvas size.
+struct Projection {
+    scene: Arc<CachedNativeScene>,
+    camera: Camera3d,
+    origin: Point,
+    px_per_unit: f32,
+    sites: Vec<(Point, f32, f32)>,
+}
+
+impl Projection {
+    fn new(scene: Arc<CachedNativeScene>, bounds: Rectangle, camera: Camera3d) -> Self {
+        let span_x = (scene.hi.x - scene.lo.x).max(1.0);
+        let span_y = (scene.hi.y - scene.lo.y).max(1.0);
+        let avail_w = (bounds.width - 72.0).max(80.0);
+        let avail_h = (bounds.height - 96.0).max(80.0);
+        let mut base_fit = (avail_w / span_x).min(avail_h / span_y);
+        // Prevent a tiny 1-atom or diatomic structure from inflating to a 300px sphere that
+        // leaves no room around it for building new fragments.
+        let max_base_px_per_ang = 68.0_f32;
+        if scene.units_per_angstrom > 0.01 {
+            base_fit = base_fit.min(max_base_px_per_ang / scene.units_per_angstrom);
+        }
+        // Tiled drawing renders only visible <= 512px tiles, so high zoom stays sharp & flicker-free.
+        let px_per_unit = (base_fit * camera.zoom).clamp(0.15, 64.0);
+        let origin = Point::new(
+            bounds.width * 0.5 + camera.pan[0] - span_x * 0.5 * px_per_unit,
+            bounds.height * 0.5 + camera.pan[1] - span_y * 0.5 * px_per_unit,
+        );
+        Self {
+            scene,
+            camera,
+            origin,
+            px_per_unit,
+            sites: Vec::new(),
+        }
+    }
+
+    fn screen(&self, x: f32, y: f32) -> Point {
+        Point::new(
+            self.origin.x + (x - self.scene.lo.x) * self.px_per_unit,
+            self.origin.y + (y - self.scene.lo.y) * self.px_per_unit,
+        )
+    }
+
+    fn atom_screen(&self, idx: usize) -> Option<(Point, f32, f32)> {
+        self.sites.get(idx).copied()
+    }
+
+    /// Match the front surface of a ball, including a nearer periodic copy.
+    fn label_occluded(&self, index: usize, p: Point, radius: f32, depth: f32) -> bool {
+        let scale = self.scene.units_per_angstrom * self.px_per_unit;
+        self.sites
+            .iter()
+            .zip(&self.scene.geometry.sites)
+            .enumerate()
+            .any(|(i, (&(center, r, z), site))| {
+                if i == index || !site.visible || (z - depth) * scale + r <= radius * 0.92 {
+                    return false;
+                }
+                let delta = p - center;
+                let d2 = delta.x * delta.x + delta.y * delta.y;
+                d2 < (r * 0.96).powi(2) && (z - depth) * scale + (r * r - d2).sqrt() > radius * 0.92
+            })
+    }
+
+    fn perspective_factor(&self, rot_z: f64) -> f64 {
+        let perspective = self.camera.perspective;
+        if perspective > 0.005 {
+            let cam_z =
+                f64::from(self.scene.reach * (1.2 + 9.0 * (1.0 - perspective.clamp(0.0, 0.45))));
+            cam_z / (cam_z - rot_z).max(0.25)
+        } else {
+            1.0
+        }
+    }
+
+    fn pixels_per_angstrom(&self, rot_z: f64) -> f64 {
+        f64::from(self.scene.units_per_angstrom * self.px_per_unit) * self.perspective_factor(rot_z)
+    }
+
+    fn midpoint(&self) -> (f32, f32) {
+        let scene = &self.scene;
+        (
+            (scene.lo.x + scene.hi.x) * 0.5,
+            (scene.lo.y + scene.hi.y) * 0.5,
+        )
+    }
+
+    fn project_world(&self, xyz: [f64; 3]) -> (Point, f32) {
+        let rel = self.camera.rotate_vec(sub3(xyz, self.scene.center));
+        let f = self.perspective_factor(rel[2]) as f32;
+        let (cx, cy) = self.midpoint();
+        let x = cx + (rel[0] as f32) * self.scene.units_per_angstrom * f;
+        let y = cy - (rel[1] as f32) * self.scene.units_per_angstrom * f;
+        (self.screen(x, y), rel[2] as f32)
+    }
+
+    /// Invert the projection on a camera-facing plane at depth `rot_z` (Å).
+    fn unproject_to_depth(&self, screen: Point, rot_z: f64) -> [f64; 3] {
+        let (cx, cy) = self.midpoint();
+        let center_screen = self.screen(cx, cy);
+        let px_per_ang = self.pixels_per_angstrom(rot_z).max(1e-3);
+        let rx = f64::from(screen.x - center_screen.x) / px_per_ang;
+        let ry = f64::from(-(screen.y - center_screen.y)) / px_per_ang;
+        add3(self.scene.center, self.camera.unrotate_vec([rx, ry, rot_z]))
+    }
+}
+
+#[derive(Default)]
+pub struct ViewportState {
+    drag: Option<DragMode>,
+    pressed_button: Option<mouse::Button>,
+    last_pos: Option<Point>,
+    press_pos: Option<Point>,
+    cursor_pos: Option<Point>,
+    moved: bool,
+    modifiers: iced::keyboard::Modifiers,
+    last_click: Option<(Instant, usize, Point, u8)>,
+    placement_depth: Option<(u64, u64, f64)>,
+    free_fragment: RefCell<Option<CachedFragment>>,
+    attached_fragment: RefCell<Option<CachedFragment>>,
+    pose: RefCell<Option<ShadedPose>>,
+    scene_cache: RefCell<Option<Arc<CachedNativeScene>>>,
+}
+
+pub(super) struct Viewport<'a> {
+    pub structure: &'a Structure,
+    pub state_id: u64,
+    pub image_owner: u64,
+    pub compute_result_rev: u64,
+    pub preview_frame_id: Option<usize>,
+    pub preview_coords: Option<&'a [[f64; 3]]>,
+    pub animating: bool,
+    pub mode_displacement: Option<(&'a [[f64; 3]], f64)>,
+    pub preview_cell: Option<Lattice>,
+    pub camera: Camera3d,
+    pub selection: &'a [usize],
+    pub hover: Option<usize>,
+    pub bond_anchor: Option<usize>,
+    pub tool: Tool,
+    pub active_element: &'a str,
+    pub active_geometry: ElementGeometry,
+    pub active_fragment: FragmentKind,
+    pub render_style: RenderStyle,
+    pub look: models3d::Look,
+    pub label_mode: LabelMode,
+    pub repeat: [u8; 3],
+    pub copy_opacity: f32,
+    pub show_cell: bool,
+    pub show_hydrogens: bool,
+    pub polyhedra: Arc<[super::structure::Polyhedron]>,
+    pub clashes: Arc<[(usize, usize, f64)]>,
+    pub adsorption_sites: Arc<[reshiki::materials3d::SurfaceSite]>,
+    pub miller_preview: Option<(i32, i32, i32)>,
+    pub adsorbate_preview: Option<([f64; 3], [f64; 3], String)>,
+    pub suppress_placement_ghost: bool,
+    pub force_vectors: Option<&'a [[f64; 3]]>,
+    pub canvas_theme: CanvasTheme,
+    pub color_theme: ColorTheme,
+}
+
+struct CachedFragment {
+    key: (u64, u64, FragmentKind, Option<usize>),
+    plan: Result<Arc<FragmentPlan>, &'static str>,
+}
+
+/// Depth-guided placement result shared identically by ghost preview and click commit.
+#[derive(Default)]
+struct EmptyPlacement {
+    world: [f64; 3],
+    anchor_world: [f64; 3],
+    snap_anchor: Option<usize>,
+}
+
+struct ProjectedAtom<'a> {
+    index: usize,
+    atom: &'a Atom3,
+    center: Point,
+    radius: f32,
+    depth: f32,
+}
+
+impl Viewport<'_> {
+    fn active_cell(&self) -> Option<Lattice> {
+        self.preview_cell.or(self.structure.cell)
+    }
+
+    fn effective_show_hydrogens(&self) -> bool {
+        self.show_hydrogens || self.structure.atoms.iter().all(|a| a.element == "H")
+    }
+
+    fn atom_xyz(&self, idx: usize) -> Option<[f64; 3]> {
+        let position = self
+            .preview_coords
+            .and_then(|coords| coords.get(idx).copied())
+            .or_else(|| self.structure.atoms.get(idx).map(|atom| atom.xyz))?;
+        Some(
+            self.mode_displacement
+                .and_then(|(vectors, amplitude)| {
+                    vectors
+                        .get(idx)
+                        .map(|&v| add3(position, scale3(v, amplitude)))
+                })
+                .unwrap_or(position),
+        )
+    }
+
+    fn scene_key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        // Iced reuses the same canvas state across tabs. Revisions are local to each Studio.
+        self.image_owner.hash(&mut h);
+        self.state_id.hash(&mut h);
+        self.structure.atoms.len().hash(&mut h);
+        self.structure.bonds.len().hash(&mut h);
+        self.compute_result_rev.hash(&mut h);
+        self.preview_frame_id.hash(&mut h);
+        self.preview_coords.is_some().hash(&mut h);
+        // During playback project displacement vectors against a fixed equilibrium
+        // frame. Pausing lets the camera fit the displaced coordinates.
+        (!self.animating && self.mode_displacement.is_some()).hash(&mut h);
+        self.preview_cell.is_some().hash(&mut h);
+        self.camera.perspective.to_bits().hash(&mut h);
+        (self.render_style as u8).hash(&mut h);
+        (self.look as u8).hash(&mut h);
+        self.repeat.hash(&mut h);
+        self.copy_opacity.to_bits().hash(&mut h);
+        self.show_cell.hash(&mut h);
+        self.show_hydrogens.hash(&mut h);
+        self.canvas_theme.is_dark().hash(&mut h);
+        (self.color_theme as u8).hash(&mut h);
+
+        h.finish()
+    }
+
+    fn ensure_scene(&self, state: &ViewportState, turning: bool) -> Option<Arc<CachedNativeScene>> {
+        if self.structure.atoms.is_empty() {
+            return None;
+        }
+        let key = self.scene_key();
+        if let Some(cached) = state.scene_cache.borrow().as_ref()
+            // A drag changes only the camera or coordinates. Hold the press-time
+            // scale and topology until release, including periodic copies.
+            && (cached.key == key
+                || (turning && cached.owner == self.image_owner))
+        {
+            return Some(cached.clone());
+        }
+        let displaced_coords = self.mode_displacement.filter(|_| !self.animating).map(|_| {
+            self.structure
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, _)| self.atom_xyz(i))
+                .collect::<Vec<_>>()
+        });
+        let opts = RenderSceneOptions {
+            coords_override: displaced_coords.as_deref().or(self.preview_coords),
+            cell_override: self.preview_cell,
+            rotation: self.camera.rotation,
+            repeat: self.repeat,
+            copy_opacity: self.copy_opacity,
+            show_cell: self.show_cell,
+            show_hydrogens: self.effective_show_hydrogens(),
+            style: self.render_style.to_model3d_style(),
+            look: self.look,
+            labels: models3d::Labels::None,
+            perspective: self.camera.perspective,
+            canvas_theme: self.canvas_theme,
+            color_theme: self.color_theme,
+        };
+        let doc = self.structure.to_reshiki_document(opts);
+        let model = doc.models.first()?;
+        let geometry = models3d::interaction_geometry(&doc, model)?;
+        let (lo, hi) = geometry.bounds;
+        let built = Arc::new(CachedNativeScene {
+            key,
+            doc,
+            owner: self.image_owner,
+            lo,
+            hi,
+            center: geometry.center.map(f64::from),
+            reach: geometry.reach,
+            units_per_angstrom: geometry.scale,
+            geometry,
+        });
+        *state.scene_cache.borrow_mut() = Some(built.clone());
+        Some(built)
+    }
+
+    // Hit tests use the cheap projection alone. Only paint a new pose on a
+    // redraw, and reuse it across pointer hover, pan, zoom and orbit release.
+    fn shaded_pose(&self, state: &ViewportState, scene: &CachedNativeScene) -> Option<ShadedPose> {
+        let mut h = DefaultHasher::new();
+        scene.key.hash(&mut h);
+        self.state_id.hash(&mut h);
+        self.camera.rotation.map(f32::to_bits).hash(&mut h);
+        self.mode_displacement
+            .map(|(_, a)| a.to_bits())
+            .hash(&mut h);
+        let key = h.finish();
+        if let Some(pose) = state.pose.borrow().as_ref().filter(|p| p.key == key) {
+            return Some(pose.clone());
+        }
+        let mut model = scene.doc.models.first()?.clone();
+        model.rotation = self.camera.rotation;
+        for (i, atom) in model.atoms.iter_mut().enumerate() {
+            atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
+        }
+        let mut prims = scene.geometry.primitives(&scene.doc, &model)?;
+        let (lo, hi) = (scene.lo, scene.hi);
+        // Cap Studio crystallographic a/b/c cell axis labels (and their matching `Primitive::Halo`)
+        // to refined UI size (~15 px fitted) and nudge them slightly outward from the cell center
+        // so `c` never interrupts a cell edge or leaves an orphaned halo cutout.
+        let frame_cx = (lo.x + hi.x) * 0.5;
+        let frame_cy = (lo.y + hi.y) * 0.5;
+        let adjust_axis_label = |p: &mut reshiki::scene::Primitive| -> bool {
+            if let reshiki::scene::Primitive::Text {
+                position,
+                text,
+                size,
+                ..
+            } = p
+                && matches!(text.as_str(), "a" | "b" | "c")
+            {
+                *size = (*size).min(5.6);
+                let vx = position.x - frame_cx;
+                let vy = position.y - frame_cy;
+                let vl = (vx * vx + vy * vy).sqrt();
+                if vl > 1.0 {
+                    let nudge = if text == "c" { 5.2 } else { 3.2 };
+                    position.x += (vx / vl) * nudge;
+                    position.y += (vy / vl) * nudge;
+                }
+                true
+            } else {
+                false
+            }
+        };
+        for prim in &mut prims {
+            if let reshiki::scene::Primitive::Halo { radius, primitives } = prim {
+                let mut touched = false;
+                for inner in primitives.iter_mut() {
+                    if adjust_axis_label(inner) {
+                        touched = true;
+                    }
+                }
+                if touched {
+                    *radius = (*radius).min(5.6 * 0.15);
+                }
+            } else {
+                adjust_axis_label(prim);
+            }
+        }
+        // Expand image raster bounds slightly if axis labels extend past the rotation-invariant
+        // `frame` square, while keeping `lo..hi` fixed so rotation never pumps scale or center.
+        let (p_lo, p_hi) = reshiki::scene::bounds(&prims);
+        let image_lo =
+            reshiki::document::Point::new(lo.x.min(p_lo.x - 4.0), lo.y.min(p_lo.y - 4.0));
+        let image_hi =
+            reshiki::document::Point::new(hi.x.max(p_hi.x + 4.0), hi.y.max(p_hi.y + 4.0));
+        let image =
+            crate::canvas::ModelImage::studio(prims, image_lo, image_hi, key, self.image_owner);
+        let pose = ShadedPose {
+            key,
+            image,
+            lo: image_lo,
+        };
+        *state.pose.borrow_mut() = Some(pose.clone());
+        Some(pose)
+    }
+
+    fn projection(
+        &self,
+        state: &ViewportState,
+        bounds: Rectangle,
+        turning: bool,
+    ) -> Option<Projection> {
+        let mut projection =
+            Projection::new(self.ensure_scene(state, turning)?, bounds, self.camera);
+        let sites = &projection.scene.geometry.sites;
+        let count = if self.picks_copies() || self.label_mode != LabelMode::None {
+            sites.len()
+        } else {
+            self.structure.atoms.len()
+        };
+        for site in sites.iter().take(count) {
+            let xyz = add3(self.atom_xyz(site.source)?, site.offset.map(f64::from));
+            let (p, z) = projection.project_world(xyz);
+            let radius = if self.render_style == RenderStyle::Wireframe {
+                0.25
+            } else {
+                site.radius
+            };
+            let r = radius * projection.pixels_per_angstrom(f64::from(z)) as f32;
+            projection.sites.push((p, r.max(3.5), z));
+        }
+        Some(projection)
+    }
+
+    fn visible_atoms(&self, projection: &Projection) -> impl Iterator<Item = ProjectedAtom<'_>> {
+        let label_copies = matches!(
+            self.label_mode,
+            LabelMode::Elements | LabelMode::Heteroatoms
+        );
+        projection
+            .scene
+            .geometry
+            .sites
+            .iter()
+            .enumerate()
+            .take(if label_copies {
+                projection.sites.len()
+            } else {
+                self.structure.atoms.len()
+            })
+            .filter(|(_, site)| site.visible)
+            .filter_map(move |(index, site)| {
+                let atom = self.structure.atoms.get(site.source)?;
+                let (center, radius, depth) = projection.atom_screen(index)?;
+                Some(ProjectedAtom {
+                    index,
+                    atom,
+                    center,
+                    radius,
+                    depth,
+                })
+            })
+    }
+
+    fn pick_atom(&self, state: &ViewportState, cursor: Point, bounds: Rectangle) -> Option<usize> {
+        let turning = matches!(state.drag, Some(DragMode::Orbit | DragMode::MoveAtom(_)));
+        let projection = self.projection(state, bounds, turning)?;
+        self.pick_site(&projection, cursor)
+            .map(|(_, site)| site.source)
+    }
+
+    fn picks_copies(&self) -> bool {
+        matches!(self.tool, Tool::Atom | Tool::Fragment | Tool::AddValence)
+    }
+
+    // Use the displayed image for placement guides, but edit its source just once.
+    fn pick_site<'a>(
+        &self,
+        projection: &'a Projection,
+        cursor: Point,
+    ) -> Option<(usize, &'a models3d::InteractionSite)> {
+        let sites = &projection.scene.geometry.sites;
+        let mut direct_hit: Option<(usize, f32)> = None;
+        let mut margin_hit: Option<(usize, f32)> = None;
+        for (i, (&(p, r, z), site)) in projection.sites.iter().zip(sites).enumerate() {
+            if !site.visible || (i >= self.structure.atoms.len() && !self.picks_copies()) {
+                continue;
+            }
+            let dx = cursor.x - p.x;
+            let dy = cursor.y - p.y;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r * r {
+                if direct_hit.is_none_or(|(_, bz)| z > bz) {
+                    direct_hit = Some((i, z));
+                }
+            } else {
+                let pad_r = r.max(8.5) + 4.0;
+                if d2 <= pad_r * pad_r && margin_hit.is_none_or(|(_, bz)| z > bz) {
+                    margin_hit = Some((i, z));
+                }
+            }
+        }
+        let (index, _) = direct_hit.or(margin_hit)?;
+        Some((index, sites.get(index)?))
+    }
+
+    fn atoms_in_region(
+        &self,
+        state: &ViewportState,
+        bounds: Rectangle,
+        contains: impl Fn(Point) -> bool,
+    ) -> Vec<usize> {
+        let Some(projection) = self.projection(state, bounds, false) else {
+            return Vec::new();
+        };
+        self.visible_atoms(&projection)
+            .filter(|a| a.index < self.structure.atoms.len())
+            .filter_map(|a| contains(a.center).then_some(a.index))
+            .collect()
+    }
+
+    fn fragment_preview(
+        &self,
+        state: &ViewportState,
+        anchor: Option<usize>,
+    ) -> Result<Arc<FragmentPlan>, &'static str> {
+        // Retain both templates while crossing the snap boundary. Neither
+        // pointer motion nor camera motion changes their world geometry.
+        let mut cache = if anchor.is_some() {
+            state.attached_fragment.borrow_mut()
+        } else {
+            state.free_fragment.borrow_mut()
+        };
+        let key = (
+            self.image_owner,
+            self.state_id,
+            self.active_fragment,
+            anchor,
+        );
+        if let Some(cached) = cache.as_ref()
+            && cached.key == key
+        {
+            return cached.plan.clone();
+        }
+        let plan = match anchor.and_then(|i| {
+            self.structure
+                .fragment_attachment_error(i, self.active_fragment)
+        }) {
+            Some(reason) => Err(reason),
+            None => Ok(Arc::new(
+                self.structure.fragment_plan(anchor, self.active_fragment),
+            )),
+        };
+        *cache = Some(CachedFragment {
+            key,
+            plan: plan.clone(),
+        });
+        plan
+    }
+
+    fn placement_depth(&self, state: &ViewportState) -> f64 {
+        match state.placement_depth {
+            Some((owner, revision, depth))
+                if (owner, revision) == (self.image_owner, self.state_id) =>
+            {
+                depth
+            }
+            _ => 0.,
+        }
+    }
+
+    /// Keep depth stable across the entire canvas, including near other atoms.
+    fn compute_empty_placement(
+        &self,
+        state: &ViewportState,
+        projection: &Projection,
+        cursor: Point,
+        alt: bool,
+    ) -> EmptyPlacement {
+        let mut sum = [0.; 3];
+        let mut count = 0;
+        for &idx in self.selection {
+            if let Some(xyz) = self.atom_xyz(idx) {
+                sum = add3(sum, xyz);
+                count += 1;
+            }
+        }
+        let center = projection.scene.center;
+        let anchor_world = if count > 0 {
+            scale3(sum, 1. / f64::from(count))
+        } else {
+            center
+        };
+        let depth = self.placement_depth(state);
+        let plane = self.camera.rotate_vec(sub3(anchor_world, center))[2] + depth;
+        let mut placement = EmptyPlacement {
+            world: projection.unproject_to_depth(cursor, plane),
+            anchor_world,
+            snap_anchor: None,
+        };
+        if alt || depth != 0. {
+            return placement;
+        }
+        if let &[index] = self.selection
+            && let Some(atom) = self.structure.atoms.get(index)
+        {
+            if self.tool == Tool::Fragment {
+                // Snap only near the actual attachment site. Hovering on
+                // the opposite side of a selected atom should stay free.
+                if let Ok(plan) = self.fragment_preview(state, Some(index))
+                    && projection.project_world(plan.center).0.distance(cursor) <= 24.
+                {
+                    placement.world = plan.center;
+                    placement.snap_anchor = Some(index);
+                }
+            } else if self.tool == Tool::Atom {
+                let diff = sub3(placement.world, anchor_world);
+                let dist = len3(diff);
+                let order = self.active_geometry.attach_bond_order(self.active_element);
+                if dist > 0.35
+                    && dist <= 2.55
+                    && (atom.element == "H"
+                        || self
+                            .structure
+                            .attachment_valence(index)
+                            .is_none_or(|r| r >= i32::from(order)))
+                {
+                    placement.world = if atom.element == "H" {
+                        anchor_world
+                    } else {
+                        let ideal = Structure::ideal_attach_distance(
+                            &atom.element,
+                            self.active_element,
+                            order,
+                        );
+                        add3(anchor_world, scale3(diff, ideal / dist))
+                    };
+                    placement.snap_anchor = Some(index);
+                }
+            }
+        }
+        placement
+    }
+
+    fn screen_delta_to_world(
+        &self,
+        state: &ViewportState,
+        bounds: Rectangle,
+        atom_idx: usize,
+        dx: f32,
+        dy: f32,
+    ) -> [f64; 3] {
+        // Pointer events can arrive faster than frames. Only the dragged
+        // site's depth matters, even for a view with many periodic copies.
+        let (Some(scene), Some(xyz)) = (self.ensure_scene(state, true), self.atom_xyz(atom_idx))
+        else {
+            return [0.; 3];
+        };
+        let depth = self.camera.rotate_vec(sub3(xyz, scene.center))[2];
+        let px_per_ang = Projection::new(scene, bounds, self.camera)
+            .pixels_per_angstrom(depth)
+            .max(1e-3);
+        self.camera
+            .unrotate_vec([f64::from(dx) / px_per_ang, f64::from(-dy) / px_per_ang, 0.0])
+    }
+}
+
+/// Even-odd ray-casting point-in-polygon test matching `FillRule::EvenOdd`.
+pub(super) fn point_in_polygon(p: Point, polygon: &[Point]) -> bool {
+    let [_, _, .., last] = polygon else {
+        return false;
+    };
+    let mut inside = false;
+    let mut prev = *last;
+    for &point in polygon {
+        if (point.y > p.y) != (prev.y > p.y)
+            && p.x < (prev.x - point.x) * (p.y - point.y) / (prev.y - point.y + 1e-9) + point.x
+        {
+            inside = !inside;
+        }
+        prev = point;
+    }
+    inside
+}
+
+impl canvas::Program<ViewportEvent> for Viewport<'_> {
+    type State = ViewportState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<CanvasAction<ViewportEvent>> {
+        if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
+            let alt_changed = state.modifiers.alt() != m.alt();
+            state.modifiers = *m;
+            if alt_changed
+                && matches!(self.tool, Tool::Atom | Tool::Fragment)
+                && state.cursor_pos.is_some()
+            {
+                return Some(CanvasAction::request_redraw());
+            }
+            return None;
+        }
+        let iced::Event::Mouse(mouse_event) = event else {
+            return None;
+        };
+        match mouse_event {
+            mouse::Event::WheelScrolled { delta } => {
+                if !cursor.is_over(bounds) {
+                    return None;
+                }
+                let dy = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => *y * 0.10,
+                    mouse::ScrollDelta::Pixels { y, .. } => *y * 0.004,
+                };
+                if state.modifiers.alt()
+                    && matches!(self.tool, Tool::Atom | Tool::Fragment)
+                    && !self.suppress_placement_ghost
+                    && !self.structure.atoms.is_empty()
+                    && state.drag.is_none()
+                {
+                    // One wheel notch moves the free plane a quarter Å.
+                    let depth =
+                        (self.placement_depth(state) + f64::from(dy) * 2.5).clamp(-10., 10.);
+                    state.placement_depth = Some((self.image_owner, self.state_id, depth));
+                    state.cursor_pos = cursor.position_in(bounds);
+                    return Some(CanvasAction::request_redraw().and_capture());
+                }
+                let factor = (1.0 + dy).clamp(0.75, 1.35);
+                Some(CanvasAction::publish(ViewportEvent::Zoom(factor)).and_capture())
+            }
+            mouse::Event::ButtonPressed(
+                button @ (mouse::Button::Middle | mouse::Button::Right | mouse::Button::Left),
+            ) => {
+                let pos = cursor.position_in(bounds)?;
+                state.pressed_button = Some(*button);
+                state.last_pos = Some(pos);
+                state.press_pos = Some(pos);
+                state.cursor_pos = Some(pos);
+                state.moved = false;
+
+                // Snapshot modifiers before the drag threshold so modified clicks still toggle.
+                let cmd = state.modifiers.command();
+                let shift = state.modifiers.shift();
+                let press_mods = ClickMods {
+                    additive: shift || cmd,
+                    alt: state.modifiers.alt(),
+                };
+                let drag = match (*button, self.tool) {
+                    (mouse::Button::Middle, _) => DragMode::Pan,
+                    (mouse::Button::Right, _) => DragMode::RightPending,
+                    _ if cmd => DragMode::Pending {
+                        pan: true,
+                        press_mods,
+                    },
+                    (_, Tool::BoxSelect) => DragMode::BoxSelect {
+                        start: pos,
+                        current: pos,
+                    },
+                    (_, Tool::Lasso) => DragMode::LassoSelect { points: vec![pos] },
+                    (_, Tool::Move) => self
+                        .pick_atom(state, pos, bounds)
+                        .map(DragMode::MoveAtom)
+                        .unwrap_or(DragMode::Pending {
+                            pan: shift,
+                            press_mods,
+                        }),
+                    _ => DragMode::Pending {
+                        pan: shift && self.tool == Tool::Select,
+                        press_mods,
+                    },
+                };
+                let action = match drag {
+                    DragMode::MoveAtom(index) => {
+                        CanvasAction::publish(ViewportEvent::BeginAtomDrag { index }).and_capture()
+                    }
+                    _ => CanvasAction::capture(),
+                };
+                state.drag = Some(drag);
+                Some(action)
+            }
+            mouse::Event::CursorMoved { .. } => {
+                let clamped_pos = cursor.position().map(|p| {
+                    Point::new(
+                        (p.x - bounds.x).clamp(0.0, bounds.width),
+                        (p.y - bounds.y).clamp(0.0, bounds.height),
+                    )
+                });
+                let in_pos = cursor.position_in(bounds);
+                if state.drag.is_some()
+                    && let (Some(pos), Some(last)) = (in_pos.or(clamped_pos), state.last_pos)
+                {
+                    state.cursor_pos = Some(pos);
+                    let press_origin = state.press_pos.unwrap_or(last);
+
+                    let first_move = !state.moved;
+                    let moved_enough = press_origin.distance(pos) >= 4.0;
+                    if moved_enough {
+                        state.moved = true;
+                        state.last_click = None;
+                    }
+                    state.last_pos = Some(pos);
+                    // Include motion below the threshold on the first drag event.
+                    let from = if first_move { press_origin } else { last };
+                    if moved_enough && let Some(DragMode::Pending { pan, .. }) = state.drag {
+                        state.drag = Some(if pan { DragMode::Pan } else { DragMode::Orbit });
+                    }
+                    let dx = pos.x - from.x;
+                    let dy = pos.y - from.y;
+                    let event = match &mut state.drag {
+                        Some(DragMode::BoxSelect { current, .. }) => {
+                            *current = pos;
+                            return Some(CanvasAction::request_redraw().and_capture());
+                        }
+                        Some(DragMode::LassoSelect { points }) => {
+                            if points.last().is_none_or(|prev| prev.distance(pos) >= 3.0) {
+                                points.push(pos);
+                            }
+                            return Some(CanvasAction::request_redraw().and_capture());
+                        }
+                        Some(DragMode::Orbit) if state.moved => {
+                            ViewportEvent::Orbit(dx, dy, state.modifiers.alt())
+                        }
+                        Some(DragMode::Pan) if state.moved => ViewportEvent::Pan(dx, dy),
+                        Some(DragMode::MoveAtom(index)) if state.moved => {
+                            let index = *index;
+                            ViewportEvent::DragAtom {
+                                index,
+                                delta_world: self
+                                    .screen_delta_to_world(state, bounds, index, dx, dy),
+                            }
+                        }
+                        _ => return Some(CanvasAction::capture()),
+                    };
+                    return Some(CanvasAction::publish(event).and_capture());
+                }
+                let Some(pos) = in_pos else {
+                    let left = state.cursor_pos.take().is_some();
+                    if self.hover.is_some() && state.drag.is_none() {
+                        return Some(CanvasAction::publish(ViewportEvent::HoverAtom(None)));
+                    }
+                    if left && matches!(self.tool, Tool::Atom | Tool::Fragment) {
+                        return Some(CanvasAction::request_redraw());
+                    }
+                    return None;
+                };
+                state.cursor_pos = Some(pos);
+                let picked = self.pick_atom(state, pos, bounds);
+                if picked != self.hover {
+                    return Some(CanvasAction::publish(ViewportEvent::HoverAtom(picked)));
+                }
+                if matches!(
+                    self.tool,
+                    Tool::Atom | Tool::Fragment | Tool::AddValence | Tool::Bond
+                ) {
+                    return Some(CanvasAction::request_redraw());
+                }
+                None
+            }
+            mouse::Event::ButtonReleased(btn) => {
+                // Only process releases matching a press that originated in this canvas.
+                if state.pressed_button != Some(*btn) {
+                    return None;
+                }
+                state.pressed_button = None;
+                let drag = state.drag.take();
+                let press_pos = state.press_pos.take();
+                let last_clamped = state.last_pos.take();
+                let release_pos = cursor.position_in(bounds).or(last_clamped);
+                let was_moved = state.moved
+                    || press_pos
+                        .zip(release_pos)
+                        .is_some_and(|(a, b)| a.distance(b) >= 4.0);
+                state.moved = false;
+                let cur_additive = state.modifiers.shift() || state.modifiers.command();
+
+                match (*btn, drag) {
+                    (mouse::Button::Right, Some(DragMode::RightPending)) if !was_moved => {
+                        if let Some(pos) = release_pos {
+                            let atom = self.pick_atom(state, pos, bounds);
+                            Some(
+                                CanvasAction::publish(ViewportEvent::ContextMenu { pos, atom })
+                                    .and_capture(),
+                            )
+                        } else {
+                            Some(CanvasAction::capture())
+                        }
+                    }
+                    (mouse::Button::Middle, _) => {
+                        // Middle button ONLY pans — never fires click edits.
+                        Some(CanvasAction::capture())
+                    }
+                    (mouse::Button::Left, Some(DragMode::MoveAtom(_))) => {
+                        Some(CanvasAction::publish(ViewportEvent::EndAtomDrag).and_capture())
+                    }
+                    (mouse::Button::Left, Some(DragMode::BoxSelect { start, current }))
+                        if was_moved =>
+                    {
+                        let end = release_pos.unwrap_or(current);
+                        let xs = start.x.min(end.x)..=start.x.max(end.x);
+                        let ys = start.y.min(end.y)..=start.y.max(end.y);
+                        let indices = self.atoms_in_region(state, bounds, |p| {
+                            xs.contains(&p.x) && ys.contains(&p.y)
+                        });
+                        Some(
+                            CanvasAction::publish(ViewportEvent::SelectRegion {
+                                indices,
+                                additive: cur_additive,
+                            })
+                            .and_capture(),
+                        )
+                    }
+                    (mouse::Button::Left, Some(DragMode::LassoSelect { mut points }))
+                        if was_moved =>
+                    {
+                        if let Some(end) = release_pos {
+                            points.push(end);
+                        }
+                        let indices =
+                            self.atoms_in_region(state, bounds, |p| point_in_polygon(p, &points));
+                        Some(
+                            CanvasAction::publish(ViewportEvent::SelectRegion {
+                                indices,
+                                additive: cur_additive,
+                            })
+                            .and_capture(),
+                        )
+                    }
+                    (mouse::Button::Left, Some(DragMode::Orbit)) if was_moved => {
+                        Some(CanvasAction::publish(ViewportEvent::EndOrbit).and_capture())
+                    }
+                    (mouse::Button::Left, Some(DragMode::Pan)) => {
+                        // Latched pan never falls through to click actions.
+                        Some(CanvasAction::capture())
+                    }
+                    (mouse::Button::Left, ref mode) if !was_moved => {
+                        let mods = match mode {
+                            Some(DragMode::Pending { press_mods, .. }) => *press_mods,
+                            _ => ClickMods {
+                                additive: cur_additive,
+                                alt: state.modifiers.alt(),
+                            },
+                        };
+                        if let Some(pos) = cursor.position_in(bounds) {
+                            let is_construction = matches!(
+                                self.tool,
+                                Tool::Atom
+                                    | Tool::AddValence
+                                    | Tool::Bond
+                                    | Tool::Fragment
+                                    | Tool::Erase
+                            );
+                            if is_construction && mods.additive {
+                                // Modified click in construction/erase tools never mutates geometry.
+                                state.last_click = None;
+                                return Some(CanvasAction::capture());
+                            }
+                            // When surface adsorption site markers are displayed, hit-test free
+                            // sites BEFORE atoms so Top sites sitting directly above surface atoms
+                            // are always clickable even in top-down c-axis views.
+                            if self.tool == Tool::Select
+                                && !self.adsorption_sites.is_empty()
+                                && !mods.additive
+                                && let Some(projection) = self.projection(state, bounds, false)
+                            {
+                                let mut best_site: Option<(usize, f32)> = None;
+                                for (si, site) in self.adsorption_sites.iter().enumerate() {
+                                    if site.occupied {
+                                        continue;
+                                    }
+                                    let (sp, _) = projection.project_world(site.position);
+                                    let d2 = (sp.x - pos.x).powi(2) + (sp.y - pos.y).powi(2);
+                                    if d2 <= 11.0 * 11.0
+                                        && best_site.is_none_or(|(_, bd2)| d2 < bd2)
+                                    {
+                                        best_site = Some((si, d2));
+                                    }
+                                }
+                                if let Some((site_idx, _)) = best_site {
+                                    state.last_click = None;
+                                    return Some(
+                                        CanvasAction::publish(ViewportEvent::ClickAdsorptionSite(
+                                            site_idx,
+                                        ))
+                                        .and_capture(),
+                                    );
+                                }
+                            }
+                            let pos = if matches!(self.tool, Tool::Fragment | Tool::Atom) {
+                                press_pos.unwrap_or(pos)
+                            } else {
+                                pos
+                            };
+                            if !(self.tool == Tool::Fragment && mods.alt)
+                                && let Some(index) = self.pick_atom(state, pos, bounds)
+                            {
+                                if self.tool == Tool::Select && !mods.alt {
+                                    let now = Instant::now();
+                                    let repeat_count = state
+                                        .last_click
+                                        .filter(|&(t, prev_idx, prev_pos, _)| {
+                                            prev_idx == index
+                                                && now.duration_since(t).as_millis() <= 380
+                                                && prev_pos.distance(pos) < 4.5
+                                        })
+                                        .map_or(1, |(_, _, _, c)| c.saturating_add(1));
+                                    if repeat_count >= 2 {
+                                        let triple = repeat_count >= 3;
+                                        state.last_click = if triple {
+                                            None
+                                        } else {
+                                            Some((now, index, pos, repeat_count))
+                                        };
+                                        return Some(
+                                            CanvasAction::publish(ViewportEvent::DoubleClickAtom {
+                                                index,
+                                                additive: mods.additive,
+                                                triple,
+                                            })
+                                            .and_capture(),
+                                        );
+                                    }
+                                    state.last_click = Some((now, index, pos, 1));
+                                } else {
+                                    state.last_click = None;
+                                }
+                                Some(
+                                    CanvasAction::publish(ViewportEvent::ClickAtom {
+                                        index,
+                                        additive: mods.additive,
+                                        alt: mods.alt,
+                                    })
+                                    .and_capture(),
+                                )
+                            } else {
+                                state.last_click = None;
+                                let placement = self
+                                    .projection(state, bounds, false)
+                                    .map(|projection| {
+                                        self.compute_empty_placement(
+                                            state,
+                                            &projection,
+                                            pos,
+                                            mods.alt,
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                Some(
+                                    CanvasAction::publish(ViewportEvent::ClickEmpty {
+                                        world: placement.world,
+                                        snap_anchor: placement.snap_anchor,
+                                        additive: mods.additive,
+                                    })
+                                    .and_capture(),
+                                )
+                            }
+                        } else {
+                            Some(CanvasAction::capture())
+                        }
+                    }
+                    _ => Some(CanvasAction::capture()),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if !cursor.is_over(bounds) {
+            return mouse::Interaction::default();
+        }
+        match &state.drag {
+            Some(DragMode::Orbit | DragMode::Pan | DragMode::MoveAtom(_)) => {
+                mouse::Interaction::Grabbing
+            }
+            Some(DragMode::BoxSelect { .. } | DragMode::LassoSelect { .. }) => {
+                mouse::Interaction::Crosshair
+            }
+            _ if self.tool == Tool::Fragment && state.modifiers.alt() => {
+                mouse::Interaction::Crosshair
+            }
+            _ => {
+                if self.hover.is_some() {
+                    match self.tool {
+                        Tool::Move => mouse::Interaction::Grab,
+                        _ => mouse::Interaction::Pointer,
+                    }
+                } else {
+                    match self.tool {
+                        Tool::BoxSelect
+                        | Tool::Lasso
+                        | Tool::Atom
+                        | Tool::AddValence
+                        | Tool::Fragment => mouse::Interaction::Crosshair,
+                        _ => mouse::Interaction::default(),
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        self.draw_frame(state, renderer, theme, bounds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::studio3d::{Studio, structure::Preset, view};
+
+    #[test]
+    fn empty_placement_snaps_only_when_the_active_tool_can_attach() {
+        let mut s = Structure::empty();
+        let c = s.add_atom("C", [0.; 3], None);
+        s.add_atom("H", [-1., 0., 0.], Some(c));
+        s.add_atom("H", [0., 1., 0.], Some(c));
+        s.add_atom("H", [0., -1., 0.], Some(c));
+        let mut studio = Studio::new(None, s, None, None, [1; 3]);
+        studio.select_atom(c);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(910., 770.));
+        let projection = vp.projection(&state, bounds, false).unwrap();
+        let (point, _, _) = projection.atom_screen(c).unwrap();
+        let cursor = Point::new(
+            point.x + 1.5 * projection.scene.units_per_angstrom * projection.px_per_unit,
+            point.y,
+        );
+        let snap = |vp: &Viewport<'_>| {
+            vp.compute_empty_placement(&state, &projection, cursor, false)
+                .snap_anchor
+        };
+        vp.tool = Tool::Fragment;
+        vp.active_fragment = FragmentKind::Methyl;
+        assert_eq!(snap(&vp), Some(c));
+        let predicted = vp
+            .compute_empty_placement(&state, &projection, cursor, false)
+            .world;
+        let mut placed = studio.structure.clone();
+        let root = placed.attach_fragment(Some(c), FragmentKind::Methyl);
+        assert_eq!(predicted, placed.atoms[root].xyz);
+        let opposite = Point::new(2. * point.x - cursor.x, point.y);
+        for (pos, alt) in [(opposite, false), (cursor, true)] {
+            let free = vp.compute_empty_placement(&state, &projection, pos, alt);
+            assert_eq!(free.snap_anchor, None);
+            assert!(projection.project_world(free.world).0.distance(pos) < 0.001);
+        }
+        for kind in [FragmentKind::Cp, FragmentKind::Bipy] {
+            vp.active_fragment = kind;
+            assert_eq!(snap(&vp), None);
+        }
+        vp.tool = Tool::Atom;
+        vp.active_element = "O";
+        vp.active_geometry = ElementGeometry::Bent;
+        assert_eq!(snap(&vp), Some(c));
+        vp.active_geometry = ElementGeometry::Terminal;
+        assert_eq!(snap(&vp), None);
+    }
+
+    #[test]
+    fn alt_scroll_and_click_place_the_free_preview_even_over_an_atom() {
+        use crate::app::studio3d::{Action, handle_studio_local_action};
+        use iced::widget::canvas::Program;
+
+        let mut s = Structure::empty();
+        let c = s.add_atom("C", [2., 1., -3.], None);
+        let mut studio = Studio::new(None, s, None, None, [1; 3]);
+        studio.tool = Tool::Fragment;
+        studio.active_fragment = FragmentKind::Phenyl;
+        studio.select_atom(c);
+        let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let mut state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(810., 620.));
+        let projection = vp.projection(&state, bounds, false).unwrap();
+        let point = projection.atom_screen(c).unwrap().0;
+        let cursor = mouse::Cursor::Available(point);
+        let alt = iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+            iced::keyboard::Modifiers::ALT,
+        ));
+        let _ = vp.update(&mut state, &alt, bounds, cursor);
+        let scroll = iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0., y: 4. },
+        });
+        let action = vp.update(&mut state, &scroll, bounds, cursor).unwrap();
+        assert!(action.into_inner().0.is_none(), "depth must not zoom");
+        let free = vp.compute_empty_placement(&state, &projection, point, true);
+        let (projected, z) = projection.project_world(free.world);
+        assert!(projected.distance(point) < 0.001);
+        assert!((z - 1.).abs() < 0.001);
+        let plan = vp.fragment_preview(&state, None).unwrap();
+        assert_eq!(plan.atoms.len(), 12, "free phenyl is capped");
+        let _ = vp.update(
+            &mut state,
+            &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            bounds,
+            cursor,
+        );
+        let click = vp
+            .update(
+                &mut state,
+                &iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                bounds,
+                cursor,
+            )
+            .unwrap()
+            .into_inner()
+            .0
+            .unwrap();
+        handle_studio_local_action(&mut studio, Action::Viewport(click));
+        assert_eq!(studio.structure.atoms.len(), plan.atoms.len() + 1);
+        assert_eq!(studio.structure.bonds.len(), plan.bonds.len());
+        for (atom, &(element, xyz)) in studio.structure.atoms[1..].iter().zip(&plan.atoms) {
+            assert_eq!(atom.element, element);
+            assert_eq!(atom.xyz, add3(free.world, xyz));
+        }
+        let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        assert_eq!(vp.placement_depth(&state), 0.);
+    }
+
+    #[test]
+    fn attached_preview_tracks_hydrogen_replacement_and_ligand_contacts() {
+        let mut s = Structure::empty();
+        let fe = s.add_atom("Fe", [0.; 3], None);
+        let h = s.add_atom("H", [0., 1., 0.], Some(fe));
+        let studio = Studio::new(None, s, None, None, [1; 3]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        for (kind, contacts) in [
+            (FragmentKind::Methyl, 1),
+            (FragmentKind::Cp, 5),
+            (FragmentKind::Bipy, 2),
+        ] {
+            vp.active_fragment = kind;
+            let plan = vp.fragment_preview(&state, Some(h)).unwrap();
+            assert_eq!(plan.replace, Some(h));
+            assert_eq!(plan.contacts.len(), contacts);
+            let _ = vp.fragment_preview(&state, None).unwrap();
+            assert!(Arc::ptr_eq(
+                &plan,
+                &vp.fragment_preview(&state, Some(h)).unwrap()
+            ));
+            let mut placed = studio.structure.clone();
+            let root = placed.attach_fragment(Some(h), kind);
+            assert_eq!(placed.bonds.len(), plan.bonds.len() + contacts);
+            for (atom, &(_, xyz)) in placed.atoms[root..].iter().zip(&plan.atoms) {
+                assert_eq!(atom.xyz, xyz);
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_a_projected_bridge_places_the_template_and_undo_frees_the_site() {
+        use crate::app::studio3d::{Action, AdsorbateKind, handle_studio_local_action};
+        use iced::widget::canvas::Program;
+        use reshiki::materials3d::SurfaceSiteKind;
+
+        let slab = Structure::preset(Preset::Pt111Slab);
+        let n = slab.atoms.len();
+        let mut studio = Studio::new(None, slab, None, None, [1; 3]);
+        studio.adsorbate_kind = AdsorbateKind::Co;
+        handle_studio_local_action(&mut studio, Action::ToggleAdsorptionSites);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let bounds = Rectangle::new(Point::new(68., 94.), iced::Size::new(910., 770.));
+        let projection = vp.projection(&state, bounds, false).unwrap();
+        let (index, site) = vp
+            .adsorption_sites
+            .iter()
+            .enumerate()
+            .find(|(_, site)| site.kind == SurfaceSiteKind::Bridge && !site.occupied)
+            .unwrap();
+        let target = site.position;
+        let (p, _) = projection.project_world(target);
+        let cursor = mouse::Cursor::Available(Point::new(bounds.x + p.x, bounds.y + p.y));
+        let click = |vp: &Viewport<'_>| {
+            let mut state = ViewportState::default();
+            let _ = vp.update(
+                &mut state,
+                &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                bounds,
+                cursor,
+            );
+            vp.update(
+                &mut state,
+                &iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                bounds,
+                cursor,
+            )
+            .and_then(|action| action.into_inner().0)
+        };
+        for tool in [Tool::Erase, Tool::Measure, Tool::Bond, Tool::Atom] {
+            vp.tool = tool;
+            assert!(!matches!(
+                click(&vp),
+                Some(ViewportEvent::ClickAdsorptionSite(_))
+            ));
+        }
+        vp.tool = Tool::Select;
+        let event = click(&vp).unwrap();
+        assert!(matches!(event, ViewportEvent::ClickAdsorptionSite(i) if i == index));
+        handle_studio_local_action(&mut studio, Action::Viewport(event));
+        assert_eq!(studio.structure.atoms.len(), n + 2);
+        assert_eq!(studio.structure.atoms[n].xyz, target);
+        assert!(studio.adsorption_markers().unwrap()[index].occupied);
+        handle_studio_local_action(&mut studio, Action::Undo);
+        assert_eq!(studio.structure.atoms.len(), n);
+        assert!(!studio.adsorption_markers().unwrap()[index].occupied);
+    }
+
+    #[test]
+    fn hiding_cell_keeps_crossing_bonds_and_repeat_copies() {
+        use reshiki::scene::Primitive;
+
+        let mut structure = Structure::empty();
+        structure.cell = Lattice::from_parameters(6., 6., 6., 90., 90., 90.);
+        structure.add_atom("C", [0.75, 3., 3.], None);
+        structure.add_atom("C", [5.25, 3., 3.], Some(0));
+        let doc = structure.to_reshiki_document(RenderSceneOptions {
+            coords_override: None,
+            cell_override: None,
+            rotation: [1., 0., 0., 0.],
+            repeat: [2, 1, 1],
+            copy_opacity: 0.34,
+            show_cell: false,
+            show_hydrogens: true,
+            style: models3d::Style::BallStick,
+            look: models3d::Look::Flat,
+            labels: models3d::Labels::None,
+            perspective: 0.,
+            canvas_theme: CanvasTheme::Light,
+            color_theme: ColorTheme::default(),
+        });
+        let model = &doc.models[0];
+        assert!(doc.bonds.is_empty(), "no long stick across the cell");
+        assert_eq!(model.cell.as_ref().unwrap().crossing[0].image, [-1, 0, 0]);
+        assert_eq!(models3d::shown_sites(&doc, model).len(), 4);
+
+        let parts = models3d::primitives(&doc);
+        assert!(parts.iter().any(|p| matches!(p, Primitive::Opacity { .. })));
+        assert!(
+            parts
+                .iter()
+                .any(|p| matches!(p, Primitive::Wire { dash, .. } if *dash > 0.))
+        );
+        assert!(!parts.iter().any(|p| matches!(
+            p,
+            Primitive::Wire { dash: 0., .. } | Primitive::Text { .. } | Primitive::Halo { .. }
+        )));
+    }
+
+    #[test]
+    fn orbit_reuses_topology_and_settles_at_the_same_projection() {
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [2, 1, 1],
+        );
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        let project = |studio: &Studio, turning| {
+            view::viewport(studio, CanvasTheme::Light, ColorTheme::default())
+                .projection(&state, bounds, turning)
+                .unwrap()
+        };
+        let start = project(&studio, false);
+        studio.camera.rotation = models3d::turn(studio.camera.rotation, 30., -25., false);
+        let moving = project(&studio, true);
+        assert!(Arc::ptr_eq(&moving.scene, &start.scene));
+        let render = |p: &Projection| {
+            view::viewport(&studio, CanvasTheme::Light, ColorTheme::default())
+                .shaded_pose(&state, &p.scene)
+                .unwrap()
+                .image
+        };
+        let held = render(&moving);
+        assert_ne!(moving.sites[0], start.sites[0]);
+        let settled = project(&studio, false);
+        assert!(Arc::ptr_eq(&moving.scene, &settled.scene));
+        assert!(held.same(&render(&settled)));
+        assert_eq!(&moving.sites[..settled.sites.len()], &settled.sites);
+    }
+
+    #[tokio::test]
+    async fn orbit_release_keeps_the_same_pixels() {
+        use iced::advanced::{
+            Renderer as _, graphics::geometry::Renderer as _, renderer::Headless,
+        };
+        let mut renderer = <Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            Some("tiny-skia"),
+        )
+        .await
+        .unwrap();
+        let bounds = Rectangle::with_size(Size::new(360., 300.));
+        let studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        vp.label_mode = LabelMode::Elements;
+        let mut state = ViewportState::default();
+        let mut capture = |vp: &Viewport<'_>, state: &ViewportState| {
+            renderer.reset(bounds);
+            for layer in vp.draw_frame(state, &renderer, &Theme::Light, bounds) {
+                renderer.draw_geometry(layer);
+            }
+            Headless::screenshot(&mut renderer, Size::new(360, 300), 1., iced::Color::WHITE)
+        };
+        let before = capture(&vp, &state);
+        state.drag = Some(DragMode::Orbit);
+        state.moved = true;
+        vp.camera.rotation = models3d::turn(vp.camera.rotation, 30., -25., false);
+        let held = capture(&vp, &state);
+        assert!(before != held);
+        state.drag = None;
+        assert!(held == capture(&vp, &state));
+    }
+
+    #[test]
+    fn crystal_copy_labels_use_the_source_symbol_and_the_displayed_site() {
+        let mut s = Structure::empty();
+        s.add_atom("O", [2., 2., 2.], None);
+        s.cell = Lattice::from_parameters(6., 6., 6., 90., 90., 90.);
+        let studio = Studio::new(None, s, None, None, [2, 1, 1]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        for mode in [LabelMode::Elements, LabelMode::Heteroatoms] {
+            vp.label_mode = mode;
+            let p = vp.projection(&state, bounds, false).unwrap();
+            let copy = vp.visible_atoms(&p).find(|a| a.index == 1).unwrap();
+            assert_eq!(copy.atom.display_symbol(), "O");
+            assert_eq!(copy.center, p.atom_screen(1).unwrap().0);
+            assert_ne!(copy.center, p.atom_screen(0).unwrap().0);
+            assert!(!p.label_occluded(copy.index, copy.center, copy.radius, copy.depth));
+            assert_eq!(vp.atoms_in_region(&state, bounds, |_| true), [0]);
+        }
+    }
+
+    #[test]
+    fn placement_on_a_crystal_copy_targets_the_original_atom() {
+        let mut s = Structure::empty();
+        let i = s.add_atom("Pt", [2., 2., 2.], None);
+        s.cell = Lattice::from_parameters(6., 6., 6., 90., 90., 90.);
+        let studio = Studio::new(None, s, None, None, [2, 1, 1]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        for tool in [Tool::Atom, Tool::Fragment, Tool::AddValence] {
+            vp.tool = tool;
+            let p = vp.projection(&state, bounds, false).unwrap();
+            let target = p.atom_screen(1).unwrap().0;
+            assert_eq!(vp.pick_atom(&state, target, bounds), Some(i));
+            let (site_index, site) = vp.pick_site(&p, target).unwrap();
+            assert_eq!(site_index, 1);
+            assert_ne!(site.offset, [0.; 3]);
+            let xyz = add3(vp.atom_xyz(i).unwrap(), site.offset.map(f64::from));
+            assert_eq!(p.project_world(xyz).0, target);
+        }
+    }
+
+    #[test]
+    fn overlay_labels_follow_the_front_ball_through_a_half_turn() {
+        let mut s = Structure::empty();
+        s.add_atom("N", [0., 0., -1.], None);
+        s.add_atom("O", [0., 0., 1.], None);
+        let studio = Studio::new(None, s, None, None, [1; 3]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        vp.label_mode = LabelMode::Elements;
+        let state = ViewportState::default();
+        for (rotation, back) in [([1., 0., 0., 0.], 0), ([0., 0., 1., 0.], 1)] {
+            vp.camera.rotation = rotation;
+            let p = vp
+                .projection(&state, Rectangle::with_size(Size::new(900., 700.)), true)
+                .unwrap();
+            for (index, &(pos, r, z)) in p.sites.iter().enumerate() {
+                assert_eq!(p.label_occluded(index, pos, r, z), index == back);
+            }
+        }
+    }
+
+    #[test]
+    fn vibration_playback_reuses_the_frame_but_moves_the_pick_targets() {
+        let studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let state = ViewportState::default();
+        let bounds = Rectangle::with_size(Size::new(900., 700.));
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let mut vectors = vec![[0.; 3]; studio.structure.atoms.len()];
+        vectors[0][0] = 0.4;
+        let before = vp.projection(&state, bounds, false).unwrap();
+        vp.animating = true;
+        vp.mode_displacement = Some((&vectors, 1.));
+        let during = vp.projection(&state, bounds, false).unwrap();
+        assert!(Arc::ptr_eq(&before.scene, &during.scene));
+        assert_ne!(before.sites[0], during.sites[0]);
+        assert_eq!(before.sites[1], during.sites[1]);
+        vp.animating = false;
+        let paused = vp.projection(&state, bounds, false).unwrap();
+        assert!(!Arc::ptr_eq(&during.scene, &paused.scene));
+        assert!(vp.shaded_pose(&state, &paused.scene).is_some());
+    }
+
+    #[test]
+    fn zoom_reuses_the_pose_and_scrubbing_repaints_the_latest_periodic_frame() {
+        let studio = Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [2, 1, 1],
+        );
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let render = |vp: &Viewport<'_>| {
+            let scene = vp.ensure_scene(&state, false).unwrap();
+            vp.shaded_pose(&state, &scene).unwrap().image
+        };
+        vp.preview_frame_id = Some(0);
+        let first = render(&vp);
+        vp.camera.zoom *= 1.2;
+        assert!(first.same(&render(&vp)));
+        vp.preview_frame_id = Some(1);
+        assert!(!first.same(&render(&vp)));
+    }
+
+    #[test]
+    fn switching_tabs_rebuilds_the_cached_scene_and_pick_positions() {
+        let structure = Structure::preset(Preset::Caffeine);
+        let first = Studio::new(None, structure.clone(), None, None, [1; 3]);
+        let mut second = Studio::new(None, structure, None, None, [1; 3]);
+        second.structure.atoms[0].xyz[0] += 2.;
+        let state = ViewportState::default();
+        let render = |studio: &Studio| {
+            view::viewport(studio, CanvasTheme::Light, ColorTheme::default())
+                .projection(&state, Rectangle::with_size(Size::new(800., 600.)), false)
+                .unwrap()
+        };
+        let a = render(&first);
+        let b = render(&second);
+        assert_ne!(a.sites, b.sites);
+        assert_eq!(render(&first).sites, a.sites);
+    }
+}

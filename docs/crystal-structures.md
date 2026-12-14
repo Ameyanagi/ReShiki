@@ -1,14 +1,35 @@
 # Crystal structures
 
-ReShiki opens crystal and periodic structures as a 2D drawing in their unit
-cell, and shows them as a
+ReShiki can open a crystal in 3D Studio or place its unit cell in a 2D drawing.
+The drawing shows the structure as a
 [3D model](3d-keyboard-drawing.md#show-a-molecule-as-a-3d-model) with the same
 styles, panel and **Show as** menu as any molecule shown in 3D.
 
 ## Open a structure
 
-Choose **Open**, or drop the file on the window or use **Import → Choose
-file…** to insert it into the drawing. These files are read:
+Drop a CIF on a **3D Studio** tab, use Studio’s **Import**, or choose
+**File → Open**. Select a structure by block name, reported formula and
+space group. Only blocks with a cell and fractional atom sites appear.
+If the CIF omits symmetry operators, Studio shows only the listed atoms
+and marks the group **Unverified** unless the file reports P1.
+
+- **Open crystal** keeps the periodic unit cell.
+- **Isolate molecule** follows bonds across cell boundaries and opens one
+  complete molecule without periodicity. Studio picks the finite component
+  with the most non-hydrogen atoms, taking the first in a tie. This leaves
+  out separate counterions, solvent and other molecules. If the entire
+  structure is an extended network, choose **Open crystal** instead.
+- **Open both in 3D** creates two independent, unsaved Studio tabs.
+  No calculation starts automatically.
+- **Open in 2D** creates a drawing. Dropping one CIF onto an existing
+  drawing inserts a single structure directly. For a multi-structure CIF,
+  choose a block and **Insert in 2D** to add it to that drawing.
+
+**Partial** marks fractional occupancy. The reported formula may differ
+from the atoms actually imported after disorder selection. Check the
+composition, connectivity, charge and spin before starting a calculation.
+
+The drawing also accepts files through **Import → Choose file…**.
 
 | File                         | Read                                                                                                 |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -110,11 +131,13 @@ For plain XYZ models, you can add, remove or change ordinary bonds between impor
   boundary too. In whole molecules, uncharged C, N, O and S take double or
   triple bonds until each has its usual valence, so CO₂ is O=C=O and urea has
   its C=O; a molecule where that does not work out exactly, as one whose file
-  leaves out hydrogens, keeps single bonds, and so do extended networks. In a
-  structure with oxygen, nitrogen,
-  carbon, sulfur, phosphorus or a halogen, two metal atoms are never bonded, so
-  rutile's Ti–Ti at 2.96 Å is not drawn as a bond; in metals and alloys they
-  are.
+  leaves out hydrogens, keeps single bonds, and so do extended networks.
+  When you import coordinates into a drawing, the crystal reader skips
+  metal–metal bonds in structures with oxygen, nitrogen, carbon, sulfur,
+  phosphorus or a halogen.
+  This avoids drawing a Ti–Ti bond at 2.96 Å in rutile. Importing coordinates
+  directly in 3D Studio adds a local check for metallic contacts, described
+  below.
 - **Atoms** are explicit: no hydrogens are added, and a charge in a CIF type
   symbol (`Na1+`, `O2-`) or a PDB charge column stays on the atom.
 - **Properties → Molecular properties** gives the formula and mass of the
@@ -165,6 +188,352 @@ they have custom reaction-label gaps. Older drawings keep their display and
 open with 50% probability, Molecule only off and Include solvent on.
 
 ## Editing a crystal
+
+### In a 3D Studio tab
+
+Right-click an atom or bond in a drawing, or a 3D frame, and choose
+**Edit in 3D**. The linked tab opens the whole molecule. For a flat
+drawing, Studio adds the implicit and fixed-count hydrogens to their parent
+atoms. Hydrogens already drawn as atoms keep their identities and isotope
+labels. Check the approximate starting geometry before calculating.
+The inspector also offers **Open in ReShiki 3D…**.
+Each saved Studio document has its own tab, save path and Undo history.
+On desktop, reopening the same file takes you to its existing tab with
+your edits intact. **File → Open** brings the document to the front.
+If you switch tabs while Studio’s **Import** picker is open, the import
+keeps your current tab in front. Importing coordinates or loading a preset
+from a saved or linked Studio tab opens a new tab and leaves the original
+document and its Undo history intact.
+
+Choose **Update 2D model** to apply edits to the drawing. You can add,
+remove or replace atoms and fragments in an ordinary linked molecule.
+Existing atoms keep their drawing positions. The first update of a flat
+molecule adds a 3D view beside it, linked to the same atoms. Undo in the
+drawing reverses the update in one step.
+
+Studio inserts a separate model if the source chemistry, hydrogen
+attachments, coordinates or cell have changed in the drawing. It also
+preserves the original when the atom mapping is ambiguous, an isotope
+changes, or a change to the atoms would affect a shared or abbreviated
+structure. Editing atoms or bonds in file-derived geometry, periodic
+structures or fixed multicenter models also produces a separate model. To update in place, each implicit hydrogen must remain
+neutral and have exactly one single bond to a heavy atom.
+If Studio detects a new conflict with a drawn stereocenter or a double
+bond’s E/Z configuration, or cannot check the stereochemistry, it inserts
+the edited geometry separately. Studio checks stereocenters and E/Z
+configurations on ligands with fixed multicenter attachments. If a stereo
+mark involves the attachment point or a site bonded directly to it,
+Studio keeps the original and inserts a copy. The copy retains the edited
+3D coordinates. Select **3D** to inspect them, since the new 2D projection
+does not assign wedge and hash bonds.
+If you make a molecule with implicit hydrogens periodic, Studio inserts
+a separate model with explicit hydrogen sites.
+
+If you closed or replaced the source drawing, Studio sends the result to
+a new drawing. A standalone Studio uses the first open drawing tab, or
+creates one if none is open.
+
+When atoms overlap in a molecule’s XY projection, **Send to 2D** tries
+other viewing angles and can increase the drawing scale. The attached
+3D model retains its original coordinates.
+
+Opening a model keeps the drawing’s bonds even if you deleted the last one.
+Studio expands a fixed multicenter bond into individual contacts, such as
+the five iron–carbon contacts per ring in ferrocene. Coordinate updates
+preserve the drawing’s centroid anchors. If you edit the bonds of such a
+model, Studio inserts a separate copy with individual contacts.
+**Auto-bond** replaces the entire bond network using distances, including
+bond orders and periodic images. Use **Undo** to restore the previous bonds.
+**+H** accounts for formal charge when filling common main-group valences.
+In a crystal, hydrogen placement and replacement use the bond order and
+direction of each bonded image, including bonds across cell boundaries.
+Replacing a hydrogen with an atom or a fragment keeps it in that hydrogen’s
+cell image.
+
+**Rotate ±15°** keeps selected atoms of a finite molecule together across
+cell faces and preserves their bond images. Studio refuses a rotation if
+the selected bonds form an extended periodic network.
+
+**Invert stereocenter** rotates the two smallest movable branches as rigid
+groups, preserving the handedness of other centers. If ring bonds or frozen
+atoms leave fewer than two movable branches, the structure stays unchanged.
+In a crystal, Studio follows the stored bond images of a finite molecule
+across cell faces. Inversion is unavailable for extended periodic networks.
+
+Drag the canvas to rotate the model. Studio keeps the same shading and
+bond outlines while you rotate, move atoms, scrub through a trajectory
+or play a vibration. After you drag an atom, the inspector updates its
+coordination on release.
+Use the **+** and **−** controls in the inspector to open or close sections.
+
+In the browser, **Clean** and **Local Preview** keep the cell and frozen
+atoms fixed. You can cancel while they run. Use the desktop app for
+**Relax**, MMFF94s, UFF or optimization with frozen distances, angles
+or dihedrals.
+
+Switching a crystal to **Molecule** brings each finite molecule together
+across cell boundaries and keeps its bonds. If a bond network extends
+through the crystal, Studio keeps the cell to avoid cutting that network.
+
+Choose a functional group and move the pointer to preview its atoms and
+bonds. Click an atom to attach, or click empty space to place a separate
+group. Hovering over a repeated crystal atom shows the preview on that
+copy. Clicking it edits the corresponding atom in the original cell.
+The preview snaps into place near a selected atom’s suggested attachment
+point. Hold **Alt** (**Option** on Mac) to place freely even over an
+atom. **Alt + scroll** adjusts the depth relative to the selection or the
+model center. The first group in an empty tab establishes the origin.
+
+The element and fragment tools share attachment limits. Neutral nitrogen
+and boron accept three single bonds. Set the charge to N⁺ or B⁻ to add a
+fourth. Manual attachment allows higher valences for phosphorus and sulfur.
+Click a terminal hydrogen to replace it on a saturated atom.
+When an element change needs fewer bonds, Studio can remove ordinary
+terminal hydrogens. It keeps drawn, isotope-labeled, charged and frozen
+hydrogens. If the new element would still have too many bonds, Studio
+leaves the structure unchanged.
+
+For **η⁵-Cp** or **bpy**, click a metal to attach the ligand or empty space
+to place it separately. The preview shows why a fragment cannot attach.
+An empty-space click near an ineligible atom places the fragment separately.
+Bound Cp uses five metal contacts as in the ferrocene preset. Bipyridine uses two
+nitrogen-to-metal dative bonds. These templates give starting geometries.
+Attaching an element or fragment to a metal, including a metal ion, has
+no fixed coordination cap. Automatic hydrogen completion skips metals.
+When you attach a fragment to a metal, Studio checks for overlaps with
+all existing atoms except the anchor metal, including across cell faces.
+An overlap warning leaves the fragment in place. Use **Undo** to remove it.
+Check the charge, spin and coordination before running a calculation.
+
+Studio keeps aromatic, dative (including donor direction), quadruple and
+partial bonds within a cell. The 3D view shows these as single sticks.
+New partial bonds in a drawing have one solid line and one dashed line.
+Updating an unchanged bond keeps its drawing style. Hydrogen interactions stay on the
+linked drawing. Across cell boundaries a drawing can store only single, double
+and triple bonds. Save a Studio file to retain other types across cells.
+Local Preview uses approximate harmonic springs. By default, aromatic and
+partial bonds have target lengths between single and double bonds, and
+quadruple bonds use a shorter, stiffer spring than triple bonds. Some
+element pairs use fixed target lengths regardless of order. For example,
+Pt–Pt always uses a 2.775 Å target and the same spring stiffness.
+
+Studio’s **Import** reads XYZ files up to 128 MiB. It checks the entire
+trajectory before replacing the working structure. A trajectory can have
+up to 1,000 frames, 10,000 atoms per frame and 1,000,000 atom rows in total.
+Studio also accepts single XYZ structures up to 10,000 atoms. Above 2,000
+atoms it loads the coordinates directly and infers bonds in Studio.
+Supercells, slabs and interfaces use the same 10,000-atom frame size.
+Keep the same atoms, isotopes and periodicity in each frame. Cell dimensions
+can change. Use finite values for coordinates and cell vectors.
+
+Single structures and trajectories both retain isotope labels such as
+`D`, `T` and `13C`. The formula, Atoms table and Studio atom labels show
+the isotopes. Studio uses the labelled masses for density and the
+molecular center of mass. The point group is an
+estimate for the working structure. Symmetry detection and **Symmetrize**
+distinguish isotopes of the same element. For recognized threefold,
+fourfold, fivefold and sixfold molecular axes, **Symmetrize** averages the matching
+sites around the axis. It leaves frozen atoms in place, so the resulting
+geometry may retain less symmetry than the initial estimate.
+
+Trajectory energies and forces must be finite when supplied. Studio shows
+ΔE only when both the first frame and the selected frame include an energy.
+Gaps in the plot indicate missing measurements. For molecules, RMSD compares
+the selected frame with the first after fitting rotation and translation.
+For crystals, **RMS shift (PBC)** measures each atom’s shortest displacement
+from its starting fractional position in the selected cell. This excludes
+uniform cell deformation and does not accumulate motion across successive
+frames.
+
+**Apply cell** keeps fractional positions, bond orders and the full
+precision of cell parameters you leave untouched. Applying the unchanged
+cell preserves the space group and running calculations. In Build,
+editing one Cartesian coordinate preserves the full precision of the
+other two. Replacing an element clears that atom’s isotope label. Editing
+crystal sites, including their isotopes, can break symmetry. Studio labels
+a modified bulk crystal P1 without redetermining its symmetry. Each
+applied trajectory frame is compared with the starting structure. A slab
+keeps its cut label as a record of how it was built. Reapplying the same
+bond order, wrapping a cell whose atoms are already inside or adding
+hydrogens to a saturated molecule keeps
+Redo, results and running calculations intact.
+
+Enter an interface gap of 1.2 to 6 Å and a solvent count of 1 to 64
+molecules. For doping, vacancies and interstitials, use element symbols
+such as **C** for carbon or **Ca** for calcium. For doping, choose a
+different replacement element and a positive count no greater than the
+number of available sites. Studio reports invalid values before changing
+the structure.
+
+For **Cleave (hkl) slab**, enter three integer Miller indices with at
+least one nonzero value, 1 to 12 layers and 4 to 30 Å of vacuum.
+**Vacuum** adds the positive thickness you enter and cuts the bonds
+across the faces you separate. For an existing slab, it
+opens the widest gap, keeping the slab together even when it crosses a
+cell boundary. Adsorption markers, automatic placement, interface
+stacking and layer selection use the same gap to find the exposed face.
+Layer selection includes all substrate species in the layer, so selecting
+a layer of NaCl from either Na or Cl includes both ions.
+
+Studio remembers which atoms you place with the adsorbate tool in
+`.rsk3d.json` files. Smart Select, Auto-bond, placement and site markers
+use this information even when one adsorbate has more atoms than the
+surface cell. On metallic slabs, Smart Select and placement also recognize
+exposed nonmetal groups such as adsorbed chlorine. A metal dopant or
+supported metal cluster can still provide sites. Markers cover the
+uppermost 0.7 Å of the substrate, so a high cluster can put the terrace
+below the marker layer. On slabs without metals, Studio relies on its
+saved adsorbate labels.
+
+A molecule can straddle a cell boundary. Studio follows its bonds across
+cell faces. If a path reaches another periodic copy of the same atom,
+the group forms an extended network. A silicon layer stacked on copper,
+for example, remains part of the substrate.
+
+**Show sites** checks whether the selected molecule fits at each marker
+on slabs of up to 260 atoms. Use **Select** to click a free marker and
+place the molecule. Other tools keep their usual behavior over markers.
+Automatic placement and the markers share
+bridge and hollow sites, including fourfold hollows on square surfaces.
+Studio measures neighbor distances around each surface atom, so a
+closely spaced island does not hide sites on a more widely spaced island.
+For skewed cells, Studio searches an equivalent reduced lattice and
+displays the sites in the original cell.
+Enter a finite height and tilt for placement. The preview and the placed molecule use the
+same limits of 0.8 to 5 Å and −75° to 75°. Placement stops if a
+periodic copy of the molecule would fall within Auto-bond range.
+Change the tilt or bake a larger supercell to separate the copies.
+With markers enabled, the status bar explains why a template does not
+fit. Correcting the inputs restores the markers.
+
+**Bake supercell** copies atoms, frozen atom flags and bonds into the
+enlarged cell. Internal
+coordinate freezes and scans still refer to the original atoms only.
+Use **Update 2D model** to return the result to the drawing.
+
+Studio supports bond image offsets from −3 to +3 along each lattice axis.
+If a bond exceeds that range, Studio stops **Save**, **Save As**, **Send to 2D**
+and **Update 2D model** before changing the file or drawing. Choose **Cell → Wrap**
+and retry. Studio keeps unwrapped bonds when opening older Studio files or
+recovering a draft so you can wrap them before saving.
+
+For **Cell + ions**, Local Preview keeps frozen atoms at fixed fractional
+coordinates. For slabs, both Local Preview and native cell relaxation
+hold the third lattice vector fixed, even if it tilts toward the surface.
+Studio recognizes slabs created by cleaving or adding vacuum along the
+third vector while a gap of at least 3 Å remains. Reducing the gap below
+3 Å restores bulk relaxation. For other cells it looks for a gap of at
+least 5.5 Å in a cell at least 10 Å high. Both measurements include gaps
+across the boundary.
+
+For slab cell relaxation, external workers receive `slab_cell_opt: true`
+in the `reshiki.mlip.v1` request. They must keep the first two vectors
+in their original plane and the third vector fixed. Studio rejects
+frames that violate either condition.
+
+Local Preview divides the in-plane strain response by the slab area.
+This keeps its 0.05 N/m stopping threshold independent of vacuum height.
+The native optimizer's 0.1 GPa stress threshold and the **Cell pressure**
+readout use the full cell volume, including vacuum. Compare these values
+only between cells with the same vacuum thickness.
+
+**Auto-bond** checks the periodic copies of each neighboring pair and
+each atom's own copies, including in crystals larger than 400 atoms.
+Studio skips bonds between two metal sites that each have at least two
+nearby anion contacts, counting periodic copies. One contact suffices
+for an alkali metal or an oppositely charged pair. Auto-bond skips pairs
+involving potassium or caesium altogether. Explicit charges keep the
+chloride termination of KCl or CsCl in the substrate even without drawn
+bonds. Local coordination lets a metal cluster retain its bonds on an
+oxide support.
+
+Studio excludes neutral atoms in molecular groups such as water or CO
+from the anion count. It identifies water by two distinct hydrogen
+neighbors on oxygen and excludes both oxygens of an O–O–H adsorbate.
+A lone O–H bond in a hydroxide such as Mg(OH)₂ or an O–O bond in a
+peroxide salt still lets oxygen count toward metal coordination.
+Carbonate, carboxylate and nitrate oxygens also count, even in files
+without charge labels. Studio reserves C≡O for short terminal CO units.
+The two C–O bonds in the CO₂ solvent template remain double bonds.
+
+Coordinate files such as POSCAR and extXYZ lack Studio's adsorbate
+labels. On ionic slabs, Studio uses molecular bonds to recognize exposed
+neutral groups such as water and ammonia. Smart Select includes their
+hydrogens, and placement and site markers stay on the underlying surface.
+Lattice oxygen, hydroxide, carbonate and nitrate remain part of the slab.
+
+On neutral group 8–11 metal surfaces, several metal atoms can bind one
+ligand, such as chlorine, sulfur, oxygen or OH. Studio checks each
+element separately. If all its nonmolecular contacts are neutral and
+more than 0.45 Å outside the metal layers, those contacts do not count
+toward ionic coordination. Oxygen in a peroxide still counts.
+
+Studio checks the upper terrace within a lateral radius of 3 Å, so a
+distant cluster does not hide molecules from Smart Select. At a step,
+an upper terrace within that radius can hide a ligand on the lower one.
+For the lower face, Studio compares the ligand with the bottom of the
+whole multilayer slab. For a single metal layer, Studio only uses the
+upper face so oxygen enclosing it on both sides can still form an oxide.
+Check inferred bonds on polar oxide monolayers, at defects and on
+densely covered surfaces. Coordinates alone can leave the distinction
+between lattice oxygen and an adsorbate ambiguous.
+
+When importing periodic coordinates from extXYZ or POSCAR, Studio restores
+missing metal–metal contacts even if solvent fills the vacuum gap. It
+keeps the reader's molecular bond orders, with one exception for terminal
+CO when the reader falls back to single bonds. Studio uses the Auto-bond
+distance rule for that pair, assigning a triple bond below 1.17 Å and a
+double bond from 1.17 Å to just under 1.24 Å. Reopening a Studio file or a
+drawing keeps saved bonds.
+Bridge and hollow sites can bond to several periodic copies of one atom.
+Inserting an interstitial preserves edited bonds between existing atoms.
+
+### Exporting a calculation
+
+For Gaussian, ORCA and GAMESS, leave **Charge** and **Multiplicity**
+blank for **Auto**. Studio sums the current formal charges and suggests
+a singlet for an even electron count or a doublet for an odd count.
+Check the spin state before running the calculation. If you enter a
+charge, Auto uses that charge to suggest the multiplicity. Explicit
+values survive edits, Undo and Redo. Clear a field to restore Auto.
+Opening a file or loading a preset resets both fields to Auto.
+These overrides apply only to molecular input exports. Calculations
+started in **Compute** use the structure's formal charges.
+
+VASP and Quantum ESPRESSO (QE) inputs keep frozen atom flags. Studio blocks
+optimizations and dynamics exports that would lose internal coordinate
+freezes or scans. For charged cells, QE input includes `tot_charge` and
+Studio warns about the compensating background. Studio blocks VASP
+export when formal charges sum to a nonzero value because it cannot
+determine the electron count without POTCAR data. Check the charges on
+imported structures before exporting.
+
+Both formats require an explicit unit cell for **Cell + ions**. For a
+relaxation, VASP uses the force limit in eV/Å. Studio converts that
+limit to Ry/bohr for QE, which checks individual force components and
+also requires energy convergence.
+
+For **Cell + ions**, align the slab with the XY plane and the vacuum
+axis with Z. Studio keeps that axis fixed using
+[VASP lattice constraints](https://vasp.at/wiki/LATTICE_CONSTRAINTS)
+or QE's `cell_dofree = '2Dxy'`. Use VASP 6.5.0 or newer to avoid a
+known problem with lattice constraints. For tilted slabs, use a fixed
+cell or reorient the structure before exporting a cell relaxation.
+
+Gaussian and ORCA molecular optimizations require each frozen or scanned
+coordinate to lie within one periodic image. Move the atoms together
+before exporting a coordinate that crosses a cell face. With frozen
+atoms, internal freezes or scans, **Opt + freq** exports an optimization
+and the preview explains why the frequency calculation was omitted.
+
+The MD inputs use the step count and temperature from **Compute** and a
+1 fs time step. The [VASP Langevin thermostat](https://www.vasp.at/wiki/LANGEVIN_GAMMA)
+uses a friction coefficient of 10 ps⁻¹ for every species. The
+[QE input](https://www.quantum-espresso.org/Doc/INPUT_PW.html) uses stochastic
+velocity rescaling with a 100 fs time constant. Review the generated input
+and supply the pseudopotentials for your system before running either code.
+
+### In the 2D drawing
 
 Changing an in-cell atom’s element or formal charge keeps the unit cell,
 repeat, ion-charge visibility and imported model. The lighter copies show the
@@ -217,6 +586,11 @@ Everything else in the file —
 bibliography, reflections, other data blocks, other XYZ properties or PDB
 records — is read past and not kept, so a saved drawing stays small.
 
+Studio keeps the order of a bond when its endpoints move between cells.
+Double and triple bonds that cross a unit-cell boundary require document
+version 60 so older editors cannot silently turn them into single bonds.
+Single boundary bonds still use the original file representation.
+
 Saved drawings use document version 30 or later, which retains distance-derived
 bond provenance even after the cell is removed. Atom labels on a model, and plain XYZ models
 without a unit cell or site records, require version 33 or later.
@@ -236,7 +610,8 @@ its import provenance.
 
 ## Limits
 
-- **CIF:** the first data block with a cell is read. Atoms come from
+- **CIF:** imports without a chooser, including batch insertion into a
+  drawing, use the first data block with a cell. Atoms come from
   `_atom_site_fract_x/y/z`; Cartesian `_atom_site_Cartn_*` sites are not read.
   Symmetry comes only from `_space_group_symop_operation_xyz` or
   `_symmetry_equiv_pos_as_xyz`; a file that lists none shows its listed atoms
@@ -258,20 +633,23 @@ its import provenance.
 - **POSCAR:** VASP 4 files without an element line are refused. A single
   negative scale factor is the cell volume, and three factors scale x, y and
   z.
-- **Extended XYZ:** `pbc="F F F"` makes a molecule without a cell; a partly
-  periodic structure, such as a slab, is refused.
+- **Extended XYZ:** `pbc="F F F"` makes a molecule without a cell.
+  `pbc="T T T"` requires a valid lattice. A supplied lattice must contain
+  nine finite numbers. Partly periodic structures are refused.
 - A cell thinner than 0.5 Å across a face, a CIF with more than 192 distinct
   symmetry operators, or one whose sites times operators exceed 40,000, is
   refused.
 - A cell so thin or skewed that a bond reaches a copy more than three cells
   away is refused with a request for a reduced (Niggli) cell.
-- A structure may have at most 2,000 atoms in its cell. Whole proteins, CIF
-  export, editing the lattice and space-group analysis are out of scope.
+- The drawing importer accepts up to 2,000 atoms per cell. Whole proteins, CIF
+  export and space-group analysis are out of scope. To edit lattice
+  parameters, open the crystal in Studio and use **Apply cell**.
 - If anything in the file fails validation, nothing is opened, and the message
   names the line where it can.
 
-Coordination polyhedra are planned
-([issue #417](https://github.com/Ameyanagi/ReShiki/issues/417)).
+In Studio, use **Poly** to toggle coordination polyhedra. The control
+appears for periodic structures with up to 260 atoms when Studio finds
+a suitable coordination environment.
 
 ## Implementation notes
 

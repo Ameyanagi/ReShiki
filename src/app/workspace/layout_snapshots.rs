@@ -251,6 +251,7 @@ pub(super) fn recovery(app: &mut App) {
         document: benzene(),
         source: None,
         saved_at: 0,
+        studio3d_json: None,
     };
     app.recovered = vec![super::super::recovery_manager::test_draft(snapshot).1];
     // As at launch, where the offer replaces the ready message.

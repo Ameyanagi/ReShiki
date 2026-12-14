@@ -2,6 +2,8 @@
 //! primitives are rasterized at device resolution by resvg from the same SVG
 //! that figure export renders, then drawn as cached image tiles: smooth
 //! shading at any zoom and the same pixels as PNG export.
+mod raster;
+
 use crate::canvas::{Camera, World, layered};
 use iced::advanced::image::Handle;
 use iced::widget::canvas;
@@ -38,6 +40,14 @@ struct Cache {
 }
 
 impl Cache {
+    fn lookup(&mut self, key: u64, owner: u64) -> Option<Handle> {
+        self.clock += 1;
+        let tile = self.tiles.get_mut(&key)?;
+        tile.2 = self.clock;
+        tile.3 = owner;
+        Some(tile.0.clone())
+    }
+
     fn get(
         &mut self,
         key: u64,
@@ -89,6 +99,7 @@ thread_local! {
 #[derive(Clone, Debug)]
 pub(crate) struct ModelImage {
     run: std::sync::Arc<[Primitive]>,
+    studio: bool,
     lo: World,
     hi: World,
     key: u64,
@@ -121,6 +132,92 @@ pub(crate) fn model_images_of(owner: u64) -> usize {
 }
 
 impl ModelImage {
+    fn paint_region(
+        &self,
+        pixels: &mut resvg::tiny_skia::Pixmap,
+        lo: World,
+        hi: World,
+        scale: f32,
+        theme: reshiki::canvas_theme::CanvasTheme,
+    ) -> Option<()> {
+        use resvg::tiny_skia::{BlendMode, IntRect, Pixmap, PixmapPaint, Transform};
+        let zoom = Transform::from_scale(scale, scale);
+        let mut run = self.run.as_ref();
+        if self.studio {
+            let n = run
+                .iter()
+                .position(|p| matches!(p, Primitive::Halo { .. }))
+                .unwrap_or(run.len());
+            let (shapes, labels) = run.split_at(n);
+            let matrix = zoom.post_translate(-lo.x * scale, -lo.y * scale);
+            if raster::paint(pixels, shapes, matrix) {
+                run = labels;
+                // The axis halo must cut through the already painted model.
+                // Rasterize just its glyphs, retaining transparent surroundings.
+                if let Some((halo, letters)) = labels.split_first() {
+                    let svg =
+                        scene::svg_part_on(std::slice::from_ref(halo), lo, hi, theme, Some([0; 3]));
+                    let tree = reshiki::export::parse_svg(svg).ok()?;
+                    let bounds = tree
+                        .root()
+                        .abs_layer_bounding_box()
+                        .to_rect()
+                        .transform(zoom)?
+                        .round_out()?;
+                    if let Some(area) = bounds.intersect(&IntRect::from_xywh(
+                        0,
+                        0,
+                        pixels.width(),
+                        pixels.height(),
+                    )?) {
+                        let mut mask = Pixmap::new(area.width(), area.height())?;
+                        let (x, y) = (area.x(), area.y());
+                        resvg::render(
+                            &tree,
+                            zoom.post_translate(-x as f32, -y as f32),
+                            &mut mask.as_mut(),
+                        );
+                        let paint = PixmapPaint {
+                            blend_mode: BlendMode::DestinationOut,
+                            ..PixmapPaint::default()
+                        };
+                        pixels.draw_pixmap(
+                            x,
+                            y,
+                            mask.as_ref(),
+                            &paint,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                    run = letters;
+                }
+            } else {
+                pixels.fill(resvg::tiny_skia::Color::TRANSPARENT);
+            }
+        }
+        if !run.is_empty() {
+            let svg = scene::svg_part_on(run, lo, hi, theme, None);
+            let tree = reshiki::export::parse_svg(svg).ok()?;
+            resvg::render(&tree, zoom, &mut pixels.as_mut());
+        }
+        Some(())
+    }
+
+    /// A Studio pose already identifies both its document and exact geometry.
+    /// Avoid formatting and hashing the full set of primitives on every turn.
+    pub(crate) fn studio(run: Vec<Primitive>, lo: World, hi: World, key: u64, owner: u64) -> Self {
+        Self {
+            run: run.into(),
+            studio: true,
+            lo,
+            hi,
+            key,
+            oversample: OVERSAMPLE,
+            owner,
+        }
+    }
+
     pub(crate) fn new(run: Vec<Primitive>, lo: World, hi: World) -> Self {
         let mut hasher = DefaultHasher::new();
         // Keep thumbnails in a separate cache-key domain from paper tiles.
@@ -133,6 +230,7 @@ impl ModelImage {
         }
         Self {
             run: run.into(),
+            studio: false,
             lo,
             hi,
             key: hasher.finish(),
@@ -160,7 +258,7 @@ impl ModelImage {
     }
 
     /// Whether `other` is this very image, not one drawn again.
-    #[cfg(all(test, feature = "xtb"))]
+    #[cfg(test)]
     pub(crate) fn same(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.run, &other.run)
     }
@@ -208,6 +306,175 @@ impl ModelImage {
             ),
             canvas::Image::new(handle),
         );
+    }
+
+    /// Draw at `origin`, with `scale` logical pixels per drawing unit, split
+    /// into `<= 512×512` (<= 1 MB) visible tiles clipped to `bounds` so Iced
+    /// always uploads them synchronously without flashing blank on drags or zooms.
+    /// Quantizes raster zoom into quarter-octave buckets so smooth wheel zooming
+    /// stretches cached tiles instead of re-rasterizing every scroll tick.
+    pub(crate) fn draw_tiled(
+        &self,
+        frame: &mut canvas::Frame,
+        origin: Point,
+        scale: f32,
+        bounds: Rectangle,
+        theme: reshiki::canvas_theme::CanvasTheme,
+    ) {
+        let target_raster = scale * self.oversample;
+        if !target_raster.is_finite() || target_raster <= 0.0 {
+            return;
+        }
+        // Quarter-octave zoom buckets keep cached tiles sharp (<= 1.19x stretch) without
+        // re-rasterizing on every smooth scroll tick.
+        let raster_scale = 2.0_f32
+            .powf((target_raster.log2() * 4.0).round() / 4.0)
+            .clamp(0.125, 256.0);
+        let draw_ratio = scale / raster_scale;
+
+        let full_w_f = ((self.hi.x - self.lo.x) * raster_scale).ceil();
+        let full_h_f = ((self.hi.y - self.lo.y) * raster_scale).ceil();
+        if !full_w_f.is_finite() || !full_h_f.is_finite() || full_w_f < 1.0 || full_h_f < 1.0 {
+            return;
+        }
+        let full_w = full_w_f.min(u32::MAX as f32) as u32;
+        let full_h = full_h_f.min(u32::MAX as f32) as u32;
+
+        let anchor = Point::new(origin.x, origin.y);
+        let vis_x0 = ((-anchor.x) / draw_ratio)
+            .floor()
+            .max(0.0)
+            .min(full_w as f32) as u32;
+        let vis_y0 = ((-anchor.y) / draw_ratio)
+            .floor()
+            .max(0.0)
+            .min(full_h as f32) as u32;
+        let vis_x1 = (((bounds.width - anchor.x) / draw_ratio)
+            .ceil()
+            .max(0.0)
+            .min(full_w as f32)) as u32;
+        let vis_y1 = (((bounds.height - anchor.y) / draw_ratio)
+            .ceil()
+            .max(0.0)
+            .min(full_h as f32)) as u32;
+        if vis_x0 >= vis_x1 || vis_y0 >= vis_y1 {
+            return;
+        }
+
+        let tile_side = TILE as u32;
+        let first_tx = vis_x0 / tile_side;
+        let last_tx = (vis_x1 - 1) / tile_side;
+        let first_ty = vis_y0 / tile_side;
+        let last_ty = (vis_y1 - 1) / tile_side;
+
+        let mut specs = Vec::new();
+        let mut miss_x0 = u32::MAX;
+        let mut miss_y0 = u32::MAX;
+        let mut miss_x1 = 0_u32;
+        let mut miss_y1 = 0_u32;
+
+        for ty in first_ty..=last_ty {
+            let py0 = ty * tile_side;
+            let py1 = ((ty + 1) * tile_side).min(full_h);
+            let th = py1.saturating_sub(py0);
+            if th == 0 {
+                continue;
+            }
+            for tx in first_tx..=last_tx {
+                let px0 = tx * tile_side;
+                let px1 = ((tx + 1) * tile_side).min(full_w);
+                let tw = px1.saturating_sub(px0);
+                if tw == 0 {
+                    continue;
+                }
+                let mut hasher = DefaultHasher::new();
+                "tiled model transparent".hash(&mut hasher);
+                self.key.hash(&mut hasher);
+                raster_scale.to_bits().hash(&mut hasher);
+                px0.hash(&mut hasher);
+                py0.hash(&mut hasher);
+                tw.hash(&mut hasher);
+                th.hash(&mut hasher);
+                theme.is_dark().hash(&mut hasher);
+                let tile_key = hasher.finish();
+                let cached =
+                    MODEL_IMAGES.with_borrow_mut(|cache| cache.lookup(tile_key, self.owner));
+                if cached.is_none() {
+                    miss_x0 = miss_x0.min(px0);
+                    miss_y0 = miss_y0.min(py0);
+                    miss_x1 = miss_x1.max(px1);
+                    miss_y1 = miss_y1.max(py1);
+                }
+                specs.push((tile_key, px0, py0, tw, th, cached));
+            }
+        }
+
+        // Paint the visible region once. In particular a sphere or cylinder
+        // spanning a tile boundary must not be tessellated for every tile.
+        let render_missing = || {
+            use resvg::tiny_skia::Pixmap;
+            let lo = self
+                .lo
+                .offset(miss_x0 as f32 / raster_scale, miss_y0 as f32 / raster_scale);
+            let hi = self
+                .lo
+                .offset(miss_x1 as f32 / raster_scale, miss_y1 as f32 / raster_scale);
+            let mut pixels = Pixmap::new(miss_x1 - miss_x0, miss_y1 - miss_y0)?;
+            self.paint_region(&mut pixels, lo, hi, raster_scale, theme)?;
+            Some(pixels)
+        };
+        let missing = (miss_x0 < miss_x1 && miss_y0 < miss_y1)
+            .then(render_missing)
+            .flatten();
+
+        for (tile_key, px0, py0, tw, th, cached) in specs {
+            let handle = if let Some(h) = cached {
+                h
+            } else if let Some(pixels) = &missing {
+                let render = || {
+                    let x = (px0 - miss_x0) as usize * 4;
+                    let y = (py0 - miss_y0) as usize;
+                    let mut rgba = Vec::with_capacity((tw * th * 4) as usize);
+                    for row in pixels
+                        .data()
+                        .chunks_exact(pixels.width() as usize * 4)
+                        .skip(y)
+                        .take(th as usize)
+                    {
+                        rgba.extend_from_slice(row.get(x..x + tw as usize * 4)?);
+                    }
+                    // Only edge and translucent pixels need demultiplication.
+                    for p in rgba.as_chunks_mut::<4>().0 {
+                        let [r, g, b, a] = *p;
+                        if !matches!(a, 0 | 255) {
+                            let c = resvg::tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a)?
+                                .demultiply();
+                            *p = [c.red(), c.green(), c.blue(), a];
+                        }
+                    }
+                    Some(rgba)
+                };
+                let Some(h) = MODEL_IMAGES
+                    .with_borrow_mut(|cache| cache.get(tile_key, self.owner, [tw, th], render))
+                else {
+                    continue;
+                };
+                h
+            } else {
+                continue;
+            };
+
+            frame.draw_image(
+                Rectangle::new(
+                    Point::new(
+                        anchor.x + px0 as f32 * draw_ratio,
+                        anchor.y + py0 as f32 * draw_ratio,
+                    ),
+                    Size::new(tw as f32 * draw_ratio, th as f32 * draw_ratio),
+                ),
+                canvas::Image::new(handle),
+            );
+        }
     }
 
     /// The image's pixels at `scale`, from the shared cache or rasterized
@@ -316,7 +583,14 @@ fn held(primitive: &Primitive) -> usize {
 /// Models render coarser while one turns or morphs.
 pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
     HAS_RASTER_RUN.set(false);
-    let turning = doc.models.iter().any(|m| m.turning);
+    // Orbital pictures turn together on the diagram's preview copy. Their
+    // source model stays still, even when it is also visible on the paper.
+    let turning = doc.models.iter().any(|m| m.turning)
+        || (!doc.models.is_empty()
+            && doc
+                .graphics
+                .iter()
+                .any(|g| g.mo.as_ref().is_some_and(|mo| mo.turning)));
     let moving = turning || doc.models.iter().any(|m| m.morph.is_some_and(|t| t < 1.));
     ROTATING.set(turning);
     SAMPLES.set(if moving { TURNING } else { OVERSAMPLE });
@@ -324,9 +598,11 @@ pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
 
 /// Draw a moving path animation's ink at the turning resolution, so a
 /// played loop stays in the tile cache; the rest of the paper stays sharp.
-pub(in crate::canvas) fn coarse(draw: impl FnOnce()) {
+pub(in crate::canvas) fn coarse(turning: bool, draw: impl FnOnce()) {
     let samples = SAMPLES.replace(TURNING);
+    let rotating = ROTATING.replace(turning);
     draw();
+    ROTATING.set(rotating);
     SAMPLES.set(samples);
 }
 

@@ -145,6 +145,7 @@ fn run(
             .map(|x| x / ANGSTROM_PER_BOHR)
             .collect();
         let options = Options {
+            method: reshiki_optimize::Method::for_system(open.numbers.len(), false),
             level: match settings.convergence {
                 Some(Convergence::Tight) => Level::Tight,
                 Some(Convergence::Normal) | None => Level::Normal,

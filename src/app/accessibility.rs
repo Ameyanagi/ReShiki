@@ -70,7 +70,7 @@ struct Context {
         super::InspectorTab,
         crate::canvas::Tool,
         // Tuples compare up to twelve fields.
-        [bool; 13],
+        [bool; 14],
         u8,
     ),
 }
@@ -204,7 +204,9 @@ impl App {
                 self.help_open,
                 self.settings.open,
                 // Modal sheets over the workspace.
-                self.qc_export.is_some() || self.frames_import.is_some(),
+                self.qc_export.is_some()
+                    || !self.cif_imports.is_empty()
+                    || self.frames_import.is_some(),
                 self.commands.open,
                 self.updates.open,
                 self.assistant.viewed_image.is_some(),
@@ -214,6 +216,7 @@ impl App {
                 self.imports.menu || self.imports.examples_menu,
                 self.style_menu.is_some() || self.tab.inspector_ui.menu_open(),
                 self.view_open,
+                self.tab.studio3d.is_some(),
             ],
             github_menu,
         );

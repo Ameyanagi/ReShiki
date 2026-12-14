@@ -169,9 +169,10 @@ minimized start, and `diversity="fine"`, `"normal"` or `"coarse"`.
 The force-field minimizers are `"mmff94s"`, `"mmff94"` and `"uff"`.
 For these, `representatives` ranges from 1–60, and `per_cluster` is 1
 or 3. Choosing `minimizer="gfnff"` or `"gfn2"` optimizes every start
-with that method and keeps the lowest member per cluster. The search
-accepts up to 200 atoms including hydrogens, or up to 120 when GFN2-xTB
-minimizes every start. `threads=None` uses the app's Auto setting.
+with that method and keeps the lowest member per cluster. All minimizers use the same
+10,000-atom calculation frame limit, including hydrogens. Building a 3D
+model or generating ETKDG starts can reach the geometry worker’s memory
+and input limits earlier. `threads=None` uses the app's Auto setting.
 
 The frozen `ConformerSearch` holds up to 32 conformers in ascending energy
 order, matching the app's saved ensemble.

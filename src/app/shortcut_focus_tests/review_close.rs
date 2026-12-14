@@ -851,6 +851,7 @@ async fn recovery_banner_dismissals_return_focus_to_the_drawing() {
         document: app.tab.doc.clone(),
         source: Some("Recovery focus.rsk".into()),
         saved_at: 100,
+        studio3d_json: None,
     });
     app.recovered = vec![draft];
     app.recovery_manager.newer = 1;

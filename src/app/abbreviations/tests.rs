@@ -132,6 +132,7 @@ async fn restoring_into_a_reused_empty_tab_starts_a_fresh_panel_context() {
         document,
         source: None,
         saved_at: 1,
+        studio3d_json: None,
     });
     app.recovered = vec![draft];
     let task = app.update(Message::Restore);

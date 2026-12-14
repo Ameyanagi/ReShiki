@@ -301,7 +301,8 @@ impl Trajectory {
                 max: MAX_FRAMES,
             });
         }
-        let atoms = self.numbers.len() * steps;
+        // Energy-only histories have no per-step coordinates to budget.
+        let atoms = self.positions_angstrom.len() / 3;
         if atoms > MAX_TRAJECTORY_ATOMS {
             return Err(Error::TooLarge {
                 what: "atoms across trajectory steps",
@@ -614,6 +615,8 @@ mod tests {
         path.numbers = vec![2; MAX_TRAJECTORY_ATOMS / MAX_FRAMES + 1];
         path.isotopes.clear();
         path.masses_amu.clear();
+        path.validate().unwrap();
+        path.positions_angstrom = vec![0.0; path.numbers.len() * 3 * MAX_FRAMES];
         assert!(matches!(
             path.validate(),
             Err(Error::TooLarge {

@@ -34,6 +34,7 @@ fn salt() -> Document {
                 a: a.id,
                 b: b.id,
                 image,
+                order: 1,
             });
         }
     }
@@ -150,7 +151,14 @@ fn opaque_copies_cut_the_space_filling_balls_they_meet() {
     assert_eq!(originals.len(), 8);
     doc.models[0].copy_opacity = 1.;
     let opaque = solid(&doc);
-    assert_eq!(opaque.len(), 27);
+    // With Alvarez (2013) Na vdW = 2.50 Å at Na–Cl = 2.82 Å, the single interior Cl
+    // is completely occluded by its 6 surrounding Na spheres, leaving 26 visible solid spheres.
+    assert_eq!(opaque.len(), 26);
+    assert!(
+        !primitives(&doc)
+            .iter()
+            .any(|p| matches!(p, Primitive::Opacity { .. }))
+    );
     // The copies in front now cut the originals they meet.
     assert!(originals.iter().any(|ball| {
         opaque
@@ -239,6 +247,7 @@ fn perovskite_has_titanium_on_eight_corners_and_oxygen_on_twelve_edges() {
             a: atoms[0].id,
             b: oxygen.id,
             image,
+            order: 1,
         });
     }
     let model = Model3d::new(&doc, atoms, vec![], ForceField::default()).with_cell(

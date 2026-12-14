@@ -133,7 +133,7 @@ You can also give one side and the bonds that change. ReShiki numbers atoms from
 reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
 ```
 
-- Choose `--method gfn2` or `--method gxtb` for 2 to 120 atoms. The default is gas phase. Add `--alpb water` for an implicit solvent with XYZ input. Set `--charge` and `--uhf` (unpaired electrons) when they are not 0.
+- Choose `--method gfn2` or `--method gxtb` for 2 to 682 atoms. The default is gas phase. Add `--alpb water` for an implicit solvent with XYZ input. Set `--charge` and `--uhf` (unpaired electrons) when they are not 0.
 - `--remap-hydrogens` (with two files) reassigns the product's hydrogens by least motion and lists any hydrogen that moved to another heavy atom.
 - `--images N` sets the number of path images, 5 to 24 (default 15). `--workers N` runs 1 to 8 calculations at once.
 - A GFN2-xTB search accepts `--keep-endpoints` to use your supplied endpoints. Refinement requires relaxed endpoints in the target method.

@@ -18,8 +18,8 @@ mod optimizer;
 pub mod ts;
 
 pub use optimizer::{
-    Acceleration, Convergence, Criteria, InitialHessian, Level, Method, Options, Outcome, Rebuild,
-    Status, Step, Trust, Update, optimize,
+    Acceleration, Convergence, Criteria, InitialHessian, InternalConstraint, Level, Method,
+    Options, Outcome, Rebuild, Status, Step, Trust, Update, optimize,
 };
 
 pub use reshiki_qcdata::{ANGSTROM_PER_BOHR, KCAL_PER_HARTREE};

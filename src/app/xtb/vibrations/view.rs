@@ -390,7 +390,7 @@ fn thermochemistry<'a>(
         };
         return block.push(line(why, Tone::Warning)).into();
     };
-    for (name, value) in thermo_rows(&thermo, result.energy_hartree) {
+    for (name, value) in thermo_rows(&thermo, result, shown.frame.numbers.len()) {
         block = block.push(
             row![
                 text(name).size(12).style(muted_text).width(104),
@@ -418,8 +418,12 @@ fn thermochemistry<'a>(
 }
 
 /// ZPVE, H, S, G, Cv, point group and symmetry number.
-pub(super) fn thermo_rows(thermo: &Thermo, energy: Option<f64>) -> Vec<(&'static str, String)> {
-    let total = |correction: f64| match energy {
+pub(super) fn thermo_rows(
+    thermo: &Thermo,
+    result: &CalcResult,
+    atoms: usize,
+) -> Vec<(&'static str, String)> {
+    let total = |correction: f64| match result.energy_hartree {
         Some(energy) => format!("{} Eh", signed(energy + correction, 6)),
         None => format!("E + {} Eh", signed(correction, 6)),
     };
@@ -437,7 +441,10 @@ pub(super) fn thermo_rows(thermo: &Thermo, energy: Option<f64>) -> Vec<(&'static
         rows.push(("Cp", molar(cv)));
     }
     if let Some(group) = &thermo.point_group {
-        rows.push(("Point group", super::super::results::point_group(group)));
+        rows.push((
+            "Point group",
+            super::super::results::point_group(group, result, atoms),
+        ));
     }
     rows.push(("Symmetry number", thermo.symmetry_number.to_string()));
     rows

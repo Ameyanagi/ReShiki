@@ -554,19 +554,7 @@ pub fn valence(doc: &Document, id: u64) -> u32 {
     doc.bonds
         .iter()
         .filter(|b| b.a == id || b.b == id)
-        .map(|b| match b.order {
-            0 => 0,
-            4 | 7 => 3,
-            5 => {
-                if b.b == id {
-                    2
-                } else {
-                    0
-                }
-            }
-            6 => 8,
-            n => 2 * n as u32,
-        })
+        .map(|b| crate::bonds::valence_units(b.order, b.b == id))
         .sum()
 }
 

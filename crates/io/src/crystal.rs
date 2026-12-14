@@ -3,7 +3,7 @@
 //! model when there is no cell.
 //!
 //! Each reader keeps only what the structure needs: the lattice, each atom's
-//! element, position, charge and label, and from CIF its displacement
+//! element, isotope, position, charge and label, and from CIF its displacement
 //! parameters. Everything else in the file is read past and dropped, so a
 //! saved drawing never holds the source text.
 use crate::document::Document;
@@ -12,6 +12,7 @@ use crate::models3d::Adp;
 mod build;
 pub(crate) use build::molecule_bonds;
 mod cif;
+pub use cif::{CifBlock, cif_blocks};
 mod elements;
 mod haptic;
 #[cfg(test)]
@@ -19,6 +20,7 @@ mod haptic_tests;
 mod pdb;
 mod poscar;
 pub(crate) mod xyz;
+pub use xyz::{XyzStep, XyzTrajectory, read_xyz_trajectory};
 
 /// The most atoms a structure may have in its cell.
 pub const MAX_ATOMS: usize = 2_000;
@@ -66,6 +68,7 @@ fn length(a: V3) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 struct Atom {
     element: String,
+    isotope: u16,
     charge: i32,
     label: String,
     xyz: V3,
@@ -110,13 +113,17 @@ pub fn is_crystal_format(format: &str) -> bool {
 /// Read `text` as `format` (see [`is_crystal_format`]) into a 2D drawing in its
 /// unit cell, or a 3D model when there is no cell, with import warnings.
 pub fn read(format: &str, text: &str) -> Result<(Document, Vec<String>), Error> {
-    let mut structure = match format {
+    let structure = match format {
         "cif" => cif::read(text)?,
         "pdb" => pdb::read(text)?,
         "poscar" => poscar::read(text)?,
         "xyz" => xyz::read(text)?,
         _ => return Err(Error::new("Unsupported crystal format")),
     };
+    finish(structure)
+}
+
+fn finish(mut structure: Structure) -> Result<(Document, Vec<String>), Error> {
     if structure.atoms.is_empty() {
         return Err(Error::new("The file has no atoms"));
     }

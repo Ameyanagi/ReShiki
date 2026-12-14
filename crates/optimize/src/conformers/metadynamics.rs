@@ -125,6 +125,7 @@ impl Metadynamics {
                 &self.numbers,
                 &input,
                 &Options {
+                    method: crate::Method::for_system(self.numbers.len(), false),
                     max_steps: 24,
                     ..Options::default()
                 },

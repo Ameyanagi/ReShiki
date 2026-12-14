@@ -16,6 +16,11 @@ def main():
         help="Write the portable bundle to dist/ReShiki.app",
     )
     parser.add_argument("--release", action="store_true", help="Use an optimized Rust binary")
+    parser.add_argument(
+        "--xtb",
+        action="store_true",
+        help="Include native xTB and Metal/CPU MLIP engines (--features xtb)",
+    )
     args = parser.parse_args()
     if platform.system() != "Darwin":
         raise SystemExit("Use scripts/build_release.py for Windows or Linux")
@@ -30,6 +35,7 @@ def main():
             "--locked",
             "--bin",
             "reshiki",
+            *(["--features", "xtb"] if args.xtb else []),
             *(["--release"] if args.release else []),
         ],
         cwd=ROOT,

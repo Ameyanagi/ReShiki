@@ -4,7 +4,7 @@
 //! the first frame. The quantum chemistry reader uses the same tokenizer.
 use super::build::Lattice;
 use super::{Atom, Error, Structure, V3, elements, number};
-use reshiki_qcdata::MAX_FRAMES;
+use reshiki_qcdata::{MAX_FRAME_ATOMS, MAX_FRAMES, MAX_TRAJECTORY_ATOMS};
 
 /// The `key=value` pairs of an extended XYZ comment line; keys and values
 /// may be quoted with double quotes.
@@ -19,21 +19,35 @@ pub(crate) fn pairs(comment: &str) -> Vec<(String, String)> {
             .split_whitespace()
             .last()
             .unwrap_or_default()
-            .trim_matches('"');
+            .trim_matches('"')
+            .to_ascii_lowercase();
         let after = after.trim_start();
         let (value, tail) = if let Some(quoted) = after.strip_prefix('"') {
-            quoted.split_once('"').unwrap_or((quoted, ""))
+            // Keep malformed cell values invalid without changing free-form metadata.
+            match quoted.split_once('"') {
+                Some(pair) => pair,
+                None if matches!(key.as_str(), "pbc" | "lattice") => (after, ""),
+                None => (quoted, ""),
+            }
         } else {
             after.split_once(char::is_whitespace).unwrap_or((after, ""))
         };
-        out.push((key.to_ascii_lowercase(), value.to_owned()));
+        out.push((key, value.to_owned()));
         rest = tail.trim_start();
     }
     out
 }
 
-/// The element (species or atomic number) and position columns from `Properties`.
-pub(crate) fn columns(properties: &str) -> Option<(usize, bool, usize)> {
+/// Atom columns from `Properties`. Velocity and force are distinct vectors.
+struct Columns {
+    species: usize,
+    atomic_numbers: bool,
+    position: usize,
+    force: Option<usize>,
+}
+
+fn columns(properties: &str) -> Option<Columns> {
+    let mut force = None;
     let fields: Vec<&str> = properties.split(':').collect();
     let (mut column, mut species, mut atomic_number, mut position) = (0usize, None, None, None);
     for chunk in fields.chunks(3) {
@@ -45,6 +59,7 @@ pub(crate) fn columns(properties: &str) -> Option<(usize, bool, usize)> {
             ("species", "S") if count == 1 => species = Some(column),
             ("z", "I") if count == 1 => atomic_number = Some(column),
             ("pos", "R") if count == 3 => position = Some(column),
+            ("forces" | "force", "R") if count == 3 => force = Some(column),
             _ => {}
         }
         column = column.checked_add(count)?;
@@ -54,7 +69,12 @@ pub(crate) fn columns(properties: &str) -> Option<(usize, bool, usize)> {
     let (element, atomic_numbers) = species
         .map(|column| (column, false))
         .or_else(|| atomic_number.map(|column| (column, true)))?;
-    Some((element, atomic_numbers, position?))
+    Some(Columns {
+        species: element,
+        atomic_numbers,
+        position: position?,
+        force,
+    })
 }
 
 impl crate::qc_input::XyzColumns {
@@ -65,10 +85,13 @@ impl crate::qc_input::XyzColumns {
             .find(|(key, _)| key == "properties")
         {
             // Export reads element symbols, so a Z-only column is not accepted.
-            Some((_, properties)) => match columns(&properties)? {
-                (species, false, position) => (species, position),
-                (_, true, _) => return None,
-            },
+            Some((_, properties)) => {
+                let fields = columns(&properties)?;
+                if fields.atomic_numbers {
+                    return None;
+                }
+                (fields.species, fields.position)
+            }
             None => (0, 1),
         };
         Some(Self { species, position })
@@ -92,6 +115,7 @@ pub(crate) struct Header<'a> {
 pub(crate) struct Frame<A> {
     /// Resolved elements and positions in file order.
     pub atoms: Vec<(A, V3)>,
+    force_column: Option<usize>,
     /// Extended XYZ properties with lowercase keys.
     pub pairs: Vec<(String, String)>,
 }
@@ -137,14 +161,24 @@ pub(crate) fn read_frame<A>(
 ) -> Result<Frame<A>, FrameError> {
     let pairs = pairs(header.comment);
     check_comment(&pairs).map_err(FrameError::Invalid)?;
-    let (species, atomic_numbers, position) = match value(&pairs, "properties") {
+    let Columns {
+        species,
+        atomic_numbers,
+        position,
+        force,
+    } = match value(&pairs, "properties") {
         Some(p) => columns(p).ok_or_else(|| {
             FrameError::Invalid(Error::at(
                 header.line + 1,
                 "Properties needs species:S:1 or Z:I:1, and pos:R:3 columns",
             ))
         })?,
-        None => (0, false, 1),
+        None => Columns {
+            species: 0,
+            atomic_numbers: false,
+            position: 1,
+            force: None,
+        },
     };
     let mut atoms = Vec::with_capacity(header.count);
     for i in 0..header.count {
@@ -175,7 +209,11 @@ pub(crate) fn read_frame<A>(
         }
         atoms.push((element, xyz));
     }
-    Ok(Frame { atoms, pairs })
+    Ok(Frame {
+        atoms,
+        pairs,
+        force_column: force,
+    })
 }
 
 /// Look up an extended XYZ comment property by its lowercase key.
@@ -184,6 +222,103 @@ pub(crate) fn value<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a 
         .iter()
         .find(|(k, _)| k == key)
         .map(|(_, v)| v.as_str())
+}
+
+/// Consecutive XYZ geometries with the same nuclei in the same order.
+pub struct XyzTrajectory {
+    /// Atomic numbers and mass numbers (zero means natural abundance).
+    pub nuclei: Vec<(u8, u16)>,
+    pub frames: Vec<XyzStep>,
+}
+
+pub struct XyzStep {
+    pub positions: Vec<[f64; 3]>,
+    pub lattice: Option<[[f64; 3]; 3]>,
+    pub energy: Option<f64>,
+    pub forces: Vec<[f64; 3]>,
+}
+
+/// Leave single structures that fit the drawing importer to that importer.
+/// Studio can load larger XYZ structures directly as one coordinate frame.
+pub fn read_xyz_trajectory(text: &str) -> Result<Option<XyzTrajectory>, Error> {
+    let mut lines = text.lines().enumerate();
+    let Some(first) = header(&mut lines)? else {
+        return Ok(None);
+    };
+    let mut rest = lines.clone();
+    if first.count <= super::MAX_ATOMS
+        && (!skip_atoms(&mut rest, first.count) || !rest.any(|(_, row)| !row.trim().is_empty()))
+    {
+        return Ok(None);
+    }
+
+    let mut next = Some(first);
+    let mut nuclei = Vec::new();
+    let mut frames: Vec<XyzStep> = Vec::new();
+    while let Some(h) = next {
+        let step = frames.len() + 1;
+        let invalid = |reason: &str| Error::new(&format!("Trajectory frame {step}: {reason}"));
+        if step > MAX_FRAMES {
+            return Err(invalid(&format!(
+                "at most {MAX_FRAMES} frames are supported"
+            )));
+        }
+        if !(1..=MAX_FRAME_ATOMS).contains(&h.count) {
+            return Err(invalid(&format!("expected 1 to {MAX_FRAME_ATOMS} atoms")));
+        }
+        if frames.len() * nuclei.len() + h.count > MAX_TRAJECTORY_ATOMS {
+            return Err(invalid(&format!(
+                "at most {MAX_TRAJECTORY_ATOMS} atom rows are supported across all frames"
+            )));
+        }
+        let rows = lines.clone();
+        let mut lattice = None;
+        let frame = read_frame(&h, &mut lines, crate::qcread::xyz_species, |pairs| {
+            lattice = read_lattice(h.line + 1, pairs)?.map(|cell| cell.vectors);
+            Ok(())
+        })
+        .map_err(|err| match err {
+            FrameError::Invalid(err) => invalid(&err.to_string()),
+            FrameError::Incomplete(_) => invalid("missing atom rows"),
+        })?;
+        let (species, positions): (Vec<_>, Vec<_>) = frame.atoms.into_iter().unzip();
+        if let Some(start) = frames.first() {
+            if species != nuclei {
+                return Err(invalid("atom count, element or isotope changed"));
+            }
+            if lattice.is_some() != start.lattice.is_some() {
+                return Err(invalid("periodicity changed"));
+            }
+        } else {
+            nuclei = species;
+        }
+        let mut forces = Vec::new();
+        if let Some(column) = frame.force_column {
+            for (index, row) in rows.take(h.count) {
+                let mut values = row.split_whitespace().skip(column);
+                let mut force = [0.; 3];
+                for component in &mut force {
+                    *component = values
+                        .next()
+                        .and_then(number)
+                        .ok_or_else(|| invalid(&format!("invalid force on line {}", index + 1)))?;
+                }
+                forces.push(force);
+            }
+        }
+        let energy = value(&frame.pairs, "energy")
+            .map(|s| number(s).ok_or_else(|| invalid("invalid energy")))
+            .transpose()?;
+        frames.push(XyzStep {
+            positions,
+            lattice,
+            energy,
+            forces,
+        });
+        next = header(&mut lines)
+            .map_err(|err| Error::new(&format!("Trajectory frame {}: {err}", step + 1)))?;
+    }
+    Ok(Some(XyzTrajectory { nuclei, frames }))
 }
 
 pub(super) fn read(text: &str) -> Result<Structure, Error> {
@@ -200,11 +335,9 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
     let frame = read_frame(
         &first,
         &mut lines,
-        |name| match name.parse::<usize>() {
-            Ok(z) => elements::from_number(z),
-            Err(_) => elements::from_symbol(name)
-                .filter(|(e, _)| e.eq_ignore_ascii_case(name) || name.eq_ignore_ascii_case("D"))
-                .map(|(e, _)| e),
+        |name| {
+            let (z, isotope) = crate::qcread::xyz_species(name)?;
+            Some((elements::from_number(z.into())?, isotope))
         },
         |pairs| {
             lattice = read_lattice(first.line + 1, pairs)?;
@@ -219,8 +352,9 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
     let atoms = frame
         .atoms
         .into_iter()
-        .map(|(element, xyz)| Atom {
+        .map(|((element, isotope), xyz)| Atom {
             element,
+            isotope,
             charge: 0,
             label: String::new(),
             xyz,
@@ -256,32 +390,52 @@ pub(super) fn read(text: &str) -> Result<Structure, Error> {
 fn read_lattice(line: usize, pairs: &[(String, String)]) -> Result<Option<Lattice>, Error> {
     // Partly periodic structures, such as slabs, are not supported; a
     // structure periodic along no axis is a molecule.
-    let periodic = match value(pairs, "pbc").map(|p| {
-        p.split_whitespace()
-            .map(|f| matches!(f, "T" | "t" | "True" | "true" | "1"))
-            .collect::<Vec<_>>()
-    }) {
-        None => true,
-        Some(flags) if flags.len() == 3 && flags.iter().all(|f| *f) => true,
-        Some(flags) if flags.len() == 3 && flags.iter().all(|f| !*f) => false,
-        Some(_) => {
-            return Err(Error::at(
-                line,
-                "Only pbc=\"T T T\" or \"F F F\" is supported",
-            ));
-        }
-    };
-    value(pairs, "lattice")
-        .filter(|_| periodic)
-        .map(|text| {
-            let numbers: Option<Vec<f64>> = text.split_whitespace().map(number).collect();
-            match numbers.as_deref() {
-                Some([ax, ay, az, bx, by, bz, cx, cy, cz]) => {
-                    Lattice::new([[*ax, *ay, *az], [*bx, *by, *bz], [*cx, *cy, *cz]])
-                        .map_err(|e| Error::at(line, &e.to_string()))
-                }
-                _ => Err(Error::at(line, "Lattice needs nine numbers")),
+    let lattice = value(pairs, "lattice");
+    let periodic = if let Some(pbc) = value(pairs, "pbc") {
+        let flags: Option<Vec<_>> = pbc
+            .split_whitespace()
+            .map(|flag| match flag {
+                "T" | "t" | "True" | "true" | "TRUE" | "1" => Some(true),
+                "F" | "f" | "False" | "false" | "FALSE" | "0" => Some(false),
+                _ => None,
+            })
+            .collect();
+        match flags.as_deref() {
+            Some([true, true, true]) => true,
+            Some([false, false, false]) => false,
+            _ => {
+                return Err(Error::at(
+                    line,
+                    "Only pbc=\"T T T\" or \"F F F\" is supported",
+                ));
             }
-        })
-        .transpose()
+        }
+    } else {
+        lattice.is_some()
+    };
+    let Some(text) = lattice else {
+        return if periodic {
+            Err(Error::at(line, "Periodic XYZ needs a Lattice"))
+        } else {
+            Ok(None)
+        };
+    };
+    let mut values = text.split_whitespace();
+    let mut vectors = [[0.; 3]; 3];
+    for component in vectors.iter_mut().flatten() {
+        *component = values
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| Error::at(line, "Lattice needs nine numbers"))?;
+    }
+    if values.next().is_some() {
+        return Err(Error::at(line, "Lattice needs nine numbers"));
+    }
+    if !periodic {
+        return Ok(None);
+    }
+    Lattice::new(vectors)
+        .map(Some)
+        .map_err(|e| Error::at(line, &e.to_string()))
 }

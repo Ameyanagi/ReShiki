@@ -72,7 +72,6 @@ impl Search {
     ) -> Result<Self, Failure> {
         // Report the method's spin restriction before preparing the drawing.
         let selected = config.effective_method(job.method.xtb_method());
-        config.check_method_atoms(selected, launch.frame.numbers.len())?;
         if !method::accepts_spin(selected, job.uhf) {
             return Err(Failure::Other(super::CLOSED_SHELL.into()));
         }
@@ -860,11 +859,16 @@ fn optimize_all(
                         if let Some(mlip) = &mut job.mlip {
                             mlip.electronic_properties = None;
                         }
+                        // Ranking needs each final geometry, never the optimization path.
+                        let run = run::Run {
+                            job,
+                            capture: run::Capture::FinalOnly,
+                        };
                         let result = match &mut warm {
-                            Some(warm) => warm.run(job, cancel, |_| {}).map(|(report, _)| report),
-                            None => run::run(executable, job, cancel, |_| {}),
+                            Some(warm) => warm.execute(run, cancel, |_| {}),
+                            None => run::execute(executable, run, cancel, |_| {}),
                         }
-                        .map(Arc::new);
+                        .map(|done| Arc::new(done.with_spin().0));
                         if completed_tx.send((slot, result)).is_err() {
                             break;
                         }
@@ -1135,8 +1139,6 @@ mod tests {
         config.sampler = Sampler::Metadynamics;
         assert!(!config.reranks());
         assert_eq!(config.effective_method(XtbMethod::Mlip), XtbMethod::Mlip);
-        assert!(config.check_method_atoms(XtbMethod::Mlip, 121).is_ok());
-        assert!(config.check_method_atoms(XtbMethod::Gfn2Xtb, 121).is_err());
         assert_eq!(
             config.describe(XtbMethod::Gfn2Xtb),
             "GFN2-xTB metadynamics 5 starts · Butina 0.5 Å"
@@ -1150,6 +1152,29 @@ mod tests {
         assert_eq!(search.job.method, Method::Mlip);
         assert_eq!(search.job.positions, launch.frame.positions_angstrom);
         assert!(search.prepared().is_none());
+    }
+
+    #[test]
+    fn gfn2_metadynamics_accepts_a_thousand_atom_model() {
+        use std::fmt::Write;
+
+        let count = 1_000;
+        let mut xyz = format!("{count}\nhelium cluster\n");
+        for i in 0..count {
+            writeln!(xyz, "He {} {} {}", i % 10 * 4, i / 10 % 10 * 4, i / 100 * 4).unwrap();
+        }
+        let (doc, _) = reshiki_io::crystal::read("xyz", &xyz).unwrap();
+        let atom = doc.atoms[0].id;
+        let launch = science::launch_model(&doc, atom, 0, 1).unwrap();
+        let mut config = Config::new(5, Minimizer::Gfn2, Diversity::Fine, 10., 20, 1).unwrap();
+        config.sampler = Sampler::Metadynamics;
+        let mut job = water_search(Minimizer::Uff, Client::default()).job;
+        job.method = Method::Gfn2;
+        job.numbers.clone_from(&launch.frame.numbers);
+        let search =
+            Search::from_launch(&doc, &[atom], &launch, config, job, Client::default(), None)
+                .unwrap();
+        assert_eq!(search.job.positions.len(), count);
     }
 
     #[test]
@@ -1198,6 +1223,7 @@ mod tests {
             assert_eq!(phases.last(), Some(&Phase::Clustering));
             assert_eq!(found.search.rerank_planned, 0);
             assert_eq!((found.reranked, found.planned), (0, 0));
+            assert!(found.best.path.is_empty());
             assert_eq!(found.best.energy, found.ranked[0].energy_hartree);
             let path = found.trajectory(&launch.frame).unwrap();
             assert!(path.minimizer_energies_hartree.is_empty());

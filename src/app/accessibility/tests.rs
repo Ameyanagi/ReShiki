@@ -361,6 +361,7 @@ fn recovery_app() -> App {
             document: reshiki::document::Document::default(),
             source: None,
             saved_at: 0,
+            studio3d_json: None,
         })
         .1,
     );

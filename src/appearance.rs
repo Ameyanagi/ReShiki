@@ -304,6 +304,7 @@ impl MlipPrefs {
             device,
             low_memory: self.low_memory,
             electronic_properties,
+            cell_ang: None,
         })
     }
 }

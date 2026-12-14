@@ -1,18 +1,18 @@
 # xTB worker protocol
 
 xTB calculations run in a child process of the application executable,
-`reshiki --xtb-worker`, started by the client in `crates/xtb-worker`. One child
-holds one **session**: one molecule (atoms, charge, unpaired electrons, method,
-settings), evaluated at one geometry after another so that each SCF can start
-from the previous wavefunction. Licensing and packaging are in
+`reshiki --xtb-worker`, started by the client in `crates/xtb-worker`. An xTB child
+holds one molecule and can start each SCF from the previous wavefunction.
+An ML Potential (MLIP) child can open successive structures and reuse the
+loaded model. Licensing and packaging are in
 [xTB licensing](xtb-licensing.md); the scientific data types, the canonical
 atomic-orbital contract and the method × task table are in
 [the quantum chemistry data design](plans/xtb-data.md) (`reshiki-qcdata`). The methods'
 papers and what to cite are in [References for xTB features](references/xtb.md).
 
-Protocol version 2 covers GFN2-xTB, GFN-FF and g-xTB 2.0.1: energies,
+Protocol version 3 covers GFN2-xTB, GFN-FF, g-xTB 2.0.1 and MLIP. Outputs include energies,
 gradients, charges, multipole moments, bond orders, orbitals with their basis,
-analytic Hessians with vibrational analysis and thermochemistry. The client and
+Hessians with vibrational analysis and thermochemistry. The client and
 the worker are always the same executable, so there is no version
 negotiation: a frame of any other version is a protocol error.
 
@@ -23,7 +23,7 @@ Every message in either direction is one frame: a 16-byte header and a body.
 | Bytes | Meaning                                                    |
 | ----- | ---------------------------------------------------------- |
 | 0–7   | ASCII `RSHXTBWK`                                           |
-| 8–9   | Little-endian protocol version, 2                          |
+| 8–9   | Little-endian protocol version, 3                          |
 | 10–11 | Little-endian frame kind: 0 JSON message, 1 binary chunk   |
 | 12–15 | Little-endian unsigned body length in bytes, at most 4 MiB |
 
@@ -39,18 +39,18 @@ increases with every request; the response repeats it.
 
 ```json
 { "id": 1, "op": "hello" }
-{ "id": 1, "ok": { "protocol": 2, "engine": { "name": "axtb", "version": "0.2.0",
+{ "id": 1, "ok": { "protocol": 3, "engine": { "name": "axtb", "version": "0.2.0",
   "license": "LGPL-3.0-or-later", "source": "https://github.com/Ameyanagi/axtb",
-  "rev": "<pinned revision>" }, "methods": ["gfn2", "gfnff", "gxtb"],
-  "max_atoms": 500, "max_hessian_atoms": 200 } }
+  "rev": "<pinned revision>" }, "methods": ["gfn2", "gfnff", "gxtb", "mlip"],
+  "max_atoms": 10000, "max_hessian_atoms": 682 } }
 ```
 
-| `op`      | Fields                                                                                                                        | `ok` result                                                                                  |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `hello`   | none                                                                                                                          | `protocol`, `engine`, `methods`, `max_atoms`, `max_hessian_atoms`                            |
-| `open`    | `numbers`, `positions`, `units`, `charge`, `uhf`, `method`, `conventions`, `solvent`, `scf`, `gfnff`, `threads`, `heap_bytes` | `atoms`, `method`, `uhf`, `conventions`, `numerics`, `engine_conventions`, `basis_functions` |
-| `compute` | `positions` (optional: the last geometry), `units`, `gradient`, `hessian`, `bond_orders`, `orbitals`                          | [`Computed`](#computed), then the announced binary chunks                                    |
-| `close`   | none                                                                                                                          | `{}`; the worker then exits 0                                                                |
+| `op`      | Fields                                                                                                                                | `ok` result                                                                                  |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `hello`   | none                                                                                                                                  | `protocol`, `engine`, `methods`, `max_atoms`, `max_hessian_atoms`                            |
+| `open`    | `numbers`, `positions`, `units`, `charge`, `uhf`, `method`, `conventions`, `solvent`, `scf`, `gfnff`, `mlip`, `threads`, `heap_bytes` | `atoms`, `method`, `uhf`, `conventions`, `numerics`, `engine_conventions`, `basis_functions` |
+| `compute` | `positions` (optional: the last geometry), `units`, `cell_ang`, `gradient`, `hessian`, `bond_orders`, `orbitals`                      | [`Computed`](#computed), then the announced binary chunks                                    |
+| `close`   | none                                                                                                                                  | `{}`; the worker then exits 0                                                                |
 
 ### Methods and what they can do
 
@@ -59,6 +59,7 @@ increases with every request; the response repeats it.
 | `gfn2`   | GFN2-xTB (the default) | Everything below; ALPB and GBSA solvents directly.                                                                                                  |
 | `gfnff`  | GFN-FF                 | Energy, gradient, Hessian. No solvent, no SCF settings, no orbitals, no bond orders, singlets only (`uhf` 0 or absent). EEQ charges.                |
 | `gxtb`   | g-xTB 2.0.1 only       | Everything GFN2-xTB has. A solvent needs `"correction": "gfn2"`: E = E(g-xTB) + [E(GFN2-xTB + solvent) − E(GFN2-xTB)]. g-xTB v1.1 is never offered. |
+| `mlip`   | ML Potential           | Energy and gradient, periodic stress on supported models, molecular finite-difference Hessians and optional xTB electronic properties.              |
 
 The table is `reshiki_qcdata::XtbMethod::capabilities()`. Both sides enforce
 it with `reshiki_qcdata::check_calculation`: the client before it sends a
@@ -70,7 +71,7 @@ computes leave the session open at its last successful geometry.
 
 ### `open`
 
-- `numbers`: atomic numbers, 1 to 500 atoms. `positions`: one `[x, y, z]` per
+- `numbers`: atomic numbers, 1 to 10,000 atoms. `positions`: one `[x, y, z]` per
   atom, finite. `units`: `"angstrom"` or `"bohr"`, always explicit. Ångström
   is converted with the factor axtb's XYZ reader uses for the selected method
   and `conventions`, so a geometry read from an XYZ file gives the axtb CLI's
@@ -113,19 +114,29 @@ computes leave the session open at its last successful geometry.
 - `basis_functions` in the result: the number of atomic orbitals of the
   method's basis for these atoms (`null` for GFN-FF). The client uses it to
   admit orbital rows before it asks for them.
-- `open` is allowed once per process; `compute` only after a successful open.
+- An xTB worker accepts one `open`. A worker first opened with `method: "mlip"`
+  accepts subsequent MLIP opens. Each replaces the structure and cell. The
+  worker can reuse the loaded model when the checkpoint, device, memory mode
+  and thread count match.
+- For `mlip`, supply `weights_path`, `model_id` and `model_name` in the `mlip`
+  object. Optional fields include `weights_sha256`, `device` (`auto`, `cpu` or
+  `gpu`), `low_memory`, `electronic_properties` and `cell_ang`. The cell has
+  three lattice vectors as rows in Å. Omit it for an isolated molecule.
+  Periodic cells cannot use molecular xTB electronic properties.
+- `compute` requires a successful open.
   A failed `compute` (for example an SCF that did not converge, or a refused
   task) keeps the session open at the last successful geometry.
 
 ### `compute`
 
-| Field         | Values                                                                                                                                                                                                          |
-| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `positions`   | Optional replacement geometry, one finite row per atom, in `units`.                                                                                                                                             |
-| `gradient`    | `true` adds the gradient (Eh/bohr).                                                                                                                                                                             |
-| `hessian`     | `null` (default) or an object with optional `masses_amu` and `thermo`. At most 200 atoms. Adds the gradient, the analytic Hessian, dipole derivatives when available, vibrational analysis and thermochemistry. |
-| `bond_orders` | `true` adds Mayer–Wiberg bond orders (SCF methods).                                                                                                                                                             |
-| `orbitals`    | `"none"` (default), `"levels"` (energies and occupations), `"all"` (also every coefficient row and the basis) or `{ "rows": [i, …] }` (strictly increasing zero-based MO indices). SCF methods.                 |
+| Field         | Values                                                                                                                                                                                                 |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `positions`   | Optional replacement geometry, one finite row per atom, in `units`.                                                                                                                                    |
+| `cell_ang`    | Optional MLIP cell override in Å for this request only. Coordinates supplied with an override are temporary too. Periodic Hessians are unsupported.                                                    |
+| `gradient`    | `true` adds the gradient (Eh/bohr).                                                                                                                                                                    |
+| `hessian`     | `null` (default) or an object with optional `masses_amu` and `thermo`. At most 682 atoms. Adds the gradient, the Hessian, dipole derivatives when available, vibrational analysis and thermochemistry. |
+| `bond_orders` | `true` adds Mayer–Wiberg bond orders (SCF methods).                                                                                                                                                    |
+| `orbitals`    | `"none"` (default), `"levels"` (energies and occupations), `"all"` (also every coefficient row and the basis) or `{ "rows": [i, …] }` (strictly increasing zero-based MO indices). SCF methods.        |
 
 `masses_amu` overrides the vibrational analysis masses with one positive finite
 mass per atom and requires `thermo.symmetry_number` because automatic symmetry
@@ -180,6 +191,12 @@ method's own start `eeq`, `sad`, `eeq-bc`).
   `engine_conventions`, `numerics`, `scf`, `hessian_method`, the vibrational
   conventions and the thermochemistry settings, a result records every setting
   that produced it.
+- `numerics` stays fixed for the open session. `settings.mlip.backend` lists
+  the devices used since that open, including CPU routing for small graphs
+  and runtime fallback. Reopening resets the list.
+- Periodic MLIP gradient evaluations return `stress_gpa`, a symmetric 3 × 3
+  tensor in GPa. Compression is negative and pressure is minus one third of
+  the trace. Isolated and energy-only evaluations omit the tensor.
 - `energy` (Eh) and `energy_terms` (Eh, as axtb names them). `charges`:
   Mulliken (SCF methods) or EEQ (GFN-FF). `dipole_e_bohr` is about the
   coordinate origin. SCF methods also report `quadrupole_e_bohr2` about that
@@ -247,7 +264,7 @@ Arrays travel after the JSON response as kind-1 frames, raw little-endian
    last, so `k = ⌈rows × columns / 524,287⌉`.
 3. Before it allocates, the client checks every announced name, order and
    shape against what it asked for and what the JSON part reports: `hessian`
-   is exactly [3N, 3N] with N ≤ 200, `dipole_derivatives` [3N, 3],
+   is exactly [3N, 3N] with N ≤ 682, `dipole_derivatives` [3N, 3],
    `normal_modes` [number of frequencies, 3N], each coefficient array
    [number of rows, `basis_functions`] within `reshiki_qcdata::MAX_COEFFICIENTS`
    per spin. While it reads, it checks the chunk indices, the chunk sizes and
@@ -357,7 +374,7 @@ spherical Molden output.
 
 `reshiki_optimize::Potential` has a `hessian` hook. An xTB potential answers it
 with one `compute` that asks for a Hessian at the optimizer's geometry, and
-returns `None` (unavailable) above 200 atoms:
+returns `None` (unavailable) above 682 atoms.
 
 ```rust
 fn hessian(&mut self, positions: &[f64], out: &mut [f64]) -> Option<Result<(), EvalError>> {
@@ -374,16 +391,28 @@ fn hessian(&mut self, positions: &[f64], out: &mut [f64]) -> Option<Result<(), E
 }
 ```
 
-## Limits (version 2)
+## Limits (version 3)
 
 | Item                        | Limit                                       |
 | --------------------------- | ------------------------------------------- |
-| Atoms per session           | 500                                         |
-| Atoms for a Hessian         | 200 (Hessian 600 × 600, 2.9 MB of chunks)   |
+| Atoms per session           | 10,000 (one scientific frame)               |
+| Atoms for a Hessian         | 682 (2,046 × 2,046 values)                  |
 | JSON frame body, chunk body | 4 MiB each                                  |
 | Orbital coefficients        | `reshiki_qcdata::MAX_COEFFICIENTS` per spin |
 | Threads                     | 1–64                                        |
 | Requests per session        | no fixed count; CPU-time limit              |
+
+The worker advertises the shared scientific frame size for energy, gradients,
+optimization, molecular dynamics and conformer jobs. Both xTB and ML potentials
+use this path. Clients also honor a smaller limit advertised by an older worker.
+The frame size is a data limit. Actual capacity depends on the model, available
+memory, worker budgets, timeout and requested outputs.
+
+Frequencies and transition-state searches require a dense Cartesian Hessian.
+The largest matrix that fits a compact array of 4,194,304 values has 682 atoms
+because each atom contributes three rows and three columns. Above 200 atoms,
+the bundled axtb engine assumes point group C1. Supply `thermo.symmetry_number`
+to override its default rotational symmetry number of 1 for thermochemistry.
 
 ## Command line
 
@@ -398,12 +427,12 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--cube DIR [--orbitals LIST] [--spacing BOHR] [--esp]] [--localize ibo] FILE.xyz
 ```
 
-reads the first structure of an XYZ file (1 to 500 atoms, finite Ångström
+reads the first structure of an XYZ file (1 to 10,000 atoms, finite Ångström
 coordinates, case-insensitive element symbols) and runs one calculation
 through the worker. `--task` defaults to `energy`. The CLI accepts
 `--energy` for compatibility and always includes the energy. `--task hessian`
 adds the analytic Hessian, vibrational analysis and thermochemistry (up to
-200 atoms). `--task orbitals` asks for every orbital row and the basis.
+682 atoms). `--task orbitals` asks for every orbital row and the basis.
 `--gradient` adds the gradient to any task and `--wbo` adds the bond orders.
 The CLI prints one JSON line with the worker's `Computed` plus `engine`.
 It writes each binary array as `{ "shape": [rows, columns], "values": [...] }`

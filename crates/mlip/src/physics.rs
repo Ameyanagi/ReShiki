@@ -42,7 +42,7 @@ pub fn zbl_energy_and_forces(
     edge_lengths: &[f32],
     compute_forces: bool,
 ) -> (f64, Vec<[f64; 3]>) {
-    zbl_energy_and_forces_offset(
+    let (energy, forces, _) = zbl_energy_and_forces_offset(
         config,
         covalent_radii,
         atomic_numbers,
@@ -52,9 +52,13 @@ pub fn zbl_energy_and_forces(
         edge_lengths,
         0,
         compute_forces,
-    )
+    );
+    (energy, forces)
 }
 
+/// [`zbl_energy_and_forces`] for one molecule of a disjoint supergraph whose node indices
+/// start at `node_offset`, also returning the pair virial `W_αβ = Σ_e ∂E/∂v_β · v_α`
+/// (`dE/dε_αβ` for a homogeneous strain, eV; zero when `compute_forces` is false).
 #[allow(clippy::too_many_arguments)]
 pub fn zbl_energy_and_forces_offset(
     config: &ModelConfig,
@@ -66,7 +70,7 @@ pub fn zbl_energy_and_forces_offset(
     edge_lengths: &[f32],
     node_offset: usize,
     compute_forces: bool,
-) -> (f64, Vec<[f64; 3]>) {
+) -> (f64, Vec<[f64; 3]>, [[f64; 3]; 3]) {
     let n_atoms = atomic_numbers.len();
     let is_mean = config.zbl_node_aggregation == "mean";
     let scale = if is_mean { 1.0 / (n_atoms as f64) } else { 1.0 };
@@ -77,6 +81,7 @@ pub fn zbl_energy_and_forces_offset(
     } else {
         Vec::new()
     };
+    let mut virial = [[0.0_f64; 3]; 3];
 
     for e in 0..senders.len() {
         let s = senders[e] - node_offset;
@@ -127,10 +132,18 @@ pub fn zbl_energy_and_forces_offset(
             forces[r][0] += fx;
             forces[r][1] += fy;
             forces[r][2] += fz;
+
+            // ∂E/∂v = -f along the edge, so W_αβ = -v_α f_β.
+            let fv = [fx, fy, fz];
+            for (row, &v_a) in virial.iter_mut().zip(&v) {
+                for (w, &f_b) in row.iter_mut().zip(&fv) {
+                    *w -= (v_a as f64) * f_b;
+                }
+            }
         }
     }
 
-    (energy_sum * scale, forces)
+    (energy_sum * scale, forces, virial)
 }
 
 /// Non-periodic bare 1/r direct Coulomb energy (f64) and derivatives wrt charges & positions.

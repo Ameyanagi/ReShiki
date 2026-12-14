@@ -59,12 +59,12 @@ pub const DEBYE_PER_E_BOHR: f64 = 2.541746473;
 pub const HARTREE_TO_EV: f64 = 27.211386245981;
 /// Thermochemical kcal/mol per hartree, CODATA 2022.
 pub const KCAL_PER_HARTREE: f64 = 627.509_474_063;
-/// Atom limit for xTB energies, gradients, and optimizations.
-pub const MAX_CALC_ATOMS: usize = 500;
-/// Atom limit for Hessians, vibrational analysis, and xTB conformer re-ranking.
-pub const MAX_HESSIAN_ATOMS: usize = 200;
-/// Atom limit for transition-state searches.
-pub const MAX_TS_ATOMS: usize = 120;
+/// Energies, gradients, optimizations and conformers accept any scientific frame.
+pub const MAX_CALC_ATOMS: usize = MAX_FRAME_ATOMS;
+/// A Cartesian Hessian must fit in a single compact array of (3N)² values.
+pub const MAX_HESSIAN_ATOMS: usize = MAX_COMPACT_VALUES.isqrt() / 3;
+/// Saddle refinement and verification require a full Cartesian Hessian.
+pub const MAX_TS_ATOMS: usize = MAX_HESSIAN_ATOMS;
 /// Maximum number of NEB images, including both endpoints.
 pub const MAX_TS_IMAGES: usize = 24;
 
@@ -79,7 +79,7 @@ pub const MAX_SAVED_CONFORMERS: usize = 32;
 pub const MAX_FRAMES: usize = 1_000;
 /// Atom limit for a stored scientific frame.
 pub const MAX_FRAME_ATOMS: usize = 10_000;
-/// Atom limit summed over all trajectory steps.
+/// Atom rows with coordinates retained across all trajectory steps.
 pub const MAX_TRAJECTORY_ATOMS: usize = 1_000_000;
 /// Atomic orbital count limit for a basis.
 pub const MAX_BASIS_FUNCTIONS: usize = 10_000;

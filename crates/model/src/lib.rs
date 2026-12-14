@@ -55,6 +55,7 @@ pub mod leaders;
 pub mod ligands;
 pub mod line_icons;
 pub mod linked_properties;
+pub mod materials3d;
 pub mod models3d;
 pub mod molecule_names;
 pub mod orbital_levels;
