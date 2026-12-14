@@ -138,7 +138,13 @@ mod tests {
         gesture(&mut studio, ViewportEvent::EndOrbit);
         assert!(Arc::ptr_eq(&original, &studio.analysis()));
 
-        gesture(&mut studio, ViewportEvent::BeginAtomDrag { index: 0 });
+        gesture(
+            &mut studio,
+            ViewportEvent::BeginAtomDrag {
+                index: 0,
+                frame: None,
+            },
+        );
         gesture(
             &mut studio,
             ViewportEvent::DragAtom {

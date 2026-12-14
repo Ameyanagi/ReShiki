@@ -20,7 +20,7 @@ use compute::{
 };
 use iced::{Element, Size, Subscription, Task, time::Instant};
 use input::{InputConfig, InputFormat};
-use reshiki::models3d::Look;
+use reshiki::models3d::{InteractionFrame, Look};
 use reshiki::qc_input::Job as QcJob;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -157,8 +157,10 @@ pub enum Action {
     TogglePerspective,
     LookAlong(ViewDirection),
     FitCamera,
-    ViewportSize(Size),
+    ViewportSize(u64, Size),
     Viewport(ViewportEvent),
+    /// Physical input belongs to the foreground visit that produced it.
+    ViewportInput((u64, u64), ViewportEvent),
     SelectAtomFromList(usize),
     SetAtomFilter(String),
     SetAtomTableFractional(bool),
@@ -295,7 +297,13 @@ impl StudioDocument {
     fn from_studio(studio: &Studio) -> Self {
         Self {
             format: Self::FORMAT_ID.into(),
-            structure: studio.structure.clone(),
+            // A recovery tick can arrive before release. Explicit Save ends
+            // the gesture first, so it still writes the completed move.
+            structure: studio
+                .dragging_snapshot
+                .as_ref()
+                .map_or(&studio.structure, |before| &before.structure)
+                .clone(),
             repeat: studio.repeat,
             copy_opacity: studio.copy_opacity,
             show_cell: studio.show_cell,
@@ -332,6 +340,7 @@ enum SliderKind {
 #[derive(Debug, Clone)]
 struct StudioSnapshot {
     structure: Structure,
+    interaction_frame: Option<InteractionFrame>,
     repeat: [u8; 3],
     copy_opacity: f32,
     show_cell: bool,
@@ -339,6 +348,15 @@ struct StudioSnapshot {
     selection: Vec<usize>,
     state_id: u64,
     geometry_state_id: u64,
+}
+
+// The original trajectory belongs to the unedited structure. Keep it out
+// of the visible preview and the undo stack while the pointer is down.
+struct SuspendedCalculation {
+    result: ComputeResult,
+    source_state_id: Option<u64>,
+    pre_apply_structure: Option<Structure>,
+    active_mode: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -401,9 +419,12 @@ pub(super) struct Studio {
     hover: Option<usize>,
     bond_anchor: Option<usize>,
     dragging_snapshot: Option<StudioSnapshot>,
+    suspended_calculation: Option<Box<SuspendedCalculation>>,
     context_menu: Option<ContextMenuState>,
     camera: Camera3d,
+    interaction_frame: Option<InteractionFrame>,
     viewport_size: Size,
+    viewport_measured: bool,
     render_style: RenderStyle,
     look: Look,
     label_mode: LabelMode,
@@ -411,6 +432,9 @@ pub(super) struct Studio {
     show_polyhedra: bool,
     show_cell: bool,
     image_owner: u64,
+    viewport_visit: u64,
+    // Alt-scroll adjusts this tab's placement plane until its structure changes.
+    placement_depth: std::cell::Cell<Option<(u64, f64)>>,
     repeat: [u8; 3],
     copy_opacity: f32,
     cell_inputs: [String; 6],
@@ -561,9 +585,12 @@ impl Studio {
             hover: None,
             bond_anchor: None,
             dragging_snapshot: None,
+            suspended_calculation: None,
             context_menu: None,
             camera,
+            interaction_frame: None,
             viewport_size,
+            viewport_measured: false,
             render_style: RenderStyle::BallAndStick,
             look: Look::Flat,
             label_mode: LabelMode::None,
@@ -571,6 +598,8 @@ impl Studio {
             show_polyhedra: has_poly,
             show_cell: true,
             image_owner: NEXT_STUDIO_IMAGE_OWNER.fetch_add(1, Ordering::Relaxed),
+            viewport_visit: 0,
+            placement_depth: Default::default(),
             repeat,
             copy_opacity: 0.34,
             cell_inputs,
@@ -630,9 +659,14 @@ impl Studio {
         }
     }
 
+    fn viewport_scope(&self) -> (u64, u64) {
+        (self.image_owner, self.viewport_visit)
+    }
+
     fn snapshot(&self) -> StudioSnapshot {
         StudioSnapshot {
             structure: self.structure.clone(),
+            interaction_frame: self.interaction_frame,
             repeat: self.repeat,
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
@@ -655,6 +689,7 @@ impl Studio {
         let structure_changed = self.structure != snap.structure;
         let periodicity_changed = self.structure.cell.is_some() != snap.structure.cell.is_some();
         self.structure = snap.structure;
+        self.interaction_frame = snap.interaction_frame;
         self.bond_anchor = None;
         if periodicity_changed {
             self.compute.sync_for_structure(&self.structure);
@@ -682,6 +717,9 @@ impl Studio {
         if structure_changed {
             self.bond_anchor = None;
             self.geometry_state_id = self.state_id;
+            if self.dragging_snapshot.is_none() {
+                self.interaction_frame = None;
+            }
         }
         self.state_id
     }
@@ -807,6 +845,7 @@ impl Studio {
     }
 
     fn fit_camera(&mut self) {
+        self.interaction_frame = None;
         self.camera
             .fit(&self.structure, self.repeat, self.viewport_size);
     }
@@ -951,6 +990,13 @@ impl App {
         self.tab.studio3d.is_some()
     }
 
+    pub(super) fn studio_move_active(&self) -> bool {
+        self.tab
+            .studio3d
+            .as_ref()
+            .is_some_and(|studio| studio.dragging_snapshot.is_some())
+    }
+
     pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
         let studio = self.tab.studio3d.as_ref()?;
         Some(
@@ -1009,6 +1055,14 @@ impl App {
             Message::SaveAs => Some(self.save_studio3d_document(true)),
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
+                    if let Some(start) = studio.dragging_snapshot.take() {
+                        let changed = studio.state_id != start.state_id;
+                        studio.cancel_move(start);
+                        studio.status = "Move canceled".into();
+                        self.finish_studio_change(changed);
+                        self.end_studio_gesture();
+                        return Some(Task::none());
+                    }
                     let had_overlay_or_sel = studio.context_menu.is_some()
                         || studio.periodic_picker_open
                         || studio.bond_anchor.is_some()
@@ -1024,12 +1078,14 @@ impl App {
                         studio.status = "Rotate / Select tool".into();
                     }
                 }
+                self.end_studio_gesture();
                 Some(Task::none())
             }
             Message::Shortcut(super::shortcuts::Action::DeleteKey) | Message::Delete => {
                 Some(self.studio3d_action(Action::DeleteSelected))
             }
             Message::SelectAll => {
+                self.end_studio_gesture();
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.selection = (0..studio.structure.atoms.len()).collect();
                     studio.context_menu = None;
@@ -1097,7 +1153,32 @@ impl App {
         }
     }
 
+    /// Finish a visible move before a tab change, close prompt or keyboard
+    /// edit can take the release away from the canvas.
+    pub(super) fn end_studio_gesture(&mut self) {
+        let Some(studio) = &mut self.tab.studio3d else {
+            return;
+        };
+        studio.viewport_visit = studio.viewport_visit.wrapping_add(1);
+        studio.hover = None;
+        studio.context_menu = None;
+        if studio.dragging_snapshot.is_some() {
+            let _ = self.studio3d_action(Action::Viewport(ViewportEvent::EndAtomDrag));
+        }
+    }
+
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
+        if matches!(
+            action,
+            Action::Undo
+                | Action::Redo
+                | Action::DeleteSelected
+                | Action::LoadPreset(_)
+                | Action::SetTool(_)
+                | Action::FitCamera
+        ) {
+            self.end_studio_gesture();
+        }
         match action {
             Action::OpenNewTab => {
                 self.add_tab();
@@ -1335,6 +1416,21 @@ impl App {
                     iced::widget::operation::RelativeOffset::START,
                 )
             }
+            // The resize sensor spans tabs and can report a size after a tab switch.
+            Action::ViewportSize(owner, size) => {
+                if let Some(studio) = &mut self.tab.studio3d
+                    && studio.image_owner == owner
+                    && size.width > 100.
+                    && size.height > 100.
+                {
+                    studio.viewport_size = size;
+                    if !studio.viewport_measured {
+                        studio.viewport_measured = true;
+                        studio.fit_camera();
+                    }
+                }
+                Task::none()
+            }
             other => {
                 let Some(studio) = &mut self.tab.studio3d else {
                     self.tab.forget_unsaved();
@@ -1353,19 +1449,23 @@ impl App {
                 handle_studio_local_action(studio, other);
                 let changed = studio.state_id != before;
                 let relax = studio.relax_after_edit && (released || changed);
-                if changed {
-                    self.tab.revision = self.tab.revision.wrapping_add(1);
-                    if !studio.is_dirty() {
-                        self.clear_recovery();
-                    }
-                }
-                self.tab.forget_unsaved();
+                self.finish_studio_change(changed);
                 if relax && let Some(constraint) = constraint {
                     return self.run_studio3d_clean(Some(constraint), true);
                 }
                 Task::none()
             }
         }
+    }
+
+    fn finish_studio_change(&mut self, changed: bool) {
+        if changed {
+            self.tab.revision = self.tab.revision.wrapping_add(1);
+            if !self.tab.dirty() {
+                self.clear_recovery();
+            }
+        }
+        self.tab.forget_unsaved();
     }
 
     fn studio3d_for_tab_mut(&mut self, tab_id: TabId) -> Option<&mut Studio> {
@@ -1382,6 +1482,14 @@ impl App {
 }
 
 fn handle_studio_local_action(studio: &mut Studio, action: Action) {
+    // A shortcut and mouse events can arrive in the same batch.
+    let action = match action {
+        Action::ViewportInput(scope, event) if scope == studio.viewport_scope() => {
+            Action::Viewport(event)
+        }
+        Action::ViewportInput(..) => return,
+        action => action,
+    };
     let previous_geometry = studio.geometry_state_id;
     let preserve_group = matches!(
         action,
@@ -1771,14 +1879,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::FitCamera => {
             studio.fit_camera();
-        }
-        Action::ViewportSize(size) => {
-            let first_measure = (studio.viewport_size.width - 860.0).abs() < 1.0
-                && (studio.viewport_size.height - 660.0).abs() < 1.0;
-            studio.viewport_size = size;
-            if first_measure && size.width > 100.0 && size.height > 100.0 {
-                studio.fit_camera();
-            }
         }
         Action::Viewport(ev) => studio.handle_viewport_event(ev),
         Action::SelectAtomFromList(idx) => {
@@ -2595,8 +2695,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::OpenLinkedModel(_)
         | Action::SendTo2d
         | Action::OpenHelp
+        | Action::ViewportInput(..)
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
+        | Action::ViewportSize(..)
         | Action::ImportFile
         | Action::ImportedFile(..)
         | Action::CopyActiveInput

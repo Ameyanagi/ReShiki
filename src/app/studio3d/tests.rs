@@ -1361,7 +1361,10 @@ fn move_click_without_drag_refreshes_the_selected_atom_fields() {
     check_single_atom_pick(
         super::Tool::Move,
         &[
-            super::ViewportEvent::BeginAtomDrag { index: 1 },
+            super::ViewportEvent::BeginAtomDrag {
+                index: 1,
+                frame: None,
+            },
             super::ViewportEvent::EndAtomDrag,
         ],
     );
@@ -2317,6 +2320,10 @@ fn ordered_picking_double_click_reverse_and_frozen_protection() {
     let p0 = studio.structure.atoms[0].xyz;
     let p1 = studio.structure.atoms[1].xyz;
     studio.selection = vec![0];
+    studio.handle_viewport_event(super::ViewportEvent::BeginAtomDrag {
+        index: 0,
+        frame: None,
+    });
     super::handle_studio_local_action(
         &mut studio,
         super::Action::Viewport(super::ViewportEvent::DragAtom {
@@ -2325,6 +2332,7 @@ fn ordered_picking_double_click_reverse_and_frozen_protection() {
         }),
     );
     assert_eq!(studio.structure.atoms[0].xyz, p0);
+    studio.handle_viewport_event(super::ViewportEvent::EndAtomDrag);
     assert!(studio.status.contains("frozen"));
 
     let moved = studio.structure.set_bond_length_with_modes(

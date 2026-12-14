@@ -1626,6 +1626,17 @@ pub struct InteractionGeometry {
     origin: Point,
 }
 
+/// View framing retained across coordinate edits. Site visibility, periodic
+/// copies and bond topology always come from the current geometry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InteractionFrame {
+    bounds: (Point, Point),
+    center: [f32; 3],
+    reach: f32,
+    scale: f32,
+    origin: Point,
+}
+
 pub struct InteractionSite {
     symbol: String,
     pub source: usize,
@@ -1677,6 +1688,24 @@ pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<Interacti
 }
 
 impl InteractionGeometry {
+    pub fn frame(&self) -> InteractionFrame {
+        InteractionFrame {
+            bounds: self.bounds,
+            center: self.center,
+            reach: self.reach,
+            scale: self.scale,
+            origin: self.origin,
+        }
+    }
+
+    pub fn set_frame(&mut self, frame: InteractionFrame) {
+        self.bounds = frame.bounds;
+        self.center = frame.center;
+        self.reach = frame.reach;
+        self.scale = frame.scale;
+        self.origin = frame.origin;
+    }
+
     /// Repaint a Studio model after a rigid turn or coordinate edit. Keep the
     /// interaction frame fixed so moving one atom cannot move all the others.
     /// The editor supplies explicit atoms and no orbital or thermal surfaces.

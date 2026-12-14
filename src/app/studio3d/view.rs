@@ -365,6 +365,8 @@ pub(super) fn viewport(
         structure,
         state_id: studio.state_id,
         image_owner: studio.image_owner,
+        scope: studio.viewport_scope(),
+        placement_depth: &studio.placement_depth,
         compute_result_rev: studio.compute_result_rev,
         preview_frame_id,
         preview_coords,
@@ -377,6 +379,9 @@ pub(super) fn viewport(
         }),
         preview_cell,
         camera: studio.camera,
+        interaction_frame: studio
+            .interaction_frame
+            .filter(|_| preview_coords.is_none() && mode.is_none() && !studio.mode_animating),
         selection: &studio.selection,
         hover: studio.hover,
         bond_anchor: studio.bond_anchor,
@@ -420,11 +425,13 @@ fn viewport_area(
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .map(Action::Viewport);
+    .map(|event| Action::ViewportInput(studio.viewport_scope(), event));
 
+    let resized = |size| Action::ViewportSize(studio.image_owner, size);
     let tracked_vp = sensor(vp)
-        .on_show(Action::ViewportSize)
-        .on_resize(Action::ViewportSize);
+        .key(studio.image_owner)
+        .on_show(resized)
+        .on_resize(resized);
 
     let mut layers = stack![tracked_vp, viewport_controls(studio)]
         .width(Length::Fill)
