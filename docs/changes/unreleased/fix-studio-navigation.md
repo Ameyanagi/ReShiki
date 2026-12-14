@@ -3,7 +3,7 @@ section: Fixes
 issues: []
 ---
 
-- In 3D Studio, scroll to zoom in on the atom under the pointer. Moving an atom now leaves the rest of the view in place when you release it. Choose **Fit** to recenter the whole model. Press **Escape** during a move to cancel it. Switching tabs keeps the move and its Undo step in the original tab.
+- In 3D Studio, scroll to zoom in on the atom under the pointer. Moving an atom now leaves the rest of the view in place when you release it. Choose **Fit** to recenter the whole model. Press **Escape** during a move to cancel it. Recovery drafts keep the last completed move even if a draft is saved while you drag. Switching tabs keeps the move and its Undo step in the original tab.
 
   ![Caffeine after zooming in on oxygen O10](images/studio-navigation/zoom-after.png)
 

@@ -832,3 +832,87 @@ fn canceling_a_move_restores_the_completed_trajectory_without_copying_it() {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn recovery_retains_the_last_committed_move_when_escape_cancels_the_next_one() {
+    use crate::app::recovery_manager::finish_test_task;
+    use crate::app::studio3d::StudioDocument;
+    use crate::app::{App, Message};
+    use reshiki::recovery::{Recovery, Snapshot};
+
+    for delayed in [false, true] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+        let _ = app.studio3d_action(Action::SetTool(Tool::Move));
+        let directory = tempfile::tempdir().unwrap();
+        let recovery = Recovery::in_directory(directory.path()).unwrap();
+        let path = recovery.session.clone();
+        app.tab.recovery = Some(recovery);
+        let drag = |app: &mut App, distance| {
+            for event in [
+                ViewportEvent::BeginAtomDrag {
+                    index: 0,
+                    frame: None,
+                },
+                ViewportEvent::DragAtom {
+                    index: 0,
+                    delta_world: [distance, 0., 0.],
+                },
+            ] {
+                let _ = app.studio3d_action(Action::Viewport(event));
+            }
+        };
+        drag(&mut app, -0.25);
+        let _ = app.studio3d_action(Action::Viewport(ViewportEvent::EndAtomDrag));
+        let expected = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz;
+        drag(&mut app, 0.5);
+        assert!(app.tab.studio3d.as_ref().unwrap().is_dirty());
+        let held_revision = app.tab.revision;
+        app.request_autosave();
+        let task = app.start_autosave();
+        assert!(task.units() > 0);
+        if delayed {
+            let _ = app.update(Message::Escape);
+            finish_test_task(&mut app, task).await;
+        } else {
+            finish_test_task(&mut app, task).await;
+            let _ = app.update(Message::Escape);
+        }
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz,
+            expected
+        );
+        let saved_x = || {
+            let draft: Snapshot = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let doc = StudioDocument::from_json(&draft.studio3d_json.unwrap()).unwrap();
+            doc.structure.atoms[0].xyz[0]
+        };
+        // Even a crash before another timer tick must not restore the preview.
+        assert!((saved_x() - expected[0]).abs() < 1e-10);
+        assert_ne!(app.tab.revision, held_revision);
+        app.request_autosave();
+        let task = app.start_autosave();
+        finish_test_task(&mut app, task).await;
+        assert!(!app.needs_draft(&app.tab));
+        assert!((saved_x() - expected[0]).abs() < 1e-10);
+
+        // Releasing instead of canceling must make the new edit recoverable.
+        drag(&mut app, 0.75);
+        app.request_autosave();
+        let held_task = app.start_autosave();
+        assert!(held_task.units() > 0);
+        if delayed {
+            let _ = app.studio3d_action(Action::Viewport(ViewportEvent::EndAtomDrag));
+            finish_test_task(&mut app, held_task).await;
+        } else {
+            finish_test_task(&mut app, held_task).await;
+            let _ = app.studio3d_action(Action::Viewport(ViewportEvent::EndAtomDrag));
+        }
+        app.request_autosave();
+        let task = app.start_autosave();
+        finish_test_task(&mut app, task).await;
+        assert!((saved_x() - expected[0] - 0.75).abs() < 1e-10);
+    }
+}

@@ -295,7 +295,13 @@ impl StudioDocument {
     fn from_studio(studio: &Studio) -> Self {
         Self {
             format: Self::FORMAT_ID.into(),
-            structure: studio.structure.clone(),
+            // A recovery tick can arrive before release. Explicit Save ends
+            // the gesture first, so it still writes the completed move.
+            structure: studio
+                .dragging_snapshot
+                .as_ref()
+                .map_or(&studio.structure, |before| &before.structure)
+                .clone(),
             repeat: studio.repeat,
             copy_opacity: studio.copy_opacity,
             show_cell: studio.show_cell,
@@ -1017,8 +1023,10 @@ impl App {
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
                     if let Some(start) = studio.dragging_snapshot.take() {
+                        let changed = studio.state_id != start.state_id;
                         studio.cancel_move(start);
                         studio.status = "Move canceled".into();
+                        self.finish_studio_change(changed);
                         self.end_studio_gesture();
                         return Some(Task::none());
                     }
@@ -1393,19 +1401,23 @@ impl App {
                 handle_studio_local_action(studio, other);
                 let changed = studio.state_id != before;
                 let relax = studio.relax_after_edit && (released || changed);
-                if changed {
-                    self.tab.revision = self.tab.revision.wrapping_add(1);
-                    if !studio.is_dirty() {
-                        self.clear_recovery();
-                    }
-                }
-                self.tab.forget_unsaved();
+                self.finish_studio_change(changed);
                 if relax && let Some(constraint) = constraint {
                     return self.run_studio3d_clean(Some(constraint), true);
                 }
                 Task::none()
             }
         }
+    }
+
+    fn finish_studio_change(&mut self, changed: bool) {
+        if changed {
+            self.tab.revision = self.tab.revision.wrapping_add(1);
+            if !self.tab.dirty() {
+                self.clear_recovery();
+            }
+        }
+        self.tab.forget_unsaved();
     }
 
     fn studio3d_for_tab_mut(&mut self, tab_id: TabId) -> Option<&mut Studio> {
