@@ -994,16 +994,17 @@ impl PreparedRun {
         camera: Camera,
         bounds: Rectangle,
         theme: reshiki::canvas_theme::CanvasTheme,
-        mut draw: impl FnMut(&[Tile], f32),
+        mut draw: impl FnMut(&[Tile], f32, Option<[i64; 2]>),
     ) {
         if REUSE_STILL.get() && TILES.with_borrow(|cache| !cache.tiles.is_empty()) {
             let fine = self.plan(camera, bounds, theme, OVERSAMPLE);
+            let fine_origin = fine.first().map(|tile| [tile.rect[0], tile.rect[1]]);
             let (mut still, mut moving): (Vec<&Tile>, Vec<&Tile>) = TILES.with_borrow(|cache| {
                 fine.iter()
                     .partition(|tile| cache.tiles.contains_key(&tile.key))
             });
             if moving.is_empty() {
-                draw(&fine, OVERSAMPLE);
+                draw(&fine, OVERSAMPLE, fine_origin);
                 return;
             }
             // Adjacent models can share one run. Keep touching tiles together:
@@ -1026,7 +1027,7 @@ impl PreparedRun {
             }
             if !still.is_empty() {
                 let tiles: Vec<_> = still.into_iter().cloned().collect();
-                draw(&tiles, OVERSAMPLE);
+                draw(&tiles, OVERSAMPLE, fine_origin);
                 // Remove only what we drew. The coarser grid can reach other
                 // parts just outside the visible fine cells at a viewport edge.
                 let retained: std::collections::HashSet<_> = tiles
@@ -1042,12 +1043,12 @@ impl PreparedRun {
                         .collect(),
                     ..Default::default()
                 };
-                draw(&changed.plan(camera, bounds, theme, TURNING), TURNING);
+                draw(&changed.plan(camera, bounds, theme, TURNING), TURNING, None);
                 return;
             }
         }
         let samples = SAMPLES.get();
-        draw(&self.plan(camera, bounds, theme, samples), samples);
+        draw(&self.plan(camera, bounds, theme, samples), samples, None);
     }
 
     pub fn draw(
@@ -1060,17 +1061,22 @@ impl PreparedRun {
         drag_origin: Option<Camera>,
     ) {
         HAS_RASTER_RUN.set(true);
-        self.grids(camera, bounds, frame.canvas_theme(), |tiles, samples| {
-            draw_tiles(
-                frame,
-                run,
-                (tiles, samples),
-                camera,
-                bounds,
-                opacity,
-                drag_origin,
-            );
-        });
+        self.grids(
+            camera,
+            bounds,
+            frame.canvas_theme(),
+            |tiles, samples, anchor_origin| {
+                draw_tiles(
+                    frame,
+                    run,
+                    (tiles, samples, anchor_origin),
+                    camera,
+                    bounds,
+                    opacity,
+                    drag_origin,
+                );
+            },
+        );
     }
 }
 
@@ -1104,19 +1110,22 @@ pub(in crate::canvas) fn draw(
 /// All tiles in a run use one sample grid. Software image positions are
 /// integral in sample space, so round the drag delta once for the whole run.
 fn tile_anchor(origin: Point, delta: Vector, samples: f32, software: bool) -> Point {
-    let snap = |v: f32| (v * samples).round() / samples;
+    // Round half-samples uniformly toward +infinity for the tile origin so
+    // splitting off a negative-x tile never shifts stationary tiles by 1/samples.
+    let snap_origin = |v: f32| (v * samples + 0.5).floor() / samples;
+    let snap_delta = |v: f32| (v * samples).round() / samples;
     let delta = if software {
-        Vector::new(snap(delta.x), snap(delta.y))
+        Vector::new(snap_delta(delta.x), snap_delta(delta.y))
     } else {
         delta
     };
-    Point::new(snap(origin.x), snap(origin.y)) + delta
+    Point::new(snap_origin(origin.x), snap_origin(origin.y)) + delta
 }
 
 fn draw_tiles(
     frame: &mut layered::Frame<'_>,
     run: &[Primitive],
-    (tiles, oversample): (&[Tile], f32),
+    (tiles, oversample, anchor_origin): (&[Tile], f32, Option<[i64; 2]>),
     camera: Camera,
     bounds: Rectangle,
     opacity: f32,
@@ -1138,9 +1147,10 @@ fn draw_tiles(
         None
     };
     let tiles = merged.as_ref().map_or(tiles, std::slice::from_ref);
-    let Some([ox, oy, ..]) = tiles.first().map(|tile| tile.rect) else {
+    let Some([first_x, first_y, ..]) = tiles.first().map(|tile| tile.rect) else {
         return;
     };
+    let [ox, oy] = anchor_origin.unwrap_or([first_x, first_y]);
     let world = |x: i64, y: i64| World::new(x as f32 / scale, y as f32 / scale);
     let start = drag_origin.unwrap_or(camera);
     let delta = Vector::new(

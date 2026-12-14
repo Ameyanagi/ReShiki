@@ -16,6 +16,33 @@ fn software_tile_drag_rounds_half_samples_consistently_across_the_viewport_edge(
 }
 
 #[test]
+fn half_sample_tile_split_keeps_stationary_tile_position_fixed() {
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(1024., 512.));
+    let camera = Camera {
+        center: World::new(0.25, 0.25),
+        zoom: 1.,
+    };
+    let scale = camera.zoom * OVERSAMPLE;
+    let world = |x: i64, y: i64| World::new(x as f32 / scale, y as f32 / scale);
+    let place = |anchor_x: i64, tile_x: i64, software: bool| {
+        let anchor = tile_anchor(
+            camera.screen(world(anchor_x, 0), bounds),
+            Vector::ZERO,
+            OVERSAMPLE,
+            software,
+        );
+        anchor.x + (tile_x - anchor_x) as f32 / OVERSAMPLE
+    };
+    for software in [false, true] {
+        assert_eq!(
+            place(-1024, 0, software),
+            place(0, 0, software),
+            "Splitting off a tile at raster x=-1024 must not shift a stationary tile at x=0"
+        );
+    }
+}
+
+#[test]
 fn turning_tile_keeps_paint_order_and_the_upload_budget() {
     let first = Tile {
         key: 1,
@@ -109,9 +136,14 @@ fn turning_an_orbital_diagram_uses_the_coarse_tile_grid_until_release() {
     warm_tiles(&fine);
     begin(&preview);
     let mut grids = Vec::new();
-    sibling.grids(canvas.camera, bounds, doc.canvas_theme, |tiles, samples| {
-        grids.push((tiles.to_vec(), samples));
-    });
+    sibling.grids(
+        canvas.camera,
+        bounds,
+        doc.canvas_theme,
+        |tiles, samples, _| {
+            grids.push((tiles.to_vec(), samples));
+        },
+    );
     assert_eq!(grids, [(fine.to_vec(), OVERSAMPLE)]);
     end();
 }
@@ -134,7 +166,7 @@ fn sample_grids(
     theme: reshiki::canvas_theme::CanvasTheme,
 ) -> Vec<(Vec<Tile>, f32)> {
     let mut grids = Vec::new();
-    PreparedRun::new(run).grids(camera, bounds, theme, |tiles, samples| {
+    PreparedRun::new(run).grids(camera, bounds, theme, |tiles, samples, _| {
         grids.push((tiles.to_vec(), samples));
     });
     grids
