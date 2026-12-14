@@ -79,39 +79,6 @@ impl Structure {
             if site.frozen {
                 return Err("Unfreeze the group before copying it".into());
             }
-            // An applied conformer can resolve a previously flat center.
-            // Check before cutting, including the bond that will be replaced.
-            // Synthetic H positions must not give an untouched CH₂ a winding.
-            let mut from_drawing = site.drawing_seed();
-            if site.group_source == Some(GroupSource::AppliedFrame) {
-                let neighbors: Vec<_> = graph
-                    .get(i)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|&j| self.atoms.get(j))
-                    .collect();
-                let volume = |a: &Atom3, b: &Atom3, c: &Atom3| {
-                    let [u, v, w] = [a, b, c].map(|atom| sub3(atom.xyz, site.xyz));
-                    dot3(cross3(u, v), w) / (len3(u) * len3(v) * len3(w))
-                };
-                // A regular tetrahedron gives 0.77. For a drawing's ±0.04 Å
-                // depths and bonds ≥ 0.6 Å the determinant is at most 0.4.
-                // All four faces must put the center on the same side.
-                from_drawing = neighbors.iter().filter(|n| n.drawing_seed()).count() < 3
-                    || !match neighbors.as_slice() {
-                        [a, b, c] => volume(a, b, c).abs() > 0.4,
-                        [a, b, c, d] => {
-                            let faces = [
-                                volume(a, b, c),
-                                volume(a, d, b),
-                                volume(a, c, d),
-                                volume(b, d, c),
-                            ];
-                            faces.iter().all(|&v| v > 0.4) || faces.iter().all(|&v| v < -0.4)
-                        }
-                        _ => false,
-                    };
-            }
             local.insert(i, structure.atoms.len());
             structure.atoms.push(Atom3 {
                 charge: site.charge,
@@ -119,7 +86,7 @@ impl Structure {
                 // An ordinary H must remain eligible for a later replacement.
                 group_source: (site.element != "H" || site.isotope.is_some()).then_some(
                     GroupSource::Copied {
-                        from_drawing,
+                        from_drawing: site.drawing_seed(),
                         edit: 0,
                     },
                 ),

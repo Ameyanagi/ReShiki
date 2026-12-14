@@ -612,7 +612,7 @@ fn an_encounter_complex_with_bad_indices_is_refused() {
 fn validation_rejects_malformed_models_and_older_versions() {
     let (doc, atoms, methane) = drawing();
     doc.validate().unwrap();
-    let broken: [&dyn Fn(&mut Document); 7] = [
+    let broken: [&dyn Fn(&mut Document); 10] = [
         &|d| d.version = MODELS_3D - 1,
         &|d| d.models[0].rotation = [0.5, 0., 0., 0.],
         &|d| d.models[0].atoms[0].xyz[1] = f32::NAN,
@@ -623,6 +623,14 @@ fn validation_rejects_malformed_models_and_older_versions() {
         },
         &|d| d.models[0].size = 0.,
         &|d| d.models[0].depth_fade = 2.,
+        &|d| d.models[0].drawing_seeds = vec![true; d.models[0].atoms.len() + 1],
+        &|d| d.models[0].drawing_seed_positions.push([0.; 3]),
+        &|d| {
+            let model = &mut d.models[0];
+            model.drawing_seeds = vec![true; model.atoms.len()];
+            model.drawing_seed_positions = model.atoms.iter().map(|a| a.xyz).collect();
+            model.drawing_seed_positions[0][0] = f32::NAN;
+        },
     ];
     for (i, edit) in broken.iter().enumerate() {
         let mut bad = doc.clone();

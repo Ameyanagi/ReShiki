@@ -448,9 +448,11 @@ fn viewport_area(
     )
     .map(Action::Viewport);
 
+    let resized = |size| Action::ViewportSize(studio.image_owner, size);
     let tracked_vp = sensor(vp)
-        .on_show(Action::ViewportSize)
-        .on_resize(Action::ViewportSize);
+        .key(studio.image_owner)
+        .on_show(resized)
+        .on_resize(resized);
 
     // Top-left structure summary badge with Unicode formula and compact periodic metadata.
     let analysis = studio.analysis();

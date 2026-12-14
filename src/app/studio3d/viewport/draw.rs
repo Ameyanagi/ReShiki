@@ -242,7 +242,7 @@ impl Viewport<'_> {
                             .iter()
                             .map(|bond| (bond.a, bond.b, bond.order)),
                         accent,
-                        8.,
+                        (projection.pixels_per_angstrom(0.) as f32 * 0.32).clamp(2., 8.),
                     );
                     let label = "Group preview";
                     let x = (root.x - ghost_tag_width(label) * 0.5)

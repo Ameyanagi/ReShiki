@@ -33,7 +33,6 @@ pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum GroupSource {
     Drawing,
-    AppliedFrame,
     MarkedDrawing,
     Copied {
         from_drawing: bool,
@@ -118,7 +117,6 @@ impl Atom3 {
             self.group_source,
             Some(
                 GroupSource::Drawing
-                    | GroupSource::AppliedFrame
                     | GroupSource::MarkedDrawing
                     | GroupSource::Copied {
                         from_drawing: true,
@@ -1245,12 +1243,7 @@ impl Structure {
                 source,
                 was_drawn_hydrogen: false,
                 group_source: if model.drawing_seeds.get(slot_idx) == Some(&true) {
-                    match source.map(&*seed_source) {
-                        Some(GroupSource::Drawing) if model.drawing_seed_input.is_some() => {
-                            Some(GroupSource::AppliedFrame)
-                        }
-                        origin => origin,
-                    }
+                    source.map(&*seed_source)
                 } else {
                     None
                 },
@@ -1319,6 +1312,70 @@ impl Structure {
             slab: cell.is_some() && model.notes.iter().any(|n| n == Self::SLAB_NOTE),
             constraints: Vec::new(),
         };
+        // Decide while the applied frame still has its original neighbors.
+        // Subsequent substitutions can remove one or change every index.
+        if !model.drawing_seed_positions.is_empty() && s.cell.is_none() {
+            let input = |index: usize| {
+                let slot = model.frame_atom_order.get(index).copied().unwrap_or(index);
+                model
+                    .drawing_seed_positions
+                    .get(slot)
+                    .map(|p| p.map(f64::from))
+            };
+            let graph = s.adjacency();
+            for (i, (site, neighbors)) in s.atoms.iter_mut().zip(graph).enumerate() {
+                if site.group_source != Some(GroupSource::Drawing)
+                    || !matches!(neighbors.len(), 3 | 4)
+                {
+                    continue;
+                }
+                let origin = input(i)?;
+                let mut local = Vec::with_capacity(neighbors.len());
+                let mut vectors = Vec::with_capacity(neighbors.len());
+                for j in neighbors {
+                    let v = sub3(positions.get(j)?.map(f64::from), site.xyz);
+                    vectors.push(v);
+                    if let Some(p) = input(j) {
+                        local.push((sub3(p, origin), v));
+                    }
+                }
+                // Synthetic hydrogen positions cannot resolve a methylene.
+                let [(a, x), (b, y), (c, z), ..] = local.as_slice() else {
+                    continue;
+                };
+                // A regular tetrahedron gives 0.77. For a drawing's ±0.04 Å
+                // depths and bonds ≥ 0.6 Å the determinant is at most 0.4.
+                let volume = |u, v, w| dot3(cross3(u, v), w) / (len3(u) * len3(v) * len3(w));
+                let spatial = match *vectors.as_slice() {
+                    [a, b, c] => volume(a, b, c).abs() > 0.4,
+                    [a, b, c, d] => {
+                        let faces = [
+                            volume(a, b, c),
+                            volume(a, d, b),
+                            volume(a, c, d),
+                            volume(b, d, c),
+                        ];
+                        faces.iter().all(|&v| v > 0.4) || faces.iter().all(|&v| v < -0.4)
+                    }
+                    _ => false,
+                };
+                // Distances and orientation survive proper rigid motions. Allow
+                // for f32 rounding when the calculation translates the model.
+                let tolerance =
+                    1e-4 + 4. * f64::from(f32::EPSILON) * len3(origin).max(len3(site.xyz));
+                if spatial
+                    && (dot3(cross3(*a, *b), *c) * dot3(cross3(*x, *y), *z) < 0.
+                        || local.iter().enumerate().any(|(j, &(u, v))| {
+                            (len3(u) - len3(v)).abs() > tolerance
+                                || local.iter().take(j).any(|&(p, q)| {
+                                    (len3(sub3(u, p)) - len3(sub3(v, q))).abs() > tolerance
+                                })
+                        }))
+                {
+                    site.group_source = None;
+                }
+            }
+        }
         if s.name.is_empty() {
             s.name = if s.cell.is_some() {
                 format!("{} crystal", s.formula_unicode())

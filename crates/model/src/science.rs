@@ -1926,29 +1926,20 @@ pub fn move_model(
         return Err(ScienceError::ModelMismatch);
     }
     let model = doc.models.get_mut(index).ok_or(ScienceError::NoModel)?;
-    // A deliberately applied conformer can define sites that were only
-    // drawing seeds. Keep the starting geometry identifiable across steps,
-    // native saves and Undo. View-only changes never pass through here.
-    let positions_key = |model: &crate::models3d::Model3d| -> [u8; 32] {
-        let mut hash = Sha256::new();
-        let positions = model
-            .atoms
-            .iter()
-            .map(|a| a.xyz)
-            .chain(model.hydrogens.iter().map(|h| h.xyz));
-        for value in positions.flatten() {
-            let canonical = if value == 0. { 0. } else { value };
-            hash.update(canonical.to_le_bytes());
-        }
-        hash.finalize().into()
-    };
-    let input = (!model.drawing_seeds.is_empty()).then(|| {
-        model
-            .drawing_seed_input
-            .unwrap_or_else(|| positions_key(model))
-    });
+    // Keep the first input across optimization steps. Studio compares only
+    // the geometry around each unassigned center.
+    if !model.drawing_seeds.is_empty() && model.drawing_seed_positions.is_empty() {
+        model.drawing_seed_positions = model.atoms.iter().map(|site| site.xyz).collect();
+    }
     model.set_frame_positions(&frame.positions_angstrom);
-    model.drawing_seed_input = input.filter(|key| *key != positions_key(model));
+    if model
+        .drawing_seed_positions
+        .iter()
+        .zip(&model.atoms)
+        .all(|(&input, site)| input == site.xyz)
+    {
+        model.drawing_seed_positions.clear();
+    }
     Ok(())
 }
 

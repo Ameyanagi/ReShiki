@@ -11,4 +11,6 @@ issues: []
 
   [Narrow window](images/studio-copy-group/compact.png) · [After Fit](images/studio-copy-group/fit.png)
 
+  [Long chain clipped after resizing another tab](images/studio-copy-group/chain-before.png) · [Full chain after Fit](images/studio-copy-group/chain-after.png)
+
   [Replace the methyl](images/studio-copy-group/attached.png) · [Update the linked drawing](images/studio-copy-group/updated.png) · [Undo in Studio](images/studio-copy-group/undo.png)

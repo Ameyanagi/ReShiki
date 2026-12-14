@@ -165,7 +165,7 @@ pub enum Action {
     TogglePerspective,
     LookAlong(ViewDirection),
     FitCamera,
-    ViewportSize(Size),
+    ViewportSize(u64, Size),
     Viewport(ViewportEvent),
     SelectAtomFromList(usize),
     SetAtomFilter(String),
@@ -416,6 +416,7 @@ pub(super) struct Studio {
     context_menu: Option<ContextMenuState>,
     camera: Camera3d,
     viewport_size: Size,
+    viewport_measured: bool,
     render_style: RenderStyle,
     look: Look,
     label_mode: LabelMode,
@@ -576,6 +577,7 @@ impl Studio {
             context_menu: None,
             camera,
             viewport_size,
+            viewport_measured: false,
             render_style: RenderStyle::BallAndStick,
             look: Look::Flat,
             label_mode: LabelMode::None,
@@ -1161,7 +1163,7 @@ impl App {
                             self.tab.doc.canvas_theme,
                             self.tab.doc.color_theme,
                         );
-                        studio.camera.zoom = vp.preview_zoom(studio.viewport_size, &plan.positions);
+                        studio.camera = vp.fit_preview(studio.viewport_size, &plan.positions);
                     }
                 }
                 Task::none()
@@ -1380,6 +1382,21 @@ impl App {
                     iced::widget::operation::RelativeOffset::START,
                 )
             }
+            // The resize sensor spans tabs and can report a size after a tab switch.
+            Action::ViewportSize(owner, size) => {
+                if let Some(studio) = &mut self.tab.studio3d
+                    && studio.image_owner == owner
+                    && size.width > 100.
+                    && size.height > 100.
+                {
+                    studio.viewport_size = size;
+                    if !studio.viewport_measured {
+                        studio.viewport_measured = true;
+                        studio.fit_camera();
+                    }
+                }
+                Task::none()
+            }
             other => {
                 let Some(studio) = &mut self.tab.studio3d else {
                     self.tab.forget_unsaved();
@@ -1552,6 +1569,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 }
                 if named_by_formula {
                     studio.structure.name = studio.structure.formula_unicode();
+                }
+                // The new scene already includes every atom in its bounds.
+                if studio.camera.preview_fit.is_some() {
+                    studio.fit_camera();
                 }
                 studio.select_atom(root);
                 studio.tool = Tool::Select;
@@ -1844,14 +1865,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::FitCamera => {
             studio.fit_camera();
-        }
-        Action::ViewportSize(size) => {
-            let first_measure = (studio.viewport_size.width - 860.0).abs() < 1.0
-                && (studio.viewport_size.height - 660.0).abs() < 1.0;
-            studio.viewport_size = size;
-            if first_measure && size.width > 100.0 && size.height > 100.0 {
-                studio.fit_camera();
-            }
         }
         Action::Viewport(ev) => studio.handle_viewport_event(ev),
         Action::SelectAtomFromList(idx) => {
@@ -2678,6 +2691,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::OpenHelp
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
+        | Action::ViewportSize(..)
         | Action::ImportFile
         | Action::ImportedFile(..)
         | Action::CopyActiveInput

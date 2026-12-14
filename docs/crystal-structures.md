@@ -317,8 +317,9 @@ and update the drawing again. The drawing also has its own **Undo**.
    Copying leaves the original molecule unchanged.
 3. In the same Studio tab or another one, select an ordinary terminal H
    or a terminal CH₃ carbon. Rotate the model to check the preview. If
-   the group extends past the window, use **Fit**. Choose **Replace H**
-   or **Replace CH₃** in the **Copied group** card.
+   the group extends past the window, use **Fit** to bring the target and
+   the entire group into view. Choose **Replace H** or **Replace CH₃**
+   in the **Copied group** card.
 4. Use **Update 2D model** to send a linked edit back to the drawing. You can
    reuse the group until you copy another, choose **Clear** or quit ReShiki.
 
@@ -335,7 +336,8 @@ group, generate a 3D model first. Studio uses the copied 3D coordinates
 to draw stereocenters and stops the transfer if their configuration is
 ambiguous. Sites lifted from an unmarked drawing remain unmarked. Applying
 a calculated conformer can resolve a site when at least three neighbors
-came from the drawing and their positions clearly define the center.
+came from the drawing and their new positions clearly define the center.
+Moving or rotating a molecule as a whole keeps unmarked sites unmarked.
 Returning to the input geometry restores the unassigned site.
 
 The clipboard belongs to this ReShiki session and leaves your system

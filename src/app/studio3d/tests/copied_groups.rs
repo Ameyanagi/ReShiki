@@ -615,20 +615,24 @@ fn lifted_haloethane() -> (App, u64) {
     (app, center)
 }
 
-fn send_copy_to_ethane(app: &mut App) -> u64 {
+fn replace_terminal_methyl(app: &mut App, chain_len: usize) -> (u64, u64) {
     app.add_tab();
     let destination = app.tab.id;
     let d = &mut app.tab.doc;
     let a = d.add_atom("C", Point::default());
     let b = d.add_atom("C", Point::new(42., 0.));
     d.add_bond(a, b, 1, "plain");
+    if chain_len == 3 {
+        let tail = d.add_atom("C", Point::new(-21., 36.4));
+        d.add_bond(a, tail, 1, "plain");
+    }
     app.set_selection(vec![b]);
     act(app, Action::OpenLinkedFromSelection);
     let edit = attach(app, studio(app).selection[0]);
     act(app, edit);
     act(app, Action::SendTo2d);
     assert_eq!(app.tab.id, destination, "{}", app.status);
-    b
+    (a, b)
 }
 
 #[test]
@@ -650,7 +654,7 @@ fn reopening_an_unassigned_drawing_model_must_not_invent_a_copied_stereocenter()
         }
         assert_eq!(studio(&app).structure.atoms[0].source, Some(center));
         copy_side(&mut app, 1, 0);
-        let b = send_copy_to_ethane(&mut app);
+        let (_, b) = replace_terminal_methyl(&mut app, 2);
         let d = &app.tab.doc;
         assert_eq!(d.models.len(), 1);
         assert_eq!(d.atoms.len(), 4);
@@ -694,10 +698,10 @@ fn fit_includes_a_visible_group_without_changing_the_edit_or_the_default_view() 
     let preview_before = preview(&app, studio(&app).selection[0]);
     assert_eq!(studio(&app).camera.zoom, 1.);
     let _ = app.update(Message::Fit);
-    let zoom = studio(&app).camera.zoom;
-    assert!(zoom < 0.75, "the long chain is clipped at zoom {zoom}");
+    let fitted = studio(&app).camera;
+    assert!(fitted.preview_fit.is_some());
     let _ = app.update(Message::Fit);
-    assert_eq!(studio(&app).camera.zoom, zoom);
+    assert_eq!(studio(&app).camera, fitted);
     assert!(Arc::ptr_eq(
         &preview_before,
         &preview(&app, studio(&app).selection[0])
@@ -705,14 +709,58 @@ fn fit_includes_a_visible_group_without_changing_the_edit_or_the_default_view() 
     app.inspector_open = false;
     let _ = app.update(Message::Fit);
     assert_eq!(studio(&app).camera.zoom, 1.);
+    assert_eq!(studio(&app).camera.preview_fit, None);
     assert!(!studio(&app).is_dirty() && !studio(&app).can_undo());
 }
+fn haloethane_conformer(mut s: super::super::Structure, mirror: f64) -> reshiki::qcdata::Frame {
+    let graph = s.adjacency();
+    let mut tail = [
+        [-1.89, -1.03, 0.],
+        [-1.89, 0.51, 0.89],
+        [-1.89, 0.51, -0.89],
+    ]
+    .into_iter();
+    for (i, atom) in s.atoms.iter_mut().enumerate() {
+        atom.xyz = match (i, atom.element.as_str()) {
+            (0, "C") => [0.; 3],
+            (1, "C") => [-1.53, 0., 0.],
+            (_, "F") => [0.45, 1.27, 0.],
+            (_, "Cl") => [0.59, -0.83, 1.44 * mirror],
+            (_, "H") if graph[i] == [0] => [0.36, -0.51, -0.89 * mirror],
+            (_, "H") => tail.next().unwrap(),
+            _ => unreachable!(),
+        };
+    }
+    s.to_qc_frame(0, 1).unwrap()
+}
+
+fn assert_marked_ethane_copy(mut app: App) {
+    use super::super::Structure;
+    use reshiki::science::stereo_changes_strict;
+    let (_, b) = replace_terminal_methyl(&mut app, 2);
+    let doc = &app.tab.doc;
+    let model = Structure::from_document_model(doc, 0)
+        .unwrap()
+        .to_qc_frame(0, 1)
+        .unwrap();
+    let ink = doc
+        .bonds
+        .iter()
+        .any(|bond| bond.a == b && bond.specifies_stereo());
+    assert!(
+        stereo_changes_strict(doc, &model.drawing_atoms, &model)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(ink, "No wedge on the copied center");
+}
+
 #[test]
 fn copied_conformers_keep_their_handedness_and_restoring_the_input_does_not_assign_it() {
     use super::super::Structure;
     use reshiki::{
         document::Document,
-        science::{move_model, stereo_changes_strict, tetrahedral_stereo},
+        science::{move_model, tetrahedral_stereo},
     };
 
     let mut handedness = Vec::new();
@@ -724,9 +772,8 @@ fn copied_conformers_keep_their_handedness_and_restoring_the_input_does_not_assi
 
         // Apply a resolved CH₃–CH(F)Cl conformer using the same operation
         // as xtb_use_step. Every H remains nearest to its original parent.
-        let mut s = Structure::from_document_model(&before, 0).unwrap();
+        let s = Structure::from_document_model(&before, 0).unwrap();
         let input = s.to_qc_frame(0, 1).unwrap();
-        let graph = s.adjacency();
         // An unchanged input or a translated copy of the drawing does not
         // resolve the center. A later real frame must still be recognized.
         let mut offset = input.clone();
@@ -739,24 +786,7 @@ fn copied_conformers_keep_their_handedness_and_restoring_the_input_does_not_assi
         move_model(&mut trial, &offset.drawing_atoms, &offset).unwrap();
         let translated = Structure::from_document_model(&trial, 0).unwrap();
         assert!(translated.copy_group([1, 0]).unwrap().structure.atoms[0].drawing_seed());
-        let mut tail = [
-            [-1.89, -1.03, 0.],
-            [-1.89, 0.51, 0.89],
-            [-1.89, 0.51, -0.89],
-        ]
-        .into_iter();
-        for (i, atom) in s.atoms.iter_mut().enumerate() {
-            atom.xyz = match (i, atom.element.as_str()) {
-                (0, "C") => [0.; 3],
-                (1, "C") => [-1.53, 0., 0.],
-                (_, "F") => [0.45, 1.27, 0.],
-                (_, "Cl") => [0.59, -0.83, 1.44 * mirror],
-                (_, "H") if graph[i] == [0] => [0.36, -0.51, -0.89 * mirror],
-                (_, "H") => tail.next().unwrap(),
-                _ => unreachable!(),
-            };
-        }
-        let frame = s.to_qc_frame(0, 1).unwrap();
+        let frame = haloethane_conformer(s, mirror);
         move_model(&mut app.tab.doc, &frame.drawing_atoms, &frame).unwrap();
         app.changed(before.clone());
         assert!(!app.error, "{}", app.status);
@@ -786,24 +816,61 @@ fn copied_conformers_keep_their_handedness_and_restoring_the_input_does_not_assi
         app.tab.doc = saved;
         act(&mut app, Action::OpenLinkedModel(center));
         copy_side(&mut app, 1, 0);
-        let b = send_copy_to_ethane(&mut app);
-        let doc = &app.tab.doc;
-        let model = Structure::from_document_model(doc, 0)
-            .unwrap()
-            .to_qc_frame(0, 1)
-            .unwrap();
-        let ink = doc
-            .bonds
-            .iter()
-            .any(|bond| bond.a == b && bond.specifies_stereo());
-        assert!(
-            stereo_changes_strict(doc, &model.drawing_atoms, &model)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(ink, "No wedge on the copied center for mirror {mirror}");
+        assert_marked_ethane_copy(app);
     }
     assert_ne!(handedness[0], handedness[1]);
+}
+
+#[test]
+fn copied_conformer_keeps_its_handedness_after_a_linked_substitution() {
+    use super::super::{FragmentKind, Structure};
+    use reshiki::{document::Document, science::move_model};
+    for replace_methyl in [false, true] {
+        let (mut app, center) = lifted_haloethane();
+        let methyl = studio(&app).structure.atoms[1].source.unwrap();
+        act(&mut app, Action::SendTo2d);
+        let drawing = app.tab.id;
+        let before = app.tab.doc.clone();
+        let frame = haloethane_conformer(Structure::from_document_model(&before, 0).unwrap(), 1.);
+        move_model(&mut app.tab.doc, &frame.drawing_atoms, &frame).unwrap();
+        app.changed(before);
+        act(&mut app, Action::OpenLinkedModel(center));
+        // Edit a remote H, or replace the entire ligand so the center
+        // retains just two of its original drawn neighbors.
+        let s = &studio(&app).structure;
+        let target = if replace_methyl {
+            1
+        } else {
+            s.adjacency()[1]
+                .iter()
+                .copied()
+                .find(|&j| s.atoms[j].element == "H")
+                .unwrap()
+        };
+        act(&mut app, Action::SelectAtomFromList(target));
+        act(&mut app, Action::SelectFragmentKind(FragmentKind::Hydroxyl));
+        act(&mut app, Action::AttachActiveFragmentToSelected);
+        act(&mut app, Action::SendTo2d);
+        assert_eq!(app.tab.id, drawing, "{}", app.status);
+        app.tab.doc = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(app.tab.doc.models.len(), 1);
+        assert_eq!(app.tab.doc.atoms.len(), if replace_methyl { 4 } else { 5 });
+        act(&mut app, Action::OpenLinkedModel(center));
+        copy_drawing_bond(&mut app, methyl, center);
+        assert_marked_ethane_copy(app);
+    }
+}
+
+fn copy_drawing_bond(app: &mut App, parent: u64, center: u64) {
+    let [a, b] = [parent, center].map(|id| {
+        studio(app)
+            .structure
+            .atoms
+            .iter()
+            .position(|a| a.source == Some(id))
+            .unwrap()
+    });
+    copy_side(app, a, b);
 }
 
 #[test]
@@ -825,7 +892,31 @@ fn copying_through_a_generated_methylene_h_does_not_invent_a_stereocenter() {
         .filter(|&i| s.atoms[i].element == "H")
         .collect::<Vec<_>>();
     assert_eq!(hydrogens.len(), 2);
+    let donor = app.tab.id;
     for h in hydrogens {
-        assert!(s.copy_group([h, 0]).unwrap().structure.atoms[0].drawing_seed());
+        use super::super::Structure;
+        use reshiki::{document::Document, science::move_model};
+        app.select_tab(app.tab_index(donor).unwrap());
+        copy_side(&mut app, h, 0);
+        // Replacing this H supplies a third drawn neighbor. A new
+        // coordinate system still cannot assign the resulting 2-butanol.
+        let (parent, center) = replace_terminal_methyl(&mut app, 3);
+        let before = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert!(before.bonds.iter().all(|b| !b.specifies_stereo()));
+        let mut rigid = Structure::from_document_model(&before, 0)
+            .unwrap()
+            .to_qc_frame(0, 1)
+            .unwrap();
+        for [x, y, z] in &mut rigid.positions_angstrom {
+            (*x, *y) = (-*y + 6., *x - 3.);
+            *z += 4.;
+        }
+        move_model(&mut app.tab.doc, &rigid.drawing_atoms, &rigid).unwrap();
+        app.changed(before);
+        act(&mut app, Action::ClearCopiedGroup);
+        act(&mut app, Action::OpenLinkedModel(center));
+        copy_drawing_bond(&mut app, parent, center);
+        replace_terminal_methyl(&mut app, 3);
+        assert!(app.tab.doc.bonds.iter().all(|b| !b.specifies_stereo()));
     }
 }
