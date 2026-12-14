@@ -1340,6 +1340,23 @@ impl App {
             text(subtitle_text).size(11).style(muted_text),
         ]
         .spacing(6);
+        // A visible model already has its own Studio command. The molecule
+        // lookup ignores non-atoms, so exclude mixed selections as in the menu.
+        if current == Display::TwoD && pending.is_none() {
+            let selected: std::collections::HashSet<_> =
+                self.tab.selected.iter().copied().collect();
+            let chemical = self.tab.doc.atoms.iter().filter(|atom| {
+                selected.contains(&atom.id) && atom.purpose.is_chemical() && atom.element != "*"
+            });
+            if chemical.count() == selected.len() {
+                body = body.push(
+                    accessible_command("structure-open-studio-3d", "Edit in 3D", "Edit in 3D")
+                        .on_press_maybe(self.can_open_model_in_studio().then_some(
+                            Message::Studio3d(super::studio3d::Action::OpenLinkedFromSelection),
+                        )),
+                );
+            }
+        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if pending_job.is_some_and(|job| job.refining.is_some()) || pending_seeded.is_some() {
             body = body.push(

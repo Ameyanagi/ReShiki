@@ -11,9 +11,7 @@ use iced::keyboard::{
 };
 use iced::{Event, Rectangle, Size, mouse};
 use iced_runtime::{UserInterface, user_interface::Cache};
-use reshiki::accessibility::{
-    Activate, Collect, FocusControl, Role, SetValue, Snapshot, tree::NativeTree,
-};
+use reshiki::accessibility::{Collect, FocusControl, Role, SetValue, Snapshot, tree::NativeTree};
 use reshiki::document::Point;
 use reshiki::graphics::GraphicKind;
 
@@ -90,7 +88,7 @@ impl Ui {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let mut activate = Activate::<Message>::new(id);
+        let mut activate = super::activation(id.to_owned());
         ui.operate(&self.renderer, &mut operation::black_box(&mut activate));
         self.cache = ui.into_cache();
         activate.finish()
@@ -1388,4 +1386,223 @@ async fn mechanism_attachment_92_native_detach_buttons_preserve_curve_and_one_un
         ui.undo(&mut app);
         assert_eq!(app.tab.doc, before);
     }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in real Structure inspector and linked Studio keyboard regression"]
+async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_keyboard() {
+    use crate::app::studio3d::Action;
+    use reshiki::models3d::{Display, Style};
+
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.resize_inspector(260.);
+    let drawing = app.tab.id;
+    let doc = &mut app.tab.doc;
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("C", Point::new(36., -21.));
+    let c = doc.add_atom("O", Point::new(72., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 1, "plain");
+    app.set_selection(vec![a, b, c]);
+
+    let edit = "structure-open-studio-3d";
+    let shown = "model-open-studio-3d";
+    app.tab.busy = true;
+    let tree = ui.snapshot(&app);
+    assert!(tree.nodes.iter().any(|n| n.id == edit && !n.enabled));
+    assert!(matches!(ui.activate(&app, edit), operation::Outcome::None));
+    app.tab.busy = false;
+    for hidden in [false, true] {
+        let tree = ui.snapshot(&app);
+        let button = tree.nodes.iter().find(|n| n.id == edit).unwrap();
+        assert_eq!(button.name, "Edit in 3D");
+        assert_eq!(button.role, Role::Button);
+        assert!(button.enabled);
+        assert!(!tree.nodes.iter().any(|n| n.id == shown));
+        ui.focus(&app, "structure-show-Both");
+        ui.tab(&app, false);
+        ui.assert_focused(&app, edit);
+        let open = ui.activate_focused(&app);
+        assert!(matches!(
+            open,
+            Message::Studio3d(Action::OpenLinkedFromSelection)
+        ));
+        let _ = app.update(open);
+        assert!(app.active_is_studio3d(), "{}", app.status);
+        if hidden {
+            ui.focus(&app, "studio3d-style-Stick");
+            let _ = app.update(ui.activate_focused(&app));
+        }
+        ui.focus(&app, "studio3d-update-2d-model");
+        let _ = app.update(ui.activate_focused(&app));
+        assert_eq!(app.tab.id, drawing, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        assert_eq!(app.tab.doc.atoms.len(), 3);
+        let model = &app.tab.doc.models[0];
+        assert_eq!(model.linked_ids(&app.tab.doc), [a, b, c]);
+        if hidden {
+            assert_eq!(model.style, Style::Stick);
+            assert_eq!(model.display, Display::TwoD);
+        } else {
+            assert_eq!(model.display, Display::Both);
+            let tree = ui.snapshot(&app);
+            assert!(tree.nodes.iter().any(|n| n.id == shown && n.enabled));
+            assert!(!tree.nodes.iter().any(|n| n.id == edit));
+            ui.focus(&app, "structure-show-2D");
+            let _ = app.update(ui.activate_focused(&app));
+            assert_eq!(app.tab.doc.models[0].display, Display::TwoD);
+        }
+    }
+
+    let arrow = app.tab.doc.next_id();
+    app.tab.doc.arrows.push(reshiki::document::Arrow::new(
+        arrow,
+        Point::new(100., 100.),
+        Point::new(160., 100.),
+        Default::default(),
+        Default::default(),
+    ));
+    app.set_selection(vec![a, b, c, arrow]);
+    let mixed = ui.snapshot(&app);
+    assert!(mixed.nodes.iter().any(|n| n.id == "structure-show-2D"));
+    assert!(!mixed.nodes.iter().any(|n| n.id == edit));
+}
+
+#[tokio::test]
+#[ignore = "Opt-in Studio keyboard and linked drawing regression"]
+async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
+    use crate::app::studio3d::Action;
+    use reshiki::models3d::Style;
+
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let studio = app.tab_index(app.tab.id).unwrap();
+    let send = "studio3d-send-to-2d";
+    let update = "studio3d-update-2d-model";
+    let empty = ui.snapshot(&app);
+    let button = empty.nodes.iter().find(|n| n.id == send).unwrap();
+    assert_eq!(button.name, "Send to 2D");
+    assert!(!button.enabled);
+    assert!(matches!(ui.activate(&app, send), operation::Outcome::None));
+
+    // Put one water molecule into the empty Studio tab.
+    let _ = app.studio3d_action(Action::SetSolventCount("1".into()));
+    let _ = app.studio3d_action(Action::PackSolvent);
+    let _ = app.studio3d_action(Action::SetPeriodic(false));
+    let tree = ui.snapshot(&app);
+    for (id, checked) in [
+        ("studio3d-style-BallAndStick", Some(true)),
+        ("studio3d-style-Stick", Some(false)),
+        ("studio3d-style-SpaceFilling", Some(false)),
+        ("studio3d-style-Wireframe", Some(false)),
+        ("studio3d-look", Some(false)),
+        ("studio3d-labels", None),
+        ("studio3d-hydrogens", Some(true)),
+        ("studio3d-view-A", None),
+        ("studio3d-view-B", None),
+        ("studio3d-view-C", None),
+        ("studio3d-view-Iso", None),
+        ("studio3d-projection", Some(false)),
+        ("studio3d-fit", None),
+        (send, None),
+    ] {
+        let node = tree.nodes.iter().find(|n| n.id == id).expect(id);
+        assert!(
+            node.enabled && !node.name.is_empty() && node.visible_bounds.is_some(),
+            "{node:?}"
+        );
+        assert_eq!(node.checked, checked, "{id}");
+        assert!(
+            matches!(
+                ui.activate(&app, id),
+                operation::Outcome::Some(Message::Studio3d(_))
+            ),
+            "{id}"
+        );
+    }
+    ui.focus(&app, "studio3d-style-BallAndStick");
+    ui.tab(&app, false);
+    ui.assert_focused(&app, "studio3d-style-Stick");
+    let _ = app.update(ui.activate_focused(&app));
+    ui.focus(&app, "studio3d-labels");
+    let _ = app.update(ui.activate_focused(&app));
+    ui.assert_focused(&app, "studio3d-labels");
+    let changed = ui.snapshot(&app);
+    assert!(
+        changed
+            .nodes
+            .iter()
+            .any(|n| n.id == "studio3d-labels" && n.value.as_deref() == Some("Heteroatoms"))
+    );
+
+    ui.focus(&app, send);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_eq!(app.tab.id, drawing, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let model = &app.tab.doc.models[0];
+    assert_eq!(model.style, Style::Stick);
+    let frame = model.frame_positions();
+    let links = model.frame_sources();
+
+    app.select_tab(studio);
+    let linked = ui.snapshot(&app);
+    assert!(!linked.nodes.iter().any(|n| n.id == send));
+    assert!(
+        linked
+            .nodes
+            .iter()
+            .any(|n| n.id == update && n.name == "Update 2D model" && n.enabled)
+    );
+    let operation::Outcome::Some(style) = ui.activate(&app, "studio3d-style-Wireframe") else {
+        panic!("native Studio style activation");
+    };
+    let _ = app.update(style);
+    ui.focus(&app, update);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_eq!(app.tab.id, drawing, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let model = &app.tab.doc.models[0];
+    assert_eq!(model.style, Style::Wireframe);
+    assert_eq!(model.frame_positions(), frame);
+    assert_eq!(model.frame_sources(), links);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in periodic Studio HUD accessibility regression"]
+async fn studio_controls_expose_periodic_axes_and_coordination_polyhedra() {
+    use crate::app::studio3d::{Action, ViewDirection};
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let xyz = "7\nLattice=\"12 0 0 0 12 0 0 0 12\" pbc=\"T T T\"\nFe 6 6 6\nCl 4 6 6\nCl 8 6 6\nCl 6 4 6\nCl 6 8 6\nCl 6 6 4\nCl 6 6 8\n";
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tree = ui.snapshot(&app);
+    let poly = "studio3d-polyhedra";
+    let node = tree.nodes.iter().find(|n| n.id == poly).unwrap();
+    assert_eq!(node.role, Role::ToggleButton);
+    assert_eq!(node.checked, Some(true));
+    ui.focus(&app, poly);
+    let _ = app.update(ui.activate_focused(&app));
+    assert!(
+        ui.snapshot(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == poly && n.checked == Some(false))
+    );
+    assert!(matches!(
+        ui.activate(&app, "studio3d-view-AStar"),
+        operation::Outcome::Some(Message::Studio3d(Action::LookAlong(ViewDirection::AStar)))
+    ));
 }

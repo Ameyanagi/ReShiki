@@ -29,6 +29,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector};
 use input::input_page;
+use reshiki::accessibility::button as accessible_button;
 use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
 use reshiki::models3d::Look;
 
@@ -114,27 +115,26 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
         Space::new().width(0).into()
     };
 
-    let send_label = if linked {
-        "Update 2D model"
+    let (send_id, send_label) = if linked {
+        ("studio3d-update-2d-model", "Update 2D model")
     } else {
-        "Send to 2D"
+        ("studio3d-send-to-2d", "Send to 2D")
     };
 
     // Consistent calm context bar: Send to 2D & Export input… stay uniform ghost controls
     // Keep Export input styled consistently across tabs.
     let has_atoms = !studio.structure.atoms.is_empty();
-    let send_btn: Element<'_, Action> = if linked {
-        button(text(send_label).size(12).wrapping(text::Wrapping::None))
-            .padding([6, 10])
-            .style(secondary)
-            .on_press_maybe(has_atoms.then_some(Action::SendTo2d))
-            .into()
+    let send_btn = accessible_button(
+        send_id,
+        send_label,
+        text(send_label).size(12).wrapping(text::Wrapping::None),
+    )
+    .padding([6, 10])
+    .on_press_maybe(has_atoms.then_some(Action::SendTo2d));
+    let send_btn = if linked {
+        send_btn.style(secondary)
     } else {
-        button(text(send_label).size(12).wrapping(text::Wrapping::None))
-            .padding([6, 10])
-            .style(control(false))
-            .on_press_maybe(has_atoms.then_some(Action::SendTo2d))
-            .into()
+        send_btn.style(control(false))
     };
 
     let export_btn: Element<'_, Action> = button(
@@ -509,11 +509,20 @@ fn viewport_area(
                 ("Lasso", Tool::Lasso),
             ]
             .map(|(label, tool)| {
-                button(text(label).size(10.5).wrapping(text::Wrapping::None))
-                    .padding([2, 6])
-                    .style(segment(studio.tool == tool))
-                    .on_press(Action::SetTool(tool))
-                    .into()
+                accessible_button(
+                    format!("studio3d-selection-{tool:?}"),
+                    match tool {
+                        Tool::BoxSelect => "Box selection",
+                        Tool::Lasso => "Lasso selection",
+                        _ => "Rotate and select",
+                    },
+                    text(label).size(10.5).wrapping(text::Wrapping::None),
+                )
+                .checked(studio.tool == tool)
+                .padding([2, 6])
+                .style(segment(studio.tool == tool))
+                .on_press(Action::SetTool(tool))
+                .into()
             }))
             .spacing(2),
         )
@@ -556,10 +565,14 @@ fn viewport_area(
             format!("{} clashes", clashes.len())
         };
         hud_left_row = hud_left_row.push(v_divider()).push(
-            button(text(clash_lbl).size(10.5).style(error_text))
-                .padding([2, 6])
-                .style(control(false))
-                .on_press(Action::SelectClashPair(ca, cb)),
+            accessible_button(
+                "studio3d-select-clash",
+                format!("Select first clashing pair, {clash_lbl}"),
+                text(clash_lbl).size(10.5).style(error_text),
+            )
+            .padding([2, 6])
+            .style(control(false))
+            .on_press(Action::SelectClashPair(ca, cb)),
         );
     }
 
@@ -569,11 +582,16 @@ fn viewport_area(
     let style_track = container(
         row(RenderStyle::ALL.into_iter().map(|s| {
             let active = studio.render_style == s;
-            button(text(s.label()).size(11).wrapping(text::Wrapping::None))
-                .padding([3, 6])
-                .style(segment(active))
-                .on_press(Action::SetRenderStyle(s))
-                .into()
+            accessible_button(
+                format!("studio3d-style-{s:?}"),
+                format!("{} style", s.label()),
+                text(s.label()).size(11).wrapping(text::Wrapping::None),
+            )
+            .checked(active)
+            .padding([3, 6])
+            .style(segment(active))
+            .on_press(Action::SetRenderStyle(s))
+            .into()
         }))
         .spacing(2),
     )
@@ -585,10 +603,15 @@ fn viewport_area(
         .align_y(Alignment::Center);
     if !analysis.polyhedra.is_empty() {
         hud_right_row = hud_right_row.push(studio_hint(
-            button(text("Poly").size(11).wrapping(text::Wrapping::None))
-                .padding([3, 6])
-                .style(control(studio.show_polyhedra))
-                .on_press(Action::TogglePolyhedra),
+            accessible_button(
+                "studio3d-polyhedra",
+                "Show coordination polyhedra",
+                text("Poly").size(11).wrapping(text::Wrapping::None),
+            )
+            .checked(studio.show_polyhedra)
+            .padding([3, 6])
+            .style(control(studio.show_polyhedra))
+            .on_press(Action::TogglePolyhedra),
             "Toggle coordination polyhedra",
             tooltip::Position::Bottom,
         ));
@@ -599,19 +622,33 @@ fn viewport_area(
     };
     hud_right_row = hud_right_row
         .push(studio_hint(
-            button(text(look_label).size(11).wrapping(text::Wrapping::None))
-                .padding([3, 6])
-                .style(control(studio.look == Look::Glossy))
-                .on_press(Action::ToggleLook),
+            accessible_button(
+                "studio3d-look",
+                "Glossy shading",
+                text(look_label).size(11).wrapping(text::Wrapping::None),
+            )
+            .checked(studio.look == Look::Glossy)
+            .value(look_label)
+            .padding([3, 6])
+            .style(control(studio.look == Look::Glossy))
+            .on_press(Action::ToggleLook),
             "Switch ReShiki 3D shading look (Flat / Glossy)",
             tooltip::Position::Bottom,
         ))
         .push(studio_hint(
-            button(
+            accessible_button(
+                "studio3d-labels",
+                "Cycle atom labels",
                 text(format!("Labels: {}", studio.label_mode.label()))
                     .size(11)
                     .wrapping(text::Wrapping::None),
             )
+            .value(match studio.label_mode {
+                super::LabelMode::None => "Off",
+                super::LabelMode::Heteroatoms => "Heteroatoms",
+                super::LabelMode::Elements => "All elements",
+                super::LabelMode::Indices => "Atom indices",
+            })
             .padding([3, 6])
             .style(control(false))
             .on_press(Action::CycleLabelMode),
@@ -620,10 +657,15 @@ fn viewport_area(
         ));
     if analysis.has_hydrogens {
         hud_right_row = hud_right_row.push(studio_hint(
-            button(text("H").size(11).wrapping(text::Wrapping::None))
-                .padding([3, 6])
-                .style(control(studio.show_hydrogens))
-                .on_press(Action::ToggleHydrogens),
+            accessible_button(
+                "studio3d-hydrogens",
+                "Show hydrogen atoms",
+                text("H").size(11).wrapping(text::Wrapping::None),
+            )
+            .checked(studio.show_hydrogens)
+            .padding([3, 6])
+            .style(control(studio.show_hydrogens))
+            .on_press(Action::ToggleHydrogens),
             "Toggle hydrogen atoms",
             tooltip::Position::Bottom,
         ));
@@ -656,22 +698,44 @@ fn viewport_area(
     let cam_bar = container(
         row![
             row(view_dirs.iter().map(|&(lbl, dir)| {
-                button(text(lbl).size(11.5).wrapping(text::Wrapping::None))
-                    .padding([4, 8])
-                    .style(control(false))
-                    .on_press(Action::LookAlong(dir))
-                    .into()
+                accessible_button(
+                    format!("studio3d-view-{dir:?}"),
+                    match dir {
+                        ViewDirection::Iso => "Restore default 3D view".to_owned(),
+                        ViewDirection::AStar => "View along reciprocal a axis".to_owned(),
+                        _ => format!("View along {lbl} axis"),
+                    },
+                    text(lbl).size(11.5).wrapping(text::Wrapping::None),
+                )
+                .padding([4, 8])
+                .style(control(false))
+                .on_press(Action::LookAlong(dir))
+                .into()
             }))
             .spacing(2),
             v_divider(),
-            button(text(proj_label).size(11.5).wrapping(text::Wrapping::None))
-                .padding([4, 8])
-                .style(control(studio.camera.is_ortho()))
-                .on_press(Action::TogglePerspective),
-            button(text("Fit").size(11.5).wrapping(text::Wrapping::None))
-                .padding([4, 8])
-                .style(control(false))
-                .on_press(Action::FitCamera),
+            accessible_button(
+                "studio3d-projection",
+                "Orthographic projection",
+                text(proj_label).size(11.5).wrapping(text::Wrapping::None),
+            )
+            .checked(studio.camera.is_ortho())
+            .value(if studio.camera.is_ortho() {
+                "Orthographic"
+            } else {
+                "Perspective"
+            })
+            .padding([4, 8])
+            .style(control(studio.camera.is_ortho()))
+            .on_press(Action::TogglePerspective),
+            accessible_button(
+                "studio3d-fit",
+                "Fit structure to view",
+                text("Fit").size(11.5).wrapping(text::Wrapping::None),
+            )
+            .padding([4, 8])
+            .style(control(false))
+            .on_press(Action::FitCamera),
         ]
         .spacing(3)
         .align_y(Alignment::Center),
