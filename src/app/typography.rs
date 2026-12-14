@@ -501,11 +501,16 @@ impl App {
                 return;
             }
             let before = self.tab.doc.clone();
+            let stays_centred = before
+                .compound_numbers
+                .iter()
+                .any(|n| Some(n.annotation) == self.tab.caption_target);
+            let new_text = self.tab.caption.clone();
+            let new_format = self.tab.caption_format.clone();
             if let Some(label) = self.tab.doc.annotations.iter_mut().find(|a| {
                 Some(a.id) == self.tab.caption_target && self.tab.selected.contains(&a.id)
             }) {
-                label.text = self.tab.caption.clone();
-                label.format = self.tab.caption_format.clone();
+                super::inline_text::set_label_text(label, new_text, new_format, stays_centred);
             }
             self.changed(before);
         }

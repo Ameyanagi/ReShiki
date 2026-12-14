@@ -79,6 +79,7 @@ struct Context {
     inline_session: Option<iced::widget::Id>,
     table_target: Option<(reshiki::graphics::table::CellRef, u64)>,
     tlc_target: Option<(u64, usize, Option<usize>)>,
+    studio_target: Option<(u64, Vec<usize>, super::studio3d::FragmentKind)>,
     surface: (
         super::InspectorTab,
         crate::canvas::Tool,
@@ -252,6 +253,11 @@ impl App {
         let tlc_target = self
             .tlc_target()
             .map(super::tlc::Target::accessibility_identity);
+        let studio_target = self
+            .tab
+            .studio3d
+            .as_deref()
+            .map(super::studio3d::Studio::accessibility_context);
         let state = &mut self.accessibility;
         let identity_changed = state.context.as_ref().is_none_or(|context| {
             (context.document.0, context.document.1) != (document.0, document.1)
@@ -262,6 +268,7 @@ impl App {
                 || context.inline_session != inline_session
                 || context.table_target != table_target
                 || context.tlc_target != tlc_target
+                || context.studio_target != studio_target
                 || context.surface != surface
         });
         if identity_changed {
@@ -274,6 +281,7 @@ impl App {
                 inline_session,
                 table_target,
                 tlc_target,
+                studio_target,
                 surface,
             });
             state.context_version = state.context_version.wrapping_add(1);

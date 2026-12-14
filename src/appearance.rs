@@ -315,6 +315,8 @@ pub struct Settings {
     pub mode: Mode,
     /// Last explicitly chosen canvas brightness, used only for new blank drawings.
     pub canvas_theme: reshiki::canvas_theme::CanvasTheme,
+    /// Simplify drawing tabs without changing the document or Studio tabs.
+    pub drawing_focus: bool,
     /// Arrange group in the Select context row. A new key: the retired
     /// `object_toolbar` preference (off by default) must not hide it.
     pub arrange_controls: bool,
@@ -368,6 +370,7 @@ impl Default for Settings {
         Self {
             mode: Mode::default(),
             canvas_theme: Default::default(),
+            drawing_focus: false,
             arrange_controls: true,
             smart_guides: true,
             iupac_style_notes: false,

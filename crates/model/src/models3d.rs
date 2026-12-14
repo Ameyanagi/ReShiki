@@ -1636,6 +1636,17 @@ pub struct InteractionGeometry {
     origin: Point,
 }
 
+/// View framing retained across coordinate edits. Site visibility, periodic
+/// copies and bond topology always come from the current geometry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InteractionFrame {
+    bounds: (Point, Point),
+    center: [f32; 3],
+    reach: f32,
+    scale: f32,
+    origin: Point,
+}
+
 pub struct InteractionSite {
     symbol: String,
     pub source: usize,
@@ -1687,6 +1698,24 @@ pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<Interacti
 }
 
 impl InteractionGeometry {
+    pub fn frame(&self) -> InteractionFrame {
+        InteractionFrame {
+            bounds: self.bounds,
+            center: self.center,
+            reach: self.reach,
+            scale: self.scale,
+            origin: self.origin,
+        }
+    }
+
+    pub fn set_frame(&mut self, frame: InteractionFrame) {
+        self.bounds = frame.bounds;
+        self.center = frame.center;
+        self.reach = frame.reach;
+        self.scale = frame.scale;
+        self.origin = frame.origin;
+    }
+
     /// Repaint a Studio model after a rigid turn or coordinate edit. Keep the
     /// interaction frame fixed so moving one atom cannot move all the others.
     /// The editor supplies explicit atoms and no orbital or thermal surfaces.
@@ -2512,8 +2541,8 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                 if !whole(doc, &model) {
                     return None;
                 }
-                if old.is_some() {
-                    if !crystal_substitution(before, doc, &model.ids(), model.file_geometry) {
+                if let Some(old) = old {
+                    if !crystal_substitution(before, doc, old, &model) {
                         return None;
                     }
                     if model.file_geometry {
@@ -2627,18 +2656,22 @@ fn prune_sources(model: &mut Model3d, present: &HashSet<u64>) {
 /// A `molecular` file without a cell (XYZ) also keeps its geometry through
 /// bonds drawn, removed or re-ordered between its atoms, since none moves;
 /// only bonds carrying a stereo source are compared.
-fn crystal_substitution(
-    before: &Document,
-    doc: &Document,
-    ids: &HashSet<u64>,
-    molecular: bool,
-) -> bool {
+fn crystal_substitution(before: &Document, doc: &Document, old: &Model3d, model: &Model3d) -> bool {
+    let ids = &model.ids();
+    let molecular = model.file_geometry;
     if doc.atoms.iter().filter(|a| ids.contains(&a.id)).any(|a| {
         !crate::editing::ELEMENTS.contains(&a.element.as_str())
             && a.attachment != Some(crate::attachments::Kind::MultiCenter)
     }) {
         return false;
     }
+    // Use exactly the directional markers chemistry::document reads.
+    // For double bonds, only a nonprojected wavy line is a marker.
+    let marker = |b: &Bond| {
+        !b.projection
+            && (b.order == 1 || b.order == 2 && b.display == "wavy")
+            && crate::bonds::is_stereo_marker(&b.display)
+    };
     let normalized = |doc: &Document| {
         let (mut atoms, mut bonds) = chemistry(doc, ids);
         for (atom, source) in atoms
@@ -2654,18 +2687,9 @@ fn crystal_substitution(
                 .iter()
                 .filter(|b| ids.contains(&b.a) || ids.contains(&b.b)),
         ) {
-            // Match the direction inputs used by chemistry::document: a
-            // nonprojected single bold/wedge/hash can specify stereo, as can
-            // a wavy double bond. Plain/dashed and bold double appearance do
-            // not specify chemistry and keep the cell.
-            bond.display = if !source.projection
-                && (source.order == 1 || source.order == 2 && source.display == "wavy")
-                && crate::bonds::is_stereo_marker(&source.display)
-            {
-                source.display.clone()
-            } else {
-                String::new()
-            };
+            if marker(source) {
+                bond.display.clone_from(&source.display);
+            }
             bond.stereo = source.stereo.clone();
             bond.stereo_atoms = source.stereo_atoms.clone();
             bond.stereo_authoritative = source.stereo_authoritative;
@@ -2680,7 +2704,41 @@ fn crystal_substitution(
         }
         (atoms, bonds)
     };
-    normalized(before) == normalized(doc)
+    if normalized(before) == normalized(doc) {
+        return true;
+    }
+
+    // Flatten and Original drawing capture perceived stereo before moving
+    // the atoms. Even a carbonyl acquires an authoritative “unspecified”.
+    // Accept just that capture on an otherwise unchanged molecular layout.
+    let flatten =
+        model.layout == Layout::View && model.display == Display::TwoD && model.drawn.is_some();
+    let restore = old.layout == Layout::View
+        && old.drawn.is_some()
+        && model.layout == Layout::Original
+        && model.drawn.is_none();
+    if model.cell.is_some() || !(flatten || restore) {
+        return false;
+    }
+    let markers = |doc: &Document| {
+        doc.bonds
+            .iter()
+            .filter(|b| ids.contains(&b.a) && marker(b))
+            .map(|b| (b.a, b.b, b.display.clone()))
+            .collect::<Vec<_>>()
+    };
+    if chemistry(before, ids) != chemistry(doc, ids) || markers(before) != markers(doc) {
+        return false;
+    }
+    let expected = polish::current_stereo(before, old);
+    let actual = Drawn::of(doc, model);
+    let atom_stereo = |(id, _, _, stereo)| (id, stereo);
+    expected.bonds == actual.bonds
+        && expected
+            .atoms
+            .into_iter()
+            .map(atom_stereo)
+            .eq(actual.atoms.into_iter().map(atom_stereo))
 }
 
 /// What a file model's geometry says of the drawing's E/Z after an edit.
@@ -3511,16 +3569,28 @@ const BLACK: [f32; 3] = [0.; 3];
 /// colours faded toward the paper or card. A port of the approved prototype.
 pub fn primitives(doc: &Document) -> Vec<Primitive> {
     let mut out = vec![];
+    push_models(doc, &mut out, |_, _, _| {});
+    out
+}
+
+/// Report each model's complete paint range, including its legend, panels
+/// and captions, in the scene's original order.
+pub(crate) fn push_models(
+    doc: &Document,
+    out: &mut Vec<Primitive>,
+    mut painted: impl FnMut(&Model3d, usize, usize),
+) {
     for model in doc.models.iter().filter(|m| m.display != Display::TwoD) {
-        push_model(doc, model, &mut out);
+        let start = out.len();
+        push_model(doc, model, out);
         for (panel, caption) in panels(doc, model) {
-            push_model(doc, &panel, &mut out);
+            push_model(doc, &panel, out);
             if model.show_panel_labels {
                 out.push(caption);
             }
         }
+        painted(model, start, out.len());
     }
-    out
 }
 
 /// Share of the model's frame side each panel takes.

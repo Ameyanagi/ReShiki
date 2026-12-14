@@ -8,6 +8,24 @@ use reshiki::{
     typography::{Script, StyleChange, TextAlign, TextFormat, TextStyle},
 };
 
+/// Write new text into an annotation. Turned text grows about the centre it
+/// turns about, and a compound number keeps its centre over the molecule it
+/// numbers, so neither drifts sideways as the text length changes.
+pub(super) fn set_label_text(
+    label: &mut Annotation,
+    text: String,
+    format: TextFormat,
+    stays_centred: bool,
+) {
+    let centre = label.centre();
+    label.text = text;
+    label.format = format;
+    if label.angle != 0. || stays_centred {
+        let (w, h) = label.size();
+        label.position = centre.offset(-w / 2., -h / 2.);
+    }
+}
+
 const PLACEHOLDER: &str = "Type a label…";
 
 #[derive(Debug, Clone)]
@@ -129,15 +147,12 @@ impl App {
         match (&state.original, self.tab.caption.trim().is_empty()) {
             (Some(original), true) => doc.delete(&[original.id]),
             (Some(original), false) => {
+                let stays_centred = doc
+                    .compound_numbers
+                    .iter()
+                    .any(|n| n.annotation == original.id);
                 if let Some(label) = doc.annotations.iter_mut().find(|a| a.id == original.id) {
-                    let centre = label.centre();
-                    label.text = text;
-                    label.format = format;
-                    // Turned text grows about its centre, which it turns about.
-                    if label.angle != 0. {
-                        let (w, h) = label.size();
-                        label.position = centre.offset(-w / 2., -h / 2.);
-                    }
+                    set_label_text(label, text, format, stays_centred);
                 }
             }
             (None, false) => {

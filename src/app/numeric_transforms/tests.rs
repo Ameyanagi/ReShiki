@@ -864,6 +864,34 @@ async fn expanded_tilt_fields_follow_more_and_precede_apply() {
     }
 }
 
+#[tokio::test]
+async fn drawing_focus_hides_tilt_but_keeps_a_pending_tilt_edit_reachable() {
+    use crate::app::drawing_polish_qa::Ui;
+    let mut app = fixture();
+    let mut ui = Ui::with_backend(iced::Size::new(268., 460.), true, Some("tiny-skia")).await;
+    app.tab.numeric_transforms.more = true;
+    app.appearance.drawing_focus = true;
+    let focused = ui.semantics(&app);
+    assert!(!focused.nodes.iter().any(|n| matches!(
+        n.id.as_str(),
+        "transform-more" | "transform-tilt-x" | "transform-tilt-y"
+    )));
+    assert!(focused.nodes.iter().any(|n| n.id == "transform-apply"));
+
+    app.appearance.drawing_focus = false;
+    let _ = app.numeric_transform_action(Action::Input(Field::TiltX, "15".into()));
+    app.appearance.drawing_focus = true;
+    assert_expanded_tilt_order(&ui.semantics(&app));
+    ui.activate(&mut app, "transform-apply");
+    assert!(app.tab.history.can_undo());
+    assert!(
+        !ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == "transform-more")
+    );
+}
+
 fn control_bounds(snapshot: &reshiki::accessibility::Snapshot, id: &str) -> iced::Rectangle {
     snapshot
         .nodes

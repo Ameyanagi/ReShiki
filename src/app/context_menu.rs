@@ -296,7 +296,7 @@ impl App {
                     submenu("Tilt", Page::Tilt),
                     submenu("Show as", Page::Model),
                 ];
-                if super::xtb::available() {
+                if !self.drawing_focus() && super::xtb::available() {
                     entries.push(submenu("Calculate", Page::Calculate));
                 }
                 entries.extend([
@@ -563,7 +563,7 @@ impl App {
                 parts,
             )]
             .into_iter()
-            .chain(super::xtb::available().then(|| {
+            .chain((!self.drawing_focus() && super::xtb::available()).then(|| {
                 Entry::command(
                     "Calculate cycle…",
                     super::xtb::ts::scheme::open_message(),
@@ -942,10 +942,10 @@ impl App {
                 entries.push(command("Bracket ion", Message::BracketIon, true));
             }
         }
-        if tilt {
+        if tilt && self.show_tilt() {
             entries.push(submenu("3D tilt", Page::Tilt));
         }
-        if self.selected_model().is_some() {
+        if self.structure_controls().is_some() {
             entries.push(submenu("Show as", Page::Model));
             // A clicked 3D frame already has its own command. The molecule
             // lookup ignores non-atoms, so exclude mixed selections here.
@@ -964,7 +964,7 @@ impl App {
             }
         }
         // Builds that cannot calculate hide it, as they hide Run.
-        if super::xtb::available() {
+        if !self.drawing_focus() && super::xtb::available() {
             if self.selected_cycle().is_none() && self.xtb_scheme_selection() {
                 entries.push(command(
                     "Calculate scheme…",

@@ -814,6 +814,73 @@ impl Structure {
                 ],
                 vec![(0, 1, 1), (1, 2, 1), (1, 3, 1), (1, 4, 1)],
             ),
+            FragmentKind::Ethyl
+            | FragmentKind::Isopropyl
+            | FragmentKind::TertButyl
+            | FragmentKind::Acetyl => {
+                let root = [bond_len, 0., 0.];
+                let mut atoms = vec![("C", root)];
+                let mut bonds = Vec::new();
+                let acetyl = kind == FragmentKind::Acetyl;
+                let methyls = match kind {
+                    FragmentKind::TertButyl => 3,
+                    FragmentKind::Isopropyl => 2,
+                    _ => 1,
+                };
+                // The attachment points down −X. Space the remaining arms at
+                // 109.47° around sp³ carbon, or 120° for planar acetyl.
+                let x: f64 = if acetyl { 0.5 } else { 1. / 3. };
+                let radial = (1. - x * x).sqrt();
+                let arms = if acetyl { 2 } else { 3 };
+                for k in 0..arms {
+                    let theta = f64::from(k) * std::f64::consts::TAU / f64::from(arms);
+                    let (sin, cos) = theta.sin_cos();
+                    let axis = [x, radial * cos, radial * sin];
+                    let at = atoms.len();
+                    if k >= methyls {
+                        let (element, length, order) = if acetyl {
+                            ("O", 1.22, 2)
+                        } else {
+                            ("H", 1.09, 1)
+                        };
+                        atoms.push((element, add3(root, scale3(axis, length))));
+                        bonds.push((0, at, order));
+                        continue;
+                    }
+                    let carbon = add3(root, scale3(axis, if acetyl { 1.50 } else { 1.53 }));
+                    atoms.push(("C", carbon));
+                    bonds.push((0, at, 1));
+                    // Stagger each methyl's three H atoms about its own C–C bond.
+                    let u = [radial, -x * cos, -x * sin];
+                    let v = [0., -sin, cos];
+                    for h in 0..3 {
+                        let phi = f64::from(h) * std::f64::consts::TAU / 3.;
+                        let spoke = add3(scale3(u, phi.cos()), scale3(v, phi.sin()));
+                        let dir = add3(scale3(axis, 1. / 3.), scale3(spoke, 8_f64.sqrt() / 3.));
+                        bonds.push((at, atoms.len(), 1));
+                        atoms.push(("H", add3(carbon, scale3(dir, 1.09))));
+                    }
+                }
+                (atoms, bonds)
+            }
+            FragmentKind::Vinyl => (
+                vec![
+                    ("C", [bond_len, 0., 0.]),
+                    ("C", [bond_len + 0.67, 1.16, 0.]),
+                    ("H", [bond_len + 0.54, -0.94, 0.]),
+                    ("H", [bond_len + 1.75, 1.16, 0.]),
+                    ("H", [bond_len + 0.13, 2.10, 0.]),
+                ],
+                vec![(0, 1, 2), (0, 2, 1), (1, 3, 1), (1, 4, 1)],
+            ),
+            FragmentKind::Ethynyl => (
+                vec![
+                    ("C", [bond_len, 0., 0.]),
+                    ("C", [bond_len + 1.20, 0., 0.]),
+                    ("H", [bond_len + 2.26, 0., 0.]),
+                ],
+                vec![(0, 1, 3), (1, 2, 1)],
+            ),
             FragmentKind::Cyclohexyl => {
                 // Chair cyclohexane attached equatorially at C0.
                 let atoms = vec![

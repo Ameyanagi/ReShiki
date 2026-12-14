@@ -26,14 +26,14 @@ mod view_footer;
 #[cfg(feature = "xtb")]
 mod xtb_dock;
 
-struct Ui {
+pub(super) struct Ui {
     renderer: iced::Renderer,
     tree: Tree,
     viewport: Rectangle,
 }
 
 impl Ui {
-    async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         Self::with_backend(None).await
     }
 
@@ -51,7 +51,7 @@ impl Ui {
         }
     }
 
-    fn event(
+    pub(super) fn event(
         &mut self,
         app: &App,
         event: Event,
@@ -256,7 +256,7 @@ impl Ui {
         }
     }
 
-    async fn key(
+    pub(super) async fn key(
         &mut self,
         app: &mut App,
         key: Key,

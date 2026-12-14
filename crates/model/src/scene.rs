@@ -2635,6 +2635,7 @@ struct SceneGraphics<'a> {
     figure: Option<(&'a [u64], &'a std::cell::RefCell<Vec<Primitive>>)>,
     shaded: Option<usize>,
     model_range: Option<&'a std::cell::Cell<(usize, usize)>>,
+    model_view: Option<(u64, &'a std::cell::Cell<(usize, usize)>)>,
 }
 
 impl SceneGraphics<'_> {
@@ -2744,7 +2745,13 @@ fn primitives_with_tables(
     push_label_halo(&mut out, doc, runs, opacity, &halos.above(None));
     out.extend(cells.above);
     let model_start = out.len();
-    out.extend(crate::models3d::primitives(raw));
+    crate::models3d::push_models(raw, &mut out, |model, start, end| {
+        if let Some((id, range)) = options.model_view
+            && model.contains(id)
+        {
+            range.set((start, end));
+        }
+    });
     if let Some(range) = options.model_range {
         range.set((model_start, out.len()));
     }

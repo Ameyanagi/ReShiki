@@ -75,3 +75,87 @@ fn ordinary_inline_text_edit_pins_override_without_custom_chemical_name() {
     let _ = app.update(Message::Redo);
     assert_eq!(app.tab.doc, edited);
 }
+
+#[test]
+fn editing_a_compound_number_keeps_it_centred_over_the_molecule() {
+    let (mut app, a, _b) = app();
+    let _ = app.update(Message::NumberCompound(a.clone()));
+    let id = compound_numbers::label(&app.tab.doc, &a)
+        .unwrap()
+        .annotation;
+    let centre_before = app
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id == id)
+        .unwrap()
+        .centre();
+    let _ = app.update(Message::InlineText(inline_text::Action::Begin(
+        Some(id),
+        Point::new(0., 100.),
+    )));
+    let _ = app.update(Message::CaptionAction(Input::SelectAll));
+    let _ = app.update(Message::CaptionAction(Input::Edit(Edit::Paste(
+        "10".to_owned().into(),
+    ))));
+    assert!(app.finish_inline(true));
+    let label = app.tab.doc.annotations.iter().find(|x| x.id == id).unwrap();
+    assert_eq!(label.text, "10");
+    // The wider box grows about its centre instead of extending to the right,
+    // so it stays centred over the molecule it numbers.
+    let centre = label.centre();
+    assert!(
+        (centre.x - centre_before.x).abs() < 0.01,
+        "centre x drifted: {} -> {}",
+        centre_before.x,
+        centre.x
+    );
+    assert!(
+        (centre.y - centre_before.y).abs() < 0.01,
+        "centre y drifted: {} -> {}",
+        centre_before.y,
+        centre.y
+    );
+}
+
+#[test]
+fn editing_a_compound_number_in_the_text_panel_keeps_it_centred() {
+    let (mut app, a, _b) = app();
+    let _ = app.update(Message::NumberCompound(a.clone()));
+    let id = compound_numbers::label(&app.tab.doc, &a)
+        .unwrap()
+        .annotation;
+    // Selecting the number loads it into the right-panel text editor.
+    app.set_selection(vec![id]);
+    app.sync_typography();
+    let centre_before = app
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id == id)
+        .unwrap()
+        .centre();
+    let _ = app.update(Message::CaptionAction(Input::SelectAll));
+    let _ = app.update(Message::CaptionAction(Input::Edit(Edit::Paste(
+        "10".to_owned().into(),
+    ))));
+    let label = app.tab.doc.annotations.iter().find(|x| x.id == id).unwrap();
+    assert_eq!(label.text, "10");
+    // The panel applies live on each keystroke; the box must still grow about
+    // its centre instead of extending to the right.
+    let centre = label.centre();
+    assert!(
+        (centre.x - centre_before.x).abs() < 0.01,
+        "centre x drifted: {} -> {}",
+        centre_before.x,
+        centre.x
+    );
+    assert!(
+        (centre.y - centre_before.y).abs() < 0.01,
+        "centre y drifted: {} -> {}",
+        centre_before.y,
+        centre.y
+    );
+}

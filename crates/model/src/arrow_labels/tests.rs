@@ -622,3 +622,53 @@ fn collapsing_a_straightened_arrow_keeps_its_label() {
     assert_eq!(a.control, Some(a.start.lerp(a.end, 0.5)));
     assert!((length(&doc) - minimum_length(&doc, ARROW).unwrap()).abs() < 1e-3);
 }
+
+#[test]
+fn retype_rotated_text_does_not_reattach_a_detached_label() {
+    let mut doc = scheme();
+    // A rotated label whose centre sits in the free slot above the arrow.
+    let id = doc.next_id();
+    edit(&mut doc, |doc| {
+        let mut label = Annotation {
+            angle: 30.,
+            id,
+            position: Point::default(),
+            text: "Δ".into(),
+            format: TextFormat::default(),
+        };
+        let (w, h) = label.size();
+        label.position = Point::new(60., -12.).offset(-w / 2., -h / 2.);
+        doc.annotations.push(label);
+    });
+    assert_eq!(
+        side(&doc, id),
+        Some(Side::Above),
+        "precondition: it attaches"
+    );
+
+    // Detach, as the Detach command does: drop the link, keep the text in place.
+    edit(&mut doc, |doc| {
+        doc.arrow_labels.retain(|l| l.annotation != id)
+    });
+    assert_eq!(side(&doc, id), None);
+
+    // Retype to a wider value, repositioning to keep the centre — exactly what
+    // the app's set_label_text does for rotated text. A resize preserves the
+    // centre, so it is not a move and must not re-attach the detached label.
+    edit(&mut doc, |doc| {
+        let label = doc.annotations.iter_mut().find(|a| a.id == id).unwrap();
+        let centre = label.centre();
+        label.text = "ΔΔΔ".into();
+        let (w, h) = label.size();
+        label.position = centre.offset(-w / 2., -h / 2.);
+    });
+    assert_eq!(
+        side(&doc, id),
+        None,
+        "a centre-preserving resize is not a move, so it must not re-attach"
+    );
+
+    // An explicit move still re-attaches: the fix must not break real moves.
+    edit(&mut doc, |doc| doc.translate(&[id], 0., -1.));
+    assert_eq!(side(&doc, id), Some(Side::Above));
+}

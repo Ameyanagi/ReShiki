@@ -4145,6 +4145,55 @@ fn set_order(doc: &mut Document, [a, b]: [u64; 2], order: u8) {
     bond.order = order;
 }
 
+#[test]
+fn a_layout_capture_accepts_the_drawn_alkene_but_never_new_stereo_or_chemistry() {
+    let (mut before, ids) = file_model(
+        &[
+            ("C", [-0.7, 1.2, 0.], Point::new(15., -26.)),
+            ("C", [0., 0., 0.], Point::new(30., 0.)),
+            ("C", [1.34, 0., 0.], Point::new(60., 0.)),
+            ("C", [2.04, 1.2, 0.], Point::new(75., -26.)),
+        ],
+        &[(0, 1), (1, 2), (2, 3)],
+    );
+    set_order(&mut before, [ids[1], ids[2]], 2);
+    let drawn = Drawn::of(&before, &before.models[0]);
+    let expected = polish::current_stereo(&before, &before.models[0]);
+    let (_, _, stereo, refs, authoritative) = &expected.bonds[1];
+    assert!(stereo.is_some() && *authoritative && !refs.is_empty());
+    for edit in [
+        "layout",
+        "authority only",
+        "stereo",
+        "control atoms",
+        "marker",
+        "isotope",
+        "order",
+    ] {
+        let mut doc = before.clone();
+        if edit != "authority only" {
+            doc.models[0].drawn = Some(drawn.clone());
+            doc.models[0].display = Display::TwoD;
+            doc.models[0].layout = Layout::View;
+        }
+        let double = &mut doc.bonds[1];
+        double.stereo.clone_from(stereo);
+        double.stereo_atoms.clone_from(refs);
+        double.stereo_authoritative = true;
+        match edit {
+            "layout" | "authority only" => {}
+            "stereo" => double.stereo = Some("trans".into()),
+            "control atoms" => double.stereo_atoms.reverse(),
+            "marker" => doc.bonds[0].display = "wedge".into(),
+            "isotope" => doc.atoms[0].isotope = 13,
+            "order" => doc.bonds[2].order = 2,
+            _ => unreachable!(),
+        }
+        reconcile(&mut doc, &before);
+        assert_eq!(!doc.models.is_empty(), edit == "layout", "{edit}");
+    }
+}
+
 /// Making the central bond of a cis four-carbon file double keeps its model
 /// only when the drawing shows the same cis shape as its geometry.
 #[test]

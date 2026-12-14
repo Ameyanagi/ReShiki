@@ -47,39 +47,9 @@ impl Viewport<'_> {
                 draw_polyhedra(&mut frame, self, &projection);
             }
 
-            if let Some(pose) = self.shaded_pose(state, scene) {
-                pose.image.draw_tiled(
-                    &mut frame,
-                    projection.screen(pose.lo.x, pose.lo.y),
-                    projection.px_per_unit,
-                    bounds,
-                    self.canvas_theme,
-                );
-                // Canvas images are composited over paths within a layer.
-                // Keep placement previews and labels above the model.
-                layers.push(frame.into_geometry());
-                frame = Frame::new(renderer, bounds.size());
-            }
-
             // Live translucent Miller (hkl) cleavage plane preview over the bulk unit cell.
             if let Some(hkl) = self.miller_preview {
                 draw_miller_plane_preview(&mut frame, self, &projection, hkl, accent, dark);
-            }
-
-            // Live Surface Adsorbate site preview on Cell page for slabs.
-            let mut preview_label = None;
-            if let Some((surf_xyz, base_xyz, ref tag)) = self.adsorbate_preview {
-                let (p_surf, _) = projection.project_world(surf_xyz);
-                let (p_base, _) = projection.project_world(base_xyz);
-                let dashed_site = dashed_stroke(Color { a: 0.85, ..accent }, 1.8, &[4.0, 3.0]);
-                frame.stroke(&Path::line(p_surf, p_base), dashed_site);
-                frame.fill(&Path::circle(p_surf, 4.0), Color { a: 0.35, ..accent });
-                frame.fill(&Path::circle(p_base, 7.0), Color { a: 0.24, ..accent });
-                frame.stroke(
-                    &Path::circle(p_base, 7.0),
-                    Stroke::default().with_color(accent).with_width(1.6),
-                );
-                preview_label = Some((p_base, tag));
             }
 
             // Subtle double/triple bond-order indicators so Bond-tool `1 → 2 → 3` edits are visible.
@@ -95,6 +65,8 @@ impl Viewport<'_> {
                 Color::from_rgb8(36, 112, 196)
             };
 
+            // Keep text in the foreground so guides do not cross atom labels.
+            let mut guides = Frame::new(renderer, bounds.size());
             // Paint back to front, reusing these positions for sphere occlusion.
             let mut atoms: Vec<_> = self.visible_atoms(&projection).collect();
             atoms.sort_by(|a, b| a.depth.total_cmp(&b.depth));
@@ -151,8 +123,38 @@ impl Viewport<'_> {
                     } else {
                         11.5
                     };
-                    draw_halo_label(&mut frame, p, &label, font_sz, dark);
+                    draw_halo_label(&mut guides, p, &label, font_sz, dark);
                 }
+            }
+
+            // The image hides bond accents and selection fills inside a sphere.
+            // Draw guides and their label backgrounds in the next layer.
+            if let Some(pose) = self.shaded_pose(state, scene) {
+                pose.image.draw_tiled(
+                    &mut frame,
+                    projection.screen(pose.lo.x, pose.lo.y),
+                    projection.px_per_unit,
+                    bounds,
+                    self.canvas_theme,
+                );
+            }
+            layers.push(frame.into_geometry());
+            frame = guides;
+
+            // Live Surface Adsorbate site preview on Cell page for slabs.
+            let mut preview_label = None;
+            if let Some((surf_xyz, base_xyz, ref tag)) = self.adsorbate_preview {
+                let (p_surf, _) = projection.project_world(surf_xyz);
+                let (p_base, _) = projection.project_world(base_xyz);
+                let dashed_site = dashed_stroke(Color { a: 0.85, ..accent }, 1.8, &[4.0, 3.0]);
+                frame.stroke(&Path::line(p_surf, p_base), dashed_site);
+                frame.fill(&Path::circle(p_surf, 4.0), Color { a: 0.35, ..accent });
+                frame.fill(&Path::circle(p_base, 7.0), Color { a: 0.24, ..accent });
+                frame.stroke(
+                    &Path::circle(p_base, 7.0),
+                    Stroke::default().with_color(accent).with_width(1.6),
+                );
+                preview_label = Some((p_base, tag));
             }
 
             // Keep the next site label clear of the current measurement.
@@ -629,8 +631,13 @@ fn draw_measurement_overlay(
             (mid, format!("φ = {dih:+.1}°"))
         }
     };
+    // Keep the guide readable over light hydrogen and dark carbon alike.
+    let contrast = if dark { Color::BLACK } else { Color::WHITE };
+    let halo = dashed_stroke(Color { a: 0.8, ..contrast }, 3.2, &[4.0, 3.0]);
     for &[from, to] in points.array_windows().take(count - 1) {
-        frame.stroke(&Path::line(from, to), dashed);
+        let line = Path::line(from, to);
+        frame.stroke(&line, halo);
+        frame.stroke(&line, dashed);
     }
     Some(draw_ghost_tag(frame, pos, &label, dark))
 }
@@ -852,7 +859,7 @@ fn draw_placement_ghost(
                 } else if projection.is_none() {
                     format!("Place {label} at origin · Drag to rotate")
                 } else {
-                    let depth = vp.placement_depth(state);
+                    let depth = vp.placement_depth();
                     let plane = if vp.selection.is_empty() {
                         "center"
                     } else {
@@ -1016,7 +1023,7 @@ fn draw_placement_ghost(
         } else {
             format!(
                 "Free {frag_label} · Depth {:+.2} Å · Alt+scroll to adjust",
-                vp.placement_depth(state)
+                vp.placement_depth()
             )
         };
         draw_ghost_tag(

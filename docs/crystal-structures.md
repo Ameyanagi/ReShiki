@@ -261,10 +261,25 @@ atoms leave fewer than two movable branches, the structure stays unchanged.
 In a crystal, Studio follows the stored bond images of a finite molecule
 across cell faces. Inversion is unavailable for extended periodic networks.
 
-Drag the canvas to rotate the model. Studio keeps the same shading and
-bond outlines while you rotate, move atoms, scrub through a trajectory
-or play a vibration. After you drag an atom, the inspector updates its
-coordination on release.
+Drag the canvas to rotate the model. Scroll over an atom to zoom in or out
+around it. Drag with the middle mouse button to pan. Use **Fit** to bring
+the whole structure back into view.
+
+With **Move**, drag an atom or a selection. Frozen atoms stay in place.
+When you release the pointer, the view stays put and the inspector updates
+the coordination. Studio keeps the same shading and bond outlines while
+you rotate, move atoms, scrub through a trajectory or play a vibration.
+
+Press **Escape** during a move to put the atoms back and keep any completed
+calculation. Moving atoms stops an active calculation. Choosing another tool,
+using **Fit**, saving, or switching tabs finishes the move. You can reverse
+it with a single **Undo** in the original tab. Releasing the pointer in the
+next tab leaves its structure and camera unchanged.
+
+When placing an atom or group in empty space, hold **Alt** (**Option** on
+Mac) and scroll to change the placement depth. Each Studio tab remembers
+its own depth until you edit the structure.
+
 Use the **+** and **−** controls in the inspector to open or close sections.
 
 In the browser, **Clean** and **Local Preview** keep the cell and frozen
@@ -275,6 +290,17 @@ or dihedrals.
 Switching a crystal to **Molecule** brings each finite molecule together
 across cell boundaries and keeps its bonds. If a bond network extends
 through the crystal, Studio keeps the cell to avoid cutting that network.
+
+Open **Build → Functional Group** and choose **Groups**, **Rings** or
+**Ligands**. The open circle in a thumbnail marks the atom on your current
+structure. The dashed line shows where the fragment joins it. A ligand
+can have more than one contact. Hover over a tile to read its full name.
+
+To try it, load **Benzene**, select a hydrogen and choose **−tBu**.
+Use **Replace H** to add tert-butyl. **Undo** restores the hydrogen.
+The gallery also includes ethyl, isopropyl, vinyl, ethynyl and acetyl.
+
+![Studio group picker with the attachment point marked on each template](images/studio-fragment-gallery/groups.png)
 
 Choose a functional group and move the pointer to preview its atoms and
 bonds. Click an atom to attach, or click empty space to place a separate

@@ -855,6 +855,20 @@ impl App {
         self.tab.xtb.run.is_some() || self.xtb_scheme_running()
     }
 
+    /// Keep pending decisions and saved results accessible even in the
+    /// drawing workspace or a build without calculation engines. Checking
+    /// the selected target here would walk the molecule on every redraw.
+    pub(super) fn xtb_has_work_or_results(&self) -> bool {
+        !self.tab.doc.science.results.is_empty()
+            || self.xtb_running()
+            || self.tab.xtb.energy_state.in_progress()
+            || self.tab.xtb.ts_review.is_some()
+            || matches!(
+                self.tab.xtb.outcome,
+                Some(Outcome::Review(_) | Outcome::Failed(_))
+            )
+    }
+
     /// Whether a run can start now; if not, the status says why.
     fn xtb_can_start(&mut self) -> bool {
         // A build without the engine shows no Run button; its worker would

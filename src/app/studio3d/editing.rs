@@ -7,6 +7,18 @@ use super::{
 use reshiki::models3d;
 
 impl Studio {
+    pub(super) fn cancel_move(&mut self, before: StudioSnapshot) {
+        self.restore_snapshot(before);
+        if let Some(held) = self.suspended_calculation.take() {
+            self.compute_result = Some(held.result);
+            self.compute_source_state_id = held.source_state_id;
+            self.pre_apply_structure = held.pre_apply_structure;
+            self.active_mode = held.active_mode;
+            self.bump_compute_rev();
+        }
+        self.sync_selection_inputs();
+    }
+
     pub(super) fn activate_element(&mut self, element: String) {
         self.active_geometry = ElementGeometry::default_for(&element);
         self.active_element = element;
@@ -215,15 +227,23 @@ impl Studio {
         }
         match ev {
             ViewportEvent::Orbit(dx, dy, roll) => {
+                self.hover = None;
                 self.camera.rotation = models3d::turn(self.camera.rotation, dx, dy, roll);
             }
             ViewportEvent::EndOrbit => {}
             ViewportEvent::Pan(dx, dy) => {
+                self.hover = None;
                 self.camera.pan[0] += dx;
                 self.camera.pan[1] += dy;
             }
-            ViewportEvent::Zoom(factor) => {
-                self.camera.zoom = (self.camera.zoom * factor).clamp(0.25, 16.0);
+            ViewportEvent::Zoom { factor, offset } => {
+                // The point under the pointer stays put, even at a zoom limit.
+                let zoom = (self.camera.zoom * factor).clamp(0.25, 16.);
+                let ratio = zoom / self.camera.zoom;
+                for (pan, anchor) in self.camera.pan.iter_mut().zip(offset) {
+                    *pan += (anchor - *pan) * (1. - ratio);
+                }
+                self.camera.zoom = zoom;
             }
             ViewportEvent::HoverAtom(h) => {
                 self.hover = h;
@@ -250,13 +270,20 @@ impl Studio {
                     format!("Selected {}", plural(self.selection.len(), "atom", "atoms"))
                 };
             }
-            ViewportEvent::BeginAtomDrag { index } => {
-                self.dragging_snapshot = Some(self.snapshot());
+            ViewportEvent::BeginAtomDrag { index, frame } => {
+                self.hover = None;
                 if !self.selection.contains(&index) {
                     self.select_atom(index);
                 }
+                // The press picks the atom. A click or Escape keeps that pick
+                // when restoring the geometry and camera frame before motion.
+                self.dragging_snapshot = Some(self.snapshot());
+                self.interaction_frame = frame;
             }
             ViewportEvent::DragAtom { index, delta_world } => {
+                if self.dragging_snapshot.is_none() {
+                    return;
+                }
                 let targets = if self.selection.contains(&index) {
                     self.selection.as_slice()
                 } else {
@@ -275,6 +302,14 @@ impl Studio {
                     }
                 }
                 if moved {
+                    if let Some(result) = self.compute_result.take() {
+                        self.suspended_calculation = Some(Box::new(super::SuspendedCalculation {
+                            result,
+                            source_state_id: self.compute_source_state_id,
+                            pre_apply_structure: self.pre_apply_structure.take(),
+                            active_mode: self.active_mode,
+                        }));
+                    }
                     self.allocate_state_id(true);
                     self.invalidate_compute();
                     self.sync_selection_inputs();
@@ -285,15 +320,19 @@ impl Studio {
             ViewportEvent::EndAtomDrag => {
                 if let Some(before) = self.dragging_snapshot.take() {
                     if before.structure != self.structure {
-                        // DragAtom already invalidated calculations while moving.
+                        self.suspended_calculation = None;
+                        let frame = self.interaction_frame;
                         self.record_undo(before, true, false);
-                        self.status = format!(
-                            "Moved {} in 3D",
-                            plural(self.selection.len().max(1), "atom", "atoms")
-                        );
+                        self.interaction_frame = frame;
+                        let moved = self
+                            .selection
+                            .iter()
+                            .filter_map(|&i| self.structure.atoms.get(i))
+                            .filter(|a| !a.frozen)
+                            .count();
+                        self.status = format!("Moved {} in 3D", plural(moved, "atom", "atoms"));
                     } else {
-                        self.state_id = before.state_id;
-                        self.geometry_state_id = before.geometry_state_id;
+                        self.cancel_move(before);
                     }
                 }
             }

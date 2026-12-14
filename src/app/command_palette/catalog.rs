@@ -226,6 +226,13 @@ impl Command {
         self.aliases = aliases;
         self
     }
+    pub(super) fn is_tilt(&self) -> bool {
+        matches!(&self.run, Run::Send(messages) if messages.iter().any(|message| matches!(
+            message,
+            Message::Tool(Tool::Tilt)
+                | Message::Transform(Transform::TiltX(_) | Transform::TiltY(_))
+        )))
+    }
     /// The key hint: vim aliases first, then the chord.
     pub(crate) fn hint(&self) -> String {
         let aliases = self
@@ -389,9 +396,14 @@ const ATOM_KEYS: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
-/// Every command; built when the palette opens, so toggles describe their
-/// current state and the template library is current.
+#[cfg(test)]
 pub(crate) fn build(app: &App) -> Vec<Command> {
+    for_palette(app).0
+}
+
+/// Built on opening. Keep the names of commands hidden by drawing mode so
+/// typing one exactly cannot run a fuzzy match in its place.
+pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     let mut list = inserts(app);
     list.extend(bonds());
     list.extend(atoms());
@@ -445,13 +457,37 @@ pub(crate) fn build(app: &App) -> Vec<Command> {
     }));
     list.extend(view(app));
     list.extend(tools());
+    let mut hidden = Vec::new();
+    if app.drawing_focus() {
+        let structure = app.structure_controls().is_some();
+        list.retain(|command| {
+            let Run::Send(messages) = &command.run else {
+                return true;
+            };
+            let hide = (!app.show_tilt() && command.is_tilt())
+                || messages.iter().any(|message| match message {
+                    Message::Optimization(_) | Message::Xtb(_) | Message::OpenScanExample(_) => {
+                        true
+                    }
+                    Message::Nmr(nmr::Action::Open) => true,
+                    Message::Inspector(InspectorTab::Predict) => !app.show_predict_tab(),
+                    Message::Models3d(_) => !structure,
+                    _ => false,
+                });
+            if hide {
+                hidden.push(command.name.clone());
+                hidden.extend(command.search_title.map(String::from));
+            }
+            !hide
+        });
+    }
     if cfg!(target_arch = "wasm32") {
         list.retain(|command| match &command.run {
             Run::Send(messages) => !messages.iter().any(browser_unavailable),
             _ => true,
         });
     }
-    list
+    (list, hidden)
 }
 
 /// A row that opens a drawing or repository known here, or a link.
@@ -2137,6 +2173,19 @@ fn view(app: &App) -> Vec<Command> {
     use super::super::atom_labels::{Action as Labels, Scope};
     use Category::View;
     let mut list = vec![
+        send(
+            if app.appearance.drawing_focus {
+                "Show all tools"
+            } else {
+                "Use 2D drawing mode"
+            },
+            View,
+            "Switch between 2D drawing mode and the full workspace",
+            "focus light simple drawing 3d studio predict",
+            Message::Settings(super::super::settings_page::Action::DrawingFocus(
+                !app.appearance.drawing_focus,
+            )),
+        ),
         send(
             "Toggle IUPAC style notes",
             View,

@@ -454,8 +454,12 @@ impl App {
                     return Task::none();
                 }
                 self.sync_keyboard_drawing();
-                let hotspot = (self.tool.selects() && self.tab.keyboard_drawing.active())
-                    .then(|| self.tab.keyboard_drawing.target());
+                // The automatic starting point is hidden until the user targets
+                // it. Neither resetting an atom to carbon nor deleting may use it.
+                let hotspot = (self.tool.selects()
+                    && self.tab.keyboard_drawing.active()
+                    && self.tab.keyboard_drawing.shown())
+                .then(|| self.tab.keyboard_drawing.target());
                 let from_hotspot = matches!(hotspot, Some(Target::Atom(_) | Target::Bond(..)));
                 let (target, bond) = match hotspot {
                     Some(Target::Atom(id)) => (Some(id), None),
@@ -517,9 +521,7 @@ impl App {
                             self.tab.hover = Some((position, self.tab.file_epoch));
                         }
                     }
-                } else if self.tab.selected.is_empty()
-                    && (!from_hotspot || self.tab.keyboard_drawing.shown())
-                {
+                } else if self.tab.selected.is_empty() {
                     if let Some(id) = target {
                         let before = self.tab.doc.clone();
                         self.tab.doc.delete(&[id]);

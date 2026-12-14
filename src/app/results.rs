@@ -320,6 +320,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Query(..)
                 | Action::ClearQuery
                 | Action::NewCanvas(..)
+                | Action::DrawingFocus(..)
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)
                 | Action::CopyBackground(..)
@@ -579,6 +580,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::LookAlong(..)
                 | Action::FitCamera
                 | Action::ViewportSize(..)
+                | Action::ViewportInput(..)
                 | Action::Viewport(..)
                 | Action::SelectAtomFromList(..)
                 | Action::SetAtomFilter(..)

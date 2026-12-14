@@ -345,6 +345,59 @@ fn queued_native_command_cannot_move_to_a_new_selection() {
 }
 
 #[test]
+fn queued_studio_attach_is_rejected_when_studio_selection_or_fragment_changes() {
+    use super::super::studio3d::{Action as StudioAction, FragmentKind, Preset};
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(StudioAction::OpenNewTab);
+    let _ = app.studio3d_action(StudioAction::LoadPreset(Preset::Benzene));
+    let _ = app.studio3d_action(StudioAction::SelectAtomFromList(6));
+    let _ = app.studio3d_action(StudioAction::SelectFragmentKind(FragmentKind::Methyl));
+    let _ = app.accessibility_refresh();
+    let initial_geometry = app.tab.studio3d.as_ref().unwrap().accessibility_context().0;
+    let version = app.accessibility.context_version;
+
+    // Changing the active fragment invalidates a queued attach activation.
+    let _ = app.update(Message::Studio3d(StudioAction::SelectFragmentKind(
+        FragmentKind::Trifluoromethyl,
+    )));
+    assert_ne!(version, app.accessibility.context_version);
+    assert_eq!(
+        app.accessibility_action(Action::Dispatch(
+            version,
+            Box::new(Message::Studio3d(
+                StudioAction::AttachActiveFragmentToSelected,
+            )),
+        ))
+        .units(),
+        0
+    );
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().accessibility_context().0,
+        initial_geometry
+    );
+
+    // Changing the Studio atom selection also invalidates a queued attach activation.
+    let version = app.accessibility.context_version;
+    let _ = app.update(Message::Studio3d(StudioAction::SelectAtomFromList(7)));
+    assert_ne!(version, app.accessibility.context_version);
+    assert_eq!(
+        app.accessibility_action(Action::Dispatch(
+            version,
+            Box::new(Message::Studio3d(
+                StudioAction::AttachActiveFragmentToSelected,
+            )),
+        ))
+        .units(),
+        0
+    );
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().accessibility_context().0,
+        initial_geometry
+    );
+}
+
+#[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn the_github_menu_reaches_native_controls_when_it_opens() {
     let (mut app, _) = App::new();
