@@ -41,6 +41,7 @@ pub(super) struct AtomAnalysis {
     pub coordination: Option<String>,
     pub stereocenter: bool,
     pub attachment_error: Option<&'static str>,
+    pub replaces_methyl: bool,
 }
 
 impl Studio {
@@ -61,6 +62,7 @@ impl Studio {
                 coordination: s.atom_coordination_summary(index),
                 stereocenter: s.is_tetrahedral_stereocenter(index),
                 attachment_error: kind.and_then(|k| s.fragment_attachment_error(index, k)),
+                replaces_methyl: kind.is_some_and(|k| s.methyl_replacement(index, k).is_some()),
             })
         })
     }

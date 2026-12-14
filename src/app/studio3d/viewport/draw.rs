@@ -657,15 +657,10 @@ fn draw_placement_ghost(
                 if let Some(i) = anchor
                     && let Some(atom) = vp.structure.atoms.get(i)
                 {
-                    let element = &atom.element;
-                    if plan.replace.is_some() {
-                        format!("Replace H #{} with {label} · Alt for free placement", i + 1)
-                    } else {
-                        format!(
-                            "Attach {label} to {element} #{} · Alt for free placement",
-                            i + 1
-                        )
-                    }
+                    let action =
+                        vp.active_fragment
+                            .target_label(i, &atom.element, !plan.removed.is_empty());
+                    format!("{action} · Alt for free placement")
                 } else if projection.is_none() {
                     format!("Place {label} at origin · Drag to rotate")
                 } else {

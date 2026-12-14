@@ -1788,6 +1788,379 @@ fn linked_fragment_add_and_delete_update_one_model_with_one_undo_each() {
 }
 
 #[test]
+fn linked_group_keeps_its_new_drawing_id_through_studio_undo_and_redo() {
+    use super::super::structure::FragmentKind;
+    for send_after_undo in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let c = app.tab.doc.add_atom("C", Point::default());
+        app.set_selection(vec![c]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let tab = app.tab.id;
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.active_fragment = FragmentKind::Hydroxyl;
+        studio.place_fragment(Some(1), [0.; 3]);
+        let o = studio.selection[0];
+        let initial = studio.structure.atoms[o].xyz;
+        let _ = app.studio3d_action(Action::NudgeSelected([0., 0., 0.5]));
+        let moved = app.tab.studio3d.as_ref().unwrap().structure.atoms[o].xyz;
+        assert_ne!(initial, moved);
+        if send_after_undo {
+            let _ = app.studio3d_action(Action::Undo);
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let ids = app.tab.doc.models[0].frame_sources();
+        let oxygen = ids[1].unwrap();
+        assert!(app.tab.doc.bond_between(c, oxygen).is_some());
+
+        app.select_tab(app.tab_index(tab).unwrap());
+        let (action, expected) = if send_after_undo {
+            (Action::Redo, moved)
+        } else {
+            (Action::Undo, initial)
+        };
+        let _ = app.studio3d_action(action);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1, "{}", app.status);
+        assert_eq!(doc.models[0].frame_sources(), ids);
+        assert_eq!(
+            doc.models[0].frame_positions()[1],
+            expected.map(|x| x as f32)
+        );
+        assert_eq!(doc.atoms.len(), 2);
+    }
+}
+
+#[test]
+fn linked_methyl_to_cf3_updates_only_the_replaced_fixed_hydrogens() {
+    for with_model in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let c = doc.add_atom("C", Point::default());
+        let methyl = doc.add_atom("C", Point::new(30., 0.));
+        let drawn_h = doc.add_atom("H", Point::new(-30., 0.));
+        doc.add_bond(c, methyl, 1, "plain");
+        doc.add_bond(c, drawn_h, 1, "plain");
+        for (id, h) in [(c, 2), (methyl, 3)] {
+            let a = doc.atom_mut(id).unwrap();
+            a.explicit_h = h;
+            a.label_h = h;
+            a.no_implicit = true;
+        }
+        app.set_selection(vec![methyl]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        if with_model {
+            let _ = app.studio3d_action(Action::SendTo2d);
+            app.set_selection(vec![methyl]);
+            let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        }
+        let tab = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(tab.selection, [1]);
+        let _ = app.studio3d_action(Action::SelectFragmentKind(
+            super::super::structure::FragmentKind::Trifluoromethyl,
+        ));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        let tab = app.tab.studio3d.as_ref().unwrap();
+        assert!(tab.status.contains("Replaced CH₃"), "{}", tab.status);
+        assert_eq!(tab.structure.atoms[tab.selection[0]].source, Some(methyl));
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1, "{}", app.status);
+        let root = doc.atom(methyl).unwrap();
+        assert_eq!(
+            (root.explicit_h, root.label_h, root.no_implicit),
+            (0, 0, true)
+        );
+        assert_eq!(root.position, Point::new(30., 0.));
+        assert_eq!(doc.atom(c).unwrap().explicit_h, 2);
+        assert!(doc.bond_between(c, drawn_h).is_some());
+        assert!(!doc.models[0].is_stale(doc));
+        reshiki::chemistry::document::prepare(doc).unwrap();
+        let reopened = Structure::from_document_model(doc, 0).unwrap();
+        assert_eq!(
+            reopened.atoms.iter().filter(|a| a.element == "F").count(),
+            3
+        );
+        assert_eq!(
+            reopened.atoms.iter().filter(|a| a.element == "H").count(),
+            3
+        );
+        let _ = app.update(crate::app::Message::Undo);
+        assert_eq!(app.tab.doc.atom(methyl).unwrap().explicit_h, 3);
+        assert_eq!(app.tab.doc.atoms.len(), 3);
+    }
+}
+
+fn open_ethyl_site(point: Point) -> (App, u64, u64) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let other = doc.add_atom("C", Point::default());
+    let methyl = doc.add_atom("C", point);
+    doc.add_bond(other, methyl, 1, "plain");
+    let a = doc.atom_mut(methyl).unwrap();
+    a.explicit_h = 3;
+    a.label_h = 3;
+    a.no_implicit = true;
+    app.set_selection(vec![methyl]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    (app, other, methyl)
+}
+
+#[test]
+fn linked_methyl_spaces_terminal_branches_around_the_original_bond() {
+    use super::super::structure::FragmentKind;
+    for kind in [
+        FragmentKind::Trifluoromethyl,
+        FragmentKind::Carboxyl,
+        FragmentKind::Nitro,
+    ] {
+        for at in [
+            Point::new(30., 0.),
+            Point::new(26., -15.),
+            Point::new(-15., 26.),
+        ] {
+            let (mut app, scaffold, methyl) = open_ethyl_site(at);
+            let _ = app.studio3d_action(Action::SelectFragmentKind(kind));
+            let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+            let _ = app.studio3d_action(Action::SendTo2d);
+            let doc = &app.tab.doc;
+            let start = doc.atom(methyl).unwrap().position;
+            assert_eq!(start, at);
+            assert_eq!(doc.atom(scaffold).unwrap().position, Point::default());
+            let mut angles = doc
+                .atoms
+                .iter()
+                .filter(|a| a.id != methyl)
+                .map(|atom| {
+                    let p = atom.position;
+                    if atom.id != scaffold {
+                        assert!(
+                            (start.distance(p) - doc.drawing_style.bond_length_world).abs() < 1e-3
+                        );
+                    }
+                    (p.y - start.y).atan2(p.x - start.x).to_degrees()
+                })
+                .collect::<Vec<_>>();
+            angles.sort_by(f32::total_cmp);
+            assert_eq!(
+                angles.len(),
+                if kind == FragmentKind::Trifluoromethyl {
+                    4
+                } else {
+                    3
+                }
+            );
+            for (&a, &b) in angles.iter().zip(angles.iter().cycle().skip(1)) {
+                let gap = (b - a).rem_euclid(360.);
+                assert!(
+                    (gap - 360. / angles.len() as f32).abs() < 0.01,
+                    "{kind:?} at {at:?}: {angles:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn linked_methyl_history_returns_to_a_single_model_after_each_send() {
+    use super::super::structure::FragmentKind;
+    for kind in FragmentKind::GROUPS
+        .into_iter()
+        .chain(FragmentKind::RINGS)
+        .filter(|k| k.replaces_methyl())
+    {
+        let (mut app, c, methyl) = open_ethyl_site(Point::new(30., 0.));
+        let tab = app.tab.id;
+        let _ = app.studio3d_action(Action::SelectFragmentKind(kind));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        for step in 0..5 {
+            app.select_tab(app.tab_index(tab).unwrap());
+            let original = step % 2 != 0;
+            if step != 0 {
+                let _ = app.studio3d_action(if original { Action::Undo } else { Action::Redo });
+            }
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            let expected = studio.structure.formula_unicode();
+            let _ = app.studio3d_action(Action::SendTo2d);
+            let doc = &app.tab.doc;
+            assert_eq!(doc.models.len(), 1, "{kind:?} step {step}: {}", app.status);
+            assert!(doc.bond_between(c, methyl).is_some());
+            assert!(!doc.models[0].is_stale(doc));
+            doc.validate().unwrap();
+            reshiki::chemistry::document::prepare(doc).unwrap();
+            let reopened = Structure::from_document_model(doc, 0).unwrap();
+            assert_eq!(reopened.formula_unicode(), expected, "{kind:?} step {step}");
+            assert_eq!(reopened.name, expected);
+            let root = doc.atom(methyl).unwrap();
+            if original {
+                assert_eq!(root.element, "C");
+                assert_eq!(
+                    (root.explicit_h, root.no_implicit),
+                    (3, true),
+                    "{kind:?} step {step}"
+                );
+                assert_eq!(doc.atoms.len(), 2);
+            } else if kind == FragmentKind::Hydroxyl {
+                assert_eq!(root.element, "O");
+                assert_eq!(doc.models[0].hydrogens.len(), 4);
+            } else if kind == FragmentKind::Trifluoromethyl {
+                assert_eq!(doc.atoms.iter().filter(|a| a.element == "F").count(), 3);
+            }
+        }
+    }
+}
+
+#[test]
+fn linked_methyl_preserves_the_saved_drawing_of_a_flattened_model() {
+    use reshiki::models3d::{self, Drawn, Layout};
+    let position = Point::new(15., 26.);
+    let (mut app, _, methyl) = open_ethyl_site(position);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &mut app.tab.doc;
+    let saved = Drawn::of(doc, &doc.models[0]);
+    doc.atom_mut(methyl).unwrap().position = Point::new(25., -10.);
+    doc.models[0].drawn = Some(saved.kept(doc, &doc.models[0]));
+    doc.models[0].layout = Layout::View;
+    app.set_selection(vec![methyl]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let _ = app.studio3d_action(Action::SelectFragmentKind(
+        super::super::structure::FragmentKind::Hydroxyl,
+    ));
+    let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &mut app.tab.doc;
+    assert_eq!(doc.models.len(), 1, "{}", app.status);
+    assert_eq!(doc.models[0].layout, Layout::View);
+    assert!(models3d::restore_drawing(doc, 0));
+    assert!(doc.atom(methyl).unwrap().position.distance(position) < 0.001);
+    assert_eq!(doc.atom(methyl).unwrap().element, "O");
+}
+
+#[test]
+fn linked_methyl_to_phenyl_keeps_both_ring_bonds_pointing_away_from_the_scaffold() {
+    let length = Document::default().drawing_style.bond_length_world;
+    for sign in [1., -1.] {
+        let position = Point::new(0.5 * length, sign * 0.8660254 * length);
+        let (mut app, other, methyl) = open_ethyl_site(position);
+        let _ = app.studio3d_action(Action::SelectFragmentKind(
+            super::super::structure::FragmentKind::Phenyl,
+        ));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1, "{}", app.status);
+        assert_eq!(doc.atoms.len(), 7);
+        assert_eq!(doc.atom(other).unwrap().position, Point::default());
+        assert_eq!(doc.atom(methyl).unwrap().position, position);
+        for atom in &doc.atoms {
+            if atom.id != other && atom.id != methyl {
+                let p = atom.position;
+                let along = (p.x - position.x) * position.x + (p.y - position.y) * position.y;
+                assert!(along > 0., "ring folds back from {position:?} to {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn linked_methyl_keeps_winding_on_the_unchanged_tetrahedral_neighbor() {
+    use super::super::structure::FragmentKind;
+    use reshiki::document::AtomStereo;
+    use reshiki::models3d::{self, ForceField, Hydrogen, Model3d, Placed};
+    for (kind, display) in [
+        (FragmentKind::Trifluoromethyl, "plain"),
+        (FragmentKind::Hydroxyl, "plain"),
+        (FragmentKind::Trifluoromethyl, "wedge"),
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let center = doc.add_atom("C", Point::default());
+        let mut placed = vec![Placed {
+            id: center,
+            xyz: [0.; 3],
+        }];
+        for (symbol, x, y, xyz) in [
+            ("F", -18., -32., [0., 0.8, 1.1]),
+            ("Cl", 18., -32., [0., 1., -1.4]),
+            ("Br", -31., 18., [-1.6, -1.1, 0.]),
+            ("C", 31., 18., [1.7, -1.2, 0.]),
+        ] {
+            let id = doc.add_atom(symbol, Point::new(x, y));
+            doc.add_bond(center, id, 1, "plain");
+            placed.push(Placed { id, xyz });
+        }
+        let methyl = placed[4].id;
+        let stereo = AtomStereo {
+            winding: "ccw".into(),
+            neighbors: placed[1..].iter().map(|p| p.id).collect(),
+        };
+        if display == "plain" {
+            doc.atom_mut(center).unwrap().stereo = Some(stereo.clone());
+        } else {
+            doc.bonds[3].display = display.into();
+        }
+        let hs = [[2.5, -0.6, 0.], [1.7, -1.8, 0.9], [1.7, -1.8, -0.9]].map(|xyz| Hydrogen {
+            parent: methyl,
+            xyz,
+        });
+        doc.models
+            .push(Model3d::new(doc, placed, hs.to_vec(), ForceField::Mmff94s));
+        models3d::require_version(doc);
+        app.set_selection(vec![methyl]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let tab = app.tab.id;
+        let _ = app.studio3d_action(Action::SelectFragmentKind(kind));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        assert!(
+            app.tab
+                .studio3d
+                .as_ref()
+                .unwrap()
+                .status
+                .contains("Replaced")
+        );
+        for step in 0..3 {
+            if step != 0 {
+                let _ = app.studio3d_action(if step == 1 {
+                    Action::Undo
+                } else {
+                    Action::Redo
+                });
+            }
+            let _ = app.studio3d_action(Action::SendTo2d);
+            let doc = &app.tab.doc;
+            assert_eq!(
+                doc.models.len(),
+                1,
+                "{kind:?} {display} step {step}: {}",
+                app.status
+            );
+            assert_eq!(doc.bond_between(center, methyl).unwrap().1.display, display);
+            if display == "plain" {
+                assert_eq!(doc.atom(center).unwrap().stereo.as_ref(), Some(&stereo));
+            }
+            assert!(!doc.models[0].is_stale(doc));
+            app.select_tab(app.tab_index(tab).unwrap());
+        }
+        let _ = app.studio3d_action(Action::Undo);
+        for atom in &mut app.tab.studio3d.as_mut().unwrap().structure.atoms {
+            atom.xyz[2] *= -1.;
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(
+            app.tab.doc.models.len(),
+            2,
+            "{kind:?} {display}: {}",
+            app.status
+        );
+    }
+}
+
+#[test]
 fn newer_flat_drawing_edits_survive_a_fragment_update() {
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -1914,5 +2287,712 @@ fn flat_drawing_honors_fixed_h_counts_and_keeps_drawn_deuterium() {
         assert_eq!(s.atoms[1].source, Some(d));
         assert_eq!(s.atoms[1].isotope, Some(2));
         assert_eq!(s.bonds.len(), 1 + count as usize);
+    }
+}
+
+fn open_cis_butene(explicit: bool) -> (App, [u64; 4]) {
+    use reshiki::models3d::{self, ForceField, Hydrogen, Model3d, Placed};
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let coords = [
+        [-1.5, 1., 0.],
+        [-0.67, 0., 0.],
+        [0.67, 0., 0.],
+        [1.5, 1., 0.],
+    ];
+    let ids = coords.map(|[x, y, _]| doc.add_atom("C", Point::new(x * 28., -y * 28.)));
+    doc.add_bond(ids[0], ids[1], 1, "plain");
+    doc.add_bond(ids[2], ids[1], 2, "plain");
+    doc.add_bond(ids[2], ids[3], 1, "plain");
+    if explicit {
+        let double = &mut doc.bonds[1];
+        double.stereo = Some("cis".into());
+        double.stereo_authoritative = true;
+        double.stereo_atoms = vec![ids[3], ids[0]];
+    }
+    let sites = ids
+        .into_iter()
+        .zip(coords)
+        .rev()
+        .map(|(id, xyz)| Placed { id, xyz })
+        .collect();
+    let mut hydrogens = Vec::new();
+    for (sign, end, alkene) in [(-1., 0, 1), (1., 3, 2)] {
+        for xyz in [
+            [sign * 2.5, 0.7, 0.],
+            [sign * 1.3, 1.6, 0.9],
+            [sign * 1.3, 1.6, -0.9],
+        ] {
+            hydrogens.push(Hydrogen {
+                parent: ids[end],
+                xyz,
+            });
+        }
+        hydrogens.push(Hydrogen {
+            parent: ids[alkene],
+            xyz: [sign * 1.1, -1., 0.],
+        });
+    }
+    doc.models
+        .push(Model3d::new(doc, sites, hydrogens, ForceField::Mmff94s));
+    models3d::require_version(doc);
+    doc.validate().unwrap();
+    reshiki::chemistry::document::prepare(doc).unwrap();
+    app.set_selection(vec![ids[0]]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    (app, ids)
+}
+
+#[test]
+fn linked_substitution_keeps_the_alkene_and_its_stereo_controls() {
+    use super::super::structure::FragmentKind;
+    for kind in [FragmentKind::Hydroxyl, FragmentKind::Trifluoromethyl] {
+        let (mut app, ids) = open_cis_butene(true);
+        let _ = app.studio3d_action(Action::SelectFragmentKind(kind));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert!(studio.status.contains("Replaced"), "{}", studio.status);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1, "{kind:?}: {}", app.status);
+        let (_, double) = doc.bond_between(ids[2], ids[1]).unwrap();
+        assert_eq!(double.stereo.as_deref(), Some("cis"));
+        assert!(double.stereo_authoritative);
+        assert_eq!(double.stereo_atoms, [ids[3], ids[0]]);
+        assert_eq!(
+            doc.atom(ids[0]).unwrap().element,
+            if kind == FragmentKind::Hydroxyl {
+                "O"
+            } else {
+                "C"
+            }
+        );
+        doc.validate().unwrap();
+        reshiki::chemistry::document::prepare(doc).unwrap();
+    }
+}
+
+#[test]
+fn severing_a_stereo_control_or_changing_the_double_order_keeps_the_drawn_isomer() {
+    for (explicit, sever) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut app, ids) = open_cis_butene(explicit);
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.selection = if sever {
+            [ids[0], ids[1]]
+        } else {
+            [ids[1], ids[2]]
+        }
+        .iter()
+        .map(|id| {
+            studio
+                .structure
+                .atoms
+                .iter()
+                .position(|a| a.source == Some(*id))
+                .unwrap()
+        })
+        .collect();
+        let _ = app.studio3d_action(if sever {
+            Action::RemoveSelectedBond
+        } else {
+            Action::SetSelectedBond(1)
+        });
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 2, "sever={sever}: {}", app.status);
+        let double = doc.bond_between(ids[2], ids[1]).unwrap().1;
+        assert_eq!(double.order, 2);
+        if explicit {
+            assert_eq!(double.stereo_atoms, [ids[3], ids[0]]);
+        }
+        assert!(doc.bond_between(ids[0], ids[1]).is_some());
+        doc.validate().unwrap();
+    }
+}
+
+#[test]
+fn drawn_alkene_survives_undo_of_an_aldehyde_but_rejects_inversion() {
+    use super::super::structure::FragmentKind;
+    let (mut app, ids) = open_cis_butene(false);
+    let tab = app.tab.id;
+    let _ = app.studio3d_action(Action::SelectFragmentKind(FragmentKind::Aldehyde));
+    for action in [
+        Action::AttachActiveFragmentToSelected,
+        Action::Undo,
+        Action::Redo,
+    ] {
+        let _ = app.studio3d_action(action);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+        assert_eq!(app.tab.doc.bond_between(ids[1], ids[2]).unwrap().1.order, 2);
+        app.select_tab(app.tab_index(tab).unwrap());
+    }
+    let _ = app.studio3d_action(Action::Undo);
+    let structure = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    structure
+        .atoms
+        .iter_mut()
+        .find(|a| a.source == Some(ids[0]))
+        .unwrap()
+        .xyz[1] *= -1.;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert_eq!(app.tab.doc.models.len(), 2, "{}", app.status);
+}
+
+#[test]
+fn sending_a_bond_edit_after_substitution_keeps_the_same_fluorines_on_undo() {
+    use super::super::structure::FragmentKind;
+    for delete_h in [false, true] {
+        let (mut app, _, _) = open_ethyl_site(Point::new(30., 0.));
+        let tab = app.tab.id;
+        let _ = app.studio3d_action(Action::SelectFragmentKind(FragmentKind::Trifluoromethyl));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        let site = studio
+            .structure
+            .atoms
+            .iter()
+            .position(|a| a.element == if delete_h { "H" } else { "F" })
+            .unwrap();
+        if delete_h {
+            studio.selection = vec![site];
+        } else {
+            studio.selection.push(site);
+        }
+        let _ = app.studio3d_action(if delete_h {
+            Action::DeleteSelected
+        } else {
+            Action::RemoveSelectedBond
+        });
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let fluorines = |doc: &Document| {
+            doc.atoms
+                .iter()
+                .filter(|a| a.element == "F")
+                .map(|a| a.id)
+                .collect::<Vec<_>>()
+        };
+        let ids = fluorines(&app.tab.doc);
+        assert_eq!(ids.len(), 3, "{}", app.status);
+        app.select_tab(app.tab_index(tab).unwrap());
+        let _ = app.studio3d_action(Action::Undo);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1, "delete_h={delete_h}: {}", app.status);
+        assert_eq!(ids, fluorines(doc), "delete_h={delete_h}: {}", app.status);
+        assert!(!doc.models[0].is_stale(doc));
+    }
+}
+
+#[test]
+fn studio_undo_restores_a_drawn_hydrogen_after_sending_its_deletion() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let c = doc.add_atom("C", Point::default());
+    let other = doc.add_atom("C", Point::new(-30., 0.));
+    let h = doc.add_atom("H", Point::new(30., 0.));
+    doc.add_bond(c, other, 1, "plain");
+    doc.add_bond(c, h, 1, "plain");
+    let scaffold = doc.atom_mut(c).unwrap();
+    scaffold.no_implicit = true;
+    scaffold.explicit_h = 2;
+    scaffold.label_h = 2;
+    app.set_selection(vec![h]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.id;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    app.select_tab(app.tab_index(tab).unwrap());
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.selection = vec![
+        studio
+            .structure
+            .atoms
+            .iter()
+            .position(|a| a.source == Some(h))
+            .unwrap(),
+    ];
+    let _ = app.studio3d_action(Action::DeleteSelected);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(app.tab.doc.atom(h).is_none(), "{}", app.status);
+    app.select_tab(app.tab_index(tab).unwrap());
+    let _ = app.studio3d_action(Action::Undo);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.models.len(), 1, "{}", app.status);
+    let restored = doc
+        .atoms
+        .iter()
+        .find(|a| a.element == "H")
+        .expect("drawn H");
+    assert!(doc.bond_between(c, restored.id).is_some());
+    assert_eq!(doc.atom(c).unwrap().explicit_h, 2);
+}
+
+#[test]
+fn a_new_flat_molecule_reusing_deleted_ids_does_not_receive_the_old_edit() {
+    use super::super::structure::FragmentKind;
+    let (mut app, other, methyl) = open_ethyl_site(Point::new(30., 0.));
+    let tab = app.tab.id;
+    let drawing = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .origin
+        .as_ref()
+        .unwrap()
+        .tab;
+    let _ = app.studio3d_action(Action::SelectFragmentKind(FragmentKind::Hydroxyl));
+    let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+    app.select_tab(app.tab_index(drawing).unwrap());
+    let mut redrawn = app.tab.doc.clone();
+    app.tab.doc.delete(&[other, methyl]);
+    app.changed(redrawn.clone());
+    assert!(app.tab.doc.atoms.is_empty());
+    redrawn.translate(&[other, methyl], 280., 0.);
+    let empty = std::mem::replace(&mut app.tab.doc, redrawn);
+    app.changed(empty);
+    app.select_tab(app.tab_index(tab).unwrap());
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = &app.tab.doc;
+    assert_eq!(doc.atom(methyl).unwrap().element, "C", "{}", app.status);
+    assert!(!doc.models[0].contains(methyl));
+    assert!(doc.atoms.iter().any(|a| a.element == "O"));
+}
+
+#[test]
+fn linked_toluene_substitution_and_history_keep_the_drawing_and_formula_title_in_sync() {
+    use super::super::structure::FragmentKind;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let ring: Vec<_> = (0..6)
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / 6.;
+            doc.add_atom("C", Point::new(30. * a.cos(), 30. * a.sin()))
+        })
+        .collect();
+    for i in 0..6 {
+        doc.add_bond(
+            ring[i],
+            ring[(i + 1) % 6],
+            if i % 2 == 0 { 2 } else { 1 },
+            "plain",
+        );
+    }
+    let methyl = doc.add_atom("C", Point::new(60., 0.));
+    doc.add_bond(ring[0], methyl, 1, "plain");
+    app.set_selection(vec![methyl]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.id;
+    assert_eq!(app.tab.name(), "C₇H₈");
+    assert_eq!(app.tab.studio3d.as_ref().unwrap().selection, [6]);
+    let _ = app.studio3d_action(Action::SelectFragmentKind(FragmentKind::Trifluoromethyl));
+    for (action, title, fluorines) in [
+        (Action::AttachActiveFragmentToSelected, "C₇H₅F₃", 3),
+        (Action::Undo, "C₇H₈", 0),
+        (Action::Redo, "C₇H₅F₃", 3),
+    ] {
+        let _ = app.studio3d_action(action);
+        assert_eq!(app.tab.name(), title);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.selection.len(), 1);
+        let selected = &studio.structure.atoms[studio.selection[0]];
+        assert_eq!(selected.source, Some(methyl));
+        assert_eq!(
+            studio.atom_coord_inputs,
+            selected.xyz.map(super::super::format_atom_coord)
+        );
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1, "{}", app.status);
+        assert_eq!(doc.atoms.len(), 7 + fluorines);
+        assert_eq!(
+            doc.atoms.iter().filter(|a| a.element == "F").count(),
+            fluorines
+        );
+        assert!(doc.bond_between(ring[0], methyl).is_some());
+        let reopened = Structure::from_document_model(doc, 0).unwrap();
+        assert_eq!(reopened.formula_unicode(), title);
+        assert_eq!(reopened.name, title);
+        reshiki::chemistry::document::prepare(doc).unwrap();
+        app.select_tab(app.tab_index(tab).unwrap());
+    }
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.structure.name = "Sample A".into();
+    let h = studio
+        .structure
+        .atoms
+        .iter()
+        .position(|a| a.element == "H")
+        .unwrap();
+    studio.place_fragment(Some(h), [0.; 3]);
+    assert_eq!(app.tab.name(), "Sample A");
+}
+
+#[test]
+fn sending_after_reopen_relinks_history_without_changing_the_opened_file() {
+    use super::super::structure::FragmentKind;
+    for undo_first in [true, false] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        // Give the two drawings overlapping, nonidentical ID ranges.
+        doc.add_atom("Ne", Point::new(-400., 0.));
+        let l = doc.drawing_style.bond_length_world;
+        let c = doc.add_atom("C", Point::default());
+        let methyl = doc.add_atom("C", Point::new(l, 0.));
+        let h = doc.add_atom("H", Point::new(-l, 0.));
+        doc.add_bond(c, methyl, 1, "plain");
+        doc.add_bond(c, h, 1, "plain");
+        app.set_selection(vec![methyl]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        let _ = app.studio3d_action(Action::SelectFragmentKind(FragmentKind::Phenyl));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let source = app.tab.id;
+        let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        app.show_opened(reopened.clone(), None);
+        let mut destination = None;
+        for i in 0..5 {
+            app.select_tab(app.tab_index(studio).unwrap());
+            let undo = (i % 2 == 0) == undo_first;
+            if i > 0 || undo {
+                let _ = app.studio3d_action(if undo { Action::Undo } else { Action::Redo });
+            }
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_ne!(app.tab.id, source);
+            assert_eq!(*destination.get_or_insert(app.tab.id), app.tab.id);
+            let doc = &app.tab.doc;
+            assert_eq!(doc.models.len(), 1, "{undo_first} step {i}, {}", app.status);
+            assert!(!doc.models[0].is_stale(doc));
+            assert_eq!(
+                doc.atoms.iter().filter(|a| a.element == "C").count(),
+                if undo { 2 } else { 7 }
+            );
+            assert_eq!(doc.atoms.iter().filter(|a| a.element == "H").count(), 1);
+            doc.validate().unwrap();
+            assert_eq!(app.strip().find(|t| t.id == source).unwrap().doc, reopened);
+        }
+    }
+}
+
+#[test]
+fn restoring_the_original_drawing_places_new_ring_and_terminal_bonds_in_its_frame() {
+    use super::super::structure::FragmentKind;
+    use crate::app::{Message, models3d::Action as ModelAction};
+    use reshiki::models3d::Layout;
+    let l = Document::default().drawing_style.bond_length_world;
+    for kind in [FragmentKind::Phenyl, FragmentKind::Trifluoromethyl] {
+        for angle in [0.0_f32, 90., 180.] {
+            let (mut app, c, methyl) = open_ethyl_site(Point::new(l, 0.));
+            let _ = app.studio3d_action(Action::SendTo2d);
+            let (sin, cos) = (0.5 * angle.to_radians()).sin_cos();
+            app.tab.doc.models[0].rotation = [cos, 0., 0., sin];
+            app.set_selection(vec![methyl]);
+            let _ = app.update(Message::Models3d(ModelAction::Flatten));
+            assert_eq!(app.tab.doc.models[0].layout, Layout::View);
+            let projected = app.tab.doc.atom(methyl).unwrap().position;
+            app.set_selection(vec![methyl]);
+            let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+            let _ = app.studio3d_action(Action::SelectFragmentKind(kind));
+            let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+            let _ = app.studio3d_action(Action::SendTo2d);
+            let file = app.tab.doc.file_json().unwrap();
+            app.tab.doc = Document::from_native_file(&file).unwrap();
+            let frame = app.tab.doc.models[0].frame_positions();
+            assert_eq!(app.tab.doc.atom(methyl).unwrap().position, projected);
+            app.set_selection(vec![methyl]);
+            let _ = app.update(Message::Models3d(ModelAction::Layout(Layout::Original)));
+            let d = &app.tab.doc;
+            assert_eq!(d.models[0].layout, Layout::Original);
+            assert_eq!(frame, d.models[0].frame_positions());
+            assert!(d.atom(c).unwrap().position.distance(Point::default()) < 0.001);
+            assert!(d.atom(methyl).unwrap().position.distance(Point::new(l, 0.)) < 0.001);
+            for b in &d.bonds {
+                let a = d.atom(b.a).unwrap().position;
+                let z = d.atom(b.b).unwrap().position;
+                let length = a.distance(z) / l;
+                assert!(
+                    (length - 1.).abs() < 0.02,
+                    "{kind:?} {angle}° {a:?} to {z:?} has length {length}"
+                );
+            }
+            for a in &d.atoms {
+                if a.id != c && a.id != methyl {
+                    assert!(
+                        a.position.x >= l - 0.001,
+                        "{kind:?} {angle}° {:?}",
+                        a.position
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn add_ortho_xylene(d: &mut Document) -> ([u64; 6], [u64; 2]) {
+    let l = d.drawing_style.bond_length_world;
+    let at = |i: usize, r: f32| {
+        let angle = std::f32::consts::TAU * i as f32 / 6.;
+        Point::new(r * l * angle.cos(), r * l * angle.sin())
+    };
+    let ring = std::array::from_fn(|i| d.add_atom("C", at(i, 1.)));
+    for i in 0..6 {
+        d.add_bond(
+            ring[i],
+            ring[(i + 1) % 6],
+            if i % 2 == 0 { 2 } else { 1 },
+            "plain",
+        );
+    }
+    let pair = [0, 1].map(|i| {
+        let site = d.add_atom("C", at(i, 2.));
+        d.add_bond(ring[i], site, 1, "plain");
+        site
+    });
+    (ring, pair)
+}
+
+#[test]
+fn adjacent_substitutions_avoid_a_ring_clash_and_overlapping_fluorine_labels() {
+    use super::super::structure::{FragmentKind, len3, sub3};
+    for kind in [FragmentKind::Trifluoromethyl, FragmentKind::Phenyl] {
+        for reverse in [false, true] {
+            let (mut app, _) = App::new();
+            app.tab.busy = false;
+            let d = &mut app.tab.doc;
+            let l = d.drawing_style.bond_length_world;
+            let (ring, mut pair) = add_ortho_xylene(d);
+            let original = ring.map(|id| d.atom(id).unwrap().position);
+            if reverse {
+                pair.reverse();
+            }
+            app.set_selection(vec![pair[0]]);
+            let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+            let tab = app.tab.id;
+            for site in pair {
+                app.select_tab(app.tab_index(tab).unwrap());
+                let studio = app.tab.studio3d.as_mut().unwrap();
+                let index = studio
+                    .structure
+                    .atoms
+                    .iter()
+                    .position(|a| a.source == Some(site))
+                    .unwrap();
+                studio.select_atom(index);
+                let plan = studio.structure.fragment_plan(Some(index), kind);
+                if kind == FragmentKind::Phenyl {
+                    for (n, &(_, xyz)) in plan.atoms.iter().enumerate() {
+                        for (i, a) in studio.structure.atoms.iter().enumerate() {
+                            if plan.removed.contains(&i) || (n == 0 && a.xyz == plan.parent_pos) {
+                                continue;
+                            }
+                            let distance = len3(sub3(xyz, a.xyz));
+                            assert!(distance > 1.8, "{site} {n} to {i} is {distance} Å");
+                        }
+                    }
+                }
+                let _ = app.studio3d_action(Action::SelectFragmentKind(kind));
+                let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+                let s = &app.tab.studio3d.as_ref().unwrap().structure;
+                let start = s.atoms.len() - plan.atoms.len();
+                assert_eq!(s.atoms[start].xyz, plan.center);
+                for (a, (_, xyz)) in s.atoms[start..].iter().zip(plan.atoms) {
+                    assert_eq!(a.xyz, xyz);
+                }
+                let _ = app.studio3d_action(Action::SendTo2d);
+                assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+            }
+            let doc = &app.tab.doc;
+            for (i, &id) in ring.iter().enumerate() {
+                assert_eq!(doc.atom(id).unwrap().position, original[i]);
+            }
+            if kind == FragmentKind::Trifluoromethyl {
+                let fluorines = doc
+                    .atoms
+                    .iter()
+                    .filter(|a| a.element == "F")
+                    .collect::<Vec<_>>();
+                assert_eq!(fluorines.len(), 6);
+                for (i, a) in fluorines.iter().enumerate() {
+                    for b in &fluorines[i + 1..] {
+                        assert!(a.position.distance(b.position) > 0.85 * l);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_a_drawn_hydrogen_returns_to_the_same_side_on_redo() {
+    use super::super::structure::FragmentKind;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let length = doc.drawing_style.bond_length_world;
+    let c = doc.add_atom("C", Point::new(-length, 0.));
+    let center = doc.add_atom("C", Point::default());
+    let h = doc.add_atom("H", Point::new(length, 0.));
+    doc.add_bond(c, center, 1, "plain");
+    doc.add_bond(center, h, 1, "plain");
+    let a = doc.atom_mut(center).unwrap();
+    a.no_implicit = true;
+    a.explicit_h = 2;
+    a.label_h = 2;
+    app.set_selection(vec![h]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.id;
+    let _ = app.studio3d_action(Action::SelectFragmentKind(FragmentKind::Hydroxyl));
+    let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let oxygen_position = |doc: &Document| {
+        doc.atoms
+            .iter()
+            .find(|a| a.element == "O")
+            .unwrap()
+            .position
+    };
+    let first = oxygen_position(&app.tab.doc);
+    for action in [Action::Undo, Action::Redo] {
+        app.select_tab(app.tab_index(studio).unwrap());
+        let _ = app.studio3d_action(action);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1);
+    }
+    assert_eq!(oxygen_position(&app.tab.doc), first);
+}
+
+#[test]
+fn resending_adjacent_groups_after_reopening_preserves_the_ring_and_each_arm() {
+    use super::super::structure::FragmentKind::{Phenyl, Trifluoromethyl};
+    for first in [Phenyl, Trifluoromethyl] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        // Old drawing IDs overlap with different sites in a new document.
+        doc.add_atom("Ne", Point::new(-480., 0.));
+        doc.drawing_style.set_bond_length(19.2);
+        let (_, pair) = add_ortho_xylene(doc);
+        app.set_selection(vec![pair[0]]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let studio = app.tab.id;
+        for (id, kind) in pair.into_iter().zip([first, Trifluoromethyl]) {
+            let s = app.tab.studio3d.as_mut().unwrap();
+            let i = s
+                .structure
+                .atoms
+                .iter()
+                .position(|a| a.source == Some(id))
+                .unwrap();
+            s.select_atom(i);
+            let _ = app.studio3d_action(Action::SelectFragmentKind(kind));
+            let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        }
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let source = app.tab.id;
+        let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        // Compare by the actual 3D site, not by atom list or frame order.
+        let layout = |d: &Document| {
+            let m = &d.models[0];
+            let mut sites = m
+                .atoms
+                .iter()
+                .zip(m.geometry_sources())
+                .map(|(a, id)| (a.xyz, d.atom(id.unwrap()).unwrap().position))
+                .collect::<Vec<_>>();
+            let origin = sites[0].1;
+            let l = d.drawing_style.bond_length_world;
+            for (_, p) in &mut sites {
+                *p = Point::new((p.x - origin.x) / l, (p.y - origin.y) / l);
+            }
+            sites
+        };
+        let expected = layout(&reopened);
+        assert_eq!(expected.len(), if first == Phenyl { 16 } else { 14 });
+        app.show_opened(reopened.clone(), None);
+        let mut dest = None;
+        for (n, action) in [
+            None,
+            Some(Action::Undo),
+            Some(Action::Undo),
+            Some(Action::Redo),
+            Some(Action::Redo),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.select_tab(app.tab_index(studio).unwrap());
+            if let Some(action) = action {
+                let _ = app.studio3d_action(action);
+            }
+            let _ = app.studio3d_action(Action::SendTo2d);
+            assert_ne!(app.tab.id, source);
+            assert_eq!(*dest.get_or_insert(app.tab.id), app.tab.id);
+            let d = &app.tab.doc;
+            assert_eq!(d.models.len(), 1, "{}", app.status);
+            assert!(!d.models[0].is_stale(d));
+            let actual = layout(d);
+            if n == 0 || n == 4 {
+                assert_eq!(actual.len(), expected.len());
+            }
+            for (xyz, p) in &actual {
+                let (_, q) = expected.iter().find(|(a, _)| a == xyz).unwrap();
+                assert!(
+                    p.distance(*q) < 1e-4,
+                    "{first:?} step {n} at {xyz:?}: {p:?} vs {q:?}"
+                );
+            }
+            assert_eq!(app.strip().find(|t| t.id == source).unwrap().doc, reopened);
+        }
+    }
+}
+
+#[test]
+fn a_detached_flat_drawing_keeps_its_site_for_unsent_branches_but_reprojects_moved_atoms() {
+    use super::super::structure::FragmentKind;
+    for moved in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let d = &mut app.tab.doc;
+        d.add_atom("Ne", Point::new(-400., 0.));
+        let c = d.add_atom("C", Point::new(12., 15.));
+        let methyl = d.add_atom(
+            "C",
+            Point::new(12., 15. + d.drawing_style.bond_length_world),
+        );
+        d.add_bond(c, methyl, 1, "plain");
+        let source = app.tab.id;
+        app.set_selection(vec![methyl]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let _ = app.studio3d_action(Action::SelectFragmentKind(FragmentKind::Trifluoromethyl));
+        let _ = app.studio3d_action(Action::AttachActiveFragmentToSelected);
+        if moved {
+            for a in &mut app.tab.studio3d.as_mut().unwrap().structure.atoms {
+                a.xyz[1] = -a.xyz[1];
+            }
+        }
+        app.tabs.background.retain(|t| t.id != source);
+        let _ = app.studio3d_action(Action::SendTo2d);
+        let d = &app.tab.doc;
+        assert_eq!(d.models.len(), 1, "{}", app.status);
+        assert_eq!(d.atoms.len(), 5);
+        let [c, root] = [0, 1].map(|i| d.atoms[i].position);
+        assert_eq!(c.y > root.y, moved);
+        if !moved {
+            let l = d.drawing_style.bond_length_world;
+            for bond in &d.bonds {
+                let length = d
+                    .atom(bond.a)
+                    .unwrap()
+                    .position
+                    .distance(d.atom(bond.b).unwrap().position);
+                assert!((length - l).abs() < 0.001, "bond {bond:?}: {length} vs {l}");
+            }
+        }
     }
 }

@@ -1147,6 +1147,7 @@ impl App {
         let previous = self.tab.revision;
         self.tab.revision = previous.wrapping_add(1);
         if chemistry_changed {
+            self.detach_deleted_studio_sources();
             self.tab.analysis = None;
             self.tab.chemistry_notice = None;
             self.tab.labels_dirty = true;

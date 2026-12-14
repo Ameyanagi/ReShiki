@@ -359,3 +359,175 @@ fn replacement_checks_all_required_hydrogens_before_removing_any() {
     assert_eq!(tab.structure.bond_order_sum(c), 3);
     assert_eq!(tab.structure.atoms[1..], before.atoms[1..4]);
 }
+
+/// Ethanol with the methyl first, so the scaffold indices shift on removal.
+fn ethanol() -> Structure {
+    let mut s = Structure::empty();
+    let methyl = s.add_atom("C", [0.; 3], None);
+    let carbon = s.add_atom("C", [1.53, 0., 0.], Some(methyl));
+    s.add_atom("O", [2.0, 1.35, 0.], Some(carbon));
+    assert_eq!(s.add_hydrogens(), 6);
+    s
+}
+
+#[test]
+fn substituents_replace_an_ordinary_methyl_along_its_scaffold_bond() {
+    use super::super::structure::{dot3, len3, sub3};
+    let mut before = ethanol();
+    // Scaffold identity and protection survive the edit unchanged.
+    before.atoms[2].source = Some(42);
+    before.atoms[6].frozen = true;
+    let removed = [0, 3, 4, 5];
+    let axis = sub3(before.atoms[0].xyz, before.atoms[1].xyz);
+    let kinds = FragmentKind::GROUPS.into_iter().chain(FragmentKind::RINGS);
+    for kind in kinds.filter(|&k| k != FragmentKind::Methyl) {
+        assert_eq!(
+            before.methyl_replacement(0, kind),
+            Some(removed),
+            "{kind:?}"
+        );
+        assert_eq!(before.fragment_attachment_error(0, kind), None);
+        let plan = before.fragment_plan(Some(0), kind);
+        assert_eq!(plan.removed, removed);
+        let mut placed = before.clone();
+        let root = placed.attach_fragment(Some(0), kind);
+        assert_eq!(root, before.atoms.len() - removed.len());
+        let scaffold: Vec<_> = (0..before.atoms.len())
+            .filter(|i| !removed.contains(i))
+            .map(|i| before.atoms[i].clone())
+            .collect();
+        assert_eq!(placed.atoms[..root], scaffold[..], "{kind:?}");
+        // The ghost shows exactly the committed atoms.
+        for (atom, &(element, xyz)) in placed.atoms[root..].iter().zip(&plan.atoms) {
+            assert_eq!((atom.element.as_str(), atom.xyz), (element, xyz));
+        }
+        assert_eq!(placed.atoms.len(), root + plan.atoms.len());
+        let parent = 0;
+        assert!(
+            placed
+                .bonds
+                .iter()
+                .any(|b| b.connects(parent, root) && b.order == 1)
+        );
+        assert_eq!(placed.bond_order_sum(parent), 4, "{kind:?}");
+        let bond = sub3(placed.atoms[root].xyz, placed.atoms[parent].xyz);
+        assert!((dot3(bond, axis) / (len3(bond) * len3(axis)) - 1.).abs() < 1e-9);
+        assert!((len3(bond) - kind.attachment_offset("C")).abs() < 1e-9);
+        assert_eq!(placed.add_hydrogens(), 0, "{kind:?} leaves an open valence");
+
+        for action in fragment_controls(0) {
+            let mut tab = Studio::new(None, before.clone(), None, None, [1; 3]);
+            handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+            handle_studio_local_action(&mut tab, Action::SelectFragmentKind(kind));
+            handle_studio_local_action(&mut tab, action);
+            assert_eq!(tab.structure.atoms, placed.atoms, "{}", tab.status);
+            assert_eq!(tab.structure.bonds, placed.bonds);
+            handle_studio_local_action(&mut tab, Action::Undo);
+            assert_eq!(tab.structure, before);
+        }
+    }
+}
+
+#[test]
+fn methyl_replacement_keeps_a_periodic_bond_in_the_methyl_image() {
+    use super::super::structure::{add3, len3, scale3, sub3};
+    let cell = super::Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
+    let mut s = ethanol();
+    for atom in &mut s.atoms {
+        atom.xyz = add3(atom.xyz, [9.2, 5., 5.]);
+    }
+    s.cell = Some(cell);
+    s.store_periodic_bonds();
+    s.wrap_into_cell(cell).unwrap();
+    assert!(!s.crossings.as_ref().unwrap().is_empty());
+    let plan = s.fragment_plan(Some(0), FragmentKind::Hydroxyl);
+    let root = s.attach_fragment(Some(0), FragmentKind::Hydroxyl);
+    for (atom, &(_, xyz)) in s.atoms[root..].iter().zip(&plan.atoms) {
+        assert_eq!(atom.xyz, xyz);
+    }
+    let parent = 0;
+    assert_eq!(s.atoms[parent].element, "C");
+    assert_eq!(s.bond_order_sum(parent), 4);
+    assert_eq!(s.bond_order_sum(root), 2);
+    let (bond, image) = s
+        .bonded_images()
+        .find(|(b, _)| b.connects(parent, root))
+        .unwrap();
+    let image = image.unwrap();
+    assert_ne!(image, [0; 3]);
+    let vector = add3(
+        sub3(s.atoms[bond.b].xyz, s.atoms[bond.a].xyz),
+        cell.cartesian(image.map(f64::from)),
+    );
+    let outward = if bond.a == parent {
+        vector
+    } else {
+        scale3(vector, -1.)
+    };
+    let expected = [-FragmentKind::Hydroxyl.attachment_offset("C"), 0., 0.];
+    assert!(len3(sub3(outward, expected)) < 1e-9, "{outward:?}");
+}
+
+#[test]
+fn methyl_replacement_skips_protected_bridging_and_non_substituent_sites() {
+    let ordinary = ethanol();
+    let hydroxyl = FragmentKind::Hydroxyl;
+    for kind in [
+        FragmentKind::Methyl,
+        FragmentKind::Carbonyl,
+        FragmentKind::Water,
+        FragmentKind::Ammonia,
+        FragmentKind::Cp,
+        FragmentKind::PMe3,
+        FragmentKind::Bipy,
+    ] {
+        assert_eq!(ordinary.methyl_replacement(0, kind), None, "{kind:?}");
+        assert!(ordinary.fragment_attachment_error(0, kind).is_some());
+    }
+    // A methylene and a hydroxyl oxygen are not methyl groups.
+    assert_eq!(ordinary.methyl_replacement(1, hydroxyl), None);
+    assert_eq!(ordinary.methyl_replacement(2, hydroxyl), None);
+
+    type EditSite = fn(&mut Structure);
+    let edits: [(&str, EditSite); 8] = [
+        ("frozen carbon", |s| s.atoms[0].frozen = true),
+        ("13C", |s| s.atoms[0].isotope = Some(13)),
+        ("charged carbon", |s| s.atoms[0].charge = -1),
+        ("frozen H", |s| s.atoms[3].frozen = true),
+        ("deuterium", |s| s.atoms[4].isotope = Some(2)),
+        ("drawn H", |s| s.atoms[5].source = Some(7)),
+        ("fixed C–H distance", |s| {
+            s.constraints
+                .push(super::super::structure::InternalConstraint {
+                    atoms: vec![0, 3],
+                    scan: None,
+                })
+        }),
+        ("bridging methyl", |s| {
+            let pt = s.add_atom("Pt", [-1.2, -1.5, 0.], Some(0));
+            s.add_atom("Pt", [-1.2, 1.5, 0.], Some(0));
+            assert_eq!(s.bond_order_sum(pt), 1);
+        }),
+    ];
+    for (name, edit) in edits {
+        let mut s = ordinary.clone();
+        edit(&mut s);
+        assert_eq!(s.methyl_replacement(0, hydroxyl), None, "{name}");
+        let plan = s.fragment_plan(Some(0), hydroxyl);
+        assert!(plan.removed.is_empty(), "{name}");
+        let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+        handle_studio_local_action(&mut tab, Action::SelectFragmentKind(hydroxyl));
+        handle_studio_local_action(&mut tab, Action::AttachActiveFragmentToSelected);
+        assert_eq!(tab.structure, s, "{name}");
+        assert!(!tab.can_undo(), "{name}");
+    }
+
+    // Methane has no scaffold. One protected H must not become one.
+    let mut methane = Structure::empty();
+    methane.add_atom("C", [0.; 3], None);
+    methane.add_hydrogens();
+    assert_eq!(methane.methyl_replacement(0, hydroxyl), None);
+    methane.atoms[1].source = Some(1);
+    assert_eq!(methane.methyl_replacement(0, hydroxyl), None);
+}

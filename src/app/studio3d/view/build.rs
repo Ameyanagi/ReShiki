@@ -120,21 +120,15 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             if let &[idx] = studio.selection.as_slice()
                 && let Some(atom) = studio.structure.atoms.get(idx)
             {
-                let error = studio.atom_analysis(idx).attachment_error;
+                let analysis = studio.atom_analysis(idx);
+                let error = analysis.attachment_error;
                 let action_label = if let Some(reason) = error {
                     reason.to_string()
-                } else if atom.element == "H" {
-                    format!(
-                        "Replace H #{} with {}",
-                        idx + 1,
-                        studio.active_fragment.label()
-                    )
                 } else {
-                    format!(
-                        "Attach {} to {} #{}",
-                        studio.active_fragment.label(),
-                        atom.element,
-                        idx + 1
+                    studio.active_fragment.target_label(
+                        idx,
+                        &atom.element,
+                        atom.element == "H" || analysis.replaces_methyl,
                     )
                 };
                 build_card = build_card.push(
