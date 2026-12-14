@@ -17,6 +17,18 @@ impl Atom3 {
         })
     }
 
+    /// Manual edits allow higher valences for selected elements. Charged
+    /// sites keep the same isoelectronic limit as hydrogen completion.
+    fn manual_valence(&self) -> Option<i32> {
+        match (self.element.as_str(), self.charge) {
+            ("Be" | "Mg", _) => Some(2),
+            ("Al", 0) => Some(4),
+            ("P" | "As", 0) => Some(5),
+            ("S" | "Se", 0) => Some(6),
+            _ => self.hydrogen_valence(),
+        }
+    }
+
     /// Use the chemistry core's isoelectronic default for main-group ions.
     /// Neutral sites retain separate limits for automatic and manual placement.
     fn ion_valence(&self) -> Option<i32> {
@@ -270,18 +282,8 @@ impl Structure {
             .div_ceil(2) as i32
     }
 
-    /// Manual edits allow higher valences for selected elements. Charged
-    /// sites keep the same isoelectronic limit as hydrogen completion.
     pub(in super::super) fn remaining_valence(&self, idx: usize) -> Option<i32> {
-        let atom = self.atoms.get(idx)?;
-        let max_v = match (atom.element.as_str(), atom.charge) {
-            ("Be" | "Mg", _) => 2,
-            ("Al", 0) => 4,
-            ("P" | "As", 0) => 5,
-            ("S" | "Se", 0) => 6,
-            _ => atom.hydrogen_valence()?,
-        };
-        Some(max_v - self.bond_order_sum(idx))
+        Some(self.atoms.get(idx)?.manual_valence()? - self.bond_order_sum(idx))
     }
 
     /// Metal coordination is independent of the hydrogen valence, even for ions.
@@ -313,12 +315,19 @@ impl Structure {
         Ok(self.add_atom("H", pos, Some(idx)))
     }
 
-    fn attached_hydrogens(&self, parent: usize) -> impl Iterator<Item = usize> + '_ {
-        let mut seen = std::collections::HashSet::new();
+    // Only ordinary terminal H sites can be removed as a side effect of an edit.
+    fn removable_hydrogens(&self, parent: usize) -> impl Iterator<Item = usize> + '_ {
         self.bonded_neighbors(parent)
             .into_iter()
             .filter_map(move |nb| {
-                (nb.order == 1 && self.atoms.get(nb.index)?.element == "H" && seen.insert(nb.index))
+                let h = self.atoms.get(nb.index)?;
+                (nb.order == 1
+                    && h.element == "H"
+                    && h.source.is_none()
+                    && h.isotope.is_none()
+                    && h.charge == 0
+                    && !h.frozen
+                    && self.bonded_neighbors(nb.index).len() == 1)
                     .then_some(nb.index)
             })
     }
@@ -370,34 +379,32 @@ impl Structure {
 
         match placement {
             ElementPlacement::ReplaceAtomInPlace(idx) => {
-                let atom = self.atoms.get_mut(idx).ok_or("Target atom not found")?;
-                self.display_formula = None;
-                atom.replace_element(&sym);
-                // Trim excess single-bonded hydrogens when mutating to a lower-valence element
-                // (e.g. replacing a benzene C with N removes its C-H to yield pyridine).
-                if let Some(target_v) = atom.hydrogen_valence() {
-                    let excess = self.bond_order_sum(idx) - target_v;
-                    if excess > 0 {
-                        let to_remove: Vec<_> = self
-                            .attached_hydrogens(idx)
-                            .filter(|&h| {
-                                self.atoms.get(h).is_some_and(|a| {
-                                    a.source.is_none()
-                                        && a.isotope.is_none()
-                                        && a.charge == 0
-                                        && !a.frozen
-                                })
-                            })
-                            .take(excess as usize)
-                            .collect();
-                        if !to_remove.is_empty() {
-                            let shift = to_remove.iter().filter(|&&h| h < idx).count();
-                            self.delete_atoms(&to_remove);
-                            return Ok(idx.saturating_sub(shift));
-                        }
+                let mut replacement = self.atoms.get(idx).ok_or("Target atom not found")?.clone();
+                if replacement.element == sym {
+                    return Ok(idx);
+                }
+                replacement.replace_element(&sym);
+                let mut to_remove = Vec::new();
+                if !is_metal_element(&sym)
+                    && let Some(target) = replacement.hydrogen_valence()
+                {
+                    let used = self.bond_order_sum(idx);
+                    let excess = (used - target).max(0) as usize;
+                    to_remove.extend(self.removable_hydrogens(idx).take(excess));
+                    // Keep the whole edit atomic, including when only some H sites are protected.
+                    if used - to_remove.len() as i32
+                        > replacement.manual_valence().unwrap_or(target)
+                    {
+                        return Err(format!(
+                            "Too many bonds for {sym}. Free a valence before replacing this atom."
+                        ));
                     }
                 }
-                Ok(idx)
+                self.display_formula = None;
+                *self.atoms.get_mut(idx).ok_or("Target atom not found")? = replacement;
+                let shift = to_remove.iter().filter(|&&h| h < idx).count();
+                self.delete_atoms(&to_remove);
+                Ok(idx - shift)
             }
             ElementPlacement::EmptySpace(pos) => {
                 self.display_formula = None;
@@ -443,7 +450,7 @@ impl Structure {
                 {
                     // For `=O` / `=S` substitution on a saturated C–H, drop one sibling H
                     // on the same parent (converting e.g. –CH3 → –CH=O cleanly without 5-valent C).
-                    let sib_h = self.attached_hydrogens(parent_idx).find(|&i| i != h_idx);
+                    let sib_h = self.removable_hydrogens(parent_idx).find(|&i| i != h_idx);
                     if let Some(sh) = sib_h {
                         sibling_h_to_drop = Some(sh);
                     } else {

@@ -1851,12 +1851,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             let geometry = studio.active_geometry;
             if !sel.is_empty()
                 && let Some(updated) = studio.try_edit(|s| {
-                    // Use the element tool's H trimming on a linked molecular site.
+                    // The inspector and element tool share molecular replacement rules.
                     if let [i] = sel[..]
                         && s.cell.is_none()
-                        && s.atoms
-                            .get(i)
-                            .is_some_and(|a| a.source.is_some() && a.element != el)
                     {
                         let index = s.place_element_fragment(
                             &el,

@@ -303,3 +303,59 @@ fn local_preview_respects_aromatic_partial_and_quadruple_orders() {
     }
     assert!(relaxed_length("Mo", 6) < relaxed_length("Mo", 3));
 }
+
+#[test]
+fn protected_hydrogens_block_overbonded_replacements_without_committing() {
+    let mut s = Structure::empty();
+    let c = s.add_atom("C", [0.; 3], None);
+    assert_eq!(s.add_hydrogens(), 4);
+    for (i, atom) in s.atoms.iter_mut().enumerate() {
+        atom.source = Some(i as u64 + 1);
+    }
+    let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(c));
+    handle_studio_local_action(&mut tab, Action::SetActiveElement("N".into()));
+    tab.compute_job.start();
+    for action in [
+        Action::Viewport(ViewportEvent::ClickAtom {
+            index: c,
+            additive: false,
+            alt: true,
+        }),
+        Action::SubstituteSelected("N".into()),
+    ] {
+        handle_studio_local_action(&mut tab, action);
+        assert_eq!(tab.structure, s);
+        assert!(tab.status.contains("valence"), "{}", tab.status);
+        assert!(!tab.can_undo() && tab.compute_job.running());
+    }
+}
+
+#[test]
+fn replacement_checks_all_required_hydrogens_before_removing_any() {
+    let mut s = Structure::empty();
+    let c = s.add_atom("C", [0.; 3], None);
+    assert_eq!(s.add_hydrogens(), 4);
+    s.atoms[1].isotope = Some(2);
+    s.atoms[2].frozen = true;
+    s.atoms[3].source = Some(5);
+    let before = s.clone();
+    for placement in [
+        ElementPlacement::ReplaceAtomInPlace(c),
+        ElementPlacement::ReplaceHydrogen(4),
+    ] {
+        assert!(
+            s.place_element_fragment("O", ElementGeometry::Terminal, placement)
+                .is_err()
+        );
+        assert_eq!(s, before);
+    }
+    let mut tab = Studio::new(None, s, None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(c));
+    handle_studio_local_action(&mut tab, Action::SubstituteSelected("O".into()));
+    assert_eq!(tab.structure, before);
+    handle_studio_local_action(&mut tab, Action::SubstituteSelected("N".into()));
+    assert_eq!(tab.structure.atoms[c].element, "N");
+    assert_eq!(tab.structure.bond_order_sum(c), 3);
+    assert_eq!(tab.structure.atoms[1..], before.atoms[1..4]);
+}

@@ -288,6 +288,10 @@ The element and fragment tools share attachment limits. Neutral nitrogen
 and boron accept three single bonds. Set the charge to N⁺ or B⁻ to add a
 fourth. Manual attachment allows higher valences for phosphorus and sulfur.
 Click a terminal hydrogen to replace it on a saturated atom.
+When an element change needs fewer bonds, Studio can remove ordinary
+terminal hydrogens. It keeps drawn, isotope-labeled, charged and frozen
+hydrogens. If the new element would still have too many bonds, Studio
+leaves the structure unchanged.
 
 For **η⁵-Cp** or **bpy**, click a metal to attach the ligand or empty space
 to place it separately. The preview shows why a fragment cannot attach.
