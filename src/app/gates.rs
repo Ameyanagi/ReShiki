@@ -1,8 +1,8 @@
 //! Modal gates that run before message dispatch. Their order decides which modal surface wins.
 use super::{
     App, InspectorTab, Message, atom_text, cleanup, color_popover, document_styles, generic,
-    import, inline_text, joining, object_toolbar, optimization, results, tabs, template_library,
-    theme_generator, updates, view_settings,
+    import, inline_text, joining, key_object, object_toolbar, optimization, results, tabs,
+    template_library, theme_generator, updates, view_settings,
 };
 use crate::canvas::{self, Edit, Tool};
 use iced::Task;
@@ -508,6 +508,13 @@ impl App {
     }
 
     fn escape_gate(&mut self, message: Message) -> Gate {
+        // While picking a key object, Escape cancels the mode silently.
+        if matches!(message, Message::Escape)
+            && self.tab.key_object.mode == key_object::Mode::Picking
+        {
+            self.tab.key_object.cancel();
+            return Break(Task::none());
+        }
         if matches!(message, Message::Escape) && self.inspector_tab == InspectorTab::ThemeGenerator
         {
             return Break(self.theme_generator_action(theme_generator::Action::Back));

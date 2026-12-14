@@ -14,6 +14,8 @@ impl App {
         self.tab.selected_bond = None;
         self.tab.selected_model_view = None;
         self.tab.selected = ids;
+        // A key object that left the selection is cleared silently.
+        self.tab.key_object.refresh(&self.tab.doc, &self.tab.selected);
         self.sync_requested_molecular_properties();
         self.sync_typography();
         self.sync_graphics();
@@ -259,7 +261,12 @@ impl App {
             return;
         }
         let before = self.tab.doc.clone();
-        editing::arrange(&mut self.tab.doc, &self.tab.selected, arrange);
+        match self.tab.key_object.active(&self.tab.doc, &self.tab.selected) {
+            Some(key) => {
+                editing::arrange_to_key(&mut self.tab.doc, &self.tab.selected, arrange, key)
+            }
+            None => editing::arrange(&mut self.tab.doc, &self.tab.selected, arrange),
+        }
         self.changed(before);
     }
     pub(super) fn delete_selection(&mut self) {
@@ -276,6 +283,7 @@ impl App {
             &reshiki::arrow_labels::with_labels(&self.tab.doc, &self.tab.selected),
         );
         self.tab.doc.delete(&ids);
+        self.tab.key_object.refresh(&self.tab.doc, &self.tab.selected);
         self.changed(before);
     }
     /// Pointer-picked bonds still use endpoints for movement and styling.
@@ -289,6 +297,7 @@ impl App {
         reshiki::generic::prune(&mut self.tab.doc);
         self.tab.selected.clear();
         self.tab.selected_bond = None;
+        self.tab.key_object.refresh(&self.tab.doc, &self.tab.selected);
         self.changed(before);
     }
     pub(super) fn select_all_objects(&mut self) {

@@ -93,6 +93,7 @@ mod inspector_pages;
 mod ir_figure;
 mod joining;
 mod keyboard_drawing;
+mod key_object;
 mod label_refresh;
 mod linked_properties;
 mod molecule_shortcuts;
@@ -419,6 +420,9 @@ pub enum Message {
     Duplicate,
     Transform(Transform),
     Arrange(Arrange),
+    /// Enters "align to key object" mode: the next canvas click designates
+    /// the object that Align and Distribute reference.
+    AlignToKeyObject,
     /// Give the selected molecules and arrows this purpose.
     Purpose(reshiki::purpose::Purpose),
     ReverseBonds,

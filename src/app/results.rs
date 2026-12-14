@@ -1259,6 +1259,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Duplicate
         | Message::Transform(..)
         | Message::Arrange(..)
+        | Message::AlignToKeyObject
         | Message::ReverseBonds
         | Message::Purpose(..)
         | Message::BondDepth(..)
