@@ -269,9 +269,15 @@ When you release the pointer, the view stays put and the inspector updates
 the coordination. Studio keeps the same shading and bond outlines while
 you rotate, move atoms, scrub through a trajectory or play a vibration.
 
-If you switch tabs during a move, the atoms stay where you left them.
-Return to that tab and choose **Undo** to reverse the move. Releasing the
-pointer in the next tab leaves its structure and camera unchanged.
+Press **Escape** during a move to put the atoms back and keep any completed
+calculation. Moving atoms stops an active calculation. Choosing another tool,
+using **Fit**, saving, or switching tabs finishes the move. You can reverse
+it with a single **Undo** in the original tab. Releasing the pointer in the
+next tab leaves its structure and camera unchanged.
+
+When placing an atom or group in empty space, hold **Alt** (**Option** on
+Mac) and scroll to change the placement depth. Each Studio tab remembers
+its own depth until you edit the structure.
 
 Use the **+** and **−** controls in the inspector to open or close sections.
 

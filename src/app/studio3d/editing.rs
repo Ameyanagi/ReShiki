@@ -7,6 +7,18 @@ use super::{
 use reshiki::models3d;
 
 impl Studio {
+    pub(super) fn cancel_move(&mut self, before: StudioSnapshot) {
+        self.restore_snapshot(before);
+        if let Some(held) = self.suspended_calculation.take() {
+            self.compute_result = Some(held.result);
+            self.compute_source_state_id = held.source_state_id;
+            self.pre_apply_structure = held.pre_apply_structure;
+            self.active_mode = held.active_mode;
+            self.bump_compute_rev();
+        }
+        self.sync_selection_inputs();
+    }
+
     pub(super) fn activate_element(&mut self, element: String) {
         self.active_geometry = ElementGeometry::default_for(&element);
         self.active_element = element;
@@ -283,6 +295,14 @@ impl Studio {
                     }
                 }
                 if moved {
+                    if let Some(result) = self.compute_result.take() {
+                        self.suspended_calculation = Some(Box::new(super::SuspendedCalculation {
+                            result,
+                            source_state_id: self.compute_source_state_id,
+                            pre_apply_structure: self.pre_apply_structure.take(),
+                            active_mode: self.active_mode,
+                        }));
+                    }
                     self.allocate_state_id(true);
                     self.invalidate_compute();
                     self.sync_selection_inputs();
@@ -293,7 +313,7 @@ impl Studio {
             ViewportEvent::EndAtomDrag => {
                 if let Some(before) = self.dragging_snapshot.take() {
                     if before.structure != self.structure {
-                        // DragAtom already invalidated calculations while moving.
+                        self.suspended_calculation = None;
                         let frame = self.interaction_frame;
                         self.record_undo(before, true, false);
                         self.interaction_frame = frame;
@@ -305,9 +325,7 @@ impl Studio {
                             .count();
                         self.status = format!("Moved {} in 3D", plural(moved, "atom", "atoms"));
                     } else {
-                        self.interaction_frame = before.interaction_frame;
-                        self.state_id = before.state_id;
-                        self.geometry_state_id = before.geometry_state_id;
+                        self.cancel_move(before);
                     }
                 }
             }

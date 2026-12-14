@@ -669,7 +669,7 @@ fn draw_placement_ghost(
                 } else if projection.is_none() {
                     format!("Place {label} at origin · Drag to rotate")
                 } else {
-                    let depth = vp.placement_depth(state);
+                    let depth = vp.placement_depth();
                     let plane = if vp.selection.is_empty() {
                         "center"
                     } else {
@@ -833,7 +833,7 @@ fn draw_placement_ghost(
         } else {
             format!(
                 "Free {frag_label} · Depth {:+.2} Å · Alt+scroll to adjust",
-                vp.placement_depth(state)
+                vp.placement_depth()
             )
         };
         draw_ghost_tag(

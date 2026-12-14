@@ -576,3 +576,259 @@ fn undo_while_holding_a_move_only_undoes_the_move() {
     let _ = app.update(Message::Redo);
     assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, moved);
 }
+
+#[test]
+fn each_studio_remembers_its_own_placement_plane_across_tab_switches() {
+    use crate::app::App;
+    let (mut app, _) = App::new();
+    let bounds = Rectangle::with_size(Size::new(810., 620.));
+    let point = Point::new(52., 120.);
+    let mut state = ViewportState::default();
+    let placement = |studio: &Studio, state: &ViewportState| {
+        let vp = view::viewport(studio, CanvasTheme::Light, ColorTheme::default());
+        let projection = vp.projection(state, bounds, false).unwrap();
+        vp.compute_empty_placement(state, &projection, point, false)
+            .world
+    };
+    let mut positions = Vec::new();
+    for dy in [4., -6.] {
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+        let _ = app.studio3d_action(Action::SetTool(Tool::Atom));
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        send(
+            studio,
+            &mut state,
+            bounds,
+            point,
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::ALT,
+            )),
+        );
+        let initial = placement(studio, &state);
+        send(
+            studio,
+            &mut state,
+            bounds,
+            point,
+            iced::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Lines { x: 0., y: dy },
+            }),
+        );
+        let adjusted = placement(studio, &state);
+        let actual = studio.camera.rotate_vec(sub3(adjusted, initial))[2];
+        assert!((actual - f64::from(dy) * 0.25).abs() < 1e-5, "{actual}");
+        positions.push(adjusted);
+    }
+    for (index, expected) in positions.into_iter().enumerate() {
+        app.select_tab(index + 1);
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        send(
+            studio,
+            &mut state,
+            bounds,
+            point,
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::empty(),
+            )),
+        );
+        assert_eq!(placement(studio, &state), expected);
+        let n = studio.structure.atoms.len();
+        for event in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            send(studio, &mut state, bounds, point, iced::Event::Mouse(event));
+        }
+        assert_eq!(studio.structure.atoms[n].xyz, expected);
+    }
+}
+
+#[test]
+fn loading_a_new_preset_discards_the_old_press_before_it_can_place_an_atom() {
+    use crate::app::App;
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+    let _ = app.studio3d_action(Action::SetTool(Tool::Atom));
+    let id = app.tab.id;
+    let bounds = Rectangle::with_size(Size::new(810., 620.));
+    let point = Point::new(52., 120.);
+    let mut state = ViewportState::default();
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    send(
+        studio,
+        &mut state,
+        bounds,
+        point,
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+    );
+    assert!(state.drag.is_some());
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Caffeine));
+    assert_eq!(app.tab.id, id);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let before = studio.structure.clone();
+    let history = studio.undo_stack.len();
+    send(
+        studio,
+        &mut state,
+        bounds,
+        point,
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    );
+    assert_eq!(studio.structure, before);
+    assert_eq!(studio.undo_stack.len(), history);
+}
+
+#[test]
+fn shortcuts_end_a_held_move_before_changing_the_tool_or_camera() {
+    use crate::app::{App, Message};
+
+    for (key, next) in [
+        (Message::ContextKey("v".into()), Tool::Select),
+        (Message::ContextKey("s".into()), Tool::BoxSelect),
+        (Message::ContextKey("l".into()), Tool::Lasso),
+        (Message::Fit, Tool::Move),
+        (Message::Escape, Tool::Move),
+        #[cfg(not(target_arch = "wasm32"))]
+        (Message::Save, Tool::Move),
+        #[cfg(not(target_arch = "wasm32"))]
+        (Message::SaveAs, Tool::Move),
+    ] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+        let _ = app.studio3d_action(Action::SetTool(Tool::Move));
+        let bounds = Rectangle::with_size(Size::new(810., 620.));
+        let mut state = ViewportState::default();
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        let scope = studio.viewport_scope();
+        let original = studio.structure.clone();
+        let n = studio.undo_stack.len();
+        let start = view::viewport(studio, CanvasTheme::Light, ColorTheme::default())
+            .projection(&state, bounds, false)
+            .unwrap()
+            .atom_screen(0)
+            .unwrap()
+            .0;
+        let end = start + iced::Vector::new(46., -27.);
+        send(
+            studio,
+            &mut state,
+            bounds,
+            start,
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        );
+        send(
+            studio,
+            &mut state,
+            bounds,
+            end,
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: end }),
+        );
+        let moved = studio.structure.clone();
+        assert_ne!(moved, original);
+        let cancel = matches!(key, Message::Escape);
+        let fit = matches!(key, Message::Fit);
+        let _ = app.update(key);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert!(studio.dragging_snapshot.is_none());
+        assert_eq!(studio.tool, next);
+        if fit {
+            assert!(studio.interaction_frame.is_none());
+        }
+        let camera = studio.camera;
+        // A move queued before the command and a live move after it must
+        // both leave the geometry and the new camera alone.
+        let _ = app.studio3d_action(Action::ViewportInput(
+            scope,
+            ViewportEvent::DragAtom {
+                index: 0,
+                delta_world: [1., 0., 0.],
+            },
+        ));
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        for event in [
+            mouse::Event::CursorMoved { position: start },
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            send(studio, &mut state, bounds, start, iced::Event::Mouse(event));
+        }
+        assert_eq!(studio.camera, camera);
+        assert_eq!(studio.undo_stack.len(), n + usize::from(!cancel));
+        if cancel {
+            assert_eq!(studio.structure, original);
+            assert!(!studio.is_dirty());
+            assert_eq!(studio.status, "Move canceled");
+        } else {
+            assert_eq!(studio.structure, moved);
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.tab.studio3d.as_ref().unwrap().structure, original);
+        }
+    }
+}
+
+#[test]
+fn canceling_a_move_restores_the_completed_trajectory_without_copying_it() {
+    use crate::app::studio3d::compute::{ComputeConfig, ComputeTask, run_local_calculation};
+    use crate::app::{App, Message};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Benzene));
+    let _ = app.studio3d_action(Action::SetTool(Tool::Move));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let result = run_local_calculation(
+        &studio.structure,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..ComputeConfig::default()
+        },
+    );
+    assert!(!result.frames.is_empty());
+    let frames = result.frames.as_ptr();
+    studio.compute_result = Some(result);
+    studio.compute_source_state_id = Some(studio.geometry_state_id);
+    let before = studio.structure.clone();
+    let undo = studio.undo_stack.len();
+
+    for cancel in [true, false] {
+        for event in [
+            ViewportEvent::BeginAtomDrag {
+                index: 0,
+                frame: None,
+            },
+            ViewportEvent::DragAtom {
+                index: 0,
+                delta_world: [0.5, 0., 0.],
+            },
+            ViewportEvent::DragAtom {
+                index: 0,
+                delta_world: [-0.1, 0., 0.],
+            },
+        ] {
+            let _ = app.studio3d_action(Action::Viewport(event));
+        }
+        assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_none());
+        if cancel {
+            let _ = app.update(Message::Escape);
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(studio.structure, before);
+            assert_eq!(
+                studio.compute_source_state_id,
+                Some(studio.geometry_state_id)
+            );
+            assert_eq!(
+                studio.compute_result.as_ref().unwrap().frames.as_ptr(),
+                frames
+            );
+            assert_eq!(studio.undo_stack.len(), undo);
+        } else {
+            let _ = app.studio3d_action(Action::Viewport(ViewportEvent::EndAtomDrag));
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert_ne!(studio.structure, before);
+            assert!(studio.compute_result.is_none());
+            assert!(studio.compute_source_state_id.is_none());
+            assert_eq!(studio.undo_stack.len(), undo + 1);
+        }
+    }
+}

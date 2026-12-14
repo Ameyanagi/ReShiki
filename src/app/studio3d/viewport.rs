@@ -567,7 +567,6 @@ pub struct ViewportState {
     moved: bool,
     modifiers: iced::keyboard::Modifiers,
     last_click: Option<(Instant, usize, Point, u8)>,
-    placement_depth: Option<(u64, u64, f64)>,
     free_fragment: RefCell<Option<CachedFragment>>,
     attached_fragment: RefCell<Option<CachedFragment>>,
     pose: RefCell<Option<ShadedPose>>,
@@ -579,6 +578,7 @@ pub(super) struct Viewport<'a> {
     pub state_id: u64,
     pub image_owner: u64,
     pub scope: (u64, u64),
+    pub placement_depth: &'a std::cell::Cell<Option<(u64, f64)>>,
     pub compute_result_rev: u64,
     pub preview_frame_id: Option<usize>,
     pub preview_coords: Option<&'a [[f64; 3]]>,
@@ -981,13 +981,9 @@ impl Viewport<'_> {
         plan
     }
 
-    fn placement_depth(&self, state: &ViewportState) -> f64 {
-        match state.placement_depth {
-            Some((owner, revision, depth))
-                if (owner, revision) == (self.image_owner, self.state_id) =>
-            {
-                depth
-            }
+    fn placement_depth(&self) -> f64 {
+        match self.placement_depth.get() {
+            Some((revision, depth)) if revision == self.state_id => depth,
             _ => 0.,
         }
     }
@@ -1014,7 +1010,7 @@ impl Viewport<'_> {
         } else {
             center
         };
-        let depth = self.placement_depth(state);
+        let depth = self.placement_depth();
         let plane = self.camera.rotate_vec(sub3(anchor_world, center))[2] + depth;
         let mut placement = EmptyPlacement {
             world: projection.unproject_to_depth(cursor, plane),
@@ -1186,9 +1182,8 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     && state.drag.is_none()
                 {
                     // One wheel notch moves the free plane a quarter Å.
-                    let depth =
-                        (self.placement_depth(state) + f64::from(dy) * 2.5).clamp(-10., 10.);
-                    state.placement_depth = Some((self.image_owner, self.state_id, depth));
+                    let depth = (self.placement_depth() + f64::from(dy) * 2.5).clamp(-10., 10.);
+                    self.placement_depth.set(Some((self.state_id, depth)));
                     return Some(CanvasAction::request_redraw().and_capture());
                 }
                 let factor = (1.0 + dy).clamp(0.75, 1.35);
@@ -1708,7 +1703,7 @@ mod tests {
             assert_eq!(atom.xyz, add3(free.world, xyz));
         }
         let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
-        assert_eq!(vp.placement_depth(&state), 0.);
+        assert_eq!(vp.placement_depth(), 0.);
     }
 
     #[test]

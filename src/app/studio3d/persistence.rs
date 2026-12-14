@@ -507,6 +507,8 @@ impl App {
             self.status = msg.into();
             return Task::none();
         }
+        // Save the same revision that a later Undo or Redo will restore.
+        self.end_studio_gesture();
         let Some(studio) = &self.tab.studio3d else {
             return Task::none();
         };

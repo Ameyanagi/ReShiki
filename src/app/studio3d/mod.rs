@@ -341,6 +341,15 @@ struct StudioSnapshot {
     geometry_state_id: u64,
 }
 
+// The original trajectory belongs to the unedited structure. Keep it out
+// of the visible preview and the undo stack while the pointer is down.
+struct SuspendedCalculation {
+    result: ComputeResult,
+    source_state_id: Option<u64>,
+    pre_apply_structure: Option<Structure>,
+    active_mode: usize,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ContextMenuState {
     pub pos: iced::Point,
@@ -399,6 +408,7 @@ pub(super) struct Studio {
     hover: Option<usize>,
     bond_anchor: Option<usize>,
     dragging_snapshot: Option<StudioSnapshot>,
+    suspended_calculation: Option<Box<SuspendedCalculation>>,
     context_menu: Option<ContextMenuState>,
     camera: Camera3d,
     interaction_frame: Option<InteractionFrame>,
@@ -412,6 +422,8 @@ pub(super) struct Studio {
     show_cell: bool,
     image_owner: u64,
     viewport_visit: u64,
+    // Alt-scroll adjusts this tab's placement plane until its structure changes.
+    placement_depth: std::cell::Cell<Option<(u64, f64)>>,
     repeat: [u8; 3],
     copy_opacity: f32,
     cell_inputs: [String; 6],
@@ -562,6 +574,7 @@ impl Studio {
             hover: None,
             bond_anchor: None,
             dragging_snapshot: None,
+            suspended_calculation: None,
             context_menu: None,
             camera,
             interaction_frame: None,
@@ -575,6 +588,7 @@ impl Studio {
             show_cell: true,
             image_owner: NEXT_STUDIO_IMAGE_OWNER.fetch_add(1, Ordering::Relaxed),
             viewport_visit: 0,
+            placement_depth: Default::default(),
             repeat,
             copy_opacity: 0.34,
             cell_inputs,
@@ -1002,6 +1016,12 @@ impl App {
             Message::SaveAs => Some(self.save_studio3d_document(true)),
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
+                    if let Some(start) = studio.dragging_snapshot.take() {
+                        studio.cancel_move(start);
+                        studio.status = "Move canceled".into();
+                        self.end_studio_gesture();
+                        return Some(Task::none());
+                    }
                     let had_overlay_or_sel = studio.context_menu.is_some()
                         || studio.periodic_picker_open
                         || studio.bond_anchor.is_some()
@@ -1107,7 +1127,15 @@ impl App {
     }
 
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
-        if matches!(action, Action::Undo | Action::Redo | Action::DeleteSelected) {
+        if matches!(
+            action,
+            Action::Undo
+                | Action::Redo
+                | Action::DeleteSelected
+                | Action::LoadPreset(_)
+                | Action::SetTool(_)
+                | Action::FitCamera
+        ) {
             self.end_studio_gesture();
         }
         match action {

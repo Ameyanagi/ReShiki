@@ -364,6 +364,7 @@ pub(super) fn viewport(
         state_id: studio.state_id,
         image_owner: studio.image_owner,
         scope: studio.viewport_scope(),
+        placement_depth: &studio.placement_depth,
         compute_result_rev: studio.compute_result_rev,
         preview_frame_id,
         preview_coords,
@@ -415,14 +416,14 @@ fn viewport_area(
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
 ) -> Element<'_, Action> {
-    let scope = studio.viewport_scope();
     let vp: Element<'_, Action> = Element::from(
         canvas(viewport(studio, canvas_theme, color_theme))
             .width(Length::Fill)
             .height(Length::Fill),
     )
-    .map(move |event| Action::ViewportInput(scope, event));
+    .map(|event| Action::ViewportInput(studio.viewport_scope(), event));
 
+    let scope = studio.viewport_scope();
     let resized = move |size| Action::ViewportInput(scope, super::ViewportEvent::Resized(size));
     let tracked_vp = sensor(vp)
         .key(studio.image_owner)
