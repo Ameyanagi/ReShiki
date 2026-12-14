@@ -1170,6 +1170,11 @@ impl App {
     /// it or Undo or Redo restored it. Results for the previous revision are
     /// dropped when the chemistry changed and carried over when it did not.
     fn drawing_revised(&mut self, chemistry_changed: bool) {
+        // An edit or history step can remove the last model. Only the
+        // drawing in front owns the active tool during background updates.
+        if self.tool == Tool::Tilt && self.tabs.temporary_depth == 0 && !self.show_tilt() {
+            self.select_tool(Tool::Select);
+        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.xtb_reconcile_walsh();
         self.tab.stereo_notes.clear();

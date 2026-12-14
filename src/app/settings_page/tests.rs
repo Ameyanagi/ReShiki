@@ -1579,6 +1579,95 @@ fn wave_one_exact_mass_hint_distinguishes_properties_and_captions() {
 }
 
 #[test]
+fn drawing_mode_tilt_resets_on_undo_of_the_last_studio_model() {
+    use crate::app::studio3d::Action as StudioAction;
+    use crate::canvas::Tool;
+    use reshiki::document::Point;
+
+    let mut app = app();
+    app.tab.busy = false;
+    let drawing = app.tab.id;
+    let a = app.tab.doc.add_atom("C", Point::default());
+    let b = app.tab.doc.add_atom("O", Point::new(42., 0.));
+    app.tab.doc.add_bond(a, b, 1, "plain");
+    app.set_selection(vec![a, b]);
+    let _ = app.update(Message::Studio3d(StudioAction::OpenLinkedFromSelection));
+    assert!(app.active_is_studio3d());
+    let _ = app.update(Message::Studio3d(StudioAction::SendTo2d));
+    assert_eq!(app.tab.id, drawing);
+    assert_eq!(app.tab.doc.models.len(), 1, "{}", app.status);
+    let models = app.tab.doc.models.clone();
+    let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+    assert_eq!(app.tab.selected, [a, b]);
+
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.models.is_empty());
+    assert!(!app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+    assert_eq!(app.tab.selected, [a, b]);
+    assert!(!app.tab.history.can_undo() && app.tab.history.can_redo());
+
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc.models, models);
+    assert_eq!(app.tab.selected, [a, b]);
+    assert!(app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+}
+
+#[test]
+fn drawing_mode_tilt_follows_the_front_drawing_even_for_a_hidden_model() {
+    use crate::app::tabs;
+    use crate::canvas::Tool;
+
+    let mut app = app();
+    app.tab.busy = false;
+    let plain = app.tab.id;
+    app.add_tab();
+    let modeled = app.tab.id;
+    let (doc, ids, _) = crate::canvas::tilt::shown(reshiki::models3d::Display::TwoD);
+    app.show_opened(doc, None);
+    app.tab.busy = false;
+    app.set_selection(ids.to_vec());
+    let _ = app.update(Message::Settings(Action::DrawingFocus(true)));
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+
+    app.in_tab(plain, |app| {
+        let before = app.tab.doc.clone();
+        app.tab
+            .doc
+            .add_atom("N", reshiki::document::Point::default());
+        app.changed(before);
+        assert!(app.tab.history.can_undo());
+    })
+    .unwrap();
+    assert_eq!(app.tool, Tool::Tilt);
+    let _ = app.update(Message::Tabs(tabs::Action::Select(plain)));
+    assert!(!app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+    let _ = app.update(Message::Tabs(tabs::Action::Select(modeled)));
+    assert!(app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+
+    let _ = app.update(Message::Delete);
+    assert!(app.tab.doc.models.is_empty());
+    assert_eq!(app.tool, Tool::Select);
+    let _ = app.update(Message::Undo);
+    assert!(app.show_tilt());
+    let _ = app.update(Message::Tool(Tool::Tilt));
+    assert_eq!(app.tool, Tool::Tilt);
+    let _ = app.update(Message::Redo);
+    assert!(!app.show_tilt());
+    assert_eq!(app.tool, Tool::Select);
+}
+
+#[test]
 fn drawing_mode_is_opt_in_persistent_and_reversible_without_editing_the_document() {
     use crate::app::{InspectorTab, studio3d};
     use crate::canvas::Tool;
