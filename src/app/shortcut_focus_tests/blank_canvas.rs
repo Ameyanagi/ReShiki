@@ -553,3 +553,65 @@ async fn history_and_tab_shortcuts_preserve_key_order() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore = "Opt-in real App widget tree edit-then-Undo ordering check"]
+async fn edit_key_before_undo_in_one_batch_keeps_keypress_order() {
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    let mut ui = Ui::new().await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.inspector_open = false;
+
+    // Create a prior undoable edit so an overtaken Undo would revert it instead.
+    let before = app.tab.doc.clone();
+    let atom = app
+        .tab
+        .doc
+        .add_atom("C", reshiki::document::Point::default());
+    app.changed(before);
+    app.set_selection(vec![atom]);
+    let after_first = app.tab.doc.clone();
+
+    let n = press(
+        Key::Character("n".into()),
+        Code::KeyN,
+        Modifiers::empty(),
+        Some("n"),
+    );
+    let undo = press(
+        Key::Character("z".into()),
+        Code::KeyZ,
+        Modifiers::COMMAND,
+        None,
+    );
+
+    let mut retained = UserInterface::build(
+        app.view(),
+        ui.viewport.size(),
+        Cache::new(),
+        &mut ui.renderer,
+    );
+    let mut messages = Vec::new();
+    let (_, statuses) = retained.update(
+        &[n, undo],
+        mouse::Cursor::Unavailable,
+        &mut ui.renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    drop(retained);
+    assert_eq!(statuses, [iced::event::Status::Captured; 2]);
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::ContextKey(key), Message::Undo] if key == "n"
+        ),
+        "{messages:?}"
+    );
+    apply(&mut app, messages);
+    assert_eq!(app.tab.doc, after_first);
+    assert_eq!(app.tab.doc.atom(atom).unwrap().element, "C");
+    assert!(app.tab.history.can_undo() && app.tab.history.can_redo());
+}

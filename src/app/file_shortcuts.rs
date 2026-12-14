@@ -261,7 +261,8 @@ impl Widget<Message, Theme, Renderer> for FileShortcuts<'_> {
             fields.finish(shell);
             // An ignored key reaches the subscription after every widget
             // message in this batch, including a later release or tab switch.
-            // Queue history in key order once fields have had first say.
+            // Queue drawing edits and history in the same ordered queue once
+            // focused fields have had first say.
             if !shell.is_event_captured()
                 && let Event::Keyboard(keyboard::Event::KeyPressed {
                     key,
@@ -269,8 +270,8 @@ impl Widget<Message, Theme, Renderer> for FileShortcuts<'_> {
                     modifiers,
                     ..
                 }) = event
-                && let Some(message @ (Message::Undo | Message::Redo)) =
-                    super::shortcuts::key_message(key, modified_key, *modifiers)
+                && let Some(message) = super::shortcuts::key_message(key, modified_key, *modifiers)
+                && ordered_shortcut(&message)
             {
                 shell.publish(message);
                 shell.capture_event();
@@ -424,6 +425,35 @@ fn without_command_text(event: &Event) -> Option<Event> {
     })
 }
 
+/// Shortcuts that edit a document or step its history must share one ordered
+/// queue with pointer releases and tab shortcuts so Undo cannot overtake an
+/// earlier edit in the same input batch.
+fn ordered_shortcut(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::Undo
+            | Message::Redo
+            | Message::ContextKey(_)
+            | Message::Delete
+            | Message::Group
+            | Message::Ungroup
+            | Message::Arrange(_)
+            | Message::BondDepth(_)
+            | Message::AromaticDisplay
+            | Message::Cleanup(_)
+            | Message::Transform(_)
+            | Message::Copy(true)
+            | Message::Paste
+            | Message::Shortcut(
+                super::shortcuts::Action::DeleteKey
+                    | super::shortcuts::Action::Nudge(..)
+                    | super::shortcuts::Action::ReactionCopy
+                    | super::shortcuts::Action::Join
+                    | super::shortcuts::Action::SelectRing(_)
+            )
+    )
+}
+
 /// Finds the focused text field after a key press. With `leave`, a focused
 /// single-line field loses focus; otherwise a focused field swallows the key.
 #[derive(Default)]
@@ -454,6 +484,7 @@ impl Fields {
                 ..Self::default()
             })
         } else {
+            let message = super::shortcuts::key_message(key, modified_key, *modifiers);
             (matches!(
                 key,
                 keyboard::Key::Named(
@@ -463,17 +494,15 @@ impl Fields {
                         | keyboard::key::Named::ArrowRight
                         | keyboard::key::Named::F8
                 )
-            ) || matches!(
-                super::shortcuts::key_message(key, modified_key, *modifiers),
-                Some(
-                    Message::Undo
-                        | Message::Redo
-                        | Message::Optimization(super::optimization::Action::Begin)
-                        | Message::Shortcut(super::shortcuts::Action::Join)
-                        | Message::Xtb(super::xtb::Action::Entry(_))
-                        | Message::Zoom(_)
-                )
-            ))
+            ) || message.as_ref().is_some_and(|message| {
+                ordered_shortcut(message)
+                    || matches!(
+                        message,
+                        Message::Optimization(super::optimization::Action::Begin)
+                            | Message::Xtb(super::xtb::Action::Entry(_))
+                            | Message::Zoom(_)
+                    )
+            }))
             .then(Self::default)
         }
     }

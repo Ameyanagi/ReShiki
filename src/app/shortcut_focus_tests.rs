@@ -1267,10 +1267,12 @@ async fn assistant_shortcuts_follow_actual_prompt_focus() {
                     "{messages:?}"
                 );
             } else {
-                assert_eq!(status, iced::event::Status::Ignored);
                 assert!(!messages.iter().any(|m| matches!(m, Message::Assistant(_))));
                 if index == 0 {
+                    assert_eq!(status, iced::event::Status::Captured);
                     assert!(matches!(messages.as_slice(), [Message::Paste]));
+                } else {
+                    assert_eq!(status, iced::event::Status::Ignored);
                 }
             }
         }
@@ -1707,7 +1709,7 @@ async fn focused_numeric_field_keeps_arrow_keys_out_of_drawing_transforms() {
         ),
         mouse::Cursor::Unavailable,
     );
-    assert_eq!(status, iced::event::Status::Ignored);
+    assert_eq!(status, iced::event::Status::Captured);
     assert!(matches!(
         messages.as_slice(),
         [Message::Transform(reshiki::editing::Transform::Rotate(15.))]
@@ -2154,7 +2156,7 @@ async fn join_chord_stays_in_real_fields_and_coordinates_selected_en_after_blur(
                 let selected = app.tab.selected.clone();
                 let camera = (app.tab.camera.center, app.tab.camera.zoom);
                 let (status, messages) = ui.event(&app, chord(), mouse::Cursor::Unavailable);
-                assert_eq!(status, iced::event::Status::Ignored);
+                assert_eq!(status, iced::event::Status::Captured);
                 assert!(matches!(
                     messages.as_slice(),
                     [Message::Shortcut(shortcuts::Action::Join)]
@@ -2181,7 +2183,7 @@ async fn join_chord_stays_in_real_fields_and_coordinates_selected_en_after_blur(
                 let (status, messages) = ui.event(&app, chord(), mouse::Cursor::Unavailable);
                 assert_eq!(
                     status,
-                    iced::event::Status::Ignored,
+                    iced::event::Status::Captured,
                     "{panel}: {messages:?}"
                 );
                 assert!(matches!(
