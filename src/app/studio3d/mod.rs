@@ -335,6 +335,7 @@ struct StudioSnapshot {
     copy_opacity: f32,
     show_cell: bool,
     show_polyhedra: bool,
+    selection: Vec<usize>,
     state_id: u64,
     geometry_state_id: u64,
 }
@@ -354,6 +355,8 @@ struct Origin {
     model_frame_order: Vec<usize>,
     original_nuclei: Vec<(String, Option<u16>)>,
     original_bonds: Vec<(structure::Bond3, [i8; 3])>,
+    /// A replaced element can return via Studio Undo, with its typed H policy.
+    fixed_h: std::collections::HashMap<u64, (String, bool)>,
 }
 
 impl Origin {
@@ -633,6 +636,7 @@ impl Studio {
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
             show_polyhedra: self.show_polyhedra,
+            selection: self.selection.clone(),
             state_id: self.state_id,
             geometry_state_id: self.geometry_state_id,
         }
@@ -651,6 +655,10 @@ impl Studio {
         self.copy_opacity = snap.copy_opacity;
         self.show_cell = snap.show_cell;
         self.show_polyhedra = snap.show_polyhedra;
+        // The snapshot owns both the indices and their original atom order.
+        self.selection = snap.selection;
+        self.hover = None;
+        self.sync_selection_inputs();
         self.state_id = snap.state_id;
         self.geometry_state_id = snap.geometry_state_id;
         self.active_slider = None;
@@ -1408,7 +1416,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(prev) = studio.undo_stack.pop() {
                 studio.redo_stack.push(studio.snapshot());
                 studio.restore_snapshot(prev);
-                studio.selection.clear();
                 studio.sync_cell_inputs();
                 studio.status = "Undone".into();
             }
@@ -1417,7 +1424,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(next) = studio.redo_stack.pop() {
                 studio.undo_stack.push(studio.snapshot());
                 studio.restore_snapshot(next);
-                studio.selection.clear();
                 studio.sync_cell_inputs();
                 studio.status = "Redone".into();
             }

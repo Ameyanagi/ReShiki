@@ -33,6 +33,9 @@ pub(super) struct Atom3 {
     pub charge: i8,
     /// Original 2D drawing atom ID when opened from a ReShiki document.
     pub source: Option<u64>,
+    /// An Undo snapshot can restore a drawn H after its old drawing ID was retired.
+    #[serde(skip)]
+    pub was_drawn_hydrogen: bool,
     pub label: String,
     /// Placed from a surface template. A bridging oxygen can otherwise
     /// look identical to a lattice anion in a small periodic cell.
@@ -635,6 +638,8 @@ impl FragmentKind {
     pub(super) fn placement_hint(self) -> &'static str {
         if self.requires_metal() {
             "Click a metal to attach the ligand or empty space to place it separately."
+        } else if self.replaces_methyl() {
+            "Click H or a terminal CH₃ to replace it, or an open site to attach."
         } else {
             "Click a terminal H to replace it, an open site to attach, or empty space to place."
         }
@@ -1170,6 +1175,7 @@ impl Structure {
                 xyz: pos.map(f64::from),
                 charge,
                 source,
+                was_drawn_hydrogen: false,
                 label,
                 frozen: false,
                 magmom: 0.0,
@@ -1296,6 +1302,7 @@ impl Structure {
                 ],
                 charge: atom.charge.clamp(-8, 8) as i8,
                 source: Some(atom.id),
+                was_drawn_hydrogen: false,
                 label: String::new(),
                 frozen: false,
                 magmom: 0.0,
@@ -2300,6 +2307,7 @@ fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
         xyz,
         charge: 0,
         source: None,
+        was_drawn_hydrogen: false,
         label: String::new(),
         frozen: false,
         magmom: 0.0,

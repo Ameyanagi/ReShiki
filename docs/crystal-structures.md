@@ -288,6 +288,19 @@ The element and fragment tools share attachment limits. Neutral nitrogen
 and boron accept three single bonds. Set the charge to N⁺ or B⁻ to add a
 fourth. Manual attachment allows higher valences for phosphorus and sulfur.
 Click a terminal hydrogen to replace it on a saturated atom.
+
+To replace a whole methyl group, choose **Functional Group** and pick
+a different group or a ring. Click the carbon in a terminal CH₃, or select
+it first and use **Replace CH₃**. The new group follows the same bond.
+Clicking a single H instead keeps the carbon and replaces only that H.
+Studio leaves a methyl group in place if it includes a frozen, constrained,
+charged or isotope-labeled atom, or if any of its H atoms were drawn in 2D.
+
+For example, select the terminal carbon of toluene in a drawing and use
+**Edit in 3D**. Choose **−CF₃**, then **Replace CH₃** and **Update 2D model**.
+The ring stays in place. To reverse the change in Studio, use **Undo** there
+and update the drawing again. The drawing also has its own **Undo**.
+
 When an element change needs fewer bonds, Studio can remove ordinary
 terminal hydrogens. It keeps drawn, isotope-labeled, charged and frozen
 hydrogens. If the new element would still have too many bonds, Studio

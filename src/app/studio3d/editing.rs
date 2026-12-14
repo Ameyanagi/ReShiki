@@ -93,15 +93,26 @@ impl Studio {
             self.status = reason.into();
             return;
         }
+        let replaces_methyl =
+            anchor.is_some_and(|idx| self.structure.methyl_replacement(idx, kind).is_some());
+        // Drawing links start with a formula title. Keep named structures
+        // and saved files independent of the composition badge.
+        let named_by_formula = self.origin.is_some()
+            && self.saved_path.is_none()
+            && self.structure.name == self.structure.formula_unicode();
         self.push_undo();
         let (index, overlap) = self.structure.attach_fragment_at(anchor, world, kind);
+        if named_by_formula {
+            self.structure.name = self.structure.formula_unicode();
+        }
         self.select_atom(index);
-        let verb = if anchor.is_some() {
-            "Attached"
+        self.status = if replaces_methyl {
+            format!("Replaced CH₃ with {}", kind.label())
+        } else if anchor.is_some() {
+            format!("Attached {} fragment", kind.label())
         } else {
-            "Placed"
+            format!("Placed {} fragment", kind.label())
         };
-        self.status = format!("{verb} {} fragment", kind.label());
         if overlap {
             self.status
                 .push_str(" · Atoms overlap. Adjust the geometry or use Undo.");

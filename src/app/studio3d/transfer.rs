@@ -5,7 +5,7 @@ use reshiki::bonds::BondPreset;
 use reshiki::document::Document;
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 use reshiki::science::stereo_changes_strict;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 enum Update {
     Geometry(usize),
@@ -79,6 +79,7 @@ fn write_drawing_bond(doc: &mut Document, a: u64, b: u64, order: u8) {
 
 fn sync_drawing_bonds(
     doc: &mut Document,
+    before: &Document,
     bonds: &[super::structure::Bond3],
     id: impl Fn(usize) -> Option<u64>,
     members: impl Fn(u64) -> bool,
@@ -98,6 +99,53 @@ fn sync_drawing_bonds(
             || !members(b.b)
             || desired.contains(&(b.a.min(b.b), b.a.max(b.b)))
     });
+
+    // add_bond invalidates adjacent annotations as well. The transfer has
+    // already checked the 3D configuration against the drawing. A change
+    // one bond farther out does not change an explicit neighbor ordering.
+    let neighbors = |doc: &Document, id| {
+        doc.bonds
+            .iter()
+            .filter_map(|b| {
+                if b.a == id {
+                    Some((b.b, b.order))
+                } else if b.b == id {
+                    Some((b.a, b.order))
+                } else {
+                    None
+                }
+            })
+            .collect::<HashSet<_>>()
+    };
+    let unchanged = |doc: &Document, id| {
+        members(id)
+            && before.atom(id).zip(doc.atom(id)).is_some_and(|(old, new)| {
+                old.element == new.element
+                    && old.charge == new.charge
+                    && old.explicit_h == new.explicit_h
+                    && neighbors(before, id) == neighbors(doc, id)
+            })
+    };
+    for old in &before.atoms {
+        if old.stereo.is_some()
+            && unchanged(doc, old.id)
+            && let Some(atom) = doc.atom_mut(old.id)
+        {
+            atom.stereo.clone_from(&old.stereo);
+        }
+    }
+    for old in &before.bonds {
+        if (old.stereo_authoritative || old.stereo.is_some())
+            && unchanged(doc, old.a)
+            && unchanged(doc, old.b)
+            && let Some((i, _)) = doc.bond_between(old.a, old.b)
+            && let Some(bond) = doc.bonds.get_mut(i)
+        {
+            bond.stereo_authoritative = old.stereo_authoritative;
+            bond.stereo.clone_from(&old.stereo);
+            bond.stereo_atoms.clone_from(&old.stereo_atoms);
+        }
+    }
 }
 
 /// Closest projected atom centers in Å. Implicit hydrogens have no drawing sites.
@@ -117,6 +165,36 @@ fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
 }
 
 impl App {
+    /// The drawing can recycle a deleted atom ID immediately. Invalidate the
+    /// old link when its sites disappear, even if an identical molecule is
+    /// drawn again before the next transfer.
+    pub(in crate::app) fn detach_deleted_studio_sources(&mut self) {
+        let mut ids = None;
+        for tab in &mut self.tabs.background {
+            let Some(origin) = tab.studio3d.as_mut().and_then(|s| s.origin.as_mut()) else {
+                continue;
+            };
+            if origin.tab == self.tab.id
+                && origin.file_epoch == self.tab.file_epoch
+                && let Some(link) = &mut origin.model
+                && link.index.is_none()
+                && !link.sources.is_empty()
+            {
+                let live = ids.get_or_insert_with(|| {
+                    self.tab
+                        .doc
+                        .atoms
+                        .iter()
+                        .map(|a| a.id)
+                        .collect::<HashSet<_>>()
+                });
+                if link.sources.iter().flatten().any(|id| !live.contains(id)) {
+                    link.sources.clear();
+                }
+            }
+        }
+    }
+
     pub(super) fn studio_drawing_index(&self, origin: &Origin) -> Option<usize> {
         self.strip().position(|tab| {
             tab.id == origin.tab && tab.file_epoch == origin.file_epoch && tab.studio3d.is_none()
@@ -170,8 +248,22 @@ impl App {
             model_frame_order: (0..structure.atoms.len()).collect(),
             original_nuclei: Origin::nuclei(&structure),
             original_bonds: Origin::bonds(&structure),
+            fixed_h: HashMap::new(),
         };
-        let studio = Studio::new(Some(origin), structure, None, rotation, repeat);
+        let mut studio = Studio::new(Some(origin), structure, None, rotation, repeat);
+        // A frame's representative ID is not a pick. Carry over an actual
+        // single-atom selection when opening the molecule from its drawing.
+        if clicked.is_none()
+            && self.selected_model_view().is_none()
+            && let [id] = self.tab.selected.as_slice()
+            && let Some(index) = studio
+                .structure
+                .atoms
+                .iter()
+                .position(|a| a.source == Some(*id))
+        {
+            studio.select_atom(index);
+        }
         self.add_tab();
         self.tab.studio3d = Some(Box::new(studio));
     }
@@ -202,7 +294,7 @@ impl App {
         let render_style = studio.render_style;
         let repeat = studio.repeat;
         let copy_opacity = studio.copy_opacity;
-        let origin = studio.origin.clone();
+        let mut origin = studio.origin.clone();
         let bonds_changed = origin.as_ref().is_some_and(|o| o.original_bonds != bonds);
 
         // Only a standalone Studio can choose an arbitrary open drawing.
@@ -233,6 +325,7 @@ impl App {
                     };
                     *parent = (!*bonded
                         && atom.element == "H"
+                        && !atom.was_drawn_hydrogen
                         && atom.charge == 0
                         && atom.isotope.is_none()
                         && bond.order == 1
@@ -338,12 +431,65 @@ impl App {
                 // Keep the original if the drawing cannot be checked, e.g.
                 // while the user is still completing an atom's valence.
                 copy_reason = Some("Could not verify stereochemistry");
-                if rebuild
-                    && ids
+                if bonds_changed || rebuild {
+                    // The frame can only verify sites it still contains. Detect
+                    // lost stereo references on the original graph, including
+                    // E/Z specified solely by the drawing coordinates.
+                    let kept: HashSet<_> = structure
+                        .bonds
                         .iter()
-                        .any(|id| !structure.atoms.iter().any(|a| a.source == Some(*id)))
-                {
-                    return None;
+                        .filter_map(|b| {
+                            let a = structure.atoms.get(b.a)?.source?;
+                            let other = structure.atoms.get(b.b)?.source?;
+                            Some((a.min(other), a.max(other), b.order))
+                        })
+                        .collect();
+                    let affected: HashSet<_> = doc
+                        .bonds
+                        .iter()
+                        .filter(|b| {
+                            b.order != 0
+                                && members.contains(&b.a)
+                                && members.contains(&b.b)
+                                && !kept.contains(&(b.a.min(b.b), b.a.max(b.b), b.order))
+                        })
+                        .flat_map(|b| [b.a, b.b])
+                        .collect();
+                    if !affected.is_empty() {
+                        if doc.atoms.iter().any(|a| {
+                            affected.contains(&a.id)
+                                && (a.stereo.is_some() || a.stereo_group.is_some())
+                        }) || doc.bonds.iter().any(|b| {
+                            // A directed wedge defines its narrow end. Removing
+                            // a substituent at the wide end leaves the center
+                            // intact, provided the wedge itself is retained.
+                            let directed = b.order == 1
+                                && !b.projection
+                                && b.display != "wavy"
+                                && b.stereo.is_none()
+                                && !b.stereo_authoritative
+                                && b.stereo_atoms.is_empty();
+                            b.specifies_stereo()
+                                && (affected.contains(&b.a)
+                                    || (!directed && affected.contains(&b.b)))
+                        }) {
+                            return None;
+                        }
+                        // A carbonyl or an aromatic double bond alone is no
+                        // reason to insert a duplicate on Studio Undo.
+                        let mut original = reshiki::editing::analysis_document(doc, &ids);
+                        original.models.clear();
+                        let source = reshiki::chemistry::document::prepare(&original).ok()?;
+                        let state = &source.state;
+                        for (bond, meta) in state.graph.bonds.iter().zip(&state.metadata.bonds) {
+                            if meta.stereo != 0
+                                && (affected.contains(source.ids.get(bond.a)?)
+                                    || affected.contains(source.ids.get(bond.b)?))
+                            {
+                                return None;
+                            }
+                        }
+                    }
                 }
                 let mut frame = structure.to_qc_frame(
                     structure.total_charge(),
@@ -374,6 +520,52 @@ impl App {
         });
 
         let before = self.tab.doc.clone();
+        // A typed CH3 keeps its carbon ID when a hydrogen is replaced. Count
+        // only folded H, since drawn hydrogens already have their own bonds.
+        let mut counts = HashMap::<u64, u32>::new();
+        if let Some(update) = &update
+            && structure.cell.is_none()
+            && (bonds_changed || matches!(update, Update::Rebuild { .. }))
+        {
+            let previous = match update {
+                Update::Geometry(i) | Update::Rebuild { index: Some(i), .. } => {
+                    before.models.get(*i)
+                }
+                Update::Rebuild { index: None, .. } => None,
+            };
+            let mut old_counts = HashMap::<u64, u32>::new();
+            if let Some(model) = previous {
+                let sources = model.geometry_sources();
+                for h in &model.hydrogens {
+                    let parent = if model.generated.is_some() {
+                        sources.get(h.parent as usize).copied().flatten()
+                    } else {
+                        Some(h.parent)
+                    };
+                    if let Some(id) = parent {
+                        *old_counts.entry(id).or_default() += 1;
+                    }
+                }
+            }
+            for (site, parent) in structure.atoms.iter().zip(&implicit_parents) {
+                if let Some(id) = site.source {
+                    counts.entry(id).or_default();
+                } else if let Some(id) = parent.and_then(|i| structure.atoms.get(i)?.source) {
+                    *counts.entry(id).or_default() += 1;
+                }
+            }
+            for atom in &mut self.tab.doc.atoms {
+                if (atom.no_implicit || atom.explicit_h > 0)
+                    && let Some(&count) = counts.get(&atom.id)
+                    && atom.explicit_h != count
+                    // Some conformers omit H. Leave untouched sites as drawn.
+                    && (previous.is_none() || old_counts.get(&atom.id).copied().unwrap_or(0) != count)
+                {
+                    atom.explicit_h = count;
+                    atom.label_h = count;
+                }
+            }
+        }
         if let Some(Update::Geometry(model_idx)) = update
             && let Some(mut model) = before.models.get(model_idx).cloned()
         {
@@ -424,7 +616,7 @@ impl App {
                 }
                 structure.record_slab(&mut model);
                 model.rotation = rotation;
-                let linked_charges: std::collections::HashMap<_, _> = structure
+                let linked_charges: HashMap<_, _> = structure
                     .atoms
                     .iter()
                     .filter_map(|atom| Some((atom.source?, i32::from(atom.charge))))
@@ -440,7 +632,7 @@ impl App {
                 // Expanded contacts belong to Studio only. Rewriting an unchanged
                 // graph would add ordinary bonds alongside the drawing anchors.
                 if bonds_changed {
-                    sync_drawing_bonds(&mut self.tab.doc, &direct, drawing_id, |id| {
+                    sync_drawing_bonds(&mut self.tab.doc, &before, &direct, drawing_id, |id| {
                         linked_charges.contains_key(&id)
                     });
                 }
@@ -509,8 +701,12 @@ impl App {
         let center = structure.center_of_mass();
         let mut replace = None;
         let mut existing = HashSet::new();
+        let mut fixed_h = HashMap::new();
         let insert_origin = if let Some(Update::Rebuild { index, ids }) = update {
             replace = index;
+            if let Some(link) = &mut origin {
+                fixed_h = std::mem::take(&mut link.fixed_h);
+            }
             existing.extend(ids.iter().copied());
             // Hydrogens explicitly drawn in 2D remain drawing atoms.
             for (atom, parent) in structure.atoms.iter().zip(&mut implicit_parents) {
@@ -604,10 +800,16 @@ impl App {
             if let Some(a) = self.tab.doc.atom_mut(id) {
                 if a.element != atom.element {
                     // Fixed H counts and radical states belong to the old element.
+                    if a.no_implicit || a.explicit_h > 0 {
+                        fixed_h.insert(id, (a.element.clone(), a.no_implicit));
+                    }
                     a.element.clone_from(&atom.element);
-                    a.explicit_h = 0;
-                    a.label_h = 0;
-                    a.no_implicit = false;
+                    let restored = fixed_h
+                        .get(&id)
+                        .filter(|(element, _)| *element == a.element);
+                    a.no_implicit = restored.is_some_and(|(_, fixed)| *fixed);
+                    a.explicit_h = restored.and_then(|_| counts.get(&id)).copied().unwrap_or(0);
+                    a.label_h = a.explicit_h;
                     a.radical_electrons = 0;
                     a.singlet = false;
                     a.display.set_variable(None);
@@ -630,11 +832,15 @@ impl App {
         if let Some(index) = replace {
             self.tab.doc.models.remove(index);
         }
+        let mut removed = HashSet::new();
         if !existing.is_empty() {
             let kept: HashSet<_> = new_ids.iter().copied().collect();
-            let removed: Vec<_> = existing.difference(&kept).copied().collect();
+            removed.extend(existing.difference(&kept).copied());
             if !removed.is_empty() {
-                self.tab.doc.delete(&removed);
+                self.tab
+                    .doc
+                    .delete(&removed.iter().copied().collect::<Vec<_>>());
+                fixed_h.retain(|id, _| !removed.contains(id));
             }
             // Preserve the user's layout. Rotate each attached fragment's
             // projection onto a free drawing direction at its original anchor.
@@ -674,25 +880,10 @@ impl App {
                 if !fixed.insert(first) {
                     continue;
                 }
-                let to = reshiki::editing::bond_extension_at_length(
-                    &self.tab.doc,
-                    start.position,
-                    parent.source,
-                    bond.order,
-                    before.drawing_style.bond_length_world,
-                );
-                // The next branch must see this direction as occupied.
-                write_drawing_bond(&mut self.tab.doc, a, b, bond.order);
-                let [x, y, _] = projection.rotate_vec(sub3(child.xyz, parent.xyz));
-                let angle = (to.y - start.position.y).atan2(to.x - start.position.x)
-                    - (-y as f32).atan2(x as f32);
-                let (sin, cos) = angle.sin_cos();
+                let mut group = Vec::new();
                 let mut pending = vec![first];
                 while let Some(i) = pending.pop() {
-                    if let Some(atom) = id(i).and_then(|id| self.tab.doc.atom_mut(id)) {
-                        let (dx, dy) = (atom.position.x - from.x, atom.position.y - from.y);
-                        atom.position = to.offset(cos * dx - sin * dy, sin * dx + cos * dy);
-                    }
+                    group.push(i);
                     pending.extend(
                         graph
                             .get(i)
@@ -702,9 +893,98 @@ impl App {
                             .filter(|j| fixed.insert(*j)),
                     );
                 }
+                let adjacent = graph.get(anchor).into_iter().flatten().copied();
+                let other_arm = adjacent.clone().find(|&i| i != first && group.contains(&i));
+                let scaffold = adjacent
+                    .clone()
+                    .filter_map(|i| before.atom(id(i)?))
+                    .collect::<Vec<_>>();
+                // When both ends of a new ring meet the same retained atom,
+                // choosing a free direction for just one bond can point the
+                // other back into the scaffold. Face the ring toward the page
+                // and align its bisector with the original attachment bond.
+                if let ([base], Some(other)) = (
+                    scaffold.as_slice(),
+                    other_arm.and_then(|i| structure.atoms.get(i)),
+                ) {
+                    use super::structure::{add3, cross3, dot3, len3};
+                    let u = sub3(child.xyz, parent.xyz);
+                    let v = sub3(other.xyz, parent.xyz);
+                    let forward = add3(u, v);
+                    let side = cross3(cross3(u, v), forward);
+                    if len3(side) > 1e-5 {
+                        let scale = 2. * f64::from(before.drawing_style.bond_length_world)
+                            / (len3(u) + len3(v));
+                        let angle = (start.position.y - base.position.y)
+                            .atan2(start.position.x - base.position.x);
+                        let (sin, cos) = angle.sin_cos();
+                        for &i in &group {
+                            let (Some(site), Some(atom)) = (
+                                structure.atoms.get(i),
+                                id(i).and_then(|id| self.tab.doc.atom_mut(id)),
+                            ) else {
+                                continue;
+                            };
+                            let delta = sub3(site.xyz, parent.xyz);
+                            let x = (scale * dot3(delta, forward) / len3(forward)) as f32;
+                            let y = (scale * dot3(delta, side) / len3(side)) as f32;
+                            atom.position =
+                                start.position.offset(cos * x - sin * y, sin * x + cos * y);
+                        }
+                        continue;
+                    }
+                }
+                // Place terminal branches together. Picking each direction
+                // separately treats the other arms' temporary projections as
+                // obstacles and can squeeze all three F labels onto one side.
+                let length = before.drawing_style.bond_length_world;
+                let branches: Vec<_> = adjacent
+                    .filter(|&i| id(i).is_some_and(|site| !existing.contains(&site)))
+                    .collect();
+                let to = if let [base] = scaffold.as_slice()
+                    && matches!(branches.len(), 2 | 3)
+                    && branches.iter().all(|&i| {
+                        graph
+                            .get(i)
+                            .into_iter()
+                            .flatten()
+                            .all(|&j| j == anchor || id(j).is_none())
+                    })
+                    && let Some(arm) = branches.iter().position(|&i| i == first)
+                {
+                    let back = (base.position.y - start.position.y)
+                        .atan2(base.position.x - start.position.x);
+                    let angle = back
+                        + std::f32::consts::TAU * (arm + 1) as f32 / (branches.len() + 1) as f32;
+                    start
+                        .position
+                        .offset(length * angle.cos(), length * angle.sin())
+                } else {
+                    reshiki::editing::bond_extension_at_length(
+                        &self.tab.doc,
+                        start.position,
+                        parent.source,
+                        bond.order,
+                        length,
+                    )
+                };
+                // The next branch must see this direction as occupied.
+                write_drawing_bond(&mut self.tab.doc, a, b, bond.order);
+                let [x, y, _] = projection.rotate_vec(sub3(child.xyz, parent.xyz));
+                let angle = (to.y - start.position.y).atan2(to.x - start.position.x)
+                    - (-y as f32).atan2(x as f32);
+                let (sin, cos) = angle.sin_cos();
+                for i in group {
+                    if let Some(atom) = id(i).and_then(|id| self.tab.doc.atom_mut(id)) {
+                        let (dx, dy) = (atom.position.x - from.x, atom.position.y - from.y);
+                        atom.position = to.offset(cos * dx - sin * dy, sin * dx + cos * dy);
+                    }
+                }
             }
         }
-        sync_drawing_bonds(&mut self.tab.doc, &direct, id, |id| existing.contains(&id));
+        sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
+            existing.contains(&id)
+        });
         for bond in direct.iter() {
             let (parent, h) = match (id(bond.a), id(bond.b)) {
                 (Some(_), Some(_)) => continue,
@@ -749,6 +1029,9 @@ impl App {
             model.display = old.display;
             model.size = old.size;
             model.manual_frame = old.manual_frame;
+            model.layout = old.layout;
+            model.drawn = models3d::Drawn::combined(&self.tab.doc, &model, [old])
+                .map(|drawing| drawing.kept(&self.tab.doc, &model));
             model.look = old.look;
             model.labels = old.labels;
             model.background = old.background;
@@ -796,13 +1079,61 @@ impl App {
         let dest_epoch = self.tab.file_epoch;
         let linked_model = LinkedModel::capture(&self.tab.doc, inserted_model_idx);
         if let Some(src_studio) = self.studio3d_for_tab_mut(studio_tab_id) {
-            for (atom, doc_id) in src_studio
-                .structure
-                .atoms
-                .iter_mut()
-                .zip(idx_to_doc_id.iter())
-            {
-                atom.source = *doc_id;
+            // New drawing IDs follow the same atoms through motion and
+            // bond edits, even when a different number of H are folded.
+            let current = &mut src_studio.structure;
+            for stack in [&mut src_studio.undo_stack, &mut src_studio.redo_stack] {
+                let mut same_sites = true;
+                for snapshot in stack.iter_mut().rev() {
+                    let saved = &mut snapshot.structure;
+                    // Retired IDs must never point at a different atom on Redo.
+                    if !removed.is_empty() {
+                        for atom in &mut saved.atoms {
+                            if atom.source.is_some_and(|id| removed.contains(&id)) {
+                                atom.was_drawn_hydrogen = atom.element == "H";
+                                atom.source = None;
+                            }
+                        }
+                    }
+                    if !same_sites {
+                        continue;
+                    }
+                    let same_len = saved.atoms.len() == current.atoms.len();
+                    let tracked = |atom: &super::structure::Atom3| {
+                        same_len
+                            || atom.element != "H"
+                            || atom.source.is_some()
+                            || atom.was_drawn_hydrogen
+                    };
+                    let sent = || {
+                        current
+                            .atoms
+                            .iter()
+                            .zip(&idx_to_doc_id)
+                            .filter(|(a, _)| tracked(a))
+                    };
+                    let mut sent_sites = sent();
+                    same_sites = saved.atoms.iter().filter(|a| tracked(a)).all(|a| {
+                        sent_sites.next().is_some_and(|(b, _)| {
+                            a.source == b.source
+                                && a.element == b.element
+                                && a.isotope == b.isotope
+                                && a.was_drawn_hydrogen == b.was_drawn_hydrogen
+                        })
+                    }) && sent_sites.next().is_none();
+                    if same_sites {
+                        for (a, (_, &id)) in
+                            saved.atoms.iter_mut().filter(|a| tracked(a)).zip(sent())
+                        {
+                            a.source = id;
+                            a.was_drawn_hydrogen = false;
+                        }
+                    }
+                }
+            }
+            for (atom, &id) in current.atoms.iter_mut().zip(&idx_to_doc_id) {
+                atom.source = id;
+                atom.was_drawn_hydrogen = false;
             }
             src_studio.origin = Some(Origin {
                 tab: dest_tab_id,
@@ -811,6 +1142,7 @@ impl App {
                 model_frame_order,
                 original_nuclei: Origin::nuclei(&structure),
                 original_bonds: bonds,
+                fixed_h,
             });
         }
 

@@ -1,4 +1,5 @@
 //! Element and fragment placement, valence and hydrogen completion.
+use super::images::BondedNeighbor;
 use super::{
     Atom3, Bond3, ElementGeometry, ElementPlacement, FragmentKind, ImageBond, Structure, add3,
     clean_element, cross3, dot3, element_info, is_metal_element, len3, lookup_atomic_number,
@@ -61,6 +62,22 @@ impl FragmentKind {
             _ => (f64::from(element_info(element).1) + 0.74).clamp(1.35, 2.2),
         }
     }
+
+    /// Substituents that can take the place of an ordinary methyl group.
+    pub(in super::super) fn replaces_methyl(self) -> bool {
+        self != Self::Methyl && self.category() != super::FragmentCategory::Ligands
+    }
+
+    pub(in super::super) fn target_label(self, idx: usize, symbol: &str, replace: bool) -> String {
+        let number = idx + 1;
+        let group = self.label();
+        if replace {
+            let site = if symbol == "C" { "CH₃" } else { "H" };
+            format!("Replace {site} #{number} with {group}")
+        } else {
+            format!("Attach {group} to {symbol} #{number}")
+        }
+    }
 }
 
 /// Unwrapped geometry shared by the placement preview and the final edit.
@@ -73,7 +90,8 @@ pub(in super::super) struct FragmentPlan {
     pub center: [f64; 3],
     parent_idx: Option<usize>,
     parent_image: [i8; 3],
-    pub replace: Option<usize>,
+    /// Every atom the commit deletes, the replaced site first.
+    pub removed: Vec<usize>,
 }
 
 impl Structure {
@@ -85,6 +103,9 @@ impl Structure {
         let Some(atom) = self.atoms.get(idx) else {
             return Some("Select an atom to attach a fragment");
         };
+        if self.methyl_replacement(idx, kind).is_some() {
+            return None;
+        }
         let mut parent = atom;
         if atom.element == "H" {
             match self.bonded_neighbors(idx).as_slice() {
@@ -324,12 +345,53 @@ impl Structure {
                 (nb.order == 1
                     && h.element == "H"
                     && h.source.is_none()
+                    && !h.was_drawn_hydrogen
                     && h.isotope.is_none()
                     && h.charge == 0
                     && !h.frozen
                     && self.bonded_neighbors(nb.index).len() == 1)
                     .then_some(nb.index)
             })
+    }
+
+    /// The scaffold bond and atoms of an ordinary terminal CH₃ at `idx`, carbon
+    /// first. Labeled, charged or frozen sites and protected hydrogens do not count.
+    fn terminal_methyl(&self, idx: usize) -> Option<(BondedNeighbor, [usize; 4])> {
+        let carbon = self.atoms.get(idx)?;
+        if carbon.element != "C" || carbon.charge != 0 || carbon.isotope.is_some() || carbon.frozen
+        {
+            return None;
+        }
+        let [h1, h2, h3] =
+            <[usize; 3]>::try_from(self.removable_hydrogens(idx).collect::<Vec<_>>()).ok()?;
+        let mut others = self
+            .bonded_neighbors(idx)
+            .into_iter()
+            .filter(|nb| ![h1, h2, h3].contains(&nb.index));
+        let scaffold = others.next()?;
+        let removed = [idx, h1, h2, h3];
+        (scaffold.order == 1
+            && others.next().is_none()
+            && scaffold.index != idx
+            && self.atoms.get(scaffold.index)?.element != "H"
+            && !self
+                .constraints
+                .iter()
+                .any(|c| c.atoms.iter().any(|i| removed.contains(i))))
+        .then_some((scaffold, removed))
+    }
+
+    /// Atoms that `kind` deletes when it replaces the ordinary terminal methyl
+    /// at `idx`: the carbon, then its three hydrogens. `None` means the usual
+    /// hydrogen-replacement and open-valence rules apply to `idx`.
+    pub(in super::super) fn methyl_replacement(
+        &self,
+        idx: usize,
+        kind: FragmentKind,
+    ) -> Option<[usize; 4]> {
+        kind.replaces_methyl()
+            .then(|| self.terminal_methyl(idx))?
+            .map(|(_, atoms)| atoms)
     }
 
     fn stagger_reference(&self, parent: usize, exclude: Option<usize>) -> Option<[f64; 3]> {
@@ -578,22 +640,28 @@ impl Structure {
         kind: FragmentKind,
     ) -> FragmentPlan {
         let mut parent_image = [0; 3];
-        let mut replace = None;
+        let mut removed = Vec::new();
         let (parent_idx, base_pos, dir) = if let Some(idx) = anchor_idx
             && let Some(anchor) = self.atoms.get(idx)
         {
-            if anchor.element == "H"
-                && let [nb] = self.bonded_neighbors(idx).as_slice()
-            {
-                let parent = nb.index;
-                parent_image = nb.image;
-                let parent_pos = add3(anchor.xyz, nb.delta);
-                let unit = scale3(nb.delta, -1. / len3(nb.delta).max(1e-6));
-                replace = Some(idx);
-                (Some(parent), parent_pos, unit)
+            let site = if anchor.element == "H" {
+                <[_; 1]>::try_from(self.bonded_neighbors(idx))
+                    .ok()
+                    .map(|[nb]| (nb, vec![idx]))
             } else {
-                let dir = self.best_open_valence_dir(idx);
-                (Some(idx), anchor.xyz, dir)
+                kind.replaces_methyl()
+                    .then(|| self.terminal_methyl(idx))
+                    .flatten()
+                    .map(|(nb, atoms)| (nb, atoms.to_vec()))
+            };
+            if let Some((nb, atoms)) = site {
+                // The root follows the replaced site's bond in that site's image.
+                parent_image = nb.image;
+                removed = atoms;
+                let unit = scale3(nb.delta, -1. / len3(nb.delta).max(1e-6));
+                (Some(nb.index), add3(anchor.xyz, nb.delta), unit)
+            } else {
+                (Some(idx), anchor.xyz, self.best_open_valence_dir(idx))
             }
         } else {
             (None, [0.; 3], [1.0, 0.0, 0.0])
@@ -1044,7 +1112,7 @@ impl Structure {
             center: to_world([bond_len, 0., 0.]),
             parent_idx,
             parent_image,
-            replace,
+            removed,
         }
     }
 
@@ -1055,11 +1123,16 @@ impl Structure {
         kind: FragmentKind,
     ) -> (usize, bool) {
         let plan = self.fragment_plan(anchor_idx, kind);
-        let mut parent_idx = plan.parent_idx;
-        if let Some(idx) = plan.replace {
-            self.delete_atoms(&[idx]);
-            parent_idx = parent_idx.map(|i| if i > idx { i - 1 } else { i });
-        }
+        // A substituted methyl is the same attachment site in the drawing.
+        // Keep its ID and layout even when the new root is a different element.
+        let source = match plan.removed.as_slice() {
+            [carbon, _, _, _] => self.atoms.get(*carbon).and_then(|a| a.source),
+            _ => None,
+        };
+        self.delete_atoms(&plan.removed);
+        let parent_idx = plan
+            .parent_idx
+            .map(|i| i - plan.removed.iter().filter(|&&r| r < i).count());
         let base_idx = self.atoms.len();
         for (sym, pos) in plan.atoms {
             let xyz = if parent_idx.is_some() {
@@ -1068,6 +1141,9 @@ impl Structure {
                 add3(free_pos, pos)
             };
             self.add_atom(sym, xyz, None);
+        }
+        if let Some(root) = self.atoms.get_mut(base_idx) {
+            root.source = source;
         }
         // Sites are built together in one unwrapped coordinate frame.
         for (a, b, order) in plan.bonds {

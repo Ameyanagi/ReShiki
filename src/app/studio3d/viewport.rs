@@ -1655,7 +1655,7 @@ mod tests {
         ] {
             vp.active_fragment = kind;
             let plan = vp.fragment_preview(&state, Some(h)).unwrap();
-            assert_eq!(plan.replace, Some(h));
+            assert_eq!(plan.removed, [h]);
             assert_eq!(plan.contacts.len(), contacts);
             let _ = vp.fragment_preview(&state, None).unwrap();
             assert!(Arc::ptr_eq(
