@@ -720,6 +720,25 @@ impl App {
                         }
                     }
                 }
+                let mut slot_to_studio = vec![None; model.atoms.len()];
+                for frame in 0..structure.atoms.len() {
+                    let index = frame_order
+                        .and_then(|o| o.get(frame))
+                        .copied()
+                        .unwrap_or(frame);
+                    let slot = model.frame_atom_order.get(frame).copied().unwrap_or(frame);
+                    if let Some(entry) = slot_to_studio.get_mut(slot) {
+                        *entry = Some(index);
+                    }
+                }
+                if let Some(skeletal) = slot_to_studio.into_iter().collect::<Option<Vec<_>>>() {
+                    sync_drawing_seed_metadata(
+                        &mut model,
+                        &structure,
+                        &skeletal,
+                        structure.cell.is_some(),
+                    );
+                }
             }
             if fields_stale {
                 model.panels.clear();
@@ -1033,30 +1052,8 @@ impl App {
             hydrogens,
             models3d::ForceField::Mmff94s,
         );
-        // The alternating seed depths of a drawing are not experimental
-        // coordinates. Retain that distinction when the drawing is reopened.
-        // A resolved site is spatial for copying, but its original Step 0
-        // may still be unassigned. Restore only a complete input, never a
-        // mixture of input coordinates and new substituent positions.
-        if !is_periodic
-            && let Some(input) = model_frame_order
-                .iter()
-                .take(skeletal_count)
-                .map(|&i| structure.atoms.get(i)?.drawing_input)
-                .collect::<Option<Vec<_>>>()
-        {
-            (model.drawing_seeds, model.drawing_seed_positions) = input.into_iter().unzip();
-        } else if structure.atoms.iter().any(|a| a.drawing_seed()) {
-            model.drawing_seeds = model_frame_order
-                .iter()
-                .take(skeletal_count)
-                .map(|&i| {
-                    structure
-                        .atoms
-                        .get(i)
-                        .is_some_and(|site| site.drawing_seed())
-                })
-                .collect();
+        if let Some(skeletal) = model_frame_order.get(..skeletal_count) {
+            sync_drawing_seed_metadata(&mut model, &structure, skeletal, is_periodic);
         }
         model.display = if is_periodic {
             Display::ThreeD
@@ -1253,5 +1250,40 @@ impl App {
             )
         };
         self.error = false;
+    }
+}
+
+fn sync_drawing_seed_metadata(
+    model: &mut Model3d,
+    structure: &Structure,
+    skeletal_indices: &[usize],
+    is_periodic: bool,
+) {
+    // The alternating seed depths of a drawing are not experimental
+    // coordinates. Retain that distinction when the drawing is reopened.
+    // A resolved site is spatial for copying, but its original Step 0
+    // may still be unassigned. Restore only a complete input, never a
+    // mixture of input coordinates and new substituent positions.
+    model.drawing_seeds.clear();
+    model.drawing_seed_positions.clear();
+    if is_periodic {
+        return;
+    }
+    if let Some(input) = skeletal_indices
+        .iter()
+        .map(|&i| structure.atoms.get(i)?.drawing_input)
+        .collect::<Option<Vec<_>>>()
+    {
+        (model.drawing_seeds, model.drawing_seed_positions) = input.into_iter().unzip();
+    } else if structure.atoms.iter().any(|a| a.drawing_seed()) {
+        model.drawing_seeds = skeletal_indices
+            .iter()
+            .map(|&i| {
+                structure
+                    .atoms
+                    .get(i)
+                    .is_some_and(|site| site.drawing_seed())
+            })
+            .collect();
     }
 }

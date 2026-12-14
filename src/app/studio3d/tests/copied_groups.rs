@@ -1151,3 +1151,75 @@ fn studio_clean_resolves_lifted_stereocenter_for_copy_and_preserves_seed_on_undo
         assert!(!studio(&app).structure.atoms[0].drawing_seed());
     }
 }
+
+#[test]
+fn geometry_only_update_after_studio_clean_syncs_drawing_seed_metadata_across_reopen() {
+    use super::super::compute::CleanOutcome;
+    use reshiki::document::Document;
+
+    let (mut app, center) = lifted_haloethane();
+    let studio_tab = app.tab.id;
+    // First SendTo2d creates the linked model with all flat drawing seeds set.
+    act(&mut app, Action::SendTo2d);
+    let drawing_tab = app.tab.id;
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.doc.models[0].drawing_seeds, vec![true; 4]);
+
+    // Switch back to Studio, run Clean to resolve the center, then update the
+    // existing linked model in place (Update::Geometry path).
+    app.select_tab(app.tab_index(studio_tab).unwrap());
+    let resolved = haloethane_conformer(studio(&app).structure.clone(), 1.);
+    assert!(app.tab.studio3d.as_mut().unwrap().apply_clean_result(
+        Ok(CleanOutcome {
+            coords: resolved.positions_angstrom,
+            engine_label: "MMFF94s".into(),
+            delta_e_ev: -0.5,
+            fallback_note: None,
+            internal_constraint_count: 0,
+            held_frozen: 0,
+        }),
+        false,
+    ));
+    act(&mut app, Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing_tab);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert!(
+        !app.tab.doc.models[0].drawing_seeds[0],
+        "Update::Geometry must clear the resolved center's drawing seed"
+    );
+
+    // Reopening from native JSON must preserve the resolved stereocenter for copy.
+    let saved = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let (mut reopened, _) = App::new();
+    reopened.tab.busy = false;
+    reopened.tab.doc = saved;
+    act(&mut reopened, Action::OpenLinkedModel(center));
+    assert!(!studio(&reopened).structure.atoms[0].drawing_seed());
+    copy_side(&mut reopened, 1, 0);
+    assert_marked_ethane_copy(reopened);
+
+    // Undoing Clean and updating the linked model in place restores the flat seed.
+    app.select_tab(app.tab_index(studio_tab).unwrap());
+    act(&mut app, Action::Undo);
+    act(&mut app, Action::SendTo2d);
+    assert_eq!(app.tab.id, drawing_tab);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.doc.models[0].drawing_seeds, vec![true; 4]);
+    let saved_undo = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let (mut reopened_undo, _) = App::new();
+    reopened_undo.tab.busy = false;
+    reopened_undo.tab.doc = saved_undo;
+    act(&mut reopened_undo, Action::OpenLinkedModel(center));
+    assert!(studio(&reopened_undo).structure.atoms[0].drawing_seed());
+    copy_side(&mut reopened_undo, 1, 0);
+    replace_terminal_methyl(&mut reopened_undo, 2);
+    assert!(
+        reopened_undo
+            .tab
+            .doc
+            .bonds
+            .iter()
+            .all(|bond| !bond.specifies_stereo()),
+        "Undoing Clean and updating via Update::Geometry must not invent a wedge"
+    );
+}
