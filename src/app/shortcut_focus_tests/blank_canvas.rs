@@ -615,3 +615,70 @@ async fn edit_key_before_undo_in_one_batch_keeps_keypress_order() {
     assert_eq!(app.tab.doc.atom(atom).unwrap().element, "C");
     assert!(app.tab.history.can_undo() && app.tab.history.can_redo());
 }
+
+#[tokio::test]
+#[ignore = "Opt-in real App widget tree Select All then Delete ordering check"]
+async fn select_all_before_delete_in_one_batch_deletes_everything() {
+    use iced_runtime::user_interface::{Cache, UserInterface};
+
+    let mut ui = Ui::new().await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.inspector_open = false;
+
+    let a = app
+        .tab
+        .doc
+        .add_atom("C", reshiki::document::Point::new(0., 0.));
+    let _b = app
+        .tab
+        .doc
+        .add_atom("N", reshiki::document::Point::new(40., 0.));
+    app.set_selection(vec![a]);
+
+    let select_all = press(
+        Key::Character("a".into()),
+        Code::KeyA,
+        Modifiers::COMMAND,
+        None,
+    );
+    let delete = press(
+        Key::Named(Named::Delete),
+        Code::Delete,
+        Modifiers::empty(),
+        None,
+    );
+
+    let mut retained = UserInterface::build(
+        app.view(),
+        ui.viewport.size(),
+        Cache::new(),
+        &mut ui.renderer,
+    );
+    let mut messages = Vec::new();
+    let (_, statuses) = retained.update(
+        &[select_all, delete],
+        mouse::Cursor::Unavailable,
+        &mut ui.renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    drop(retained);
+    assert_eq!(statuses, [iced::event::Status::Captured; 2]);
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [
+                Message::SelectAll,
+                Message::Shortcut(shortcuts::Action::DeleteKey)
+            ]
+        ),
+        "{messages:?}"
+    );
+    apply(&mut app, messages);
+    assert!(
+        app.tab.doc.atoms.is_empty(),
+        "Select All before Delete must delete every atom: {:?}",
+        app.tab.doc.atoms
+    );
+}
