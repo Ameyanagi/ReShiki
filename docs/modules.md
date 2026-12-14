@@ -247,6 +247,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
+- `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.
 - `src/app/tables.rs`: Native table creation and explicit cell editing.
 - `src/app/tabs.rs`: Document tabs
