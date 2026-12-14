@@ -502,6 +502,18 @@ impl App {
         Some((atoms, index))
     }
 
+    /// Drawing mode keeps controls for a linked model or a build already in progress.
+    pub(super) fn structure_controls(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        if !self.drawing_focus() {
+            return self.selected_model();
+        }
+        if self.tab.doc.models.is_empty() && self.model_generation().is_none() {
+            return None;
+        }
+        self.selected_model()
+            .filter(|(atoms, index)| index.is_some() || self.pending(atoms).is_some())
+    }
+
     /// An existing model only. Unmodeled molecules still use `selected_model`
     /// for the Structure section's generation controls.
     pub(super) fn selected_existing_model(&self) -> Option<&models3d::Model3d> {
@@ -522,10 +534,11 @@ impl App {
 
     /// A button of the Structure section: 2D follows the model's 2D layout.
     pub(super) fn show_as(&self, display: Display) -> Action {
-        let model = self
-            .selected_model()
-            .and_then(|(_, index)| self.tab.doc.models.get(index?));
-        if display == Display::TwoD && model.is_some_and(|m| m.layout == Layout::View) {
+        if display == Display::TwoD
+            && self
+                .selected_existing_model()
+                .is_some_and(|m| m.layout == Layout::View)
+        {
             Action::Flatten
         } else {
             Action::Show(display)
@@ -1284,7 +1297,7 @@ impl App {
 
     /// Show as 2D / 3D / Both for one selected molecule.
     pub(super) fn structure_section(&self) -> Option<Element<'_, Message>> {
-        let (atoms, index) = self.selected_model()?;
+        let (atoms, index) = self.structure_controls()?;
         let current = index
             .and_then(|i| self.tab.doc.models.get(i))
             .map_or(Display::TwoD, |m| m.display);

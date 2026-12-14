@@ -17,6 +17,8 @@ use reshiki::document::Document;
 use reshiki::export::Background as Paper;
 use reshiki::style::units::Unit;
 
+#[cfg(not(target_arch = "wasm32"))]
+const COMPUTE_GROUP: &str = "ML potentials · Compute";
 const SEARCH: &str = "settings-search";
 const COLOR: &str = "settings-color";
 const PANE: &str = "settings-pane";
@@ -93,6 +95,7 @@ pub enum Action {
     Query(String),
     ClearQuery,
     NewCanvas(CanvasTheme),
+    DrawingFocus(bool),
     DrawingUnit(Unit),
     EnergyUnit(EnergyUnit),
     CopyBackground(Background),
@@ -275,6 +278,7 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.canvas_theme = d.canvas_theme;
         }
         Section::Drawing => {
+            a.drawing_focus = d.drawing_focus;
             a.smart_guides = d.smart_guides;
             a.arrange_controls = d.arrange_controls;
             a.drawing_style_unit = d.drawing_style_unit;
@@ -378,10 +382,11 @@ impl App {
                 self.commands.open = false;
                 self.palette = None;
                 self.context_menu = None;
-                return Task::batch([
-                    iced::widget::operation::focus(SEARCH),
-                    self.mlip_probe_hardware_if_needed(),
-                ]);
+                let focus = iced::widget::operation::focus(SEARCH);
+                if settings.section == Section::Calculations {
+                    return Task::batch([focus, self.mlip_probe_hardware_if_needed()]);
+                }
+                return focus;
             }
             Action::Close => {
                 settings.open = false;
@@ -402,7 +407,27 @@ impl App {
                 return snap;
             }
             Action::Mlip(action) => return self.mlip_settings_action(action),
-            Action::Query(query) => settings.query = query,
+            Action::Query(query) => {
+                settings.query = query;
+                #[cfg(not(target_arch = "wasm32"))]
+                if settings.mlip.hardware.is_none() && !settings.mlip.probing_hardware {
+                    let words: Vec<_> = settings
+                        .query
+                        .split_whitespace()
+                        .map(str::to_lowercase)
+                        .collect();
+                    if !words.is_empty()
+                        && found(
+                            &words,
+                            Section::Calculations,
+                            Some(COMPUTE_GROUP),
+                            &self.compute_device_setting(),
+                        )
+                    {
+                        return self.mlip_probe_hardware_if_needed();
+                    }
+                }
+            }
             Action::ClearQuery => {
                 settings.query.clear();
                 return Task::batch([
@@ -416,6 +441,11 @@ impl App {
             Action::NewCanvas(theme) => {
                 self.appearance.canvas_theme = theme;
                 self.save_preference(Section::Appearance, "canvas");
+            }
+            Action::DrawingFocus(enabled) => {
+                self.appearance.drawing_focus = enabled;
+                self.sync_drawing_focus();
+                self.save_preference(Section::Drawing, "2D drawing mode");
             }
             Action::DrawingUnit(unit) => {
                 self.appearance.drawing_style_unit = unit;
@@ -702,7 +732,11 @@ impl App {
         let mut pane = column![].spacing(18);
         let mut found_any = false;
         for section in sections {
-            let groups = self.settings_groups(section);
+            let groups = if words.is_empty() && section != state.section {
+                Vec::new()
+            } else {
+                self.settings_groups(section)
+            };
             let matches = groups
                 .iter()
                 .map(|(title, items)| {
@@ -813,6 +847,21 @@ impl App {
         modal(base, page.into(), 880., 640., Placement::Center, close)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn compute_device_setting(&self) -> Item<'_> {
+        use crate::appearance::MlipDevicePref;
+        Item::choice(
+            "Compute device",
+            self.mlip_hardware_detail(),
+            choices(
+                "settings-mlip-device",
+                &MlipDevicePref::ALL.map(|dev| (dev, dev.label().to_owned())),
+                self.appearance.mlip.device,
+                |dev| Message::Settings(Action::Mlip(super::mlip::Action::Device(dev))),
+            ),
+        )
+    }
+
     /// The section's groups: an optional title and its rows.
     fn settings_groups(&self, section: Section) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
         use super::{object_toolbar, stereo, view_settings::Action as View};
@@ -846,6 +895,13 @@ impl App {
             Section::Drawing => vec![(
                 None,
                 vec![
+                    Item::check(
+                        "settings-drawing-focus",
+                        "2D drawing mode",
+                        "Hide 3D and prediction tools while drawing. Existing models and Studio tabs stay available. Click 2D in the toolbar to show all tools.",
+                        a.drawing_focus,
+                        Message::Settings(Action::DrawingFocus(!a.drawing_focus)),
+                    ),
                     Item::check(
                         "settings-smart-guides",
                         "Smart guides",
@@ -902,7 +958,7 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     use super::mlip::Action as MlipAction;
-                    use crate::appearance::{MlipDevicePref, MlipElectronicMethod};
+                    use crate::appearance::MlipElectronicMethod;
                     let mlip_msg = |act| Message::Settings(Action::Mlip(act));
                     groups.push((
                         Some("ML potentials · Models"),
@@ -913,19 +969,9 @@ impl App {
                         )],
                     ));
                     groups.push((
-                        Some("ML potentials · Compute"),
+                        Some(COMPUTE_GROUP),
                         vec![
-                            Item::choice(
-                                "Compute device",
-                                self.mlip_hardware_detail(),
-                                choices(
-                                    "settings-mlip-device",
-                                    &MlipDevicePref::ALL
-                                        .map(|dev| (dev, dev.label().to_owned())),
-                                    a.mlip.device,
-                                    |dev| mlip_msg(MlipAction::Device(dev)),
-                                ),
-                            ),
+                            self.compute_device_setting(),
                             Item::check(
                                 "settings-mlip-low-memory",
                                 "Low-memory gradients",

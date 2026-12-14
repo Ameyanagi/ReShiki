@@ -3437,3 +3437,72 @@ fn tlc_plate_tool_is_discoverable_without_mutating_the_document() {
     assert_eq!(app.tab.doc, before);
     assert_eq!(app.tab.history.frames(), 0);
 }
+
+#[test]
+fn drawing_mode_only_offers_model_commands_for_the_linked_selection() {
+    let mut app = app();
+    let (doc, modeled, plain) = crate::canvas::tilt::shown(reshiki::models3d::Display::Both);
+    app.tab.doc = doc;
+    app.appearance.drawing_focus = true;
+    for (ids, visible) in [(plain.to_vec(), false), (modeled.to_vec(), true)] {
+        app.set_selection(ids);
+        open(&mut app);
+        for name in ["Show as 3D model", "Show as 2D and 3D"] {
+            assert_eq!(
+                app.commands.catalog().iter().any(|c| c.name == name),
+                visible,
+                "{name}"
+            );
+        }
+        let _ = app.update(Message::Commands(Action::Close));
+    }
+}
+
+#[test]
+fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
+    let mut app = app();
+    app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+    app.set_selection(app.tab.doc.all_ids());
+    let before = app.tab.doc.clone();
+    run(&mut app, "Use 2D drawing mode");
+    assert!(app.drawing_focus());
+    assert!(
+        app.context_commands()
+            .iter()
+            .all(|c| !c.label.contains("3D"))
+    );
+    open(&mut app);
+    let listed = |name: &str| app.commands.catalog().iter().any(|c| c.name == name);
+    for name in [
+        "Show all tools",
+        "Molecular formula and properties",
+        "Clean up",
+        "Export panel",
+    ] {
+        assert!(listed(name), "{name}");
+    }
+    for name in [
+        "Show as 3D model",
+        "Tilt tool",
+        "Predict NMR",
+        "3D optimize…",
+    ] {
+        assert!(!listed(name), "{name}");
+    }
+    let _ = app.update(Message::Commands(Action::Close));
+    let key = Key::Character("d".into());
+    let shortcut =
+        shortcuts::key_message(&key, &key, Modifiers::COMMAND | Modifiers::SHIFT).unwrap();
+    let _ = app.update(shortcut);
+    assert!(app.tab.optimization.is_none());
+    assert!(app.status.contains("2D"), "{}", app.status);
+    run(&mut app, "Show all tools");
+    assert!(!app.drawing_focus());
+    assert!(
+        app.context_commands()
+            .iter()
+            .any(|c| c.label.contains("3D"))
+    );
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+}

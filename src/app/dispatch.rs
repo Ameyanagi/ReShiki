@@ -24,6 +24,20 @@ impl App {
     }
 
     pub(super) fn dispatch_message(&mut self, message: Message) -> Option<Task<Message>> {
+        if self.drawing_focus()
+            && (matches!(
+                message,
+                Message::Optimization(super::optimization::Action::Begin)
+            ) || (matches!(
+                message,
+                Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::Rerun))
+            ) && !self.xtb_has_work_or_results()))
+        {
+            self.status =
+                "Click 2D in the toolbar to show all tools before running a calculation".into();
+            self.error = false;
+            return Some(Task::none());
+        }
         match message {
             // Routed by the gates or update_front before dispatch.
             // Autosaved: handled before editor/modal guards.
@@ -126,7 +140,15 @@ impl App {
             Message::ToggleInspector => return Some(self.toggle_inspector()),
             Message::Inspector(tab) => {
                 if tab == InspectorTab::Predict && self.xtb.page == super::xtb::Page::Nmr {
-                    return Some(self.nmr_action(super::nmr::Action::Dock));
+                    if self.drawing_focus()
+                        && self.xtb_has_work_or_results()
+                        && !self.nmr_has_report()
+                        && !self.tab.nmr.is_pending()
+                    {
+                        self.xtb.page = super::xtb::Page::Xtb;
+                    } else {
+                        return Some(self.nmr_action(super::nmr::Action::Dock));
+                    }
                 }
                 if let Some(task) = self.show_inspector_tab(tab) {
                     return Some(task);

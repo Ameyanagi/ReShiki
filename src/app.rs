@@ -675,6 +675,31 @@ fn window_size_event(event: &iced::window::Event) -> Option<Message> {
 }
 
 impl App {
+    fn drawing_focus(&self) -> bool {
+        self.appearance.drawing_focus && !self.active_is_studio3d()
+    }
+
+    fn show_predict_tab(&self) -> bool {
+        !self.drawing_focus()
+            || self.tab.nmr.is_pending()
+            || self.nmr_has_report()
+            || self.xtb_has_work_or_results()
+    }
+
+    fn sync_drawing_focus(&mut self) {
+        if !self.drawing_focus() {
+            return;
+        }
+        if self.tool == Tool::Tilt && self.structure_controls().is_none() {
+            self.select_tool(Tool::Select);
+        }
+        if self.inspector_tab == InspectorTab::Predict && !self.show_predict_tab() {
+            let open = self.inspector_open;
+            let _ = self.show_inspector_tab(InspectorTab::Properties);
+            self.inspector_open = open;
+        }
+    }
+
     /// Starts a file epoch, dropping per-file work so late results are ignored and new work can start.
     pub(super) fn begin_file_epoch(&mut self) {
         if self.tabs.temporary_depth == 0 {

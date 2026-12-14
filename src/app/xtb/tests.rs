@@ -1181,6 +1181,33 @@ pub(super) fn halocarbon() -> (App, u64, Vec<[f64; 3]>) {
 }
 
 #[test]
+fn drawing_focus_keeps_stereo_review_and_saved_results_reachable() {
+    use crate::app::{InspectorTab, settings_page};
+    let (mut app, _, start) = halocarbon();
+    let mirrored: Vec<[f64; 3]> = start.iter().map(|&[x, y, z]| [-x, y, z]).collect();
+    event(&mut app, optimized(&start, &mirrored));
+    assert!(matches!(app.tab.xtb.outcome, Some(Outcome::Review(_))));
+    assert!(!app.xtb_running() && app.tab.doc.science.results.is_empty());
+    app.inspector_tab = InspectorTab::Predict;
+    let _ = app.update(Message::Settings(settings_page::Action::DrawingFocus(true)));
+    assert!(app.show_predict_tab());
+    assert_eq!(app.inspector_tab, InspectorTab::Predict);
+    send(&mut app, Action::ApplyAnyway);
+    assert_eq!(app.tab.doc.science.results.len(), 1);
+
+    let mut saved = reopen_result(&app.tab.doc.file_json().unwrap());
+    saved.appearance.drawing_focus = true;
+    saved.xtb.page = Page::Nmr;
+    assert!(saved.show_predict_tab());
+    let _ = saved.update(Message::Inspector(InspectorTab::Predict));
+    assert!(saved.xtb.page == Page::Xtb);
+    assert!(!saved.tab.nmr.is_pending());
+    saved.add_tab();
+    assert!(!saved.show_predict_tab());
+    assert_eq!(saved.inspector_tab, InspectorTab::Properties);
+}
+
+#[test]
 fn a_stereo_change_waits_for_apply_anyway_or_discard() {
     let (mut app, _, start) = halocarbon();
     let mirrored: Vec<[f64; 3]> = start.iter().map(|&[x, y, z]| [-x, y, z]).collect();

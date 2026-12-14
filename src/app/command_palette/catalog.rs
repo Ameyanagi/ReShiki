@@ -445,6 +445,20 @@ pub(crate) fn build(app: &App) -> Vec<Command> {
     }));
     list.extend(view(app));
     list.extend(tools());
+    if app.drawing_focus() {
+        let structure = app.structure_controls().is_some();
+        list.retain(|command| match &command.run {
+            Run::Send(messages) => !messages.iter().any(|message| match message {
+                Message::Optimization(_) | Message::Xtb(_) | Message::OpenScanExample(_) => true,
+                Message::Nmr(nmr::Action::Open) => true,
+                Message::Inspector(InspectorTab::Predict) => !app.show_predict_tab(),
+                Message::Models3d(_) => !structure,
+                Message::Tool(Tool::Tilt) => app.tab.doc.models.is_empty(),
+                _ => false,
+            }),
+            _ => true,
+        });
+    }
     if cfg!(target_arch = "wasm32") {
         list.retain(|command| match &command.run {
             Run::Send(messages) => !messages.iter().any(browser_unavailable),
@@ -2137,6 +2151,19 @@ fn view(app: &App) -> Vec<Command> {
     use super::super::atom_labels::{Action as Labels, Scope};
     use Category::View;
     let mut list = vec![
+        send(
+            if app.appearance.drawing_focus {
+                "Show all tools"
+            } else {
+                "Use 2D drawing mode"
+            },
+            View,
+            "Switch between 2D drawing mode and the full workspace",
+            "focus light simple drawing 3d studio predict",
+            Message::Settings(super::super::settings_page::Action::DrawingFocus(
+                !app.appearance.drawing_focus,
+            )),
+        ),
         send(
             "Toggle IUPAC style notes",
             View,
