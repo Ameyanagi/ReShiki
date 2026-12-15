@@ -522,56 +522,7 @@ impl App {
                     }
                 },
             )
-            .key_binding(|key| {
-                if !matches!(key.status, text_editor::Status::Focused { .. }) {
-                    return text_editor::Binding::from_key_press(key);
-                }
-                use iced::keyboard::{Key, key::Named};
-                let custom = match &key.key {
-                    Key::Named(Named::Escape) => Some(Message::InlineText(Action::Finish(false))),
-                    Key::Named(Named::Enter) if key.modifiers.command() => {
-                        Some(Message::InlineText(Action::Finish(true)))
-                    }
-                    _ if script_key(&key.key, key.modifiers).is_some() => {
-                        script_key(&key.key, key.modifiers)
-                            .map(|script| Message::TextStyle(StyleChange::Script(script)))
-                    }
-                    Key::Character(c) if key.modifiers.command() => {
-                        match c.to_ascii_lowercase().as_str() {
-                            "l" if key.modifiers.shift() => {
-                                Some(Message::TextAlign(reshiki::typography::TextAlign::Left))
-                            }
-                            "c" if key.modifiers.shift() => {
-                                Some(Message::TextAlign(reshiki::typography::TextAlign::Center))
-                            }
-                            "r" if key.modifiers.shift() => {
-                                Some(Message::TextAlign(reshiki::typography::TextAlign::Right))
-                            }
-                            "j" if key.modifiers.shift() => Some(Message::TextAlign(
-                                reshiki::typography::TextAlign::Justified,
-                            )),
-                            "f" => Some(Message::TextStyle(StyleChange::Formula(
-                                !self.current_text_style().formula,
-                            ))),
-                            "z" => Some(Message::InlineText(Action::Undo(key.modifiers.shift()))),
-                            "b" => Some(Message::TextStyle(StyleChange::Bold(
-                                !self.current_text_style().bold,
-                            ))),
-                            "i" => Some(Message::TextStyle(StyleChange::Italic(
-                                !self.current_text_style().italic,
-                            ))),
-                            "u" => Some(Message::TextStyle(StyleChange::Underline(
-                                !self.current_text_style().underline,
-                            ))),
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                };
-                custom
-                    .map(text_editor::Binding::Custom)
-                    .or_else(|| text_editor::Binding::from_key_press(key))
-            })
+            .key_binding(|key| self.inline_key_binding(key))
             .style(move |_, _| text_editor::Style {
                 background: crate::appearance::color(
                     self.tab.doc.canvas_theme.is_dark(),
@@ -692,6 +643,62 @@ impl App {
         ]
         .into()
     }
+
+    pub(super) fn inline_key_binding(
+        &self,
+        key: text_editor::KeyPress,
+    ) -> Option<text_editor::Binding<Message>> {
+        if !matches!(key.status, text_editor::Status::Focused { .. }) {
+            return text_editor::Binding::from_key_press(key);
+        }
+        use iced::keyboard::{Key, key::Named};
+        let custom = if let Some(script) = script_key(&key) {
+            Some(Message::TextStyle(StyleChange::Script(
+                self.toggled_caption_script(script),
+            )))
+        } else {
+            match &key.key {
+                Key::Named(Named::Escape) => Some(Message::InlineText(Action::Finish(false))),
+                Key::Named(Named::Enter) if key.modifiers.command() => {
+                    Some(Message::InlineText(Action::Finish(true)))
+                }
+                Key::Character(c) if key.modifiers.command() && !key.modifiers.alt() => {
+                    match c.to_ascii_lowercase().as_str() {
+                        "l" if key.modifiers.shift() => {
+                            Some(Message::TextAlign(reshiki::typography::TextAlign::Left))
+                        }
+                        "c" if key.modifiers.shift() => {
+                            Some(Message::TextAlign(reshiki::typography::TextAlign::Center))
+                        }
+                        "r" if key.modifiers.shift() => {
+                            Some(Message::TextAlign(reshiki::typography::TextAlign::Right))
+                        }
+                        "j" if key.modifiers.shift() => Some(Message::TextAlign(
+                            reshiki::typography::TextAlign::Justified,
+                        )),
+                        "f" => Some(Message::TextStyle(StyleChange::Formula(
+                            !self.current_text_style().formula,
+                        ))),
+                        "z" => Some(Message::InlineText(Action::Undo(key.modifiers.shift()))),
+                        "b" => Some(Message::TextStyle(StyleChange::Bold(
+                            !self.current_text_style().bold,
+                        ))),
+                        "i" => Some(Message::TextStyle(StyleChange::Italic(
+                            !self.current_text_style().italic,
+                        ))),
+                        "u" => Some(Message::TextStyle(StyleChange::Underline(
+                            !self.current_text_style().underline,
+                        ))),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        };
+        custom
+            .map(text_editor::Binding::Custom)
+            .or_else(|| text_editor::Binding::from_key_press(key))
+    }
 }
 
 pub(super) struct CaptionHighlighter {
@@ -699,20 +706,36 @@ pub(super) struct CaptionHighlighter {
     line: usize,
 }
 
-/// Script shortcuts shared by the caption and atom-label editors. The original
-/// key covers both the shifted plus and unshifted equals forms.
-pub(super) fn script_key(
-    key: &iced::keyboard::Key,
-    modifiers: iced::keyboard::Modifiers,
-) -> Option<Script> {
-    if !modifiers.command() {
+/// Script shortcuts shared by the caption and atom-label editors.
+/// Checks the modifier-resolved key first so shifted layouts such as JIS
+/// (`Shift+-` -> `=`, `Shift+;` -> `+`) and German (`Shift+0` -> `=`) resolve
+/// to superscript rather than falling through or matching `-`.
+pub(super) fn script_key(key: &text_editor::KeyPress) -> Option<Script> {
+    if !key.modifiers.command() || key.modifiers.alt() {
         return None;
     }
-    match key.as_ref() {
-        iced::keyboard::Key::Character("-") => Some(Script::Subscript),
-        iced::keyboard::Key::Character("+" | "=") => Some(Script::Superscript),
-        _ => None,
+    use iced::keyboard::{
+        Key,
+        key::{Code, Physical},
+    };
+    match key.modified_key.as_ref() {
+        Key::Character("+" | "=") => return Some(Script::Superscript),
+        Key::Character("-") => return Some(Script::Subscript),
+        _ => {}
     }
+    match key.physical_key {
+        Physical::Code(Code::NumpadAdd) => return Some(Script::Superscript),
+        Physical::Code(Code::NumpadSubtract) => return Some(Script::Subscript),
+        _ => {}
+    }
+    if !key.modifiers.shift() {
+        match key.key.as_ref() {
+            Key::Character("+" | "=") => return Some(Script::Superscript),
+            Key::Character("-") => return Some(Script::Subscript),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn editor_offset(text: &str, position: text_editor::Position) -> usize {

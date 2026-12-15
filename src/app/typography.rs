@@ -113,12 +113,40 @@ impl App {
     pub(super) fn text_range(&self) -> Option<Range<usize>> {
         super::inline_text::editor_range(&self.tab.caption_editor, &self.tab.caption)
     }
+    pub(super) fn caption_script_active(&self, script: Script) -> bool {
+        if self.tab.caption.is_empty() {
+            return self.tab.caption_format.style.script == script;
+        }
+        let range = self.text_range().unwrap_or(0..self.tab.caption.len());
+        !range.is_empty()
+            && self
+                .tab
+                .caption
+                .char_indices()
+                .filter(|(offset, _)| range.contains(offset))
+                .all(|(offset, _)| self.tab.caption_format.at(offset).script == script)
+    }
+
+    pub(super) fn toggled_caption_script(&self, script: Script) -> Script {
+        if script != Script::Normal && self.caption_script_active(script) {
+            Script::Normal
+        } else {
+            script
+        }
+    }
+
     /// The script the Style bar shows as active. Selected text labels report
     /// a script that covers the whole label; element atoms take their scripts
     /// from the chemistry and do not count.
     pub(super) fn toolbar_script(&self) -> Script {
         if self.tab.inline_text.is_some() || self.tab.caption_target.is_some() {
-            return self.current_text_style().script;
+            if self.caption_script_active(Script::Subscript) {
+                return Script::Subscript;
+            }
+            if self.caption_script_active(Script::Superscript) {
+                return Script::Superscript;
+            }
+            return Script::Normal;
         }
         let mut scripts = self
             .tab
@@ -1062,32 +1090,7 @@ impl App {
                 .height(116)
                 .size(14)
                 .padding(10)
-                .key_binding(|key| {
-                    if matches!(key.status, text_editor::Status::Focused { .. })
-                        && key.modifiers.command()
-                        && let iced::keyboard::Key::Character(c) = &key.key
-                    {
-                        let style = self.current_text_style();
-                        let message = match c.as_str() {
-                            "z" => Some(if key.modifiers.shift() {
-                                Message::Redo
-                            } else {
-                                Message::Undo
-                            }),
-                            "b" => Some(Message::TextStyle(StyleChange::Bold(!style.bold))),
-                            "i" => Some(Message::TextStyle(StyleChange::Italic(!style.italic))),
-                            "u" => {
-                                Some(Message::TextStyle(StyleChange::Underline(!style.underline)))
-                            }
-                            _ => None,
-                        };
-                        message
-                            .map(text_editor::Binding::Custom)
-                            .or_else(|| text_editor::Binding::from_key_press(key))
-                    } else {
-                        text_editor::Binding::from_key_press(key)
-                    }
-                }),
+                .key_binding(|key| self.panel_key_binding(key)),
             text("Select part of the text to format it with the Style toolbar.")
                 .size(11)
                 .style(muted_text),
@@ -1096,6 +1099,41 @@ impl App {
         ]
         .spacing(9)
         .into()
+    }
+
+    pub(super) fn panel_key_binding(
+        &self,
+        key: text_editor::KeyPress,
+    ) -> Option<text_editor::Binding<Message>> {
+        if !matches!(key.status, text_editor::Status::Focused { .. }) {
+            return text_editor::Binding::from_key_press(key);
+        }
+        let message = if let Some(script) = super::inline_text::script_key(&key) {
+            Some(Message::TextStyle(StyleChange::Script(
+                self.toggled_caption_script(script),
+            )))
+        } else if key.modifiers.command()
+            && !key.modifiers.alt()
+            && let iced::keyboard::Key::Character(c) = &key.key
+        {
+            let style = self.current_text_style();
+            match c.to_ascii_lowercase().as_str() {
+                "z" => Some(if key.modifiers.shift() {
+                    Message::Redo
+                } else {
+                    Message::Undo
+                }),
+                "b" => Some(Message::TextStyle(StyleChange::Bold(!style.bold))),
+                "i" => Some(Message::TextStyle(StyleChange::Italic(!style.italic))),
+                "u" => Some(Message::TextStyle(StyleChange::Underline(!style.underline))),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        message
+            .map(text_editor::Binding::Custom)
+            .or_else(|| text_editor::Binding::from_key_press(key))
     }
 
     fn caption_spacing_control(&self) -> Row<'_, Message> {
