@@ -1,7 +1,7 @@
 //! The native model image and Studio overlays share one screen projection.
 use super::{
-    Camera3d, DragMode, LabelMode, Lattice, ProjectedAtom, Projection, RenderStyle, Structure,
-    Tool, Viewport, ViewportState, add3, len3, scale3, sub3,
+    Camera3d, DragMode, ElementPlacement, LabelMode, Lattice, ProjectedAtom, Projection,
+    RenderStyle, Structure, Tool, Viewport, ViewportState, add3, len3, scale3, sub3,
 };
 use iced::widget::canvas::{
     self, Fill, Frame, Geometry, LineCap, LineDash, LineJoin, Path, Stroke, Text, fill,
@@ -42,7 +42,6 @@ impl Viewport<'_> {
             matches!(state.drag, Some(DragMode::Orbit | DragMode::MoveAtom(_))) && state.moved;
         if let Some(projection) = self.projection(state, bounds, turning) {
             let scene = &projection.scene;
-            let show_h = self.effective_show_hydrogens();
             if !self.polyhedra.is_empty() {
                 draw_polyhedra(&mut frame, self, &projection);
             }
@@ -50,11 +49,6 @@ impl Viewport<'_> {
             // Live translucent Miller (hkl) cleavage plane preview over the bulk unit cell.
             if let Some(hkl) = self.miller_preview {
                 draw_miller_plane_preview(&mut frame, self, &projection, hkl, accent, dark);
-            }
-
-            // Subtle double/triple bond-order indicators so Bond-tool `1 → 2 → 3` edits are visible.
-            if self.render_style != RenderStyle::SpaceFilling {
-                draw_multiple_bond_accents(&mut frame, self, &projection, show_h, dark);
             }
 
             draw_steric_clashes(&mut frame, self, &projection);
@@ -276,7 +270,7 @@ impl Viewport<'_> {
                     dark,
                 );
             }
-        } else if self.tool == Tool::Fragment
+        } else if matches!(self.tool, Tool::Fragment | Tool::Atom)
             && !self.suppress_placement_ghost
             && state.drag.is_none()
             && let Some(cur) = state.cursor_pos
@@ -487,97 +481,6 @@ impl Viewport<'_> {
                 align_y: iced::alignment::Vertical::Center,
                 ..Text::default()
             });
-        }
-    }
-}
-
-fn draw_multiple_bond_accents(
-    frame: &mut Frame,
-    vp: &Viewport<'_>,
-    projection: &Projection,
-    show_h: bool,
-    dark: bool,
-) {
-    // Cohesive shaded parallel π-bond cylinders matching native `models3d` stick shading
-    // (dark metallic outer casing + neutral cylindrical body + upper-left specular highlight).
-    let tube_w =
-        (0.142 * projection.scene.units_per_angstrom * projection.px_per_unit).clamp(3.0, 5.2);
-    let base_off =
-        (0.145 * projection.scene.units_per_angstrom * projection.px_per_unit).clamp(4.6, 8.2);
-    let outer_stroke = Stroke::default()
-        .with_color(if dark {
-            Color::from_rgba8(148, 163, 184, 0.86)
-        } else {
-            Color::from_rgba8(54, 62, 74, 0.88)
-        })
-        .with_width(tube_w)
-        .with_line_cap(LineCap::Round);
-    let body_stroke = Stroke::default()
-        .with_color(if dark {
-            Color::from_rgba8(192, 204, 220, 0.92)
-        } else {
-            Color::from_rgba8(122, 132, 146, 0.94)
-        })
-        .with_width((tube_w * 0.68).max(1.8))
-        .with_line_cap(LineCap::Round);
-    let spec_stroke = Stroke::default()
-        .with_color(Color::from_rgba8(248, 250, 252, 0.78))
-        .with_width((tube_w * 0.26).max(0.8))
-        .with_line_cap(LineCap::Round);
-    let spec_shift = tube_w * 0.16;
-
-    let draw_pi_cylinder = |frame: &mut Frame, p1: Point, p2: Point| {
-        let seg = Path::line(p1, p2);
-        frame.stroke(&seg, outer_stroke);
-        frame.stroke(&seg, body_stroke);
-        let hi = Path::line(
-            Point::new(p1.x - spec_shift, p1.y - spec_shift),
-            Point::new(p2.x - spec_shift, p2.y - spec_shift),
-        );
-        frame.stroke(&hi, spec_stroke);
-    };
-
-    for bond in &vp.structure.bonds {
-        if !matches!(bond.order, 2 | 3) {
-            continue;
-        }
-        let (Some(a), Some(b)) = (
-            vp.structure.atoms.get(bond.a),
-            vp.structure.atoms.get(bond.b),
-        ) else {
-            continue;
-        };
-        if !show_h && (a.element == "H" || b.element == "H") {
-            continue;
-        }
-        let (Some((pa, ra, _)), Some((pb, rb, _))) = (
-            projection.atom_screen(bond.a),
-            projection.atom_screen(bond.b),
-        ) else {
-            continue;
-        };
-        let dx = pb.x - pa.x;
-        let dy = pb.y - pa.y;
-        let dist = (dx * dx + dy * dy).sqrt();
-        if dist < ra + rb + 4.5 {
-            continue;
-        }
-        let ux = dx / dist;
-        let uy = dy / dist;
-        let nx = -uy;
-        let ny = ux;
-        let start = Point::new(pa.x + ux * (ra * 0.92), pa.y + uy * (ra * 0.92));
-        let end = Point::new(pb.x - ux * (rb * 0.92), pb.y - uy * (rb * 0.92));
-        if bond.order == 3 {
-            for off in [-base_off, base_off] {
-                let p1 = Point::new(start.x + nx * off, start.y + ny * off);
-                let p2 = Point::new(end.x + nx * off, end.y + ny * off);
-                draw_pi_cylinder(frame, p1, p2);
-            }
-        } else {
-            let p1 = Point::new(start.x + nx * base_off, start.y + ny * base_off);
-            let p2 = Point::new(end.x + nx * base_off, end.y + ny * base_off);
-            draw_pi_cylinder(frame, p1, p2);
         }
     }
 }
@@ -852,9 +755,12 @@ fn draw_placement_ghost(
                 if let Some(i) = anchor
                     && let Some(atom) = vp.structure.atoms.get(i)
                 {
-                    let action =
-                        vp.active_fragment
-                            .target_label(i, &atom.element, !plan.removed.is_empty());
+                    let action = vp.active_fragment.target_label_at(
+                        i,
+                        &atom.element,
+                        !plan.removed.is_empty(),
+                        vp.fragment_attach_site,
+                    );
                     format!("{action} · Alt for free placement")
                 } else if projection.is_none() {
                     format!("Place {label} at origin · Drag to rotate")
@@ -879,7 +785,91 @@ fn draw_placement_ghost(
         draw_ghost_tag(frame, Point::new(x, y), &tag, dark);
         return;
     }
+    if vp.tool == Tool::Atom && projection.is_none() {
+        let mut top = cursor.y;
+        let mut bottom = cursor.y;
+        if let Ok(preview) = vp.structure.element_fragment_preview(
+            vp.active_element,
+            vp.active_geometry,
+            ElementPlacement::EmptySpace([0.; 3]),
+        ) {
+            let scale = 68. * vp.camera.zoom;
+            let points: Vec<Point> = preview
+                .atoms
+                .iter()
+                .map(|(_, pos)| {
+                    let [x, y, _] = vp.camera.rotate_vec(*pos);
+                    cursor + Vector::new(x as f32 * scale, -y as f32 * scale)
+                })
+                .collect();
+            draw_group_atoms(
+                frame,
+                (vp.color_theme, vp.canvas_theme),
+                &points,
+                preview.atoms.iter().map(|(sym, _)| sym.as_str()),
+                preview.bonds.iter().copied(),
+                accent,
+                7.5,
+            );
+            for pt in points {
+                top = top.min(pt.y);
+                bottom = bottom.max(pt.y);
+            }
+        }
+        let label = vp
+            .active_geometry
+            .fragment_preview(vp.active_element, false);
+        let tag = format!(
+            "Place {label} ({}) at origin · Drag to rotate",
+            vp.active_geometry.short_label()
+        );
+        let x = (cursor.x - ghost_tag_width(&tag) * 0.5)
+            .clamp(5., (frame.width() - ghost_tag_width(&tag) - 5.).max(5.));
+        let y = if top >= 45. {
+            top - 27.
+        } else {
+            (bottom + 27.).min(frame.height() - 15.)
+        };
+        draw_ghost_tag(frame, Point::new(x, y), &tag, dark);
+        return;
+    }
+
     let Some(projection) = projection else { return };
+
+    let draw_element_preview = |frame: &mut Frame,
+                                preview: &super::super::structure::ElementPreview,
+                                offset: [f64; 3]|
+     -> Option<Point> {
+        let points: Vec<Point> = preview
+            .atoms
+            .iter()
+            .map(|(_, xyz)| projection.project_world(add3(*xyz, offset)).0)
+            .collect();
+        let root = *points.first()?;
+        if let Some(parent_xyz) = preview.parent_pos {
+            let (p_scr, _) = projection.project_world(add3(parent_xyz, offset));
+            if preview.parent_order == 2 {
+                let d = root - p_scr;
+                let len = d.x.hypot(d.y).max(1.);
+                let n = Vector::new(-d.y / len, d.x / len) * 2.2;
+                frame.stroke(&Path::line(p_scr + n, root + n), dashed);
+                frame.stroke(&Path::line(p_scr - n, root - n), dashed);
+            } else {
+                frame.stroke(&Path::line(p_scr, root), dashed);
+            }
+        }
+        let radius = (projection.pixels_per_angstrom(0.) as f32 * 0.28).clamp(5.0, 8.5);
+        draw_group_atoms(
+            frame,
+            (vp.color_theme, vp.canvas_theme),
+            &points,
+            preview.atoms.iter().map(|(sym, _)| sym.as_str()),
+            preview.bonds.iter().copied(),
+            accent,
+            radius,
+        );
+        Some(root)
+    };
 
     if let Some((index, site)) = vp.pick_site(projection, cursor)
         && let Some(atom) = vp.structure.atoms.get(site.source)
@@ -918,33 +908,52 @@ fn draw_placement_ghost(
                     format!("+H on {element} #{number}")
                 }
             }
-            Tool::Atom if element == "H" => {
-                let preview = vp.active_geometry.fragment_preview(vp.active_element, true);
+            Tool::Atom if element == "H" && !alt => {
+                let preview_label = vp.active_geometry.fragment_preview(vp.active_element, true);
                 frame.fill(&Path::circle(a_scr, a_r + 4.5), Color { a: 0.22, ..accent });
-                format!("Replace H #{number} → {preview}")
+                if let Ok(preview) = vp.structure.element_fragment_preview(
+                    vp.active_element,
+                    vp.active_geometry,
+                    ElementPlacement::ReplaceHydrogen(hover_idx),
+                ) && let Some(root) =
+                    draw_element_preview(frame, &preview, site.offset.map(f64::from))
+                {
+                    tag_pos = Point::new(root.x + 12.0, root.y - 12.0);
+                }
+                format!("Replace H #{number} → {preview_label}")
             }
-            Tool::Atom if state.modifiers.alt() => format!(
-                "Replace {element} #{number} → {} (adjusts H)",
-                vp.active_element
-            ),
+            Tool::Atom if alt => {
+                if let Ok(preview) = vp.structure.element_fragment_preview(
+                    vp.active_element,
+                    vp.active_geometry,
+                    ElementPlacement::ReplaceAtomInPlace(hover_idx),
+                ) {
+                    let _ = draw_element_preview(frame, &preview, site.offset.map(f64::from));
+                }
+                format!(
+                    "Replace {element} #{number} → {} (adjusts H)",
+                    vp.active_element
+                )
+            }
             Tool::Atom => {
                 let order = vp.active_geometry.attach_bond_order(vp.active_element);
-                if vp
-                    .structure
-                    .attachment_valence(hover_idx)
-                    .is_some_and(|r| r < i32::from(order))
-                {
-                    format!("{element} #{number} saturated · click H or Alt-click to replace")
-                } else {
-                    let len = Structure::ideal_attach_distance(element, vp.active_element, order);
-                    let point = draw_attachment(frame, len, 7.5, 0.22);
-                    frame.stroke(
-                        &Path::circle(point, 7.5),
-                        Stroke::default().with_color(accent).with_width(1.5),
-                    );
-                    tag_pos = Point::new(point.x + 12.0, point.y - 12.0);
-                    let preview = vp.active_geometry.fragment_preview(vp.active_element, true);
-                    format!("Attach {preview} ({len:.2} Å) · Alt-click: replace")
+                match vp.structure.element_fragment_preview(
+                    vp.active_element,
+                    vp.active_geometry,
+                    ElementPlacement::AttachToAtom(hover_idx),
+                ) {
+                    Err(reason) => reason,
+                    Ok(preview) => {
+                        let len =
+                            Structure::ideal_attach_distance(element, vp.active_element, order);
+                        if let Some(root) =
+                            draw_element_preview(frame, &preview, site.offset.map(f64::from))
+                        {
+                            tag_pos = Point::new(root.x + 12.0, root.y - 12.0);
+                        }
+                        let label = vp.active_geometry.fragment_preview(vp.active_element, true);
+                        format!("Attach {label} ({len:.2} Å) · Alt-click: replace")
+                    }
                 }
             }
             _ => return,
@@ -958,51 +967,56 @@ fn draw_placement_ghost(
         let (p_scr, _) = projection.project_world(placement.world);
         let (a_scr, _) = projection.project_world(placement.anchor_world);
 
-        frame.stroke(
-            &Path::line(a_scr, p_scr),
-            Stroke {
-                style: canvas::Style::Solid(if placement.snap_anchor.is_some() {
-                    accent
-                } else if dark {
-                    Color::from_rgba8(148, 163, 184, 0.55)
-                } else {
-                    Color::from_rgba8(100, 116, 139, 0.55)
-                }),
-                width: if placement.snap_anchor.is_some() {
-                    1.6
-                } else {
-                    1.1
+        if placement.snap_anchor.is_none() {
+            frame.stroke(
+                &Path::line(a_scr, p_scr),
+                Stroke {
+                    style: canvas::Style::Solid(if dark {
+                        Color::from_rgba8(148, 163, 184, 0.45)
+                    } else {
+                        Color::from_rgba8(100, 116, 139, 0.45)
+                    }),
+                    width: 1.1,
+                    line_dash: LineDash {
+                        segments: &[4.0, 4.0],
+                        offset: 0,
+                    },
+                    ..Stroke::default()
                 },
-                line_dash: LineDash {
-                    segments: &[4.0, 4.0],
-                    offset: 0,
-                },
-                ..Stroke::default()
-            },
-        );
-        frame.fill(&Path::circle(p_scr, 8.0), Color { a: 0.20, ..accent });
-        frame.stroke(
-            &Path::circle(p_scr, 8.0),
-            Stroke::default().with_color(accent).with_width(1.4),
-        );
-        frame.stroke(
-            &Path::line(
-                Point::new(p_scr.x - 13.0, p_scr.y),
-                Point::new(p_scr.x + 13.0, p_scr.y),
-            ),
-            Stroke::default()
-                .with_color(Color { a: 0.45, ..accent })
-                .with_width(1.0),
-        );
-        frame.stroke(
-            &Path::line(
-                Point::new(p_scr.x, p_scr.y - 13.0),
-                Point::new(p_scr.x, p_scr.y + 13.0),
-            ),
-            Stroke::default()
-                .with_color(Color { a: 0.45, ..accent })
-                .with_width(1.0),
-        );
+            );
+        }
+
+        let elem_placement = if let Some(snap_idx) = placement.snap_anchor {
+            if vp
+                .structure
+                .atoms
+                .get(snap_idx)
+                .is_some_and(|a| a.element == "H")
+            {
+                ElementPlacement::ReplaceHydrogen(snap_idx)
+            } else {
+                ElementPlacement::AttachAtPos {
+                    parent: snap_idx,
+                    pos: placement.world,
+                }
+            }
+        } else {
+            ElementPlacement::EmptySpace(placement.world)
+        };
+        let ghost_anchor = if let Ok(preview) = vp.structure.element_fragment_preview(
+            vp.active_element,
+            vp.active_geometry,
+            elem_placement,
+        ) {
+            draw_element_preview(frame, &preview, [0.; 3]).unwrap_or(p_scr)
+        } else {
+            frame.fill(&Path::circle(p_scr, 8.0), Color { a: 0.20, ..accent });
+            frame.stroke(
+                &Path::circle(p_scr, 8.0),
+                Stroke::default().with_color(accent).with_width(1.4),
+            );
+            p_scr
+        };
 
         let frag_label = vp
             .active_geometry
@@ -1028,7 +1042,7 @@ fn draw_placement_ghost(
         };
         draw_ghost_tag(
             frame,
-            Point::new(p_scr.x + 14.0, p_scr.y - 14.0),
+            Point::new(ghost_anchor.x + 14.0, ghost_anchor.y - 14.0),
             &tag,
             dark,
         );

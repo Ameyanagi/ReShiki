@@ -527,7 +527,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::RunScan(..) | Action::DownloadMlip(..) => None,
-                Action::OpenNewTab
+                Action::ToggleStudio
+                | Action::OpenNewTab
                 | Action::OpenLinkedFromSelection
                 | Action::OpenLinkedModel(_)
                 | Action::SendTo2d
@@ -543,6 +544,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetBuildPalette(..)
                 | Action::SelectFragmentCategory(..)
                 | Action::SelectFragmentKind(..)
+                | Action::SetFragmentAttachSite(..)
                 | Action::AttachActiveFragmentToSelected
                 | Action::CopyGroup
                 | Action::ClearCopiedGroup
@@ -570,6 +572,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetRenderStyle(..)
                 | Action::CycleLabelMode
                 | Action::ToggleHydrogens
+                | Action::ToggleBondOrders
                 | Action::TogglePolyhedra
                 | Action::ToggleLook
                 | Action::ToggleShowCell
@@ -681,6 +684,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::RunLocalPreview
                 | Action::CancelCompute
                 | Action::SetInputFormat(..)
+                | Action::ApplyQcTemplate(..)
                 | Action::SetQcJob(..)
                 | Action::InputField(..)
                 | Action::SetDirectCoords(..)

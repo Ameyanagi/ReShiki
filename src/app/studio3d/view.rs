@@ -60,6 +60,7 @@ pub(super) fn group_preview(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn view<'a>(
     studio: &'a Studio,
     canvas_theme: CanvasTheme,
@@ -68,6 +69,7 @@ pub(super) fn view<'a>(
     linked: bool,
     mlip: &'a MlipState,
     clipboard: Option<&'a GroupClipboard>,
+    saved_templates: &'a [reshiki::qc_input::Template],
 ) -> Element<'a, Action> {
     let ctx_bar = context_bar(studio, linked);
     let left_rail = tool_rail(studio);
@@ -79,7 +81,13 @@ pub(super) fn view<'a>(
         .height(Length::Fill)
         .width(Length::Fill);
     if inspector_width > 0. {
-        body = body.push(inspector_panel(studio, mlip, inspector_width, clipboard));
+        body = body.push(inspector_panel(
+            studio,
+            mlip,
+            inspector_width,
+            clipboard,
+            saved_templates,
+        ));
     }
 
     column![ctx_bar, body, status]
@@ -414,6 +422,7 @@ pub(super) fn viewport(
         active_element: &studio.active_element,
         active_geometry: studio.active_geometry,
         active_fragment: studio.active_fragment,
+        fragment_attach_site: studio.fragment_attach_site,
         render_style: studio.render_style,
         look: studio.look,
         label_mode: studio.label_mode,
@@ -421,6 +430,7 @@ pub(super) fn viewport(
         copy_opacity: studio.copy_opacity,
         show_cell: studio.show_cell,
         show_hydrogens: studio.show_hydrogens,
+        show_bond_orders: studio.show_bond_orders,
         polyhedra,
         clashes: if dragging {
             Default::default()
@@ -602,9 +612,19 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
         );
     } else if studio.tool == Tool::Fragment {
         hud_left_row = hud_left_row.push(v_divider()).push(
-            text(format!("Placing: {}", studio.active_fragment.full_label()))
-                .size(11)
-                .style(muted_text),
+            text(if studio.fragment_attach_site.is_some() {
+                format!(
+                    "Placing: {} ({})",
+                    studio.active_fragment.full_label(),
+                    studio
+                        .active_fragment
+                        .active_site_label(studio.fragment_attach_site)
+                )
+            } else {
+                format!("Placing: {}", studio.active_fragment.full_label())
+            })
+            .size(11)
+            .style(muted_text),
         );
     } else if studio.tool == Tool::Measure {
         hud_left_row = hud_left_row.push(v_divider()).push(
@@ -688,6 +708,22 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
             "Cycle atom labels (Off / Hetero / All / #Idx)",
             tooltip::Position::Bottom,
         ));
+    if studio.render_style != RenderStyle::SpaceFilling
+        && studio
+            .structure
+            .bonds
+            .iter()
+            .any(|b| matches!(b.order, 2 | 3 | 4 | 7))
+    {
+        hud_right_row = hud_right_row.push(studio_hint(
+            button(text("Orders").size(11).wrapping(text::Wrapping::None))
+                .padding([3, 6])
+                .style(control(studio.show_bond_orders))
+                .on_press(Action::ToggleBondOrders),
+            "Show multiple bonds as GaussView-style parallel cylinders (off = uniform single sticks)",
+            tooltip::Position::Bottom,
+        ));
+    }
     if analysis.has_hydrogens {
         hud_right_row = hud_right_row.push(studio_hint(
             button(text("H").size(11).wrapping(text::Wrapping::None))
@@ -990,6 +1026,7 @@ fn inspector_panel<'a>(
     mlip: &'a MlipState,
     width: f32,
     clipboard: Option<&'a GroupClipboard>,
+    saved_templates: &'a [reshiki::qc_input::Template],
 ) -> Element<'a, Action> {
     let tabs = inspector_tabs(InspectorPage::ALL.map(|page| {
         (
@@ -1004,7 +1041,7 @@ fn inspector_panel<'a>(
         InspectorPage::Build => build_page(studio, clipboard),
         InspectorPage::Cell => cell_page(studio),
         InspectorPage::Compute => compute_page(studio, mlip),
-        InspectorPage::Input => input_page(studio),
+        InspectorPage::Input => input_page(studio, saved_templates),
     };
 
     let content = column![

@@ -6,7 +6,8 @@
 use super::compute::{ComputeConfig, ComputeTask};
 use super::structure::{Structure, element_mass, len3};
 use reshiki::qc_input::{
-    self, Geometry, Job as QcJob, Program as QcProgram, Settings as QcSettings,
+    self, ExcitedStateSettings, Geometry, Job as QcJob, Program as QcProgram, Refinement,
+    Settings as QcSettings, Solvation, Template as QcTemplate,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -53,6 +54,40 @@ impl InputFormat {
     pub(super) fn is_molecular_qc(self) -> bool {
         matches!(self, Self::Gaussian | Self::Orca | Self::Gamess)
     }
+
+    pub(super) fn qc_program(self) -> Option<QcProgram> {
+        match self {
+            Self::Gaussian => Some(QcProgram::Gaussian),
+            Self::Orca => Some(QcProgram::Orca),
+            Self::Gamess => Some(QcProgram::Gamess),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TemplateChoice(pub(super) QcTemplate);
+
+impl std::fmt::Display for TemplateChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.name)
+    }
+}
+
+pub(super) fn templates_for(format: InputFormat, saved: &[QcTemplate]) -> Vec<TemplateChoice> {
+    let Some(program) = format.qc_program() else {
+        return Vec::new();
+    };
+    qc_input::recommended_templates(program)
+        .into_iter()
+        .chain(
+            saved
+                .iter()
+                .filter(|t| t.only.is_none_or(|p| p == program))
+                .cloned(),
+        )
+        .map(TemplateChoice)
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -75,9 +110,18 @@ impl GeneratedFile {
 #[derive(Debug, Clone)]
 pub(super) struct InputConfig {
     pub format: InputFormat,
+    pub preset_name: Option<String>,
     pub qc_job: QcJob,
     pub method: String,
     pub basis: String,
+    pub metal_basis: String,
+    pub excited_states: ExcitedStateSettings,
+    pub refinement: Option<Refinement>,
+    pub cores: u32,
+    pub memory_gb: u32,
+    pub extra: String,
+    pub solvation: Solvation,
+    pub(super) method_program: QcProgram,
     pub charge: String,
     pub multiplicity: String,
     pub kspacing: String,
@@ -88,22 +132,84 @@ pub(super) struct InputConfig {
 
 impl Default for InputConfig {
     fn default() -> Self {
-        Self {
+        let mut config = Self {
             format: InputFormat::Gaussian,
+            preset_name: None,
             qc_job: QcJob::OptFreq,
-            method: "B3LYP".into(),
-            basis: "6-311+G(d,p)".into(),
+            method: "B3LYP-D3BJ".into(),
+            basis: "def2-SVP".into(),
+            metal_basis: String::new(),
+            excited_states: ExcitedStateSettings::default(),
+            refinement: None,
+            cores: 8,
+            memory_gb: 16,
+            extra: String::new(),
+            solvation: Solvation::GasPhase,
+            method_program: QcProgram::Gaussian,
             charge: String::new(),
             multiplicity: String::new(),
             kspacing: "0.25".into(),
             encut_ev: "520".into(),
             direct_coords: true,
             active_file: 0,
+        };
+        if let Some(first) = qc_input::recommended_templates(QcProgram::Gaussian)
+            .into_iter()
+            .next()
+        {
+            config.apply_template(&first);
         }
+        config
     }
 }
 
 impl InputConfig {
+    pub(super) fn apply_template(&mut self, template: &QcTemplate) {
+        self.preset_name = Some(template.name.clone());
+        self.qc_job = template.job;
+        self.method = template.method.clone();
+        self.basis = template.basis.clone();
+        self.metal_basis = template.metal_basis.clone();
+        self.excited_states = template.excited_states.clone();
+        self.refinement = template.refinement.clone();
+        self.cores = template.cores;
+        self.memory_gb = template.memory_gb;
+        self.extra = template.extra.clone();
+        self.solvation = template.solvation;
+        self.active_file = 0;
+        if let Some(program) = self.format.qc_program() {
+            self.method_program = program;
+        }
+    }
+
+    pub(super) fn set_format(&mut self, fmt: InputFormat, saved: &[QcTemplate]) {
+        self.format = fmt;
+        self.active_file = 0;
+        let Some(program) = fmt.qc_program() else {
+            return;
+        };
+        if let Some(name) = self.preset_name.clone() {
+            let list = templates_for(fmt, saved);
+            if let Some(found) = list
+                .iter()
+                .find(|t| t.0.name == name)
+                .or_else(|| list.first())
+            {
+                self.apply_template(&found.0);
+                return;
+            }
+        }
+        if program == QcProgram::Gamess
+            && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
+        {
+            self.basis = substitute.into();
+        }
+        if let Ok(switched) = qc_input::switch_method(self.method_program, program, &self.method) {
+            self.method = switched;
+        }
+        self.method_program = program;
+    }
+
     pub(super) fn includes_frozen_atoms(&self) -> bool {
         match self.format {
             InputFormat::Orca => matches!(self.qc_job, QcJob::Optimize | QcJob::OptFreq),
@@ -308,7 +414,7 @@ fn generate_qc_input(
     };
 
     // Build frozen-atom & internal-coordinate constraints/scans for ORCA.
-    let mut extra = String::new();
+    let mut extra = input.extra.trim().to_owned();
     let frozen_indices: Vec<usize> = structure
         .atoms
         .iter()
@@ -329,6 +435,9 @@ fn generate_qc_input(
     }
     let orca_constraints = program == QcProgram::Orca && constrained;
     if orca_constraints && input.includes_frozen_atoms() {
+        if !extra.is_empty() {
+            extra.push('\n');
+        }
         extra.push_str("%geom\n");
         let frozen_internals: Vec<&super::structure::InternalConstraint> = structure
             .constraints
@@ -397,18 +506,23 @@ fn generate_qc_input(
         } else {
             input.qc_job
         },
-        excited_states: Default::default(),
-        refinement: Default::default(),
+        excited_states: input.excited_states.clone(),
+        refinement: (input.qc_job == QcJob::TwoLevel).then(|| {
+            input
+                .refinement
+                .clone()
+                .unwrap_or_else(|| Refinement::for_program(program))
+        }),
         method: input.method.clone(),
         basis: input.basis.clone(),
-        metal_basis: String::new(),
+        metal_basis: input.metal_basis.clone(),
         charge,
         multiplicity,
-        cores: 8,
-        memory_gb: 16,
+        cores: input.cores,
+        memory_gb: input.memory_gb,
         title: format!("{} - ReShiki 3D Studio", structure.name),
         extra,
-        solvation: Default::default(),
+        solvation: input.solvation,
         irc_points: 30,
         neb_images: 12,
         neb_use_guess: true,
@@ -1138,15 +1252,10 @@ mod tests {
     fn gamess_refuses_optimizations_that_would_drop_constraints() {
         let mut s = Structure::preset(Preset::Ethanol);
         let export = |s: &Structure, qc_job| {
-            generate_files(
-                s,
-                &InputConfig {
-                    format: InputFormat::Gamess,
-                    qc_job,
-                    ..Default::default()
-                },
-                &ComputeConfig::default(),
-            )
+            let mut cfg = InputConfig::default();
+            cfg.set_format(InputFormat::Gamess, &[]);
+            cfg.qc_job = qc_job;
+            generate_files(s, &cfg, &ComputeConfig::default())
         };
         export(&s, QcJob::Optimize).unwrap();
         s.atoms[0].frozen = true;
@@ -1488,11 +1597,9 @@ mod tests {
         structure.atoms[3].isotope = Some(2);
         let compute = ComputeConfig::default();
         let export = |format| {
-            let input = InputConfig {
-                format,
-                qc_job: QcJob::SinglePoint,
-                ..InputConfig::default()
-            };
+            let mut input = InputConfig::default();
+            input.set_format(format, &[]);
+            input.qc_job = QcJob::SinglePoint;
             generate_files(&structure, &input, &compute)
                 .unwrap()
                 .remove(0)
@@ -1521,5 +1628,44 @@ mod tests {
                 "{format:?}"
             );
         }
+    }
+
+    #[test]
+    fn qc_presets_switch_cleanly_across_gaussian_orca_and_gamess() {
+        let s = Structure::preset(Preset::Ethanol);
+        let compute = ComputeConfig::default();
+        let mut cfg = InputConfig::default();
+        assert_eq!(cfg.preset_name.as_deref(), Some("Optimize + check minimum"));
+        assert_eq!(cfg.method, "B3LYP-D3BJ");
+        assert_eq!(cfg.basis, "def2-SVP");
+
+        cfg.set_format(InputFormat::Orca, &[]);
+        assert_eq!(cfg.preset_name.as_deref(), Some("Optimize + check minimum"));
+        assert_eq!(cfg.method, "r2SCAN-3c");
+        let orca_opt = generate_files(&s, &cfg, &compute).expect("orca preset");
+        assert!(orca_opt[0].text.contains("r2SCAN-3c"));
+
+        let orca_refine = templates_for(InputFormat::Orca, &[])
+            .into_iter()
+            .find(|t| t.0.name == "Refine electronic energy")
+            .expect("orca refine preset");
+        cfg.apply_template(&orca_refine.0);
+        assert!(cfg.extra.contains("RIJCOSX"));
+        let orca_sp = generate_files(&s, &cfg, &compute).expect("orca refine");
+        assert!(orca_sp[0].text.contains("wB97M-V"));
+        assert!(orca_sp[0].text.contains("RIJCOSX"));
+
+        cfg.set_format(InputFormat::Gamess, &[]);
+        assert_eq!(cfg.basis, "cc-pVTZ");
+        let gamess = generate_files(&s, &cfg, &compute).expect("gamess preset");
+        assert!(gamess[0].text.contains("$CONTRL"));
+
+        let mut custom = orca_refine.0.clone();
+        custom.name = "My Custom ORCA".into();
+        custom.only = Some(QcProgram::Orca);
+        let orca_list = templates_for(InputFormat::Orca, std::slice::from_ref(&custom));
+        assert!(orca_list.iter().any(|t| t.0.name == "My Custom ORCA"));
+        let gauss_list = templates_for(InputFormat::Gaussian, &[custom]);
+        assert!(!gauss_list.iter().any(|t| t.0.name == "My Custom ORCA"));
     }
 }

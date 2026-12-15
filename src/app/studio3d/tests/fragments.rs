@@ -576,3 +576,91 @@ fn methyl_replacement_skips_protected_bridging_and_non_substituent_sites() {
     methane.atoms[1].source = Some(1);
     assert_eq!(methane.methyl_replacement(0, hydroxyl), None);
 }
+
+#[test]
+fn fragment_attachment_site_selection_reroutes_rings_groups_and_ligands() {
+    // 2-pyridyl vs 4-pyridyl: attaching Pyridyl at C2 (Some(2)) places the root C directly bonded to N.
+    let mut s_2py = Structure::empty();
+    let c = s_2py.add_atom("C", [0., 0., 0.], None);
+    let (root_2py, _) =
+        s_2py.attach_fragment_with_site(Some(c), [0.; 3], FragmentKind::Pyridyl, Some(2));
+    assert_eq!(s_2py.atoms[root_2py].element, "C");
+    let neighbors_of_root: Vec<&str> = s_2py
+        .bonds
+        .iter()
+        .filter_map(|b| {
+            if b.a == root_2py {
+                Some(s_2py.atoms[b.b].element.as_str())
+            } else if b.b == root_2py {
+                Some(s_2py.atoms[b.a].element.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        neighbors_of_root.contains(&"N"),
+        "2-pyridyl root must be directly bonded to ring N, got {neighbors_of_root:?}"
+    );
+
+    // 1-indolyl (N1): attaches directly through the ring Nitrogen atom!
+    let mut s_n_ind = Structure::empty();
+    let c = s_n_ind.add_atom("C", [0., 0., 0.], None);
+    let (root_n, _) =
+        s_n_ind.attach_fragment_with_site(Some(c), [0.; 3], FragmentKind::Indolyl, Some(2));
+    assert_eq!(s_n_ind.atoms[root_n].element, "N");
+    // Indole has 9 ring atoms + 6 remaining H atoms = 15 atoms attached to 1 parent C -> 16 total.
+    assert_eq!(s_n_ind.atoms.len(), 16);
+
+    // 1-naphthyl (α) attaches to a ring carbon bonded to a bridgehead (degree 3 heavy atom).
+    let mut s_naph = Structure::empty();
+    let c = s_naph.add_atom("C", [0., 0., 0.], None);
+    let (root_alpha, _) =
+        s_naph.attach_fragment_with_site(Some(c), [0.; 3], FragmentKind::Naphthyl, Some(5));
+    let heavy_deg = |s: &Structure, i: usize| {
+        s.bonds
+            .iter()
+            .filter(|b| {
+                (b.a == i && s.atoms[b.b].element != "H")
+                    || (b.b == i && s.atoms[b.a].element != "H")
+            })
+            .count()
+    };
+    let touches_bridgehead = s_naph.bonds.iter().any(|b| {
+        let nb = if b.a == root_alpha {
+            b.b
+        } else if b.b == root_alpha {
+            b.a
+        } else {
+            return false;
+        };
+        nb != c && s_naph.atoms[nb].element == "C" && heavy_deg(&s_naph, nb) == 3
+    });
+    assert!(
+        touches_bridgehead,
+        "1-naphthyl root must be adjacent to a bridgehead carbon"
+    );
+
+    // η¹-Cp (Some(0)) can attach to a non-metal carbon via a single C–C bond.
+    let mut s_cp = Structure::empty();
+    let c = s_cp.add_atom("C", [0., 0., 0.], None);
+    assert!(
+        s_cp.fragment_attachment_error_at(c, FragmentKind::Cp, None)
+            .is_some()
+    );
+    assert!(
+        s_cp.fragment_attachment_error_at(c, FragmentKind::Cp, Some(0))
+            .is_none()
+    );
+    let (root_cp, _) = s_cp.attach_fragment_with_site(Some(c), [0.; 3], FragmentKind::Cp, Some(0));
+    assert_eq!(s_cp.atoms[root_cp].element, "C");
+    let links_to_parent = s_cp.bonds.iter().filter(|b| b.a == c || b.b == c).count();
+    assert_eq!(links_to_parent, 1, "η¹-Cp attaches by a single σ bond");
+
+    // Carbonyl κO attaches through O instead of C.
+    let mut s_co = Structure::empty();
+    let fe = s_co.add_atom("Fe", [0., 0., 0.], None);
+    let (root_o, _) =
+        s_co.attach_fragment_with_site(Some(fe), [0.; 3], FragmentKind::Carbonyl, Some(1));
+    assert_eq!(s_co.atoms[root_o].element, "O");
+}

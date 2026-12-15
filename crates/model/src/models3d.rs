@@ -344,6 +344,10 @@ pub struct Model3d {
     /// Hide only the 3D cell outline and axis labels, keeping periodic bonds and copies.
     #[serde(skip)]
     pub hide_cell_outline: bool,
+    /// Render double, triple and aromatic bonds as GaussView-style parallel 3D cylinders.
+    /// Set by 3D Studio; never saved.
+    #[serde(skip)]
+    pub show_bond_orders: bool,
     /// Other geometries of the same atoms drawn faint behind the model, such as
     /// the kept conformers of a conformer search: each holds one position per
     /// atom, in calculation frame order. Set only on the
@@ -832,6 +836,7 @@ impl Model3d {
             morph: None,
             turning: false,
             hide_cell_outline: false,
+            show_bond_orders: false,
             overlay: vec![],
         }
     }
@@ -3860,6 +3865,30 @@ impl View<'_> {
         Some((start, middle, radius * fs, radius * fm))
     }
 
+    /// Half-bond shifted by a 3D world-space rail offset (Å) in rotated coordinates
+    /// for GaussView-style parallel multiple-bond cylinders.
+    fn half_bond_rail(
+        &self,
+        s: usize,
+        o: usize,
+        offset: [f32; 3],
+        radius_scale: f32,
+    ) -> Option<(Point, Point, f32, f32)> {
+        if offset == [0., 0., 0.] && (radius_scale - 1.).abs() < 1e-6 {
+            return self.half_bond(s, o);
+        }
+        let ps = zip3(*self.rotated.get(s)?, offset, |a, b| a + b);
+        let po = zip3(*self.rotated.get(o)?, offset, |a, b| a + b);
+        let (start, fs) = self.project(ps);
+        let (middle, fm) = self.project(zip3(ps, po, |a, b| (a + b) / 2.));
+        if self.style == Style::Wireframe {
+            let half = self.wire * radius_scale / 2.;
+            return Some((start, middle, half, half));
+        }
+        let radius = self.style.bond_radius() * radius_scale * self.scale;
+        Some((start, middle, radius * fs, radius * fm))
+    }
+
     /// Stick joints for halves that share their atom's joint. Each outline
     /// runs from the left edge round the atom to the right edge.
     /// Neighbours meet on their bisector, and a free side gets a round cap.
@@ -4549,9 +4578,247 @@ fn paint_model(
         bonds.retain(|&(a, b)| view.half_bond(a, b).is_some());
     }
     let rotated = &view.rotated;
+    #[derive(Clone, Copy)]
+    struct BondRail {
+        offset: [f32; 3],
+        radius_scale: f32,
+        dashed: bool,
+        rail: u8,
+        multi: bool,
+    }
+    const SINGLE_RAIL: BondRail = BondRail {
+        offset: [0.; 3],
+        radius_scale: 1.,
+        dashed: false,
+        rail: 0,
+        multi: false,
+    };
+    let pair_orders: HashMap<(usize, usize), u8> =
+        if model.show_bond_orders && !matches!(style, Style::SpaceFilling | Style::Ellipsoids) {
+            let index: HashMap<u64, usize> = model
+                .atoms
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.id, i))
+                .collect();
+            doc.bonds
+                .iter()
+                .filter_map(|b| {
+                    let i = *index.get(&b.a)?;
+                    let j = *index.get(&b.b)?;
+                    Some(((i.min(j), i.max(j)), b.order))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+    let adj: Vec<Vec<usize>> = if pair_orders
+        .values()
+        .any(|&ord| matches!(ord, 2 | 3 | 4 | 7))
+    {
+        let mut g = vec![Vec::new(); rotated.len()];
+        for &(a, b) in &bonds {
+            if let Some(list) = g.get_mut(a) {
+                list.push(b);
+            }
+            if let Some(list) = g.get_mut(b) {
+                list.push(a);
+            }
+        }
+        g
+    } else {
+        Vec::new()
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let inv_rot = [
+        model.rotation[0],
+        -model.rotation[1],
+        -model.rotation[2],
+        -model.rotation[3],
+    ];
+    let rails_for = |a: usize, b: usize| -> Vec<BondRail> {
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        let ord = pair_orders.get(&(lo, hi)).copied().unwrap_or(1);
+        if !matches!(ord, 2 | 3 | 4 | 7)
+            || lo >= view.originals
+            || hi >= view.originals
+            || overlay(lo)
+            || overlay(hi)
+        {
+            return vec![SINGLE_RAIL];
+        }
+        let (Some(&pa), Some(&pb)) = (rotated.get(lo), rotated.get(hi)) else {
+            return vec![SINGLE_RAIL];
+        };
+        let d = sub(pb, pa);
+        let dist = length(d);
+        if dist < 1e-4 {
+            return vec![SINGLE_RAIL];
+        }
+        let u = d.map(|v| v / dist);
+        // Orient parallel cylinders in the local molecular plane (GaussView style).
+        // For aromatic bonds, sum neighbor perpendiculars so `+perp` points inward toward
+        // the ring centroid and places the dashed cylinder inside the ring.
+        let aromatic = matches!(ord, 4 | 7);
+        let mut perp = None;
+        if aromatic {
+            let mut sum = [0.; 3];
+            for (anchor, p_anchor, other) in [(lo, pa, hi), (hi, pb, lo)] {
+                if let Some(nbs) = adj.get(anchor) {
+                    for &nb in nbs {
+                        if nb == other {
+                            continue;
+                        }
+                        if let Some(&p_nb) = rotated.get(nb) {
+                            let v = sub(p_nb, p_anchor);
+                            let along = dot(v, u);
+                            let vp = zip3(v, u, |c, uc| c - uc * along);
+                            let vl = length(vp);
+                            if vl > 0.15 {
+                                sum = zip3(sum, vp, |s, c| s + c / vl);
+                            }
+                        }
+                    }
+                }
+            }
+            let sl = length(sum);
+            if sl > 0.15 {
+                perp = Some(sum.map(|c| c / sl));
+            }
+        }
+        if perp.is_none() {
+            let mut best = ([0.; 3], 0.15_f32);
+            for (anchor, p_anchor, other) in [(lo, pa, hi), (hi, pb, lo)] {
+                if let Some(nbs) = adj.get(anchor) {
+                    for &nb in nbs {
+                        if nb == other {
+                            continue;
+                        }
+                        if let Some(&p_nb) = rotated.get(nb) {
+                            let v = sub(p_nb, p_anchor);
+                            let along = dot(v, u);
+                            let vp = zip3(v, u, |c, uc| c - uc * along);
+                            let vl = length(vp);
+                            if vl > best.1 {
+                                best = (vp.map(|c| c / vl), vl);
+                            }
+                        }
+                    }
+                }
+            }
+            if best.1 > 0.15 {
+                perp = Some(best.0);
+            }
+        }
+        let perp = perp.unwrap_or_else(|| {
+            // Linear bond (e.g. C≡C, C≡N, C≡O, CO₂): pick a deterministic 3D perpendicular
+            // in unrotated model coordinates so the cylinders rotate rigidly with the molecule.
+            let unrot_u = rotate(inv_rot, u);
+            let ref_axis = if unrot_u[2].abs() < 0.85 {
+                [0., 0., 1.]
+            } else {
+                [0., 1., 0.]
+            };
+            let p = cross(unrot_u, ref_axis);
+            let pl = length(p).max(1e-6);
+            rotate(model.rotation, p.map(|c| c / pl))
+        });
+        let binormal_raw = cross(u, perp);
+        let bl = length(binormal_raw).max(1e-6);
+        let binormal = binormal_raw.map(|c| c / bl);
+        let sym_a = view.symbols.get(lo).copied().unwrap_or("C");
+        let sym_b = view.symbols.get(hi).copied().unwrap_or("C");
+        let r_min = style.atom_radius(sym_a).min(style.atom_radius(sym_b));
+        if ord == 3 {
+            let (radius_scale, sep) = match style {
+                Style::BallStick => (0.50, 0.095_f32.min(r_min * 0.60)),
+                Style::Stick => (0.32, 0.105_f32.min(r_min * 0.68)),
+                Style::Wireframe => (0.80, 0.068),
+                _ => (0.50, 0.095),
+            };
+            let s3 = 0.866_025_4_f32 * sep;
+            let h = 0.5 * sep;
+            let o0 = zip3(perp, binormal, |p, b| p * s3 + b * h);
+            let o1 = zip3(perp, binormal, |p, b| -p * s3 + b * h);
+            let o2 = binormal.map(|b| -b * sep);
+            vec![
+                BondRail {
+                    offset: o0,
+                    radius_scale,
+                    dashed: false,
+                    rail: 0,
+                    multi: true,
+                },
+                BondRail {
+                    offset: o1,
+                    radius_scale,
+                    dashed: false,
+                    rail: 1,
+                    multi: true,
+                },
+                BondRail {
+                    offset: o2,
+                    radius_scale,
+                    dashed: false,
+                    rail: 2,
+                    multi: true,
+                },
+            ]
+        } else {
+            let (radius_scale, sep) = match style {
+                Style::BallStick => (0.60, 0.080_f32.min(r_min * 0.55)),
+                Style::Stick => (0.40, 0.095_f32.min(r_min * 0.62)),
+                Style::Wireframe => (0.85, 0.055),
+                _ => (0.60, 0.080),
+            };
+            let pos = perp.map(|c| c * sep);
+            let neg = perp.map(|c| -c * sep);
+            if aromatic {
+                vec![
+                    BondRail {
+                        offset: neg,
+                        radius_scale,
+                        dashed: false,
+                        rail: 0,
+                        multi: true,
+                    },
+                    BondRail {
+                        offset: pos,
+                        radius_scale,
+                        dashed: true,
+                        rail: 1,
+                        multi: true,
+                    },
+                ]
+            } else {
+                vec![
+                    BondRail {
+                        offset: neg,
+                        radius_scale,
+                        dashed: false,
+                        rail: 0,
+                        multi: true,
+                    },
+                    BondRail {
+                        offset: pos,
+                        radius_scale,
+                        dashed: false,
+                        rail: 1,
+                        multi: true,
+                    },
+                ]
+            }
+        }
+    };
     enum Item {
-        /// The half-bond from a point toward another.
-        Bond(usize, usize),
+        /// The half-bond from a point toward another, along one rail.
+        Bond(usize, usize, BondRail),
         Atom(usize),
         Label(usize),
         /// A dashed half-bond leaving the cell from a point, with its end.
@@ -4563,13 +4830,21 @@ fn paint_model(
     let copy = |i| i >= view.originals;
     let fades = |i| view.symbols.get(i) == Some(&"H") && grown < 1.;
     let mut items = vec![];
+    let mut multi_atoms: HashSet<usize> = HashSet::new();
     for &(a, b) in &bonds {
         let (pa, pb) = (*rotated.get(a)?, *rotated.get(b)?);
-        let middle = zip3(pa, pb, |a, b| (a + b) / 2.);
-        for (s, o) in [(a, b), (b, a)] {
-            let ps = *rotated.get(s)?;
-            let z = (ps[2] + middle[2]) / 2. - 0.05;
-            items.push((z, 0, z, Item::Bond(s, o)));
+        for rail in rails_for(a, b) {
+            if rail.multi {
+                multi_atoms.insert(a);
+                multi_atoms.insert(b);
+            }
+            let ra = zip3(pa, rail.offset, |p, o| p + o);
+            let rb = zip3(pb, rail.offset, |p, o| p + o);
+            let middle = zip3(ra, rb, |p, q| (p + q) / 2.);
+            for (s, o, ps) in [(a, b, ra), (b, a, rb)] {
+                let z = (ps[2] + middle[2]) / 2. - 0.05;
+                items.push((z, 0, z, Item::Bond(s, o, rail)));
+            }
         }
     }
     let joints = if style == Style::Stick {
@@ -4581,11 +4856,17 @@ fn paint_model(
                 && !fades(o)
         };
         let joints = view.joints(items.iter().filter_map(|(z, _, _, item)| match *item {
-            Item::Bond(s, o) if !front(s, o, *z) => Some((s, o)),
+            Item::Bond(s, o, rail)
+                if !rail.multi && !multi_atoms.contains(&s) && !front(s, o, *z) =>
+            {
+                Some((s, o))
+            }
             _ => None,
         }));
         items.retain(|(z, _, _, item)| match *item {
-            Item::Bond(s, o) => front(s, o, *z) || joints.contains_key(&(s, o)),
+            Item::Bond(s, o, rail) if !rail.multi && !multi_atoms.contains(&s) => {
+                front(s, o, *z) || joints.contains_key(&(s, o))
+            }
             _ => true,
         });
         joints
@@ -4629,7 +4910,7 @@ fn paint_model(
     if !model.labels.is_none() {
         let mut label_depths: Vec<_> = rotated.iter().map(|p| p[2]).collect();
         for (key, _, _, item) in &items {
-            if let Item::Bond(i, _) = *item {
+            if let Item::Bond(i, _, _) = *item {
                 let depth = label_depths.get_mut(i)?;
                 *depth = depth.max(*key);
             }
@@ -4645,11 +4926,11 @@ fn paint_model(
     items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // Where each half-bond is drawn, so the first of a pair can reach under
     // the second.
-    let order: HashMap<(usize, usize), usize> = items
+    let order: HashMap<(usize, usize, u8), usize> = items
         .iter()
         .enumerate()
         .filter_map(|(n, (.., item))| match item {
-            Item::Bond(s, o) => Some(((*s, *o), n)),
+            Item::Bond(s, o, rail) => Some(((*s, *o, rail.rail), n)),
             Item::Atom(_) | Item::Label(_) | Item::Crossing(..) => None,
         })
         .collect();
@@ -4686,13 +4967,13 @@ fn paint_model(
     let mut overlay_drawn = vec![];
     let mut drawn = vec![];
     for (n, (_, _, z, item)) in items.into_iter().enumerate() {
-        let (Item::Bond(i, _) | Item::Atom(i) | Item::Label(i) | Item::Crossing(i, _)) = item;
+        let (Item::Bond(i, _, _) | Item::Atom(i) | Item::Label(i) | Item::Crossing(i, _)) = item;
         let (alpha, rim, drawn) = if overlay(i) {
             (OVERLAY_OPACITY, &mut overlay_rim, &mut overlay_drawn)
         } else {
             let fading = fades(i);
             let copied = match item {
-                Item::Bond(a, b) => copy(a) || copy(b),
+                Item::Bond(a, b, _) => copy(a) || copy(b),
                 _ => copy(i),
             };
             let alpha = if copied { model.copy_opacity } else { 1. }
@@ -4842,30 +5123,42 @@ fn paint_model(
                     contact,
                 }
             }
-            Item::Bond(s, o) => {
-                let (mut a, e, mut start, half) = view.half_bond(s, o)?;
+            Item::Bond(s, o, rail) => {
+                let (mut a, e, mut start, half) =
+                    view.half_bond_rail(s, o, rail.offset, rail.radius_scale)?;
                 if style == Style::Wireframe {
                     Primitive::Wire {
                         from: a,
                         to: e,
                         width: half * 2.,
                         color: wire,
-                        dash: 0.,
+                        dash: if rail.dashed {
+                            (half * 3.0).max(line * 2.5)
+                        } else {
+                            0.
+                        },
                     }
                 } else {
-                    let ps = *rotated.get(s)?;
-                    let joint = joints.get(&(s, o));
+                    let ps_atom = *rotated.get(s)?;
+                    let ps = zip3(ps_atom, rail.offset, |p, off| p + off);
+                    let joint = (!rail.multi).then(|| joints.get(&(s, o))).flatten();
                     let mut cap_depth = 0.;
-                    if z > ps[2] && joint.is_none() {
-                        let direction = sub(*rotated.get(o)?, ps);
+                    if z > ps_atom[2] && joint.is_none() {
+                        let direction = sub(*rotated.get(o)?, ps_atom);
                         let distance = length(direction);
                         let u = direction.map(|v| v / distance);
-                        let ellipsoid = view
-                            .ellipsoids
-                            .get(s)?
-                            .unwrap_or_else(|| Ellipsoid::sphere(style.atom_radius(symbol)));
-                        let stick = style.bond_radius();
-                        let t = ellipsoid.stick_exit(u, view.eye(ps), stick);
+                        let stick = style.bond_radius() * rail.radius_scale;
+                        let t = if rail.multi {
+                            let r_atom = style.atom_radius(symbol);
+                            let off_sq = dot(rail.offset, rail.offset);
+                            ((r_atom * r_atom - off_sq).max(0.).sqrt() - stick * 0.25).max(0.)
+                        } else {
+                            let ellipsoid = view
+                                .ellipsoids
+                                .get(s)?
+                                .unwrap_or_else(|| Ellipsoid::sphere(style.atom_radius(symbol)));
+                            ellipsoid.stick_exit(u, view.eye(ps), stick)
+                        };
                         let exit = zip3(ps, u, |p, d| p + d * t);
                         let (screen_exit, factor) = view.project(exit);
                         if (e.x - screen_exit.x) * (e.x - a.x) + (e.y - screen_exit.y) * (e.y - a.y)
@@ -4876,6 +5169,24 @@ fn paint_model(
                         a = screen_exit;
                         start = stick * view.scale * factor;
                         cap_depth = start * dot(u, view.eye(exit)).abs();
+                    }
+                    if rail.dashed {
+                        let (dx, dy) = (e.x - a.x, e.y - a.y);
+                        if dx.hypot(dy) < line * 0.5 && style != Style::Stick {
+                            continue;
+                        }
+                        let width = (half * 1.75).max(line * 1.2);
+                        drawn.push((
+                            alpha,
+                            Primitive::Wire {
+                                from: a,
+                                to: e,
+                                width,
+                                color: rgb(base),
+                                dash: (width * 1.5).max(line * 2.4),
+                            },
+                        ));
+                        continue;
                     }
                     let (dx, dy) = (e.x - a.x, e.y - a.y);
                     let len = dx.hypot(dy);
@@ -4892,8 +5203,8 @@ fn paint_model(
                     // anti-aliased edges never meet in a pale seam; the
                     // colour change stays at the middle.
                     let (end, width) = view
-                        .half_bond(o, s)
-                        .filter(|_| order.get(&(o, s)).is_some_and(|&m| m > n))
+                        .half_bond_rail(o, s, rail.offset, rail.radius_scale)
+                        .filter(|_| order.get(&(o, s, rail.rail)).is_some_and(|&m| m > n))
                         .filter(|_| *view.symbols.get(o).unwrap_or(&"") != "H" || grown >= 1.)
                         .map(|(b, _, far, _)| (b.distance(e), far))
                         .filter(|(other, _)| *other >= line * 0.5)
