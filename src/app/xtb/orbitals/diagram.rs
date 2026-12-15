@@ -15,6 +15,7 @@ pub(crate) enum DiagramEdit {
     RemovePictures,
     View([f32; 4]),
     ResetView,
+    LabelColor(reshiki::palette::Color),
     Remove,
 }
 
@@ -471,6 +472,20 @@ impl App {
                     mo.turning = false;
                 }
             }
+            DiagramEdit::LabelColor(color) => {
+                if let Some(g) = self.tab.doc.graphics.iter_mut().find(|g| g.id == id)
+                    && let Some(mo) = g.mo.as_deref_mut()
+                {
+                    let next = (color != g.style.stroke).then_some(color);
+                    if mo.label_color == next {
+                        return;
+                    }
+                    mo.label_color = next;
+                }
+            }
+        }
+        if let DiagramEdit::LabelColor(color) = edit {
+            self.remember_custom(Some(color), &before);
         }
         if matches!(edit, DiagramEdit::Remove | DiagramEdit::RemovePictures) {
             self.tab
@@ -481,6 +496,9 @@ impl App {
         }
         self.error = false;
         self.changed(before);
+        if matches!(edit, DiagramEdit::LabelColor(_)) {
+            self.sync_color_input();
+        }
         if !self.error && matches!(edit, DiagramEdit::Remove) {
             self.status = format!("Removed the MO diagram · {} restores it", undo_key());
         }

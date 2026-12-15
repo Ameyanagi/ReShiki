@@ -247,7 +247,29 @@ impl App {
         {
             return Some(self.current_text_style().color);
         }
+        if let Some(atom) = self.selected_model_view() {
+            if self.tab.color_scope == ColorScope::Bonds {
+                return None;
+            }
+            return self
+                .tab
+                .doc
+                .models
+                .iter()
+                .find(|model| model.contains(atom) && model.has_panel_labels())
+                .map(|model| model.panel_label_color);
+        }
         let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        let hidden_panel_model_atoms: std::collections::HashSet<_> = self
+            .tab
+            .doc
+            .models
+            .iter()
+            .filter(|model| {
+                model.display == reshiki::models3d::Display::ThreeD && model.has_panel_labels()
+            })
+            .flat_map(|model| model.linked_ids(&self.tab.doc))
+            .collect();
         let mut colors = Vec::new();
         if self.tab.color_scope != ColorScope::Bonds {
             // Mixed captions already establish a mixed selection. Check them
@@ -279,9 +301,43 @@ impl App {
                     .doc
                     .atoms
                     .iter()
-                    .filter(|a| selected.contains(&a.id) && self.tab.doc.atom_visible(a.id))
+                    .filter(|a| {
+                        selected.contains(&a.id)
+                            && !hidden_panel_model_atoms.contains(&a.id)
+                            && self.tab.doc.atom_visible(a.id)
+                    })
                     .map(|a| self.atom_paint(a)),
             );
+            colors.extend(
+                self.tab
+                    .doc
+                    .models
+                    .iter()
+                    .filter(|model| {
+                        model.display == reshiki::models3d::Display::ThreeD
+                            && model.has_panel_labels()
+                            && model
+                                .linked_ids(&self.tab.doc)
+                                .iter()
+                                .any(|id| selected.contains(id))
+                    })
+                    .map(|model| model.panel_label_color),
+            );
+            if self.tab.color_scope == ColorScope::Text {
+                for g in self
+                    .tab
+                    .doc
+                    .graphics
+                    .iter()
+                    .filter(|g| selected.contains(&g.id))
+                {
+                    if let Some(mo) = g.mo.as_deref() {
+                        colors.push(mo.label_color.unwrap_or(g.style.stroke));
+                    } else if g.path_animation.is_some() {
+                        colors.push(g.style.stroke);
+                    }
+                }
+            }
         }
         if self.tab.color_scope != ColorScope::Text {
             colors.extend(
@@ -292,6 +348,8 @@ impl App {
                     .filter(|b| {
                         selected.contains(&b.a)
                             && selected.contains(&b.b)
+                            && !(hidden_panel_model_atoms.contains(&b.a)
+                                && hidden_panel_model_atoms.contains(&b.b))
                             && self.tab.doc.bond_visible(b.a, b.b)
                     })
                     .map(|b| b.color),
@@ -314,6 +372,11 @@ impl App {
                 .filter(|g| self.tab.selected.contains(&g.id) && g.picture.is_none())
             {
                 colors.push(g.style.stroke);
+                if let Some(mo) = g.mo.as_deref()
+                    && let Some(label_color) = mo.label_color
+                {
+                    colors.push(label_color);
+                }
                 colors.extend(g.style.fill.filter(|_| !g.is_icon()));
             }
         }
@@ -740,7 +803,44 @@ impl App {
             }
             return;
         }
+        if let Some(atom) = self.selected_model_view() {
+            let before = self.tab.doc.clone();
+            if self.tab.color_scope != ColorScope::Bonds
+                && let Some(model) = self
+                    .tab
+                    .doc
+                    .models
+                    .iter_mut()
+                    .find(|model| model.contains(atom) && model.has_panel_labels())
+            {
+                model.panel_label_color = color;
+            }
+            let changed = before != self.tab.doc;
+            self.remember_custom(Some(color), &before);
+            self.changed(before);
+            self.sync_style_inputs();
+            self.tab.text_color_input =
+                reshiki::palette::hex(Palette::of(&self.tab.doc).rgb(color));
+            self.status = if changed {
+                "Orbital label color updated".into()
+            } else {
+                format!(
+                    "No color change · Apply to {}",
+                    self.tab.color_scope.to_string().to_lowercase()
+                )
+            };
+            return;
+        }
         let before = self.tab.doc.clone();
+        let selected: std::collections::HashSet<_> = self.tab.selected.iter().copied().collect();
+        let hidden_panel_model_atoms: std::collections::HashSet<_> = before
+            .models
+            .iter()
+            .filter(|model| {
+                model.display == reshiki::models3d::Display::ThreeD && model.has_panel_labels()
+            })
+            .flat_map(|model| model.linked_ids(&before))
+            .collect();
         let range = self.text_range().filter(|_| {
             self.tab.selected.len() == 1
                 && self
@@ -777,6 +877,7 @@ impl App {
             for atom in &mut self.tab.doc.atoms {
                 if self.tab.selected.contains(&atom.id)
                     && !text_only
+                    && !hidden_panel_model_atoms.contains(&atom.id)
                     && !group_members.contains(&atom.id)
                 {
                     atom.display.color_override = true;
@@ -795,9 +896,33 @@ impl App {
                 for bond in &mut self.tab.doc.bonds {
                     if self.tab.selected.contains(&bond.a)
                         && self.tab.selected.contains(&bond.b)
+                        && !(hidden_panel_model_atoms.contains(&bond.a)
+                            && hidden_panel_model_atoms.contains(&bond.b))
                         && visible_bonds.contains(&(bond.a, bond.b))
                     {
                         bond.indicator.style.color = color;
+                    }
+                }
+                for model in &mut self.tab.doc.models {
+                    if model.display == reshiki::models3d::Display::ThreeD
+                        && model.has_panel_labels()
+                        && model
+                            .linked_ids(&before)
+                            .iter()
+                            .any(|id| selected.contains(id))
+                    {
+                        model.panel_label_color = color;
+                    }
+                }
+                if self.tab.color_scope == ColorScope::Text {
+                    for graphic in &mut self.tab.doc.graphics {
+                        if selected.contains(&graphic.id) {
+                            if let Some(mo) = graphic.mo.as_deref_mut() {
+                                mo.label_color = (color != graphic.style.stroke).then_some(color);
+                            } else if graphic.path_animation.is_some() {
+                                graphic.style.stroke = color;
+                            }
+                        }
                     }
                 }
             }
@@ -806,6 +931,8 @@ impl App {
             for bond in &mut self.tab.doc.bonds {
                 if self.tab.selected.contains(&bond.a)
                     && self.tab.selected.contains(&bond.b)
+                    && !(hidden_panel_model_atoms.contains(&bond.a)
+                        && hidden_panel_model_atoms.contains(&bond.b))
                     && visible_bonds.contains(&(bond.a, bond.b))
                 {
                     bond.color = color;
@@ -823,6 +950,9 @@ impl App {
             for graphic in &mut self.tab.doc.graphics {
                 if self.tab.selected.contains(&graphic.id) && graphic.picture.is_none() {
                     graphic.style.stroke = color;
+                    if let Some(mo) = graphic.mo.as_deref_mut() {
+                        mo.label_color = None;
+                    }
                     if graphic.style.fill.is_some() && !graphic.is_icon() {
                         graphic.style.fill = Some(color);
                     }

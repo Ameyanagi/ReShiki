@@ -73,6 +73,10 @@ pub struct MoDiagram {
     /// `None` follows the linked molecule's 3D rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<[f32; 4]>,
+    /// Optional text color for orbital labels, energy values, and axis labels.
+    /// `None` follows the graphic's stroke color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_color: Option<crate::palette::Color>,
     /// Set on the canvas's preview copy while an orbital picture is turned; never saved.
     #[serde(skip)]
     pub turning: bool,
@@ -120,6 +124,7 @@ impl MoDiagram {
             alpha_gap: false,
             layout: MoLayout::Aligned,
             rotation: None,
+            label_color: None,
             turning: false,
         }
     }
@@ -1614,6 +1619,10 @@ impl Layout {
 
     fn annotation(&self, g: &Graphic, label: &Label) -> Annotation {
         let angle = text_angle(g.axis_x, g.axis_y);
+        let color =
+            g.mo.as_deref()
+                .and_then(|mo| mo.label_color)
+                .unwrap_or(g.style.stroke);
         let mut a = Annotation {
             id: g.id,
             position: Point::default(),
@@ -1621,7 +1630,7 @@ impl Layout {
             format: TextFormat {
                 style: TextStyle {
                     size_pt: label.size * style::DEFAULT.points_per_world() * self.text_scale(g),
-                    color: g.style.stroke,
+                    color,
                     ..self.font.clone()
                 },
                 ..TextFormat::default()

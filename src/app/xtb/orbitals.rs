@@ -81,6 +81,8 @@ pub(crate) enum Action {
     RemovePanels(usize, Option<usize>),
     /// Show or hide orbital/cube panel captions under model `.0`.
     PanelLabels(usize, bool),
+    /// Set the text color of orbital/cube panel captions under model `.0`.
+    PanelLabelColor(usize, reshiki::palette::Color),
     /// Open the Orbitals tab on the result of model `.0`'s panels.
     ShowPanels(usize),
     PlaceDiagram {
@@ -1130,6 +1132,24 @@ impl App {
                     }
                     self.error = false;
                     self.changed(before);
+                }
+            }
+            Action::PanelLabelColor(model, color) => {
+                if self
+                    .tab
+                    .doc
+                    .models
+                    .get(model)
+                    .is_some_and(|m| m.panel_label_color != color)
+                {
+                    let before = self.tab.doc.clone();
+                    if let Some(m) = self.tab.doc.models.get_mut(model) {
+                        m.panel_label_color = color;
+                    }
+                    self.remember_custom(Some(color), &before);
+                    self.error = false;
+                    self.changed(before);
+                    self.sync_color_input();
                 }
             }
             Action::ShowPanels(model) => {

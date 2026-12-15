@@ -752,3 +752,44 @@ fn multi_orbital_path_animation_renders_synced_cells_and_label_toggle() {
         .collect();
     assert!(a.validate().is_err());
 }
+
+#[test]
+fn path_animation_labels_stay_readable_in_dark_mode_and_follow_custom_color() {
+    use crate::canvas_theme::CanvasTheme;
+    use crate::palette::Color;
+
+    let frames = [geometry(1.5), geometry(1.8), geometry(2.2)];
+    let mut a = animation(&frames);
+    a.orbital = Some(PathOrbital::Canonical(0));
+    a.orbital_label = "HOMO".into();
+    a.show_labels = true;
+    let mut g = Graphic::path_animation(1, Point::new(200., 160.), 540., 260., a.clone());
+    let mut doc = Document {
+        canvas_theme: CanvasTheme::Dark,
+        ..Document::default()
+    };
+
+    // Default Ink emits canonical [24; 3], which Dark mode converts once to [231; 3].
+    let drawn = frame_primitives(&g, &a, &frames[1], a.rotation, None, false, &doc);
+    let colors: Vec<[u8; 3]> = drawn
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Text { color, .. } => Some(doc.canvas_theme.color(*color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(colors, vec![[231, 231, 231]]);
+
+    // Custom stroke color displays identically on Dark canvas (no double-flip).
+    g.style.stroke = Color::Custom([255, 210, 70]);
+    doc.graphics.push(g.clone());
+    let colored = frame_primitives(&g, &a, &frames[1], a.rotation, None, false, &doc);
+    let custom_colors: Vec<[u8; 3]> = colored
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Text { color, .. } => Some(doc.canvas_theme.color(*color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(custom_colors, vec![[255, 210, 70]]);
+}

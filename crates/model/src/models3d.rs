@@ -321,6 +321,10 @@ pub struct Model3d {
         skip_serializing_if = "is_panel_labels"
     )]
     pub show_panel_labels: bool,
+    /// Text color for orbital/cube panel captions and ESP legend labels.
+    /// `Color::Ink` adapts automatically to light and dark canvases.
+    #[serde(default, skip_serializing_if = "is_ink")]
+    pub panel_label_color: crate::palette::Color,
     pub force_field: ForceField,
     #[serde(default, skip_serializing_if = "is_original")]
     pub layout: Layout,
@@ -355,6 +359,9 @@ fn default_panel_labels() -> bool {
 }
 fn is_panel_labels(v: &bool) -> bool {
     *v
+}
+fn is_ink(color: &crate::palette::Color) -> bool {
+    *color == crate::palette::Color::Ink
 }
 fn is_fifty(probability: &Probability) -> bool {
     *probability == Probability::default()
@@ -818,6 +825,7 @@ impl Model3d {
             volume: None,
             panels: vec![],
             show_panel_labels: true,
+            panel_label_color: crate::palette::Color::Ink,
             force_field,
             layout: Layout::Original,
             drawn: None,
@@ -826,6 +834,17 @@ impl Model3d {
             hide_cell_outline: false,
             overlay: vec![],
         }
+    }
+
+    /// Whether this model currently displays panel captions or an ESP legend
+    /// below its frame.
+    pub fn has_panel_labels(&self) -> bool {
+        self.display != Display::TwoD
+            && (!self.panels.is_empty()
+                || self.volume.as_ref().is_some_and(|volume| {
+                    !volume.panels.is_empty()
+                        || volume.placed.is_some_and(|placed| placed.esp.is_some())
+                }))
     }
 
     /// This model of the atoms read from a crystal or XYZ file, in `cell`
@@ -3622,6 +3641,18 @@ fn cube_panel_model(model: &Model3d, panel: &surface::volume::Panel) -> Model3d 
     small
 }
 
+/// Canonical light-canvas RGB for orbital/cube panel captions and ESP legend
+/// text. Every renderer applies `canvas_theme.color` once to `Primitive::Text`,
+/// so `Color::Ink` becomes `[24; 3]` on light canvases and `[231; 3]` on dark
+/// ones, while palette and custom colors arrive as exact screen colors.
+fn panel_label_rgb(doc: &Document, color: crate::palette::Color) -> [u8; 3] {
+    if color == crate::palette::Color::Ink {
+        [24, 24, 24]
+    } else {
+        crate::palette::Palette::of(doc).canonical(color)
+    }
+}
+
 /// The model's panels as small models side by side under its frame, with captions.
 pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     let cubes = model.volume.iter().flat_map(|volume| {
@@ -3718,7 +3749,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
                 position: Point::new(x - width / 2., panel_bottom + size * 0.4),
                 text: caption.to_owned(),
                 size,
-                color: doc.canvas_theme.color([24, 24, 24]),
+                color: panel_label_rgb(doc, model.panel_label_color),
                 style: style.clone(),
             };
             out.push((small, caption));
@@ -4275,7 +4306,7 @@ fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec
         return vec![];
     };
     let width = hi.x - lo.x;
-    let color = doc.canvas_theme.color([24, 24, 24]);
+    let color = panel_label_rgb(doc, model.panel_label_color);
     let key = (width.to_bits(), limit.to_bits(), units, color);
     let mut ink = CUBE_LEGENDS.with_borrow_mut(|cache| {
         if let Some(i) = cache.iter().position(|(style, _)| *style == key) {

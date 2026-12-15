@@ -410,19 +410,29 @@ impl App {
                 .align_y(Alignment::Center)
                 .into(),
             };
-            controls = controls.push(
-                column![
-                    pinned,
-                    isovalue,
-                    row![field("Look"), looks]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    mesh_lines,
-                    opacity,
-                    colors,
-                ]
-                .spacing(8),
-            );
+            let mut appearance = column![
+                pinned,
+                isovalue,
+                row![field("Look"), looks]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                mesh_lines,
+                opacity,
+                colors,
+            ]
+            .spacing(8);
+            if let Some(model) = target.linked
+                && let Some(model_ref) = self.tab.doc.models.get(model)
+                && model_ref.has_panel_labels()
+                && model_ref.show_panel_labels
+            {
+                appearance = appearance.push(self.xtb_panel_label_color_picker(
+                    model,
+                    model_ref.panel_label_color,
+                    true,
+                ));
+            }
+            controls = controls.push(appearance);
         }
         if let Some(problem) = &target.problem {
             controls = controls.push(line(problem.clone(), Tone::Warning));
@@ -460,6 +470,13 @@ impl App {
             labels,
         ]
         .spacing(4);
+        if model_ref.show_panel_labels {
+            body = body.push(self.xtb_panel_label_color_picker(
+                model,
+                model_ref.panel_label_color,
+                enabled,
+            ));
+        }
         for (at, panel) in panels.iter().enumerate() {
             body = body.push(
                 row![
@@ -485,6 +502,38 @@ impl App {
         )
         .on_press(Action::ShowPanels(model).into());
         Some(body.push(open).into())
+    }
+
+    fn xtb_panel_label_color_picker(
+        &self,
+        model: usize,
+        current: reshiki::palette::Color,
+        enabled: bool,
+    ) -> Element<'_, Message> {
+        use reshiki::palette::{Color as Paint, Hues, Palette, Row};
+        let palette = Palette::of(&self.tab.doc);
+        let hues = Hues::of(&self.tab.doc);
+        let pick = |color: Paint| enabled.then(|| Action::PanelLabelColor(model, color).into());
+        column![
+            text("Label color").size(11).style(muted_text),
+            crate::app::color_popover::paper(
+                crate::app::color_popover::palette_row(
+                    &palette,
+                    Row::Strong,
+                    hues,
+                    20.,
+                    (current == Paint::Ink, pick(Paint::Ink)),
+                    |hue| {
+                        let color = Paint::Palette(hue, Row::Strong);
+                        (current == color, pick(color))
+                    },
+                ),
+                self.tab.doc.canvas_theme,
+            )
+            .padding([6, 6]),
+        ]
+        .spacing(4)
+        .into()
     }
 
     /// The chosen canonical level's MO diagram toggle: diagram, column, level
