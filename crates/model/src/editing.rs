@@ -1504,11 +1504,16 @@ fn arrange_with_key(doc: &mut Document, ids: &[u64], action: Arrange, key: Optio
     // step dropped (a `+` sign of a fully selected reaction) leaves no
     // anchor, which is a no-op.
     let mut anchor: Option<(Point, Point)> = None;
+    // Ids of the anchored groups: the fixed key's atoms, which the separator
+    // reflow below must never move. A graphic key holds no atoms, so its
+    // protection is naturally empty.
+    let mut anchor_ids: Vec<u64> = Vec::new();
     if let Some(key_ids) = key {
         let key_set: HashSet<_> = key_ids.iter().copied().collect();
         let mut moving = Vec::with_capacity(groups.len());
         for (group, bounds) in groups {
             if group.iter().any(|id| key_set.contains(id)) {
+                anchor_ids.extend(group);
                 anchor = Some(match anchor {
                     Some((alo, ahi)) => (
                         Point::new(alo.x.min(bounds.0.x), alo.y.min(bounds.0.y)),
@@ -1569,7 +1574,7 @@ fn arrange_with_key(doc: &mut Document, ids: &[u64], action: Arrange, key: Optio
     }
     doc.translate_units(&moves);
     if let Some(authored) = authored {
-        crate::reaction_mapping::reflow_separators(&authored, doc);
+        crate::reaction_mapping::reflow_separators(&authored, doc, &anchor_ids);
     }
 }
 

@@ -1127,3 +1127,36 @@ fn arrange_to_key_treats_every_group_touching_the_key_ids_as_one_anchor() {
         assert_eq!(doc.bonds, original.bonds, "{action:?}: the key bonds moved");
     }
 }
+
+/// The key never moves, even when the separator reflow opens a cramped `+`
+/// gap: the gap opens on the side the key is not on instead of dragging the
+/// key molecule along.
+#[test]
+fn distribute_to_key_opens_a_cramped_plus_without_moving_the_key() {
+    let mut doc = esterification();
+    // Crowd the reactant `+` so the reflow must open its gap.
+    for (id, x) in [(5, 120.), (6, 156.), (7, 192.)] {
+        doc.atom_mut(id).unwrap().position.x = x;
+    }
+    doc.annotations[3].position.x += 60.; // keep the condition clear of ethanol
+    let key = vec![1, 2, 3, 4]; // acetic acid, the first reactant
+    let all = doc.all_ids();
+    let original = doc.clone();
+    arrange_to_key(&mut doc, &all, Arrange::DistributeHorizontal, &key);
+    for atom in &doc.atoms {
+        if key.contains(&atom.id) {
+            assert_eq!(
+                atom.position,
+                original.atom(atom.id).unwrap().position,
+                "key atom {} moved",
+                atom.id
+            );
+        }
+    }
+    // The reactant gap opens by moving ethanol, the other side of the `+`.
+    assert_ne!(
+        doc.atom(5).unwrap().position,
+        original.atom(5).unwrap().position
+    );
+    doc.validate().unwrap();
+}

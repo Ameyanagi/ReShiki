@@ -309,6 +309,33 @@ fn hydrogen_counts_and_charges_reflow_measured_participant_ink() {
     }
 }
 
+/// The arrange-to-key reflow protects the fixed key: a cramped gap opens on
+/// the side the key is not on instead of moving the key itself.
+#[test]
+fn a_protected_atom_stays_put_while_the_other_side_opens_the_gap() {
+    let crammed = |doc: &mut Document, [a, b]: [u64; 2]| {
+        doc.atom_mut(a).unwrap().position.x = 30.;
+        doc.atom_mut(b).unwrap().position.x = 70.;
+    };
+    // The reactant `+` is crowded. With the left reactant protected, the gap
+    // opens by moving the right reactant forward instead.
+    let (mut doc, [a, b], plus, _) = label_edit_fixture(Role::Reactant);
+    crammed(&mut doc, [a, b]);
+    let before = doc.clone();
+    reflow_separators(&before, &mut doc, &[a]);
+    assert_eq!(doc.atom(a).unwrap().position, before.atom(a).unwrap().position);
+    assert!(doc.atom(b).unwrap().position.x > before.atom(b).unwrap().position.x);
+    assert_label_separator_gap(&doc, [a, b], plus);
+    // A key spanning both sides of the gap leaves it unopened rather than
+    // move the key.
+    let (mut doc, [a, b], _, _) = label_edit_fixture(Role::Reactant);
+    crammed(&mut doc, [a, b]);
+    let before = doc.clone();
+    reflow_separators(&before, &mut doc, &[a, b]);
+    assert_eq!(doc.atom(a).unwrap().position, before.atom(a).unwrap().position);
+    assert_eq!(doc.atom(b).unwrap().position, before.atom(b).unwrap().position);
+}
+
 #[test]
 fn computed_label_repair_is_stable_when_ink_already_landed() {
     let (mut doc, [a, b], plus, _) = label_edit_fixture(Role::Agent);
@@ -317,10 +344,10 @@ fn computed_label_repair_is_stable_when_ink_already_landed() {
         .display
         .set_variable(Some("CO2CH2CH2CH2CH3".into()));
     let before = doc.clone();
-    reflow_separators(&before, &mut doc);
+    reflow_separators(&before, &mut doc, &[]);
     assert_label_separator_gap(&doc, [a, b], plus);
     let repaired = doc.clone();
-    reflow_separators(&repaired, &mut doc);
+    reflow_separators(&repaired, &mut doc, &[]);
     assert_eq!(doc, repaired);
 }
 

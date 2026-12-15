@@ -338,7 +338,7 @@ pub fn align(doc: &Document, arrow: u64) -> Result<Document, String> {
     if matched == 0 {
         return Err("Assign matching reactant/product atom maps first".into());
     }
-    reflow_reaction_separators(doc, &mut candidate, r, &[Role::Product], false);
+    reflow_reaction_separators(doc, &mut candidate, r, &[Role::Product], false, &[]);
     candidate.validate()?;
     Ok(candidate)
 }
@@ -486,17 +486,19 @@ pub(crate) fn reconcile_label_changes(before: &Document, after: &mut Document) {
             })
             .collect();
         if !roles.is_empty() {
-            reflow_reaction_separators(before, after, reaction, &roles, true);
+            reflow_reaction_separators(before, after, reaction, &roles, true, &[]);
         }
     }
 }
 
 /// Re-measure separators when asynchronously computed H counts or stereo ink
-/// land. Callers retain their normal layout-repair and history bookkeeping.
-pub fn reflow_separators(before: &Document, after: &mut Document) {
+/// land. `protected` holds ids that must never move — the atoms of a fixed
+/// key object; gaps it touches open on the other side instead. Callers
+/// retain their normal layout-repair and history bookkeeping.
+pub fn reflow_separators(before: &Document, after: &mut Document, protected: &[u64]) {
     for reaction in &before.reactions {
         if after.reactions.iter().any(|r| r == reaction) {
-            reflow_reaction_separators(before, after, reaction, &Role::ALL, true);
+            reflow_reaction_separators(before, after, reaction, &Role::ALL, true, protected);
         }
     }
 }
@@ -509,6 +511,7 @@ fn reflow_reaction_separators(
     reaction: &Reaction,
     roles: &[Role],
     expand_gaps: bool,
+    protected: &[u64],
 ) {
     let axis = reading_axis(before, reaction.arrow);
     // Each separator's id, centre (along, across) and size.
@@ -572,24 +575,49 @@ fn reflow_reaction_separators(
             let missing = (2. * (half + clearance) - (d.lo - c.hi)).max(0.);
             if expand_gaps && missing > 0.001 {
                 let (upstream, downstream) = new.split_at_mut(index + 1);
-                // Make room away from the arrow: reactants move back,
-                // products and agents move forward.
-                let (moved, shift) = if *role == Role::Reactant {
-                    (upstream, -missing)
-                } else {
-                    (downstream, missing)
+                let held = |lanes: &[Lane]| {
+                    lanes
+                        .iter()
+                        .any(|lane| lane.atoms.iter().any(|id| protected.contains(id)))
                 };
-                for lane in moved {
-                    for atom in after
-                        .atoms
-                        .iter_mut()
-                        .filter(|a| lane.atoms.contains(&a.id))
-                    {
-                        atom.position = atom.position.offset(shift * axis.x, shift * axis.y);
+                // Make room away from the arrow: reactants move back,
+                // products and agents move forward. A protected id never
+                // moves, so the other side opens the gap instead, and a gap
+                // touched on both sides stays unopened rather than move it.
+                let (normal_held, other_held) = if *role == Role::Reactant {
+                    (held(upstream), held(downstream))
+                } else {
+                    (held(downstream), held(upstream))
+                };
+                let opening = if !normal_held {
+                    if *role == Role::Reactant {
+                        Some((upstream, -missing))
+                    } else {
+                        Some((downstream, missing))
                     }
-                    lane.lo += shift;
-                    lane.hi += shift;
-                    lane.along += shift;
+                } else if !other_held {
+                    if *role == Role::Reactant {
+                        Some((downstream, missing))
+                    } else {
+                        Some((upstream, -missing))
+                    }
+                } else {
+                    None
+                };
+                if let Some((moved, shift)) = opening {
+                    for lane in moved {
+                        for atom in after
+                            .atoms
+                            .iter_mut()
+                            .filter(|a| lane.atoms.contains(&a.id))
+                        {
+                            atom.position =
+                                atom.position.offset(shift * axis.x, shift * axis.y);
+                        }
+                        lane.lo += shift;
+                        lane.hi += shift;
+                        lane.along += shift;
+                    }
                 }
             }
             let (Some(c), Some(d)) = (new.get(index), new.get(index + 1)) else {
