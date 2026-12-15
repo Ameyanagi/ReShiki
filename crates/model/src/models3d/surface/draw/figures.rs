@@ -1354,3 +1354,163 @@ fn dark_canvas_mo_thumbnails_keep_exact_custom_phase_colors() {
     let _ = expected_neg;
     REGISTERED.lock().unwrap().clear();
 }
+
+#[test]
+fn identical_saved_phase_colors_repaint_distinctly_after_switching_themes() {
+    use crate::canvas_theme::{CanvasTheme, ColorTheme};
+    use crate::palette::Color;
+    use std::collections::BTreeSet;
+
+    let _guard = lock_registry();
+    REGISTERED.lock().unwrap().clear();
+
+    let mut doc = tests::ethylene();
+    let atom = doc.atoms[0].id;
+    let launch = science::launch(&doc, atom, 0, 1).unwrap();
+    let result = energy_result(&launch.frame);
+    place(&mut doc.models[0], &result);
+    let same = Color::Custom([120, 120, 120]);
+    doc.models[0].surface.as_mut().unwrap().look =
+        Look::with_phase_colors(Fill::Solid, true, 100, Some([same, same])).unwrap();
+    science::attach(&mut doc, &launch, vec![], result).unwrap();
+
+    let key_id = key(&doc, &doc.models[0]).unwrap();
+    register(key_id, two_lobes());
+    let saved = doc.current();
+    assert_eq!(saved.version, crate::document::ORBITAL_PHASE_COLORS);
+    assert_eq!(
+        saved.models[0]
+            .surface
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .phase_colors,
+        Some([[120, 120, 120], [120, 120, 120]])
+    );
+
+    // Reopen without live meshes, drop the identical override, and switch to VESTA.
+    REGISTERED.lock().unwrap().clear();
+    let mut reopened = Document::from_json(&saved.file_json().unwrap()).unwrap();
+    reopened.models[0]
+        .surface
+        .as_mut()
+        .unwrap()
+        .look
+        .phase_colors = None;
+    reopened.color_theme = ColorTheme::Vesta;
+
+    let mut fill_set = BTreeSet::new();
+    let mut phase_fill_colors = [None, None];
+    let mut phase_mesh_colors = [None, None];
+    for p in primitives(&reopened) {
+        if let Primitive::Surface { groups } = p {
+            for g in groups {
+                for f in g.fills {
+                    fill_set.insert(f.color);
+                    if let Some(pos) = f.phase {
+                        phase_fill_colors[usize::from(!pos)] = Some(f.color);
+                    }
+                }
+                for s in g.strokes {
+                    if let Some(pos) = s.phase {
+                        phase_mesh_colors[usize::from(!pos)] = Some(s.outline.color);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        fill_set.len(),
+        2,
+        "positive and negative lobes must repaint to distinct VESTA colors, got {fill_set:?}"
+    );
+    assert!(phase_fill_colors[0].is_some() && phase_fill_colors[1].is_some());
+    assert_ne!(phase_fill_colors[0], phase_fill_colors[1]);
+    if let (Some(pos_mesh), Some(neg_mesh)) = (phase_mesh_colors[0], phase_mesh_colors[1]) {
+        assert_ne!(pos_mesh, neg_mesh);
+    }
+
+    // Also verify switching to Dark canvas keeps both phases distinct.
+    reopened.canvas_theme = CanvasTheme::Dark;
+    let dark_fills: BTreeSet<[u8; 3]> = primitives(&reopened)
+        .into_iter()
+        .filter_map(|p| match p {
+            Primitive::Surface { groups } => Some(groups),
+            _ => None,
+        })
+        .flatten()
+        .flat_map(|g| g.fills.into_iter().map(|f| f.color))
+        .collect();
+    assert_eq!(dark_fills.len(), 2);
+    REGISTERED.lock().unwrap().clear();
+}
+
+#[test]
+fn saved_esp_cube_snapshot_survives_theme_switching() {
+    use crate::canvas_theme::ColorTheme;
+    use crate::models3d::surface::volume::{ComputedEsp, Esp, Placement, Volume};
+    use crate::theme_files::{ColorValue, ThemeFile};
+
+    let mut doc = tests::ethylene();
+    let atom = doc.atoms[0].id;
+    let launch = science::launch(&doc, atom, 0, 1).unwrap();
+    let result = energy_result(&launch.frame);
+    let result_id = science::result_key(&result);
+    let frame = launch.frame.clone();
+    science::attach(&mut doc, &launch, vec![], result).unwrap();
+
+    doc.models[0].volume = Some(Volume {
+        geometry: frame,
+        fields: vec![],
+        placed: Some(Placement {
+            field: 0,
+            iso: 0.002,
+            look: Look::default(),
+            esp: Some(Esp {
+                field: 1,
+                limit: Some(0.05),
+            }),
+        }),
+        snapshot: None,
+        panels: vec![],
+        computed: Some(ComputedEsp {
+            result: result_id,
+            iso: 0.002,
+            step: 0.2,
+            density: 0,
+            potential: 1,
+        }),
+    });
+    let pub_sig = view_signature(&doc, &doc.models[0]);
+    let shapes = snapshot::encode(
+        &Primitive::Surface { groups: vec![] },
+        crate::document::Point::default(),
+    )
+    .unwrap();
+    doc.models[0].volume.as_mut().unwrap().snapshot = Some(Snapshot {
+        esp_limit: Some(0.05),
+        phase_colors: None,
+        view: pub_sig.clone(),
+        reach: 3.,
+        shapes,
+    });
+    assert!(matching_snapshot(&doc, &doc.models[0]).is_some());
+
+    // Switching built-in or custom orbital phase themes must not invalidate a saved ESP snapshot.
+    doc.color_theme = ColorTheme::Vesta;
+    assert_eq!(view_signature(&doc, &doc.models[0]), pub_sig);
+    assert!(matching_snapshot(&doc, &doc.models[0]).is_some());
+
+    let mut custom = ThemeFile::capture(&doc);
+    custom.id = "esp-theme-check".into();
+    custom.name = "ESP Theme".into();
+    custom.light.orbital_phases = Some([
+        ColorValue::Rgb([10, 200, 100]),
+        ColorValue::Rgb([220, 40, 160]),
+    ]);
+    custom.apply(&mut doc).unwrap();
+    assert_eq!(view_signature(&doc, &doc.models[0]), pub_sig);
+    assert!(matching_snapshot(&doc, &doc.models[0]).is_some());
+}

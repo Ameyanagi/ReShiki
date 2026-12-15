@@ -328,7 +328,9 @@ pub(in crate::models3d) fn view_signature_on(
     model: &Model3d,
     canvas: CanvasTheme,
 ) -> String {
-    let phases = (model.surface.is_some() || cube_volume(doc, model).is_some())
+    let uses_orbital_phases = model.surface.is_some()
+        || cube_volume(doc, model).is_some_and(|v| v.placed.is_none_or(|p| p.esp.is_none()));
+    let phases = uses_orbital_phases
         .then(|| phase_colors_u8(doc, model, canvas))
         .filter(|&colors| colors != figure_colors(canvas.is_dark()));
     view_signature_with_phases(doc, model, canvas, phases)
@@ -565,7 +567,7 @@ pub(in crate::models3d) fn matching_snapshot<'a>(
     if saved.view == view_signature(doc, model) {
         return Some((saved, canvas, current));
     }
-    if cube.is_some() {
+    if cube.is_some_and(|v| v.placed.is_some_and(|p| p.esp.is_some())) {
         return None;
     }
     // A saved orbital's signature identifies its original paint as well as
@@ -919,22 +921,33 @@ pub(in crate::models3d) fn repaint_snapshot(
     let new_colors = target_phases.map(float);
     let fade = model.depth_fade * 0.5; // Surface paint uses the fade at the model centre.
     let counts = phase_tone_counts(look, &old_colors, old, fade);
-    // Snapshots store RGB colors. Rebuild the original palette to recover
-    // the phase and lightness used for each contour.
-    let mut fills = HashMap::from([(source.backdrop, target.backdrop)]);
-    for (from, to) in old_colors.into_iter().zip(new_colors) {
+    // Build separate per-phase color tables so shapes tagged with their phase
+    // (RSF3) stay distinct even when both saved phases share the same RGB, plus
+    // a combined fallback for legacy RSF2 snapshots.
+    let mut phase_fills = [
+        HashMap::from([(source.backdrop, target.backdrop)]),
+        HashMap::from([(source.backdrop, target.backdrop)]),
+    ];
+    let mut combined_fills = HashMap::from([(source.backdrop, target.backdrop)]);
+    for (index, (from, to)) in old_colors.into_iter().zip(new_colors).enumerate() {
+        let map = &mut phase_fills[index];
         match look.fill {
             Fill::Shaded => {
                 let ramp = Ramp::new(from, old, fade);
                 for &count in &counts {
                     for tone in 0..count {
                         let light = ramp.lightness((tone as f32 + 0.5) / count as f32);
-                        fills.insert(shaded(from, light, old, fade), shaded(to, light, new, fade));
+                        let (src, dst) =
+                            (shaded(from, light, old, fade), shaded(to, light, new, fade));
+                        map.insert(src, dst);
+                        combined_fills.insert(src, dst);
                     }
                 }
             }
             Fill::Solid => {
-                fills.insert(rgb(mix(from, old, fade)), rgb(mix(to, new, fade)));
+                let (src, dst) = (rgb(mix(from, old, fade)), rgb(mix(to, new, fade)));
+                map.insert(src, dst);
+                combined_fills.insert(src, dst);
             }
             Fill::Outline | Fill::None => {}
         }
@@ -946,28 +959,38 @@ pub(in crate::models3d) fn repaint_snapshot(
         )
     });
     let rims = source.outline(1.).zip(target.outline(1.));
-    let repaint = |color: &mut [u8; 3]| {
-        if let Some(&paint) = fills.get(color) {
-            *color = paint;
-        }
-    };
     for group in groups {
         for fill in &mut group.fills {
-            repaint(&mut fill.color);
+            let map = match fill.phase {
+                Some(true) => &phase_fills[0],
+                Some(false) => &phase_fills[1],
+                None => &combined_fills,
+            };
+            if let Some(&paint) = map.get(&fill.color) {
+                fill.color = paint;
+            }
             for (_, color) in &mut fill.tones {
-                repaint(color);
+                if let Some(&paint) = map.get(color) {
+                    *color = paint;
+                }
             }
         }
         for stroke in &mut group.strokes {
-            if let Some((from, to)) = rims
-                && stroke.outline.color == from.color
-            {
-                stroke.outline.color = to.color;
-                stroke.outline.alpha = to.alpha;
-            } else if let Some((_, to)) =
-                mesh.iter().find(|(from, _)| stroke.outline.color == *from)
-            {
-                stroke.outline.color = *to;
+            match stroke.phase {
+                Some(true) => stroke.outline.color = mesh[0].1,
+                Some(false) => stroke.outline.color = mesh[1].1,
+                None => {
+                    if let Some((from, to)) = rims
+                        && stroke.outline.color == from.color
+                    {
+                        stroke.outline.color = to.color;
+                        stroke.outline.alpha = to.alpha;
+                    } else if let Some((_, to)) =
+                        mesh.iter().find(|(from, _)| stroke.outline.color == *from)
+                    {
+                        stroke.outline.color = *to;
+                    }
+                }
             }
         }
     }
@@ -1466,6 +1489,7 @@ impl Prepared {
                         region: region.clone(),
                         color: color(first.tone),
                         tones,
+                        phase: (!self.mapped).then_some(positive),
                     });
                 }
                 if self.look.mesh {
@@ -1480,6 +1504,7 @@ impl Prepared {
                                 width: outline
                                     .map_or(0.45 * line_width, |o| (0.45 * o.width).max(0.35)),
                             },
+                            phase: (!self.mapped).then_some(positive),
                         });
                     }
                 }
@@ -1496,7 +1521,11 @@ impl Prepared {
                     fit::runs(&self.visible.rims[depth], FIT_ERROR, MIN_RUN)
                 };
                 if !paths.is_empty() {
-                    strokes.push(SurfaceStroke { paths, outline });
+                    strokes.push(SurfaceStroke {
+                        paths,
+                        outline,
+                        phase: None,
+                    });
                 }
             }
             if !fills.is_empty() || !strokes.is_empty() {

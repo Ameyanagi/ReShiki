@@ -1165,22 +1165,38 @@ impl Document {
                     .as_ref()
                     .is_some_and(|snapshot| snapshot.phase_colors.is_some())
         }) || self
-            .graphics
+            .models
             .iter()
-            .filter_map(|g| g.path_animation.as_deref())
-            .any(|animation| {
-                animation
-                    .surface
-                    .iter()
-                    .chain(animation.panels.iter().filter_map(|p| p.surface.as_ref()))
-                    .any(|figure| {
-                        figure.look.phase_colors.is_some()
-                            || figure
-                                .snapshot
-                                .as_ref()
-                                .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+            .filter_map(|model| model.volume.as_ref())
+            .any(|volume| {
+                volume
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+                    || volume.panels.iter().any(|panel| {
+                        panel
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|snapshot| snapshot.phase_colors.is_some())
                     })
-            }) {
+            })
+            || self
+                .graphics
+                .iter()
+                .filter_map(|g| g.path_animation.as_deref())
+                .any(|animation| {
+                    animation
+                        .surface
+                        .iter()
+                        .chain(animation.panels.iter().filter_map(|p| p.surface.as_ref()))
+                        .any(|figure| {
+                            figure.look.phase_colors.is_some()
+                                || figure
+                                    .snapshot
+                                    .as_ref()
+                                    .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+                        })
+                }) {
             ORBITAL_PHASE_COLORS
         } else {
             0

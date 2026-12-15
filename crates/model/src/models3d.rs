@@ -4264,13 +4264,25 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
             view.live_surface(doc, render_model, &ModelPaint::new(doc, render_model))?;
         // Even when occluded, the mesh still sets the projection scale.
         let primitive = primitive.unwrap_or_else(|| Primitive::Surface { groups: vec![] });
-        let phase_colors = (!cube)
+        let is_esp = cube
+            && render_model
+                .volume
+                .as_ref()
+                .and_then(|v| v.placed)
+                .and_then(|p| p.esp)
+                .is_some();
+        let phase_colors = (!is_esp)
             .then(|| surface::draw::phase_colors_u8(doc, render_model, doc.canvas_theme))
             .filter(|&colors| colors != surface::draw::figure_colors(doc.canvas_theme.is_dark()));
+        let shapes = if phase_colors.is_some() {
+            surface::snapshot::encode_phased(&primitive, view.origin)?
+        } else {
+            surface::snapshot::encode(&primitive, view.origin)?
+        };
         Some(surface::Snapshot {
             esp_limit,
             phase_colors,
-            shapes: surface::snapshot::encode(&primitive, view.origin)?,
+            shapes,
             view: surface::draw::view_signature(doc, render_model),
             reach: view.reach,
         })
@@ -5049,14 +5061,21 @@ fn paint_model(
         if groups.is_empty() {
             return None;
         }
-        if let Some(figure) = &model.surface {
-            let target_phases =
-                surface::draw::resolved_figure_colors(doc, figure.look, doc.canvas_theme);
+        let repaint_look = model.surface.as_ref().map(|f| f.look).or_else(|| {
+            model
+                .volume
+                .as_ref()?
+                .placed
+                .filter(|p| p.esp.is_none())
+                .map(|p| p.look)
+        });
+        if let Some(look) = repaint_look {
+            let target_phases = surface::draw::resolved_figure_colors(doc, look, doc.canvas_theme);
             if source != doc.canvas_theme || source_phases != target_phases {
                 surface::draw::repaint_snapshot(
                     groups,
                     model,
-                    figure.look,
+                    look,
                     source,
                     doc.canvas_theme,
                     source_phases,
