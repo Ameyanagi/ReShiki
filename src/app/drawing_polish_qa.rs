@@ -216,12 +216,7 @@ impl Ui {
             );
         }
         if let Some(path) = path {
-            let pixels = Headless::screenshot(
-                &mut self.renderer,
-                Size::new(self.size.width as u32, self.size.height as u32),
-                1.,
-                theme.palette().background,
-            );
+            let pixels = self.screenshot(theme.palette().background);
             image::save_buffer(
                 path,
                 &pixels,
@@ -232,6 +227,18 @@ impl Ui {
             .unwrap();
         }
         shown
+    }
+    pub(super) fn capture_rgba(&mut self, app: &App, path: Option<&Path>) -> Vec<u8> {
+        let _ = self.capture(app, path);
+        self.screenshot(app.theme().palette().background)
+    }
+    fn screenshot(&mut self, background: iced::Color) -> Vec<u8> {
+        Headless::screenshot(
+            &mut self.renderer,
+            Size::new(self.size.width as u32, self.size.height as u32),
+            1.,
+            background,
+        )
     }
 }
 

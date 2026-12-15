@@ -177,6 +177,7 @@ impl App {
                 if let Some((atom, atoms)) = model_view {
                     self.set_selection(atoms);
                     self.tab.selected_model_view = Some((atom, self.tab.file_epoch));
+                    self.sync_color_input();
                     self.tab.keyboard_drawing.suspend();
                     self.tab.hover = None;
                 } else {

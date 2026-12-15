@@ -2290,3 +2290,349 @@ fn panel_labels_and_mo_diagram_rotation_toggle_with_undo() {
         Some(turned)
     );
 }
+
+#[test]
+fn orbital_panel_labels_stay_readable_in_dark_mode_and_recolor() {
+    use reshiki::canvas_theme::CanvasTheme;
+    use reshiki::palette::{Color as Paint, Hue, Palette, Row};
+    use reshiki::scene::{Primitive, primitives, svg};
+
+    let mut app = tab();
+    computed(&mut app);
+    act(&mut app, Action::PlaceFrontier);
+    app.tab.doc.canvas_theme = CanvasTheme::Dark;
+
+    let caption_screen_colors = |doc: &reshiki::document::Document| -> Vec<[u8; 3]> {
+        primitives(doc)
+            .into_iter()
+            .filter_map(|p| match p {
+                Primitive::Text { text, color, .. } if text.ends_with("eV)") => {
+                    Some(doc.canvas_theme.color(color))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Default Ink on Dark canvas renders light ([231; 3]) — never double-flipped to dark [24; 3].
+    let dark_defaults = caption_screen_colors(&app.tab.doc);
+    assert_eq!(dark_defaults, vec![[231, 231, 231], [231, 231, 231]]);
+    let dark_svg = svg(&app.tab.doc);
+    assert!(dark_svg.contains("rgb(231,231,231)"), "{dark_svg}");
+
+    // Default Ink on Light canvas stays dark charcoal ([24; 3]).
+    app.tab.doc.canvas_theme = CanvasTheme::Light;
+    assert_eq!(
+        caption_screen_colors(&app.tab.doc),
+        vec![[24, 24, 24], [24, 24, 24]]
+    );
+    app.tab.doc.canvas_theme = CanvasTheme::Dark;
+
+    // Properties / Orbitals panel label color picker updates with Undo/Redo and persists in JSON.
+    let blue = Paint::Palette(Hue::Blue, Row::Strong);
+    act(&mut app, Action::PanelLabelColor(0, blue));
+    assert_eq!(app.tab.doc.models[0].panel_label_color, blue);
+    let expected_blue = Palette::of(&app.tab.doc).rgb(blue);
+    assert_eq!(
+        caption_screen_colors(&app.tab.doc),
+        vec![expected_blue, expected_blue]
+    );
+    let reopened =
+        reshiki::document::Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.models[0].panel_label_color, blue);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.models[0].panel_label_color, Paint::Ink);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc.models[0].panel_label_color, blue);
+
+    // Selecting the 3D model and picking a custom color in the Style toolbar recolors
+    // the orbital panel captions without mutating hidden 2D atom/bond colors in ThreeD mode.
+    app.tab.doc.models[0].display = reshiki::models3d::Display::ThreeD;
+    let ids = app.tab.doc.models[0].linked_ids(&app.tab.doc);
+    app.set_selection(ids);
+    assert_eq!(app.current_selection_color(), Some(blue));
+    let gold = Paint::Custom([255, 220, 60]);
+    app.apply_selection_color(gold);
+    assert_eq!(app.tab.doc.models[0].panel_label_color, gold);
+    assert_eq!(app.current_selection_color(), Some(gold));
+    assert_eq!(caption_screen_colors(&app.tab.doc), vec![[255, 220, 60]; 2]);
+    assert!(
+        app.tab.doc.bonds.iter().all(|b| b.color == Paint::Ink),
+        "recoloring a 3D model's orbital labels should not paint hidden 2D bonds"
+    );
+
+    // Selecting the 3D model view in Both mode recolors only panel_label_color, leaving 2D alone.
+    app.tab.doc.models[0].display = reshiki::models3d::Display::Both;
+    let first_atom = app.tab.doc.models[0].linked_ids(&app.tab.doc)[0];
+    assert!(app.select_model_view(first_atom));
+    assert_eq!(app.current_selection_color(), Some(gold));
+    let coral = Paint::Custom([240, 120, 100]);
+    app.apply_selection_color(coral);
+    assert_eq!(app.tab.doc.models[0].panel_label_color, coral);
+    assert!(
+        app.tab.doc.bonds.iter().all(|b| b.color == Paint::Ink),
+        "recoloring a selected 3D model view should leave 2D bonds unchanged"
+    );
+}
+
+#[test]
+fn mo_diagram_label_color_customizes_independently_and_undoes() {
+    use crate::app::typography::ColorScope;
+    use reshiki::canvas_theme::CanvasTheme;
+    use reshiki::palette::{Color as Paint, Hue, Palette, Row};
+    use reshiki::scene::{Primitive, primitives};
+
+    let mut app = tab();
+    computed(&mut app);
+    app.tab.doc.canvas_theme = CanvasTheme::Dark;
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: false,
+        },
+    );
+    let id = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find(|g| g.mo.is_some())
+        .unwrap()
+        .id;
+    app.set_selection(vec![id]);
+
+    let diagram_text_colors = |doc: &reshiki::document::Document| -> Vec<[u8; 3]> {
+        fn collect(prims: &[Primitive], theme: CanvasTheme, out: &mut Vec<[u8; 3]>) {
+            for p in prims {
+                match p {
+                    Primitive::Text { color, .. } => out.push(theme.color(*color)),
+                    Primitive::MoLevel { primitives, .. } => collect(primitives, theme, out),
+                    Primitive::Opacity { primitive, .. } => {
+                        collect(std::slice::from_ref(primitive.as_ref()), theme, out)
+                    }
+                    Primitive::Rotated { primitives, .. } => collect(primitives, theme, out),
+                    _ => {}
+                }
+            }
+        }
+        // Render only the MO diagram graphic (excluding the water molecule's atom labels).
+        let mut only_diagram = doc.clone();
+        only_diagram.atoms.clear();
+        only_diagram.bonds.clear();
+        only_diagram.models.clear();
+        only_diagram.graphics.retain(|g| g.id == id);
+        let mut out = vec![];
+        collect(
+            &primitives(&only_diagram),
+            only_diagram.canvas_theme,
+            &mut out,
+        );
+        out
+    };
+
+    // Default MO diagram labels render pure white on a Dark canvas.
+    let initial = diagram_text_colors(&app.tab.doc);
+    assert!(!initial.is_empty());
+    assert!(initial.iter().all(|&rgb| rgb == [255, 255, 255]));
+
+    // Properties Label color swatch edits only mo.label_color while keeping stroke Ink.
+    let teal = Paint::Palette(Hue::Teal, Row::Strong);
+    act(
+        &mut app,
+        Action::EditDiagram(id, DiagramEdit::LabelColor(teal)),
+    );
+    let graphic = app.tab.doc.graphics.iter().find(|g| g.id == id).unwrap();
+    assert_eq!(graphic.style.stroke, Paint::Ink);
+    assert_eq!(graphic.mo.as_deref().unwrap().label_color, Some(teal));
+    let expected_teal = Palette::of(&app.tab.doc).rgb(teal);
+    assert!(
+        diagram_text_colors(&app.tab.doc)
+            .iter()
+            .all(|&rgb| rgb == expected_teal)
+    );
+
+    // Persists across save/reopen and supports Undo.
+    let reopened =
+        reshiki::document::Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(
+        reopened
+            .graphics
+            .iter()
+            .find(|g| g.id == id)
+            .unwrap()
+            .mo
+            .as_deref()
+            .unwrap()
+            .label_color,
+        Some(teal)
+    );
+    let _ = app.update(Message::Undo);
+    assert_eq!(
+        app.tab
+            .doc
+            .graphics
+            .iter()
+            .find(|g| g.id == id)
+            .unwrap()
+            .mo
+            .as_deref()
+            .unwrap()
+            .label_color,
+        None
+    );
+
+    // ColorScope::Text recolors only MO labels; ColorScope::All recolors stroke and clears override.
+    let amber = Paint::Custom([255, 200, 70]);
+    app.tab.color_scope = ColorScope::Text;
+    app.apply_selection_color(amber);
+    assert_eq!(app.current_selection_color(), Some(amber));
+    let graphic = app.tab.doc.graphics.iter().find(|g| g.id == id).unwrap();
+    assert_eq!(graphic.style.stroke, Paint::Ink);
+    assert_eq!(graphic.mo.as_deref().unwrap().label_color, Some(amber));
+    assert!(
+        diagram_text_colors(&app.tab.doc)
+            .iter()
+            .all(|&rgb| rgb == [255, 200, 70])
+    );
+
+    let sky = Paint::Custom([110, 190, 255]);
+    app.tab.color_scope = ColorScope::All;
+    app.apply_selection_color(sky);
+    let graphic = app.tab.doc.graphics.iter().find(|g| g.id == id).unwrap();
+    assert_eq!(graphic.style.stroke, sky);
+    assert_eq!(graphic.mo.as_deref().unwrap().label_color, None);
+    assert_eq!(app.current_selection_color(), Some(sky));
+}
+
+#[tokio::test]
+async fn orbital_panel_labels_render_visible_pixels_on_dark_canvas_and_custom_color() {
+    use crate::appearance::Mode;
+    use reshiki::{
+        canvas_theme::CanvasTheme,
+        document::Point,
+        palette::{Color as Paint, Hue, Row},
+        scene::{Primitive, bounds, primitives},
+    };
+
+    let mut app = tab();
+    computed(&mut app);
+    act(&mut app, Action::PlaceFrontier);
+    let size = iced::Size::new(1280., 820.);
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.inspector_tab = crate::app::InspectorTab::Properties;
+    app.xtb.dock.inspector = false;
+    app.tab.xtb.palette.collapsed = true;
+    app.guides.rulers = false;
+    app.tab.fit_to_view = false;
+    let ids = app.tab.doc.models[0].linked_ids(&app.tab.doc);
+    app.set_selection(ids);
+    app.tab.doc.models[0].display = reshiki::models3d::Display::ThreeD;
+    let _ = app.update(Message::InspectorAction(
+        crate::app::inspector::Action::ModelControls(true),
+    ));
+    app.appearance.mode = Mode::Dark;
+    app.tab.doc.canvas_theme = CanvasTheme::Dark;
+
+    let (model_lo, model_hi) =
+        reshiki::models3d::frame_with_panels(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    app.tab.camera.center = Point::new(
+        (model_lo.x + model_hi.x) / 2.,
+        (model_lo.y + model_hi.y) / 2.,
+    );
+    app.tab.camera.zoom = 2.0;
+    let viewport = iced::Size::new(app.canvas_column_width(), size.height - 160.);
+    let _ = app.update(Message::Viewport(viewport));
+
+    let caption_boxes: Vec<(Point, Point)> = primitives(&app.tab.doc)
+        .into_iter()
+        .filter(|p| matches!(p, Primitive::Text { text, .. } if text.ends_with("eV)")))
+        .map(|p| bounds(std::slice::from_ref(&p)))
+        .collect();
+    assert_eq!(caption_boxes.len(), 2);
+
+    let evidence = std::env::var_os("RESHIKI_MO_LABEL_DARK_MODE_QA").map(std::path::PathBuf::from);
+    if let Some(dir) = &evidence {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+    let capture_dark = ui.capture_rgba(
+        &app,
+        evidence
+            .as_ref()
+            .map(|dir| dir.join("dark-default.png"))
+            .as_deref(),
+    );
+    let image = image::RgbaImage::from_raw(size.width as u32, size.height as u32, capture_dark)
+        .expect("screenshot");
+    let max_x = app.canvas_column_width().min(size.width) as u32;
+    let bright_pixels = |img: &image::RgbaImage, pred: fn([u8; 4]) -> bool| -> usize {
+        // Scan the paper region (excluding the right Properties inspector) for caption ink.
+        (100..size.height as u32 - 80)
+            .flat_map(|y| (40..max_x).map(move |x| (x, y)))
+            .filter(|&(x, y)| pred(img.get_pixel(x, y).0))
+            .count()
+    };
+    let dark_white_ink = bright_pixels(&image, |[r, g, b, _]| {
+        r > 180 && g > 180 && b > 180 && r.abs_diff(g) < 20 && g.abs_diff(b) < 20
+    });
+    assert!(
+        dark_white_ink >= 40,
+        "Dark mode orbital panel captions must render bright light-gray pixels, found {dark_white_ink}"
+    );
+
+    // Recolor captions to warm gold and verify warm yellow pixels render on Dark canvas.
+    let gold = Paint::Custom([255, 210, 60]);
+    act(&mut app, Action::PanelLabelColor(0, gold));
+    let capture_gold = ui.capture_rgba(
+        &app,
+        evidence
+            .as_ref()
+            .map(|dir| dir.join("dark-custom-color.png"))
+            .as_deref(),
+    );
+    let gold_img = image::RgbaImage::from_raw(size.width as u32, size.height as u32, capture_gold)
+        .expect("screenshot");
+    let gold_pixels = bright_pixels(&gold_img, |[r, g, b, _]| r > 200 && g > 160 && b < 110);
+    assert!(
+        gold_pixels >= 40,
+        "Custom gold MO panel captions must render visible gold pixels on Dark canvas, found {gold_pixels}"
+    );
+
+    // Also capture Light mode and an MO diagram with custom label color when evidence is requested.
+    if let Some(dir) = &evidence {
+        act(&mut app, Action::PanelLabelColor(0, Paint::Ink));
+        app.appearance.mode = Mode::Light;
+        app.tab.doc.canvas_theme = CanvasTheme::Light;
+        ui.capture(&app, Some(&dir.join("light-default.png")));
+
+        app.appearance.mode = Mode::Dark;
+        app.tab.doc.canvas_theme = CanvasTheme::Dark;
+        act(
+            &mut app,
+            Action::PlaceDiagram {
+                for_selection: false,
+            },
+        );
+        let id = app
+            .tab
+            .doc
+            .graphics
+            .iter()
+            .find(|g| g.mo.is_some())
+            .unwrap()
+            .id;
+        act(
+            &mut app,
+            Action::EditDiagram(
+                id,
+                DiagramEdit::LabelColor(Paint::Palette(Hue::Teal, Row::Strong)),
+            ),
+        );
+        let (d_lo, d_hi) = reshiki::scene::selection_bounds(&app.tab.doc, &[id]).unwrap();
+        app.tab.camera.center = Point::new((d_lo.x + d_hi.x) / 2., (d_lo.y + d_hi.y) / 2.);
+        app.tab.camera.zoom = 1.0;
+        ui.capture(&app, Some(&dir.join("dark-mo-diagram-custom-label.png")));
+    }
+}

@@ -788,13 +788,28 @@ pub fn panel_grid(count: usize) -> (usize, usize) {
     (columns, rows)
 }
 
+fn label_rgb(g: &Graphic, source: &Document) -> [u8; 3] {
+    let color = source
+        .graphics
+        .iter()
+        .find(|raw| raw.id == g.id)
+        .map_or(g.style.stroke, |raw| raw.style.stroke);
+    if color == crate::palette::Color::Ink {
+        // Canonical light-canvas ink; every renderer converts Primitive::Text
+        // once for dark canvases ([24; 3] -> [231; 3]).
+        [24, 24, 24]
+    } else {
+        crate::palette::Palette::of(source).canonical(color)
+    }
+}
+
 fn caption_primitive(
     label: &str,
     center_x: f32,
     baseline_top: f32,
     max_width: f32,
     base_size: f32,
-    source: &Document,
+    color: [u8; 3],
 ) -> Option<Primitive> {
     let label = label.trim();
     if label.is_empty() || max_width <= 4. {
@@ -812,7 +827,7 @@ fn caption_primitive(
         position: Point::new(center_x - width / 2., baseline_top),
         text: label.to_owned(),
         size,
-        color: source.canvas_theme.color([24, 24, 24]),
+        color,
         style,
     })
 }
@@ -957,7 +972,7 @@ pub fn frame_primitives_multi(
                 baseline_top,
                 (cell_w - 6.).max(4.),
                 font_size,
-                source,
+                label_rgb(g, source),
             ) {
                 out.push(caption);
             }
@@ -1002,7 +1017,7 @@ pub fn frame_primitives(
             baseline_top,
             (width - 12.).max(4.),
             font_size,
-            source,
+            label_rgb(g, source),
         ) {
             ink.push(caption);
         }

@@ -3227,14 +3227,8 @@ impl App {
             return None;
         };
         let id = *id;
-        let mo = self
-            .tab
-            .doc
-            .graphics
-            .iter()
-            .find(|g| g.id == id)?
-            .mo
-            .as_deref()?;
+        let graphic = self.tab.doc.graphics.iter().find(|g| g.id == id)?;
+        let mo = graphic.mo.as_deref()?;
         let send = move |edit| {
             Message::Xtb(xtb::Action::Orbitals(orbitals::Action::EditDiagram(
                 id, edit,
@@ -3280,6 +3274,34 @@ impl App {
                 mo.above,
                 DiagramEdit::Above
             ),
+            {
+                use reshiki::palette::{Color as Paint, Hues, Palette, Row};
+                let palette = Palette::of(&self.tab.doc);
+                let hues = Hues::of(&self.tab.doc);
+                let current = mo.label_color.unwrap_or(graphic.style.stroke);
+                column![
+                    text("Label color").size(11).style(muted_text),
+                    super::color_popover::paper(
+                        super::color_popover::palette_row(
+                            &palette,
+                            Row::Strong,
+                            hues,
+                            20.,
+                            (
+                                current == Paint::Ink,
+                                Some(send(DiagramEdit::LabelColor(Paint::Ink)))
+                            ),
+                            |hue| {
+                                let color = Paint::Palette(hue, Row::Strong);
+                                (current == color, Some(send(DiagramEdit::LabelColor(color))))
+                            },
+                        ),
+                        self.tab.doc.canvas_theme,
+                    )
+                    .padding([6, 6]),
+                ]
+                .spacing(4)
+            },
             link,
             accessible_command(
                 "mo-diagram-remove-pictures",
