@@ -663,7 +663,6 @@ impl App {
         let before = self.tab.doc.clone();
         reshiki::erasing::stroke(&mut self.tab.doc, from, to, 7. / self.tab.camera.zoom);
         if self.tab.doc != before {
-            self.tab.erase_stroke = false;
             self.tab.selected.clear();
             self.tab
                 .key_object
