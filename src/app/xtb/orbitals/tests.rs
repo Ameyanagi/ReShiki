@@ -2373,6 +2373,17 @@ fn orbital_panel_labels_stay_readable_in_dark_mode_and_recolor() {
         app.tab.doc.bonds.iter().all(|b| b.color == Paint::Ink),
         "recoloring a selected 3D model view should leave 2D bonds unchanged"
     );
+
+    // Selecting only a 2D atom in Both mode must neither report nor recolor the 3D panel captions.
+    app.set_selection(vec![first_atom]);
+    assert_eq!(app.selected_model_view(), None);
+    assert_ne!(app.current_selection_color(), Some(coral));
+    let violet = Paint::Custom([160, 80, 220]);
+    app.apply_selection_color(violet);
+    assert_eq!(
+        app.tab.doc.models[0].panel_label_color, coral,
+        "recoloring a 2D atom in Both mode must not change separate 3D panel captions"
+    );
 }
 
 #[test]
@@ -2557,6 +2568,35 @@ async fn orbital_panel_labels_render_visible_pixels_on_dark_canvas_and_custom_co
     }
 
     let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+    let canvas_rect = ui.canvas_bounds(&app);
+    assert!(
+        canvas_rect.width > 400. && canvas_rect.height > 400.,
+        "unexpected drawing canvas rect: {canvas_rect:?}"
+    );
+    let _ = app.update(Message::Viewport(canvas_rect.size()));
+    let screen_caption_boxes: Vec<(u32, u32, u32, u32)> = caption_boxes
+        .iter()
+        .map(|&(lo, hi)| {
+            let s_lo = app.tab.camera.screen(lo, canvas_rect)
+                + iced::Vector::new(canvas_rect.x, canvas_rect.y);
+            let s_hi = app.tab.camera.screen(hi, canvas_rect)
+                + iced::Vector::new(canvas_rect.x, canvas_rect.y);
+            let min_x = s_lo.x.min(s_hi.x).floor() - 4.;
+            let max_x = s_lo.x.max(s_hi.x).ceil() + 4.;
+            let min_y = s_lo.y.min(s_hi.y).floor() - 4.;
+            let max_y = s_lo.y.max(s_hi.y).ceil() + 4.;
+            let x0 = min_x.clamp(canvas_rect.x, canvas_rect.x + canvas_rect.width) as u32;
+            let x1 = max_x.clamp(canvas_rect.x, canvas_rect.x + canvas_rect.width) as u32;
+            let y0 = min_y.clamp(canvas_rect.y, canvas_rect.y + canvas_rect.height) as u32;
+            let y1 = max_y.clamp(canvas_rect.y, canvas_rect.y + canvas_rect.height) as u32;
+            assert!(
+                x1 > x0 && y1 > y0,
+                "projected caption box must lie inside canvas {canvas_rect:?}, got ({x0}..{x1}, {y0}..{y1})"
+            );
+            (x0, y0, x1.min(size.width as u32), y1.min(size.height as u32))
+        })
+        .collect();
+
     let capture_dark = ui.capture_rgba(
         &app,
         evidence
@@ -2566,23 +2606,39 @@ async fn orbital_panel_labels_render_visible_pixels_on_dark_canvas_and_custom_co
     );
     let image = image::RgbaImage::from_raw(size.width as u32, size.height as u32, capture_dark)
         .expect("screenshot");
-    let max_x = app.canvas_column_width().min(size.width) as u32;
-    let bright_pixels = |img: &image::RgbaImage, pred: fn([u8; 4]) -> bool| -> usize {
-        // Scan the paper region (excluding the right Properties inspector) for caption ink.
-        (100..size.height as u32 - 80)
-            .flat_map(|y| (40..max_x).map(move |x| (x, y)))
+    let pixels_in_box = |img: &image::RgbaImage,
+                         (x0, y0, x1, y1): (u32, u32, u32, u32),
+                         pred: fn([u8; 4]) -> bool|
+     -> usize {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
             .filter(|&(x, y)| pred(img.get_pixel(x, y).0))
             .count()
     };
-    let dark_white_ink = bright_pixels(&image, |[r, g, b, _]| {
+    let is_light_gray = |[r, g, b, _]: [u8; 4]| {
         r > 180 && g > 180 && b > 180 && r.abs_diff(g) < 20 && g.abs_diff(b) < 20
-    });
-    assert!(
-        dark_white_ink >= 40,
-        "Dark mode orbital panel captions must render bright light-gray pixels, found {dark_white_ink}"
-    );
+    };
+    let is_gold = |[r, g, b, _]: [u8; 4]| r > 200 && g > 160 && b < 110;
+    let dark_white_counts: Vec<usize> = screen_caption_boxes
+        .iter()
+        .enumerate()
+        .map(|(index, &rect)| {
+            let dark_white_ink = pixels_in_box(&image, rect, is_light_gray);
+            assert!(
+                dark_white_ink >= 20,
+                "Dark mode orbital panel caption #{index} at {rect:?} must render bright light-gray pixels, found {dark_white_ink}"
+            );
+            assert_eq!(
+                pixels_in_box(&image, rect, is_gold),
+                0,
+                "Default dark mode caption #{index} should not contain gold pixels"
+            );
+            dark_white_ink
+        })
+        .collect();
 
-    // Recolor captions to warm gold and verify warm yellow pixels render on Dark canvas.
+    // Recolor captions to warm gold and verify warm yellow pixels render inside each caption box
+    // and replace the bright light-gray caption ink (isolating caption glyphs from any selection frame).
     let gold = Paint::Custom([255, 210, 60]);
     act(&mut app, Action::PanelLabelColor(0, gold));
     let capture_gold = ui.capture_rgba(
@@ -2594,11 +2650,22 @@ async fn orbital_panel_labels_render_visible_pixels_on_dark_canvas_and_custom_co
     );
     let gold_img = image::RgbaImage::from_raw(size.width as u32, size.height as u32, capture_gold)
         .expect("screenshot");
-    let gold_pixels = bright_pixels(&gold_img, |[r, g, b, _]| r > 200 && g > 160 && b < 110);
-    assert!(
-        gold_pixels >= 40,
-        "Custom gold MO panel captions must render visible gold pixels on Dark canvas, found {gold_pixels}"
-    );
+    for (index, (&rect, &before_white)) in screen_caption_boxes
+        .iter()
+        .zip(&dark_white_counts)
+        .enumerate()
+    {
+        let gold_pixels = pixels_in_box(&gold_img, rect, is_gold);
+        assert!(
+            gold_pixels >= 20,
+            "Custom gold MO panel caption #{index} at {rect:?} must render visible gold pixels on Dark canvas, found {gold_pixels}"
+        );
+        let after_white = pixels_in_box(&gold_img, rect, is_light_gray);
+        assert!(
+            before_white >= after_white + 20,
+            "Recoloring caption #{index} at {rect:?} to gold should reduce light-gray caption ink by at least 20 pixels (before={before_white}, after={after_white})"
+        );
+    }
 
     // Also capture Light mode and an MO diagram with custom label color when evidence is requested.
     if let Some(dir) = &evidence {

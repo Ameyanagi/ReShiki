@@ -314,7 +314,8 @@ impl App {
                     .models
                     .iter()
                     .filter(|model| {
-                        model.has_panel_labels()
+                        model.display == reshiki::models3d::Display::ThreeD
+                            && model.has_panel_labels()
                             && model
                                 .linked_ids(&self.tab.doc)
                                 .iter()
@@ -903,7 +904,8 @@ impl App {
                     }
                 }
                 for model in &mut self.tab.doc.models {
-                    if model.has_panel_labels()
+                    if model.display == reshiki::models3d::Display::ThreeD
+                        && model.has_panel_labels()
                         && model
                             .linked_ids(&before)
                             .iter()
