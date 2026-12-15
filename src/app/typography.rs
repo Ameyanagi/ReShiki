@@ -1098,8 +1098,10 @@ impl App {
         ]
         .spacing(9);
         // A background box belongs to selected captions; the new-text draft
-        // and the labels the Style toolbar formats have none to set.
+        // and the labels the Style toolbar formats have none to set. The
+        // padding sits right below the wrap width, ahead of the section.
         if self.selected_annotations().next().is_some() {
+            body = body.push(self.text_background_padding_control());
             body = body.push(self.text_background_section());
         }
         body.into()

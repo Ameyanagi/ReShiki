@@ -3740,20 +3740,21 @@ pub(crate) fn push_annotation(
 /// The box is the text's minimal bounding box — the layout box `size()` and
 /// `corners()` report, grown by the background's padding on every side —
 /// turned with the annotation about the centre the runs turn about. It is
-/// drawn exactly like a rectangle carrying the same fill and effects, so
-/// `Color::Paper`, the canvas theme, shading, shadows, gradients and opacity
-/// all resolve the way they do for a drawn rectangle.
+/// drawn exactly like a rectangle carrying the same [`GraphicStyle`](crate::graphics::GraphicStyle),
+/// so its stroke, fill, `Color::Paper`, the canvas theme, shading, shadows,
+/// gradients, opacity and rounded corner all resolve the way they do for a
+/// drawn rectangle.
 fn textbox_background(
     doc: &Document,
     a: &crate::document::Annotation,
     cell_text: bool,
 ) -> Vec<Primitive> {
-    let Some(background) = a.background else {
+    let Some(background) = a.background.clone() else {
         return vec![];
     };
-    if background.fill.is_none() && background.effects.is_plain() {
-        // A transparent box with no effects paints nothing, and an empty
-        // outline would draw a hairline on the canvas.
+    if background.is_plain() {
+        // A transparent box with no effects and no line of its own paints
+        // nothing, and an empty outline would draw a hairline on the canvas.
         return vec![];
     }
     // Grow the same layout the runs use, so the box fits the text exactly
@@ -3774,8 +3775,8 @@ fn textbox_background(
     let origin = a.position.offset(-pad, -pad).turned(pivot, a.angle);
     let axis_x = Point::new(w, 0.).turned(Point::default(), a.angle);
     let axis_y = Point::new(0., h).turned(Point::default(), a.angle);
-    let mut effects = background.effects;
-    if let Some(gradient) = &mut effects.gradient
+    let mut style = background.style;
+    if let Some(gradient) = &mut style.effects.gradient
         && gradient.from == crate::palette::Color::Paper
     {
         // A paper gradient start follows the canvas the text sits on, as a
@@ -3796,16 +3797,17 @@ fn textbox_background(
         orbital_path: None,
         path_animation: None,
         id: a.id,
-        kind: crate::graphics::GraphicKind::Rectangle,
+        // A stored corner radius rounds the box like a rounded rectangle;
+        // a plain rectangle keeps its square corners.
+        kind: if style.corner_pt.is_some() {
+            crate::graphics::GraphicKind::RoundedRectangle
+        } else {
+            crate::graphics::GraphicKind::Rectangle
+        },
         origin,
         axis_x,
         axis_y,
-        style: crate::graphics::GraphicStyle {
-            fill: background.fill,
-            width_pt: 0.,
-            effects,
-            ..Default::default()
-        },
+        style,
         sides: Default::default(),
         superscript: None,
         phase: Default::default(),

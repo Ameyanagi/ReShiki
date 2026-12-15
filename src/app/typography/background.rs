@@ -1,13 +1,15 @@
-//! The text panel's background section: the filled box, padding and effects
-//! behind the selected captions. It drives the same [`GraphicChange`]s and
-//! reuses the graphic panel's widgets, so a textbox background paints exactly
-//! like a rectangle carrying the same fill and effects.
+//! The text panel's background section: the box behind the selected
+//! captions, carrying a rectangle's full style — stroke, fill, effects and
+//! corner — plus the padding around the text. It drives the same
+//! [`GraphicChange`]s and renders through the graphic pane's shared style
+//! controls, so a textbox background is edited exactly like the rectangle
+//! it is drawn as.
 use super::*;
-use crate::app::{color_popover, graphics, graphics::GradientChoice, workspace::hover_hint};
-use iced::widget::{checkbox, column, row, text, tooltip};
+use crate::app::graphics::style_controls::{Control, StyleControls};
+use crate::app::{graphics, graphics::GradientChoice, workspace::hover_hint};
+use iced::widget::{Row, column, row, text, tooltip};
 use reshiki::document::{Annotation, TextboxBackground};
-use reshiki::graphics::{GraphicChange, GraphicStyle};
-use reshiki::palette::Row;
+use reshiki::graphics::GraphicChange;
 
 #[cfg(test)]
 mod tests;
@@ -22,8 +24,13 @@ const MAX_PADDING_PT: f32 = 100.;
 #[derive(Debug, Clone)]
 pub enum Action {
     Style(GraphicChange),
+    Width(String),
+    ApplyWidth,
+    Stroke(String),
+    ApplyStroke,
     Fill(String),
     ApplyFill,
+    Gradient(GradientChoice),
     Padding(String),
     ApplyPadding,
     Opacity(String),
@@ -32,27 +39,58 @@ pub enum Action {
     ApplyGradientFrom,
     Angle(String),
     ApplyAngle,
+    Corner(String),
+    ApplyCorner,
+}
+impl From<Control> for Action {
+    fn from(control: Control) -> Self {
+        match control {
+            Control::Style(change) => Self::Style(change),
+            Control::Width(s) => Self::Width(s),
+            Control::ApplyWidth => Self::ApplyWidth,
+            Control::Stroke(s) => Self::Stroke(s),
+            Control::ApplyStroke => Self::ApplyStroke,
+            Control::Fill(s) => Self::Fill(s),
+            Control::ApplyFill => Self::ApplyFill,
+            Control::Gradient(choice) => Self::Gradient(choice),
+            Control::GradientFrom(s) => Self::GradientFrom(s),
+            Control::ApplyGradientFrom => Self::ApplyGradientFrom,
+            Control::Angle(s) => Self::Angle(s),
+            Control::ApplyAngle => Self::ApplyAngle,
+            Control::Opacity(s) => Self::Opacity(s),
+            Control::ApplyOpacity => Self::ApplyOpacity,
+            Control::Corner(s) => Self::Corner(s),
+            Control::ApplyCorner => Self::ApplyCorner,
+        }
+    }
 }
 
-/// The background draws and saves only when it has a fill or an effect; a
-/// plain transparent box is stored as no background at all.
-fn is_drawn(background: &TextboxBackground) -> bool {
-    background.fill.is_some() || !background.effects.is_plain()
+/// The background section's message for a shared style control.
+fn background_control(control: Control) -> Message {
+    Message::TextBackground(Action::from(control))
 }
 
-/// Applies a rectangle's style change to a background's fill and effects. The
-/// box carries no stroke or line of its own, so a change that paints the fill
-/// from the stroke (shading, a new gradient) takes the default stroke's color,
-/// exactly as a borderless shape does.
+/// The background draws and saves only when it paints something or keeps
+/// padding to grow a later fill; a plain, transparent, unpadded box stores
+/// as no background at all.
+fn normalized(background: TextboxBackground) -> Option<TextboxBackground> {
+    if background.is_plain() && background.padding_pt == 0. {
+        None
+    } else {
+        Some(background)
+    }
+}
+
+/// Applies a rectangle's style change to a background's whole style. A
+/// borderless box keeps its zero width when its fill goes: the graphic
+/// panel's rule that an unfilled shape gains an outline would otherwise
+/// draw a hairline around the text.
 fn apply_background_change(change: &GraphicChange, background: &mut TextboxBackground) {
-    let mut style = GraphicStyle {
-        fill: background.fill,
-        effects: background.effects,
-        ..GraphicStyle::default()
-    };
-    change.apply(&mut style);
-    background.fill = style.fill;
-    background.effects = style.effects;
+    let borderless = background.style.width_pt == 0.;
+    change.apply(&mut background.style);
+    if borderless && matches!(change, GraphicChange::Fill(None)) {
+        background.style.width_pt = 0.;
+    }
 }
 
 impl App {
@@ -76,227 +114,45 @@ impl App {
 
     /// The section the text panel shows for selected captions. The first
     /// selected caption leads the controls, as the graphic panel's do; a
-    /// change applies to every selected caption.
+    /// change applies to every selected caption. Every style row comes from
+    /// the graphic pane's shared [`StyleControls`].
     pub(super) fn text_background_section(&self) -> Element<'_, Message> {
-        let background = self.tab.text_background;
-        let errors = &self.tab.text_background_color_errors;
+        let background = self.tab.text_background.clone();
         // The same palette rows as the graphic panel, on the canvas color.
         let palette = Palette::of(&self.tab.doc);
         let hues = reshiki::palette::Hues::of(&self.tab.doc);
-        // Only the box's fill and effects matter; its stroke and line do not.
-        let style = GraphicStyle {
-            fill: background.fill,
-            effects: background.effects,
-            ..GraphicStyle::default()
+        let controls = StyleControls {
+            to_message: background_control,
+            palette,
+            hues,
+            canvas_theme: self.tab.doc.canvas_theme,
+            style: &background.style,
+            width_input: &self.tab.text_background_width_input,
+            stroke_input: &self.tab.text_background_stroke_input,
+            fill_input: &self.tab.text_background_fill_input,
+            gradient_input: &self.tab.text_background_gradient_input,
+            angle_input: &self.tab.text_background_angle_input,
+            opacity_input: &self.tab.text_background_opacity_input,
+            corner_input: &self.tab.text_background_corner_input,
+            errors: &self.tab.text_background_color_errors,
+            prefix: "text-background",
+            width_name: "Background line width (pt)",
+            // A textbox starts borderless: 0 removes its line.
+            width_placeholder: "0",
+            patterns: Some(reshiki::graphics::LinePattern::ALL.as_slice()),
+            fill_label: "Fill color",
+            fill_swatches: true,
+            shadow: true,
+            corner: true,
+            opacity_hint: "Enter applies · fades the box behind the text",
         };
-        let fill = |color: Option<Paint>| {
-            Some(Message::TextBackground(Action::Style(GraphicChange::Fill(
-                color,
-            ))))
-        };
-        let swatch_row = |row: Row, first: (bool, Option<Message>)| {
-            color_popover::paper(
-                color_popover::palette_row(&palette, row, hues, 20., first, |hue| {
-                    let color = Paint::Palette(hue, row);
-                    (background.fill == Some(color), fill(Some(color)))
-                }),
-                self.tab.doc.canvas_theme,
-            )
-            .padding([6, 6])
-        };
-        let mut panel = column![section("Background")]
-            .push(
-                row![
-                    text("Fill color")
-                        .size(11)
-                        .style(muted_text)
-                        .width(Length::Fill),
-                    color_popover::swatch(
-                        Some(palette.rgb(Paint::Paper)),
-                        self.tab.doc.canvas_theme,
-                        20.,
-                        background.fill == Some(Paint::Paper),
-                        "Match paper · the canvas color".to_owned(),
-                        fill(Some(Paint::Paper)),
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .push(swatch_row(
-                Row::Tint,
-                (background.fill.is_none(), fill(None)),
-            ))
-            .push(swatch_row(
-                Row::Strong,
-                (background.fill == Some(Paint::Ink), fill(Some(Paint::Ink))),
-            ))
-            .push(
-                crate::appearance::text_input("#RRGGBB", &self.tab.text_background_fill_input)
-                    .style(graphics::color_entry_style(errors.fill))
-                    .on_input(|fill| Message::TextBackground(Action::Fill(fill)))
-                    .on_submit(Message::TextBackground(Action::ApplyFill))
-                    .size(12)
-                    .padding(6),
-            )
-            .push(
-                errors
-                    .fill
-                    .then(|| graphics::color_entry_hint("Use a six-digit color, such as #DCEFE9")),
-            )
-            .push(
-                row![
-                    text("Padding (pt)").size(11),
-                    hover_hint(
-                        reshiki::accessibility::text_input(
-                            "text-background-padding",
-                            "Background padding (pt)",
-                            "0",
-                            &self.tab.text_background_padding_input,
-                        )
-                        .style(crate::appearance::input_style)
-                        .on_input(|value| Message::TextBackground(Action::Padding(value)))
-                        .on_submit(Message::TextBackground(Action::ApplyPadding))
-                        .size(12)
-                        .padding(5)
-                        .width(48),
-                        "Enter applies · the space added around the text on every side",
-                        tooltip::Position::Top,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .push(
-                row![
-                    hover_hint(
-                        checkbox(background.effects.shaded)
-                            .label("Shaded")
-                            .on_toggle(|on| {
-                                Message::TextBackground(Action::Style(GraphicChange::Shaded(on)))
-                            })
-                            .size(14)
-                            .text_size(12),
-                        "Fill from white at the upper left to the fill color, as ChemDraw shades",
-                        tooltip::Position::Top,
-                    ),
-                    hover_hint(
-                        checkbox(background.effects.shadow_pt.is_some())
-                            .label("Shadow")
-                            .on_toggle(|on| {
-                                Message::TextBackground(Action::Style(GraphicChange::Shadow(
-                                    on.then_some(reshiki::graphics::Effects::SHADOW_PT),
-                                )))
-                            })
-                            .size(14)
-                            .text_size(12),
-                        "A grey drop shadow below and to the right",
-                        tooltip::Position::Top,
-                    ),
-                ]
-                .spacing(14),
-            )
-            .push(
-                row![
-                    text("Gradient").size(11),
-                    crate::appearance::pick_list(
-                        GradientChoice::ALL,
-                        Some(GradientChoice::of(&style)),
-                        |choice| {
-                            Message::TextBackground(Action::Style(GraphicChange::GradientKind(
-                                graphics::gradient_kind(choice),
-                            )))
-                        },
-                    )
-                    .text_size(12)
-                    .padding(5)
-                    .width(Length::Fill),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-        if let Some(gradient) = background.effects.gradient {
-            panel = panel.push(
-                row![
-                    text("From").size(11),
-                    hover_hint(
-                        reshiki::accessibility::text_input(
-                            "text-background-gradient-from",
-                            "Background gradient start color",
-                            "Paper",
-                            &self.tab.text_background_gradient_input,
-                        )
-                        .style(graphics::color_entry_style(errors.gradient))
-                        .on_input(|value| {
-                            Message::TextBackground(Action::GradientFrom(value))
-                        })
-                        .on_submit(Message::TextBackground(Action::ApplyGradientFrom))
-                        .size(12)
-                        .padding(5)
-                        .width(76),
-                        "Paper (the canvas color) or a color · Enter applies · the gradient ends at the fill color",
-                        tooltip::Position::Top,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-            if matches!(
-                gradient.kind,
-                reshiki::graphics::GradientKind::Linear { .. }
-            ) {
-                panel = panel.push(
-                    row![
-                        text("Angle (°)").size(11),
-                        hover_hint(
-                            reshiki::accessibility::text_input(
-                                "text-background-gradient-angle",
-                                "Background gradient angle (degrees)",
-                                "90",
-                                &self.tab.text_background_angle_input,
-                            )
-                            .style(crate::appearance::input_style)
-                            .on_input(|value| Message::TextBackground(Action::Angle(value)))
-                            .on_submit(Message::TextBackground(Action::ApplyAngle))
-                            .size(12)
-                            .padding(5)
-                            .width(48),
-                            "Enter applies · 0 runs left to right, 90 top to bottom",
-                            tooltip::Position::Top,
-                        ),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                );
-            }
-            panel = panel.push(errors.gradient.then(|| {
-                graphics::color_entry_hint("Use Paper or a six-digit color, such as #FFFFFF")
-            }));
-        }
+        let mut panel = column![section("Background")].spacing(9);
+        panel = controls.push_line(panel);
+        panel = controls.push_stroke(panel);
+        panel = controls.push_fill(panel);
+        panel = controls.push_opacity(panel);
+        panel = controls.push_corner(panel);
         panel
-            .push(
-                row![
-                    text("Opacity (%)").size(11),
-                    hover_hint(
-                        reshiki::accessibility::text_input(
-                            "text-background-opacity",
-                            "Background opacity (%)",
-                            "100",
-                            &self.tab.text_background_opacity_input,
-                        )
-                        .style(crate::appearance::input_style)
-                        .on_input(|value| Message::TextBackground(Action::Opacity(value)))
-                        .on_submit(Message::TextBackground(Action::ApplyOpacity))
-                        .size(12)
-                        .padding(5)
-                        .width(48),
-                        "Enter applies · fades the box behind the text",
-                        tooltip::Position::Top,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
             .push(
                 text("Enter applies typed numbers and colors.")
                     .size(11)
@@ -305,14 +161,50 @@ impl App {
             .into()
     }
 
+    /// The padding row, which the text panel places right below the wrap
+    /// width, ahead of the Background section.
+    pub(super) fn text_background_padding_control(&self) -> Row<'_, Message> {
+        row![
+            text("Padding (pt)").size(11),
+            hover_hint(
+                reshiki::accessibility::text_input(
+                    "text-background-padding",
+                    "Background padding (pt)",
+                    "0",
+                    &self.tab.text_background_padding_input,
+                )
+                .style(crate::appearance::input_style)
+                .on_input(|value| Message::TextBackground(Action::Padding(value)))
+                .on_submit(Message::TextBackground(Action::ApplyPadding))
+                .size(12)
+                .padding(5)
+                .width(48),
+                "Enter applies · the space added around the text on every side",
+                tooltip::Position::Top,
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+    }
+
     pub(crate) fn text_background_action(&mut self, action: Action) {
         match action {
             Action::Style(change) => self.apply_text_background(change),
+            Action::Width(value) => self.tab.text_background_width_input = value,
+            Action::ApplyWidth => self.apply_text_background_width(),
+            Action::Stroke(value) => {
+                self.tab.text_background_stroke_input = value;
+                self.tab.text_background_color_errors.stroke = false;
+            }
+            Action::ApplyStroke => self.apply_text_background_stroke(),
             Action::Fill(value) => {
                 self.tab.text_background_fill_input = value;
                 self.tab.text_background_color_errors.fill = false;
             }
             Action::ApplyFill => self.apply_text_background_fill(),
+            Action::Gradient(choice) => self.apply_text_background(GraphicChange::GradientKind(
+                graphics::gradient_kind(choice),
+            )),
             Action::Padding(value) => self.tab.text_background_padding_input = value,
             Action::ApplyPadding => self.apply_text_background_padding(),
             Action::Opacity(value) => self.tab.text_background_opacity_input = value,
@@ -324,6 +216,8 @@ impl App {
             Action::ApplyGradientFrom => self.apply_text_background_gradient_from(),
             Action::Angle(value) => self.tab.text_background_angle_input = value,
             Action::ApplyAngle => self.apply_text_background_angle(),
+            Action::Corner(value) => self.tab.text_background_corner_input = value,
+            Action::ApplyCorner => self.apply_text_background_corner(),
         }
     }
 
@@ -335,21 +229,26 @@ impl App {
         let current = self
             .selected_annotations()
             .next()
-            .and_then(|a| a.background);
+            .and_then(|a| a.background.clone());
         self.tab.text_background = current.unwrap_or_default();
         let palette = Palette::of(&self.tab.doc);
         let hex = |color| reshiki::palette::hex(palette.rgb(color));
-        let background = &self.tab.text_background;
-        if let Some(color) = background.fill {
+        let style = self.tab.text_background.style.clone();
+        if let Some(color) = style.fill {
             self.tab.text_background_fill_input = hex(color);
         }
-        self.tab.text_background_padding_input = graphics::points(background.padding_pt);
-        self.tab.text_background_opacity_input = background
+        self.tab.text_background_width_input = graphics::points(style.width_pt);
+        self.tab.text_background_stroke_input = hex(style.stroke);
+        self.tab.text_background_corner_input =
+            style.corner_pt.map(graphics::points).unwrap_or_default();
+        self.tab.text_background_padding_input =
+            graphics::points(self.tab.text_background.padding_pt);
+        self.tab.text_background_opacity_input = style
             .effects
             .opacity
             .map_or(100., |alpha| (alpha * 1000.).round() / 10.)
             .to_string();
-        if let Some(gradient) = background.effects.gradient {
+        if let Some(gradient) = style.effects.gradient {
             self.tab.text_background_gradient_input = if gradient.from == Paint::Paper {
                 "Paper".into()
             } else {
@@ -362,18 +261,18 @@ impl App {
     }
 
     /// Applies one graphic-panel style change to every selected caption's
-    /// background as ONE undo step. When the result is a transparent box with
-    /// plain effects it becomes `None`, so nothing draws and nothing
+    /// background as ONE undo step. When the result is a plain transparent
+    /// box with zero padding it becomes `None`, so nothing draws and nothing
     /// serializes.
     pub(super) fn apply_text_background(&mut self, change: GraphicChange) {
         apply_background_change(&change, &mut self.tab.text_background);
         let before = self.tab.doc.clone();
         for annotation in self.selected_annotations_mut() {
-            let mut background = annotation.background.unwrap_or_default();
+            let mut background = annotation.background.clone().unwrap_or_default();
             apply_background_change(&change, &mut background);
-            annotation.background = is_drawn(&background).then_some(background);
+            annotation.background = normalized(background);
         }
-        if let GraphicChange::Fill(Some(color)) = change {
+        if let GraphicChange::Stroke(color) | GraphicChange::Fill(Some(color)) = change {
             self.remember_custom(Some(color), &before);
         }
         self.changed(before);
@@ -388,16 +287,54 @@ impl App {
         }
     }
 
+    pub(super) fn apply_text_background_width(&mut self) {
+        // A textbox's border may sit at zero width: 0 removes the line.
+        match self.tab.text_background_width_input.trim().parse::<f32>() {
+            Ok(width) if width.is_finite() && (0. ..=12.0).contains(&width) => {
+                self.apply_text_background(GraphicChange::Width(width))
+            }
+            _ => {
+                self.error = true;
+                self.status = "Line width must be 0–12 pt".into();
+            }
+        }
+    }
+
+    pub(super) fn apply_text_background_stroke(&mut self) {
+        if let Some(rgb) = graphics::parse_color(&self.tab.text_background_stroke_input) {
+            self.apply_text_background(GraphicChange::Stroke(Paint::Custom(rgb)));
+        } else {
+            self.tab.text_background_color_errors.stroke = true;
+        }
+    }
+
+    pub(super) fn apply_text_background_corner(&mut self) {
+        let input = self.tab.text_background_corner_input.trim();
+        match input.parse::<f32>() {
+            _ if input.is_empty() => self.apply_text_background(GraphicChange::Corner(None)),
+            Ok(radius)
+                if radius.is_finite()
+                    && (0. ..=reshiki::graphics::MAX_CORNER_PT).contains(&radius) =>
+            {
+                self.apply_text_background(GraphicChange::Corner(Some(radius)))
+            }
+            _ => {
+                self.error = true;
+                self.status = "Corner radius must be 0–1000 pt".into();
+            }
+        }
+    }
+
     pub(super) fn apply_text_background_padding(&mut self) {
         match self.tab.text_background_padding_input.trim().parse::<f32>() {
             Ok(padding) if padding.is_finite() && (0. ..=MAX_PADDING_PT).contains(&padding) => {
                 let before = self.tab.doc.clone();
                 for annotation in self.selected_annotations_mut() {
-                    let mut background = annotation.background.unwrap_or_default();
+                    let mut background = annotation.background.clone().unwrap_or_default();
                     background.padding_pt = padding;
-                    // Padding alone draws nothing, so it only lives on a
-                    // background that has a fill or an effect.
-                    annotation.background = is_drawn(&background).then_some(background);
+                    // Padding alone draws nothing, but it lives on so a
+                    // later fill grows the box from the start.
+                    annotation.background = normalized(background);
                 }
                 self.changed(before);
                 self.sync_text_background();

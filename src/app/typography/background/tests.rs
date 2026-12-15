@@ -1,4 +1,5 @@
 use super::*;
+use reshiki::graphics::{Effects, GraphicStyle};
 
 fn selected_caption() -> App {
     let (mut app, _) = App::new();
@@ -28,6 +29,19 @@ fn selected_caption() -> App {
     app
 }
 
+/// A borderless background painting `fill` with `effects`, the shape the
+/// text panel writes: its style carries no line of its own.
+fn painted(fill: Option<Paint>, effects: Effects) -> TextboxBackground {
+    TextboxBackground {
+        style: GraphicStyle {
+            fill,
+            effects,
+            ..TextboxBackground::default().style
+        },
+        ..Default::default()
+    }
+}
+
 /// One commit is one undo step: undo restores `before`, redo restores the
 /// document the controls produced.
 fn one_undo(app: &mut App, before: &Document) {
@@ -52,10 +66,7 @@ fn a_fill_swatch_writes_the_background_fill_as_one_undo_step() {
     ))));
     assert_eq!(
         app.tab.doc.annotations[0].background,
-        Some(TextboxBackground {
-            fill: Some(color),
-            ..Default::default()
-        })
+        Some(painted(Some(color), Effects::default()))
     );
     assert_eq!(app.tab.doc.annotations[1], unselected);
     assert_eq!(app.tab.revision, revision + 1);
@@ -68,10 +79,10 @@ fn a_fill_swatch_writes_the_background_fill_as_one_undo_step() {
     let _ = app.update(Message::TextBackground(Action::ApplyFill));
     assert_eq!(
         app.tab.doc.annotations[0].background,
-        Some(TextboxBackground {
-            fill: Some(Paint::Custom([220, 239, 233])),
-            ..Default::default()
-        })
+        Some(painted(
+            Some(Paint::Custom([220, 239, 233])),
+            Effects::default()
+        ))
     );
     one_undo(&mut app, &before);
 }
@@ -105,16 +116,136 @@ fn choosing_transparent_clears_the_background() {
     ))));
     assert_eq!(
         app.tab.doc.annotations[0].background,
-        Some(TextboxBackground {
-            fill: None,
-            effects: reshiki::graphics::Effects {
+        Some(painted(
+            None,
+            Effects {
                 shadow_pt: Some(reshiki::graphics::Effects::SHADOW_PT),
                 ..Default::default()
+            }
+        ))
+    );
+    one_undo(&mut app, &before);
+}
+
+#[test]
+fn a_border_write_goes_through_one_undo_step() {
+    let mut app = selected_caption();
+    let before = app.tab.doc.clone();
+    // A width alone gives the box a line of its own, so it draws and saves.
+    let _ = app.update(Message::TextBackground(Action::Style(
+        GraphicChange::Width(1.2),
+    )));
+    assert_eq!(
+        app.tab.doc.annotations[0].background,
+        Some(TextboxBackground {
+            style: GraphicStyle {
+                width_pt: 1.2,
+                ..TextboxBackground::default().style
             },
             ..Default::default()
         })
     );
     one_undo(&mut app, &before);
+
+    // The typed entries write the same border: a color, then a width, each
+    // its own undo step.
+    let stroke = Paint::Custom([17, 126, 108]);
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Stroke("#117E6C".into())));
+    assert_eq!(app.tab.doc, before, "typing updates only the draft");
+    let _ = app.update(Message::TextBackground(Action::ApplyStroke));
+    assert_eq!(
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .map(|b| b.style.stroke),
+        Some(stroke)
+    );
+    one_undo(&mut app, &before);
+
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Width("2.5".into())));
+    let _ = app.update(Message::TextBackground(Action::ApplyWidth));
+    assert_eq!(
+        app.tab.doc.annotations[0].background,
+        Some(TextboxBackground {
+            style: GraphicStyle {
+                stroke,
+                width_pt: 2.5,
+                ..TextboxBackground::default().style
+            },
+            ..Default::default()
+        })
+    );
+    one_undo(&mut app, &before);
+
+    // A zero width removes the line, and a plain, unpadded box then stores
+    // as no background at all.
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Width("0".into())));
+    let _ = app.update(Message::TextBackground(Action::ApplyWidth));
+    assert_eq!(app.tab.doc.annotations[0].background, None);
+    one_undo(&mut app, &before);
+
+    // An out-of-range width reports and keeps the draft and the undo.
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Width("99".into())));
+    let _ = app.update(Message::TextBackground(Action::ApplyWidth));
+    assert!(app.error);
+    assert_eq!(app.status, "Line width must be 0–12 pt");
+    assert_eq!(app.tab.text_background_width_input, "99");
+    assert_eq!(app.tab.doc, before);
+
+    // A bad stroke color flags the entry without touching the document.
+    let _ = app.update(Message::TextBackground(Action::Stroke("nope".into())));
+    let _ = app.update(Message::TextBackground(Action::ApplyStroke));
+    assert!(app.tab.text_background_color_errors.stroke);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn a_corner_write_rounds_the_background_box() {
+    let mut app = selected_caption();
+    let _ = app.update(Message::TextBackground(Action::Style(GraphicChange::Fill(
+        Some(Paint::Paper),
+    ))));
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Corner("6".into())));
+    assert_eq!(app.tab.doc, before, "typing updates only the draft");
+    let _ = app.update(Message::TextBackground(Action::ApplyCorner));
+    assert_eq!(
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .unwrap()
+            .style
+            .corner_pt,
+        Some(6.)
+    );
+    one_undo(&mut app, &before);
+
+    // An empty entry clears the corner, back to square corners.
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Corner(String::new())));
+    let _ = app.update(Message::TextBackground(Action::ApplyCorner));
+    assert_eq!(
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .unwrap()
+            .style
+            .corner_pt,
+        None
+    );
+    one_undo(&mut app, &before);
+
+    // An out-of-range radius reports without touching the document.
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Corner("1001".into())));
+    let _ = app.update(Message::TextBackground(Action::ApplyCorner));
+    assert!(app.error);
+    assert_eq!(app.status, "Corner radius must be 0–1000 pt");
+    assert_eq!(app.tab.doc, before);
 }
 
 #[test]
@@ -131,7 +262,10 @@ fn padding_updates_the_background_padding_on_enter() {
     assert_eq!(app.tab.doc, before, "typing updates only the draft");
     let _ = app.update(Message::TextBackground(Action::ApplyPadding));
     assert_eq!(
-        app.tab.doc.annotations[0].background.map(|b| b.padding_pt),
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .map(|b| b.padding_pt),
         Some(6.5)
     );
     assert_eq!(app.tab.text_background_padding_input, "6.5");
@@ -150,6 +284,23 @@ fn padding_updates_the_background_padding_on_enter() {
 }
 
 #[test]
+fn padding_alone_keeps_a_background_that_draws_nothing() {
+    // Padding on its own paints nothing, but it lives on so a later fill
+    // grows the box from the start.
+    let mut app = selected_caption();
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Padding("6".into())));
+    let _ = app.update(Message::TextBackground(Action::ApplyPadding));
+    let background = app.tab.doc.annotations[0]
+        .background
+        .clone()
+        .expect("padding lives on a background");
+    assert!(background.is_plain());
+    assert_eq!(background.padding_pt, 6.);
+    one_undo(&mut app, &before);
+}
+
+#[test]
 fn toggling_an_effect_updates_the_background_effects() {
     let mut app = selected_caption();
     let before = app.tab.doc.clone();
@@ -159,14 +310,13 @@ fn toggling_an_effect_updates_the_background_effects() {
     // Shading paints the fill from the stroke's color, as a rectangle's does.
     assert_eq!(
         app.tab.doc.annotations[0].background,
-        Some(TextboxBackground {
-            fill: Some(Paint::Ink),
-            effects: reshiki::graphics::Effects {
+        Some(painted(
+            Some(Paint::Ink),
+            Effects {
                 shaded: true,
                 ..Default::default()
-            },
-            ..Default::default()
-        })
+            }
+        ))
     );
     one_undo(&mut app, &before);
 
@@ -177,7 +327,10 @@ fn toggling_an_effect_updates_the_background_effects() {
     // Unshading keeps the fill the shading took on; removing that fill clears
     // the whole background.
     assert_eq!(
-        app.tab.doc.annotations[0].background.map(|b| b.fill),
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .map(|b| b.style.fill),
         Some(Some(Paint::Ink))
     );
     one_undo(&mut app, &before);
@@ -199,7 +352,8 @@ fn toggling_an_effect_updates_the_background_effects() {
     assert_eq!(
         app.tab.doc.annotations[0]
             .background
-            .map(|b| b.effects.opacity),
+            .clone()
+            .map(|b| b.style.effects.opacity),
         Some(Some(0.5))
     );
     one_undo(&mut app, &before);
@@ -217,7 +371,9 @@ fn a_gradient_choice_adds_from_and_angle_controls() {
     )));
     let gradient = app.tab.doc.annotations[0]
         .background
+        .clone()
         .unwrap()
+        .style
         .effects
         .gradient
         .unwrap();
@@ -238,7 +394,9 @@ fn a_gradient_choice_adds_from_and_angle_controls() {
     assert_eq!(
         app.tab.doc.annotations[0]
             .background
+            .clone()
             .unwrap()
+            .style
             .effects
             .gradient
             .unwrap()
@@ -251,10 +409,9 @@ fn a_gradient_choice_adds_from_and_angle_controls() {
 #[test]
 fn a_mixed_selection_leads_with_the_first_caption_and_edits_them_all() {
     let mut app = selected_caption();
-    let second = reshiki::document::TextboxBackground {
-        fill: Some(Paint::Custom([220, 239, 233])),
+    let second = TextboxBackground {
         padding_pt: 4.,
-        effects: Default::default(),
+        ..painted(Some(Paint::Custom([220, 239, 233])), Effects::default())
     };
     app.tab.doc.annotations[1].background = Some(second);
     app.tab.selected = vec![1, 2];
@@ -268,7 +425,10 @@ fn a_mixed_selection_leads_with_the_first_caption_and_edits_them_all() {
         Some(color),
     ))));
     for annotation in &app.tab.doc.annotations {
-        assert_eq!(annotation.background.map(|b| b.fill), Some(Some(color)));
+        assert_eq!(
+            annotation.background.clone().map(|b| b.style.fill),
+            Some(Some(color))
+        );
     }
     one_undo(&mut app, &before);
 }
