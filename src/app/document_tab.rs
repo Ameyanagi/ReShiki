@@ -8,7 +8,7 @@ use super::{
 use crate::canvas::Camera;
 use crate::session::Binding;
 use reshiki::{
-    document::{Document, History, Point},
+    document::{Document, History, Point, TextboxBackground},
     engine::Analysis,
     graphics::{BracketSides, GraphicStyle},
     recovery::Recovery,
@@ -162,6 +162,15 @@ pub(super) struct DocumentTab {
     pub(super) text_color_input: String,
     pub(super) color_scope: typography::ColorScope,
     pub(super) text_width_input: String,
+    // The text panel's background box: the first selected caption's current
+    // background, with the controls' typed drafts beside it.
+    pub(super) text_background: TextboxBackground,
+    pub(super) text_background_fill_input: String,
+    pub(super) text_background_padding_input: String,
+    pub(super) text_background_opacity_input: String,
+    pub(super) text_background_gradient_input: String,
+    pub(super) text_background_angle_input: String,
+    pub(super) text_background_color_errors: graphics::ColorErrors,
     pub(super) arrow_label_gap_input: String,
     pub(super) arrow_label_gap_edited: bool,
     pub(super) bond_color_input: String,
@@ -325,6 +334,13 @@ impl DocumentTab {
             text_color_input: "#000000".into(),
             color_scope: Default::default(),
             text_width_input: String::new(),
+            text_background: Default::default(),
+            text_background_fill_input: String::new(),
+            text_background_padding_input: "0".into(),
+            text_background_opacity_input: "100".into(),
+            text_background_gradient_input: "#FFFFFF".into(),
+            text_background_angle_input: "90".into(),
+            text_background_color_errors: graphics::ColorErrors::default(),
             arrow_label_gap_input: String::new(),
             arrow_label_gap_edited: false,
             bond_color_input: "#000000".into(),

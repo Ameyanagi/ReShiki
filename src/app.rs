@@ -350,6 +350,7 @@ pub enum Message {
     TextSpacing(f32),
     TextWidth(String),
     ApplyTextWidth,
+    TextBackground(typography::background::Action),
     Import,
     Example(&'static str),
     Cleanup(cleanup::Action),

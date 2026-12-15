@@ -99,7 +99,9 @@ pub(super) struct ColorErrors {
     pub(super) gradient: bool,
 }
 
-fn color_entry_style(invalid: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+pub(super) fn color_entry_style(
+    invalid: bool,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |theme, status| {
         let mut style = crate::appearance::input_style(theme, status);
         if invalid {
@@ -109,7 +111,7 @@ fn color_entry_style(invalid: bool) -> impl Fn(&Theme, text_input::Status) -> te
     }
 }
 
-fn color_entry_hint(message: &str) -> text::Text<'_> {
+pub(super) fn color_entry_hint(message: &str) -> text::Text<'_> {
     text(message).size(11).style(super::workspace::error_text)
 }
 
@@ -122,7 +124,7 @@ pub enum GradientChoice {
 }
 impl GradientChoice {
     pub(super) const ALL: [Self; 3] = [Self::None, Self::Linear, Self::Radial];
-    fn of(style: &reshiki::graphics::GraphicStyle) -> Self {
+    pub(super) fn of(style: &reshiki::graphics::GraphicStyle) -> Self {
         match style.effects.gradient.map(|g| g.kind) {
             None => Self::None,
             Some(reshiki::graphics::GradientKind::Linear { .. }) => Self::Linear,
@@ -141,6 +143,17 @@ impl std::fmt::Display for GradientChoice {
 }
 /// The angle a new linear gradient runs at: top to bottom.
 const DOWN: f32 = 90.;
+
+/// The gradient a `choice` starts a fill with: a new linear one runs top to
+/// bottom. Shared by the graphic panel and the text panel's backgrounds.
+pub(super) fn gradient_kind(choice: GradientChoice) -> Option<reshiki::graphics::GradientKind> {
+    use reshiki::graphics::GradientKind;
+    match choice {
+        GradientChoice::None => None,
+        GradientChoice::Linear => Some(GradientKind::Linear { angle: DOWN }),
+        GradientChoice::Radial => Some(GradientKind::Radial),
+    }
+}
 
 /// Graphic style and scientific-symbol inputs, nested under `Message::Graphics`.
 /// Applied style and superscript changes commit inline and join drafts.
@@ -181,7 +194,7 @@ pub enum Action {
 }
 
 /// Hundredths of a point, so an imported 0.99 pt reads "0.99".
-fn points(value: f32) -> String {
+pub(super) fn points(value: f32) -> String {
     ((value * 100.).round() / 100.).to_string()
 }
 
@@ -966,12 +979,7 @@ impl App {
     /// Each selected shape's gradient as `choice`, keeping its own start
     /// color and angle.
     pub(super) fn set_gradient(&mut self, choice: GradientChoice) {
-        use reshiki::graphics::GradientKind;
-        self.apply_graphic_style(GraphicChange::GradientKind(match choice {
-            GradientChoice::None => None,
-            GradientChoice::Linear => Some(GradientKind::Linear { angle: DOWN }),
-            GradientChoice::Radial => Some(GradientKind::Radial),
-        }));
+        self.apply_graphic_style(GraphicChange::GradientKind(gradient_kind(choice)));
     }
 
     pub(super) fn apply_gradient_from(&mut self) {

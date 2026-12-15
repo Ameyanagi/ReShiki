@@ -201,6 +201,7 @@ impl App {
             Message::TextSpacing(spacing) => self.apply_paragraph(None, Some(spacing), None),
             Message::TextWidth(value) => self.tab.text_width_input = value,
             Message::ApplyTextWidth => self.apply_text_width_input(),
+            Message::TextBackground(action) => self.text_background_action(action),
             Message::Isotope(s) => self.tab.isotope = s,
             Message::RingSize(n) => self.set_ring_size(n),
             Message::AromaticRing(value) => self.set_aromatic_ring(value),

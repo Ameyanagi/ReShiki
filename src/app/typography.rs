@@ -9,6 +9,7 @@ use reshiki::typography::{
 };
 use std::ops::Range;
 
+pub(super) mod background;
 #[cfg(test)]
 mod caption_controls_tests;
 
@@ -394,6 +395,7 @@ impl App {
         self.flag_color_input(false);
     }
     pub(super) fn sync_typography(&mut self) {
+        self.sync_text_background();
         if self.tab.inline_text.is_some() {
             self.sync_style_inputs();
             return;
@@ -1047,7 +1049,7 @@ impl App {
             }
             return body.into();
         }
-        column![
+        let mut body = column![
             section(if selected { "Edit text" } else { "New text" }),
             text(if selected {
                 "Changes appear on the drawing as you type."
@@ -1094,8 +1096,13 @@ impl App {
             self.caption_spacing_control().align_y(Alignment::Center),
             self.caption_width_control().align_y(Alignment::Center),
         ]
-        .spacing(9)
-        .into()
+        .spacing(9);
+        // A background box belongs to selected captions; the new-text draft
+        // and the labels the Style toolbar formats have none to set.
+        if self.selected_annotations().next().is_some() {
+            body = body.push(self.text_background_section());
+        }
+        body.into()
     }
 
     fn caption_spacing_control(&self) -> Row<'_, Message> {

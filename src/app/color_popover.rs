@@ -1008,7 +1008,7 @@ fn swatch_body<'a>(rgb: Option<Rgb>, size: f32, enabled: bool) -> Element<'a, Me
     }
 }
 
-fn swatch<'a>(
+pub(super) fn swatch<'a>(
     rgb: Option<Rgb>,
     canvas_theme: CanvasTheme,
     size: f32,
