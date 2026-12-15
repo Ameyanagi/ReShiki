@@ -272,14 +272,22 @@ impl Markers {
         bounds: Rectangle,
         nmr_ids: &[u64],
     ) {
-        if !self.bonds.is_empty()
-            || !self.atoms.is_empty()
-            || !self.captions.is_empty()
-            || !self.artwork.is_empty()
-        {
+        if self.has_selection_ink() {
             self.draw_with_nmr(frame, camera, bounds, true, nmr_ids);
             frame.split();
         }
+    }
+
+    /// Whether this markers set paints selection ink at all. Key artwork
+    /// alone counts: a graphics-only selection has no atom markers, bonds or
+    /// captions, and its key graphic would otherwise render as if de-selected
+    /// instead of carrying the [`KEY`] treatment and badge.
+    fn has_selection_ink(&self) -> bool {
+        !self.bonds.is_empty()
+            || !self.atoms.is_empty()
+            || !self.captions.is_empty()
+            || !self.artwork.is_empty()
+            || !self.key_artwork.is_empty()
     }
 
     /// Only selected, supported NMR owners use the filled assignment halo.

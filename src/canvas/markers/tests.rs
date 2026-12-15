@@ -518,3 +518,59 @@ fn a_graphic_key_object_gets_key_artwork_and_leaves_the_teal_outline() {
     let keyed = Markers::with_key(&doc, &ids, &[99]);
     assert!(keyed.key_artwork.is_empty());
 }
+
+#[test]
+fn a_graphics_only_selection_with_a_key_paints_the_key_treatment() {
+    use reshiki::{
+        arrows::{ArrowStyle, Preset},
+        document::Arrow,
+        graphics::{Graphic, GraphicKind},
+    };
+    let mut doc = Document::default();
+    doc.arrows.push(Arrow::new(
+        1,
+        World::new(0., 0.),
+        World::new(90., 30.),
+        Preset::Curved,
+        ArrowStyle::default(),
+    ));
+    doc.graphics.push(Graphic::dragged(
+        3,
+        GraphicKind::Rectangle,
+        World::new(-20., -20.),
+        World::new(60., 40.),
+        Default::default(),
+        Default::default(),
+        false,
+    ));
+    let ids = [1, 3];
+
+    // A graphics-only selection has no atom markers, bonds or captions, so
+    // draw_selection would skip these markers entirely: the key graphic would
+    // render as de-selected. Key artwork alone must count as selection ink.
+    let keyed = Markers::with_key(&doc, &ids, &[3]);
+    assert!(keyed.atoms.is_empty());
+    assert!(keyed.bonds.is_empty());
+    assert!(keyed.captions.is_empty());
+    assert!(keyed.artwork.is_empty());
+    assert!(keyed.key.contains(&3));
+    assert_eq!(keyed.key_artwork, [doc.graphics[0].bounds()]);
+    assert!(keyed.has_selection_ink());
+
+    // An arrow key paints the same way.
+    let keyed = Markers::with_key(&doc, &ids, &[1]);
+    assert_eq!(keyed.key_artwork, [doc.arrows[0].bounds()]);
+    assert!(keyed.has_selection_ink());
+
+    // Without a designation there is no key artwork, and the atom-free
+    // markers paint nothing: the teal object_outlines layer stays in charge.
+    let plain = Markers::with_key(&doc, &ids, &[]);
+    assert!(!plain.has_selection_ink());
+
+    // The non-key graphic keeps its teal outline; the key graphic's is
+    // skipped so purple and teal never double-draw under each other.
+    let outlines = Markers::object_outlines_with_key(&doc, &ids, &[3]);
+    assert_eq!(outlines.artwork, [doc.arrows[0].bounds()]);
+    let outlines = Markers::object_outlines_with_key(&doc, &ids, &[1]);
+    assert_eq!(outlines.artwork, [doc.graphics[0].bounds()]);
+}
