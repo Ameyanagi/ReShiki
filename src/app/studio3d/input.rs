@@ -874,6 +874,28 @@ fn generate_qc_input(
         extra.push_str("end");
     }
 
+    // ORCA QM/MM block when ONIOM / QM-MM layers are assigned.
+    let has_oniom = structure.has_oniom_layers();
+    if program == QcProgram::Orca && has_oniom {
+        let qm_atoms: Vec<String> = structure
+            .atoms
+            .iter()
+            .enumerate()
+            .filter(|&(_, a)| a.layer == super::structure::OniomLayer::High)
+            .map(|(i, _)| i.to_string())
+            .collect();
+        if !qm_atoms.is_empty() {
+            if !extra.is_empty() {
+                extra.push('\n');
+            }
+            let _ = writeln!(
+                extra,
+                "%qmmm\n  QMAtoms {{ {} }} end\nend",
+                qm_atoms.join(" ")
+            );
+        }
+    }
+
     let omit_frequency = constrained
         && input.qc_job == QcJob::OptFreq
         && matches!(program, QcProgram::Orca | QcProgram::Gaussian);
@@ -936,6 +958,11 @@ fn generate_qc_input(
         }
         main_text =
             format_gaussian_coords(&main_text, structure, !frozen_indices.is_empty(), optimize);
+        if has_oniom {
+            main_text = apply_gaussian_oniom(&main_text, structure, input);
+        }
+    } else if program == QcProgram::Orca && has_oniom {
+        main_text = apply_orca_qmmm_keyword(&main_text);
     }
 
     let mut files = vec![GeneratedFile {
@@ -947,6 +974,87 @@ fn generate_qc_input(
         files.push(GeneratedFile::new(comp.name, comp.text));
     }
     Ok(files)
+}
+
+/// Merge `ModRedundant` into a Gaussian route line without producing malformed `Opt=ModRedundant=Tight`.
+fn apply_orca_qmmm_keyword(raw: &str) -> String {
+    let mut lines: Vec<String> = raw.lines().map(ToOwned::to_owned).collect();
+    if let Some(first) = lines.iter_mut().find(|l| l.trim_start().starts_with('!'))
+        && !first.contains("QMMM")
+    {
+        *first = format!("! QMMM {}", first.trim_start_matches('!').trim());
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+fn apply_gaussian_oniom(raw: &str, structure: &Structure, input: &InputConfig) -> String {
+    let (_h, med_count, _l) = structure.layer_counts();
+    let method = if input.method.trim().is_empty() {
+        "B3LYP"
+    } else {
+        input.method.trim()
+    };
+    let basis = if input.basis.trim().is_empty() {
+        "def2-SVP"
+    } else {
+        input.basis.trim()
+    };
+    let oniom_spec = if med_count > 0 {
+        format!("ONIOM({method}/{basis}:PM6:UFF)")
+    } else {
+        format!("ONIOM({method}/{basis}:UFF)")
+    };
+
+    let mut out = Vec::new();
+    let mut blank_sections = 0_usize;
+    let mut atom_idx = 0_usize;
+    let mut seen_charge_mult = false;
+
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            blank_sections += 1;
+            out.push(line.to_owned());
+            continue;
+        }
+        if blank_sections == 0 && line.trim_start().starts_with('#') {
+            // Replace `<method>/<basis>` token with `ONIOM(...)`.
+            let replaced: Vec<String> = line
+                .split_whitespace()
+                .map(|tok| {
+                    if tok.contains('/') && !tok.starts_with('#') {
+                        oniom_spec.clone()
+                    } else {
+                        tok.to_owned()
+                    }
+                })
+                .collect();
+            let joined = if replaced.iter().any(|t| t.starts_with("ONIOM(")) {
+                replaced.join(" ")
+            } else {
+                format!("{line} {oniom_spec}")
+            };
+            out.push(joined);
+            continue;
+        }
+        if blank_sections == 2 {
+            if !seen_charge_mult {
+                seen_charge_mult = true;
+                out.push(line.to_owned());
+                continue;
+            }
+            if let Some(atom) = structure.atoms.get(atom_idx) {
+                atom_idx += 1;
+                out.push(format!("{line} {}", atom.layer.gaussian_tag()));
+                continue;
+            }
+        }
+        out.push(line.to_owned());
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
 }
 
 /// Merge `ModRedundant` into a Gaussian route line without producing malformed `Opt=ModRedundant=Tight`.
@@ -2179,5 +2287,30 @@ mod tests {
         }
         assert_eq!(lattice_lines(pos0), lattice_lines(pos6));
         assert!(pos0.contains("Selective dynamics"));
+    }
+
+    #[test]
+    fn gaussian_oniom_and_orca_qmmm_emit_layer_sections() {
+        let mut s = Structure::preset(Preset::Ethanol);
+        s.atoms[0].layer = super::super::structure::OniomLayer::High;
+        s.atoms[1].layer = super::super::structure::OniomLayer::High;
+        s.atoms[2].layer = super::super::structure::OniomLayer::Low;
+        let compute = ComputeConfig::default();
+
+        let mut cfg = InputConfig::default();
+        let gauss = generate_files(&s, &cfg, &compute).expect("gaussian oniom");
+        assert!(gauss[0].text.contains("ONIOM("), "{}", gauss[0].text);
+        assert!(gauss[0].text.contains(" H\n"), "{}", gauss[0].text);
+        assert!(gauss[0].text.contains(" L\n"), "{}", gauss[0].text);
+
+        cfg.set_format(InputFormat::Orca, &[]);
+        let orca = generate_files(&s, &cfg, &compute).expect("orca qmmm");
+        assert!(orca[0].text.contains("QMMM"), "{}", orca[0].text);
+        assert!(orca[0].text.contains("%qmmm"), "{}", orca[0].text);
+        assert!(
+            orca[0].text.contains("QMAtoms { 0 1 } end"),
+            "{}",
+            orca[0].text
+        );
     }
 }

@@ -68,6 +68,37 @@ fn drawing_source(doc: &Document) -> impl Fn(u64) -> GroupSource + use<> {
     }
 }
 
+/// QM/MM or ONIOM layer tag for multi-scale Gaussian (`ONIOM`) and ORCA (`QMMM`) jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum OniomLayer {
+    #[default]
+    None,
+    High,
+    Medium,
+    Low,
+}
+
+impl OniomLayer {
+    pub(super) const ALL: [Self; 4] = [Self::None, Self::High, Self::Medium, Self::Low];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::None => "Off",
+            Self::High => "High (QM)",
+            Self::Medium => "Med",
+            Self::Low => "Low (MM)",
+        }
+    }
+
+    pub(super) fn gaussian_tag(self) -> &'static str {
+        match self {
+            Self::High => "H",
+            Self::Medium => "M",
+            Self::Low | Self::None => "L",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Atom3 {
     pub element: String,
@@ -97,6 +128,9 @@ pub(super) struct Atom3 {
     /// Optional explicit mass number (e.g. `2` for Deuterium, `13` for 13C).
     #[serde(default)]
     pub isotope: Option<u16>,
+    /// Multi-scale ONIOM / QM-MM layer assignment (`High`, `Medium`, `Low`).
+    #[serde(default)]
+    pub layer: OniomLayer,
 }
 
 fn display_symbol(symbol: &str, isotope: Option<u16>) -> String {
@@ -1425,6 +1459,7 @@ impl Structure {
                 frozen: false,
                 magmom: 0.0,
                 isotope: source.and_then(|id| doc.atom(id)).and_then(drawing_isotope),
+                layer: OniomLayer::None,
             });
         }
 
@@ -1565,6 +1600,7 @@ impl Structure {
                 frozen: false,
                 magmom: 0.0,
                 isotope: drawing_isotope(atom),
+                layer: OniomLayer::None,
             });
         }
         let bonds = bonds_from_drawing(doc, &id_to_idx);
@@ -2560,6 +2596,26 @@ pub(super) fn len3(a: [f64; 3]) -> f64 {
     dot3(a, a).sqrt()
 }
 
+impl Structure {
+    pub(super) fn has_oniom_layers(&self) -> bool {
+        self.atoms.iter().any(|a| a.layer != OniomLayer::None)
+    }
+
+    pub(super) fn layer_counts(&self) -> (usize, usize, usize) {
+        let mut h = 0;
+        let mut m = 0;
+        let mut l = 0;
+        for a in &self.atoms {
+            match a.layer {
+                OniomLayer::High => h += 1,
+                OniomLayer::Medium => m += 1,
+                OniomLayer::Low | OniomLayer::None => l += 1,
+            }
+        }
+        (h, m, l)
+    }
+}
+
 fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
     Atom3 {
         element: element.into(),
@@ -2574,6 +2630,7 @@ fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
         frozen: false,
         magmom: 0.0,
         isotope: None,
+        layer: OniomLayer::None,
     }
 }
 

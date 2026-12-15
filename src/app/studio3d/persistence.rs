@@ -956,6 +956,147 @@ impl App {
         }
         Task::none()
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn export_studio3d_batch_project(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let entries = studio.batch_queue.clone();
+        let input = studio.input.clone();
+        let compute = studio.compute.clone();
+        let hpc = studio.hpc.clone();
+        if entries.is_empty() {
+            if let Some(st) = &mut self.tab.studio3d {
+                st.status = "Add at least one structure to the batch queue first.".into();
+            }
+            return Task::none();
+        }
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Choose Folder for Batch Project")
+                    .pick_folder()
+                    .await;
+                let Some(dir) = handle else {
+                    return Ok(None);
+                };
+                let folder = dir.path().to_path_buf();
+                let folder_clone = folder.clone();
+                let count = reshiki::task::spawn_blocking(move || {
+                    super::hpc::export_batch_project(
+                        &folder_clone,
+                        &entries,
+                        &input,
+                        &compute,
+                        &hpc,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                Ok(Some(format!(
+                    "Exported {count}-job project + submit_batch.sh to {}",
+                    folder.display()
+                )))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn export_studio3d_batch_project(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Batch project export is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn submit_studio3d_hpc_remote(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let hpc = studio.hpc.clone();
+        let input = studio.input.clone();
+        let compute = studio.compute.clone();
+        let entries = if studio.batch_queue.is_empty() {
+            vec![super::hpc::BatchEntry {
+                name: studio.structure.name.clone(),
+                structure: studio.structure.clone(),
+                energy_ev: None,
+                rel_kcal: None,
+                status: "Submitting".into(),
+            }]
+        } else {
+            studio.batch_queue.clone()
+        };
+        if let Some(st) = &mut self.tab.studio3d {
+            st.status = format!("Submitting {} job(s) to {}…", entries.len(), hpc.ssh_host);
+        }
+        Task::perform(
+            async move {
+                reshiki::task::spawn_blocking(move || {
+                    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    let job_dir = tmp.path().join("reshiki_remote_job");
+                    super::hpc::export_batch_project(&job_dir, &entries, &input, &compute, &hpc)?;
+                    super::hpc::ssh_submit_directory(&job_dir, &hpc, "submit_batch.sh")
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::HpcCommandFinished(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn submit_studio3d_hpc_remote(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Remote SSH submission is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn poll_studio3d_hpc_queue(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let hpc = studio.hpc.clone();
+        Task::perform(
+            async move {
+                reshiki::task::spawn_blocking(move || super::hpc::ssh_poll_queue(&hpc))
+                    .await
+                    .map_err(|e| e.to_string())?
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::HpcCommandFinished(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn poll_studio3d_hpc_queue(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Remote HPC polling is desktop-only".into();
+        }
+        Task::none()
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

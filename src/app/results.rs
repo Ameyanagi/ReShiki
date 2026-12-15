@@ -743,7 +743,30 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetPolymerArch(..)
                 | Action::SetPolymerTacticity(..)
                 | Action::SetPolymerDegree(..)
-                | Action::BuildPolymerChain => None,
+                | Action::BuildPolymerChain
+                | Action::SetSelectedLayer(..)
+                | Action::ClearAllLayers
+                | Action::SetSpinInput(..)
+                | Action::ApplySelectedSpin
+                | Action::SyncZMatrixFromStructure
+                | Action::SetZMatrixInput(..)
+                | Action::ApplyZMatrix
+                | Action::CopyZMatrix
+                | Action::BatchAddCurrent
+                | Action::BatchAddTrajectory
+                | Action::BatchLoadEntry(..)
+                | Action::BatchRemoveEntry(..)
+                | Action::BatchClear
+                | Action::ExportBatchProject
+                | Action::SetHpcScheduler(..)
+                | Action::SetHpcHost(..)
+                | Action::SetHpcRemoteDir(..)
+                | Action::SetHpcPartition(..)
+                | Action::SetHpcWalltime(..)
+                | Action::CopyHpcScript
+                | Action::SubmitHpcRemote
+                | Action::PollHpcQueue
+                | Action::HpcCommandFinished(..) => None,
             }
         }
         Message::Optimization(action) => {
