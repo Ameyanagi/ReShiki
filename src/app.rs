@@ -44,6 +44,7 @@ mod browser_fonts_tests;
 mod canvas_edit;
 mod cleanup;
 mod clipboard;
+mod color_pick;
 mod color_popover;
 mod command_palette;
 mod context_menu;

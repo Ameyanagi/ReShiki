@@ -60,6 +60,10 @@ impl App {
             self.path_click = None;
         }
         match edit {
+            // The armed eyedropper owns these edits: sample or cancel, then
+            // nothing else about the click reaches the tools.
+            Edit::SampleColor(at, radius) => return self.sample_color_pick(at, radius),
+            Edit::StopColorPick => return self.cancel_color_pick(),
             Edit::SelectModelView(atom) => {
                 self.select_model_view(atom);
                 return;
@@ -270,6 +274,8 @@ impl App {
         match edit {
             // These edits are handled by the leading match, before preview gates.
             Edit::ContextMenu { .. }
+            | Edit::SampleColor(..)
+            | Edit::StopColorPick
             | Edit::ArrowTarget(..)
             | Edit::CancelArrowSource
             | Edit::MoLevelClick(..)

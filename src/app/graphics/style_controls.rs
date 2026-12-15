@@ -2,6 +2,7 @@
 //! panel and the text panel's Background section both render their
 //! [`GraphicStyle`] controls through it, so a textbox background is edited
 //! exactly like the rectangle it is drawn as.
+use super::super::color_pick::Field;
 use super::super::workspace::{hover_hint, muted_text};
 use super::*;
 use super::{ColorErrors, GradientChoice, color_entry_hint, color_entry_style};
@@ -28,6 +29,8 @@ pub enum Control {
     ApplyOpacity,
     Corner(String),
     ApplyCorner,
+    /// Arm or disarm the pane's eyedropper for a stroke or fill sample.
+    Pick(Field),
 }
 
 /// The rows both panes share, read from one [`GraphicStyle`] and committed
@@ -52,6 +55,9 @@ pub struct StyleControls<'a> {
     pub opacity_input: &'a str,
     pub corner_input: &'a str,
     pub errors: &'a ColorErrors,
+    /// This pane's armed eyedropper target, if its pick is waiting on the
+    /// canvas; the other pane's arm shows no pickup here.
+    pub picking: Option<Field>,
     /// The accessibility id prefix, "graphic" or "text-background".
     pub prefix: &'a str,
     /// The line width entry's accessibility name and placeholder: the
@@ -111,10 +117,56 @@ impl<'a> StyleControls<'a> {
         panel.push(line)
     }
 
-    /// The "Stroke color" label, its swatch row, the `#RRGGBB` entry and
-    /// its error hint.
+    /// The eyedropper row above one of the two color labels: arming it lets
+    /// the next click on the drawing sample that color from the artwork;
+    /// pressing the armed control again disarms it.
+    fn push_picker<'panel>(
+        &self,
+        panel: Column<'panel, Message>,
+        field: Field,
+        name: &'static str,
+    ) -> Column<'panel, Message> {
+        let to_message = self.to_message;
+        let armed = self.picking == Some(field);
+        let base = if armed {
+            crate::appearance::primary
+        } else {
+            crate::appearance::secondary
+        };
+        panel.push(
+            row![
+                hover_hint(
+                    reshiki::accessibility::button(
+                        format!("{}-{}-eyedropper", self.prefix, name),
+                        if armed {
+                            "Stop picking a color from the drawing"
+                        } else {
+                            "Pick a color from the drawing"
+                        },
+                        text(if armed { "Picking…" } else { "Eyedropper" }).size(11),
+                    )
+                    .padding([3, 8])
+                    .style(base)
+                    .on_press(to_message(Control::Pick(field))),
+                    "Sample a color from the drawing · Esc or right-click cancels",
+                    tooltip::Position::Bottom,
+                ),
+                armed.then(|| {
+                    text("Click the artwork · Esc cancels")
+                        .size(11)
+                        .style(muted_text)
+                }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+    }
+
+    /// The eyedropper, the "Stroke color" label, its swatch row, the
+    /// `#RRGGBB` entry and its error hint.
     pub fn push_stroke<'panel>(&self, panel: Column<'panel, Message>) -> Column<'panel, Message> {
         let to_message = self.to_message;
+        let panel = self.push_picker(panel, Field::Stroke, "stroke");
         panel
             .push(text("Stroke color").size(11).style(muted_text))
             .push(
@@ -199,6 +251,7 @@ impl<'a> StyleControls<'a> {
         // The widget closures below must outlive the row, so they capture
         // the Copy fn pointer rather than `self`.
         let to_message = self.to_message;
+        let panel = self.push_picker(panel, Field::Fill, "fill");
         let mut panel = panel.push(text(self.fill_label).size(11).style(muted_text));
         if self.fill_swatches {
             panel = self.push_document_background(panel);

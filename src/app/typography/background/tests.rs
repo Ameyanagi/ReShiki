@@ -451,3 +451,17 @@ fn the_document_background_choice_paints_the_box_with_paper() {
     // The section renders the choice with the fill active.
     let _ = app.text_background_section();
 }
+
+#[test]
+fn the_armed_eyedropper_renders_in_the_background_section() {
+    let mut app = selected_caption();
+    let _ = app.update(Message::TextBackground(Action::Pick(
+        crate::app::color_pick::Field::Fill,
+    )));
+    assert_eq!(
+        app.tab.color_pick.map(|pick| pick.field),
+        Some(crate::app::color_pick::Field::Fill)
+    );
+    // The section shows the primary-styled "Picking…" control for this pane.
+    let _ = app.text_background_section();
+}

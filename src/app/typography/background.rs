@@ -5,6 +5,7 @@
 //! controls, so a textbox background is edited exactly like the rectangle
 //! it is drawn as.
 use super::*;
+use crate::app::color_pick;
 use crate::app::graphics::style_controls::{Control, StyleControls};
 use crate::app::{graphics, graphics::GradientChoice, workspace::hover_hint};
 use iced::widget::{Row, column, row, text, tooltip};
@@ -41,6 +42,8 @@ pub enum Action {
     ApplyAngle,
     Corner(String),
     ApplyCorner,
+    /// Arm or disarm this pane's eyedropper for a stroke or fill sample.
+    Pick(color_pick::Field),
 }
 impl From<Control> for Action {
     fn from(control: Control) -> Self {
@@ -61,6 +64,7 @@ impl From<Control> for Action {
             Control::ApplyOpacity => Self::ApplyOpacity,
             Control::Corner(s) => Self::Corner(s),
             Control::ApplyCorner => Self::ApplyCorner,
+            Control::Pick(field) => Self::Pick(field),
         }
     }
 }
@@ -135,6 +139,11 @@ impl App {
             opacity_input: &self.tab.text_background_opacity_input,
             corner_input: &self.tab.text_background_corner_input,
             errors: &self.tab.text_background_color_errors,
+            picking: self
+                .tab
+                .color_pick
+                .filter(|pick| pick.pane == color_pick::Pane::TextBackground)
+                .map(|pick| pick.field),
             prefix: "text-background",
             width_name: "Background line width (pt)",
             // A textbox starts borderless: 0 removes its line.
@@ -218,6 +227,9 @@ impl App {
             Action::ApplyAngle => self.apply_text_background_angle(),
             Action::Corner(value) => self.tab.text_background_corner_input = value,
             Action::ApplyCorner => self.apply_text_background_corner(),
+            Action::Pick(field) => {
+                self.arm_color_pick(color_pick::Pane::TextBackground, field);
+            }
         }
     }
 
@@ -264,7 +276,7 @@ impl App {
     /// background as ONE undo step. When the result is a plain transparent
     /// box with zero padding it becomes `None`, so nothing draws and nothing
     /// serializes.
-    pub(super) fn apply_text_background(&mut self, change: GraphicChange) {
+    pub(in crate::app) fn apply_text_background(&mut self, change: GraphicChange) {
         apply_background_change(&change, &mut self.tab.text_background);
         let before = self.tab.doc.clone();
         for annotation in self.selected_annotations_mut() {

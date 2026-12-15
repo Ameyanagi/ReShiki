@@ -378,6 +378,11 @@ impl App {
     }
 
     fn overlay_escape_gate(&mut self, message: Message) -> Gate {
+        // An armed eyedropper ends on Escape without touching the drawing.
+        if self.tab.color_pick.is_some() && matches!(message, Message::Escape) {
+            self.cancel_color_pick();
+            return Break(Task::none());
+        }
         if self.status_style_open && matches!(message, Message::Escape) {
             return Break(self.status_style_action(super::status_style::Action::Close));
         }

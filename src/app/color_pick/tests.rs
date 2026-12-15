@@ -1,0 +1,185 @@
+use super::*;
+use crate::app::{App, Message, graphics::Action};
+use crate::canvas::Edit;
+use reshiki::document::{Annotation, Point};
+use reshiki::graphics::{BracketSides, Graphic, GraphicKind, GraphicStyle};
+use reshiki::palette::Color as Paint;
+
+/// One default-styled selected rectangle at the origin, plus an unselected
+/// sampler rectangle carrying `stroke` and `fill` away from it, so a sample
+/// always changes the selection.
+fn shapes_app(stroke: Paint, fill: Option<Paint>) -> App {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let style = GraphicStyle {
+        stroke,
+        fill,
+        ..GraphicStyle::default()
+    };
+    let rect = |id: u64, origin: Point| {
+        Graphic::dragged(
+            id,
+            GraphicKind::Rectangle,
+            origin,
+            Point::new(origin.x + 80., origin.y + 40.),
+            style.clone(),
+            BracketSides::Both,
+            false,
+        )
+    };
+    app.tab.doc = Document::default();
+    app.tab.doc.graphics = vec![
+        Graphic::dragged(
+            1,
+            GraphicKind::Rectangle,
+            Point::new(0., 0.),
+            Point::new(80., 40.),
+            GraphicStyle::default(),
+            BracketSides::Both,
+            false,
+        ),
+        rect(2, Point::new(400., 300.)),
+    ];
+    app.tab.saved = app.tab.doc.clone();
+    app.tab.selected = vec![1];
+    app.sync_graphics();
+    app
+}
+
+/// The sampler rectangle's centre, where a click lands on its own colors.
+fn sampler() -> World {
+    Point::new(440., 320.)
+}
+
+/// Bare canvas far from every object.
+fn blank() -> World {
+    Point::new(-900., -700.)
+}
+
+fn sample(app: &mut App, at: World) {
+    let _ = app.update(Message::Canvas(Edit::SampleColor(at, 12.)));
+}
+
+#[test]
+fn arming_sets_the_target_and_hint_and_pressing_again_disarms() {
+    let mut app = shapes_app(Paint::Ink, None);
+    assert_eq!(app.tab.color_pick, None);
+    let _ = app.update(Message::Graphics(Action::Pick(Field::Stroke)));
+    assert_eq!(
+        app.tab.color_pick,
+        Some(Pick {
+            pane: Pane::Graphic,
+            field: Field::Stroke
+        })
+    );
+    assert_eq!(
+        app.status,
+        "Click the drawing to pick the stroke color · Esc or right-click cancels"
+    );
+    // The pane renders its armed eyedropper while the pick waits.
+    let _ = app.graphic_panel();
+    // Pressing the armed control again disarms without touching anything.
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::Graphics(Action::Pick(Field::Stroke)));
+    assert_eq!(app.tab.color_pick, None);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn sampling_a_shape_writes_its_stroke_to_the_selection_in_one_undo_step() {
+    let sampled = Paint::Custom([17, 126, 108]);
+    let mut app = shapes_app(sampled, Some(Paint::Custom([220, 239, 233])));
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    app.arm_color_pick(Pane::Graphic, Field::Stroke);
+    sample(&mut app, sampler());
+    assert!(
+        app.tab.color_pick.is_none(),
+        "the pick ends after one sample"
+    );
+    assert_eq!(app.tab.doc.graphics[0].style.stroke, sampled);
+    assert_eq!(app.tab.revision, revision + 1);
+    let after = app.tab.doc.clone();
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before, "one undo restores the entire edit");
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, after);
+}
+
+#[test]
+fn sampling_bare_canvas_fills_with_the_document_background() {
+    let mut app = shapes_app(Paint::Ink, None);
+    let before = app.tab.doc.clone();
+    app.arm_color_pick(Pane::Graphic, Field::Fill);
+    sample(&mut app, blank());
+    assert_eq!(app.tab.doc.graphics[0].style.fill, Some(Paint::Paper));
+    assert_ne!(app.tab.doc, before);
+    assert_eq!(app.tab.color_pick, None);
+}
+
+#[test]
+fn an_unfilled_shape_samples_the_paper_through_it() {
+    let mut app = shapes_app(Paint::Ink, None);
+    app.arm_color_pick(Pane::Graphic, Field::Fill);
+    sample(&mut app, sampler());
+    assert_eq!(
+        app.tab.doc.graphics[0].style.fill,
+        Some(Paint::Paper),
+        "a shape with no fill shows the document background"
+    );
+}
+
+#[test]
+fn escape_and_right_click_cancel_the_pick_without_touching_the_drawing() {
+    for cancel in [Message::Escape, Message::Canvas(Edit::StopColorPick)] {
+        let mut app = shapes_app(Paint::Ink, None);
+        let before = app.tab.doc.clone();
+        app.arm_color_pick(Pane::Graphic, Field::Stroke);
+        let _ = app.update(cancel);
+        assert_eq!(app.tab.color_pick, None);
+        assert_eq!(app.tab.doc, before);
+        assert_eq!(app.status, "Color picking cancelled");
+        // A stale sample after cancelling changes nothing.
+        let revision = app.tab.revision;
+        app.arm_color_pick(Pane::Graphic, Field::Fill);
+        app.cancel_color_pick();
+        sample(&mut app, sampler());
+        assert_eq!(app.tab.doc, before);
+        assert_eq!(app.tab.revision, revision);
+    }
+}
+
+#[test]
+fn the_text_pane_applies_the_sample_to_the_selected_captions_background() {
+    let fill = Paint::Custom([17, 126, 108]);
+    let mut app = shapes_app(Paint::Ink, Some(fill));
+    app.tab.doc.annotations = vec![Annotation {
+        id: 9,
+        position: Point::new(20., 30.),
+        text: "A caption".into(),
+        format: Default::default(),
+        angle: 0.,
+        background: None,
+    }];
+    app.tab.selected = vec![9];
+    app.sync_typography();
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(
+        crate::app::typography::background::Action::Pick(Field::Fill),
+    ));
+    assert_eq!(
+        app.tab.color_pick,
+        Some(Pick {
+            pane: Pane::TextBackground,
+            field: Field::Fill
+        })
+    );
+    sample(&mut app, sampler());
+    let painted = app.tab.doc.annotations[0]
+        .background
+        .as_ref()
+        .and_then(|background| background.style.fill);
+    assert_eq!(painted, Some(fill));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before, "one undo step");
+}

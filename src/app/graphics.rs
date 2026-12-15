@@ -185,6 +185,8 @@ pub enum Action {
     Superscript(Superscript),
     SuperscriptText(String),
     ApplySuperscript,
+    /// Arm or disarm this pane's eyedropper for a stroke or fill sample.
+    Pick(color_pick::Field),
     Path(path::Action),
     Cleanup(Cleanup),
     ScientificKind(GraphicKind),
@@ -213,6 +215,7 @@ impl From<style_controls::Control> for Action {
             style_controls::Control::ApplyOpacity => Self::ApplyOpacity,
             style_controls::Control::Corner(s) => Self::Corner(s),
             style_controls::Control::ApplyCorner => Self::ApplyCorner,
+            style_controls::Control::Pick(field) => Self::Pick(field),
         }
     }
 }
@@ -322,6 +325,9 @@ impl App {
             }
             Action::SuperscriptText(text) => self.tab.bracket_superscript_input = text,
             Action::ApplySuperscript => self.apply_bracket_superscript(),
+            Action::Pick(field) => {
+                self.arm_color_pick(color_pick::Pane::Graphic, field);
+            }
             Action::Path(action) => self.path_action(action),
             Action::Cleanup(command) => self.cleanup_paths(command),
         }
@@ -392,6 +398,11 @@ impl App {
             opacity_input: &self.tab.graphic_opacity_input,
             corner_input: &self.tab.graphic_corner_input,
             errors: &self.tab.graphic_color_errors,
+            picking: self
+                .tab
+                .color_pick
+                .filter(|pick| pick.pane == color_pick::Pane::Graphic)
+                .map(|pick| pick.field),
             prefix: "graphic",
             width_name: "Graphic line width (pt)",
             width_placeholder: "0.6",
