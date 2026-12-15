@@ -39,8 +39,8 @@ pub(super) struct State {
     /// front, then `background[active..]`.
     pub(super) background: Vec<DocumentTab>,
     pub(super) active: usize,
-    /// Changes whenever a different drawing comes to the front.
-    pub(super) front_generation: u64,
+    /// Changes when a tab switch, file replacement or history step ends a gesture.
+    pub(super) canvas_generation: u64,
     next: u64,
     epochs: u64,
     pub(super) menu: bool,
@@ -304,6 +304,7 @@ impl App {
     /// Starts the front tab over as a new drawing. Late results for its old
     /// drawing meet a new epoch and revision.
     pub(super) fn reset_tab(&mut self) {
+        self.cancel_canvas_gesture();
         if self.tabs.temporary_depth == 0 {
             self.view_open = false;
             self.status_style_open = false;
@@ -371,6 +372,7 @@ impl App {
         self.check_results = false;
         self.clear_bond_text_hint();
         self.tab.arrows.cancel_source();
+        self.cancel_canvas_gesture();
         self.cancel_reference_stretch();
         self.nmr_leave_tab();
         self.xtb_vibrations_leave();
@@ -445,7 +447,6 @@ impl App {
 
     fn replace_front(&mut self, next: DocumentTab) -> DocumentTab {
         if self.tabs.temporary_depth == 0 {
-            self.tabs.front_generation = self.tabs.front_generation.wrapping_add(1);
             self.view_open = false;
             self.status_style_open = false;
         }

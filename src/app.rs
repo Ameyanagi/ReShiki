@@ -319,6 +319,7 @@ pub enum Message {
     OpenScanExample(shortcut_examples::ScanExample),
     Viewport(iced::Size),
     ResizeInspector(f32),
+    CanvasInput((u64, u64), Edit),
     Canvas(Edit),
     Tool(Tool),
     Element(String),
@@ -706,6 +707,7 @@ impl App {
 
     /// Starts a file epoch, dropping per-file work so late results are ignored and new work can start.
     pub(super) fn begin_file_epoch(&mut self) {
+        self.cancel_canvas_gesture();
         if self.tabs.temporary_depth == 0 {
             self.view_open = false;
             self.status_style_open = false;
@@ -1304,7 +1306,36 @@ impl App {
         }
         self.update(message)
     }
+
+    fn canvas_scope(&self) -> (u64, u64) {
+        (self.tabs.canvas_generation, self.tab.file_epoch)
+    }
+
+    // A batch can still contain a release for the drawing we just left
+    // or undid. A background file load never owns the visible pointer.
+    fn cancel_canvas_gesture(&mut self) {
+        self.tab.erase_stroke = false;
+        if self.tabs.temporary_depth == 0 {
+            self.tabs.canvas_generation = self.tabs.canvas_generation.wrapping_add(1);
+            self.canvas_pointer.forget();
+        }
+    }
+
+    // A tab shortcut and a release can arrive in a single batch, before
+    // the widget tree has been reconciled with the new drawing.
+    fn resolve_canvas_input(&self, message: Message) -> Option<Message> {
+        match message {
+            Message::CanvasInput(scope, edit) => {
+                (scope == self.canvas_scope()).then_some(Message::Canvas(edit))
+            }
+            message => Some(message),
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let Some(message) = self.resolve_canvas_input(message) else {
+            return Task::none();
+        };
         if let Message::ResizeInspector(width) = message {
             self.resize_inspector(width);
             return Task::none();

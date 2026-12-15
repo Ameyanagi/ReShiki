@@ -56,6 +56,7 @@ impl App {
             | Message::ReactionBondHover(..)
             | Message::WindowSize(_)
             | Message::ResizeInspector(_)
+            | Message::CanvasInput(..)
             | Message::CopyFrame(_)
             | Message::Assistant(_)
             | Message::Updates(_)

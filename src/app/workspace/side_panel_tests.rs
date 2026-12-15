@@ -641,6 +641,13 @@ async fn compact_inspector_owns_wheel_and_hover_input() {
             &mut clipboard::Null,
             &mut messages,
         );
+        let messages: Vec<_> = messages
+            .into_iter()
+            .map(|m| {
+                app.resolve_canvas_input(m)
+                    .expect("input from the current drawing")
+            })
+            .collect();
         assert_eq!(
             messages.iter().any(|message| matches!(
                 message,

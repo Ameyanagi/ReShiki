@@ -15,7 +15,7 @@ impl App {
     }
 
     pub(super) fn step_history(&mut self, redo: bool) {
-        self.tab.erase_stroke = false;
+        self.cancel_canvas_gesture();
         let before = self.tab.doc.clone();
         let operation = self.tab.history.operation(redo);
         let selected_group = !before.outer_selected_groups(&self.tab.selected).is_empty();
