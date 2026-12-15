@@ -495,3 +495,167 @@ fn typed_handles_keep_visible_order_and_first_nearest_tie() {
     assert_eq!(ArrowHandle::from_index(5), None);
     assert_eq!(ArrowHandle::from_index(usize::MAX), None);
 }
+
+fn segments_properly_intersect(a: Point, b: Point, c: Point, d: Point) -> bool {
+    let cross =
+        |o: Point, p: Point, q: Point| (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
+    let tol = 1e-3 * a.distance(b).max(c.distance(d)).max(1.);
+    let (c1, c2) = (cross(a, b, c), cross(a, b, d));
+    let (c3, c4) = (cross(c, d, a), cross(c, d, b));
+    ((c1 < -tol && c2 > tol) || (c1 > tol && c2 < -tol))
+        && ((c3 < -tol && c4 > tol) || (c3 > tol && c4 < -tol))
+}
+
+fn assert_clean_half_head(head: &super::ArrowPath, style: &ArrowStyle, label: &str) {
+    assert!(head.filled, "{label}: half-head should be filled");
+    let polygon = &crate::graphics::flattened(&head.commands)[0];
+    assert!(polygon.len() >= 4, "{label}: degenerate polygon");
+    // Drop duplicate closing vertex if present.
+    let n = if polygon.len() > 2
+        && polygon.first().unwrap().distance(*polygon.last().unwrap()) < 1e-4
+    {
+        polygon.len() - 1
+    } else {
+        polygon.len()
+    };
+    let ring = &polygon[..n];
+    // 1. Every coordinate must be finite and stay near the head's own size (no ballooning).
+    let max_span = crate::style::DEFAULT.world(style.head_length_pt) * 1.4
+        + crate::style::DEFAULT.world(style.head_width_pt) * 2.
+        + crate::style::DEFAULT.world(style.width_pt) * 2.;
+    let tip = ring[0];
+    for &p in ring {
+        assert!(
+            p.x.is_finite() && p.y.is_finite(),
+            "{label}: non-finite {p:?}"
+        );
+        assert!(
+            p.distance(tip) <= max_span,
+            "{label}: half-head ballooned to distance {} > {max_span}",
+            p.distance(tip)
+        );
+    }
+    // 2. Non-adjacent edges must never cross (no bowtie / twist / fold).
+    for i in 0..n {
+        let a = ring[i];
+        let b = ring[(i + 1) % n];
+        for j in (i + 2)..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let c = ring[j];
+            let d = ring[(j + 1) % n];
+            assert!(
+                !segments_properly_intersect(a, b, c, d),
+                "{label}: self-intersecting half-head edges ({a:?}->{b:?}) vs ({c:?}->{d:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn issue_1756_half_heads_stay_rigid_and_never_balloon_or_twist_across_all_types() {
+    let half_style = ArrowStyle {
+        head: Head::Left,
+        ..ArrowStyle::default()
+    };
+    let unequal_style = ArrowStyle {
+        equilibrium_ratio: 0.6,
+        ..ArrowStyle::preset(Preset::Equilibrium)
+    };
+    let arrow_types: [(&str, Preset, ArrowStyle); 4] = [
+        (
+            "equilibrium",
+            Preset::Equilibrium,
+            ArrowStyle::preset(Preset::Equilibrium),
+        ),
+        ("unequal", Preset::Equilibrium, unequal_style),
+        ("half", Preset::Forward, half_style),
+        (
+            "fishhook",
+            Preset::Fishhook,
+            ArrowStyle::preset(Preset::Fishhook),
+        ),
+    ];
+    let quadratic_controls = [
+        ("asymmetric_gentle", Point::new(80., 30.)),
+        ("near_end", Point::new(96., 8.)),
+        ("very_near_end", Point::new(99., 2.)),
+        ("past_end", Point::new(125., 25.)),
+        ("opposite_side", Point::new(95., -10.)),
+    ];
+    let cubic_controls = [
+        (
+            "hook_past_end",
+            [Point::new(40., 40.), Point::new(135., 15.)],
+        ),
+        (
+            "tight_hook",
+            [Point::new(100., 10.), Point::new(125., -45.)],
+        ),
+        (
+            "near_zero_end_vel",
+            [Point::new(20., 80.), Point::new(99.8, 0.2)],
+        ),
+        (
+            "collapsed_end_vel",
+            [Point::new(30., 50.), Point::new(100., 0.)],
+        ),
+        ("s_hook", [Point::new(-25., -30.), Point::new(130., 25.)]),
+    ];
+
+    for (type_name, preset, base_style) in arrow_types {
+        for head_side in [Head::Left, Head::Right] {
+            let mut style = base_style.clone();
+            style.head = head_side;
+            if preset == Preset::Equilibrium {
+                style.tail = head_side;
+            }
+            for (case_name, control) in quadratic_controls {
+                let mut arrow = Arrow::new(
+                    1,
+                    Point::new(0., 0.),
+                    Point::new(100., 0.),
+                    preset,
+                    style.clone(),
+                );
+                arrow.control = Some(control);
+                let paths = arrow.paths();
+                let filled: Vec<_> = paths.iter().filter(|p| p.filled).collect();
+                assert!(!filled.is_empty(), "{type_name}/{case_name}");
+                for (i, head) in filled.iter().enumerate() {
+                    assert_clean_half_head(
+                        head,
+                        &style,
+                        &format!("{type_name}/{head_side:?}/quad/{case_name}/head{i}"),
+                    );
+                }
+            }
+            for (case_name, controls) in cubic_controls {
+                let mut arrow = Arrow::new(
+                    1,
+                    Point::new(0., 0.),
+                    Point::new(100., 0.),
+                    preset,
+                    style.clone(),
+                );
+                arrow.cubic = Some(controls);
+                let paths = arrow.paths();
+                let filled: Vec<_> = paths.iter().filter(|p| p.filled).collect();
+                assert!(!filled.is_empty(), "{type_name}/{case_name}");
+                for (i, head) in filled.iter().enumerate() {
+                    assert_clean_half_head(
+                        head,
+                        &style,
+                        &format!("{type_name}/{head_side:?}/cubic/{case_name}/head{i}"),
+                    );
+                }
+                let (lo, hi) = arrow.bounds();
+                assert!(
+                    lo.x > -80. && hi.x < 180. && lo.y > -120. && hi.y < 120.,
+                    "{type_name}/{head_side:?}/cubic/{case_name}: exploded bounds ({lo:?}, {hi:?})"
+                );
+            }
+        }
+    }
+}
