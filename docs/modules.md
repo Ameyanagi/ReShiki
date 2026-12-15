@@ -145,6 +145,7 @@ explains how the crates and modules fit together.
 - `src/app/ir_figure.rs`: Properties for an infrared figure placed as a group of drawing objects.
 - `src/app/ir_figure/view.rs`: Properties for a placed IR figure; every edit applies as it is made.
 - `src/app/joining.rs`
+- `src/app/key_object.rs`: "Align to key object"
 - `src/app/keyboard_drawing.rs`: Application routing for the pointer-independent drawing hotspot.
 - `src/app/label_refresh.rs`: A single label calculation in flight, with exact snapshot identity checks.
 - `src/app/linked_properties.rs`: Property captions shown from the Properties panel pins and the right-click "Show properties" menu.
