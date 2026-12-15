@@ -989,10 +989,16 @@ impl App {
             Action::Generate => {
                 // The model is made for the selection; select the molecule.
                 self.tab.selected = dialog.atoms.clone();
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 return self.models3d_action(super::models3d::Action::Show(Display::Both));
             }
             Action::Update => {
                 self.tab.selected = dialog.atoms.clone();
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 return self.models3d_action(super::models3d::Action::Update);
             }
             Action::Copy | Action::Save => {

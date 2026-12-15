@@ -1014,6 +1014,9 @@ impl App {
         // The rollback removed whatever the edit added and had selected.
         let ids: std::collections::HashSet<_> = self.tab.doc.object_ids().collect();
         self.tab.selected.retain(|id| ids.contains(id));
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
     }
     fn try_replace_document(
         &mut self,
@@ -1025,6 +1028,9 @@ impl App {
                 .map_err(|error| error.message().to_owned())?
         else {
             self.tab.selected = selected;
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             return Ok(());
         };
         if changed {
@@ -1033,6 +1039,9 @@ impl App {
         self.prepare_document_change(changed);
         self.tab.doc = candidate;
         self.tab.selected = selected;
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.commit_changed(reconciled, false);
         Ok(())
     }
@@ -1042,6 +1051,9 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn replace_with_stored(&mut self, stored: Document) {
         self.tab.selected.clear();
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         if stored == self.tab.doc {
             return;
         }

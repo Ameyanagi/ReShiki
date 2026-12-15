@@ -133,6 +133,9 @@ impl App {
                             self.tab.doc = doc;
                             self.changed(before);
                             self.tab.selected = anchor.into_iter().collect();
+                            self.tab
+                                .key_object
+                                .refresh(&self.tab.doc, &self.tab.selected);
                             self.status = "Ligand abbreviated · Atoms and attachment kept".into();
                             self.error = false;
                             self.tool = Tool::Select;

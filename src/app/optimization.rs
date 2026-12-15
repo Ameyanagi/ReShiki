@@ -1108,6 +1108,9 @@ impl App {
                     .into_iter()
                     .filter(|id| session.prepared.index(*id).is_some())
                     .collect();
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
             }
             Edit::RelaxDragStart { session: id, atom } if id == session.id => {
                 if session.original
@@ -1120,6 +1123,9 @@ impl App {
                 let position = *session.conformer.as_ref()?.positions.get(index)?;
                 let depth = session.frame.as_ref()?.project(position).1;
                 self.tab.selected = vec![atom];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 session.drag_original = session.effective_conformer();
                 session.drag_original_energy = session.energy;
                 session.drag = Some(Drag {

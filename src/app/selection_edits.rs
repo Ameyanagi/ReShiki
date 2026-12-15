@@ -212,6 +212,11 @@ impl App {
         let before = self.tab.doc.clone();
         let ids = self.tab.selected.clone();
         self.tab.selected = editing::duplicate(&mut self.tab.doc, &ids, Point::new(28.0, 28.0));
+        // Duplicate replaces the selection with copies; a key left behind is
+        // cleared here so Select All cannot bring it back.
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.changed(before);
         self.tool = Tool::Select;
     }

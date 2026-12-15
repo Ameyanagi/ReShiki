@@ -328,6 +328,9 @@ impl App {
         match action {
             Action::New => {
                 self.tab.selected.clear();
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 self.tab.path_point = None;
                 self.select_tool(Tool::Graphic(GraphicKind::Path));
                 return;
@@ -349,6 +352,9 @@ impl App {
                 let point = self.tab.path_point;
                 self.select_tool(Tool::Graphic(GraphicKind::Path));
                 self.tab.selected = vec![id];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 self.tab.path_point = point;
                 self.sync_graphics();
                 return;
@@ -409,6 +415,9 @@ impl App {
             Ok((doc, id, index)) => {
                 self.tab.doc = doc;
                 self.tab.selected = vec![id];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 self.tab.path_point = Some((id, index));
                 self.changed(before);
                 self.sync_graphics();

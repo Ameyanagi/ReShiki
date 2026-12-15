@@ -688,6 +688,10 @@ impl App {
                     self.tab.selected = previous_selection;
                     return false;
                 }
+                // A key left by the hotkey's new selection is cleared here.
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 // Keep the transaction's data-loss notice above a shortcut's
                 // ordinary success caption, such as “Double bond”.
                 if self.status != super::CELL_REMOVED_NOTICE {
@@ -888,6 +892,9 @@ impl App {
                     return Task::none();
                 }
                 self.tab.selected = vec![a, b];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 // Repeated 2 cycles placement while keeping chemical order intact.
                 if key == "2"
                     && let Some(current) = self.tab.doc.bonds.iter().find(|e| {
@@ -913,10 +920,16 @@ impl App {
             };
             if let Some(position) = position {
                 self.tab.selected = vec![a, b];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 return self.update(Message::BondPosition(position));
             }
             if key == "f" {
                 self.tab.selected = vec![a, b];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 return self.update(Message::BondDepth(true));
             }
         }

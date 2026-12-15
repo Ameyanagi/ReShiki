@@ -265,6 +265,36 @@ mod tests {
         assert_eq!(app.tab.key_object.key, None);
     }
 
+    /// Duplicate replaces the selection with copies while the key still
+    /// points at the originals; Select All must not bring that stale key
+    /// back to life.
+    #[test]
+    fn duplicate_clears_the_key_so_select_all_cannot_bring_it_back() {
+        let (mut app, ids) = app_with_atoms();
+        let (first, second) = (ids[0], ids[1]);
+        app.set_selection(vec![first, second]);
+        let _ = app.update(Message::Canvas(Edit::DesignateKeyObject(vec![first])));
+        assert_eq!(app.tab.key_object.key, Some(KeyObject { ids: vec![first] }));
+
+        // Duplicate leaves the selection for the copies; the key's ids leave
+        // with the originals, so the designation clears at that boundary.
+        app.duplicate_selection();
+        assert!(!app.tab.selected.contains(&first));
+        assert_eq!(app.tab.key_object.key, None, "duplicate clears a left key");
+
+        // Selecting everything again re-includes the originals, but the
+        // cleared key cannot return.
+        app.select_all_objects();
+        assert!(app.tab.selected.contains(&first));
+        assert!(
+            app.tab
+                .key_object
+                .active(&app.tab.doc, &app.tab.selected)
+                .is_none()
+        );
+        assert_eq!(app.tab.key_object.key, None);
+    }
+
     #[test]
     fn clicking_a_different_selected_piece_moves_the_key() {
         let (mut app, ids) = app_with_atoms();

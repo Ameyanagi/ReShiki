@@ -597,6 +597,11 @@ impl App {
                 return self.set_tube_end(id, &param, &end, value, before);
             }
         }
+        // Canvas edits assign the selection directly; a key they left is
+        // cleared here so Select All cannot bring it back.
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         if prepared_cycle {
             let candidate = std::mem::replace(&mut self.tab.doc, before);
             self.commit_prepared_cycle(candidate);
@@ -630,6 +635,9 @@ impl App {
         }
         self.tab.doc.arrows.push(arrow);
         self.tab.selected = vec![id];
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
     }
     pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>, point: Option<Point>) {
         let reveal = self.compact_inspector() && !self.inspector_open;
