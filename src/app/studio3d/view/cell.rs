@@ -454,6 +454,88 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             "Defects, Doping & Solvation",
             defects_card.into(),
         ));
+
+        let transforms_card = column![
+            text("Bravais & Lattice Transforms")
+                .size(10.5)
+                .style(muted_text),
+            row![
+                full_button("Primitive", 11.0, [5, 6])
+                    .style(secondary)
+                    .on_press(Action::ConvertToPrimitiveCell),
+                full_button("Conventional", 11.0, [5, 6])
+                    .style(secondary)
+                    .on_press(Action::ConvertToConventionalCell),
+                full_button("Hex → Ortho", 11.0, [5, 6])
+                    .style(secondary)
+                    .on_press(Action::HexagonalToOrthorhombic),
+            ]
+            .spacing(5),
+            text("Homogeneous Strain & Shear (%)")
+                .size(10.5)
+                .style(muted_text),
+            row![
+                labeled_input("εa %", &studio.strain_inputs[0], |v| {
+                    Action::SetStrainField(0, v)
+                }),
+                labeled_input("εb %", &studio.strain_inputs[1], |v| {
+                    Action::SetStrainField(1, v)
+                }),
+                labeled_input("εc %", &studio.strain_inputs[2], |v| {
+                    Action::SetStrainField(2, v)
+                }),
+                labeled_input("γab %", &studio.strain_inputs[3], |v| {
+                    Action::SetStrainField(3, v)
+                }),
+            ]
+            .spacing(5),
+            full_button("Apply cell strain", 11.5, [5, 8])
+                .style(secondary)
+                .on_press(Action::ApplyCellStrain),
+            text("PBC Cleanup & Spherical QM Shell")
+                .size(10.5)
+                .style(muted_text),
+            row![
+                button(text("Wrap PBC").size(11.0))
+                    .padding([5, 8])
+                    .style(secondary)
+                    .on_press(Action::WrapToCell),
+                container(labeled_input(
+                    "Tol (Å)",
+                    &studio.dedupe_tol_input,
+                    Action::SetDedupeTol
+                ))
+                .width(64),
+                full_button("Deduplicate", 11.0, [5, 8])
+                    .style(secondary)
+                    .on_press(Action::RemoveDuplicateAtoms),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+            row![
+                container(labeled_input(
+                    "Shell R (Å)",
+                    &studio.shell_radius_input,
+                    Action::SetShellRadius
+                ))
+                .width(74),
+                button(text("Whole mols").size(10.5))
+                    .padding([5, 8])
+                    .style(control(studio.shell_whole_molecules))
+                    .on_press(Action::ToggleShellWholeMolecules),
+                full_button("Extract shell", 11.0, [5, 8])
+                    .style(primary)
+                    .on_press(Action::ExtractSphericalShell),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+        ]
+        .spacing(7);
+        col = col.push(section_card(
+            studio,
+            "Cell Transforms & Cleanup",
+            transforms_card.into(),
+        ));
     } else {
         let empty = column![
             text("This structure is currently non-periodic (molecular).").size(11.5),

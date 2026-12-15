@@ -8,6 +8,7 @@ pub(crate) mod icons;
 mod input;
 mod jobs;
 mod persistence;
+mod polymer;
 mod structure;
 mod surface;
 mod transfer;
@@ -23,6 +24,7 @@ use compute::{
 };
 use iced::{Element, Size, Subscription, Task, time::Instant};
 use input::{InputConfig, InputFormat};
+pub use polymer::{MonomerKind, PolymerArchitecture, PolymerTacticity};
 use reshiki::models3d::{InteractionFrame, Look};
 use reshiki::qc_input::Job as QcJob;
 use std::path::PathBuf;
@@ -358,6 +360,24 @@ pub enum Action {
             String,
         >,
     ),
+    // Tier 2 #6: Crystal Cell Utilities & Spherical Solvent-Shell Extraction
+    ConvertToPrimitiveCell,
+    ConvertToConventionalCell,
+    HexagonalToOrthorhombic,
+    SetStrainField(usize, String),
+    ApplyCellStrain,
+    SetDedupeTol(String),
+    RemoveDuplicateAtoms,
+    SetShellRadius(String),
+    ToggleShellWholeMolecules,
+    ExtractSphericalShell,
+    // Tier 2 #7: Polymer Builder
+    SetPolymerMonomerA(MonomerKind),
+    SetPolymerMonomerB(MonomerKind),
+    SetPolymerArch(PolymerArchitecture),
+    SetPolymerTacticity(PolymerTacticity),
+    SetPolymerDegree(String),
+    BuildPolymerChain,
 }
 
 /// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
@@ -598,6 +618,15 @@ pub(super) struct Studio {
     neb_images_input: String,
     neb_summary: Option<ensemble::NebPathSummary>,
     neb_input_mode: bool,
+    strain_inputs: [String; 4],
+    dedupe_tol_input: String,
+    shell_radius_input: String,
+    shell_whole_molecules: bool,
+    polymer_monomer_a: MonomerKind,
+    polymer_monomer_b: MonomerKind,
+    polymer_arch: PolymerArchitecture,
+    polymer_tacticity: PolymerTacticity,
+    polymer_degree_input: String,
     status: String,
 }
 
@@ -858,6 +887,15 @@ impl Studio {
             neb_images_input: "9".into(),
             neb_summary: None,
             neb_input_mode: false,
+            strain_inputs: ["0".into(), "0".into(), "0".into(), "0".into()],
+            dedupe_tol_input: "0.25".into(),
+            shell_radius_input: "5.0".into(),
+            shell_whole_molecules: true,
+            polymer_monomer_a: MonomerKind::Polypropylene,
+            polymer_monomer_b: MonomerKind::Polystyrene,
+            polymer_arch: PolymerArchitecture::Homo,
+            polymer_tacticity: PolymerTacticity::Syndiotactic,
+            polymer_degree_input: "6".into(),
             status,
         }
     }
@@ -3489,6 +3527,185 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetNebInputMode(enabled) => {
             studio.neb_input_mode = enabled && studio.has_neb_endpoints();
             studio.input.active_file = 0;
+        }
+        Action::ConvertToPrimitiveCell => {
+            let mut msg = None;
+            if studio
+                .try_edit(|s| {
+                    let label = s.convert_to_primitive_cell()?;
+                    msg = Some(format!("Converted cell: {label} ({} atoms)", s.atoms.len()));
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.sync_cell_inputs();
+                studio.selection.clear();
+                studio.fit_camera();
+                if let Some(m) = msg {
+                    studio.status = m;
+                }
+            }
+        }
+        Action::ConvertToConventionalCell => {
+            let mut msg = None;
+            if studio
+                .try_edit(|s| {
+                    let label = s.convert_to_conventional_cell()?;
+                    msg = Some(format!("Converted cell: {label} ({} atoms)", s.atoms.len()));
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.sync_cell_inputs();
+                studio.selection.clear();
+                studio.fit_camera();
+                if let Some(m) = msg {
+                    studio.status = m;
+                }
+            }
+        }
+        Action::HexagonalToOrthorhombic => {
+            let mut msg = None;
+            if studio
+                .try_edit(|s| {
+                    let count = s.hexagonal_to_orthorhombic()?;
+                    msg = Some(format!(
+                        "Converted hexagonal cell to orthorhombic ({count} atoms)"
+                    ));
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.sync_cell_inputs();
+                studio.selection.clear();
+                studio.fit_camera();
+                if let Some(m) = msg {
+                    studio.status = m;
+                }
+            }
+        }
+        Action::SetStrainField(idx, value) => {
+            if let Some(slot) = studio.strain_inputs.get_mut(idx) {
+                *slot = value;
+            }
+        }
+        Action::ApplyCellStrain => {
+            let parse = |s: &str| s.trim().parse::<f64>().unwrap_or(0.0);
+            let ea = parse(&studio.strain_inputs[0]);
+            let eb = parse(&studio.strain_inputs[1]);
+            let ec = parse(&studio.strain_inputs[2]);
+            let sh = parse(&studio.strain_inputs[3]);
+            if studio
+                .try_edit(|s| s.apply_cell_strain(ea, eb, ec, sh))
+                .is_some()
+            {
+                studio.sync_cell_inputs();
+                studio.status = format!(
+                    "Applied strain (εa={ea:+.1}%, εb={eb:+.1}%, εc={ec:+.1}%, γab={sh:+.1}%)"
+                );
+            }
+        }
+        Action::SetDedupeTol(v) => studio.dedupe_tol_input = v,
+        Action::RemoveDuplicateAtoms => {
+            let tol = studio
+                .dedupe_tol_input
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.25);
+            let mut removed = 0_usize;
+            if studio
+                .try_edit(|s| {
+                    removed = s.remove_duplicate_atoms(tol);
+                    if removed == 0 {
+                        Err(format!("No duplicate atoms found within {tol:.2} Å."))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .is_some()
+            {
+                studio.selection.clear();
+                studio.status = format!(
+                    "Removed {} within {tol:.2} Å",
+                    plural(removed, "duplicate atom", "duplicate atoms")
+                );
+            }
+        }
+        Action::SetShellRadius(v) => studio.shell_radius_input = v,
+        Action::ToggleShellWholeMolecules => {
+            studio.shell_whole_molecules = !studio.shell_whole_molecules;
+        }
+        Action::ExtractSphericalShell => {
+            let radius = studio
+                .shell_radius_input
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 1.5)
+                .unwrap_or(5.0);
+            let whole = studio.shell_whole_molecules;
+            let center = studio
+                .selection
+                .first()
+                .and_then(|&i| studio.structure.atoms.get(i))
+                .map(|a| a.xyz)
+                .or_else(|| studio.structure.cell.map(|c| c.cartesian([0.5, 0.5, 0.5])))
+                .unwrap_or([0.0, 0.0, 0.0]);
+            let mut count = 0_usize;
+            if studio
+                .try_edit(|s| {
+                    count = s.extract_spherical_shell(center, radius, whole)?;
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.selection.clear();
+                studio.repeat = [1, 1, 1];
+                studio.sync_cell_inputs();
+                studio.fit_camera();
+                studio.status =
+                    format!("Extracted spherical QM cluster (R={radius:.1} Å, {count} atoms)");
+            }
+        }
+        Action::SetPolymerMonomerA(m) => studio.polymer_monomer_a = m,
+        Action::SetPolymerMonomerB(m) => studio.polymer_monomer_b = m,
+        Action::SetPolymerArch(arch) => studio.polymer_arch = arch,
+        Action::SetPolymerTacticity(tac) => studio.polymer_tacticity = tac,
+        Action::SetPolymerDegree(deg) => studio.polymer_degree_input = deg,
+        Action::BuildPolymerChain => {
+            let degree = studio
+                .polymer_degree_input
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(6)
+                .clamp(2, 30);
+            let spec = polymer::PolymerSpec {
+                monomer_a: studio.polymer_monomer_a,
+                monomer_b: studio.polymer_monomer_b,
+                architecture: studio.polymer_arch,
+                tacticity: studio.polymer_tacticity,
+                degree,
+                seed: 42,
+            };
+            let chain = polymer::build_polymer_chain(&spec);
+            let name = chain.name.clone();
+            let atoms = chain.atoms.len();
+            if studio
+                .try_edit(|s| {
+                    *s = chain;
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.active_preset = None;
+                studio.selection.clear();
+                studio.repeat = [1, 1, 1];
+                studio.sync_cell_inputs();
+                studio.fit_camera();
+                studio.status = format!("Built polymer chain: {name} ({atoms} atoms)");
+            }
         }
         Action::ToggleStudio
         | Action::OpenNewTab
