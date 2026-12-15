@@ -206,14 +206,28 @@ fn both_color_visitors_see_every_stored_color() {
         color: Color::Ink,
         effect: Default::default(),
     });
+    let mut mo = crate::graphics::MoDiagram::new(a, "r".into(), vec![]);
+    mo.label_color = Some(Color::Ink);
+    doc.graphics.push(Graphic::mo_diagram(
+        6,
+        Point::default(),
+        Point::new(100., 100.),
+        mo,
+        GraphicStyle::default(),
+    ));
+    let mut model =
+        crate::models3d::Model3d::new(&doc, vec![], vec![], crate::models3d::ForceField::Mmff94);
+    model.panel_label_color = Color::Ink;
+    doc.models.push(model);
     let mut visited = 0;
     crate::palette::for_each_color_mut(&mut doc, |c| {
         visited += 1;
         *c = Color::Palette(Hue::ALL[visited % 8], Row::Strong);
     });
     // Atom 6 (style, H, stereo, mapping, stereo group, number) + second atom
-    // stereo/mapping/stereo group, bond 2, text 2, arrow 1, graphic 2, ring fill 1.
-    assert_eq!(visited, 17);
+    // stereo/mapping/stereo group, bond 2, text 2, arrow 1, graphic 2,
+    // mo diagram 2 (stroke + label_color), model 1 (panel_label_color), ring fill 1.
+    assert_eq!(visited, 20);
     let seen = std::cell::Cell::new(0);
     assert!(!any_color(&doc, |c| {
         seen.set(seen.get() + 1);

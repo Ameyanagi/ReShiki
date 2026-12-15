@@ -216,12 +216,7 @@ impl Ui {
             );
         }
         if let Some(path) = path {
-            let pixels = Headless::screenshot(
-                &mut self.renderer,
-                Size::new(self.size.width as u32, self.size.height as u32),
-                1.,
-                theme.palette().background,
-            );
+            let pixels = self.screenshot(theme.palette().background);
             image::save_buffer(
                 path,
                 &pixels,
@@ -232,6 +227,37 @@ impl Ui {
             .unwrap();
         }
         shown
+    }
+    pub(super) fn canvas_bounds(&mut self, app: &App) -> Rectangle {
+        fn largest_leaf(layout: Layout<'_>) -> Option<Rectangle> {
+            if layout.children().next().is_none() {
+                return Some(layout.bounds());
+            }
+            layout
+                .children()
+                .filter_map(largest_leaf)
+                .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
+        }
+        let mut view = self.view(app);
+        self.tree.diff(view.as_widget());
+        let node = view.as_widget_mut().layout(
+            &mut self.tree,
+            &self.renderer,
+            &layout::Limits::new(self.size, self.size),
+        );
+        largest_leaf(Layout::new(&node)).expect("drawing canvas layout")
+    }
+    pub(super) fn capture_rgba(&mut self, app: &App, path: Option<&Path>) -> Vec<u8> {
+        let _ = self.capture(app, path);
+        self.screenshot(app.theme().palette().background)
+    }
+    fn screenshot(&mut self, background: iced::Color) -> Vec<u8> {
+        Headless::screenshot(
+            &mut self.renderer,
+            Size::new(self.size.width as u32, self.size.height as u32),
+            1.,
+            background,
+        )
     }
 }
 
