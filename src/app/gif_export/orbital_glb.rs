@@ -39,7 +39,6 @@ pub(super) fn save(
         .ts;
     let mut movie = AnimatedOrbitalGlb::new(panels.iter().map(|p| p.label.clone()));
     let mut caches: Vec<_> = panels.iter().map(|_| Cache::default()).collect();
-    let colors = reshiki::canvas_theme::orbital_phases(doc);
     let mut frame = 0;
     let mut poster = 0;
     for run in sequence.chunk_by(|a, b| a == b) {
@@ -121,7 +120,11 @@ pub(super) fn save(
                     sample: *sample,
                     center: molecular.center,
                     rotation: panel.path.animation.rotation,
-                    colors,
+                    colors: reshiki::models3d::surface::draw::resolved_figure_colors(
+                        doc,
+                        *look,
+                        doc.canvas_theme,
+                    ),
                     look: *look,
                 },
             )

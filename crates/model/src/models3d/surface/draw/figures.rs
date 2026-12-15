@@ -1459,6 +1459,9 @@ fn saved_esp_cube_snapshot_survives_theme_switching() {
     let result = energy_result(&launch.frame);
     let result_id = science::result_key(&result);
     let frame = launch.frame.clone();
+    // Also keep a pinned orbital on the same model: the active ESP cube must still
+    // take precedence and stay independent of orbital theme/phase colors.
+    place(&mut doc.models[0], &result);
     science::attach(&mut doc, &launch, vec![], result).unwrap();
 
     doc.models[0].volume = Some(Volume {

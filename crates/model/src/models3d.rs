@@ -5061,14 +5061,11 @@ fn paint_model(
         if groups.is_empty() {
             return None;
         }
-        let repaint_look = model.surface.as_ref().map(|f| f.look).or_else(|| {
-            model
-                .volume
-                .as_ref()?
-                .placed
-                .filter(|p| p.esp.is_none())
-                .map(|p| p.look)
-        });
+        let repaint_look = if let Some(placed) = model.volume.as_ref().and_then(|v| v.placed) {
+            placed.esp.is_none().then_some(placed.look)
+        } else {
+            model.surface.as_ref().map(|f| f.look)
+        };
         if let Some(look) = repaint_look {
             let target_phases = surface::draw::resolved_figure_colors(doc, look, doc.canvas_theme);
             if source != doc.canvas_theme || source_phases != target_phases {

@@ -328,8 +328,10 @@ pub(in crate::models3d) fn view_signature_on(
     model: &Model3d,
     canvas: CanvasTheme,
 ) -> String {
-    let uses_orbital_phases = model.surface.is_some()
-        || cube_volume(doc, model).is_some_and(|v| v.placed.is_none_or(|p| p.esp.is_none()));
+    let uses_orbital_phases = match cube_volume(doc, model) {
+        Some(volume) => volume.placed.is_none_or(|p| p.esp.is_none()),
+        None => model.surface.is_some(),
+    };
     let phases = uses_orbital_phases
         .then(|| phase_colors_u8(doc, model, canvas))
         .filter(|&colors| colors != figure_colors(canvas.is_dark()));
