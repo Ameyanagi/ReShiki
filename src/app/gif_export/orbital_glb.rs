@@ -3,10 +3,7 @@ use super::*;
 use reshiki::{
     graphics::path_animation::frame_solids,
     model_export::{AnimatedOrbitalGlb, OrbitalGlbFrame},
-    models3d::{
-        export_geometry::Geometry,
-        surface::{draw::figure_colors, mesh::Mesh},
-    },
+    models3d::{export_geometry::Geometry, surface::mesh::Mesh},
 };
 use std::collections::HashMap;
 
@@ -42,7 +39,7 @@ pub(super) fn save(
         .ts;
     let mut movie = AnimatedOrbitalGlb::new(panels.iter().map(|p| p.label.clone()));
     let mut caches: Vec<_> = panels.iter().map(|_| Cache::default()).collect();
-    let colors = figure_colors(doc.canvas_theme.is_dark());
+    let colors = reshiki::canvas_theme::orbital_phases(doc);
     let mut frame = 0;
     let mut poster = 0;
     for run in sequence.chunk_by(|a, b| a == b) {

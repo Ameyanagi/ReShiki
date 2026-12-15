@@ -774,7 +774,9 @@ impl Scene {
             scene_figure(f32::from_bits(key.iso), view.surface.unwrap_or_default())
         });
         let colors: Vec<_> = (self.shown.iter())
-            .map(|(_, colors)| colors.unwrap_or(draw::figure_colors(theme.is_dark())))
+            .map(|(_, colors)| {
+                colors.unwrap_or_else(|| crate::canvas_theme::orbital_phases_on(&self.doc, theme))
+            })
             .collect();
         let meshes = self.drawn().and_then(|sample| {
             if self.merged.as_ref().is_none_or(|(s, _)| *s != sample) {

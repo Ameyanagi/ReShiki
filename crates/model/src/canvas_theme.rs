@@ -151,6 +151,27 @@ impl ColorTheme {
             }
         }
     }
+    /// Positive and negative lobe RGBs for 3D molecular orbitals on `canvas`.
+    /// `Publication` keeps the historical blue/orange pair so existing drawings
+    /// and saved orbital snapshots stay unchanged.
+    pub fn orbital_phases(self, canvas: CanvasTheme) -> [[u8; 3]; 2] {
+        match (self, canvas.is_dark()) {
+            (Self::Publication, false) => [[58, 120, 189], [218, 122, 48]],
+            (Self::Publication, true) => [[112, 169, 230], [245, 160, 89]],
+            (Self::Vesta, false) => [[232, 198, 42], [44, 154, 186]],
+            (Self::Vesta, true) => [[245, 214, 86], [96, 196, 224]],
+            (Self::Jmol, false) => [[52, 110, 196], [198, 66, 62]],
+            (Self::Jmol, true) => [[110, 166, 236], [234, 114, 108]],
+            (Self::Presentation | Self::Pastel, _) => {
+                let palette =
+                    Palette::new(self.tones(canvas), crate::palette::Hues::default(), canvas);
+                [
+                    palette.swatch(crate::palette::Hue::Blue, crate::palette::Row::Strong),
+                    palette.swatch(crate::palette::Hue::Orange, crate::palette::Row::Strong),
+                ]
+            }
+        }
+    }
     /// Selecting a theme resets atom color overrides, but preserves all typography.
     pub fn apply(self, doc: &mut crate::document::Document) {
         doc.color_theme = self;
@@ -761,6 +782,18 @@ pub fn element_swatch(
     doc.custom_theme.as_ref().map_or_else(
         || doc.color_theme.element_swatch(element, mode),
         |t| t.element_swatch(element, mode),
+    )
+}
+/// Positive and negative lobe RGBs for 3D molecular orbitals on the document's
+/// current canvas, taking any embedded custom theme into account.
+pub fn orbital_phases(doc: &crate::document::Document) -> [[u8; 3]; 2] {
+    orbital_phases_on(doc, doc.canvas_theme)
+}
+/// Positive and negative lobe RGBs for 3D molecular orbitals on `mode`.
+pub fn orbital_phases_on(doc: &crate::document::Document, mode: CanvasTheme) -> [[u8; 3]; 2] {
+    doc.custom_theme.as_ref().map_or_else(
+        || doc.color_theme.orbital_phases(mode),
+        |t| t.orbital_phases(mode),
     )
 }
 

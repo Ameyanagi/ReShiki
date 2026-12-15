@@ -456,12 +456,50 @@ pub fn for_each_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color))
         if let Some(tlc) = &mut graphic.tlc {
             tlc.for_each_color_mut(&mut visit);
         }
+        if let Some(mo) = &mut graphic.mo {
+            for picture in &mut mo.pictures {
+                if let Some(phases) = &mut picture.figure.look.phase_colors {
+                    visit(&mut phases[0]);
+                    visit(&mut phases[1]);
+                }
+            }
+        }
+        if let Some(animation) = &mut graphic.path_animation {
+            if let Some(figure) = &mut animation.surface
+                && let Some(phases) = &mut figure.look.phase_colors
+            {
+                visit(&mut phases[0]);
+                visit(&mut phases[1]);
+            }
+            for panel in &mut animation.panels {
+                if let Some(figure) = &mut panel.surface
+                    && let Some(phases) = &mut figure.look.phase_colors
+                {
+                    visit(&mut phases[0]);
+                    visit(&mut phases[1]);
+                }
+            }
+        }
         visit(&mut graphic.style.stroke);
         if let Some(fill) = &mut graphic.style.fill {
             visit(fill);
         }
         if let Some(gradient) = &mut graphic.style.effects.gradient {
             visit(&mut gradient.from);
+        }
+    }
+    for model in &mut doc.models {
+        if let Some(figure) = &mut model.surface
+            && let Some(phases) = &mut figure.look.phase_colors
+        {
+            visit(&mut phases[0]);
+            visit(&mut phases[1]);
+        }
+        for panel in &mut model.panels {
+            if let Some(phases) = &mut panel.figure.look.phase_colors {
+                visit(&mut phases[0]);
+                visit(&mut phases[1]);
+            }
         }
     }
     for fill in &mut doc.ring_fills {
@@ -515,6 +553,26 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
                     .flat_map(|cell| cell.borders.iter().map(|border| border.color))
             }))
             .chain(g.tlc.iter().flat_map(|t| t.colors()))
+            .chain(g.mo.iter().flat_map(|mo| {
+                mo.pictures
+                    .iter()
+                    .filter_map(|p| p.figure.look.phase_colors)
+                    .flatten()
+            }))
+            .chain(g.path_animation.iter().flat_map(|a| {
+                a.surface
+                    .iter()
+                    .chain(a.panels.iter().filter_map(|p| p.surface.as_ref()))
+                    .filter_map(|f| f.look.phase_colors)
+                    .flatten()
+            }))
+    });
+    let models = doc.models.iter().flat_map(|m| {
+        m.surface
+            .iter()
+            .chain(m.panels.iter().map(|p| &p.figure))
+            .filter_map(|f| f.look.phase_colors)
+            .flatten()
     });
     let fills = doc.ring_fills.iter().map(|f| f.color);
     let abbreviations = doc.abbreviations.iter().flat_map(|g| {
@@ -529,6 +587,7 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
         .chain(texts)
         .chain(arrows)
         .chain(graphics)
+        .chain(models)
         .chain(fills)
         .chain(abbreviations)
         .any(test)

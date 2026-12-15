@@ -119,6 +119,7 @@ pub fn surface_esp(
             fill: super::super::Fill::Solid,
             mesh: false,
             opacity: 100,
+            phase_colors: None,
         },
         esp: Some(Esp {
             field: 1,

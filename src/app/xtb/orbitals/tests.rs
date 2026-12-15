@@ -2290,3 +2290,138 @@ fn panel_labels_and_mo_diagram_rotation_toggle_with_undo() {
         Some(turned)
     );
 }
+
+#[tokio::test]
+async fn orbital_phase_colors_follow_theme_and_support_per_orbital_overrides() {
+    use crate::appearance::Mode;
+    use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
+    use reshiki::document::Point;
+    use reshiki::models3d::surface::draw::resolved_figure_colors;
+    use reshiki::palette::{Color as Paint, Hue, Palette, Row};
+
+    let mut app = tab();
+    answer(&mut app);
+    act(&mut app, Action::Place);
+    assert!(app.tab.doc.models[0].surface.is_some());
+    assert!(has_surface(&app.tab.doc));
+
+    // Switching the document color theme changes the orbital's resolved phase colors.
+    let pub_colors = resolved_figure_colors(
+        &app.tab.doc,
+        app.tab.doc.models[0].surface.as_ref().unwrap().look,
+        CanvasTheme::Light,
+    );
+    app.tab.doc.color_theme = ColorTheme::Vesta;
+    let vesta_colors = resolved_figure_colors(
+        &app.tab.doc,
+        app.tab.doc.models[0].surface.as_ref().unwrap().look,
+        CanvasTheme::Light,
+    );
+    assert_ne!(vesta_colors, pub_colors);
+    assert_eq!(
+        vesta_colors,
+        ColorTheme::Vesta.orbital_phases(CanvasTheme::Light)
+    );
+
+    // Per-orbital override via Orbitals -> Appearance supports Undo/Redo and Reset.
+    act(&mut app, Action::Appearance(true));
+    act(&mut app, Action::EditPhase(Some(0)));
+    let green = Paint::Palette(Hue::Green, Row::Strong);
+    act(&mut app, Action::PhaseColor(0, green));
+    let look = app.tab.doc.models[0].surface.as_ref().unwrap().look;
+    assert_eq!(
+        look.phase_colors,
+        Some([green, Paint::Custom(vesta_colors[1])])
+    );
+    assert_eq!(
+        resolved_figure_colors(&app.tab.doc, look, CanvasTheme::Light)[0],
+        Palette::of(&app.tab.doc).rgb(green)
+    );
+
+    let _ = app.update(Message::Undo);
+    assert_eq!(
+        app.tab.doc.models[0]
+            .surface
+            .as_ref()
+            .unwrap()
+            .look
+            .phase_colors,
+        None
+    );
+    let _ = app.update(Message::Redo);
+    assert!(
+        app.tab.doc.models[0]
+            .surface
+            .as_ref()
+            .unwrap()
+            .look
+            .phase_colors
+            .is_some()
+    );
+
+    let evidence = std::env::var_os("RESHIKI_ORBITAL_PHASE_THEME_QA").map(std::path::PathBuf::from);
+    if let Some(dir) = &evidence {
+        std::fs::create_dir_all(dir).unwrap();
+        let size = iced::Size::new(1280., 820.);
+        let _ = app.update(Message::WindowSize(size));
+        app.inspector_open = true;
+        app.xtb.dock.inspector = true;
+        app.tab.xtb.palette.collapsed = false;
+        app.guides.rulers = false;
+        app.tab.fit_to_view = false;
+        app.tab.doc.models[0].display = reshiki::models3d::Display::ThreeD;
+        app.appearance.mode = Mode::Dark;
+        app.tab.doc.canvas_theme = CanvasTheme::Dark;
+        let (lo, hi) =
+            reshiki::models3d::frame_with_panels(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+        app.tab.camera.center = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+        app.tab.camera.zoom = 2.0;
+        let viewport = iced::Size::new(app.canvas_column_width(), size.height - 120.);
+        let _ = app.update(Message::Viewport(viewport));
+
+        let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+        // 1. Orbitals Appearance in bottom dock with per-orbital phase color picker open (Green + / Cyan −).
+        app.inspector_open = false;
+        app.xtb.dock.inspector = false;
+        app.tab.xtb.palette.collapsed = false;
+        let viewport = iced::Size::new(app.canvas_column_width(), size.height - 340.);
+        let _ = app.update(Message::Viewport(viewport));
+        ui.capture(&app, Some(&dir.join("orbitals-custom-phase.png")));
+
+        // 2. Reset to VESTA theme orbital phase colors (Yellow + / Cyan −).
+        act(&mut app, Action::ResetPhaseColors);
+        ui.capture(&app, Some(&dir.join("orbitals-vesta-theme.png")));
+
+        // 3. Theme Editor showing Light and Dark orbital phase controls.
+        let _ = app.update(Message::ThemeGenerator(
+            crate::app::theme_generator::Action::Open,
+        ));
+        let _ = app.update(Message::ThemeGenerator(
+            crate::app::theme_generator::Action::OrbitalPhase(
+                CanvasTheme::Dark,
+                0,
+                "#F5D656".into(),
+            ),
+        ));
+        let _ = app.update(Message::ThemeGenerator(
+            crate::app::theme_generator::Action::OrbitalPhase(
+                CanvasTheme::Dark,
+                1,
+                "#60C4E0".into(),
+            ),
+        ));
+        ui.capture(&app, Some(&dir.join("theme-editor-orbital-phases.png")));
+    } else {
+        act(&mut app, Action::ResetPhaseColors);
+    }
+
+    assert_eq!(
+        app.tab.doc.models[0]
+            .surface
+            .as_ref()
+            .unwrap()
+            .look
+            .phase_colors,
+        None
+    );
+}

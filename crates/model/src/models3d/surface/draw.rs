@@ -328,6 +328,18 @@ pub(in crate::models3d) fn view_signature_on(
     model: &Model3d,
     canvas: CanvasTheme,
 ) -> String {
+    let phases = (model.surface.is_some() || cube_volume(doc, model).is_some())
+        .then(|| phase_colors_u8(doc, model, canvas))
+        .filter(|&colors| colors != figure_colors(canvas.is_dark()));
+    view_signature_with_phases(doc, model, canvas, phases)
+}
+
+fn view_signature_with_phases(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+    phases: Option<[[u8; 3]; 2]>,
+) -> String {
     use crate::models3d as m;
 
     // Keep the original wire representation so existing snapshots still match.
@@ -412,7 +424,13 @@ pub(in crate::models3d) fn view_signature_on(
             .map(|figure| SignatureFigure {
                 orbital: &figure.orbital,
                 iso: figure.iso,
-                look: figure.look,
+                // Keep Look's wire format free of phase_colors; resolved phase
+                // RGBs are mixed into the hash only when they differ from the
+                // legacy default, so existing snapshots still match.
+                look: Look {
+                    phase_colors: None,
+                    ..figure.look
+                },
             })
             .serialize(serializer)
     }
@@ -435,6 +453,9 @@ pub(in crate::models3d) fn view_signature_on(
         } else if let Some(build) = volume.build() {
             bytes.extend(serde_json::to_vec(&(placement, build.identity())).unwrap_or_default());
         }
+    }
+    if let Some(phases) = phases {
+        bytes.extend(serde_json::to_vec(&phases).unwrap_or_default());
     }
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -526,7 +547,7 @@ pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Mes
 pub(in crate::models3d) fn matching_snapshot<'a>(
     doc: &Document,
     model: &'a Model3d,
-) -> Option<(&'a super::Snapshot, CanvasTheme)> {
+) -> Option<(&'a super::Snapshot, CanvasTheme, [[u8; 3]; 2])> {
     let cube = cube_volume(doc, model);
     let saved = if let Some(volume) = cube {
         volume.snapshot.as_ref()
@@ -540,13 +561,30 @@ pub(in crate::models3d) fn matching_snapshot<'a>(
         return None;
     }
     let canvas = doc.canvas_theme;
+    let current = phase_colors_u8(doc, model, canvas);
     if saved.view == view_signature(doc, model) {
-        return Some((saved, canvas));
+        return Some((saved, canvas, current));
+    }
+    if cube.is_some() {
+        return None;
     }
     // A saved orbital's signature identifies its original paint as well as
-    // its geometry. Reuse that geometry when only its canvas changed.
+    // its geometry. Reuse that geometry when only its canvas or phase palette changed.
     let other = canvas.toggled();
-    (cube.is_none() && saved.view == view_signature_on(doc, model, other)).then_some((saved, other))
+    if saved.view == view_signature_on(doc, model, other) {
+        return Some((saved, other, phase_colors_u8(doc, model, other)));
+    }
+    for source in [canvas, other] {
+        for builtin in crate::canvas_theme::ColorTheme::ALL {
+            let source_phases = builtin.orbital_phases(source);
+            let encoded =
+                (source_phases != figure_colors(source.is_dark())).then_some(source_phases);
+            if saved.view == view_signature_with_phases(doc, model, source, encoded) {
+                return Some((saved, source, source_phases));
+            }
+        }
+    }
+    None
 }
 
 /// The manual range, or the range measured on the cached isosurface.
@@ -766,7 +804,11 @@ fn mesh_lines(
 }
 
 /// The phase colours of each orbital the model's meshes hold.
-pub(in crate::models3d) fn orbital_colors(model: &Model3d, dark: bool) -> Vec<[[f32; 3]; 2]> {
+pub(in crate::models3d) fn orbital_colors(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+) -> Vec<[[f32; 3]; 2]> {
     let scene = model
         .surface
         .as_ref()
@@ -780,26 +822,55 @@ pub(in crate::models3d) fn orbital_colors(model: &Model3d, dark: bool) -> Vec<[[
     if scene && !colors.is_empty() {
         colors
     } else {
-        vec![phase_colors(model, dark)]
+        vec![phase_colors(doc, model, canvas)]
     }
 }
 
-pub(in crate::models3d) fn phase_colors(model: &Model3d, dark: bool) -> [[f32; 3]; 2] {
+/// Positive and negative lobe colours for a placed orbital on `canvas`,
+/// using `look.phase_colors` if overridden or the document's active theme.
+pub fn resolved_figure_colors(doc: &Document, look: Look, canvas: CanvasTheme) -> [[u8; 3]; 2] {
+    if let Some([pos, neg]) = look.phase_colors {
+        let palette = crate::palette::Palette::in_mode(doc, canvas);
+        [palette.rgb(pos), palette.rgb(neg)]
+    } else {
+        crate::canvas_theme::orbital_phases_on(doc, canvas)
+    }
+}
+
+pub(in crate::models3d) fn phase_colors_u8(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+) -> [[u8; 3]; 2] {
+    if let Some(figure) = &model.surface {
+        resolved_figure_colors(doc, figure.look, canvas)
+    } else if model.volume.as_ref().and_then(|v| v.placed).is_some() {
+        crate::canvas_theme::orbital_phases_on(doc, canvas)
+    } else {
+        demo_colors(canvas.is_dark()).map(rgb)
+    }
+}
+
+pub(in crate::models3d) fn phase_colors(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+) -> [[f32; 3]; 2] {
     if model.surface.is_none() && model.volume.as_ref().and_then(|v| v.placed).is_none() {
-        demo_colors(dark)
+        demo_colors(canvas.is_dark())
     } else {
-        figure_colors(dark).map(|c| c.map(f32::from))
+        phase_colors_u8(doc, model, canvas).map(|c| c.map(f32::from))
     }
 }
 
-/// A placed orbital's positive and negative lobe colours on a light or dark
-/// canvas.
+/// A placed orbital's default (`Publication`) positive and negative lobe
+/// colours on a light or dark canvas.
 pub fn figure_colors(dark: bool) -> [[u8; 3]; 2] {
-    if dark {
-        [[112, 169, 230], [245, 160, 89]]
+    crate::canvas_theme::ColorTheme::Publication.orbital_phases(if dark {
+        CanvasTheme::Dark
     } else {
-        [[58, 120, 189], [218, 122, 48]]
-    }
+        CanvasTheme::Light
+    })
 }
 
 fn demo_colors(dark: bool) -> [[f32; 3]; 2] {
@@ -824,16 +895,20 @@ fn mesh_color(base: [f32; 3], backdrop: [f32; 3], fade: f32) -> [u8; 3] {
 }
 
 /// Translate the saved phase and tone colors without changing the saved paths.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::models3d) fn repaint_snapshot(
     groups: &mut [SurfaceGroup],
     model: &Model3d,
     look: Look,
     source: CanvasTheme,
     target: CanvasTheme,
+    source_phases: [[u8; 3]; 2],
+    target_phases: [[u8; 3]; 2],
 ) {
     let [source, target] = [source, target].map(|canvas| ModelPaint::on(canvas, model));
     let [old, new] = [&source, &target].map(|paint| float(paint.backdrop));
-    let [old_colors, new_colors] = [&source, &target].map(|paint| phase_colors(model, paint.dark));
+    let old_colors = source_phases.map(float);
+    let new_colors = target_phases.map(float);
     let fade = model.depth_fade * 0.5; // Surface paint uses the fade at the model centre.
     let counts = phase_tone_counts(look, &old_colors, old, fade);
     // Snapshots store RGB colors. Rebuild the original palette to recover

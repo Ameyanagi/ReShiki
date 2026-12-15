@@ -1100,3 +1100,135 @@ fn panels_draw_small_models_with_captions_and_keep_their_snapshots() {
     assert!(kept[1].figure.snapshot.is_some());
     REGISTERED.lock().unwrap().clear();
 }
+
+#[test]
+fn orbital_phase_colors_follow_theme_custom_theme_and_per_figure_override() {
+    use crate::canvas_theme::{CanvasTheme, ColorTheme, orbital_phases};
+    use crate::palette::{Color, Hue, Row, any_color, for_each_color_mut};
+    use crate::theme_files::{ColorValue, ThemeFile, from_bytes, to_bytes};
+
+    let _guard = lock_registry();
+    REGISTERED.lock().unwrap().clear();
+
+    let mut doc = tests::ethylene();
+    let atom = doc.atoms[0].id;
+    let launch = science::launch(&doc, atom, 0, 1).unwrap();
+    let result = energy_result(&launch.frame);
+    place(&mut doc.models[0], &result);
+    doc.models[0].surface.as_mut().unwrap().look = Look::new(Fill::Solid, false, 100).unwrap();
+    science::attach(&mut doc, &launch, vec![], result).unwrap();
+
+    // Publication keeps the legacy default phase pair and exact view signature.
+    assert_eq!(orbital_phases(&doc), figure_colors(false));
+    let key_id = key(&doc, &doc.models[0]).unwrap();
+    register(key_id, two_lobes());
+    let saved_pub = doc.current();
+    assert!(
+        saved_pub.models[0]
+            .surface
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .is_some()
+    );
+
+    let fill_colors = |doc: &Document| -> Vec<[u8; 3]> {
+        primitives(doc)
+            .into_iter()
+            .filter_map(|p| match p {
+                Primitive::Surface { groups } => Some(groups),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|g| g.fills.into_iter().map(|f| f.color))
+            .collect()
+    };
+
+    // Clear live meshes so rendering must repaint the saved Publication snapshot.
+    REGISTERED.lock().unwrap().clear();
+    let pub_fills = fill_colors(&saved_pub);
+    assert!(!pub_fills.is_empty());
+
+    // Switching to VESTA repaints even a saved snapshot without live meshes.
+    let mut vesta_doc = saved_pub.clone();
+    vesta_doc.color_theme = ColorTheme::Vesta;
+    assert_ne!(orbital_phases(&vesta_doc), orbital_phases(&saved_pub));
+    let vesta_fills = fill_colors(&vesta_doc);
+    assert!(!vesta_fills.is_empty());
+    assert_ne!(vesta_fills, pub_fills);
+
+    // Custom ThemeFile orbital_phases validates, round-trips through JSON, and renders.
+    let mut theme = ThemeFile::capture(&saved_pub);
+    theme.id = "custom-orbital-phases".into();
+    theme.name = "Custom Orbitals".into();
+    theme.light.orbital_phases = Some([
+        ColorValue::Rgb([40, 170, 120]),
+        ColorValue::Oklch {
+            oklch: [0.58, 0.16, 330.],
+        },
+    ]);
+    theme.dark.orbital_phases = Some([
+        ColorValue::Rgb([90, 220, 170]),
+        ColorValue::Rgb([235, 115, 195]),
+    ]);
+    let bytes = to_bytes(&theme).unwrap();
+    let loaded = from_bytes(&bytes).unwrap();
+    assert_eq!(loaded, theme);
+
+    let mut bad = theme.clone();
+    bad.light.orbital_phases = Some([
+        ColorValue::Oklch {
+            oklch: [1.5, 0.1, 200.],
+        },
+        ColorValue::Rgb([0, 0, 0]),
+    ]);
+    assert!(bad.validate().is_err());
+
+    let mut custom_doc = saved_pub.clone();
+    loaded.apply(&mut custom_doc).unwrap();
+    assert_eq!(orbital_phases(&custom_doc)[0], [40, 170, 120]);
+    custom_doc.canvas_theme = CanvasTheme::Dark;
+    assert_eq!(
+        orbital_phases(&custom_doc),
+        [[90, 220, 170], [235, 115, 195]]
+    );
+    let custom_fills = fill_colors(&custom_doc);
+    assert!(!custom_fills.is_empty());
+    assert_ne!(custom_fills, pub_fills);
+
+    // Per-figure look.phase_colors overrides the theme, persists in JSON, and
+    // is visited by palette::for_each_color_mut / any_color.
+    let mut overridden = saved_pub.clone();
+    let green = Color::Palette(Hue::Green, Row::Strong);
+    let magenta = Color::Custom([210, 40, 160]);
+    overridden.models[0]
+        .surface
+        .as_mut()
+        .unwrap()
+        .look
+        .phase_colors = Some([green, magenta]);
+    assert!(any_color(&overridden, |c| c == magenta));
+    let reopened = Document::from_json(&overridden.file_json().unwrap()).unwrap();
+    assert_eq!(
+        reopened.models[0]
+            .surface
+            .as_ref()
+            .unwrap()
+            .look
+            .phase_colors,
+        Some([green, magenta])
+    );
+    let overridden_fills = fill_colors(&reopened);
+    assert!(!overridden_fills.is_empty());
+    assert_ne!(overridden_fills, pub_fills);
+
+    let mut visited = 0;
+    for_each_color_mut(&mut overridden, |c| {
+        if *c == magenta {
+            visited += 1;
+            *c = Color::Custom([180, 60, 200]);
+        }
+    });
+    assert_eq!(visited, 1);
+    assert!(any_color(&overridden, |c| c == Color::Custom([180, 60, 200])));
+}

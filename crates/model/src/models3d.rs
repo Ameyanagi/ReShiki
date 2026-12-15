@@ -1336,7 +1336,11 @@ struct View<'a> {
     /// Wireframe line width in drawing units.
     wire: f32,
     orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
-    orbital_snapshot: Option<(&'a surface::Snapshot, crate::canvas_theme::CanvasTheme)>,
+    orbital_snapshot: Option<(
+        &'a surface::Snapshot,
+        crate::canvas_theme::CanvasTheme,
+        [[u8; 3]; 2],
+    )>,
 }
 
 fn camera_distance(reach: f32, perspective: f32) -> f32 {
@@ -1432,7 +1436,7 @@ impl View<'_> {
             .then(|| surface::draw::matching_snapshot(doc, model))
             .flatten();
         let surface_reach = orbital_meshes.as_ref().map_or_else(
-            || orbital_snapshot.map_or(0., |(saved, _)| saved.reach),
+            || orbital_snapshot.map_or(0., |(saved, _, _)| saved.reach),
             |meshes| surface::draw::reach(meshes, c),
         );
         // The bounding sphere holds the cell and its labels too.
@@ -4152,7 +4156,7 @@ impl View<'_> {
             model,
             self,
             surface::draw::SurfacePaint {
-                colors: surface::draw::orbital_colors(model, paint.dark),
+                colors: surface::draw::orbital_colors(doc, model, doc.canvas_theme),
                 backdrop: float(paint.backdrop),
                 page: float(surface::draw::page(paint.backdrop)),
                 fade: paint.fade(self.reach, 0.),
@@ -4998,7 +5002,7 @@ fn paint_model(
         }
     }
     if let Some(orbital) = orbital.map(|(_, primitive)| primitive).or_else(|| {
-        let (saved, source) = view.orbital_snapshot?;
+        let (saved, source, source_phases) = view.orbital_snapshot?;
         if model.morph.is_some_and(|m| m < 1.) {
             return None;
         }
@@ -5010,10 +5014,20 @@ fn paint_model(
         if groups.is_empty() {
             return None;
         }
-        if source != doc.canvas_theme
-            && let Some(figure) = &model.surface
-        {
-            surface::draw::repaint_snapshot(groups, model, figure.look, source, doc.canvas_theme);
+        if let Some(figure) = &model.surface {
+            let target_phases =
+                surface::draw::resolved_figure_colors(doc, figure.look, doc.canvas_theme);
+            if source != doc.canvas_theme || source_phases != target_phases {
+                surface::draw::repaint_snapshot(
+                    groups,
+                    model,
+                    figure.look,
+                    source,
+                    doc.canvas_theme,
+                    source_phases,
+                    target_phases,
+                );
+            }
         }
         Some(primitive)
     }) {
