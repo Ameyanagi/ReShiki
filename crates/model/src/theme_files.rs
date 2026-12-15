@@ -200,6 +200,9 @@ impl ThemeFile {
         self.validate()?;
         self.base.apply(doc);
         doc.require_version(crate::document::CUSTOM_THEMES);
+        if self.light.orbital_phases.is_some() || self.dark.orbital_phases.is_some() {
+            doc.require_version(crate::document::ORBITAL_PHASE_COLORS);
+        }
         doc.custom_theme = Some(Box::new(self.expanded()));
         Ok(())
     }

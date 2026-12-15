@@ -1126,13 +1126,17 @@ fn orbital_phase_colors_follow_theme_custom_theme_and_per_figure_override() {
     let key_id = key(&doc, &doc.models[0]).unwrap();
     register(key_id, two_lobes());
     let saved_pub = doc.current();
+    assert!(saved_pub.version < crate::document::ORBITAL_PHASE_COLORS);
     assert!(
         saved_pub.models[0]
             .surface
             .as_ref()
             .unwrap()
             .snapshot
-            .is_some()
+            .as_ref()
+            .unwrap()
+            .phase_colors
+            .is_none()
     );
 
     let fill_colors = |doc: &Document| -> Vec<[u8; 3]> {
@@ -1235,13 +1239,44 @@ fn orbital_phase_colors_follow_theme_custom_theme_and_per_figure_override() {
     assert_eq!(visited, 1);
     assert!(any_color(&overridden, |c| c == Color::Custom([180, 60, 200])));
 
+    // Switching to VESTA and saving via Document::current() writes Snapshot.phase_colors
+    // and selects ORBITAL_PHASE_COLORS so older readers report a newer format version.
+    register(key_id, two_lobes());
+    let mut vesta_save_source = doc.clone();
+    vesta_save_source.color_theme = ColorTheme::Vesta;
+    let vesta_saved = vesta_save_source.current();
+    assert_eq!(vesta_saved.version, crate::document::ORBITAL_PHASE_COLORS);
+    assert_eq!(
+        vesta_saved.file_version(),
+        crate::document::ORBITAL_PHASE_COLORS
+    );
+    assert_eq!(
+        vesta_saved.models[0]
+            .surface
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .phase_colors,
+        Some(ColorTheme::Vesta.orbital_phases(CanvasTheme::Light))
+    );
+
     // A snapshot saved under custom theme phase colors retains its source phase
     // colors so reopening without live meshes and switching themes still renders
     // and repaints the lobes instead of dropping the snapshot.
-    register(key_id, two_lobes());
     let mut custom_saved_doc = doc.clone();
     loaded.apply(&mut custom_saved_doc).unwrap();
+    assert_eq!(
+        custom_saved_doc.version,
+        crate::document::ORBITAL_PHASE_COLORS
+    );
+    assert_eq!(
+        custom_saved_doc.file_version(),
+        crate::document::ORBITAL_PHASE_COLORS
+    );
     let custom_saved = custom_saved_doc.current();
+    assert_eq!(custom_saved.version, crate::document::ORBITAL_PHASE_COLORS);
     assert_eq!(
         custom_saved.models[0]
             .surface
