@@ -68,9 +68,13 @@ mod files;
 pub(crate) mod icon_browser;
 #[cfg(target_os = "macos")]
 mod macos_files;
+#[cfg(any(target_os = "macos", test))]
+mod macos_menu;
 mod model_export;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_files::install_document_events;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_menu::install as install_menu_bar;
 mod compound_numbers;
 #[cfg(any(windows, target_os = "linux"))]
 mod desktop;
@@ -497,6 +501,8 @@ pub enum Message {
     Host(crate::web::Request),
     #[cfg(target_os = "macos")]
     MacFiles(macos_files::Action),
+    #[cfg(any(target_os = "macos", test))]
+    MacMenu(Option<macos_menu::Command>),
     Tabs(tabs::Action),
     /// A task result for the drawing in this tab, which may no longer be in front.
     Tab(document_tab::TabId, Box<Message>),
@@ -924,6 +930,8 @@ impl App {
             desktop::subscription(self),
             #[cfg(target_os = "macos")]
             macos_files::subscription(),
+            #[cfg(target_os = "macos")]
+            macos_menu::subscription(),
             #[cfg(target_os = "linux")]
             iced::window::open_events().map(Message::LinuxClipboardWindow),
             self.updates.subscription(),
@@ -1868,6 +1876,10 @@ impl App {
         #[cfg(target_os = "macos")]
         if let Message::MacFiles(action) = message {
             return ControlFlow::Break(self.mac_file_action(action));
+        }
+        #[cfg(any(target_os = "macos", test))]
+        if let Message::MacMenu(command) = message {
+            return ControlFlow::Break(self.mac_menu_action(command));
         }
         ControlFlow::Continue(message)
     }

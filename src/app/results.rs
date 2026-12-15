@@ -952,6 +952,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Open(..) => Some(Completion::MacFiles),
             }
         }
+        #[cfg(any(target_os = "macos", test))]
+        Message::MacMenu(_) => None,
         #[cfg(not(target_arch = "wasm32"))]
         Message::Agent(action) => match action {
             super::agent::Action::Request(..) => Some(Completion::Agent),

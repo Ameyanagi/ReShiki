@@ -11,6 +11,7 @@
 pub mod accessibility;
 pub mod attach;
 pub mod clipboard;
+pub mod menu;
 pub mod mp4;
 pub mod printing;
 pub mod save_panel;
