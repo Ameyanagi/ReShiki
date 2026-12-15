@@ -1416,6 +1416,21 @@ pub fn groups(doc: &Document, ids: &[u64]) -> Vec<Vec<u64>> {
     result
 }
 pub fn arrange(doc: &mut Document, ids: &[u64], action: Arrange) {
+    arrange_with_key(doc, ids, action, None);
+}
+
+/// Aligns or distributes `ids` relative to the group holding `key`, which
+/// never moves. `key` must be a non-empty subset of `ids`; otherwise this is
+/// a safe no-op.
+pub fn arrange_to_key(doc: &mut Document, ids: &[u64], action: Arrange, key: &[u64]) {
+    let selected: HashSet<_> = ids.iter().copied().collect();
+    if key.is_empty() || !key.iter().all(|id| selected.contains(id)) {
+        return;
+    }
+    arrange_with_key(doc, ids, action, Some(key));
+}
+
+fn arrange_with_key(doc: &mut Document, ids: &[u64], action: Arrange, key: Option<&[u64]>) {
     let horizontal = matches!(
         action,
         Arrange::AlignHorizontal
@@ -1484,43 +1499,159 @@ pub fn arrange(doc: &mut Document, ids: &[u64], action: Arrange) {
     if groups.len() < 2 {
         return;
     }
-    let coordinate = |p: Point| if horizontal { p.x } else { p.y };
-    groups.sort_by(|a, b| coordinate(a.1.0).total_cmp(&coordinate(b.1.0)));
-    let lo = groups
-        .iter()
-        .map(|g| coordinate(g.1.0))
-        .fold(f32::INFINITY, f32::min);
-    let hi = groups
-        .iter()
-        .map(|g| coordinate(g.1.1))
-        .fold(f32::NEG_INFINITY, f32::max);
-    let size: f32 = groups
-        .iter()
-        .map(|g| coordinate(g.1.1) - coordinate(g.1.0))
-        .sum();
-    let gap = (hi - lo - size) / (groups.len() - 1) as f32;
-    let mut target = lo;
-    let mut moves = Vec::with_capacity(groups.len());
-    for (group, (min, max)) in groups {
-        let delta = if distribute {
-            target - coordinate(min)
-        } else if matches!(action, Arrange::AlignLeft | Arrange::AlignTop) {
-            lo - coordinate(min)
-        } else if matches!(action, Arrange::AlignRight | Arrange::AlignBottom) {
-            hi - coordinate(max)
-        } else {
-            (lo + hi - coordinate(min) - coordinate(max)) / 2.0
-        };
-        moves.push(if horizontal {
-            (group, delta, 0.0)
-        } else {
-            (group, 0.0, delta)
-        });
-        target += coordinate(max) - coordinate(min) + gap;
+    // Every group touching a key id joins the fixed anchor; the anchor's
+    // bounds are the union of those groups' bounds. A key id the spacing
+    // step dropped (a `+` sign of a fully selected reaction) leaves no
+    // anchor, which is a no-op.
+    let mut anchor: Option<(Point, Point)> = None;
+    // Ids of the anchored groups: the fixed key's atoms, which the separator
+    // reflow below must never move. A graphic key holds no atoms, so its
+    // protection is naturally empty.
+    let mut anchor_ids: Vec<u64> = Vec::new();
+    if let Some(key_ids) = key {
+        let key_set: HashSet<_> = key_ids.iter().copied().collect();
+        let mut moving = Vec::with_capacity(groups.len());
+        for (group, bounds) in groups {
+            if group.iter().any(|id| key_set.contains(id)) {
+                anchor_ids.extend(group);
+                anchor = Some(match anchor {
+                    Some((alo, ahi)) => (
+                        Point::new(alo.x.min(bounds.0.x), alo.y.min(bounds.0.y)),
+                        Point::new(ahi.x.max(bounds.1.x), ahi.y.max(bounds.1.y)),
+                    ),
+                    None => (bounds.0, bounds.1),
+                });
+            } else {
+                moving.push((group, bounds));
+            }
+        }
+        if anchor.is_none() {
+            return;
+        }
+        groups = moving;
+    }
+    if groups.is_empty() {
+        return;
+    }
+    let mut moves = Vec::with_capacity(groups.len() + usize::from(anchor.is_some()));
+    match anchor {
+        Some(key) => key_relative_moves(groups, action, horizontal, distribute, key, &mut moves),
+        None => {
+            let coordinate = |p: Point| if horizontal { p.x } else { p.y };
+            groups.sort_by(|a, b| coordinate(a.1.0).total_cmp(&coordinate(b.1.0)));
+            let lo = groups
+                .iter()
+                .map(|g| coordinate(g.1.0))
+                .fold(f32::INFINITY, f32::min);
+            let hi = groups
+                .iter()
+                .map(|g| coordinate(g.1.1))
+                .fold(f32::NEG_INFINITY, f32::max);
+            let size: f32 = groups
+                .iter()
+                .map(|g| coordinate(g.1.1) - coordinate(g.1.0))
+                .sum();
+            let gap = (hi - lo - size) / (groups.len() - 1) as f32;
+            let mut target = lo;
+            for (group, (min, max)) in groups {
+                let delta = if distribute {
+                    target - coordinate(min)
+                } else if matches!(action, Arrange::AlignLeft | Arrange::AlignTop) {
+                    lo - coordinate(min)
+                } else if matches!(action, Arrange::AlignRight | Arrange::AlignBottom) {
+                    hi - coordinate(max)
+                } else {
+                    (lo + hi - coordinate(min) - coordinate(max)) / 2.0
+                };
+                moves.push(if horizontal {
+                    (group, delta, 0.0)
+                } else {
+                    (group, 0.0, delta)
+                });
+                target += coordinate(max) - coordinate(min) + gap;
+            }
+        }
     }
     doc.translate_units(&moves);
     if let Some(authored) = authored {
-        crate::reaction_mapping::reflow_separators(&authored, doc);
+        crate::reaction_mapping::reflow_separators(&authored, doc, &anchor_ids);
+    }
+}
+
+/// Placement steps for [`arrange_to_key`]: the key group never moves.
+fn key_relative_moves(
+    groups: Vec<(Vec<u64>, (Point, Point))>,
+    action: Arrange,
+    horizontal: bool,
+    distribute: bool,
+    key: (Point, Point),
+    moves: &mut Vec<(Vec<u64>, f32, f32)>,
+) {
+    let coordinate = |p: Point| if horizontal { p.x } else { p.y };
+    let mut groups = groups;
+    groups.sort_by(|a, b| coordinate(a.1.0).total_cmp(&coordinate(b.1.0)));
+    if !distribute {
+        for (group, (min, max)) in groups {
+            let delta = if matches!(action, Arrange::AlignLeft | Arrange::AlignTop) {
+                coordinate(key.0) - coordinate(min)
+            } else if matches!(action, Arrange::AlignRight | Arrange::AlignBottom) {
+                coordinate(key.1) - coordinate(max)
+            } else {
+                (coordinate(key.0) + coordinate(key.1) - coordinate(min) - coordinate(max)) / 2.0
+            };
+            moves.push(if horizontal {
+                (group, delta, 0.0)
+            } else {
+                (group, 0.0, delta)
+            });
+        }
+        return;
+    }
+    // Distribute relative to the key: the gap is the uniform one `arrange`
+    // would give every adjacent pair over the original selection span
+    // (all groups, key included), but the key stays pinned and each side of
+    // it is packed contiguously outward with that gap. Outer groups may
+    // therefore leave the original span; that is the approved key-object
+    // behaviour, distinct from `arrange`'s span-preserving walk.
+    let mut extents: Vec<(f32, f32)> = groups
+        .iter()
+        .map(|(_, b)| (coordinate(b.0), coordinate(b.1)))
+        .collect();
+    extents.push((coordinate(key.0), coordinate(key.1)));
+    let lo = extents.iter().map(|e| e.0).fold(f32::INFINITY, f32::min);
+    let hi = extents
+        .iter()
+        .map(|e| e.1)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let size: f32 = extents.iter().map(|e| e.1 - e.0).sum();
+    let gap = (hi - lo - size) / (extents.len() - 1) as f32;
+    let centre = (coordinate(key.0) + coordinate(key.1)) / 2.0;
+    let (left, right): (Vec<_>, Vec<_>) = groups
+        .into_iter()
+        .partition(|(_, b)| coordinate(b.0) <= centre);
+    {
+        let mut edge = coordinate(key.0);
+        for (group, (min, max)) in left.into_iter().rev() {
+            let delta = edge - gap - coordinate(max);
+            moves.push(if horizontal {
+                (group, delta, 0.0)
+            } else {
+                (group, 0.0, delta)
+            });
+            edge = coordinate(min) + delta;
+        }
+    }
+    {
+        let mut edge = coordinate(key.1);
+        for (group, (min, max)) in right {
+            let delta = edge + gap - coordinate(min);
+            moves.push(if horizontal {
+                (group, delta, 0.0)
+            } else {
+                (group, 0.0, delta)
+            });
+            edge = coordinate(max) + delta;
+        }
     }
 }
 

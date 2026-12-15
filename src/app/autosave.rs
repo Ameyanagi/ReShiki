@@ -467,6 +467,9 @@ impl App {
         self.tab.revision = self.tab.revision.wrapping_add(1);
         self.fit();
         self.tab.selected.clear();
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.recover_candidate(original);
     }
 }

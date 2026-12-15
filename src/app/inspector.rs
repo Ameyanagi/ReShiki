@@ -858,6 +858,9 @@ impl App {
                     Ok(id) => {
                         self.tab.selected = vec![id];
                         self.changed(before);
+                        self.tab
+                            .key_object
+                            .refresh(&self.tab.doc, &self.tab.selected);
                         self.status =
                             "Centroid added · Draw a dashed contact from this point".into();
                     }
@@ -874,6 +877,9 @@ impl App {
                     Ok(id) => {
                         self.tab.selected = vec![id];
                         self.changed(before);
+                        self.tab
+                            .key_object
+                            .refresh(&self.tab.doc, &self.tab.selected);
                         self.status =
                             "Attachment point added · Bond * to the metal or substituent".into();
                         self.error = false;

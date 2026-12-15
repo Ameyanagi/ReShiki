@@ -380,11 +380,11 @@ impl App {
             Page::Align => self.align_entries(atoms, multiple),
             Page::Bonds => self.bond_entries(bonds),
             // Two objects can already make a lasting row or column.
-            Page::AlignObjects => [
-                self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]),
-                self.layout_entries(),
-            ]
-            .concat(),
+            Page::AlignObjects => {
+                let mut entries = self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]);
+                entries.extend(self.layout_entries());
+                entries
+            }
             Page::Distribute => {
                 let mut entries = self.arrange_entries(&[&Command::DISTRIBUTE]);
                 entries.extend(self.layout_entries());

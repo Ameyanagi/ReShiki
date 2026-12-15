@@ -471,6 +471,10 @@ impl App {
                 self.select_from_canvas(ids, None);
                 return;
             }
+            Edit::DesignateKeyObject(ids) => {
+                self.designate_key_object(ids);
+                return;
+            }
             Edit::SelectAt(ids, point) => {
                 self.select_from_canvas(ids, Some(point));
                 return;
@@ -594,6 +598,11 @@ impl App {
                 return self.set_tube_end(id, &param, &end, value, before);
             }
         }
+        // Canvas edits assign the selection directly; a key they left is
+        // cleared here so Select All cannot bring it back.
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         if prepared_cycle {
             let candidate = std::mem::replace(&mut self.tab.doc, before);
             self.commit_prepared_cycle(candidate);
@@ -627,6 +636,9 @@ impl App {
         }
         self.tab.doc.arrows.push(arrow);
         self.tab.selected = vec![id];
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
     }
     pub(super) fn select_from_canvas(&mut self, ids: Vec<u64>, point: Option<Point>) {
         let reveal = self.compact_inspector() && !self.inspector_open;
@@ -661,6 +673,9 @@ impl App {
         reshiki::erasing::stroke(&mut self.tab.doc, from, to, 7. / self.tab.camera.zoom);
         if self.tab.doc != before {
             self.tab.selected.clear();
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             let revision = self.tab.revision;
             self.changed_continuing(before, self.tab.erase_committed);
             self.tab.erase_committed |= self.tab.revision != revision;

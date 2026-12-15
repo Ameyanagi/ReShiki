@@ -227,7 +227,7 @@ fn bond_targets_invalidate_on_edits_undo_and_reused_document_ids() {
 }
 
 fn check(cache: &mut SceneCache, doc: &Document, ids: &[u64]) {
-    let (markers, primitives) = cache.render(doc, ids);
+    let (markers, primitives) = cache.render(doc, ids, &[]);
     assert_eq!(
         format!("{primitives:?}"),
         format!("{:?}", scene::primitives(doc)),
@@ -271,10 +271,10 @@ fn document_edits_loads_and_history_cannot_reuse_stale_geometry() {
     let mut doc = drawing();
     let ids = doc.all_ids();
     check(&mut cache, &doc, &ids);
-    let first = cache.render(&doc, &ids).1;
-    let markers = cache.render(&doc, &ids).0;
-    assert!(Rc::ptr_eq(&markers, &cache.render(&doc, &ids).0));
-    assert!(Rc::ptr_eq(&first, &cache.render(&doc, &ids).1));
+    let first = cache.render(&doc, &ids, &[]).1;
+    let markers = cache.render(&doc, &ids, &[]).0;
+    assert!(Rc::ptr_eq(&markers, &cache.render(&doc, &ids, &[]).0));
+    assert!(Rc::ptr_eq(&first, &cache.render(&doc, &ids, &[]).1));
     // The UI may mutate the same document allocation without changing IDs.
     let before = doc.clone();
     doc.atoms[0].position.x -= 25.;
@@ -285,8 +285,8 @@ fn document_edits_loads_and_history_cannot_reuse_stale_geometry() {
     let mut history = History::default();
     assert!(history.commit(before, &doc));
     check(&mut cache, &doc, &ids);
-    assert!(!Rc::ptr_eq(&first, &cache.render(&doc, &ids).1));
-    assert!(!Rc::ptr_eq(&markers, &cache.render(&doc, &ids).0));
+    assert!(!Rc::ptr_eq(&first, &cache.render(&doc, &ids, &[]).1));
+    assert!(!Rc::ptr_eq(&markers, &cache.render(&doc, &ids, &[]).0));
     assert!(history.undo(&mut doc));
     check(&mut cache, &doc, &ids);
     assert!(history.redo(&mut doc));
@@ -296,7 +296,7 @@ fn document_edits_loads_and_history_cannot_reuse_stale_geometry() {
     doc.atoms[0].element = "Cl".into();
     check(&mut cache, &doc, &ids);
     check(&mut cache, &Document::default(), &[]);
-    assert!(cache.render(&Document::default(), &[]).1.is_empty());
+    assert!(cache.render(&Document::default(), &[], &[]).1.is_empty());
 }
 
 #[test]
@@ -304,11 +304,11 @@ fn selection_changes_do_not_invalidate_scene_or_claim_partial_moves_are_rigid() 
     let doc = drawing();
     let ids = doc.all_ids();
     let mut cache = SceneCache::default();
-    let scene = cache.render(&doc, &ids).1;
+    let scene = cache.render(&doc, &ids, &[]).1;
     for selection in [&ids[..], &ids[..1], &ids[1..], &[][..], &ids[..]] {
         check(&mut cache, &doc, selection);
         assert_eq!(cache.whole_document(&doc, selection), selection == ids);
-        assert!(Rc::ptr_eq(&scene, &cache.render(&doc, selection).1));
+        assert!(Rc::ptr_eq(&scene, &cache.render(&doc, selection, &[]).1));
     }
     assert!(!cache.whole_document(&doc, &[ids[0], ids[0], 999]));
     assert!(!cache.whole_document(&Document::default(), &[]));
@@ -393,7 +393,7 @@ fn nmr_placements_use_mode_camera_bits_full_bounds_and_report_values() {
     let camera = nmr_camera();
     let first = cache.nmr_assignments(&doc, nmr_context(&report), camera, bounds);
     // Selection and equivalent reports do not affect assignment geometry.
-    let _ = cache.render(&doc, &[2]);
+    let _ = cache.render(&doc, &[2], &[]);
     let equivalent = report.clone();
     assert!(Rc::ptr_eq(
         &first,
@@ -619,7 +619,7 @@ fn a_draw_compares_the_drawing_once_and_the_next_one_sees_an_edit() {
     let bounds = Rectangle::with_size(iced::Size::new(400., 300.));
     let draw = |doc: &Document| {
         let _frame = Frame::begin(&cache, doc);
-        let scene = cache.borrow_mut().render(doc, &ids).1;
+        let scene = cache.borrow_mut().render(doc, &ids, &[]).1;
         cache.borrow_mut().opacity(doc);
         cache.borrow_mut().selection(doc, &ids, camera, bounds);
         cache.borrow_mut().foreground_orbital(doc);

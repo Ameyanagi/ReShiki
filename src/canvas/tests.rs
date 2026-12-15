@@ -1255,6 +1255,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         hidden_annotation: None,
         doc,
         selected: &[],
+        key_object: &[],
         selected_model_view: None,
         tool: Tool::Chain(mode),
         camera: Camera {
@@ -2297,7 +2298,7 @@ fn group_clicks_move_all_members_and_alt_selects_a_member() {
 }
 
 #[test]
-fn a_second_click_in_a_selected_group_picks_the_member_and_a_drag_moves_it_alone() {
+fn a_second_click_in_a_selected_group_designates_its_member_and_a_drag_moves_it_alone() {
     let mut doc = Document::default();
     doc.add_atom("C", World::new(-50., 0.));
     doc.add_atom("O", World::new(50., 0.));
@@ -2336,8 +2337,9 @@ fn a_second_click_in_a_selected_group_picks_the_member_and_a_drag_moves_it_alone
         selected: &ids,
         ..canvas
     };
-    let Edit::Select(member) = click(&canvas, Point::new(150., 150.)) else {
-        panic!("expected member selection")
+    // The second plain click designates the member as the key object.
+    let Edit::DesignateKeyObject(member) = click(&canvas, Point::new(150., 150.)) else {
+        panic!("expected member designation")
     };
     assert_eq!(member, vec![1]);
     let canvas = MoleculeCanvas {
@@ -2858,12 +2860,52 @@ fn bond_midpoints_select_and_drag_both_atoms_without_losing_atom_targets() {
         selected: &selected,
         ..canvas
     };
+    // A plain click on a piece of the 2+ selection designates its key object.
     assert!(
-        matches!(pointer_gesture(&canvas, Point::new(179.0, 150.0), Point::new(179.0, 150.0)), Edit::Select(ids) if ids == vec![a])
+        matches!(pointer_gesture(&canvas, Point::new(179.0, 150.0), Point::new(179.0, 150.0)), Edit::DesignateKeyObject(ids) if ids == vec![a])
     );
     assert!(
         matches!(pointer_gesture(&canvas, Point::new(179.0, 150.0), Point::new(209.0, 170.0)), Edit::Move(ids, 30.0, 20.0) if ids == vec![a, b])
     );
+}
+
+#[test]
+fn a_plain_click_inside_a_two_selection_designates_the_key_on_clicks_only() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-42., 0.));
+    let b = doc.add_atom("C", World::new(0., 0.));
+    let c = doc.add_atom("C", World::new(42., 0.));
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let selected = [a, b];
+    let canvas = MoleculeCanvas {
+        selected: &selected,
+        ..canvas
+    };
+    // A plain click on a selected piece designates it as the key object.
+    assert!(
+        matches!(pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)), Edit::DesignateKeyObject(ids) if ids == vec![a])
+    );
+    // The same gesture dragged past the slop moves the selection instead.
+    assert!(
+        matches!(pointer_gesture(&canvas, Point::new(158., 150.), Point::new(188., 170.)), Edit::Move(ids, 30., 20.) if ids == vec![a, b])
+    );
+    // Clicking an unselected object selects it normally, never a key.
+    assert!(
+        matches!(pointer_gesture(&canvas, Point::new(242., 150.), Point::new(242., 150.)), Edit::Select(ids) if ids == vec![c])
+    );
+    // An Alt click keeps its ordinary select behaviour.
+    assert!(matches!(
+        pointer_gesture_with(
+            &canvas,
+            Point::new(158., 150.),
+            Point::new(158., 150.),
+            iced::keyboard::Modifiers::ALT,
+        ),
+        Edit::Select(ids) if ids == vec![a]
+    ));
 }
 
 #[test]
@@ -2900,6 +2942,55 @@ fn bond_picks_are_distinct_from_two_atoms_selected_with_shift_or_a_region() {
             iced::keyboard::Modifiers::SHIFT,
         ),
         Edit::Select(ids) if ids == vec![a, b]
+    ));
+}
+
+#[test]
+fn a_bond_click_inside_a_multi_molecule_selection_designates_the_key_not_a_bond_pick() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-63., 0.));
+    let b = doc.add_atom("C", World::new(-21., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    let c = doc.add_atom("C", World::new(21., 0.));
+    let d = doc.add_atom("C", World::new(63., 0.));
+    doc.add_bond(c, d, 1, "plain");
+    // All four atoms are selected: the bond at screen x 158 is a piece of the
+    // 2+ selection, so the click designates instead of picking the bond.
+    let selected = [a, b, c, d];
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &selected,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::DesignateKeyObject(ids) if ids.len() == 2 && ids.contains(&a) && ids.contains(&b)
+    ));
+    // The other molecule's bond designates the same way.
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(242., 150.), Point::new(242., 150.)),
+        Edit::DesignateKeyObject(ids) if ids.len() == 2 && ids.contains(&c) && ids.contains(&d)
+    ));
+
+    // Bond-pick still works when not designating: no selection at all, and a
+    // selection the clicked bond covers completely.
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::SelectBond(x, y, _) if (x, y) == (a, b) || (x, y) == (b, a)
+    ));
+    let pair = [a, b];
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &pair,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    assert!(matches!(
+        pointer_gesture(&canvas, Point::new(158., 150.), Point::new(158., 150.)),
+        Edit::SelectBond(x, y, _) if (x, y) == (a, b) || (x, y) == (b, a)
     ));
 }
 

@@ -227,6 +227,9 @@ impl App {
                 .into_iter()
                 .filter(|id| self.tab.doc.annotations.iter().any(|a| a.id == *id))
                 .collect();
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             self.tab.caption_target = self.tab.selected.first().copied();
             self.tab.inline_text = None;
             if self.tab.doc != before {
@@ -308,6 +311,9 @@ impl App {
                     });
                 self.tab.caption_target = id;
                 self.tab.selected = id.into_iter().collect();
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 self.tab.caption_editor = text_editor::Content::with_text(&self.tab.caption);
                 // A property caption's name line opens selected: typing renames
                 // the molecule and keeps the caption linked.

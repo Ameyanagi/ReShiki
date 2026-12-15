@@ -903,3 +903,261 @@ fn distributing_a_reaction_keeps_its_groups_together() {
         assert_eq!(doc, plain);
     }
 }
+
+/// Four separate rectangles, each its own object. A 2-world-unit stroke adds
+/// one unit of padding on every side, so the drawn rect (x,y)-(x+w,y+h) has
+/// selection bounds (x-1,y-1)-(x+w+1,y+h+1).
+fn key_object_fixture() -> Document {
+    let mut original = Document::default();
+    for (index, (x, y, width, height)) in [
+        (0., 0., 10., 10.),   // A: bounds x -1..11,  y -1..11
+        (40., 0., 10., 10.),  // B: bounds x 39..51,  y -1..11 (the key)
+        (20., 60., 10., 10.), // C: bounds x 19..31,  y 59..71
+        (80., 30., 30., 10.), // D: bounds x 79..111, y 29..41
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        original.graphics.push(Graphic::dragged(
+            index as u64 + 1,
+            GraphicKind::Rectangle,
+            Point::new(x, y),
+            Point::new(x + width, y + height),
+            GraphicStyle {
+                width_pt: crate::style::DEFAULT.points_per_world() * 2.,
+                ..Default::default()
+            },
+            BracketSides::Both,
+            false,
+        ));
+    }
+    original.validate().unwrap();
+    original
+}
+
+#[test]
+fn align_to_key_moves_only_the_non_key_groups_to_the_key_edges() {
+    let original = key_object_fixture();
+    let ids = vec![1, 2, 3, 4];
+    type Edge = fn(&(Point, Point)) -> f32;
+    let cases: [(Arrange, Edge); 6] = [
+        (Arrange::AlignLeft, |b: &(Point, Point)| b.0.x),
+        (Arrange::AlignRight, |b: &(Point, Point)| b.1.x),
+        (Arrange::AlignTop, |b: &(Point, Point)| b.0.y),
+        (Arrange::AlignBottom, |b: &(Point, Point)| b.1.y),
+        (Arrange::AlignHorizontal, |b: &(Point, Point)| {
+            (b.0.x + b.1.x) / 2.
+        }),
+        (Arrange::AlignVertical, |b: &(Point, Point)| {
+            (b.0.y + b.1.y) / 2.
+        }),
+    ];
+    for (action, edge) in cases {
+        let mut doc = original.clone();
+        arrange_to_key(&mut doc, &ids, action, &[2]);
+        assert_eq!(
+            doc.graphics[1], original.graphics[1],
+            "{action:?}: the key object moved"
+        );
+        let key = crate::scene::selection_bounds(&original, &[2]).unwrap();
+        for &id in &[1, 3, 4] {
+            let bounds = crate::scene::selection_bounds(&doc, &[id]).unwrap();
+            assert_eq!(
+                edge(&bounds),
+                edge(&key),
+                "{action:?}: object {id} is not aligned to the key"
+            );
+        }
+    }
+}
+
+#[test]
+fn distribute_to_key_pins_the_key_and_packs_each_side_with_the_uniform_gap() {
+    // Four 10-unit rectangles in a row. Their selection bounds along x are
+    // A -1..11, key B 39..51, C 69..81, D 95..107: span -1..107, sizes 48,
+    // four units, so the uniform gap `arrange` would give is (108-48)/3 = 20.
+    // The key stays at 39..51; A packs left of it (max at 19) and C, D pack
+    // right of it (mins at 71 and 103), each with a gap of 20.
+    let mut original = Document::default();
+    for (index, x) in [0., 40., 70., 96.].into_iter().enumerate() {
+        original.graphics.push(Graphic::dragged(
+            index as u64 + 1,
+            GraphicKind::Rectangle,
+            Point::new(x, 0.),
+            Point::new(x + 10., 10.),
+            GraphicStyle {
+                width_pt: crate::style::DEFAULT.points_per_world() * 2.,
+                ..Default::default()
+            },
+            BracketSides::Both,
+            false,
+        ));
+    }
+    original.validate().unwrap();
+    let mut expected = original.clone();
+    for (graphic, x) in expected.graphics.iter_mut().zip([8., 40., 72., 104.]) {
+        graphic.origin = Point::new(x, 0.);
+    }
+    let mut doc = original.clone();
+    arrange_to_key(&mut doc, &[1, 2, 3, 4], Arrange::DistributeHorizontal, &[2]);
+    assert_eq!(doc, expected);
+    let bounds: Vec<_> = [1, 2, 3, 4]
+        .iter()
+        .map(|&id| crate::scene::selection_bounds(&doc, &[id]).unwrap())
+        .collect();
+    for pair in bounds.windows(2) {
+        assert!(
+            (pair[1].0.x - pair[0].1.x - 20.).abs() < 1e-4,
+            "gaps {:?}, expected 20",
+            bounds
+        );
+    }
+}
+
+#[test]
+fn distribute_to_key_vertical_anchors_the_key_on_the_y_axis() {
+    // The same row stacked along y: bounds A -1..11, key B 29..41, C 59..71,
+    // D 86..98. Span -1..98, sizes 48, four units: gap (99-48)/3 = 17. The
+    // key stays at 29..41; A packs below it (max at 12), C and D pack above
+    // (mins at 58 and 87).
+    let mut original = Document::default();
+    for (index, y) in [0., 30., 60., 87.].into_iter().enumerate() {
+        original.graphics.push(Graphic::dragged(
+            index as u64 + 1,
+            GraphicKind::Rectangle,
+            Point::new(0., y),
+            Point::new(10., y + 10.),
+            GraphicStyle {
+                width_pt: crate::style::DEFAULT.points_per_world() * 2.,
+                ..Default::default()
+            },
+            BracketSides::Both,
+            false,
+        ));
+    }
+    original.validate().unwrap();
+    let mut expected = original.clone();
+    for (graphic, y) in expected.graphics.iter_mut().zip([1., 30., 59., 88.]) {
+        graphic.origin = Point::new(0., y);
+    }
+    let mut doc = original.clone();
+    arrange_to_key(&mut doc, &[1, 2, 3, 4], Arrange::DistributeVertical, &[2]);
+    assert_eq!(doc, expected);
+}
+
+#[test]
+fn arrange_to_key_with_an_invalid_key_changes_nothing() {
+    let original = key_object_fixture();
+    for (ids, key) in [
+        (vec![1, 2, 3, 4], vec![]),
+        (vec![1, 2, 3, 4], vec![99]),
+        (vec![1, 2], vec![2, 99]),
+        (vec![], vec![1]),
+        // A key covering every group leaves nothing to move.
+        (vec![1, 2, 3, 4], vec![1, 2, 3, 4]),
+    ] {
+        for action in [
+            Arrange::AlignLeft,
+            Arrange::AlignHorizontal,
+            Arrange::AlignVertical,
+            Arrange::DistributeHorizontal,
+            Arrange::DistributeVertical,
+        ] {
+            let mut doc = original.clone();
+            arrange_to_key(&mut doc, &ids, action, &key);
+            assert_eq!(doc, original, "{action:?} {ids:?} key {key:?}");
+        }
+    }
+}
+
+#[test]
+fn arrange_to_key_treats_every_group_touching_the_key_ids_as_one_anchor() {
+    // One key object made of two bonded atoms plus one rectangle: the whole
+    // molecule is the anchor and only the rectangle moves.
+    let mut original = Document::default();
+    let carbon = original.add_atom("C", Point::new(0., 0.));
+    let oxygen = original.add_atom("O", Point::new(30., 0.));
+    original.add_bond(carbon, oxygen, 1, "plain");
+    let rectangle = original.next_id();
+    original.graphics.push(Graphic::dragged(
+        rectangle,
+        GraphicKind::Rectangle,
+        Point::new(100., 50.),
+        Point::new(110., 60.),
+        GraphicStyle {
+            width_pt: crate::style::DEFAULT.points_per_world() * 2.,
+            ..Default::default()
+        },
+        BracketSides::Both,
+        false,
+    ));
+    original.validate().unwrap();
+    let key = crate::scene::selection_bounds(&original, &[carbon, oxygen]).unwrap();
+    for action in [Arrange::AlignLeft, Arrange::AlignTop] {
+        let mut doc = original.clone();
+        arrange_to_key(
+            &mut doc,
+            &[carbon, oxygen, rectangle],
+            action,
+            &[carbon, oxygen],
+        );
+        let moved = doc
+            .graphics
+            .iter()
+            .find(|graphic| graphic.id == rectangle)
+            .unwrap();
+        let bounds = crate::scene::selection_bounds(&doc, &[rectangle]).unwrap();
+        assert_eq!(
+            if matches!(action, Arrange::AlignLeft) {
+                bounds.0.x
+            } else {
+                bounds.0.y
+            },
+            if matches!(action, Arrange::AlignLeft) {
+                key.0.x
+            } else {
+                key.0.y
+            },
+            "{action:?}: the rectangle is not aligned to the key molecule"
+        );
+        assert_ne!(*moved, original.graphics[0], "{action:?}: nothing moved");
+        assert_eq!(
+            doc.atoms, original.atoms,
+            "{action:?}: the key molecule moved"
+        );
+        assert_eq!(doc.bonds, original.bonds, "{action:?}: the key bonds moved");
+    }
+}
+
+/// The key never moves, even when the separator reflow opens a cramped `+`
+/// gap: the gap opens on the side the key is not on instead of dragging the
+/// key molecule along.
+#[test]
+fn distribute_to_key_opens_a_cramped_plus_without_moving_the_key() {
+    let mut doc = esterification();
+    // Crowd the reactant `+` so the reflow must open its gap.
+    for (id, x) in [(5, 120.), (6, 156.), (7, 192.)] {
+        doc.atom_mut(id).unwrap().position.x = x;
+    }
+    doc.annotations[3].position.x += 60.; // keep the condition clear of ethanol
+    let key = vec![1, 2, 3, 4]; // acetic acid, the first reactant
+    let all = doc.all_ids();
+    let original = doc.clone();
+    arrange_to_key(&mut doc, &all, Arrange::DistributeHorizontal, &key);
+    for atom in &doc.atoms {
+        if key.contains(&atom.id) {
+            assert_eq!(
+                atom.position,
+                original.atom(atom.id).unwrap().position,
+                "key atom {} moved",
+                atom.id
+            );
+        }
+    }
+    // The reactant gap opens by moving ethanol, the other side of the `+`.
+    assert_ne!(
+        doc.atom(5).unwrap().position,
+        original.atom(5).unwrap().position
+    );
+    doc.validate().unwrap();
+}

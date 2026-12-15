@@ -502,6 +502,11 @@ impl App {
             } else {
                 &self.tab.selected
             },
+            key_object: self
+                .tab
+                .key_object
+                .active(self.display_document(), &self.tab.selected)
+                .unwrap_or(&[]),
             tool: self.tool,
             camera: self.tab.camera,
             grid: self.grid,

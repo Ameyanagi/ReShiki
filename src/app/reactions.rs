@@ -282,6 +282,9 @@ impl App {
                     .filter(|a| *a == id),
             };
             self.tab.selected = vec![id];
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             return Task::none();
         }
         let Some(arrow) = self.reaction_arrow() else {
@@ -363,6 +366,9 @@ impl App {
             _ => {}
         }
         self.changed(before);
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         Task::none()
     }
     pub(super) fn reactions_inspector(&self) -> Element<'_, Message> {

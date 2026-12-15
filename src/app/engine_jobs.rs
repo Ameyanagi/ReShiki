@@ -393,6 +393,9 @@ impl App {
     ) {
         if placement == InsertPlacement::ViewCenter {
             self.tab.selected = selected;
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             self.adopt_changed_document(before);
             return;
         }
@@ -421,6 +424,9 @@ impl App {
                 )
             });
         self.tab.selected = selected;
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         if !self.adopt_changed_document(before) {
             return;
         }
@@ -506,6 +512,9 @@ impl App {
                 .tab
                 .doc
                 .expand_abbreviation_selection(&self.tab.selected);
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             self.changed(before);
             self.tab.analysis = whole_analysis(&self.tab.doc, response.analysis);
             self.tool = Tool::Select;
@@ -574,6 +583,9 @@ impl App {
             self.tab.labels_dirty = false;
             self.tab.chemistry_notice = None;
             self.tab.selected.clear();
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             if matches!(kind, Job::Import | Job::ImportFile(_)) {
                 self.fit();
             }
