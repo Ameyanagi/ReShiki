@@ -1,4 +1,5 @@
 //! Studio tabs, undo history and action dispatch for molecular and crystal editing.
+mod analyze;
 pub(super) mod cif;
 mod compute;
 mod editing;
@@ -14,6 +15,7 @@ mod viewport;
 
 use super::document_tab::TabId;
 use super::{App, Message};
+pub use analyze::TrajectoryPlotMode;
 use compute::{
     BackendFamily, CleanOutcome, ComputeConfig, ComputeResult, ComputeTask, Device, ForceFieldKind,
     InternalConstraint, MlipModel, XtbMethod,
@@ -52,17 +54,25 @@ pub enum InspectorPage {
     Build,
     Cell,
     Compute,
+    Analyze,
     Input,
 }
 
 impl InspectorPage {
-    pub(super) const ALL: [Self; 4] = [Self::Build, Self::Cell, Self::Compute, Self::Input];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Build,
+        Self::Cell,
+        Self::Compute,
+        Self::Analyze,
+        Self::Input,
+    ];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Build => "Build",
             Self::Cell => "Cell",
             Self::Compute => "Compute",
+            Self::Analyze => "Analyze",
             Self::Input => "Input",
         }
     }
@@ -294,6 +304,28 @@ pub enum Action {
     SavedInput(TabId, Result<Option<PathBuf>, String>),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SavedStudioDoc(TabId, u64, Result<Option<PathBuf>, String>),
+    // Analyze tab: Sterimol, Buried Volume, Structure Overlay & Trajectory Analysis
+    SetSterimolFromSelection,
+    SwapSterimolAxis,
+    ToggleSterimolAxes,
+    SetBuriedCenterAtom(usize),
+    SetBuriedRadius(f64),
+    ToggleBuriedIncludeH,
+    SnapshotReferenceOverlay,
+    ImportReferenceOverlay,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ImportedReferenceOverlay(TabId, Result<Option<persistence::StudioImport>, String>),
+    SetReferenceFromFrame0,
+    ClearReferenceOverlay,
+    ToggleShowReferenceOverlay,
+    ToggleOverlayHeavyOnly,
+    ApplyOverlayAlignment,
+    SetTrajectoryPlotMode(TrajectoryPlotMode),
+    SetRdfPair(String),
+    ExportAnimationGif,
+    ExportAnimationPngs,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ExportedAnimation(TabId, Result<Option<String>, String>),
 }
 
 /// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
@@ -512,6 +544,16 @@ pub(super) struct Studio {
     pre_apply_structure: Option<Structure>,
     saved_path: Option<PathBuf>,
     input: InputConfig,
+    sterimol_axis: Option<(usize, usize)>,
+    show_sterimol_axes: bool,
+    buried_center_atom: Option<usize>,
+    buried_radius_a: f64,
+    buried_include_h: bool,
+    reference_overlay: Option<analyze::ReferenceOverlay>,
+    show_reference_overlay: bool,
+    overlay_heavy_only: bool,
+    trajectory_plot_mode: analyze::TrajectoryPlotMode,
+    rdf_pair: String,
     status: String,
 }
 
@@ -541,6 +583,51 @@ impl Studio {
 
     pub(super) fn mark_saved(&mut self) {
         self.saved_state_id = self.state_id;
+    }
+
+    pub(super) fn effective_sterimol_pair(&self) -> Option<(usize, usize)> {
+        let n = self.structure.atoms.len();
+        if let Some((a, b)) = self.sterimol_axis
+            && a < n
+            && b < n
+            && a != b
+        {
+            return Some((a, b));
+        }
+        if let (Some(&a), Some(&b)) = (self.selection.first(), self.selection.get(1))
+            && a < n
+            && b < n
+            && a != b
+        {
+            return Some((a, b));
+        }
+        None
+    }
+
+    fn active_sterimol_overlay(&self) -> Option<analyze::SterimolResult> {
+        if !self.show_sterimol_axes {
+            return None;
+        }
+        let (a, b) = self.effective_sterimol_pair()?;
+        analyze::compute_sterimol(&self.structure, a, b)
+    }
+
+    fn active_reference_overlay(&self) -> Option<analyze::OverlayAlignment> {
+        if !self.show_reference_overlay {
+            return None;
+        }
+        let reference = self.reference_overlay.as_ref()?;
+        analyze::compute_overlay_alignment(
+            &self.structure,
+            &reference.structure,
+            self.overlay_heavy_only,
+        )
+        .ok()
+    }
+
+    pub(super) fn active_mode_for_export(&self) -> Option<usize> {
+        let res = self.compute_result.as_ref()?;
+        (!res.modes.is_empty()).then_some(self.active_mode)
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -679,6 +766,16 @@ impl Studio {
             pre_apply_structure: None,
             saved_path: None,
             input,
+            sterimol_axis: None,
+            show_sterimol_axes: false,
+            buried_center_atom: None,
+            buried_radius_a: 3.5,
+            buried_include_h: true,
+            reference_overlay: None,
+            show_reference_overlay: true,
+            overlay_heavy_only: true,
+            trajectory_plot_mode: analyze::TrajectoryPlotMode::Geometry,
+            rdf_pair: "All–All".into(),
             status,
         }
     }
@@ -1294,6 +1391,23 @@ impl App {
             Action::ImportFile => self.pick_studio3d_import(),
             Action::ImportedFile(tab_id, result) => {
                 self.handle_studio3d_import(tab_id, result);
+                Task::none()
+            }
+            Action::ImportReferenceOverlay => self.pick_reference_overlay_import(),
+            Action::ImportedReferenceOverlay(tab_id, result) => {
+                self.handle_reference_overlay_import(tab_id, result);
+                Task::none()
+            }
+            Action::ExportAnimationGif => self.export_studio3d_animation_gif(),
+            Action::ExportAnimationPngs => self.export_studio3d_animation_pngs(),
+            Action::ExportedAnimation(tab_id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    match result {
+                        Ok(Some(msg)) => studio.status = msg,
+                        Ok(None) => {}
+                        Err(err) => studio.status = format!("Animation export failed: {err}"),
+                    }
+                }
                 Task::none()
             }
             Action::CopyActiveInput => self.copy_studio3d_input(),
@@ -2897,6 +3011,110 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         },
         Action::SetDirectCoords(direct) => studio.input.direct_coords = direct,
         Action::SelectInputFile(idx) => studio.input.active_file = idx,
+        Action::SetSterimolFromSelection => {
+            if let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+                && a != b
+            {
+                studio.sterimol_axis = Some((a, b));
+                studio.show_sterimol_axes = true;
+                studio.status = format!("Pinned Sterimol axis: #{} → #{}", a + 1, b + 1);
+            }
+        }
+        Action::SwapSterimolAxis => {
+            if let Some((a, b)) = studio.effective_sterimol_pair() {
+                studio.sterimol_axis = Some((b, a));
+                studio.status = format!("Swapped Sterimol axis: #{} → #{}", b + 1, a + 1);
+            }
+        }
+        Action::ToggleSterimolAxes => {
+            studio.show_sterimol_axes = !studio.show_sterimol_axes;
+        }
+        Action::SetBuriedCenterAtom(idx) => {
+            if idx < studio.structure.atoms.len() {
+                studio.buried_center_atom = Some(idx);
+                studio.status = format!("Set %Vbur center to atom #{}", idx + 1);
+            }
+        }
+        Action::SetBuriedRadius(r) => {
+            studio.buried_radius_a = r.clamp(2.0, 6.0);
+        }
+        Action::ToggleBuriedIncludeH => {
+            studio.buried_include_h = !studio.buried_include_h;
+        }
+        Action::SnapshotReferenceOverlay => {
+            if !studio.structure.atoms.is_empty() {
+                let label = format!("Snapshot ({})", studio.structure.name);
+                studio.reference_overlay = Some(analyze::ReferenceOverlay {
+                    label,
+                    structure: studio.structure.clone(),
+                });
+                studio.show_reference_overlay = true;
+                studio.status = "Captured current structure as overlay reference".into();
+            }
+        }
+        Action::SetReferenceFromFrame0 => {
+            if let Some(frame0) = studio
+                .compute_result
+                .as_ref()
+                .and_then(|r| r.frames.first())
+                .cloned()
+            {
+                let mut ref_struct = studio.structure.clone();
+                for (a, &xyz) in ref_struct.atoms.iter_mut().zip(&frame0.coords) {
+                    a.xyz = xyz;
+                }
+                if let Some(cell) = frame0.cell {
+                    ref_struct.cell = Some(cell);
+                }
+                studio.reference_overlay = Some(analyze::ReferenceOverlay {
+                    label: "Frame #0".into(),
+                    structure: ref_struct,
+                });
+                studio.show_reference_overlay = true;
+                studio.status = "Set Frame #0 as overlay reference".into();
+            }
+        }
+        Action::ClearReferenceOverlay => {
+            studio.reference_overlay = None;
+            studio.status = "Cleared overlay reference".into();
+        }
+        Action::ToggleShowReferenceOverlay => {
+            studio.show_reference_overlay = !studio.show_reference_overlay;
+        }
+        Action::ToggleOverlayHeavyOnly => {
+            studio.overlay_heavy_only = !studio.overlay_heavy_only;
+        }
+        Action::ApplyOverlayAlignment => {
+            if let Some(ref_ov) = studio.reference_overlay.as_ref()
+                && let Ok(aligned) = analyze::compute_overlay_alignment(
+                    &studio.structure,
+                    &ref_ov.structure,
+                    studio.overlay_heavy_only,
+                )
+            {
+                let label = ref_ov.label.clone();
+                let rmsd = aligned.all_rmsd_ang;
+                let coords = aligned.current_in_reference_frame;
+                if studio
+                    .try_edit(|s| {
+                        for (atom, &xyz) in s.atoms.iter_mut().zip(&coords) {
+                            atom.xyz = xyz;
+                        }
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    studio.sync_selection_inputs();
+                    studio.status = format!("Aligned structure to {label} (RMSD {rmsd:.3} Å)");
+                }
+            }
+        }
+        Action::SetTrajectoryPlotMode(mode) => {
+            studio.trajectory_plot_mode = mode;
+        }
+        Action::SetRdfPair(pair) => {
+            studio.rdf_pair = pair;
+        }
         Action::ToggleStudio
         | Action::OpenNewTab
         | Action::OpenLinkedFromSelection
@@ -2909,6 +3127,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ViewportSize(..)
         | Action::ImportFile
         | Action::ImportedFile(..)
+        | Action::ImportReferenceOverlay
+        | Action::ImportedReferenceOverlay(..)
+        | Action::ExportAnimationGif
+        | Action::ExportAnimationPngs
+        | Action::ExportedAnimation(..)
         | Action::CopyActiveInput
         | Action::CopySelectedXyz
         | Action::CopyGroup

@@ -691,7 +691,26 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SelectInputFile(..)
                 | Action::CopyActiveInput
                 | Action::SaveActiveInput
-                | Action::SaveInputBundle => None,
+                | Action::SaveInputBundle
+                | Action::SetSterimolFromSelection
+                | Action::SwapSterimolAxis
+                | Action::ToggleSterimolAxes
+                | Action::SetBuriedCenterAtom(..)
+                | Action::SetBuriedRadius(..)
+                | Action::ToggleBuriedIncludeH
+                | Action::SnapshotReferenceOverlay
+                | Action::ImportReferenceOverlay
+                | Action::ImportedReferenceOverlay(..)
+                | Action::SetReferenceFromFrame0
+                | Action::ClearReferenceOverlay
+                | Action::ToggleShowReferenceOverlay
+                | Action::ToggleOverlayHeavyOnly
+                | Action::ApplyOverlayAlignment
+                | Action::SetTrajectoryPlotMode(..)
+                | Action::SetRdfPair(..)
+                | Action::ExportAnimationGif
+                | Action::ExportAnimationPngs
+                | Action::ExportedAnimation(..) => None,
             }
         }
         Message::Optimization(action) => {

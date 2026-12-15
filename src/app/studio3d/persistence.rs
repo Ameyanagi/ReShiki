@@ -599,4 +599,246 @@ impl App {
         let res = crate::app::files::write(&path, json.as_bytes()).map(|()| Some(path));
         self.finish_studio3d_save(tab_id, saved_state_id, res)
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pick_reference_overlay_import(&self) -> Task<Message> {
+        let tab_id = self.tab.id;
+        Task::perform(
+            async move {
+                let mut files = crate::app::files::pick(
+                    "Open Reference Structure for Overlay",
+                    Some((
+                        "3D Structures",
+                        &[
+                            "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
+                            "pdb", "ent",
+                        ],
+                    )),
+                    false,
+                    import_limit,
+                )
+                .await?;
+                let Some(file) = files.pop() else {
+                    return Ok(None);
+                };
+                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(Some)
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ImportedReferenceOverlay(
+                        tab_id, res,
+                    ))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn pick_reference_overlay_import(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Reference file import is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    pub(super) fn handle_reference_overlay_import(
+        &mut self,
+        tab_id: TabId,
+        result: Result<Option<StudioImport>, String>,
+    ) {
+        self.in_tab(tab_id, |app| {
+            let Some(studio) = &mut app.tab.studio3d else {
+                return;
+            };
+            let imported = match result {
+                Ok(Some(StudioImport::Native(path, text))) => {
+                    let label = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("reference.rsk3d")
+                        .to_owned();
+                    serde_json::from_str::<StudioDocument>(&text)
+                        .map(|doc| (label, doc.structure))
+                        .map_err(|e| format!("Invalid .rsk3d document: {e}"))
+                }
+                Ok(Some(StudioImport::Coordinates(coords))) => {
+                    Ok((coords.structure.name.clone(), coords.structure))
+                }
+                Ok(Some(StudioImport::Cif(_))) => {
+                    Err("Load a Cartesian structure (.xyz, .pdb, .vasp, .rsk3d) for overlay comparison.".into())
+                }
+                Ok(None) => return,
+                Err(err) => Err(err),
+            };
+            match imported {
+                Ok((label, structure)) => {
+                    studio.reference_overlay = Some(super::analyze::ReferenceOverlay {
+                        label: label.clone(),
+                        structure,
+                    });
+                    studio.show_reference_overlay = true;
+                    studio.status = format!("Loaded reference overlay: {label}");
+                }
+                Err(err) => {
+                    studio.status = format!("Reference overlay load failed: {err}");
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn export_studio3d_animation_gif(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let stem = sanitize_stem(&studio.structure.name);
+        let spec = match super::analyze::AnimationExportSpec::from_studio(
+            &studio.structure,
+            studio.compute_result.as_ref(),
+            studio.active_mode_for_export(),
+            studio.camera,
+            studio.render_style,
+            studio.look,
+            studio.show_bond_orders,
+            studio.show_hydrogens,
+            studio.show_cell,
+            studio.repeat,
+            studio.copy_opacity,
+            self.tab.doc.canvas_theme,
+            self.tab.doc.color_theme,
+        ) {
+            Ok(spec) => spec,
+            Err(err) => {
+                if let Some(st) = &mut self.tab.studio3d {
+                    st.status = err;
+                }
+                return Task::none();
+            }
+        };
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Export Studio Animation (GIF)")
+                    .set_file_name(format!("{stem}.gif"))
+                    .add_filter("Animated GIF", &["gif"])
+                    .save_file()
+                    .await;
+                let Some(file) = handle else {
+                    return Ok(None);
+                };
+                let path = file.path().to_path_buf();
+                let frames = spec.frame_coords.len();
+                let bytes = reshiki::task::spawn_blocking(move || {
+                    super::analyze::encode_animation_gif(&spec)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                reshiki::storage::write_saved(&path, &bytes)?;
+                Ok(Some(format!(
+                    "Exported {frames}-frame GIF to {}",
+                    path.display()
+                )))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn export_studio3d_animation_gif(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "GIF export is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn export_studio3d_animation_pngs(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let stem = sanitize_stem(&studio.structure.name);
+        let spec = match super::analyze::AnimationExportSpec::from_studio(
+            &studio.structure,
+            studio.compute_result.as_ref(),
+            studio.active_mode_for_export(),
+            studio.camera,
+            studio.render_style,
+            studio.look,
+            studio.show_bond_orders,
+            studio.show_hydrogens,
+            studio.show_cell,
+            studio.repeat,
+            studio.copy_opacity,
+            self.tab.doc.canvas_theme,
+            self.tab.doc.color_theme,
+        ) {
+            Ok(spec) => spec,
+            Err(err) => {
+                if let Some(st) = &mut self.tab.studio3d {
+                    st.status = err;
+                }
+                return Task::none();
+            }
+        };
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Choose Folder for PNG Frame Sequence")
+                    .pick_folder()
+                    .await;
+                let Some(dir) = handle else {
+                    return Ok(None);
+                };
+                let folder = dir.path().to_path_buf();
+                let folder_clone = folder.clone();
+                let count = reshiki::task::spawn_blocking(move || {
+                    super::analyze::write_animation_png_sequence(&spec, &folder_clone, &stem)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                Ok(Some(format!(
+                    "Exported {count} PNG frames to {}",
+                    folder.display()
+                )))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn export_studio3d_animation_pngs(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "PNG sequence export is desktop-only".into();
+        }
+        Task::none()
+    }
+}
+
+fn sanitize_stem(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let trimmed = clean.trim_matches('_');
+    if trimmed.is_empty() {
+        "studio_frame".into()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
 }

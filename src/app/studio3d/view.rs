@@ -3,6 +3,7 @@
 //! `appearance::secondary`, `appearance::outline`, `workspace::control`,
 //! `workspace::segment_track`, `workspace::segment`) — calm, zero box-soup,
 //! completely decoupled from `App`.
+mod analyze;
 mod build;
 mod cache;
 mod cell;
@@ -21,6 +22,7 @@ use crate::app::workspace::{
     segment_track,
 };
 use crate::appearance::secondary;
+use analyze::analyze_page;
 use build::build_page;
 pub(in crate::app) use cache::GroupClipboard;
 pub(super) use cache::ViewCache;
@@ -444,6 +446,8 @@ pub(super) fn viewport(
         suppress_placement_ghost: studio.context_menu.is_some()
             || studio.page != InspectorPage::Build,
         force_vectors,
+        reference_overlay: studio.active_reference_overlay(),
+        sterimol_overlay: studio.active_sterimol_overlay(),
         canvas_theme,
         color_theme,
     }
@@ -1041,6 +1045,7 @@ fn inspector_panel<'a>(
         InspectorPage::Build => build_page(studio, clipboard),
         InspectorPage::Cell => cell_page(studio),
         InspectorPage::Compute => compute_page(studio, mlip),
+        InspectorPage::Analyze => analyze_page(studio),
         InspectorPage::Input => input_page(studio, saved_templates),
     };
 

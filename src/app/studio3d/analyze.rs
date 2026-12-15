@@ -1,0 +1,1875 @@
+//! Molecular & steric descriptors (vdW area/volume, ovality, Rg, Sterimol L/B1/B5,
+//! Cavallo buried volume %V_bur), Kabsch structure overlay, trajectory/MD analysis
+//! (geometry time series, RDF/coordination number, MSD/diffusion, H-bonds), and
+//! animated GIF / PNG sequence export.
+
+use super::compute::{ComputeResult, TrajectoryFrame, VibrationalMode};
+use super::structure::{
+    Atom3, Bond3, Lattice, RenderSceneOptions, Structure, add3, cross3, dot3, element_mass,
+    is_metal_element, len3, scale3, sub3,
+};
+use super::viewport::{Camera3d, RenderStyle};
+use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
+use reshiki::models3d::{self, Look};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::f64::consts::PI;
+use std::path::Path;
+
+// ---------------------------------------------------------------------------
+// Bondi van der Waals radii (Å) — standard values used by Sterimol & SambVca
+// ---------------------------------------------------------------------------
+
+fn norm3(v: [f64; 3]) -> [f64; 3] {
+    let l = len3(v);
+    if l > 1e-12 {
+        scale3(v, 1.0 / l)
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+pub(super) fn bondi_vdw_radius(element: &str) -> f64 {
+    match element {
+        "H" => 1.20,
+        "He" => 1.40,
+        "Li" => 1.82,
+        "Be" => 1.53,
+        "B" => 1.92,
+        "C" => 1.70,
+        "N" => 1.55,
+        "O" => 1.52,
+        "F" => 1.47,
+        "Ne" => 1.54,
+        "Na" => 2.27,
+        "Mg" => 1.73,
+        "Al" => 1.84,
+        "Si" => 2.10,
+        "P" => 1.80,
+        "S" => 1.80,
+        "Cl" => 1.75,
+        "Ar" => 1.88,
+        "K" => 2.75,
+        "Ca" => 2.31,
+        "Ti" => 2.11,
+        "V" => 2.07,
+        "Cr" => 2.06,
+        "Mn" => 2.05,
+        "Fe" => 2.04,
+        "Co" => 2.00,
+        "Ni" => 1.63,
+        "Cu" => 1.40,
+        "Zn" => 1.39,
+        "Ga" => 1.87,
+        "Ge" => 2.11,
+        "As" => 1.85,
+        "Se" => 1.90,
+        "Br" => 1.85,
+        "Kr" => 2.02,
+        "Rb" => 3.03,
+        "Sr" => 2.49,
+        "Zr" => 2.23,
+        "Mo" => 2.17,
+        "Ru" => 2.13,
+        "Rh" => 2.10,
+        "Pd" => 1.63,
+        "Ag" => 1.72,
+        "Cd" => 1.58,
+        "In" => 1.93,
+        "Sn" => 2.17,
+        "Sb" => 2.06,
+        "Te" => 2.06,
+        "I" => 1.98,
+        "Xe" => 2.16,
+        "Cs" => 3.43,
+        "Ba" => 2.68,
+        "W" => 2.18,
+        "Re" => 2.16,
+        "Os" => 2.16,
+        "Ir" => 2.13,
+        "Pt" => 1.75,
+        "Au" => 1.66,
+        "Hg" => 1.55,
+        "Tl" => 1.96,
+        "Pb" => 2.02,
+        "Bi" => 2.07,
+        "U" => 1.86,
+        _ => 1.90,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Molecular & Shape Descriptors
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct MolecularDescriptors {
+    pub formula: String,
+    pub molecular_mass_amu: f64,
+    pub vdw_area_a2: f64,
+    pub vdw_volume_a3: f64,
+    pub ovality: f64,
+    pub radius_of_gyration_a: f64,
+    pub aspect_ratio: f64,
+    pub span_extents_a: [f64; 3],
+}
+
+fn fibonacci_sphere_points(n: usize) -> Vec<[f64; 3]> {
+    let golden = PI * (3.0 - 5.0_f64.sqrt());
+    let mut pts = Vec::with_capacity(n);
+    let nf = n as f64;
+    for i in 0..n {
+        let y = 1.0 - (2.0 * (i as f64 + 0.5)) / nf;
+        let r = (1.0 - y * y).max(0.0).sqrt();
+        let theta = golden * (i as f64);
+        pts.push([r * theta.cos(), y, r * theta.sin()]);
+    }
+    pts
+}
+
+fn m3_get(m: &[[f64; 3]; 3], r: usize, c: usize) -> f64 {
+    m.get(r).and_then(|row| row.get(c)).copied().unwrap_or(0.0)
+}
+
+fn m3_set(m: &mut [[f64; 3]; 3], r: usize, c: usize, val: f64) {
+    if let Some(slot) = m.get_mut(r).and_then(|row| row.get_mut(c)) {
+        *slot = val;
+    }
+}
+
+/// Eigenvalues of a real symmetric 3×3 matrix (descending) via cyclic Jacobi.
+fn jacobi3_eigenvalues(mut m: [[f64; 3]; 3]) -> [f64; 3] {
+    for _ in 0..32 {
+        let mut p = 0;
+        let mut q = 1;
+        let mut best = m[0][1].abs();
+        if m[0][2].abs() > best {
+            p = 0;
+            q = 2;
+            best = m[0][2].abs();
+        }
+        if m[1][2].abs() > best {
+            p = 1;
+            q = 2;
+            best = m[1][2].abs();
+        }
+        if best < 1e-14 {
+            break;
+        }
+        let app = m3_get(&m, p, p);
+        let aqq = m3_get(&m, q, q);
+        let apq = m3_get(&m, p, q);
+        let tau = (aqq - app) / (2.0 * apq);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+        for k in 0..3 {
+            if k != p && k != q {
+                let mkp = m3_get(&m, k, p);
+                let mkq = m3_get(&m, k, q);
+                let nkp = c * mkp - s * mkq;
+                let nkq = s * mkp + c * mkq;
+                m3_set(&mut m, k, p, nkp);
+                m3_set(&mut m, p, k, nkp);
+                m3_set(&mut m, k, q, nkq);
+                m3_set(&mut m, q, k, nkq);
+            }
+        }
+        m3_set(&mut m, p, p, c * c * app - 2.0 * s * c * apq + s * s * aqq);
+        m3_set(&mut m, q, q, s * s * app + 2.0 * s * c * apq + c * c * aqq);
+        m3_set(&mut m, p, q, 0.0);
+        m3_set(&mut m, q, p, 0.0);
+    }
+    let mut vals = [m[0][0], m[1][1], m[2][2]];
+    vals.sort_by(|a, b| b.total_cmp(a));
+    vals
+}
+
+fn hill_formula(atoms: &[Atom3]) -> String {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for a in atoms {
+        *counts.entry(a.element.as_str()).or_insert(0) += 1;
+    }
+    let mut out = String::new();
+    let has_c = counts.contains_key("C");
+    if has_c {
+        if let Some(n) = counts.remove("C") {
+            out.push('C');
+            if n > 1 {
+                out.push_str(&n.to_string());
+            }
+        }
+        if let Some(n) = counts.remove("H") {
+            out.push('H');
+            if n > 1 {
+                out.push_str(&n.to_string());
+            }
+        }
+    }
+    for (el, n) in counts {
+        out.push_str(el);
+        if n > 1 {
+            out.push_str(&n.to_string());
+        }
+    }
+    out
+}
+
+/// Computes van der Waals surface area and volume using exposed Fibonacci-sphere
+/// patches and the Gauss divergence theorem: V = (1/3) ∬ (p · n) dA.
+pub(super) fn compute_molecular_descriptors(structure: &Structure) -> Option<MolecularDescriptors> {
+    if structure.atoms.is_empty() {
+        return None;
+    }
+    let n = structure.atoms.len();
+    let radii: Vec<f64> = structure
+        .atoms
+        .iter()
+        .map(|a| bondi_vdw_radius(&a.element))
+        .collect();
+    let masses: Vec<f64> = structure
+        .atoms
+        .iter()
+        .map(|a| element_mass(&a.element, a.isotope))
+        .collect();
+    let total_mass: f64 = masses.iter().sum();
+
+    let mut com = [0.0; 3];
+    if total_mass > 0.0 {
+        for (a, &m) in structure.atoms.iter().zip(&masses) {
+            com = add3(com, scale3(a.xyz, m));
+        }
+        com = scale3(com, 1.0 / total_mass);
+    }
+
+    // Center coordinates at COM for numerical stability of divergence theorem & Rg.
+    let centered: Vec<[f64; 3]> = structure.atoms.iter().map(|a| sub3(a.xyz, com)).collect();
+
+    // Precompute neighbor lists for overlapping vdW spheres.
+    let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..n {
+        let Some(&ci) = centered.get(i) else {
+            continue;
+        };
+        let ri = radii.get(i).copied().unwrap_or(1.7);
+        for j in (i + 1)..n {
+            let Some(&cj) = centered.get(j) else {
+                continue;
+            };
+            let rj = radii.get(j).copied().unwrap_or(1.7);
+            let sum_r = ri + rj;
+            let d = sub3(ci, cj);
+            if dot3(d, d) < sum_r * sum_r {
+                if let Some(list) = neighbors.get_mut(i) {
+                    list.push(j);
+                }
+                if let Some(list) = neighbors.get_mut(j) {
+                    list.push(i);
+                }
+            }
+        }
+    }
+
+    // Use 192 sample directions per atom for fast, <1% error surface/volume quadrature.
+    let samples = if n > 200 { 96 } else { 192 };
+    let unit_pts = fibonacci_sphere_points(samples);
+    let mut area = 0.0_f64;
+    let mut volume = 0.0_f64;
+    for i in 0..n {
+        let Some(&ci) = centered.get(i) else {
+            continue;
+        };
+        let ri = radii.get(i).copied().unwrap_or(1.7);
+        let patch_area = 4.0 * PI * ri * ri / (samples as f64);
+        let nb = neighbors.get(i).map(Vec::as_slice).unwrap_or(&[]);
+        for &u in &unit_pts {
+            let p = add3(ci, scale3(u, ri));
+            let buried = nb.iter().any(|&j| {
+                let Some(&cj) = centered.get(j) else {
+                    return false;
+                };
+                let rj = radii.get(j).copied().unwrap_or(1.7);
+                let d = sub3(p, cj);
+                dot3(d, d) < rj * rj
+            });
+            if !buried {
+                area += patch_area;
+                volume += (dot3(p, u) / 3.0) * patch_area;
+            }
+        }
+    }
+    let volume = volume.max(1e-6);
+    let equiv_sphere_area = 4.0 * PI * (3.0 * volume / (4.0 * PI)).cbrt().powi(2);
+    let ovality = if equiv_sphere_area > 1e-9 {
+        (area / equiv_sphere_area).max(1.0)
+    } else {
+        1.0
+    };
+
+    // Mass-weighted radius of gyration.
+    let rg_sq = if total_mass > 0.0 {
+        centered
+            .iter()
+            .zip(&masses)
+            .map(|(&p, &m)| m * dot3(p, p))
+            .sum::<f64>()
+            / total_mass
+    } else {
+        0.0
+    };
+    let radius_of_gyration_a = rg_sq.max(0.0).sqrt();
+
+    // Gyration tensor eigenvalues for principal extents & aspect ratio.
+    let mut gyration = [[0.0_f64; 3]; 3];
+    for (&p, &r) in centered.iter().zip(&radii) {
+        // Add small isotropic vdW variance r^2/5 so a single atom or linear molecule stays well-conditioned.
+        let iso = r * r / 5.0;
+        gyration[0][0] += p[0] * p[0] + iso;
+        gyration[0][1] += p[0] * p[1];
+        gyration[0][2] += p[0] * p[2];
+        gyration[1][0] += p[1] * p[0];
+        gyration[1][1] += p[1] * p[1] + iso;
+        gyration[1][2] += p[1] * p[2];
+        gyration[2][0] += p[2] * p[0];
+        gyration[2][1] += p[2] * p[1];
+        gyration[2][2] += p[2] * p[2] + iso;
+    }
+    let inv_n = 1.0 / (n as f64);
+    for row in &mut gyration {
+        for v in row {
+            *v *= inv_n;
+        }
+    }
+    let eig = jacobi3_eigenvalues(gyration);
+    let span_extents_a = [
+        2.0 * (5.0 * eig[0].max(0.0)).sqrt(),
+        2.0 * (5.0 * eig[1].max(0.0)).sqrt(),
+        2.0 * (5.0 * eig[2].max(0.0)).sqrt(),
+    ];
+    let aspect_ratio = if span_extents_a[2] > 1e-6 {
+        (span_extents_a[0] / span_extents_a[2]).max(1.0)
+    } else {
+        1.0
+    };
+
+    Some(MolecularDescriptors {
+        formula: hill_formula(&structure.atoms),
+        molecular_mass_amu: total_mass,
+        vdw_area_a2: area,
+        vdw_volume_a3: volume,
+        ovality,
+        radius_of_gyration_a,
+        aspect_ratio,
+        span_extents_a,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Verloop Sterimol Parameters (L, B1, B5)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct SterimolResult {
+    pub base_atom: usize,
+    pub anchor_atom: usize,
+    pub base_label: String,
+    pub anchor_label: String,
+    pub substituent_count: usize,
+    pub cyclic_fallback: bool,
+    /// Length along the base → anchor bond axis (Å).
+    pub l_ang: f64,
+    /// Minimum perpendicular width (Å).
+    pub b1_ang: f64,
+    /// Maximum perpendicular width (Å).
+    pub b5_ang: f64,
+    /// 3D world-space endpoints for optional viewport guide overlay.
+    pub origin_xyz: [f64; 3],
+    pub l_tip_xyz: [f64; 3],
+    pub b1_base_xyz: [f64; 3],
+    pub b1_tip_xyz: [f64; 3],
+    pub b5_base_xyz: [f64; 3],
+    pub b5_tip_xyz: [f64; 3],
+}
+
+fn orthonormal_basis(axis: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    let ref_v = if axis[0].abs() < 0.85 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let e1 = norm3(cross3(axis, ref_v));
+    let e2 = norm3(cross3(axis, e1));
+    (e1, e2)
+}
+
+fn substituent_atoms(
+    structure: &Structure,
+    base_atom: usize,
+    anchor_atom: usize,
+) -> (Vec<usize>, bool) {
+    let n = structure.atoms.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for b in &structure.bonds {
+        let is_cut =
+            (b.a == base_atom && b.b == anchor_atom) || (b.a == anchor_atom && b.b == base_atom);
+        if is_cut {
+            continue;
+        }
+        if let Some(list) = adj.get_mut(b.a) {
+            list.push(b.b);
+        }
+        if let Some(list) = adj.get_mut(b.b) {
+            list.push(b.a);
+        }
+    }
+    let mut visited = vec![false; n];
+    let mut queue = VecDeque::new();
+    if let Some(slot) = visited.get_mut(anchor_atom) {
+        *slot = true;
+    }
+    queue.push_back(anchor_atom);
+    let mut reached_base = false;
+    while let Some(u) = queue.pop_front() {
+        if let Some(neighbors) = adj.get(u) {
+            for &v in neighbors {
+                if v == base_atom {
+                    reached_base = true;
+                    continue;
+                }
+                if let Some(seen) = visited.get_mut(v)
+                    && !*seen
+                {
+                    *seen = true;
+                    queue.push_back(v);
+                }
+            }
+        }
+    }
+    let members: Vec<usize> = visited
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| (v && i != base_atom).then_some(i))
+        .collect();
+    if members.is_empty() {
+        (vec![anchor_atom], reached_base)
+    } else {
+        (members, reached_base)
+    }
+}
+
+pub(super) fn compute_sterimol(
+    structure: &Structure,
+    base_atom: usize,
+    anchor_atom: usize,
+) -> Option<SterimolResult> {
+    if base_atom == anchor_atom {
+        return None;
+    }
+    let base = structure.atoms.get(base_atom)?;
+    let anchor = structure.atoms.get(anchor_atom)?;
+    let raw_axis = sub3(anchor.xyz, base.xyz);
+    let bond_len = len3(raw_axis);
+    if bond_len < 1e-6 {
+        return None;
+    }
+    let axis = scale3(raw_axis, 1.0 / bond_len);
+    let (e1, e2) = orthonormal_basis(axis);
+    let (sub_indices, cyclic_fallback) = substituent_atoms(structure, base_atom, anchor_atom);
+
+    let mut l_max = 0.0_f64;
+    let mut b5_max = 0.0_f64;
+    let mut b5_proj_z = bond_len;
+    let mut b5_dir = e1;
+
+    struct ProjAtom {
+        z: f64,
+        x: f64,
+        y: f64,
+        r: f64,
+    }
+    let mut projected = Vec::with_capacity(sub_indices.len());
+    for &idx in &sub_indices {
+        let Some(atom) = structure.atoms.get(idx) else {
+            continue;
+        };
+        let rel = sub3(atom.xyz, base.xyz);
+        let z = dot3(rel, axis);
+        let x = dot3(rel, e1);
+        let y = dot3(rel, e2);
+        let r = bondi_vdw_radius(&atom.element);
+        let l_val = z + r;
+        if l_val > l_max {
+            l_max = l_val;
+        }
+        let radial = (x * x + y * y).sqrt();
+        let b5_val = radial + r;
+        if b5_val > b5_max {
+            b5_max = b5_val;
+            b5_proj_z = z;
+            b5_dir = if radial > 1e-6 {
+                add3(scale3(e1, x / radial), scale3(e2, y / radial))
+            } else {
+                e1
+            };
+        }
+        projected.push(ProjAtom { z, x, y, r });
+    }
+    if projected.is_empty() {
+        return None;
+    }
+
+    // B1: minimum over all azimuthal directions theta in [0, 2*pi) of the max projection (x cos + y sin + r).
+    let mut b1_min = f64::INFINITY;
+    let mut b1_dir = e2;
+    let mut b1_proj_z = bond_len;
+    const ANGLES: usize = 360;
+    for k in 0..ANGLES {
+        let theta = 2.0 * PI * (k as f64) / (ANGLES as f64);
+        let ct = theta.cos();
+        let st = theta.sin();
+        let mut dir_max = 0.0_f64;
+        let mut dir_z = bond_len;
+        for a in &projected {
+            let extent = a.x * ct + a.y * st + a.r;
+            if extent > dir_max {
+                dir_max = extent;
+                dir_z = a.z;
+            }
+        }
+        if dir_max < b1_min {
+            b1_min = dir_max;
+            b1_dir = add3(scale3(e1, ct), scale3(e2, st));
+            b1_proj_z = dir_z;
+        }
+    }
+    if !b1_min.is_finite() {
+        b1_min = b5_max;
+    }
+
+    let origin_xyz = base.xyz;
+    let l_tip_xyz = add3(origin_xyz, scale3(axis, l_max));
+    let b1_base_xyz = add3(origin_xyz, scale3(axis, b1_proj_z));
+    let b1_tip_xyz = add3(b1_base_xyz, scale3(b1_dir, b1_min));
+    let b5_base_xyz = add3(origin_xyz, scale3(axis, b5_proj_z));
+    let b5_tip_xyz = add3(b5_base_xyz, scale3(b5_dir, b5_max));
+
+    Some(SterimolResult {
+        base_atom,
+        anchor_atom,
+        base_label: format!("{}{}", base.display_symbol(), base_atom + 1),
+        anchor_label: format!("{}{}", anchor.display_symbol(), anchor_atom + 1),
+        substituent_count: sub_indices.len(),
+        cyclic_fallback,
+        l_ang: l_max,
+        b1_ang: b1_min,
+        b5_ang: b5_max,
+        origin_xyz,
+        l_tip_xyz,
+        b1_base_xyz,
+        b1_tip_xyz,
+        b5_base_xyz,
+        b5_tip_xyz,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Cavallo Buried Volume (%V_bur)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct BuriedVolumeResult {
+    pub center_atom: usize,
+    pub center_label: String,
+    pub sphere_radius_a: f64,
+    pub vdw_scale: f64,
+    pub include_hydrogens: bool,
+    pub percent_buried: f64,
+    pub percent_free: f64,
+    /// Quadrant %V_bur breakdown: [NW, NE, SW, SE].
+    pub quadrants: [f64; 4],
+}
+
+pub(super) fn default_buried_center(structure: &Structure, selection: &[usize]) -> Option<usize> {
+    if let Some(&first_sel) = selection.first()
+        && first_sel < structure.atoms.len()
+    {
+        return Some(first_sel);
+    }
+    structure
+        .atoms
+        .iter()
+        .position(|a| is_metal_element(&a.element))
+        .or_else(|| (!structure.atoms.is_empty()).then_some(0))
+}
+
+pub(super) fn compute_buried_volume(
+    structure: &Structure,
+    center_atom: usize,
+    sphere_radius_a: f64,
+    vdw_scale: f64,
+    include_hydrogens: bool,
+) -> Option<BuriedVolumeResult> {
+    let center = structure.atoms.get(center_atom)?;
+    if !(1.0..=10.0).contains(&sphere_radius_a) || !vdw_scale.is_finite() || vdw_scale <= 0.0 {
+        return None;
+    }
+    let c_xyz = center.xyz;
+    let r2 = sphere_radius_a * sphere_radius_a;
+
+    // Collect ligand atoms whose scaled vdW sphere can intersect the coordination sphere.
+    let mut lig_atoms: Vec<([f64; 3], f64)> = Vec::new();
+    let mut avg_dir = [0.0; 3];
+    for (i, atom) in structure.atoms.iter().enumerate() {
+        if i == center_atom {
+            continue;
+        }
+        if !include_hydrogens && atom.element == "H" {
+            continue;
+        }
+        let rel = sub3(atom.xyz, c_xyz);
+        let rad = bondi_vdw_radius(&atom.element) * vdw_scale;
+        let d = len3(rel);
+        if d < sphere_radius_a + rad {
+            lig_atoms.push((rel, rad * rad));
+            if d > 1e-6 {
+                avg_dir = add3(avg_dir, scale3(rel, 1.0 / d));
+            }
+        }
+    }
+
+    // Build a stable frame with z facing away from the average ligand hemisphere.
+    let z_axis = if len3(avg_dir) > 1e-6 {
+        scale3(norm3(avg_dir), -1.0)
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let (x_axis, y_axis) = orthonormal_basis(z_axis);
+
+    // Deterministic cubic voxel grid inside the sphere (spacing ~0.22 Å → ~17k points at R=3.5 Å).
+    let spacing = (sphere_radius_a / 16.0).clamp(0.15, 0.30);
+    let half_steps = (sphere_radius_a / spacing).ceil() as i32;
+    let mut total = 0_u64;
+    let mut buried = 0_u64;
+    let mut q_total = [0_u64; 4];
+    let mut q_buried = [0_u64; 4];
+
+    for ix in -half_steps..=half_steps {
+        let gx = (ix as f64) * spacing;
+        let gx2 = gx * gx;
+        if gx2 > r2 {
+            continue;
+        }
+        for iy in -half_steps..=half_steps {
+            let gy = (iy as f64) * spacing;
+            let gxy2 = gx2 + gy * gy;
+            if gxy2 > r2 {
+                continue;
+            }
+            for iz in -half_steps..=half_steps {
+                let gz = (iz as f64) * spacing;
+                if gxy2 + gz * gz > r2 {
+                    continue;
+                }
+                let p = [gx, gy, gz];
+                total += 1;
+                let px = dot3(p, x_axis);
+                let py = dot3(p, y_axis);
+                // Quadrant index: 0=NW (x<0, y>=0), 1=NE (x>=0, y>=0), 2=SW (x<0, y<0), 3=SE (x>=0, y<0)
+                let q = match (px >= 0.0, py >= 0.0) {
+                    (false, true) => 0,
+                    (true, true) => 1,
+                    (false, false) => 2,
+                    (true, false) => 3,
+                };
+                if let Some(slot) = q_total.get_mut(q) {
+                    *slot += 1;
+                }
+                let is_buried = lig_atoms.iter().any(|&(a_rel, rad2)| {
+                    let d = sub3(p, a_rel);
+                    dot3(d, d) <= rad2
+                });
+                if is_buried {
+                    buried += 1;
+                    if let Some(slot) = q_buried.get_mut(q) {
+                        *slot += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    if total == 0 {
+        return None;
+    }
+    let percent_buried = 100.0 * (buried as f64) / (total as f64);
+    let mut quadrants = [0.0; 4];
+    for q in 0..4 {
+        let qt = q_total.get(q).copied().unwrap_or(0);
+        let qb = q_buried.get(q).copied().unwrap_or(0);
+        if let Some(slot) = quadrants.get_mut(q) {
+            *slot = if qt > 0 {
+                100.0 * (qb as f64) / (qt as f64)
+            } else {
+                0.0
+            };
+        }
+    }
+
+    Some(BuriedVolumeResult {
+        center_atom,
+        center_label: format!("{}{}", center.display_symbol(), center_atom + 1),
+        sphere_radius_a,
+        vdw_scale,
+        include_hydrogens,
+        percent_buried,
+        percent_free: (100.0 - percent_buried).max(0.0),
+        quadrants,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Structure Overlay & Kabsch Alignment
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub(super) struct ReferenceOverlay {
+    pub label: String,
+    pub structure: Structure,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct OverlayAlignment {
+    pub matched_atoms: usize,
+    pub fit_atoms: usize,
+    pub all_rmsd_ang: f64,
+    pub heavy_rmsd_ang: Option<f64>,
+    pub max_dev_ang: f64,
+    pub max_dev_atom: Option<(usize, String)>,
+    /// Reference coordinates rigidly transformed into the current structure's frame for ghost display.
+    pub reference_in_current_frame: Vec<[f64; 3]>,
+    /// Current structure coordinates rigidly transformed onto the reference frame (for "Apply aligned pose").
+    pub current_in_reference_frame: Vec<[f64; 3]>,
+    /// Reference bonds for wireframe overlay rendering.
+    pub reference_bonds: Vec<Bond3>,
+    /// Reference elements for ghost display.
+    pub reference_elements: Vec<String>,
+}
+
+fn mat3_mul_vec(r: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2],
+        r[1][0] * v[0] + r[1][1] * v[1] + r[1][2] * v[2],
+        r[2][0] * v[0] + r[2][1] * v[1] + r[2][2] * v[2],
+    ]
+}
+
+fn mat3_transpose(r: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    [
+        [r[0][0], r[1][0], r[2][0]],
+        [r[0][1], r[1][1], r[2][1]],
+        [r[0][2], r[1][2], r[2][2]],
+    ]
+}
+
+pub(super) fn compute_overlay_alignment(
+    current: &Structure,
+    reference: &Structure,
+    heavy_only: bool,
+) -> Result<OverlayAlignment, String> {
+    if current.atoms.is_empty() || reference.atoms.is_empty() {
+        return Err("Both structures need at least one atom to align.".into());
+    }
+    if current.atoms.len() != reference.atoms.len() {
+        return Err(format!(
+            "Atom count mismatch: current has {}, reference has {}.",
+            current.atoms.len(),
+            reference.atoms.len()
+        ));
+    }
+    let n = current.atoms.len();
+    let fit_indices: Vec<usize> = if heavy_only {
+        let heavy: Vec<usize> = current
+            .atoms
+            .iter()
+            .zip(&reference.atoms)
+            .enumerate()
+            .filter_map(|(i, (a, b))| (a.element != "H" && b.element != "H").then_some(i))
+            .collect();
+        if heavy.is_empty() {
+            (0..n).collect()
+        } else {
+            heavy
+        }
+    } else {
+        (0..n).collect()
+    };
+
+    let mobile_fit: Vec<[f64; 3]> = fit_indices
+        .iter()
+        .filter_map(|&i| current.atoms.get(i).map(|a| a.xyz))
+        .collect();
+    let ref_fit: Vec<[f64; 3]> = fit_indices
+        .iter()
+        .filter_map(|&i| reference.atoms.get(i).map(|a| a.xyz))
+        .collect();
+
+    let fit = reshiki::materials3d::kabsch_align(&mobile_fit, &ref_fit)
+        .ok_or_else(|| "Could not align structures (check finite coordinates).".to_owned())?;
+
+    // Transform all current atoms into reference frame: x' = R * x + t.
+    let current_in_reference_frame: Vec<[f64; 3]> = current
+        .atoms
+        .iter()
+        .map(|a| add3(mat3_mul_vec(fit.rotation, a.xyz), fit.translation))
+        .collect();
+
+    // Inverse transform maps reference into current frame: y' = R^T * (y - t).
+    let rt = mat3_transpose(fit.rotation);
+    let reference_in_current_frame: Vec<[f64; 3]> = reference
+        .atoms
+        .iter()
+        .map(|a| mat3_mul_vec(rt, sub3(a.xyz, fit.translation)))
+        .collect();
+
+    let mut all_sq = 0.0_f64;
+    let mut heavy_sq = 0.0_f64;
+    let mut heavy_count = 0_usize;
+    let mut max_dev = 0.0_f64;
+    let mut max_dev_atom = None;
+
+    for (i, (cur_a, &ref_mapped)) in current
+        .atoms
+        .iter()
+        .zip(&reference_in_current_frame)
+        .enumerate()
+    {
+        let d = len3(sub3(cur_a.xyz, ref_mapped));
+        all_sq += d * d;
+        if cur_a.element != "H" {
+            heavy_sq += d * d;
+            heavy_count += 1;
+        }
+        if d >= max_dev {
+            max_dev = d;
+            max_dev_atom = Some((i, format!("{}{}", cur_a.display_symbol(), i + 1)));
+        }
+    }
+
+    let all_rmsd_ang = (all_sq / (n as f64)).sqrt();
+    let heavy_rmsd_ang = (heavy_count > 0).then(|| (heavy_sq / (heavy_count as f64)).sqrt());
+
+    Ok(OverlayAlignment {
+        matched_atoms: n,
+        fit_atoms: fit_indices.len(),
+        all_rmsd_ang,
+        heavy_rmsd_ang,
+        max_dev_ang: max_dev,
+        max_dev_atom,
+        reference_in_current_frame,
+        current_in_reference_frame,
+        reference_bonds: reference.bonds.clone(),
+        reference_elements: reference.atoms.iter().map(|a| a.element.clone()).collect(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Trajectory / MD Analysis (Geometry vs Frame, RDF/CN, MSD/Diffusion, H-Bonds)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrajectoryPlotMode {
+    #[default]
+    Geometry,
+    Rdf,
+    Msd,
+    HBonds,
+}
+
+impl TrajectoryPlotMode {
+    pub(super) const ALL: [Self; 4] = [Self::Geometry, Self::Rdf, Self::Msd, Self::HBonds];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Geometry => "Geometry",
+            Self::Rdf => "RDF",
+            Self::Msd => "MSD",
+            Self::HBonds => "H-Bonds",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct GeometrySeries {
+    pub title: String,
+    pub unit: &'static str,
+    pub values: Vec<f64>,
+    pub min: f64,
+    pub max: f64,
+    pub mean: f64,
+    pub std_dev: f64,
+}
+
+fn dihedral_deg(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
+    let b1 = sub3(b, a);
+    let b2 = sub3(c, b);
+    let b3 = sub3(d, c);
+    let n1 = cross3(b1, b2);
+    let n2 = cross3(b2, b3);
+    let m1 = cross3(n1, norm3(b2));
+    let x = dot3(n1, n2);
+    let y = dot3(m1, n2);
+    y.atan2(x).to_degrees()
+}
+
+pub(super) fn compute_geometry_series(
+    structure: &Structure,
+    frames: &[TrajectoryFrame],
+    selection: &[usize],
+) -> Option<GeometrySeries> {
+    if frames.is_empty() || !(2..=4).contains(&selection.len()) {
+        return None;
+    }
+    let label_at = |idx: usize| -> String {
+        structure.atoms.get(idx).map_or_else(
+            || format!("#{}", idx + 1),
+            |a| format!("{}{}", a.display_symbol(), idx + 1),
+        )
+    };
+    let (title, unit) = match *selection {
+        [a, b] => (format!("d({}–{})", label_at(a), label_at(b)), "Å"),
+        [a, b, c] => (
+            format!("∠({}–{}–{})", label_at(a), label_at(b), label_at(c)),
+            "°",
+        ),
+        [a, b, c, d] => (
+            format!(
+                "φ({}–{}–{}–{})",
+                label_at(a),
+                label_at(b),
+                label_at(c),
+                label_at(d)
+            ),
+            "°",
+        ),
+        _ => return None,
+    };
+
+    let mut values = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let val = match *selection {
+            [a, b] => {
+                let pa = *frame.coords.get(a)?;
+                let pb = *frame.coords.get(b)?;
+                let cell = frame.cell.or(structure.cell).map(|c| c.vectors);
+                let mic = reshiki::materials3d::minimum_image_search(cell);
+                len3(mic(sub3(pb, pa)))
+            }
+            [a, b, c] => {
+                let pa = *frame.coords.get(a)?;
+                let pb = *frame.coords.get(b)?;
+                let pc = *frame.coords.get(c)?;
+                let v1 = norm3(sub3(pa, pb));
+                let v2 = norm3(sub3(pc, pb));
+                dot3(v1, v2).clamp(-1.0, 1.0).acos().to_degrees()
+            }
+            [a, b, c, d] => {
+                let pa = *frame.coords.get(a)?;
+                let pb = *frame.coords.get(b)?;
+                let pc = *frame.coords.get(c)?;
+                let pd = *frame.coords.get(d)?;
+                dihedral_deg(pa, pb, pc, pd)
+            }
+            _ => return None,
+        };
+        values.push(val);
+    }
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mean = values.iter().sum::<f64>() / (values.len() as f64);
+    let var = values.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (values.len() as f64);
+    Some(GeometrySeries {
+        title,
+        unit,
+        values,
+        min,
+        max,
+        mean,
+        std_dev: var.sqrt(),
+    })
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RdfSeries {
+    pub pair_label: String,
+    pub r_ang: Vec<f64>,
+    pub g_r: Vec<f64>,
+    pub coord_num: Vec<f64>,
+    pub first_peak_r: Option<f64>,
+    pub coord_at_3a: f64,
+}
+
+pub(super) fn rdf_pair_options(structure: &Structure) -> Vec<String> {
+    let mut elements: BTreeSet<&str> = BTreeSet::new();
+    for a in &structure.atoms {
+        elements.insert(a.element.as_str());
+    }
+    let els: Vec<&str> = elements.into_iter().collect();
+    let mut opts = vec!["All–All".to_owned()];
+    for (i, &a) in els.iter().enumerate() {
+        for &b in els.iter().skip(i) {
+            opts.push(format!("{a}–{b}"));
+        }
+    }
+    opts
+}
+
+pub(super) fn parse_rdf_pair(label: &str) -> (Option<&str>, Option<&str>) {
+    if label == "All–All" {
+        return (None, None);
+    }
+    let mut parts = label.split('–');
+    let a = parts.next();
+    let b = parts.next();
+    match (a, b) {
+        (Some(ea), Some(eb)) => (Some(ea), Some(eb)),
+        _ => (None, None),
+    }
+}
+
+pub(super) fn compute_rdf(
+    structure: &Structure,
+    frames: &[TrajectoryFrame],
+    pair_label: &str,
+    r_max: f64,
+    bins: usize,
+) -> Option<RdfSeries> {
+    if structure.atoms.is_empty() || bins == 0 || r_max <= 0.1 {
+        return None;
+    }
+    let (el_a, el_b) = parse_rdf_pair(pair_label);
+    let idx_a: Vec<usize> = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| (el_a.is_none_or(|e| a.element == e)).then_some(i))
+        .collect();
+    let idx_b: Vec<usize> = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| (el_b.is_none_or(|e| a.element == e)).then_some(i))
+        .collect();
+    if idx_a.is_empty() || idx_b.is_empty() {
+        return None;
+    }
+
+    // Fall back to the static structure if no trajectory frames are loaded yet.
+    let single_fallback: Vec<TrajectoryFrame> = if frames.is_empty() {
+        vec![TrajectoryFrame {
+            coords: structure.atoms.iter().map(|a| a.xyz).collect(),
+            cell: structure.cell,
+            ..TrajectoryFrame::default()
+        }]
+    } else {
+        Vec::new()
+    };
+    let active_frames: &[TrajectoryFrame] = if frames.is_empty() {
+        &single_fallback
+    } else {
+        frames
+    };
+
+    let dr = r_max / (bins as f64);
+    let mut hist = vec![0.0_f64; bins];
+    let mut vol_sum = 0.0_f64;
+
+    for frame in active_frames {
+        let cell = frame.cell.or(structure.cell);
+        let mic = reshiki::materials3d::minimum_image_search(cell.map(|c| c.vectors));
+        let vol = cell.map(|c| c.volume()).unwrap_or_else(|| {
+            // Effective bounding-sphere volume for isolated clusters.
+            let n = frame.coords.len().max(1) as f64;
+            let mut center = [0.0; 3];
+            for &p in &frame.coords {
+                center = add3(center, p);
+            }
+            center = scale3(center, 1.0 / n);
+            let max_r = frame
+                .coords
+                .iter()
+                .map(|&p| len3(sub3(p, center)))
+                .fold(1.5_f64, f64::max)
+                + 1.7;
+            (4.0 / 3.0) * PI * max_r.powi(3)
+        });
+        vol_sum += vol.max(1.0);
+
+        for &i in &idx_a {
+            let Some(&pi) = frame.coords.get(i) else {
+                continue;
+            };
+            for &j in &idx_b {
+                if i == j {
+                    continue;
+                }
+                let Some(&pj) = frame.coords.get(j) else {
+                    continue;
+                };
+                let d = len3(mic(sub3(pj, pi)));
+                if d > 1e-6 && d < r_max {
+                    let bin = ((d / dr) as usize).min(bins - 1);
+                    if let Some(slot) = hist.get_mut(bin) {
+                        *slot += 1.0;
+                    }
+                }
+            }
+        }
+    }
+
+    let n_frames = active_frames.len() as f64;
+    let avg_vol = (vol_sum / n_frames).max(1.0);
+    let n_a = idx_a.len() as f64;
+    let n_b = idx_b.len() as f64;
+    let rho_b = n_b / avg_vol;
+
+    let mut r_ang = Vec::with_capacity(bins);
+    let mut g_r = Vec::with_capacity(bins);
+    let mut coord_num = Vec::with_capacity(bins);
+    let mut running_cn = 0.0_f64;
+    let mut first_peak_r = None;
+    let mut best_peak = 0.0_f64;
+    let mut coord_at_3a = 0.0_f64;
+
+    for (b, &count) in hist.iter().enumerate() {
+        let r0 = (b as f64) * dr;
+        let r1 = r0 + dr;
+        let rm = 0.5 * (r0 + r1);
+        let shell_vol = (4.0 / 3.0) * PI * (r1.powi(3) - r0.powi(3));
+        let avg_pairs_per_a = count / (n_frames * n_a);
+        running_cn += avg_pairs_per_a;
+        let g = if shell_vol > 1e-12 && rho_b > 1e-12 {
+            avg_pairs_per_a / (shell_vol * rho_b)
+        } else {
+            0.0
+        };
+        if g > best_peak && rm > 0.6 {
+            best_peak = g;
+            first_peak_r = Some(rm);
+        }
+        if rm <= 3.0 {
+            coord_at_3a = running_cn;
+        }
+        r_ang.push(rm);
+        g_r.push(g);
+        coord_num.push(running_cn);
+    }
+
+    Some(RdfSeries {
+        pair_label: pair_label.to_owned(),
+        r_ang,
+        g_r,
+        coord_num,
+        first_peak_r,
+        coord_at_3a,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct MsdSeries {
+    pub x_values: Vec<f64>,
+    pub x_unit: &'static str,
+    pub msd_a2: Vec<f64>,
+    /// Einstein self-diffusion coefficient D (10^-5 cm^2/s when time_fs is available).
+    pub diffusion_1e5_cm2_s: Option<f64>,
+    pub max_msd_a2: f64,
+}
+
+pub(super) fn compute_msd(
+    structure: &Structure,
+    frames: &[TrajectoryFrame],
+    element_filter: Option<&str>,
+) -> Option<MsdSeries> {
+    if frames.len() < 2 || structure.atoms.is_empty() {
+        return None;
+    }
+    let indices: Vec<usize> = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| element_filter.is_none_or(|e| a.element == e).then_some(i))
+        .collect();
+    if indices.is_empty() {
+        return None;
+    }
+
+    let first = frames.first()?;
+    if first.coords.len() < structure.atoms.len() {
+        return None;
+    }
+
+    // Unwrap trajectories continuously across periodic boundaries.
+    let mut unwrapped: Vec<Vec<[f64; 3]>> = Vec::with_capacity(frames.len());
+    let mut prev: Vec<[f64; 3]> = indices
+        .iter()
+        .filter_map(|&i| first.coords.get(i).copied())
+        .collect();
+    if prev.len() != indices.len() {
+        return None;
+    }
+    unwrapped.push(prev.clone());
+
+    for frame in frames.iter().skip(1) {
+        let cell = frame.cell.or(structure.cell).map(|c| c.vectors);
+        let mic = reshiki::materials3d::minimum_image_search(cell);
+        let mut cur = Vec::with_capacity(indices.len());
+        for (slot, &idx) in indices.iter().enumerate() {
+            let p_raw = *frame.coords.get(idx)?;
+            let p_prev = *prev.get(slot)?;
+            let step = mic(sub3(p_raw, p_prev));
+            cur.push(add3(p_prev, step));
+        }
+        prev = cur.clone();
+        unwrapped.push(cur);
+    }
+
+    // Remove COM drift of the tracked group so MSD reflects internal/diffusive motion.
+    let com = |pts: &[[f64; 3]]| -> [f64; 3] {
+        let mut s = [0.0; 3];
+        for &p in pts {
+            s = add3(s, p);
+        }
+        scale3(s, 1.0 / (pts.len().max(1) as f64))
+    };
+    let com0 = com(unwrapped.first()?);
+    let r0 = unwrapped.first()?;
+
+    let has_time = frames.iter().all(|f| f.time_fs.is_some());
+    let t0 = frames.first().and_then(|f| f.time_fs).unwrap_or(0.0);
+    let mut x_values = Vec::with_capacity(frames.len());
+    let mut msd_a2 = Vec::with_capacity(frames.len());
+    for (k, (frame, pts)) in frames.iter().zip(&unwrapped).enumerate() {
+        let drift = sub3(com(pts), com0);
+        let sq_sum: f64 = pts
+            .iter()
+            .zip(r0)
+            .map(|(&p, &p0)| {
+                let d = sub3(sub3(p, p0), drift);
+                dot3(d, d)
+            })
+            .sum();
+        msd_a2.push(sq_sum / (indices.len() as f64));
+        if has_time {
+            x_values.push((frame.time_fs.unwrap_or(0.0) - t0).max(0.0));
+        } else {
+            x_values.push(k as f64);
+        }
+    }
+
+    // Linear fit over the second half of the trajectory for Einstein diffusion D = slope / 6.
+    // 1 Å^2 / fs = 10^-1 cm^2/s = 10^4 * (10^-5 cm^2/s).
+    let diffusion_1e5_cm2_s = if has_time {
+        let start = msd_a2.len() / 3;
+        let xs = x_values.get(start..).unwrap_or(&[]);
+        let ys = msd_a2.get(start..).unwrap_or(&[]);
+        if xs.len() >= 2 {
+            let mx = xs.iter().sum::<f64>() / (xs.len() as f64);
+            let my = ys.iter().sum::<f64>() / (ys.len() as f64);
+            let num: f64 = xs.iter().zip(ys).map(|(&x, &y)| (x - mx) * (y - my)).sum();
+            let den: f64 = xs.iter().map(|&x| (x - mx).powi(2)).sum();
+            if den > 1e-12 {
+                let slope_a2_per_fs = (num / den).max(0.0);
+                Some((slope_a2_per_fs / 6.0) * 1.0e4)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let max_msd_a2 = msd_a2.iter().copied().fold(0.0_f64, f64::max);
+    Some(MsdSeries {
+        x_values,
+        x_unit: if has_time { "fs" } else { "step" },
+        msd_a2,
+        diffusion_1e5_cm2_s,
+        max_msd_a2,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct HBondSeries {
+    pub counts: Vec<usize>,
+    pub mean: f64,
+    pub max: usize,
+    pub active_pairs: Vec<(usize, usize, usize, f64, f64)>,
+}
+
+fn is_hbond_heavy(el: &str) -> bool {
+    matches!(el, "N" | "O" | "F")
+}
+
+pub(super) fn compute_hbonds(
+    structure: &Structure,
+    frames: &[TrajectoryFrame],
+    active_frame: usize,
+    max_da_ang: f64,
+    min_dha_deg: f64,
+) -> Option<HBondSeries> {
+    if structure.atoms.is_empty() {
+        return None;
+    }
+    let single_fallback: Vec<TrajectoryFrame> = if frames.is_empty() {
+        vec![TrajectoryFrame {
+            coords: structure.atoms.iter().map(|a| a.xyz).collect(),
+            cell: structure.cell,
+            ..TrajectoryFrame::default()
+        }]
+    } else {
+        Vec::new()
+    };
+    let active_frames: &[TrajectoryFrame] = if frames.is_empty() {
+        &single_fallback
+    } else {
+        frames
+    };
+
+    let heavy_sites: Vec<usize> = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| is_hbond_heavy(&a.element).then_some(i))
+        .collect();
+    let hydrogens: Vec<usize> = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| (a.element == "H").then_some(i))
+        .collect();
+
+    let cos_min = min_dha_deg.to_radians().cos();
+    let clamped_active = active_frame.min(active_frames.len().saturating_sub(1));
+    let mut counts = Vec::with_capacity(active_frames.len());
+    let mut active_pairs = Vec::new();
+
+    for (fi, frame) in active_frames.iter().enumerate() {
+        let cell = frame.cell.or(structure.cell).map(|c| c.vectors);
+        let mic = reshiki::materials3d::minimum_image_search(cell);
+        let mut frame_pairs = Vec::new();
+        for &h in &hydrogens {
+            let Some(&ph) = frame.coords.get(h) else {
+                continue;
+            };
+            // Find covalent donor D (closest N/O/F within 1.25 Å of H).
+            let mut best_donor = None;
+            let mut best_dh = 1.25_f64;
+            for &d in &heavy_sites {
+                let Some(&pd) = frame.coords.get(d) else {
+                    continue;
+                };
+                let dist = len3(mic(sub3(ph, pd)));
+                if dist > 0.5 && dist <= best_dh {
+                    best_dh = dist;
+                    best_donor = Some(d);
+                }
+            }
+            let Some(donor) = best_donor else {
+                continue;
+            };
+            let Some(&pd) = frame.coords.get(donor) else {
+                continue;
+            };
+            let v_hd = mic(sub3(pd, ph));
+            for &acc in &heavy_sites {
+                if acc == donor {
+                    continue;
+                }
+                let Some(&pa) = frame.coords.get(acc) else {
+                    continue;
+                };
+                let da = len3(mic(sub3(pa, pd)));
+                if da > max_da_ang || da < 1.5 {
+                    continue;
+                }
+                let v_ha = mic(sub3(pa, ph));
+                let ha = len3(v_ha);
+                if ha < 1.0 || ha > max_da_ang {
+                    continue;
+                }
+                // Angle D–H···A: vectors from H to D and H to A.
+                let cos_ang = dot3(norm3(v_hd), norm3(v_ha)).clamp(-1.0, 1.0);
+                // Angle >= min_dha_deg means cos(angle) <= cos(min_dha_deg) for obtuse angles.
+                if cos_ang <= cos_min {
+                    let ang_deg = cos_ang.acos().to_degrees();
+                    frame_pairs.push((donor, h, acc, da, ang_deg));
+                }
+            }
+        }
+        counts.push(frame_pairs.len());
+        if fi == clamped_active {
+            active_pairs = frame_pairs;
+        }
+    }
+
+    let max = counts.iter().copied().max().unwrap_or(0);
+    let mean = counts.iter().map(|&c| c as f64).sum::<f64>() / (counts.len().max(1) as f64);
+    Some(HBondSeries {
+        counts,
+        mean,
+        max,
+        active_pairs,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Animated GIF & PNG Sequence Export for Trajectories / Vibrational Modes
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub(super) struct AnimationExportSpec {
+    pub base_structure: Structure,
+    pub frame_coords: Vec<Vec<[f64; 3]>>,
+    pub frame_cells: Vec<Option<Lattice>>,
+    pub camera: Camera3d,
+    pub render_style: RenderStyle,
+    pub look: Look,
+    pub show_bond_orders: bool,
+    pub show_hydrogens: bool,
+    pub show_cell: bool,
+    pub repeat: [u8; 3],
+    pub copy_opacity: f32,
+    pub canvas_theme: CanvasTheme,
+    pub color_theme: ColorTheme,
+    pub side_px: u16,
+    pub delay_cs: u16,
+}
+
+impl AnimationExportSpec {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_studio(
+        structure: &Structure,
+        compute_result: Option<&ComputeResult>,
+        active_mode: Option<usize>,
+        camera: Camera3d,
+        render_style: RenderStyle,
+        look: Look,
+        show_bond_orders: bool,
+        show_hydrogens: bool,
+        show_cell: bool,
+        repeat: [u8; 3],
+        copy_opacity: f32,
+        canvas_theme: CanvasTheme,
+        color_theme: ColorTheme,
+    ) -> Result<Self, String> {
+        let mut frame_coords = Vec::new();
+        let mut frame_cells = Vec::new();
+
+        if let Some(res) = compute_result
+            && let Some(mode_idx) = active_mode
+            && let Some(mode) = res.modes.get(mode_idx)
+        {
+            // Render 16 smooth sinusoidal frames of the active vibrational mode.
+            let base_coords: Vec<[f64; 3]> = res
+                .current_frame()
+                .map(|f| f.coords.clone())
+                .unwrap_or_else(|| structure.atoms.iter().map(|a| a.xyz).collect());
+            let cell = res.current_frame().and_then(|f| f.cell).or(structure.cell);
+            let steps = 16_usize;
+            for s in 0..steps {
+                let amp = (2.0 * PI * (s as f64) / (steps as f64)).sin() * 0.45;
+                let displaced = displaced_coords(&base_coords, mode, amp);
+                frame_coords.push(displaced);
+                frame_cells.push(cell);
+            }
+        } else if let Some(res) = compute_result
+            && res.frames.len() >= 2
+        {
+            // Subsample smoothly to at most 60 frames so GIFs stay snappy and compact.
+            let total = res.frames.len();
+            let stride = (total / 60).max(1);
+            for (i, frame) in res.frames.iter().enumerate() {
+                if i % stride == 0 || i + 1 == total {
+                    frame_coords.push(frame.coords.clone());
+                    frame_cells.push(frame.cell.or(structure.cell));
+                }
+            }
+        } else if !structure.atoms.is_empty() {
+            // Turntable 360° spin of the current structure when no trajectory is loaded.
+            let coords: Vec<[f64; 3]> = structure.atoms.iter().map(|a| a.xyz).collect();
+            let steps = 24_usize;
+            for _ in 0..steps {
+                frame_coords.push(coords.clone());
+                frame_cells.push(structure.cell);
+            }
+        } else {
+            return Err("Add atoms or run a trajectory before exporting an animation.".into());
+        }
+
+        Ok(Self {
+            base_structure: structure.clone(),
+            frame_coords,
+            frame_cells,
+            camera,
+            render_style,
+            look,
+            show_bond_orders,
+            show_hydrogens,
+            show_cell,
+            repeat,
+            copy_opacity,
+            canvas_theme,
+            color_theme,
+            side_px: 480,
+            delay_cs: 8,
+        })
+    }
+
+    fn is_turntable(&self) -> bool {
+        if self.frame_coords.len() < 2 {
+            return false;
+        }
+        let first = self.frame_coords.first();
+        self.frame_coords.iter().all(|c| Some(c) == first)
+    }
+}
+
+fn displaced_coords(base: &[[f64; 3]], mode: &VibrationalMode, amp: f64) -> Vec<[f64; 3]> {
+    base.iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let d = mode.displacements.get(i).copied().unwrap_or([0.0; 3]);
+            add3(p, scale3(d, amp))
+        })
+        .collect()
+}
+
+/// Renders one animation frame to straight-alpha RGBA bytes (`side × side × 4`).
+pub(super) fn render_animation_frame_rgba(
+    spec: &AnimationExportSpec,
+    frame_idx: usize,
+) -> Result<Vec<u8>, String> {
+    let mut rotation = spec.camera.rotation;
+    if spec.is_turntable() {
+        let angle = 2.0 * std::f32::consts::PI * (frame_idx as f32)
+            / (spec.frame_coords.len().max(1) as f32);
+        let q_spin = [0.0, (angle * 0.5).sin(), 0.0, (angle * 0.5).cos()];
+        rotation = quat_mul(q_spin, rotation);
+    }
+
+    let coords_override = spec.frame_coords.get(frame_idx).map(Vec::as_slice);
+    let cell_override = spec.frame_cells.get(frame_idx).copied().flatten();
+    let opts = RenderSceneOptions {
+        coords_override,
+        cell_override,
+        rotation,
+        repeat: spec.repeat,
+        copy_opacity: spec.copy_opacity,
+        show_cell: spec.show_cell,
+        show_hydrogens: spec.show_hydrogens,
+        show_bond_orders: spec.show_bond_orders,
+        style: spec.render_style.to_model3d_style(),
+        look: spec.look,
+        labels: models3d::Labels::None,
+        perspective: spec.camera.perspective,
+        canvas_theme: spec.canvas_theme,
+        color_theme: spec.color_theme,
+    };
+    let doc = spec.base_structure.to_reshiki_document(opts);
+    let svg_bytes = reshiki_io::export::drawing(&doc, "svg")?;
+    let svg = String::from_utf8(svg_bytes).map_err(|e| format!("Invalid SVG UTF-8: {e}"))?;
+    let tree = reshiki_io::export::parse_svg(svg)?;
+    let size = u32::from(spec.side_px);
+    let mut pixmap =
+        resvg::tiny_skia::Pixmap::new(size, size).ok_or("Could not allocate animation frame")?;
+    let bg = spec.canvas_theme.background();
+    pixmap.fill(resvg::tiny_skia::Color::from_rgba8(
+        bg[0], bg[1], bg[2], 255,
+    ));
+
+    let tree_size = tree.size();
+    let tw = tree_size.width().max(1.0);
+    let th = tree_size.height().max(1.0);
+    let pad = (size as f32) * 0.08;
+    let avail = (size as f32 - 2.0 * pad).max(1.0);
+    let scale = (avail / tw).min(avail / th);
+    let tx = (size as f32 - tw * scale) * 0.5;
+    let ty = (size as f32 - th * scale) * 0.5;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_translate(tx, ty).pre_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+
+    Ok(reshiki_io::export::straight_alpha(pixmap))
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>, String> {
+    if spec.frame_coords.is_empty() {
+        return Err("No frames available to export.".into());
+    }
+    let side = spec.side_px;
+    let mut out = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut out, side, side, &[])
+            .map_err(|e| format!("GIF init failed: {e}"))?;
+        encoder
+            .set_repeat(gif::Repeat::Infinite)
+            .map_err(|e| format!("GIF repeat failed: {e}"))?;
+        for idx in 0..spec.frame_coords.len() {
+            let mut rgba = render_animation_frame_rgba(spec, idx)?;
+            let mut frame = gif::Frame::from_rgba_speed(side, side, &mut rgba, 15);
+            frame.delay = spec.delay_cs;
+            frame.dispose = gif::DisposalMethod::Background;
+            encoder
+                .write_frame(&frame)
+                .map_err(|e| format!("GIF frame {idx} failed: {e}"))?;
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn write_animation_png_sequence(
+    spec: &AnimationExportSpec,
+    dir: &Path,
+    stem: &str,
+) -> Result<usize, String> {
+    if spec.frame_coords.is_empty() {
+        return Err("No frames available to export.".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create folder: {e}"))?;
+    let side = u32::from(spec.side_px);
+    for idx in 0..spec.frame_coords.len() {
+        let rgba = render_animation_frame_rgba(spec, idx)?;
+        let path = dir.join(format!("{stem}_{:04}.png", idx + 1));
+        let file = std::fs::File::create(&path)
+            .map_err(|e| format!("Could not create {}: {e}", path.display()))?;
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), side, side);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG header failed: {e}"))?;
+        writer
+            .write_image_data(&rgba)
+            .map_err(|e| format!("PNG write failed: {e}"))?;
+    }
+    Ok(spec.frame_coords.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::studio3d::structure::{FragmentKind, Preset};
+
+    #[test]
+    fn molecular_descriptors_match_exact_sphere_and_ethanol() {
+        // Single carbon atom: vdW radius = 1.70 Å
+        let mut s = Structure::empty();
+        s.add_atom("C", [2.5, -1.0, 0.3], None);
+        let d = compute_molecular_descriptors(&s).expect("single atom descriptors");
+        let r = 1.70_f64;
+        let expected_area = 4.0 * PI * r * r;
+        let expected_vol = (4.0 / 3.0) * PI * r.powi(3);
+        assert!((d.vdw_area_a2 - expected_area).abs() < 1e-4);
+        assert!((d.vdw_volume_a3 - expected_vol).abs() < 1e-4);
+        assert!((d.ovality - 1.0).abs() < 1e-4);
+        assert_eq!(d.formula, "C");
+
+        let ethanol = Structure::preset(Preset::Ethanol);
+        let de = compute_molecular_descriptors(&ethanol).expect("ethanol descriptors");
+        assert_eq!(de.formula, "C2H6O");
+        assert!((de.molecular_mass_amu - 46.07).abs() < 0.2);
+        assert!(de.vdw_volume_a3 > 40.0 && de.vdw_volume_a3 < 70.0);
+        assert!(de.vdw_area_a2 > 60.0 && de.vdw_area_a2 < 110.0);
+        assert!(de.ovality >= 1.0 && de.ovality < 1.5);
+        assert!(de.radius_of_gyration_a > 0.8);
+    }
+
+    #[test]
+    fn sterimol_orders_methyl_ethyl_and_tert_butyl_correctly() {
+        let measure = |frag: FragmentKind| -> SterimolResult {
+            let mut s = Structure::empty();
+            let base = s.add_atom("C", [0.0, 0.0, 0.0], None);
+            let anchor = s.atoms.len();
+            let _ = s.attach_fragment_with_site(Some(base), [1.0, 0.0, 0.0], frag, None);
+            compute_sterimol(&s, base, anchor).expect("sterimol")
+        };
+
+        let me = measure(FragmentKind::Methyl);
+        let et = measure(FragmentKind::Ethyl);
+        let tbu = measure(FragmentKind::TertButyl);
+
+        assert!(me.b1_ang <= me.b5_ang + 1e-6);
+        assert!(et.l_ang > me.l_ang + 0.5, "Et should be longer than Me");
+        assert!(
+            tbu.b5_ang > me.b5_ang + 0.6,
+            "tBu B5 ({:.2}) should exceed Me B5 ({:.2})",
+            tbu.b5_ang,
+            me.b5_ang
+        );
+        assert!(
+            tbu.b1_ang > me.b1_ang + 0.4,
+            "tBu B1 ({:.2}) should exceed Me B1 ({:.2})",
+            tbu.b1_ang,
+            me.b1_ang
+        );
+    }
+
+    #[test]
+    fn buried_volume_increases_with_ligand_bulk() {
+        let mut bare = Structure::empty();
+        let ru = bare.add_atom("Ru", [0.0, 0.0, 0.0], None);
+        let vb0 = compute_buried_volume(&bare, ru, 3.5, 1.17, true).expect("bare vbur");
+        assert!(vb0.percent_buried.abs() < 1e-6);
+
+        let mut co_complex = bare.clone();
+        let _ = co_complex.attach_fragment_with_site(
+            Some(ru),
+            [0.0, 0.0, 1.0],
+            FragmentKind::Carbonyl,
+            None,
+        );
+        let vb_co = compute_buried_volume(&co_complex, ru, 3.5, 1.17, true).expect("CO vbur");
+
+        let mut pme3_complex = bare;
+        let _ = pme3_complex.attach_fragment_with_site(
+            Some(ru),
+            [0.0, 0.0, 1.0],
+            FragmentKind::PMe3,
+            None,
+        );
+        let vb_pme3 = compute_buried_volume(&pme3_complex, ru, 3.5, 1.17, true).expect("PMe3 vbur");
+
+        assert!(vb_co.percent_buried > 5.0 && vb_co.percent_buried < 30.0);
+        assert!(
+            vb_pme3.percent_buried > vb_co.percent_buried + 5.0,
+            "PMe3 ({:.1}%) should bury more volume than CO ({:.1}%)",
+            vb_pme3.percent_buried,
+            vb_co.percent_buried
+        );
+        let q_mean = vb_pme3.quadrants.iter().sum::<f64>() / 4.0;
+        assert!((q_mean - vb_pme3.percent_buried).abs() < 1.5);
+    }
+
+    #[test]
+    fn overlay_alignment_handles_rigid_motion_and_local_perturbation() {
+        let base = Structure::preset(Preset::Ethanol);
+        // Apply a 90° rotation about Z plus translation.
+        let mut rotated = base.clone();
+        for a in &mut rotated.atoms {
+            a.xyz = [-a.xyz[1] + 5.0, a.xyz[0] - 2.0, a.xyz[2] + 3.0];
+        }
+        let exact = compute_overlay_alignment(&rotated, &base, true).expect("rigid align");
+        assert!(exact.all_rmsd_ang < 1e-6);
+        assert!(exact.heavy_rmsd_ang.expect("heavy") < 1e-6);
+
+        // Perturb atom 0 by 0.6 Å in Z and confirm RMSD & max_dev pick it up.
+        if let Some(a0) = rotated.atoms.first_mut() {
+            a0.xyz[2] += 0.60;
+        }
+        let shifted = compute_overlay_alignment(&rotated, &base, true).expect("perturbed align");
+        assert!(shifted.all_rmsd_ang > 0.10);
+        assert!(shifted.max_dev_ang > 0.30);
+    }
+
+    #[test]
+    fn trajectory_analysis_computes_geometry_rdf_msd_and_hbonds() {
+        // Two water molecules forming a classic O-H...O hydrogen bond.
+        let mut s = Structure::empty();
+        let o1 = s.add_atom("O", [0.0, 0.0, 0.0], None);
+        let _h1a = s.add_atom("H", [0.96, 0.0, 0.0], Some(o1));
+        let _h1b = s.add_atom("H", [-0.24, 0.93, 0.0], Some(o1));
+        let o2 = s.add_atom("O", [2.80, 0.0, 0.0], None);
+        let _h2a = s.add_atom("H", [3.10, 0.91, 0.0], Some(o2));
+        let _h2b = s.add_atom("H", [3.10, -0.91, 0.0], Some(o2));
+
+        let mut frames = Vec::new();
+        for step in 0..6 {
+            let mut coords: Vec<[f64; 3]> = s.atoms.iter().map(|a| a.xyz).collect();
+            let shift = 0.08 * (step as f64);
+            for p in coords.iter_mut().skip(3) {
+                p[0] += shift;
+            }
+            frames.push(TrajectoryFrame {
+                time_fs: Some((step as f64) * 10.0),
+                coords,
+                ..TrajectoryFrame::default()
+            });
+        }
+
+        let geom = compute_geometry_series(&s, &frames, &[o1, o2]).expect("distance series");
+        assert_eq!(geom.values.len(), 6);
+        assert!((geom.min - 2.80).abs() < 1e-6);
+        assert!((geom.max - 3.20).abs() < 1e-6);
+
+        let hb = compute_hbonds(&s, &frames, 0, 3.5, 120.0).expect("hbond series");
+        assert_eq!(hb.active_pairs.len(), 1);
+        assert_eq!(hb.counts.first().copied(), Some(1));
+
+        let rdf = compute_rdf(&s, &frames, "O–O", 6.0, 60).expect("O-O rdf");
+        let peak = rdf.first_peak_r.expect("O-O first peak");
+        assert!(peak > 2.6 && peak < 3.4, "unexpected O-O peak at {peak:.2}");
+
+        let msd = compute_msd(&s, &frames, Some("O")).expect("O msd");
+        assert!(msd.max_msd_a2 > 0.02);
+        assert!(msd.diffusion_1e5_cm2_s.is_some());
+    }
+
+    #[test]
+    fn animation_gif_and_png_sequence_export_produce_valid_images() {
+        let ethanol = Structure::preset(Preset::Ethanol);
+        let mut spec = AnimationExportSpec::from_studio(
+            &ethanol,
+            None,
+            None,
+            Camera3d::default(),
+            RenderStyle::BallAndStick,
+            Look::Flat,
+            true,
+            true,
+            false,
+            [1, 1, 1],
+            0.34,
+            CanvasTheme::Light,
+            ColorTheme::Publication,
+        )
+        .expect("animation spec");
+        // Keep test fast with 3 frames at 128px.
+        spec.frame_coords.truncate(3);
+        spec.frame_cells.truncate(3);
+        spec.side_px = 128;
+
+        let gif_bytes = encode_animation_gif(&spec).expect("encode gif");
+        assert!(gif_bytes.starts_with(b"GIF89a"));
+        let mut opts = gif::DecodeOptions::new();
+        opts.set_color_output(gif::ColorOutput::RGBA);
+        let mut dec = opts
+            .read_info(std::io::Cursor::new(&gif_bytes))
+            .expect("decode gif");
+        let mut decoded_frames = 0;
+        while dec.read_next_frame().expect("next gif frame").is_some() {
+            decoded_frames += 1;
+        }
+        assert_eq!(decoded_frames, 3);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let count = write_animation_png_sequence(&spec, dir.path(), "ethanol").expect("write pngs");
+        assert_eq!(count, 3);
+        let first_png = std::fs::read(dir.path().join("ethanol_0001.png")).expect("read png 1");
+        assert!(first_png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
+    }
+}
