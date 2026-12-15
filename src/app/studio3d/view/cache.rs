@@ -1,7 +1,7 @@
 //! World-space analysis shared by the viewport, its badges and the inspector.
 use super::super::{
     BuildPalette, FragmentKind, Lattice, Preset, SYMMETRY_TOLERANCE_ANG, Structure, Studio,
-    structure::Polyhedron,
+    structure::{CopiedGroup, CopiedGroupPlan, Polyhedron},
 };
 use reshiki::materials3d::InterfaceMatchPreview;
 use std::{cell::RefCell, sync::Arc};
@@ -11,6 +11,7 @@ type Cached<K, V> = RefCell<Option<(K, V)>>;
 #[derive(Default)]
 pub(in super::super) struct ViewCache {
     analysis: Cached<u64, Arc<Analysis>>,
+    group: Cached<(u64, [usize; 2]), Result<Arc<CopiedGroup>, String>>,
     atom: Cached<(u64, usize, Option<FragmentKind>), Arc<AtomAnalysis>>,
     frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
@@ -25,6 +26,38 @@ fn cached<K: PartialEq, V: Clone>(slot: &Cached<K, V>, key: K, build: impl FnOnc
     let value = build();
     *slot.borrow_mut() = Some((key, value.clone()));
     value
+}
+
+/// Only the current copy owns a preview. Changing tabs, the target or
+/// its geometry recomputes the placement. Camera changes only reproject it.
+pub(in crate::app) struct GroupClipboard {
+    pub(in super::super) formula: String,
+    pub(in super::super) group: Arc<CopiedGroup>,
+    preview: Cached<(u64, u64, usize), Result<Arc<CopiedGroupPlan>, String>>,
+}
+
+impl GroupClipboard {
+    pub(in super::super) fn new(group: Arc<CopiedGroup>) -> Self {
+        Self {
+            formula: group.structure.formula_unicode(),
+            group,
+            preview: RefCell::default(),
+        }
+    }
+
+    pub(in super::super) fn preview(
+        &self,
+        studio: &Studio,
+        index: usize,
+    ) -> Result<Arc<CopiedGroupPlan>, String> {
+        let key = (studio.image_owner, studio.geometry_state_id, index);
+        cached(&self.preview, key, || {
+            studio
+                .structure
+                .copied_group_plan(&self.group, index)
+                .map(Arc::new)
+        })
+    }
 }
 
 pub(super) struct Analysis {
@@ -45,6 +78,15 @@ pub(super) struct AtomAnalysis {
 }
 
 impl Studio {
+    pub(in super::super) fn selected_group(&self) -> Result<Arc<CopiedGroup>, String> {
+        let Ok(pair) = <[usize; 2]>::try_from(self.selection.as_slice()) else {
+            return Err("Select the scaffold atom, then the first atom of the group".into());
+        };
+        cached(&self.view_cache.group, (self.state_id, pair), || {
+            self.structure.copy_group(pair).map(Arc::new)
+        })
+    }
+
     // Keep analysis stable during a drag. The inspector and overlays refresh on release.
     fn analysis_source(&self) -> (u64, &Structure) {
         match &self.dragging_snapshot {

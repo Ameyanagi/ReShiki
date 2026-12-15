@@ -1,5 +1,6 @@
 //! Transfers between Studio and drawing tabs, including source links and atom order.
 
+mod handedness;
 mod layout;
 
 use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
@@ -275,6 +276,8 @@ impl App {
             original_nuclei: Origin::nuclei(&structure),
             original_bonds: Origin::bonds(&structure),
             fixed_h: HashMap::new(),
+            copied_sites: HashMap::new(),
+            copied_wedges: Vec::new(),
         };
         let mut studio = Studio::new(Some(origin), structure, None, rotation, repeat);
         // A frame's representative ID is not a pick. Carry over an actual
@@ -385,7 +388,13 @@ impl App {
                 None
             };
             let model = index.and_then(|i| doc.models.get(i));
+            let copied = structure
+                .atoms
+                .iter()
+                .filter_map(|a| Some((a.source?, a.copy_edit()?)))
+                .collect::<HashMap<_, _>>();
             let rebuild = model.is_none()
+                || copied != orig.copied_sites
                 || structure
                     .atoms
                     .iter()
@@ -424,7 +433,8 @@ impl App {
                     if let Some(id) = atom.source
                         && (!members.contains(&id)
                             || !retained.insert(id)
-                            || doc.atom(id)?.isotope != u32::from(atom.isotope.unwrap_or(0)))
+                            || (doc.atom(id)?.isotope != u32::from(atom.isotope.unwrap_or(0))
+                                && atom.copy_edit().as_ref() == orig.copied_sites.get(&id)))
                     {
                         return None;
                     }
@@ -485,6 +495,18 @@ impl App {
                         .flat_map(|b| [b.a, b.b])
                         .collect();
                     if !affected.is_empty() {
+                        // Keep user marks protected. Studio Undo can retire the
+                        // copied branch, including the ink it added itself.
+                        let reverted = |id: u64| {
+                            orig.copied_sites
+                                .get(&id)
+                                .is_some_and(|edit| copied.get(&id) != Some(edit))
+                        };
+                        let surviving = structure
+                            .atoms
+                            .iter()
+                            .filter_map(|a| a.source)
+                            .collect::<HashSet<_>>();
                         if doc.atoms.iter().any(|a| {
                             affected.contains(&a.id)
                                 && (a.stereo.is_some() || a.stereo_group.is_some())
@@ -499,6 +521,9 @@ impl App {
                                 && !b.stereo_authoritative
                                 && b.stereo_atoms.is_empty();
                             b.specifies_stereo()
+                                && !(reverted(b.a)
+                                    && (!surviving.contains(&b.a) || !surviving.contains(&b.b))
+                                    && orig.copied_wedges.contains(b))
                                 && (affected.contains(&b.a)
                                     || (!directed && affected.contains(&b.b)))
                         }) {
@@ -511,9 +536,13 @@ impl App {
                         let source = reshiki::chemistry::document::prepare(&original).ok()?;
                         let state = &source.state;
                         for (bond, meta) in state.graph.bonds.iter().zip(&state.metadata.bonds) {
+                            let a = *source.ids.get(bond.a)?;
+                            let b = *source.ids.get(bond.b)?;
                             if meta.stereo != 0
-                                && (affected.contains(source.ids.get(bond.a)?)
-                                    || affected.contains(source.ids.get(bond.b)?))
+                                && !(reverted(a)
+                                    && reverted(b)
+                                    && (!surviving.contains(&a) || !surviving.contains(&b)))
+                                && (affected.contains(&a) || affected.contains(&b))
                             {
                                 return None;
                             }
@@ -691,6 +720,25 @@ impl App {
                         }
                     }
                 }
+                let mut slot_to_studio = vec![None; model.atoms.len()];
+                for frame in 0..structure.atoms.len() {
+                    let index = frame_order
+                        .and_then(|o| o.get(frame))
+                        .copied()
+                        .unwrap_or(frame);
+                    let slot = model.frame_atom_order.get(frame).copied().unwrap_or(frame);
+                    if let Some(entry) = slot_to_studio.get_mut(slot) {
+                        *entry = Some(index);
+                    }
+                }
+                if let Some(skeletal) = slot_to_studio.into_iter().collect::<Option<Vec<_>>>() {
+                    sync_drawing_seed_metadata(
+                        &mut model,
+                        &structure,
+                        &skeletal,
+                        structure.cell.is_some(),
+                    );
+                }
             }
             if fields_stale {
                 model.panels.clear();
@@ -731,10 +779,12 @@ impl App {
         let mut replace = None;
         let mut existing = HashSet::new();
         let mut fixed_h = HashMap::new();
+        let mut copied_wedges = Vec::new();
         let insert_origin = if let Some(Update::Rebuild { index, ids }) = update {
             replace = index;
             if let Some(link) = &mut origin {
                 fixed_h = std::mem::take(&mut link.fixed_h);
+                copied_wedges = std::mem::take(&mut link.copied_wedges);
             }
             existing.extend(ids.iter().copied());
             reshiki::editing::center(&before, &ids)
@@ -865,10 +915,11 @@ impl App {
                 .source
                 .filter(|id| existing.contains(id))
                 .unwrap_or_else(|| self.tab.doc.add_atom(&atom.element, p2d));
-            if before
-                .atom(id)
-                .is_some_and(|a| a.element != atom.element || a.charge != i32::from(atom.charge))
-            {
+            if before.atom(id).is_some_and(|a| {
+                a.element != atom.element
+                    || a.charge != i32::from(atom.charge)
+                    || a.isotope != u32::from(atom.isotope.unwrap_or(0))
+            }) {
                 self.tab.doc.invalidate_chemistry(&[id]);
             }
             if let Some(a) = self.tab.doc.atom_mut(id) {
@@ -931,7 +982,17 @@ impl App {
         sync_drawing_bonds(&mut self.tab.doc, &before, &direct, id, |id| {
             existing.contains(&id)
         });
-        if !existing.is_empty() || detached.is_some() {
+        let mut copied_sites = HashMap::new();
+        let mut spatial_copies = HashSet::new();
+        for (atom, &drawing_id) in structure.atoms.iter().zip(&idx_to_doc_id) {
+            if let (Some(edit), Some(site)) = (atom.copy_edit(), drawing_id) {
+                copied_sites.insert(site, edit);
+                if !atom.drawing_seed() {
+                    spatial_copies.insert(site);
+                }
+            }
+        }
+        if !existing.is_empty() || detached.is_some() || !copied_sites.is_empty() {
             let positions = attached_positions(&self.tab.doc, None);
             for atom in &mut self.tab.doc.atoms {
                 if let Some(&position) = positions.get(&atom.id) {
@@ -939,6 +1000,33 @@ impl App {
                 }
             }
         }
+        copied_wedges.retain(|b| copied_sites.contains_key(&b.a) && self.tab.doc.bonds.contains(b));
+        match handedness::copied_stereo_wedges(
+            &mut self.tab.doc,
+            &structure,
+            &idx_to_doc_id,
+            &existing,
+            &copied_sites,
+            &spatial_copies,
+        ) {
+            Ok(generated) => copied_wedges.extend(generated),
+            Err(reason) => {
+                self.tab.doc = before;
+                if target_index.is_none() {
+                    let _ = self.close_active_tab();
+                }
+                if let Some(index) = self.tab_index(studio_tab_id) {
+                    self.select_tab(index);
+                }
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.status.clone_from(&reason);
+                }
+                self.status = reason;
+                self.error = true;
+                return;
+            }
+        }
+
         for bond in direct.iter() {
             let (parent, h) = match (id(bond.a), id(bond.b)) {
                 (Some(_), Some(_)) => continue,
@@ -964,6 +1052,9 @@ impl App {
             hydrogens,
             models3d::ForceField::Mmff94s,
         );
+        if let Some(skeletal) = model_frame_order.get(..skeletal_count) {
+            sync_drawing_seed_metadata(&mut model, &structure, skeletal, is_periodic);
+        }
         model.display = if is_periodic {
             Display::ThreeD
         } else {
@@ -1130,6 +1221,8 @@ impl App {
                 original_nuclei: Origin::nuclei(&structure),
                 original_bonds: bonds,
                 fixed_h,
+                copied_sites,
+                copied_wedges,
             });
         }
 
@@ -1157,5 +1250,40 @@ impl App {
             )
         };
         self.error = false;
+    }
+}
+
+fn sync_drawing_seed_metadata(
+    model: &mut Model3d,
+    structure: &Structure,
+    skeletal_indices: &[usize],
+    is_periodic: bool,
+) {
+    // The alternating seed depths of a drawing are not experimental
+    // coordinates. Retain that distinction when the drawing is reopened.
+    // A resolved site is spatial for copying, but its original Step 0
+    // may still be unassigned. Restore only a complete input, never a
+    // mixture of input coordinates and new substituent positions.
+    model.drawing_seeds.clear();
+    model.drawing_seed_positions.clear();
+    if is_periodic {
+        return;
+    }
+    if let Some(input) = skeletal_indices
+        .iter()
+        .map(|&i| structure.atoms.get(i)?.drawing_input)
+        .collect::<Option<Vec<_>>>()
+    {
+        (model.drawing_seeds, model.drawing_seed_positions) = input.into_iter().unzip();
+    } else if structure.atoms.iter().any(|a| a.drawing_seed()) {
+        model.drawing_seeds = skeletal_indices
+            .iter()
+            .map(|&i| {
+                structure
+                    .atoms
+                    .get(i)
+                    .is_some_and(|site| site.drawing_seed())
+            })
+            .collect();
     }
 }

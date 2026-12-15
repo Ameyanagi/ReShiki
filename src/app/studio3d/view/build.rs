@@ -16,8 +16,108 @@ use crate::appearance::{primary, secondary};
 use iced::widget::{Space, button, column, container, row, slider, text, text_input, tooltip};
 use iced::{Alignment, Element, Font, Length};
 
-pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
+pub(super) fn build_page<'a>(
+    studio: &'a Studio,
+    clipboard: Option<&'a super::GroupClipboard>,
+) -> Element<'a, Action> {
     let mut col = column![].spacing(10);
+    if let Some(copy) = clipboard {
+        let clear = reshiki::accessibility::button(
+            "studio3d-clear-copied-group",
+            "Clear copied group",
+            text("Clear").size(11),
+        )
+        .padding([3, 8])
+        .style(secondary)
+        .on_press(Action::ClearCopiedGroup);
+        let mut card = column![
+            row![
+                super::super::viewport::group_thumbnail(copy.group.clone()),
+                column![
+                    text("Copied group").font(semibold()).size(12.5),
+                    text(copy.formula.as_str()).size(12.5)
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                clear,
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8),
+        ]
+        .spacing(7);
+        if studio.structure.cell.is_some() {
+            card = card.push(
+                text("Open a molecular structure to use this group.")
+                    .size(11)
+                    .style(muted_text),
+            );
+        } else if !matches!(studio.tool, Tool::Select | Tool::Measure)
+            || studio.dragging_snapshot.is_some()
+        {
+            card = card.push(
+                reshiki::accessibility::button(
+                    "studio3d-pick-group-target",
+                    "Select an H or methyl to replace",
+                    text("Select an H or CH₃ to replace")
+                        .size(11.5)
+                        .center()
+                        .width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([5, 7])
+                .style(secondary)
+                .on_press(Action::SetTool(Tool::Select)),
+            );
+        } else if let &[target] = studio.selection.as_slice() {
+            match copy.preview(studio, target) {
+                Ok(plan) => {
+                    let what = if plan.removed.len() > 1 { "CH₃" } else { "H" };
+                    let title = format!("Replace {what} #{} with {}", target + 1, copy.formula);
+                    card = card.push(
+                        text("Dotted circles mark the atoms to replace. Use Fit to see the whole group.")
+                            .size(11)
+                            .style(muted_text),
+                    );
+                    card = card.push(
+                        reshiki::accessibility::button(
+                            "studio3d-attach-copied-group",
+                            title.clone(),
+                            text(title).size(11.5).center().width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([6, 8])
+                        .style(primary)
+                        .on_press(Action::AttachCopiedGroup {
+                            owner: studio.image_owner,
+                            target,
+                            group: copy.group.clone(),
+                        }),
+                    );
+                }
+                Err(reason) => {
+                    let hint = if studio
+                        .structure
+                        .atoms
+                        .get(target)
+                        .is_some_and(|a| a.copy_edit().is_some())
+                    {
+                        "Select another terminal H or CH₃ to reuse this group.".to_owned()
+                    } else {
+                        reason
+                    };
+                    card = card.push(text(hint).size(11).style(muted_text));
+                }
+            }
+        } else {
+            card = card.push(text("Select an H or terminal CH₃ in this or another Studio tab to preview the replacement.").size(11).style(muted_text));
+        }
+        col = col.push(
+            container(card)
+                .width(Length::Fill)
+                .padding(10)
+                .style(notice_surface),
+        );
+    }
 
     // 0. Unified Build Fragment card: Element Fragment (hybridization) | Functional Group (substituents).
     let palette_track = segmented_pair_fill(
@@ -160,9 +260,51 @@ pub(super) fn build_page(studio: &Studio) -> Element<'_, Action> {
             .map_or("?", |a| a.element.as_str())
     };
     let mut sel_col = column![].spacing(8);
+    if let &[a, b] = studio.selection.as_slice()
+        && matches!(studio.tool, Tool::Select | Tool::Measure)
+        && studio.structure.cell.is_none()
+        && studio
+            .structure
+            .bonds
+            .iter()
+            .any(|bond| bond.order == 1 && bond.connects(a, b))
+    {
+        match studio.selected_group() {
+            Ok(group) => {
+                let label = format!("Copy group from {} #{}", element(b), b + 1);
+                let copy = reshiki::accessibility::button(
+                    "studio3d-copy-group",
+                    label.clone(),
+                    text(label).size(11.5).center().width(Length::Fill),
+                )
+                .width(Length::Fill)
+                .padding([6, 8])
+                .style(secondary)
+                .on_press(Action::CopyGroup);
+                let hint = text(format!(
+                    "{} #{} stays behind. Swap to copy the other side.",
+                    element(a),
+                    a + 1
+                ))
+                .size(11.)
+                .style(muted_text);
+                sel_col = sel_col.push(
+                    row![
+                        super::super::viewport::group_thumbnail(group),
+                        column![copy, hint].spacing(5).width(Length::Fill),
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(10),
+                );
+            }
+            Err(reason) => {
+                sel_col = sel_col.push(text(reason).size(11).style(muted_text));
+            }
+        }
+    }
     if studio.selection.is_empty() {
         sel_col = sel_col.push(
-            text("Shift+click (or use Measure tool) to pick 2 atoms for bond length, 3 for angle, or 4 for dihedral.")
+            text("Shift-click a second atom to edit a bond or copy a group. Select 3 atoms for an angle or 4 for a dihedral.")
                 .size(11.5)
                 .style(muted_text),
         );
@@ -954,10 +1096,14 @@ fn coord_header<'a>(title: iced::widget::Text<'a>, value: String) -> iced::widge
         Space::new().width(Length::Fill),
         text(value).size(12).font(Font::MONOSPACE),
         studio_hint(
-            button(text("Swap").size(10))
-                .padding([2, 6])
-                .style(control(false))
-                .on_press(Action::ReverseSelection),
+            reshiki::accessibility::button(
+                "studio3d-reverse-copy",
+                "Reverse atom order",
+                text("Swap").size(10)
+            )
+            .padding([2, 6])
+            .style(control(false))
+            .on_press(Action::ReverseSelection),
             "Reverse atom pick order",
             tooltip::Position::Top,
         ),

@@ -22,6 +22,7 @@ use crate::app::workspace::{
 };
 use crate::appearance::secondary;
 use build::build_page;
+pub(in crate::app) use cache::GroupClipboard;
 pub(super) use cache::ViewCache;
 use cell::cell_page;
 use compute::compute_page;
@@ -37,6 +38,28 @@ use reshiki::models3d::Look;
 /// Matches ReShiki's calm 2D left-rail 3-column element grid.
 const RAIL_ATOM_ROWS: [[&str; 3]; 3] = [["H", "C", "N"], ["O", "S", "P"], ["F", "Cl", "Br"]];
 
+pub(super) fn group_preview(
+    studio: &Studio,
+    inspector_width: f32,
+    clipboard: Option<&GroupClipboard>,
+) -> Option<super::viewport::GroupPreview> {
+    let clipboard = clipboard?;
+    let &[index] = studio.selection.as_slice() else {
+        return None;
+    };
+    if inspector_width <= 0.
+        || studio.page != InspectorPage::Build
+        || !matches!(studio.tool, Tool::Select | Tool::Measure)
+        || studio.dragging_snapshot.is_some()
+    {
+        return None;
+    }
+    Some((
+        clipboard.group.clone(),
+        clipboard.preview(studio, index).ok()?,
+    ))
+}
+
 pub(super) fn view<'a>(
     studio: &'a Studio,
     canvas_theme: CanvasTheme,
@@ -44,17 +67,19 @@ pub(super) fn view<'a>(
     inspector_width: f32,
     linked: bool,
     mlip: &'a MlipState,
+    clipboard: Option<&'a GroupClipboard>,
 ) -> Element<'a, Action> {
     let ctx_bar = context_bar(studio, linked);
     let left_rail = tool_rail(studio);
-    let center = viewport_area(studio, canvas_theme, color_theme);
+    let preview = group_preview(studio, inspector_width, clipboard);
+    let center = viewport_area(studio, preview, canvas_theme, color_theme);
     let status = status_bar(studio, canvas_theme, color_theme);
 
     let mut body = row![left_rail, center]
         .height(Length::Fill)
         .width(Length::Fill);
     if inspector_width > 0. {
-        body = body.push(inspector_panel(studio, mlip, inspector_width));
+        body = body.push(inspector_panel(studio, mlip, inspector_width, clipboard));
     }
 
     column![ctx_bar, body, status]
@@ -405,6 +430,7 @@ pub(super) fn viewport(
         adsorption_sites,
         miller_preview,
         adsorbate_preview,
+        copied_group: None,
         suppress_placement_ghost: studio.context_menu.is_some()
             || studio.page != InspectorPage::Build,
         force_vectors,
@@ -415,15 +441,19 @@ pub(super) fn viewport(
 
 fn viewport_area(
     studio: &Studio,
+    copied_group: Option<super::viewport::GroupPreview>,
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
 ) -> Element<'_, Action> {
     // Give measurements and placement guides a separate renderer layer.
     use crate::canvas::layered::canvas;
     let vp: Element<'_, Action> = Element::from(
-        canvas(viewport(studio, canvas_theme, color_theme))
-            .width(Length::Fill)
-            .height(Length::Fill),
+        canvas(Viewport {
+            copied_group,
+            ..viewport(studio, canvas_theme, color_theme)
+        })
+        .width(Length::Fill)
+        .height(Length::Fill),
     )
     .map(|event| Action::ViewportInput(studio.viewport_scope(), event));
 
@@ -955,7 +985,12 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
         .into()
 }
 
-fn inspector_panel<'a>(studio: &'a Studio, mlip: &'a MlipState, width: f32) -> Element<'a, Action> {
+fn inspector_panel<'a>(
+    studio: &'a Studio,
+    mlip: &'a MlipState,
+    width: f32,
+    clipboard: Option<&'a GroupClipboard>,
+) -> Element<'a, Action> {
     let tabs = inspector_tabs(InspectorPage::ALL.map(|page| {
         (
             format!("studio3d-tab-{page:?}"),
@@ -966,7 +1001,7 @@ fn inspector_panel<'a>(studio: &'a Studio, mlip: &'a MlipState, width: f32) -> E
     }));
 
     let body: Element<'_, Action> = match studio.page {
-        InspectorPage::Build => build_page(studio),
+        InspectorPage::Build => build_page(studio, clipboard),
         InspectorPage::Cell => cell_page(studio),
         InspectorPage::Compute => compute_page(studio, mlip),
         InspectorPage::Input => input_page(studio),

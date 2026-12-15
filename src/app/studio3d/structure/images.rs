@@ -1,7 +1,7 @@
 //! Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 use super::{
-    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, is_metal_element, len3,
-    pair_bond_cutoff, sub3,
+    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, cross3, dot3, is_metal_element,
+    len3, pair_bond_cutoff, sub3,
 };
 use std::borrow::Cow;
 
@@ -231,12 +231,98 @@ impl Structure {
         (direct, crossings)
     }
 
+    pub(super) fn resolve_drawing_seeds(&mut self, origins: &[Option<[f64; 3]>]) {
+        if self.cell.is_some() {
+            return;
+        }
+        let graph = self.adjacency();
+        for (i, neighbors) in graph.into_iter().enumerate() {
+            let Some(site) = self.atoms.get(i) else {
+                continue;
+            };
+            if !site.resolvable_drawing_seed() || !matches!(neighbors.len(), 3 | 4) {
+                continue;
+            }
+            let Some(origin) = origins.get(i).copied().flatten() else {
+                continue;
+            };
+            let mut local = Vec::with_capacity(neighbors.len());
+            let mut vectors = Vec::with_capacity(neighbors.len());
+            for j in neighbors {
+                let Some(neighbor) = self.atoms.get(j) else {
+                    continue;
+                };
+                let v = sub3(neighbor.xyz, site.xyz);
+                vectors.push(v);
+                if let Some(p) = origins.get(j).copied().flatten() {
+                    local.push((sub3(p, origin), v));
+                }
+            }
+            // Synthetic hydrogen positions cannot resolve a methylene.
+            let [(a, x), (b, y), (c, z), ..] = local.as_slice() else {
+                continue;
+            };
+            // A regular tetrahedron gives 0.77. For a drawing's ±0.04 Å
+            // depths and bonds ≥ 0.6 Å the determinant is at most 0.4.
+            let volume = |u, v, w| dot3(cross3(u, v), w) / (len3(u) * len3(v) * len3(w));
+            let spatial = match *vectors.as_slice() {
+                [a, b, c] => volume(a, b, c).abs() > 0.4,
+                [a, b, c, d] => {
+                    let faces = [
+                        volume(a, b, c),
+                        volume(a, d, b),
+                        volume(a, c, d),
+                        volume(b, d, c),
+                    ];
+                    faces.iter().all(|&v| v > 0.4) || faces.iter().all(|&v| v < -0.4)
+                }
+                _ => false,
+            };
+            // Distances and orientation survive proper rigid motions. Allow
+            // for f32 rounding when the calculation translates the model.
+            let tolerance = 1e-4 + 4. * f64::from(f32::EPSILON) * len3(origin).max(len3(site.xyz));
+            if spatial
+                && (dot3(cross3(*a, *b), *c) * dot3(cross3(*x, *y), *z) < 0.
+                    || local.iter().enumerate().any(|(j, &(u, v))| {
+                        (len3(u) - len3(v)).abs() > tolerance
+                            || local.iter().take(j).any(|&(p, q)| {
+                                (len3(sub3(u, p)) - len3(sub3(v, q))).abs() > tolerance
+                            })
+                    }))
+                && let Some(site) = self.atoms.get_mut(i)
+            {
+                site.clear_resolved_drawing_seed();
+            }
+        }
+    }
+
     pub(in super::super) fn apply_frame(
         &mut self,
         coords: &[[f64; 3]],
         frame_cell: Option<Lattice>,
     ) {
         let cell = frame_cell.or(self.cell);
+        let seed_origins = (cell.is_none()
+            && self.atoms.iter().any(|atom| atom.resolvable_drawing_seed()))
+        .then(|| {
+            self.atoms
+                .iter()
+                .map(|atom| {
+                    if let Some((_, p)) = atom.drawing_input {
+                        Some(p.map(f64::from))
+                    } else if atom.drawing_seed()
+                        || atom.source.is_some()
+                        || atom.was_drawn_hydrogen
+                        || atom.element != "H"
+                        || atom.isotope.is_some()
+                    {
+                        Some(atom.xyz)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
         if let Some(lat) = cell
             && self.crossings.is_some()
         {
@@ -249,6 +335,9 @@ impl Structure {
             atom.xyz = xyz;
         }
         self.cell = cell;
+        if let Some(origins) = seed_origins {
+            self.resolve_drawing_seeds(&origins);
+        }
     }
 
     /// Wrap into the current or a reduced basis. When just one endpoint

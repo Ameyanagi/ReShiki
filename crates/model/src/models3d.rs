@@ -210,6 +210,14 @@ pub struct Model3d {
     /// hydrogen parents are local geometry indices; imported models use live
     /// drawing IDs. `geometry_sources` supplies the corresponding live atoms.
     pub atoms: Vec<Placed>,
+    /// Studio sites lifted from a flat drawing, in geometry order. Their
+    /// small seed depths must never determine a copied stereocenter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawing_seeds: Vec<bool>,
+    /// Input geometry in atom slot order, only while a calculated frame
+    /// is applied to a lifted drawing. Excludes generated hydrogens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawing_seed_positions: Vec<[f32; 3]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hydrogens: Vec<Hydrogen>,
     /// File atom order, as indices into atoms followed by hydrogens.
@@ -780,6 +788,8 @@ impl Model3d {
             linked_atoms,
             file_geometry: false,
             coordination_guess: false,
+            drawing_seeds: Vec::new(),
+            drawing_seed_positions: Vec::new(),
             encounter: None,
             seed: 0,
             cell: None,
@@ -2400,6 +2410,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         if m.atoms.is_empty()
             || m.atoms.len() > MAX_ATOMS
             || m.hydrogens.len() > m.atoms.len().saturating_mul(4)
+            || !m.drawing_seeds.is_empty() && m.drawing_seeds.len() != m.atoms.len()
+            || !m.drawing_seed_positions.is_empty()
+                && (m.drawing_seed_positions.len() != m.drawing_seeds.len()
+                    || !m.drawing_seed_positions.iter().all(finite))
             || !m.frame_atom_order.is_empty()
                 && (!m.is_file_derived()
                     || m.frame_atom_order.len() != count

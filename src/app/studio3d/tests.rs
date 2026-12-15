@@ -1,6 +1,7 @@
 mod charges;
 mod connectivity;
 mod constraints;
+mod copied_groups;
 mod fragments;
 mod periodic_frames;
 mod transfer;
@@ -803,6 +804,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         384.,
         false,
         &mlip,
+        None,
     );
 }
 

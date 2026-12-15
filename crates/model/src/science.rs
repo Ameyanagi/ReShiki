@@ -1926,7 +1926,20 @@ pub fn move_model(
         return Err(ScienceError::ModelMismatch);
     }
     let model = doc.models.get_mut(index).ok_or(ScienceError::NoModel)?;
+    // Keep the first input across optimization steps. Studio compares only
+    // the geometry around each unassigned center.
+    if !model.drawing_seeds.is_empty() && model.drawing_seed_positions.is_empty() {
+        model.drawing_seed_positions = model.atoms.iter().map(|site| site.xyz).collect();
+    }
     model.set_frame_positions(&frame.positions_angstrom);
+    if model
+        .drawing_seed_positions
+        .iter()
+        .zip(&model.atoms)
+        .all(|(&input, site)| input == site.xyz)
+    {
+        model.drawing_seed_positions.clear();
+    }
     Ok(())
 }
 

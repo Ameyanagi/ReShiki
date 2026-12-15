@@ -1163,59 +1163,22 @@ impl Structure {
             bonds.push((0, atoms.len(), 1));
             atoms.push(("H", [-h_len, 0., 0.]));
         }
-        // A free rotation about the old C–scaffold bond can move a new
-        // ring out of its neighbor. Keep the template orientation when it
-        // already fits. The clearance is a fraction of the van der Waals
-        // radius sum. Relaxation remains a separate operation.
-        if removed.len() == 4 {
-            const CLEARANCE: f64 = 0.65;
-            let image = reshiki::materials3d::minimum_image_search(self.cell.map(|c| c.vectors));
+        if removed.len() == 4
+            && let Some(parent) = parent_idx
+        {
             let moving = atoms
                 .iter()
                 .filter(|(_, p)| p[1] != 0. || p[2] != 0.)
                 .map(|(sym, p)| (*p, f64::from(element_info(sym).2)))
                 .collect::<Vec<_>>();
-            let reach = moving
-                .iter()
-                .map(|(p, r)| len3(*p) + CLEARANCE * r)
-                .fold(0., f64::max);
-            let nearby = self
-                .atoms
-                .iter()
-                .enumerate()
-                .filter_map(|(i, atom)| {
-                    if Some(i) == parent_idx || removed.contains(&i) {
-                        return None;
-                    }
-                    let radius = f64::from(element_info(&atom.element).2);
-                    let d = image(sub3(atom.xyz, base_pos));
-                    (len3(d) <= reach + CLEARANCE * radius).then_some((atom.xyz, radius))
-                })
-                .collect::<Vec<_>>();
-            let rotate =
-                |[x, y, z]: [f64; 3], (s, c): (f64, f64)| [x, c * y - s * z, s * y + c * z];
-            let mut best = 0.;
-            let mut turn = (0., 1.);
-            'angles: for step in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6] {
-                let angle = (f64::from(step) * std::f64::consts::FRAC_PI_6).sin_cos();
-                let mut score = CLEARANCE * CLEARANCE;
-                for &(p, r) in &moving {
-                    let xyz = to_world(rotate(p, angle));
-                    for &(q, rq) in &nearby {
-                        let d = image(sub3(xyz, q));
-                        score = score.min(dot3(d, d) / (r + rq).powi(2));
-                        if score <= best {
-                            continue 'angles;
-                        }
-                    }
-                }
-                best = score;
-                turn = angle;
-                if score >= CLEARANCE * CLEARANCE {
-                    break;
-                }
-            }
-            if turn != (0., 1.) {
+            let rotate = |[x, y, z]: [f64; 3], angle: f64| {
+                let (s, c) = angle.sin_cos();
+                [x, c * y - s * z, s * y + c * z]
+            };
+            let turn = self.attachment_turn(parent, &removed, base_pos, &moving, |p, angle| {
+                to_world(rotate(p, angle))
+            });
+            if turn != 0. {
                 for (_, p) in &mut atoms {
                     *p = rotate(*p, turn);
                 }
@@ -1239,6 +1202,70 @@ impl Structure {
             parent_image,
             removed,
         }
+    }
+
+    /// Turn a substituent about the attachment bond only if its initial
+    /// orientation clashes. Moving sites are offsets from the pivot paired
+    /// with van der Waals radii. The caller supplies their rotated world positions.
+    pub(super) fn attachment_turn(
+        &self,
+        parent: usize,
+        removed: &[usize],
+        pivot: [f64; 3],
+        moving: &[([f64; 3], f64)],
+        at_angle: impl Fn([f64; 3], f64) -> [f64; 3],
+    ) -> f64 {
+        const CLEARANCE: f64 = 0.65;
+        if moving.is_empty() {
+            return 0.;
+        }
+        let image = reshiki::materials3d::minimum_image_search(self.cell.map(|c| c.vectors));
+        let reach = moving
+            .iter()
+            .map(|(p, r)| len3(*p) + CLEARANCE * r)
+            .fold(0., f64::max);
+        let nearby = self
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, atom)| {
+                if i == parent || removed.contains(&i) {
+                    return None;
+                }
+                let radius = f64::from(element_info(&atom.element).2);
+                let d = image(sub3(atom.xyz, pivot));
+                (len3(d) <= reach + CLEARANCE * radius).then_some((atom.xyz, radius))
+            })
+            .collect::<Vec<_>>();
+        // A copied group can be half of a large molecule. Bound the preview
+        // search to the cost of a small template against a full Studio frame.
+        // Keep the aligned pose if we cannot score every relevant contact.
+        const MAX_PAIRS: usize = 20 * super::MAX_STUDIO_ATOMS;
+        if nearby.is_empty() || moving.len() * nearby.len() > MAX_PAIRS {
+            return 0.;
+        }
+        let mut best = 0.;
+        let mut turn = 0.;
+        'angles: for step in [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6] {
+            let angle = f64::from(step) * std::f64::consts::FRAC_PI_6;
+            let mut score = CLEARANCE * CLEARANCE;
+            for &(p, r) in moving {
+                let xyz = at_angle(p, angle);
+                for &(q, rq) in &nearby {
+                    let d = image(sub3(xyz, q));
+                    score = score.min(dot3(d, d) / (r + rq).powi(2));
+                    if score <= best {
+                        continue 'angles;
+                    }
+                }
+            }
+            best = score;
+            turn = angle;
+            if score >= CLEARANCE * CLEARANCE {
+                break;
+            }
+        }
+        turn
     }
 
     pub(in super::super) fn attach_fragment_at(

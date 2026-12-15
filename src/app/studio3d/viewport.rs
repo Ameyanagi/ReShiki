@@ -14,6 +14,7 @@ use super::structure::{
     Atom3, ElementGeometry, FragmentKind, FragmentPlan, Lattice, RenderSceneOptions, Structure,
     add3, cross3, dot3, len3, scale3, sub3,
 };
+pub(super) use draw::group_thumbnail;
 use iced::mouse;
 use iced::time::Instant;
 use iced::widget::canvas::{self, Action as CanvasAction, Geometry};
@@ -170,6 +171,9 @@ pub(super) struct Camera3d {
     pub rotation: [f32; 4],
     /// Relative zoom multiplier (`1.0` fits cleanly inside the viewport).
     pub zoom: f32,
+    /// Projected bounds at the last explicit group Fit, relative to the model
+    /// center in drawing units. Window size and wheel zoom remain independent.
+    pub preview_fit: Option<Rectangle>,
     /// Pan offset in screen pixels.
     pub pan: [f32; 2],
     /// Perspective strength (`0.0` orthographic .. `0.45` perspective).
@@ -183,6 +187,7 @@ impl Default for Camera3d {
         Self {
             rotation: normalize_quat(q),
             zoom: 1.0,
+            preview_fit: None,
             pan: [0.0, 0.0],
             perspective: 0.14,
         }
@@ -214,6 +219,7 @@ impl Camera3d {
         Self {
             rotation: normalize_quat(quat_mul(qx, qz)),
             zoom: 1.24,
+            preview_fit: None,
             pan: [0.0, 6.0],
             perspective: 0.0,
         }
@@ -227,6 +233,7 @@ impl Camera3d {
     /// occupied-slab and repeated-cell bounds dynamically so slabs stay generously framed
     /// with full clearance below the top HUD).
     pub(super) fn fit(&mut self, structure: &Structure, repeat: [u8; 3], viewport: Size) {
+        self.preview_fit = None;
         if structure.is_slab()
             && let Some(cell) = structure.cell
         {
@@ -463,19 +470,33 @@ impl Projection {
         let avail_w = (bounds.width - 72.0).max(80.0);
         let avail_h = (bounds.height - 96.0).max(80.0);
         let mut base_fit = (avail_w / span_x).min(avail_h / span_y);
-        // Prevent a tiny 1-atom or diatomic structure from inflating to a 300px sphere that
-        // leaves no room around it for building new fragments.
-        let max_base_px_per_ang = 68.0_f32;
+        let mut focus = Point::new(span_x * 0.5, span_y * 0.5);
         if scene.units_per_angstrom > 0.01 {
-            base_fit = base_fit.min(max_base_px_per_ang / scene.units_per_angstrom);
+            // Leave space to build around small molecules.
+            base_fit = base_fit.min(68. / scene.units_per_angstrom);
+            // Measure against the canvas being drawn. This also covers Fit
+            // before the first redraw after a tab switch or window resize.
+            if let Some(frame) = camera.preview_fit {
+                let w = (bounds.width - 40.).max(2.);
+                let h = (bounds.height - 128.).max(2.);
+                base_fit = base_fit.min(w / frame.width).min(h / frame.height);
+                // Pan only as far as needed. Crossing the fit threshold
+                // during a resize should not snap the model to a new center.
+                let shift = |center: f32, span: f32, available: f32| {
+                    let room = (available / base_fit - span).max(0.) * 0.5;
+                    center - center.clamp(-room, room)
+                };
+                focus.x += shift(frame.center_x(), frame.width, w);
+                focus.y += shift(frame.center_y(), frame.height, h);
+            }
         }
         // Camera zoom is already bounded. A second clamp here would pan
         // the scene after the image stopped scaling at the pointer. Visible
         // tiles bound raster work independently of the projection.
         let px_per_unit = base_fit * camera.zoom;
         let origin = Point::new(
-            bounds.width * 0.5 + camera.pan[0] - span_x * 0.5 * px_per_unit,
-            bounds.height * 0.5 + camera.pan[1] - span_y * 0.5 * px_per_unit,
+            bounds.width * 0.5 + camera.pan[0] - focus.x * px_per_unit,
+            bounds.height * 0.5 + camera.pan[1] - focus.y * px_per_unit,
         );
         Self {
             scene,
@@ -574,6 +595,11 @@ pub struct ViewportState {
     scene_cache: RefCell<Option<Arc<CachedNativeScene>>>,
 }
 
+pub(super) type GroupPreview = (
+    Arc<super::structure::CopiedGroup>,
+    Arc<super::structure::CopiedGroupPlan>,
+);
+
 pub(super) struct Viewport<'a> {
     pub structure: &'a Structure,
     pub state_id: u64,
@@ -607,6 +633,7 @@ pub(super) struct Viewport<'a> {
     pub adsorption_sites: Arc<[reshiki::materials3d::SurfaceSite]>,
     pub miller_preview: Option<(i32, i32, i32)>,
     pub adsorbate_preview: Option<([f64; 3], [f64; 3], String)>,
+    pub copied_group: Option<GroupPreview>,
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
     pub canvas_theme: CanvasTheme,
@@ -826,6 +853,38 @@ impl Viewport<'_> {
         };
         *state.pose.borrow_mut() = Some(pose.clone());
         Some(pose)
+    }
+
+    // Fit is explicit. Selecting another site or rotating the molecule
+    // must never move the camera to follow a changing group preview.
+    pub(super) fn fit_preview(&self, size: Size, positions: &[[f64; 3]]) -> Camera3d {
+        let bounds = Rectangle::with_size(size);
+        let Some(projection) = self.projection(&ViewportState::default(), bounds, false) else {
+            return self.camera;
+        };
+        let center = bounds.center();
+        let mut lo = center;
+        let mut hi = center;
+        let preview = positions
+            .iter()
+            .map(|&xyz| (projection.project_world(xyz).0, 0.));
+        let target = projection.sites.iter().map(|&(p, r, _)| (p, r));
+        for (p, r) in target.chain(preview) {
+            lo.x = lo.x.min(p.x - r);
+            lo.y = lo.y.min(p.y - r);
+            hi.x = hi.x.max(p.x + r);
+            hi.y = hi.y.max(p.y + r);
+        }
+        let scale = projection.px_per_unit;
+        Camera3d {
+            preview_fit: Some(Rectangle {
+                x: (lo.x - center.x) / scale,
+                y: (lo.y - center.y) / scale,
+                width: (hi.x - lo.x) / scale,
+                height: (hi.y - lo.y) / scale,
+            }),
+            ..self.camera
+        }
     }
 
     fn projection(
@@ -1600,6 +1659,131 @@ mod performance;
 mod tests {
     use super::*;
     use crate::app::studio3d::{Studio, structure::Preset, view};
+
+    #[tokio::test]
+    #[ignore = "Opt-in Studio Fit across retained tabs and a window resize"]
+    async fn fit_uses_the_returning_tabs_visible_viewport() {
+        use crate::app::studio3d::{Action, InspectorPage, ViewDirection};
+        use crate::app::{App, Message, tabs};
+        use iced::advanced::renderer::Headless;
+        use iced_runtime::{UserInterface, user_interface::Cache};
+        use reshiki::document::Point as DrawingPoint;
+
+        let mut renderer =
+            <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+                .await
+                .expect("headless renderer");
+        for length in [9, 25] {
+            let mut cache = Cache::new();
+            let mut redraw = |app: &mut App, size| {
+                let mut ui = UserInterface::build(
+                    app.view(),
+                    size,
+                    std::mem::take(&mut cache),
+                    &mut renderer,
+                );
+                let mut messages = Vec::new();
+                let _ = ui.update(
+                    &[iced::Event::Window(iced::window::Event::RedrawRequested(
+                        Instant::now(),
+                    ))],
+                    mouse::Cursor::Unavailable,
+                    &mut renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut messages,
+                );
+                cache = ui.into_cache();
+                for message in messages {
+                    let _ = app.update(message);
+                }
+                app.tab.studio3d.as_ref().unwrap().viewport_size
+            };
+
+            let (mut app, _) = App::new();
+            app.recovered.clear();
+            app.tab.busy = false;
+            let wide = Size::new(1560., 920.);
+            let compact = Size::new(1024., 640.);
+            let _ = app.update(Message::WindowSize(wide));
+            let doc = &mut app.tab.doc;
+            let ring: Vec<_> = (0..6)
+                .map(|i| {
+                    let a = std::f32::consts::TAU * i as f32 / 6.;
+                    doc.add_atom("C", DrawingPoint::new(30. * a.cos(), 30. * a.sin()))
+                })
+                .collect();
+            for i in 0..6 {
+                doc.add_bond(
+                    ring[i],
+                    ring[(i + 1) % 6],
+                    if i % 2 == 0 { 2 } else { 1 },
+                    "plain",
+                );
+            }
+            let methyl = doc.add_atom("C", DrawingPoint::new(60., 0.));
+            doc.add_bond(ring[0], methyl, 1, "plain");
+            app.set_selection(vec![methyl]);
+            let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+            let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Build));
+            let _ = app.studio3d_action(Action::LookAlong(ViewDirection::C));
+            let destination = app.tab.id;
+            let original = redraw(&mut app, wide);
+            app.tab.studio3d.as_mut().unwrap().camera.zoom = 1.75;
+
+            // The donor and the target occupy the same slot in the retained widget tree.
+            let _ = app.studio3d_action(Action::OpenNewTab);
+            let donor = app.tab.studio3d.as_mut().unwrap();
+            for i in 0_usize..length {
+                donor.structure.add_atom(
+                    "C",
+                    [i as f64 * 1.33, (i % 2) as f64 * 0.77, 0.],
+                    i.checked_sub(1),
+                );
+            }
+            donor.structure.add_hydrogens();
+            donor.selection = vec![0, 1];
+            let _ = app.studio3d_action(Action::CopyGroup);
+            let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Build));
+            redraw(&mut app, wide);
+            let _ = app.update(Message::WindowSize(compact));
+            if !app.inspector_open {
+                let _ = app.update(Message::ToggleInspector);
+            }
+            let actual = redraw(&mut app, compact);
+            assert!(actual.width < original.width && actual.height < original.height);
+
+            let _ = app.update(Message::Tabs(tabs::Action::Select(destination)));
+            assert_eq!(app.tab.id, destination);
+            assert_eq!(app.tab.studio3d.as_ref().unwrap().camera.zoom, 1.75);
+            // Fit can arrive before the first redraw has reported this tab's size.
+            let _ = app.update(Message::Fit);
+            let measured = redraw(&mut app, compact);
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            let (_, plan) = view::group_preview(
+                studio,
+                app.studio_inspector_width(),
+                app.studio_group.as_ref(),
+            )
+            .expect("visible copied group at the selected methyl");
+            assert_eq!(plan.positions.len(), 3 * (length - 1) + 1);
+            let viewport =
+                view::viewport(studio, app.tab.doc.canvas_theme, app.tab.doc.color_theme);
+            let bounds = Rectangle::with_size(actual);
+            let projection = viewport
+                .projection(&ViewportState::default(), bounds, false)
+                .unwrap();
+            let clipped = plan
+                .positions
+                .iter()
+                .filter(|&&xyz| !bounds.contains(projection.project_world(xyz).0))
+                .count();
+            assert_eq!(
+                (measured, clipped),
+                (actual, 0),
+                "wide viewport was {original:?}, donor had {length} carbons"
+            );
+        }
+    }
 
     #[test]
     fn empty_placement_snaps_only_when_the_active_tool_can_attach() {

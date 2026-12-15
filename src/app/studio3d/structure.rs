@@ -1,6 +1,7 @@
 //! Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 mod adsorption;
 mod bonding;
+mod copied_group;
 mod fragments;
 mod geometry;
 mod images;
@@ -8,6 +9,7 @@ mod materials;
 mod presets;
 mod selection;
 
+pub(super) use copied_group::{CopiedGroup, CopiedGroupPlan};
 pub(super) use fragments::FragmentPlan;
 use reshiki::document::{Bond, Document, Point as World};
 use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed};
@@ -26,6 +28,46 @@ pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [
     &["Ir", "Pt", "Au", "Pb"],
 ];
 
+// Flat drawings use small alternating depth offsets to seed optimization.
+// Never interpret those offsets as a copied stereocentre's configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum GroupSource {
+    Drawing,
+    MarkedDrawing,
+    Copied {
+        from_drawing: bool,
+        // Undo tracks the edit that supplied this site, even when a second
+        // substitution reused the very same drawing ID. File links are local
+        // to one session and never restored by a .rsk3d document.
+        #[serde(skip)]
+        edit: u64,
+    },
+}
+
+fn drawing_source(doc: &Document) -> impl Fn(u64) -> GroupSource + use<> {
+    let mut marked = doc
+        .atoms
+        .iter()
+        .filter(|a| a.stereo.is_some() || a.stereo_group.is_some())
+        .map(|a| a.id)
+        .collect::<HashSet<_>>();
+    // A wedge defines the atom at its narrow end. The other side of a
+    // cut can still be copied if it contains no marked centers.
+    for b in doc.bonds.iter().filter(|b| b.specifies_stereo()) {
+        marked.insert(b.a);
+        if b.order != 1 || b.display == "wavy" || b.stereo.is_some() || b.stereo_authoritative {
+            marked.insert(b.b);
+        }
+    }
+    move |id| {
+        if marked.contains(&id) {
+            GroupSource::MarkedDrawing
+        } else {
+            GroupSource::Drawing
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Atom3 {
     pub element: String,
@@ -36,6 +78,12 @@ pub(super) struct Atom3 {
     /// An Undo snapshot can restore a drawn H after its old drawing ID was retired.
     #[serde(skip)]
     pub was_drawn_hydrogen: bool,
+    /// The loaded conformer's Step 0, independent of its current handedness.
+    /// Undo restores this with the original atom, even after ID reassignment.
+    #[serde(skip)]
+    pub(super) drawing_input: Option<(bool, [f32; 3])>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_source: Option<GroupSource>,
     pub label: String,
     /// Placed from a surface template. A bridging oxygen can otherwise
     /// look identical to a lattice anion in a small periodic cell.
@@ -61,6 +109,48 @@ fn display_symbol(symbol: &str, isotope: Option<u16>) -> String {
 }
 
 impl Atom3 {
+    pub(super) fn copy_edit(&self) -> Option<u64> {
+        match self.group_source {
+            Some(GroupSource::Copied { edit, .. }) => Some(edit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn drawing_seed(&self) -> bool {
+        matches!(
+            self.group_source,
+            Some(
+                GroupSource::Drawing
+                    | GroupSource::MarkedDrawing
+                    | GroupSource::Copied {
+                        from_drawing: true,
+                        ..
+                    }
+            )
+        )
+    }
+
+    pub(super) fn resolvable_drawing_seed(&self) -> bool {
+        matches!(
+            self.group_source,
+            Some(
+                GroupSource::Drawing
+                    | GroupSource::Copied {
+                        from_drawing: true,
+                        ..
+                    }
+            )
+        )
+    }
+
+    pub(super) fn clear_resolved_drawing_seed(&mut self) {
+        match &mut self.group_source {
+            Some(GroupSource::Drawing) => self.group_source = None,
+            Some(GroupSource::Copied { from_drawing, .. }) => *from_drawing = false,
+            _ => {}
+        }
+    }
+
     pub(super) fn display_symbol(&self) -> String {
         display_symbol(&self.element, self.isotope)
     }
@@ -1142,6 +1232,7 @@ impl Structure {
 
     pub(super) fn from_document_model(doc: &Document, model_index: usize) -> Option<Self> {
         let model = doc.models.get(model_index)?;
+        let seed_source = std::cell::LazyCell::new(|| drawing_source(doc));
         let positions = model.frame_positions();
         let sources = model.frame_sources();
         if positions.is_empty() {
@@ -1206,6 +1297,16 @@ impl Structure {
                 charge,
                 source,
                 was_drawn_hydrogen: false,
+                drawing_input: model
+                    .drawing_seeds
+                    .get(slot_idx)
+                    .copied()
+                    .zip(model.drawing_seed_positions.get(slot_idx).copied()),
+                group_source: if model.drawing_seeds.get(slot_idx) == Some(&true) {
+                    source.map(&*seed_source)
+                } else {
+                    None
+                },
                 label,
                 frozen: false,
                 magmom: 0.0,
@@ -1271,6 +1372,16 @@ impl Structure {
             slab: cell.is_some() && model.notes.iter().any(|n| n == Self::SLAB_NOTE),
             constraints: Vec::new(),
         };
+        // Decide while the applied frame still has its original neighbors.
+        // Subsequent substitutions can remove one or change every index.
+        if !model.drawing_seed_positions.is_empty() && s.cell.is_none() {
+            let origins: Vec<_> = s
+                .atoms
+                .iter()
+                .map(|atom| atom.drawing_input.map(|(_, p)| p.map(f64::from)))
+                .collect();
+            s.resolve_drawing_seeds(&origins);
+        }
         if s.name.is_empty() {
             s.name = if s.cell.is_some() {
                 format!("{} crystal", s.formula_unicode())
@@ -1311,6 +1422,7 @@ impl Structure {
             .filter(|b| b.order == 4)
             .flat_map(|b| [b.a, b.b])
             .collect();
+        let seed_source = drawing_source(doc);
         let mut id_to_idx = BTreeMap::new();
         let mut atoms = Vec::with_capacity(selected.len());
         for (idx, atom) in selected.iter().enumerate() {
@@ -1333,6 +1445,8 @@ impl Structure {
                 charge: atom.charge.clamp(-8, 8) as i8,
                 source: Some(atom.id),
                 was_drawn_hydrogen: false,
+                drawing_input: None,
+                group_source: Some(seed_source(atom.id)),
                 label: String::new(),
                 frozen: false,
                 magmom: 0.0,
@@ -1743,6 +1857,7 @@ impl Structure {
                 self.atoms.push(Atom3 {
                     xyz: add3(atom.xyz, shift),
                     source: None,
+                    drawing_input: None,
                     ..atom
                 });
                 old_to_new.insert(old_idx, new_idx);
@@ -2338,6 +2453,8 @@ fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
         charge: 0,
         source: None,
         was_drawn_hydrogen: false,
+        drawing_input: None,
+        group_source: None,
         label: String::new(),
         frozen: false,
         magmom: 0.0,
