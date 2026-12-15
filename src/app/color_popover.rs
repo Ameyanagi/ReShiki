@@ -985,7 +985,7 @@ pub(super) fn paper<'a>(
         })
 }
 
-fn paper_text(canvas_theme: CanvasTheme) -> Color {
+pub(super) fn paper_text(canvas_theme: CanvasTheme) -> Color {
     if canvas_theme.is_dark() {
         Color::from_rgba8(227, 235, 232, 0.75)
     } else {
@@ -1039,7 +1039,7 @@ pub(super) fn swatch<'a>(
     .into()
 }
 
-fn outline(theme: &Theme, current: bool, radius: f32) -> Border {
+pub(super) fn outline(theme: &Theme, current: bool, radius: f32) -> Border {
     Border {
         color: if current {
             theme.palette().primary

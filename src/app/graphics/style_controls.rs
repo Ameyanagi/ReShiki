@@ -5,7 +5,7 @@
 use super::super::workspace::{hover_hint, muted_text};
 use super::*;
 use super::{ColorErrors, GradientChoice, color_entry_hint, color_entry_style};
-use iced::widget::{Column, checkbox, row, text, tooltip};
+use iced::widget::{Column, button, checkbox, row, text, tooltip};
 use reshiki::graphics::{GraphicChange, LinePattern};
 
 /// One style control's action. Each pane maps it into its own message with
@@ -155,6 +155,43 @@ impl<'a> StyleControls<'a> {
             )
     }
 
+    /// The "Document background" choice above the palette: a canvas-colored
+    /// box whose label names it, setting the fill to [`Paint::Paper`] — the
+    /// document's own background color.
+    fn push_document_background<'panel>(
+        &self,
+        panel: Column<'panel, Message>,
+    ) -> Column<'panel, Message> {
+        let current = self.style.fill == Some(Paint::Paper);
+        let background = crate::appearance::from_rgb(self.palette.rgb(Paint::Paper));
+        let text_color = color_popover::paper_text(self.canvas_theme);
+        panel.push(hover_hint(
+            reshiki::accessibility::button(
+                format!("{}-document-background-fill", self.prefix),
+                "Fill with the document background",
+                text("Document background").size(12),
+            )
+            .width(Length::Fill)
+            .padding([5, 10])
+            .style(move |theme: &Theme, status| button::Style {
+                text_color,
+                background: Some(match status {
+                    button::Status::Disabled => iced::Color {
+                        a: 0.3,
+                        ..background
+                    }
+                    .into(),
+                    _ => background.into(),
+                }),
+                border: color_popover::outline(theme, current, 6.),
+                ..Default::default()
+            })
+            .on_press(self.message(Control::Style(GraphicChange::Fill(Some(Paint::Paper))))),
+            "Fill with the document (canvas) background color",
+            tooltip::Position::Top,
+        ))
+    }
+
     /// The fill row: its label and swatches, the `#RRGGBB` entry, the
     /// Shaded and Shadow checkboxes, and the gradient picker with its From
     /// and Angle entries.
@@ -163,6 +200,9 @@ impl<'a> StyleControls<'a> {
         // the Copy fn pointer rather than `self`.
         let to_message = self.to_message;
         let mut panel = panel.push(text(self.fill_label).size(11).style(muted_text));
+        if self.fill_swatches {
+            panel = self.push_document_background(panel);
+        }
         if self.fill_swatches {
             panel = panel.push(
                 color_popover::paper(

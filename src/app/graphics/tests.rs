@@ -726,3 +726,18 @@ fn fill_only_path_selection_keeps_visible_width_for_the_next_drawing() {
         drawn.validate().unwrap();
     }
 }
+
+#[test]
+fn the_document_background_choice_fills_with_paper_and_renders() {
+    use reshiki::palette::Color;
+    // The shared fill row's "Document background" button emits exactly this
+    // control, which the graphic pane maps to its style change.
+    let control = style_controls::Control::Style(GraphicChange::Fill(Some(Color::Paper)));
+    let mut app = ready(vec![shape(1, GraphicKind::Rectangle)], vec![1]);
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::Graphics(Action::from(control)));
+    assert_eq!(app.tab.doc.graphics[0].style.fill, Some(Color::Paper));
+    assert_undo_redo(&mut app, &before);
+    // The panel renders the choice above the palette, active on the fill.
+    let _ = app.graphic_panel();
+}

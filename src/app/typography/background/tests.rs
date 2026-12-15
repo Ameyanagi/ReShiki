@@ -432,3 +432,22 @@ fn a_mixed_selection_leads_with_the_first_caption_and_edits_them_all() {
     }
     one_undo(&mut app, &before);
 }
+
+#[test]
+fn the_document_background_choice_paints_the_box_with_paper() {
+    // The shared fill row's "Document background" button emits this control;
+    // the text panel maps it through its own From into a background fill.
+    let control = Control::Style(GraphicChange::Fill(Some(Paint::Paper)));
+    let mut app = selected_caption();
+    let unselected = app.tab.doc.annotations[1].clone();
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::from(control)));
+    assert_eq!(
+        app.tab.doc.annotations[0].background,
+        Some(painted(Some(Paint::Paper), Effects::default()))
+    );
+    assert_eq!(app.tab.doc.annotations[1], unselected);
+    one_undo(&mut app, &before);
+    // The section renders the choice with the fill active.
+    let _ = app.text_background_section();
+}
