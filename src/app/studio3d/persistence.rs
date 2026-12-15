@@ -3,8 +3,7 @@
 use super::Action;
 use super::{
     App, Camera3d, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio,
-    StudioDocument, TabId, compute::TrajectoryFrame, input::generate_files, is_studio3d_path,
-    plural,
+    StudioDocument, TabId, compute::TrajectoryFrame, is_studio3d_path, plural,
 };
 use iced::Task;
 use std::path::{Path, PathBuf};
@@ -383,7 +382,7 @@ impl App {
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
-        match generate_files(&studio.structure, &studio.input, &studio.compute) {
+        match studio.generated_input_files() {
             Ok(files) => {
                 let idx = studio.input.active_file.min(files.len().saturating_sub(1));
                 if let Some(file) = files.get(idx) {
@@ -404,7 +403,7 @@ impl App {
             return Task::none();
         };
         let tab_id = self.tab.id;
-        let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
+        let Ok(files) = studio.generated_input_files() else {
             return Task::none();
         };
         let idx = studio.input.active_file.min(files.len().saturating_sub(1));
@@ -445,7 +444,7 @@ impl App {
             return Task::none();
         };
         let tab_id = self.tab.id;
-        let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
+        let Ok(files) = studio.generated_input_files() else {
             return Task::none();
         };
         Task::perform(
@@ -825,6 +824,134 @@ impl App {
     pub(super) fn export_studio3d_animation_pngs(&mut self) -> Task<Message> {
         if let Some(studio) = &mut self.tab.studio3d {
             studio.status = "PNG sequence export is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pick_neb_product_import(&self) -> Task<Message> {
+        let tab_id = self.tab.id;
+        Task::perform(
+            async move {
+                let mut files = crate::app::files::pick(
+                    "Open Product Structure for NEB / TS Path",
+                    Some((
+                        "3D Structures",
+                        &[
+                            "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
+                            "pdb", "ent",
+                        ],
+                    )),
+                    false,
+                    import_limit,
+                )
+                .await?;
+                let Some(file) = files.pop() else {
+                    return Ok(None);
+                };
+                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(Some)
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ImportedNebProduct(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn pick_neb_product_import(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Product file import is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    pub(super) fn handle_neb_product_import(
+        &mut self,
+        tab_id: TabId,
+        result: Result<Option<StudioImport>, String>,
+    ) {
+        self.in_tab(tab_id, |app| {
+            let Some(studio) = &mut app.tab.studio3d else {
+                return;
+            };
+            let imported = match result {
+                Ok(Some(StudioImport::Native(_path, text))) => {
+                    serde_json::from_str::<StudioDocument>(&text)
+                        .map(|doc| doc.structure)
+                        .map_err(|e| format!("Invalid .rsk3d document: {e}"))
+                }
+                Ok(Some(StudioImport::Coordinates(coords))) => Ok(coords.structure),
+                Ok(Some(StudioImport::Cif(_))) => Err(
+                    "Load a Cartesian structure (.xyz, .pdb, .vasp, .rsk3d) as NEB product.".into(),
+                ),
+                Ok(None) => return,
+                Err(err) => Err(err),
+            };
+            match imported {
+                Ok(structure) => {
+                    let n = structure.atoms.len();
+                    studio.neb_product = Some(structure);
+                    studio.status = format!("Loaded NEB product ({n} atoms)");
+                }
+                Err(err) => {
+                    studio.status = format!("NEB product load failed: {err}");
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn export_conformers_multixyz(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let (Some(res), Some(ens)) = (
+            studio.compute_result.as_ref(),
+            studio.conformer_ensemble.as_ref(),
+        ) else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let stem = sanitize_stem(&studio.structure.name);
+        let text = super::ensemble::format_conformer_multixyz(&studio.structure, res, ens);
+        let count = ens.entries.len();
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Export Conformer Ensemble (Multi-XYZ)")
+                    .set_file_name(format!("{stem}_conformers.xyz"))
+                    .add_filter("XYZ Trajectory", &["xyz"])
+                    .save_file()
+                    .await;
+                let Some(file) = handle else {
+                    return Ok(None);
+                };
+                let path = file.path().to_path_buf();
+                reshiki::storage::write_saved(&path, text.as_bytes())?;
+                Ok(Some(format!(
+                    "Exported {count} conformers to {}",
+                    path.display()
+                )))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn export_conformers_multixyz(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Multi-XYZ export is desktop-only".into();
         }
         Task::none()
     }

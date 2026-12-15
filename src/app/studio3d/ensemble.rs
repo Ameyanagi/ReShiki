@@ -1,0 +1,1247 @@
+//! Native 3D Studio Conformer Search (torsion sampling + native optimization +
+//! Kabsch RMSD deduplication + Boltzmann ensemble ranking) and Climbing-Image
+//! Nudged Elastic Band (IDPP interpolation + CI-NEB barrier paths).
+
+use super::compute::{ComputeResult, ComputeTask, TrajectoryFrame};
+use super::structure::{Structure, add3, cross3, dot3, element_info, len3, scale3, sub3};
+use reshiki_optimize::{
+    Accuracy, KCAL_PER_HARTREE, Options as OptOptions, Potential, Status, optimize,
+};
+use std::collections::VecDeque;
+use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const BOHR_PER_ANG: f64 = 1.0 / 0.529_177_210_903;
+const ANG_PER_BOHR: f64 = 0.529_177_210_903;
+const EV_PER_HARTREE: f64 = 27.211_386_245_988;
+const EV_PER_KCAL: f64 = EV_PER_HARTREE / KCAL_PER_HARTREE;
+
+fn norm3(v: [f64; 3]) -> [f64; 3] {
+    let l = len3(v);
+    if l > 1e-12 {
+        scale3(v, 1.0 / l)
+    } else {
+        [0.0, 0.0, 0.0]
+    }
+}
+
+fn rotate_around_axis(
+    point: [f64; 3],
+    origin: [f64; 3],
+    axis: [f64; 3],
+    angle_rad: f64,
+) -> [f64; 3] {
+    let v = sub3(point, origin);
+    let c = angle_rad.cos();
+    let s = angle_rad.sin();
+    let k_dot_v = dot3(axis, v);
+    let k_cross_v = cross3(axis, v);
+    let rotated = add3(
+        add3(scale3(v, c), scale3(k_cross_v, s)),
+        scale3(axis, k_dot_v * (1.0 - c)),
+    );
+    add3(origin, rotated)
+}
+
+fn atomic_numbers(structure: &Structure) -> Vec<u8> {
+    structure
+        .atoms
+        .iter()
+        .map(|a| element_info(&a.element).0)
+        .collect()
+}
+
+fn coords_to_bohr_flat(coords: &[[f64; 3]]) -> Vec<f64> {
+    let mut out = Vec::with_capacity(coords.len() * 3);
+    for &[x, y, z] in coords {
+        out.push(x * BOHR_PER_ANG);
+        out.push(y * BOHR_PER_ANG);
+        out.push(z * BOHR_PER_ANG);
+    }
+    out
+}
+
+fn bohr_flat_to_coords(flat: &[f64]) -> Vec<[f64; 3]> {
+    flat.as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[x, y, z]| [x * ANG_PER_BOHR, y * ANG_PER_BOHR, z * ANG_PER_BOHR])
+        .collect()
+}
+
+fn eval_angstrom(
+    potential: &mut dyn Potential,
+    coords: &[[f64; 3]],
+) -> Result<(f64, Vec<[f64; 3]>), String> {
+    let xyz_bohr = coords_to_bohr_flat(coords);
+    let mut grad_bohr = vec![0.0_f64; xyz_bohr.len()];
+    let e_ha = potential
+        .evaluate(&xyz_bohr, &mut grad_bohr, Accuracy::Normal)
+        .map_err(|e| format!("{e:?}"))?;
+    let mut forces_ev_a = Vec::with_capacity(coords.len());
+    // Force = -dE/dr; 1 Ha/bohr = EV_PER_HARTREE / ANG_PER_BOHR eV/Å.
+    let f_scale = -(EV_PER_HARTREE / ANG_PER_BOHR);
+    for &[gx, gy, gz] in grad_bohr.as_chunks::<3>().0 {
+        forces_ev_a.push([gx * f_scale, gy * f_scale, gz * f_scale]);
+    }
+    Ok((e_ha, forces_ev_a))
+}
+
+fn heavy_rmsd_ang(structure: &Structure, a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
+    let heavy_a: Vec<[f64; 3]> = structure
+        .atoms
+        .iter()
+        .zip(a)
+        .filter_map(|(at, &p)| (at.element != "H").then_some(p))
+        .collect();
+    let heavy_b: Vec<[f64; 3]> = structure
+        .atoms
+        .iter()
+        .zip(b)
+        .filter_map(|(at, &p)| (at.element != "H").then_some(p))
+        .collect();
+    if heavy_a.len() >= 2 && heavy_a.len() == heavy_b.len() {
+        reshiki::materials3d::kabsch_align(&heavy_a, &heavy_b)
+            .map_or(f64::INFINITY, |fit| fit.rmsd_ang)
+    } else {
+        reshiki::materials3d::kabsch_align(a, b).map_or(f64::INFINITY, |fit| fit.rmsd_ang)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Conformer Search & Boltzmann Ensemble
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub(super) struct ConformerConfig {
+    pub num_starts: usize,
+    pub window_kcal: f64,
+    pub rmsd_cutoff_ang: f64,
+    pub temperature_k: f64,
+}
+
+impl Default for ConformerConfig {
+    fn default() -> Self {
+        Self {
+            num_starts: 12,
+            window_kcal: 10.0,
+            rmsd_cutoff_ang: 0.30,
+            temperature_k: 298.15,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConformerEntry {
+    pub rank: usize,
+    pub frame_index: usize,
+    pub rel_kcal: f64,
+    pub boltzmann_pct: f64,
+    pub rmsd_to_best_ang: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConformerEnsemble {
+    pub backend_label: String,
+    pub temperature_k: f64,
+    pub rotatable_bonds: usize,
+    pub generated_starts: usize,
+    pub entries: Vec<ConformerEntry>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct RotatableBond {
+    pub a: usize,
+    pub b: usize,
+    /// Indices of atoms on the `b` side of the cut bond (rotated together).
+    pub side_b: Vec<usize>,
+}
+
+/// Finds all acyclic single bonds between two non-terminal heavy atoms.
+pub(super) fn find_rotatable_bonds(structure: &Structure) -> Vec<RotatableBond> {
+    let n = structure.atoms.len();
+    if n < 4 {
+        return Vec::new();
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for bond in &structure.bonds {
+        if let Some(list) = adj.get_mut(bond.a) {
+            list.push(bond.b);
+        }
+        if let Some(list) = adj.get_mut(bond.b) {
+            list.push(bond.a);
+        }
+    }
+
+    let mut out = Vec::new();
+    for bond in &structure.bonds {
+        if bond.order != 1 {
+            continue;
+        }
+        let (Some(atom_a), Some(atom_b)) =
+            (structure.atoms.get(bond.a), structure.atoms.get(bond.b))
+        else {
+            continue;
+        };
+        if atom_a.element == "H" || atom_b.element == "H" {
+            continue;
+        }
+        let deg_a = adj.get(bond.a).map_or(0, Vec::len);
+        let deg_b = adj.get(bond.b).map_or(0, Vec::len);
+        if deg_a < 2 || deg_b < 2 {
+            continue;
+        }
+        // BFS from `b` without traversing (a, b). If `a` is reached, bond is in a ring.
+        let mut visited = vec![false; n];
+        let mut queue = VecDeque::new();
+        if let Some(slot) = visited.get_mut(bond.b) {
+            *slot = true;
+        }
+        queue.push_back(bond.b);
+        let mut cyclic = false;
+        while let Some(u) = queue.pop_front() {
+            if let Some(neighbors) = adj.get(u) {
+                for &v in neighbors {
+                    if (u == bond.b && v == bond.a) || (u == bond.a && v == bond.b) {
+                        continue;
+                    }
+                    if v == bond.a {
+                        cyclic = true;
+                        break;
+                    }
+                    if let Some(seen) = visited.get_mut(v)
+                        && !*seen
+                    {
+                        *seen = true;
+                        queue.push_back(v);
+                    }
+                }
+            }
+            if cyclic {
+                break;
+            }
+        }
+        if cyclic {
+            continue;
+        }
+        let side_b: Vec<usize> = visited
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &v)| v.then_some(i))
+            .collect();
+        // Skip trivial symmetric methyl rotors (-CH3) when other heavy atoms exist on both sides?
+        // Actually keep non-H-only rotors OR keep if at least one heavy substituent on both ends;
+        // fallback below handles terminal -OH / -NH2 rotors (e.g. ethanol) which ARE real conformers!
+        let heavy_on_b = side_b
+            .iter()
+            .filter(|&&i| i != bond.b && structure.atoms.get(i).is_some_and(|a| a.element != "H"))
+            .count();
+        let h_on_b = side_b
+            .iter()
+            .filter(|&&i| i != bond.b && structure.atoms.get(i).is_some_and(|a| a.element == "H"))
+            .count();
+        // Skip C-CH3 (3 identical H's on C) to avoid redundant C3 symmetry starts,
+        // while keeping -OH, -SH, -NH2, and all heavy-heavy torsions.
+        if heavy_on_b == 0 && atom_b.element == "C" && h_on_b == 3 {
+            continue;
+        }
+        let heavy_on_a = (0..n)
+            .filter(|&i| {
+                i != bond.a
+                    && !visited.get(i).copied().unwrap_or(false)
+                    && structure.atoms.get(i).is_some_and(|a| a.element != "H")
+            })
+            .count();
+        let h_on_a = (0..n)
+            .filter(|&i| {
+                i != bond.a
+                    && !visited.get(i).copied().unwrap_or(false)
+                    && structure.atoms.get(i).is_some_and(|a| a.element == "H")
+            })
+            .count();
+        if heavy_on_a == 0 && atom_a.element == "C" && h_on_a == 3 {
+            continue;
+        }
+        out.push(RotatableBond {
+            a: bond.a,
+            b: bond.b,
+            side_b,
+        });
+    }
+    out
+}
+
+fn has_severe_clash(structure: &Structure, coords: &[[f64; 3]]) -> bool {
+    let n = structure.atoms.len();
+    let mut bonded = vec![vec![false; n]; n];
+    for b in &structure.bonds {
+        if let Some(row) = bonded.get_mut(b.a)
+            && let Some(slot) = row.get_mut(b.b)
+        {
+            *slot = true;
+        }
+        if let Some(row) = bonded.get_mut(b.b)
+            && let Some(slot) = row.get_mut(b.a)
+        {
+            *slot = true;
+        }
+    }
+    for i in 0..n {
+        let (Some(ai), Some(&pi)) = (structure.atoms.get(i), coords.get(i)) else {
+            continue;
+        };
+        let ri = f64::from(element_info(&ai.element).1);
+        for j in (i + 1)..n {
+            if bonded
+                .get(i)
+                .and_then(|r| r.get(j))
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let (Some(aj), Some(&pj)) = (structure.atoms.get(j), coords.get(j)) else {
+                continue;
+            };
+            let rj = f64::from(element_info(&aj.element).1);
+            let min_d = 0.62 * (ri + rj);
+            let d = sub3(pi, pj);
+            if dot3(d, d) < min_d * min_d {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Deterministic quasi-random torsion sampling (Halton-like angles around rotatable bonds).
+pub(super) fn generate_conformer_starts(
+    structure: &Structure,
+    rotors: &[RotatableBond],
+    count: usize,
+) -> Vec<Vec<[f64; 3]>> {
+    let base: Vec<[f64; 3]> = structure.atoms.iter().map(|a| a.xyz).collect();
+    let target = count.clamp(2, 48);
+    let mut starts = vec![base.clone()];
+    if structure.atoms.len() < 3 {
+        return starts;
+    }
+
+    // Standard staggered dihedral increments (degrees).
+    const GRID_DEG: [f64; 6] = [60.0, 120.0, 180.0, -120.0, -60.0, 90.0];
+    let golden = (1.0_f64 + 5.0_f64.sqrt()) * 0.5;
+
+    let max_attempts = target * 4;
+    for attempt in 1..=max_attempts {
+        if starts.len() >= target {
+            break;
+        }
+        let mut coords = base.clone();
+        if rotors.is_empty() {
+            // Rigid or cyclic system: apply gentle deterministic out-of-plane puckering kicks.
+            let seed = attempt as f64;
+            for (i, p) in coords.iter_mut().enumerate() {
+                if structure.atoms.get(i).is_some_and(|a| a.frozen) {
+                    continue;
+                }
+                let fi = (i + 1) as f64;
+                p[0] += 0.14 * (seed * 1.7 + fi * golden).sin();
+                p[1] += 0.14 * (seed * 2.3 + fi * 1.3).cos();
+                p[2] += 0.18 * (seed * 1.1 + fi * 2.1).sin();
+            }
+        } else {
+            for (r_idx, rotor) in rotors.iter().enumerate() {
+                let (Some(&pa), Some(&pb)) = (coords.get(rotor.a), coords.get(rotor.b)) else {
+                    continue;
+                };
+                let axis = norm3(sub3(pb, pa));
+                if len3(axis) < 1e-6 {
+                    continue;
+                }
+                let angle_deg = if rotors.len() == 1 {
+                    360.0 * (attempt as f64) / (target as f64)
+                } else {
+                    let slot = (attempt + r_idx * 2 + (attempt / 3) * r_idx) % GRID_DEG.len();
+                    let jitter =
+                        ((attempt as f64 * golden + (r_idx as f64) * 0.73).fract() - 0.5) * 35.0;
+                    GRID_DEG.get(slot).copied().unwrap_or(120.0) + jitter
+                };
+                let rad = angle_deg.to_radians();
+                for &atom_idx in &rotor.side_b {
+                    if atom_idx == rotor.b
+                        || structure.atoms.get(atom_idx).is_some_and(|a| a.frozen)
+                    {
+                        continue;
+                    }
+                    if let Some(slot) = coords.get_mut(atom_idx) {
+                        *slot = rotate_around_axis(*slot, pb, axis, rad);
+                    }
+                }
+            }
+        }
+        if !has_severe_clash(structure, &coords) {
+            starts.push(coords);
+        }
+    }
+    starts
+}
+
+/// Runs conformer search using any `reshiki_optimize::Potential` (MMFF/UFF/xTB/MLIP/Local).
+pub(super) fn run_conformer_search_with_potential(
+    structure: &Structure,
+    potential: &mut dyn Potential,
+    config: &ConformerConfig,
+    backend_label: String,
+    cancel: Option<&AtomicBool>,
+) -> Result<(ComputeResult, ConformerEnsemble), String> {
+    if structure.atoms.len() < 2 {
+        return Err("Conformer search needs at least 2 atoms.".into());
+    }
+    if structure.cell.is_some() {
+        return Err(
+            "Conformer search is for isolated molecules (switch off Periodic mode).".into(),
+        );
+    }
+
+    let numbers = atomic_numbers(structure);
+    let rotors = find_rotatable_bonds(structure);
+    let starts = generate_conformer_starts(structure, &rotors, config.num_starts);
+    let generated_starts = starts.len();
+
+    let opt_opts = OptOptions {
+        max_steps: 80,
+        ..OptOptions::default()
+    };
+
+    // Optimize each start and collect (energy_ha, coords_ang, fmax_ev_a).
+    let mut relaxed: Vec<(f64, Vec<[f64; 3]>, f64)> = Vec::new();
+    for start_coords in &starts {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("Conformer search canceled".into());
+        }
+        let xyz_bohr = coords_to_bohr_flat(start_coords);
+        let mut last_fmax = 0.0_f64;
+        let outcome = optimize(potential, &numbers, &xyz_bohr, &opt_opts, |step| {
+            last_fmax = step.max_gradient * (EV_PER_HARTREE / ANG_PER_BOHR);
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        match outcome.status {
+            Status::Converged | Status::MaxSteps => {
+                let coords_ang = bohr_flat_to_coords(&outcome.positions);
+                relaxed.push((outcome.energy, coords_ang, last_fmax));
+            }
+            Status::Cancelled => return Err("Conformer search canceled".into()),
+            Status::Failed(_) | Status::ScfFailure(_) => {
+                // Keep single-point energy of start if optimizer hits an engine quirk.
+                if let Ok((e_ha, forces)) = eval_angstrom(potential, start_coords) {
+                    let fmax = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
+                    relaxed.push((e_ha, start_coords.clone(), fmax));
+                }
+            }
+        }
+    }
+
+    if relaxed.is_empty() {
+        return Err("No conformer candidates succeeded on the selected engine.".into());
+    }
+
+    relaxed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let best_e = relaxed.first().map_or(0.0, |x| x.0);
+
+    // Deduplicate by heavy-atom Kabsch RMSD and filter by energy window.
+    let mut unique: Vec<(f64, Vec<[f64; 3]>, f64)> = Vec::new();
+    for cand in relaxed {
+        let rel_kcal = (cand.0 - best_e) * KCAL_PER_HARTREE;
+        if rel_kcal > config.window_kcal && !unique.is_empty() {
+            continue;
+        }
+        let is_dup = unique.iter().any(|kept| {
+            ((cand.0 - kept.0).abs() * KCAL_PER_HARTREE) < 0.15
+                && heavy_rmsd_ang(structure, &cand.1, &kept.1) < config.rmsd_cutoff_ang
+        });
+        if !is_dup {
+            unique.push(cand);
+        }
+    }
+
+    let energies_ha: Vec<f64> = unique.iter().map(|x| x.0).collect();
+    let weights =
+        reshiki_optimize::conformers::boltzmann_weights(&energies_ha, config.temperature_k)
+            .unwrap_or_else(|_| vec![1.0 / (energies_ha.len().max(1) as f64); energies_ha.len()]);
+
+    let best_coords = unique.first().map(|x| x.1.as_slice()).unwrap_or(&[]);
+
+    let mut entries = Vec::with_capacity(unique.len());
+    let mut frames = Vec::with_capacity(unique.len());
+    for (i, ((e_ha, coords, fmax), &w)) in unique.iter().zip(&weights).enumerate() {
+        let rel_kcal = (*e_ha - best_e) * KCAL_PER_HARTREE;
+        let rel_ev = (*e_ha - best_e) * EV_PER_HARTREE;
+        let rmsd = if i == 0 {
+            0.0
+        } else {
+            heavy_rmsd_ang(structure, coords, best_coords)
+        };
+        // Superpose every conformer onto the lowest-energy conformer so browsing is visually rock-steady.
+        let display_coords = if i == 0 {
+            coords.clone()
+        } else {
+            reshiki::materials3d::kabsch_align(coords, best_coords)
+                .map_or_else(|| coords.clone(), |fit| fit.aligned)
+        };
+        entries.push(ConformerEntry {
+            rank: i + 1,
+            frame_index: i,
+            rel_kcal,
+            boltzmann_pct: w * 100.0,
+            rmsd_to_best_ang: rmsd,
+        });
+        frames.push(TrajectoryFrame {
+            energy_ev: Some(*e_ha * EV_PER_HARTREE),
+            delta_e_ev: Some(rel_ev),
+            fmax_ev_a: Some(*fmax),
+            fmax_comp_ev_a: Some(*fmax),
+            coords: display_coords,
+            ..TrajectoryFrame::default()
+        });
+    }
+
+    let result = ComputeResult {
+        executed_backend: format!("{backend_label} · Conformers"),
+        target_engine: backend_label.clone(),
+        task: ComputeTask::Conformers,
+        fmax_target: 0.05,
+        smax_target_gpa: None,
+        fmax_is_component: false,
+        converged: true,
+        frames,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
+        active_frame: 0,
+        applied_frame: None,
+    };
+
+    let ensemble = ConformerEnsemble {
+        backend_label,
+        temperature_k: config.temperature_k,
+        rotatable_bonds: rotors.len(),
+        generated_starts,
+        entries,
+    };
+
+    Ok((result, ensemble))
+}
+
+/// Formats all conformers in a `ComputeResult` + `ConformerEnsemble` as a multi-frame XYZ string.
+pub(super) fn format_conformer_multixyz(
+    structure: &Structure,
+    result: &ComputeResult,
+    ensemble: &ConformerEnsemble,
+) -> String {
+    let mut out = String::new();
+    for entry in &ensemble.entries {
+        let Some(frame) = result.frames.get(entry.frame_index) else {
+            continue;
+        };
+        out.push_str(&format!(
+            "{}\nConformer #{} | dE = {:+.2} kcal/mol | Pop = {:.1}% | RMSD = {:.3} A | {}\n",
+            structure.atoms.len(),
+            entry.rank,
+            entry.rel_kcal,
+            entry.boltzmann_pct,
+            entry.rmsd_to_best_ang,
+            ensemble.backend_label,
+        ));
+        for (atom, &xyz) in structure.atoms.iter().zip(&frame.coords) {
+            out.push_str(&format!(
+                "{:<2} {:>12.6} {:>12.6} {:>12.6}\n",
+                atom.element, xyz[0], xyz[1], xyz[2]
+            ));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// NEB / Transition-State Reaction Path (IDPP Interpolation + CI-NEB)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub(super) struct NebConfig {
+    pub num_images: usize,
+    pub spring_ev_a2: f64,
+    pub max_steps: usize,
+    pub fmax_target_ev_a: f64,
+}
+
+impl Default for NebConfig {
+    fn default() -> Self {
+        Self {
+            num_images: 9,
+            spring_ev_a2: 1.5,
+            max_steps: 45,
+            fmax_target_ev_a: 0.08,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NebPathSummary {
+    pub backend_label: String,
+    pub ts_image: usize,
+    pub forward_barrier_kcal: f64,
+    pub reverse_barrier_kcal: f64,
+    pub reaction_energy_kcal: f64,
+    pub energies_kcal: Vec<f64>,
+    pub arc_lengths_a: Vec<f64>,
+    pub is_idpp_only: bool,
+}
+
+pub(super) type EndpointCoords = (Vec<[f64; 3]>, Vec<[f64; 3]>);
+
+pub(super) fn validate_and_align_endpoints(
+    reactant: &Structure,
+    product: &Structure,
+) -> Result<EndpointCoords, String> {
+    if reactant.atoms.len() < 2 {
+        return Err("Reactant needs at least 2 atoms.".into());
+    }
+    if reactant.atoms.len() != product.atoms.len() {
+        return Err(format!(
+            "Atom count mismatch: Reactant has {}, Product has {}.",
+            reactant.atoms.len(),
+            product.atoms.len()
+        ));
+    }
+    for (i, (ra, pa)) in reactant.atoms.iter().zip(&product.atoms).enumerate() {
+        if ra.element != pa.element {
+            return Err(format!(
+                "Element mismatch at atom #{}: Reactant has {}, Product has {}.",
+                i + 1,
+                ra.element,
+                pa.element
+            ));
+        }
+    }
+    let r_coords: Vec<[f64; 3]> = reactant.atoms.iter().map(|a| a.xyz).collect();
+    let p_raw: Vec<[f64; 3]> = product.atoms.iter().map(|a| a.xyz).collect();
+    let p_aligned = if reactant.cell.is_none() && product.cell.is_none() {
+        reshiki::materials3d::kabsch_align(&p_raw, &r_coords).map_or(p_raw, |fit| fit.aligned)
+    } else {
+        p_raw
+    };
+    Ok((r_coords, p_aligned))
+}
+
+/// Image-Dependent Pair Potential (IDPP) geodesic interpolation (Smidstrup et al., JCP 2014).
+/// Avoids steric clashes when rotating groups or breaking/forming bonds between endpoints.
+pub(super) fn interpolate_idpp_path(
+    reactant: &Structure,
+    product: &Structure,
+    num_images: usize,
+) -> Result<Vec<Vec<[f64; 3]>>, String> {
+    let n_img = num_images.clamp(5, 19);
+    let (r_coords, p_coords) = validate_and_align_endpoints(reactant, product)?;
+    let n = r_coords.len();
+
+    // Linearly interpolated initial band.
+    let mut images: Vec<Vec<[f64; 3]>> = (0..n_img)
+        .map(|k| {
+            let t = (k as f64) / ((n_img - 1) as f64);
+            r_coords
+                .iter()
+                .zip(&p_coords)
+                .map(|(&r, &p)| add3(scale3(r, 1.0 - t), scale3(p, t)))
+                .collect()
+        })
+        .collect();
+
+    // Precompute endpoint pairwise distances.
+    let dist_mat = |pts: &[[f64; 3]]| -> Vec<f64> {
+        let mut d = vec![0.0_f64; n * n];
+        for i in 0..n {
+            let Some(&pi) = pts.get(i) else { continue };
+            for j in (i + 1)..n {
+                let Some(&pj) = pts.get(j) else { continue };
+                let dist = len3(sub3(pj, pi));
+                if let Some(slot) = d.get_mut(i * n + j) {
+                    *slot = dist;
+                }
+                if let Some(slot) = d.get_mut(j * n + i) {
+                    *slot = dist;
+                }
+            }
+        }
+        d
+    };
+    let d_r = dist_mat(&r_coords);
+    let d_p = dist_mat(&p_coords);
+
+    // Relax each interior image against its target interpolated pair-distance matrix.
+    for k in 1..(n_img - 1) {
+        let t = (k as f64) / ((n_img - 1) as f64);
+        let Some(img) = images.get_mut(k) else {
+            continue;
+        };
+        for _iter in 0..40 {
+            let mut forces = vec![[0.0_f64; 3]; n];
+            let mut max_f = 0.0_f64;
+            for i in 0..n {
+                let Some(&pi) = img.get(i) else { continue };
+                for j in (i + 1)..n {
+                    let Some(&pj) = img.get(j) else { continue };
+                    let target_d = (1.0 - t) * d_r.get(i * n + j).copied().unwrap_or(1.5)
+                        + t * d_p.get(i * n + j).copied().unwrap_or(1.5);
+                    let diff = sub3(pj, pi);
+                    let cur_d = len3(diff).max(0.15);
+                    let w = 1.0 / cur_d.powi(4);
+                    // Derivative of 0.5 * w * (cur_d - target_d)^2 (keeping weight locally constant).
+                    let f_mag = w * (cur_d - target_d);
+                    let fv = scale3(diff, f_mag / cur_d);
+                    if let Some(fi) = forces.get_mut(i) {
+                        *fi = add3(*fi, fv);
+                    }
+                    if let Some(fj) = forces.get_mut(j) {
+                        *fj = sub3(*fj, fv);
+                    }
+                }
+            }
+            for f in &forces {
+                max_f = max_f.max(len3(*f));
+            }
+            if max_f < 1e-3 {
+                break;
+            }
+            let step = (0.04 / max_f.max(0.2)).min(0.05);
+            for (i, (pos, &f)) in img.iter_mut().zip(&forces).enumerate() {
+                if reactant.atoms.get(i).is_some_and(|a| a.frozen) {
+                    continue;
+                }
+                *pos = add3(*pos, scale3(f, step));
+            }
+        }
+    }
+
+    Ok(images)
+}
+
+fn path_arc_lengths(images: &[Vec<[f64; 3]>]) -> Vec<f64> {
+    let mut arcs = Vec::with_capacity(images.len());
+    let mut acc = 0.0_f64;
+    arcs.push(0.0);
+    for pair in images.windows(2) {
+        if let [prev, next] = pair {
+            let sq: f64 = prev
+                .iter()
+                .zip(next)
+                .map(|(&a, &b)| {
+                    let d = sub3(b, a);
+                    dot3(d, d)
+                })
+                .sum();
+            acc += sq.sqrt();
+            arcs.push(acc);
+        }
+    }
+    arcs
+}
+
+fn flat_dot(a: &[[f64; 3]], b: &[[f64; 3]]) -> f64 {
+    a.iter().zip(b).map(|(&x, &y)| dot3(x, y)).sum()
+}
+
+fn flat_norm(a: &[[f64; 3]]) -> f64 {
+    flat_dot(a, a).sqrt()
+}
+
+fn flat_sub(a: &[[f64; 3]], b: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    a.iter().zip(b).map(|(&x, &y)| sub3(x, y)).collect()
+}
+
+fn improved_tangent(
+    prev: &[[f64; 3]],
+    cur: &[[f64; 3]],
+    next: &[[f64; 3]],
+    e_prev: f64,
+    e_cur: f64,
+    e_next: f64,
+) -> Vec<[f64; 3]> {
+    let tau_plus = flat_sub(next, cur);
+    let tau_minus = flat_sub(cur, prev);
+    let raw = if e_next > e_cur && e_cur > e_prev {
+        tau_plus
+    } else if e_prev > e_cur && e_cur > e_next {
+        tau_minus
+    } else {
+        let de_max = (e_next - e_cur).abs().max((e_prev - e_cur).abs());
+        let de_min = (e_next - e_cur).abs().min((e_prev - e_cur).abs());
+        let (w_plus, w_minus) = if e_next > e_prev {
+            (de_max, de_min)
+        } else {
+            (de_min, de_max)
+        };
+        tau_plus
+            .iter()
+            .zip(&tau_minus)
+            .map(|(&tp, &tm)| add3(scale3(tp, w_plus), scale3(tm, w_minus)))
+            .collect()
+    };
+    let n = flat_norm(&raw);
+    if n > 1e-12 {
+        raw.into_iter().map(|v| scale3(v, 1.0 / n)).collect()
+    } else {
+        let fallback = flat_sub(next, prev);
+        let fn_ = flat_norm(&fallback).max(1e-12);
+        fallback.into_iter().map(|v| scale3(v, 1.0 / fn_)).collect()
+    }
+}
+
+/// Instant IDPP path preview (evaluates energies if a potential is provided, or returns smooth path).
+pub(super) fn build_idpp_preview(
+    reactant: &Structure,
+    product: &Structure,
+    num_images: usize,
+) -> Result<(ComputeResult, NebPathSummary), String> {
+    let images = interpolate_idpp_path(reactant, product, num_images)?;
+    let arcs = path_arc_lengths(&images);
+    let n_img = images.len();
+    let mid = n_img / 2;
+    let energies_kcal = vec![0.0; n_img];
+    let frames: Vec<TrajectoryFrame> = images
+        .into_iter()
+        .map(|coords| TrajectoryFrame {
+            delta_e_ev: Some(0.0),
+            coords,
+            cell: reactant.cell,
+            ..TrajectoryFrame::default()
+        })
+        .collect();
+
+    let result = ComputeResult {
+        executed_backend: "IDPP Path Preview".into(),
+        target_engine: "IDPP".into(),
+        task: ComputeTask::Neb,
+        fmax_target: 0.08,
+        smax_target_gpa: None,
+        fmax_is_component: false,
+        converged: false,
+        frames,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
+        active_frame: mid,
+        applied_frame: None,
+    };
+    let summary = NebPathSummary {
+        backend_label: "IDPP Interpolation".into(),
+        ts_image: mid,
+        forward_barrier_kcal: 0.0,
+        reverse_barrier_kcal: 0.0,
+        reaction_energy_kcal: 0.0,
+        energies_kcal,
+        arc_lengths_a: arcs,
+        is_idpp_only: true,
+    };
+    Ok((result, summary))
+}
+
+/// Runs Climbing-Image NEB (Henkelman-Jónsson improved tangent + damped velocity Verlet)
+/// over any native `reshiki_optimize::Potential`.
+pub(super) fn run_neb_with_potential(
+    reactant: &Structure,
+    product: &Structure,
+    potential: &mut dyn Potential,
+    config: &NebConfig,
+    backend_label: String,
+    cancel: Option<&AtomicBool>,
+) -> Result<(ComputeResult, NebPathSummary), String> {
+    let mut images = interpolate_idpp_path(reactant, product, config.num_images)?;
+    let n_img = images.len();
+    let n_atoms = reactant.atoms.len();
+
+    let mut energies_ha = vec![0.0_f64; n_img];
+    let mut true_forces: Vec<Vec<[f64; 3]>> = vec![vec![[0.0; 3]; n_atoms]; n_img];
+
+    // Evaluate endpoint energies once (endpoints stay fixed).
+    let (e_first, f_first) = eval_angstrom(potential, images.first().ok_or("Empty band")?)?;
+    let (e_last, f_last) = eval_angstrom(potential, images.last().ok_or("Empty band")?)?;
+    if let Some(slot) = energies_ha.first_mut() {
+        *slot = e_first;
+    }
+    if let Some(slot) = true_forces.first_mut() {
+        *slot = f_first;
+    }
+    if let Some(slot) = energies_ha.last_mut() {
+        *slot = e_last;
+    }
+    if let Some(slot) = true_forces.last_mut() {
+        *slot = f_last;
+    }
+
+    let mut velocities: Vec<Vec<[f64; 3]>> = vec![vec![[0.0; 3]; n_atoms]; n_img];
+    let mut converged = false;
+    let dt = 0.08_f64;
+
+    for step in 0..config.max_steps {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("NEB calculation canceled".into());
+        }
+        // Evaluate all interior images.
+        for k in 1..(n_img - 1) {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Err("NEB calculation canceled".into());
+            }
+            let Some(coords) = images.get(k) else {
+                continue;
+            };
+            let (e_ha, forces) = eval_angstrom(potential, coords)?;
+            if let Some(es) = energies_ha.get_mut(k) {
+                *es = e_ha;
+            }
+            if let Some(fs) = true_forces.get_mut(k) {
+                *fs = forces;
+            }
+        }
+
+        // Identify highest-energy interior image for climbing image after initial 4 smoothing steps.
+        let mut ts_idx = 1_usize;
+        let mut ts_e = f64::NEG_INFINITY;
+        for k in 1..(n_img - 1) {
+            let e = energies_ha.get(k).copied().unwrap_or(f64::NEG_INFINITY);
+            if e > ts_e {
+                ts_e = e;
+                ts_idx = k;
+            }
+        }
+        let climb_active = step >= 4;
+
+        // Compute NEB forces for every interior image.
+        let mut neb_forces: Vec<Vec<[f64; 3]>> = vec![vec![[0.0; 3]; n_atoms]; n_img];
+        let mut max_perp_force = 0.0_f64;
+
+        for k in 1..(n_img - 1) {
+            let (Some(prev), Some(cur), Some(next), Some(f_true)) = (
+                images.get(k - 1),
+                images.get(k),
+                images.get(k + 1),
+                true_forces.get(k),
+            ) else {
+                continue;
+            };
+            let e_prev = energies_ha.get(k - 1).copied().unwrap_or(0.0);
+            let e_cur = energies_ha.get(k).copied().unwrap_or(0.0);
+            let e_next = energies_ha.get(k + 1).copied().unwrap_or(0.0);
+            let tau = improved_tangent(prev, cur, next, e_prev, e_cur, e_next);
+            let f_dot_tau = flat_dot(f_true, &tau);
+
+            let neb_f: Vec<[f64; 3]> = if climb_active && k == ts_idx {
+                // Climbing image: invert true force component along tangent, no spring force.
+                f_true
+                    .iter()
+                    .zip(&tau)
+                    .map(|(&f, &t)| sub3(f, scale3(t, 2.0 * f_dot_tau)))
+                    .collect()
+            } else {
+                let d_plus = flat_norm(&flat_sub(next, cur));
+                let d_minus = flat_norm(&flat_sub(cur, prev));
+                let f_spring = config.spring_ev_a2 * (d_plus - d_minus);
+                f_true
+                    .iter()
+                    .zip(&tau)
+                    .map(|(&f, &t)| add3(sub3(f, scale3(t, f_dot_tau)), scale3(t, f_spring)))
+                    .collect()
+            };
+
+            for (i, &f) in neb_f.iter().enumerate() {
+                if !reactant.atoms.get(i).is_some_and(|a| a.frozen) {
+                    max_perp_force = max_perp_force.max(len3(f));
+                }
+            }
+            if let Some(slot) = neb_forces.get_mut(k) {
+                *slot = neb_f;
+            }
+        }
+
+        if max_perp_force <= config.fmax_target_ev_a && step >= 4 {
+            converged = true;
+            break;
+        }
+
+        // QuickMin / damped velocity Verlet step on interior images.
+        for k in 1..(n_img - 1) {
+            let (Some(img), Some(vel), Some(nf)) =
+                (images.get_mut(k), velocities.get_mut(k), neb_forces.get(k))
+            else {
+                continue;
+            };
+            let power = flat_dot(vel, nf);
+            if power <= 0.0 {
+                for v in vel.iter_mut() {
+                    *v = [0.0; 3];
+                }
+            } else {
+                let f_sq = flat_dot(nf, nf).max(1e-12);
+                let proj = power / f_sq;
+                for (v, &f) in vel.iter_mut().zip(nf) {
+                    *v = scale3(f, proj);
+                }
+            }
+            for (i, ((pos, v), &f)) in img.iter_mut().zip(vel.iter_mut()).zip(nf).enumerate() {
+                if reactant.atoms.get(i).is_some_and(|a| a.frozen) {
+                    continue;
+                }
+                *v = add3(*v, scale3(f, dt));
+                let mut disp = scale3(*v, dt);
+                let d_len = len3(disp);
+                if d_len > 0.08 {
+                    disp = scale3(disp, 0.08 / d_len);
+                }
+                *pos = add3(*pos, disp);
+            }
+        }
+    }
+
+    // Build final summary and frames.
+    let e0_ha = energies_ha.first().copied().unwrap_or(0.0);
+    let e_last_ha = energies_ha.last().copied().unwrap_or(e0_ha);
+    let energies_kcal: Vec<f64> = energies_ha
+        .iter()
+        .map(|&e| (e - e0_ha) * KCAL_PER_HARTREE)
+        .collect();
+    let mut ts_image = n_img / 2;
+    let mut ts_kcal = f64::NEG_INFINITY;
+    for (k, &ek) in energies_kcal
+        .iter()
+        .enumerate()
+        .take(n_img.saturating_sub(1))
+        .skip(1)
+    {
+        if ek > ts_kcal {
+            ts_kcal = ek;
+            ts_image = k;
+        }
+    }
+    if !ts_kcal.is_finite() {
+        ts_kcal = energies_kcal.first().copied().unwrap_or(0.0);
+    }
+    let rxn_kcal = (e_last_ha - e0_ha) * KCAL_PER_HARTREE;
+    let fwd_barrier = ts_kcal.max(0.0);
+    let rev_barrier = (ts_kcal - rxn_kcal).max(0.0);
+    let arcs = path_arc_lengths(&images);
+
+    let frames: Vec<TrajectoryFrame> = images
+        .into_iter()
+        .enumerate()
+        .map(|(k, coords)| {
+            let e_ha = energies_ha.get(k).copied().unwrap_or(e0_ha);
+            let forces = true_forces.get(k).cloned().unwrap_or_default();
+            let fmax = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
+            TrajectoryFrame {
+                energy_ev: Some(e_ha * EV_PER_HARTREE),
+                delta_e_ev: Some((e_ha - e0_ha) * EV_PER_HARTREE),
+                fmax_ev_a: Some(fmax),
+                fmax_comp_ev_a: Some(fmax),
+                coords,
+                cell: reactant.cell,
+                forces,
+                ..TrajectoryFrame::default()
+            }
+        })
+        .collect();
+
+    let result = ComputeResult {
+        executed_backend: format!("{backend_label} · CI-NEB"),
+        target_engine: backend_label.clone(),
+        task: ComputeTask::Neb,
+        fmax_target: config.fmax_target_ev_a,
+        smax_target_gpa: None,
+        fmax_is_component: false,
+        converged,
+        frames,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
+        active_frame: ts_image,
+        applied_frame: None,
+    };
+
+    let summary = NebPathSummary {
+        backend_label,
+        ts_image,
+        forward_barrier_kcal: fwd_barrier,
+        reverse_barrier_kcal: rev_barrier,
+        reaction_energy_kcal: rxn_kcal,
+        energies_kcal,
+        arc_lengths_a: arcs,
+        is_idpp_only: false,
+    };
+
+    // Keep EV_PER_KCAL referenced cleanly for future barrier-in-eV displays.
+    let _ = EV_PER_KCAL;
+    Ok((result, summary))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::studio3d::compute::{ComputeConfig, ForceFieldKind};
+    use crate::app::studio3d::input::{InputConfig, InputFormat, generate_neb_files};
+    use crate::app::studio3d::structure::{FragmentKind, Preset};
+
+    #[test]
+    fn rotatable_bond_detection_and_conformer_search_rank_boltzmann_ensemble() {
+        // Build n-butane from ethyl + ethyl so there is a clear central rotatable C-C bond.
+        let mut s = Structure::preset(Preset::Ethanol);
+        let rotors = find_rotatable_bonds(&s);
+        assert!(
+            !rotors.is_empty(),
+            "ethanol C-O bond should be detected as rotatable"
+        );
+        // Add an ethyl chain onto C so we have a multi-rotor molecule too.
+        let _ = s.attach_fragment_with_site(Some(0), [1.0, 0.0, 0.0], FragmentKind::Ethyl, None);
+        let conf_cfg = ConformerConfig {
+            num_starts: 6,
+            window_kcal: 15.0,
+            rmsd_cutoff_ang: 0.20,
+            temperature_k: 298.15,
+        };
+        let cancel_flag = AtomicBool::new(false);
+        let cancel_xtb = reshiki_xtb_worker::client::Cancel::default();
+        let cfg = ComputeConfig {
+            force_field: ForceFieldKind::Mmff94s,
+            ..ComputeConfig::default()
+        };
+        let (res, ens) = crate::app::studio3d::compute::run_conformer_search_cancellable(
+            &s,
+            &cfg,
+            conf_cfg,
+            true, // fast local harmonic+LJ potential for deterministic unit test
+            &cancel_xtb,
+            &cancel_flag,
+        )
+        .expect("conformer search");
+
+        assert!(!ens.entries.is_empty());
+        assert_eq!(res.frames.len(), ens.entries.len());
+        let first = ens.entries.first().expect("best conformer");
+        assert!(first.rel_kcal.abs() < 1e-6);
+        assert!(first.rmsd_to_best_ang.abs() < 1e-6);
+        let total_pop: f64 = ens.entries.iter().map(|e| e.boltzmann_pct).sum();
+        assert!(
+            (total_pop - 100.0).abs() < 1e-3,
+            "Boltzmann populations must sum to 100%, got {total_pop}"
+        );
+        // Energies must be sorted non-decreasing.
+        for pair in ens.entries.windows(2) {
+            if let [a, b] = pair {
+                assert!(a.rel_kcal <= b.rel_kcal + 1e-6);
+            }
+        }
+        let multixyz = format_conformer_multixyz(&s, &res, &ens);
+        assert!(multixyz.contains("Conformer #1"));
+    }
+
+    #[test]
+    fn idpp_and_ci_neb_compute_smooth_reaction_path_and_barrier() {
+        let reactant = Structure::preset(Preset::Ethanol);
+        // Rotate the hydroxyl H around the C-O bond by 120° to form a distinct product conformer.
+        let rotors = find_rotatable_bonds(&reactant);
+        let rotor = rotors.first().expect("ethanol rotor");
+        let mut product = reactant.clone();
+        let pa = reactant.atoms.get(rotor.a).expect("a").xyz;
+        let pb = reactant.atoms.get(rotor.b).expect("b").xyz;
+        let axis = norm3(sub3(pb, pa));
+        for &idx in &rotor.side_b {
+            if idx != rotor.b
+                && let Some(atom) = product.atoms.get_mut(idx)
+            {
+                atom.xyz = rotate_around_axis(atom.xyz, pb, axis, 120.0_f64.to_radians());
+            }
+        }
+
+        let idpp = interpolate_idpp_path(&reactant, &product, 7).expect("idpp path");
+        assert_eq!(idpp.len(), 7);
+
+        let cancel_flag = AtomicBool::new(false);
+        let cancel_xtb = reshiki_xtb_worker::client::Cancel::default();
+        let cfg = ComputeConfig::default();
+        let neb_cfg = NebConfig {
+            num_images: 7,
+            max_steps: 20,
+            ..NebConfig::default()
+        };
+        let (res, summary) = crate::app::studio3d::compute::run_neb_cancellable(
+            &reactant,
+            &product,
+            &cfg,
+            neb_cfg,
+            true,
+            &cancel_xtb,
+            &cancel_flag,
+        )
+        .expect("ci-neb run");
+        assert_eq!(res.frames.len(), 7);
+        assert_eq!(summary.energies_kcal.len(), 7);
+        assert!(!summary.is_idpp_only);
+        assert!(summary.arc_lengths_a.last().copied().unwrap_or(0.0) > 0.1);
+        assert!(summary.forward_barrier_kcal.is_finite());
+
+        // Verify QC TS/NEB input generation across Gaussian QST2/QST3, ORCA NEB-TS, VASP, and QE.
+        let mut inp = InputConfig {
+            format: InputFormat::Gaussian,
+            ..InputConfig::default()
+        };
+        let qst2 = generate_neb_files(&reactant, &product, None, &inp, 7).expect("QST2");
+        assert!(
+            qst2.first()
+                .expect("qst2 file")
+                .text
+                .contains("Opt=(QST2,CalcFC)")
+        );
+
+        let ts_coords = res
+            .frames
+            .get(summary.ts_image)
+            .expect("ts frame")
+            .coords
+            .as_slice();
+        let qst3 = generate_neb_files(&reactant, &product, Some(ts_coords), &inp, 7).expect("QST3");
+        assert!(
+            qst3.first()
+                .expect("qst3 file")
+                .text
+                .contains("Opt=(QST3,CalcFC)")
+        );
+
+        inp.format = InputFormat::Orca;
+        let orca =
+            generate_neb_files(&reactant, &product, Some(ts_coords), &inp, 7).expect("ORCA NEB");
+        assert_eq!(orca.len(), 3);
+        assert!(orca.first().expect("orca inp").text.contains("NEB-TS"));
+
+        inp.format = InputFormat::Vasp;
+        let vasp = generate_neb_files(&reactant, &product, None, &inp, 7).expect("VASP NEB");
+        assert!(
+            vasp.first()
+                .expect("incar")
+                .text
+                .contains("LCLIMB = .TRUE.")
+        );
+
+        inp.format = InputFormat::QuantumEspresso;
+        let qe = generate_neb_files(&reactant, &product, None, &inp, 7).expect("QE NEB");
+        assert!(
+            qe.first()
+                .expect("qe neb")
+                .text
+                .contains("BEGIN_PATH_INPUT")
+        );
+    }
+}

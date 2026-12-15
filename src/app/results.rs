@@ -523,6 +523,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::ImportedFile(..)
                 | Action::ImportedReferenceOverlay(..)
                 | Action::ExportedAnimation(..)
+                | Action::ImportedNebProduct(..)
+                | Action::EnsembleFinished(..)
                 | Action::CleanFinished(..)
                 | Action::ComputeFinished(..)
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
@@ -710,7 +712,21 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetTrajectoryPlotMode(..)
                 | Action::SetRdfPair(..)
                 | Action::ExportAnimationGif
-                | Action::ExportAnimationPngs => None,
+                | Action::ExportAnimationPngs
+                | Action::SetConformerStarts(..)
+                | Action::SetConformerWindow(..)
+                | Action::CompareConformerToBest
+                | Action::ExportConformersXyz
+                | Action::SetNebReactant
+                | Action::SetNebProduct
+                | Action::ImportNebProduct
+                | Action::SwapNebEndpoints
+                | Action::ClearNebEndpoints
+                | Action::SetNebImages(..)
+                | Action::PreviewNebIdpp
+                | Action::JumpToNebTs
+                | Action::OpenNebInInput
+                | Action::SetNebInputMode(..) => None,
             }
         }
         Message::Optimization(action) => {

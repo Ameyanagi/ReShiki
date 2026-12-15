@@ -411,6 +411,164 @@ pub(super) fn generate_files(
     Ok(files)
 }
 
+/// Generates TS / NEB calculation input files (Gaussian QST2/QST3, ORCA NEB-TS, VASP NEB, QE neb.x)
+/// when Reactant and Product endpoints are paired in Studio 3D.
+pub(super) fn generate_neb_files(
+    reactant: &Structure,
+    product: &Structure,
+    ts_guess: Option<&[[f64; 3]]>,
+    input: &InputConfig,
+    n_images: usize,
+) -> Result<Vec<GeneratedFile>, String> {
+    let (r_coords, p_coords) = super::ensemble::validate_and_align_endpoints(reactant, product)?;
+    let stem = safe_stem(&reactant.name);
+    let (charge, mult) = input.electronic_state(reactant)?;
+    let method = if input.method.trim().is_empty() {
+        "B3LYP"
+    } else {
+        input.method.trim()
+    };
+    let basis = if input.basis.trim().is_empty() {
+        "def2-SVP"
+    } else {
+        input.basis.trim()
+    };
+    let n_interior = n_images.saturating_sub(2).clamp(3, 17);
+
+    let write_block = |coords: &[[f64; 3]]| -> String {
+        let mut s = String::new();
+        for (a, &xyz) in reactant.atoms.iter().zip(coords) {
+            s.push_str(&format!(
+                "{:<2} {:>12.6} {:>12.6} {:>12.6}\n",
+                a.element, xyz[0], xyz[1], xyz[2]
+            ));
+        }
+        s
+    };
+
+    match input.format {
+        InputFormat::Gaussian => {
+            let has_ts = ts_guess.is_some_and(|g| g.len() == reactant.atoms.len());
+            let qst = if has_ts { "QST3" } else { "QST2" };
+            let extra = if input.extra.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" {}", input.extra.trim())
+            };
+            let mut text = format!(
+                "%nprocshared={}\n%mem={}GB\n%chk={stem}_{qst}.chk\n#p {method}/{basis} Opt=({qst},CalcFC) Freq{extra}\n\nReactant — ReShiki 3D Studio\n\n{charge} {mult}\n{}\nProduct — ReShiki 3D Studio\n\n{charge} {mult}\n{}",
+                input.cores,
+                input.memory_gb,
+                write_block(&r_coords),
+                write_block(&p_coords),
+            );
+            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                text.push_str(&format!(
+                    "\nTS Guess (NEB climbing image) — ReShiki 3D Studio\n\n{charge} {mult}\n{}",
+                    write_block(ts)
+                ));
+            }
+            text.push('\n');
+            Ok(vec![GeneratedFile::new(format!("{stem}_{qst}.gjf"), text)])
+        }
+        InputFormat::Orca => {
+            let extra = if input.extra.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" {}", input.extra.trim())
+            };
+            let mut inp = format!(
+                "! {method} {basis} NEB-TS Freq{extra}\n%pal nprocs {} end\n%neb\n  NEB_End_XYZFile \"{stem}_product.xyz\"\n  NImages {n_interior}\n",
+                input.cores
+            );
+            let mut files = Vec::new();
+            let mut prod_xyz = format!("{}\nProduct — ReShiki 3D Studio\n", reactant.atoms.len());
+            prod_xyz.push_str(&write_block(&p_coords));
+
+            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                inp.push_str(&format!("  NEB_TS_XYZFile \"{stem}_ts_guess.xyz\"\n"));
+                let mut ts_xyz = format!(
+                    "{}\nNEB Climbing-Image TS Guess — ReShiki 3D Studio\n",
+                    reactant.atoms.len()
+                );
+                ts_xyz.push_str(&write_block(ts));
+                files.push(GeneratedFile::new(format!("{stem}_ts_guess.xyz"), ts_xyz));
+            }
+            inp.push_str(&format!(
+                "end\n\n* xyz {charge} {mult}\n{}*\n",
+                write_block(&r_coords)
+            ));
+            let mut all = vec![
+                GeneratedFile::new(format!("{stem}_neb.inp"), inp),
+                GeneratedFile::new(format!("{stem}_product.xyz"), prod_xyz),
+            ];
+            all.extend(files);
+            Ok(all)
+        }
+        InputFormat::Vasp => {
+            let encut = input.parsed_encut();
+            let incar = format!(
+                "SYSTEM = {stem} CI-NEB\nENCUT = {encut}\nEDIFF = 1E-5\nEDIFFG = -0.05\nIBRION = 3\nPOTIM = 0.0\nIOPT = 3\nIMAGES = {n_interior}\nSPRING = -5.0\nLCLIMB = .TRUE.\nNSW = 200\n"
+            );
+            let mut r_struct = reactant.clone();
+            for (a, &xyz) in r_struct.atoms.iter_mut().zip(&r_coords) {
+                a.xyz = xyz;
+            }
+            let mut p_struct = reactant.clone();
+            for (a, &xyz) in p_struct.atoms.iter_mut().zip(&p_coords) {
+                a.xyz = xyz;
+            }
+            let poscar_r = generate_vasp_bundle(&r_struct, input, &ComputeConfig::default())?
+                .into_iter()
+                .find(|f| f.name == "POSCAR")
+                .map(|f| f.text)
+                .unwrap_or_default();
+            let poscar_p = generate_vasp_bundle(&p_struct, input, &ComputeConfig::default())?
+                .into_iter()
+                .find(|f| f.name == "POSCAR")
+                .map(|f| f.text)
+                .unwrap_or_default();
+            let last_idx = format!("{:02}", n_interior + 1);
+            Ok(vec![
+                GeneratedFile::new("INCAR", incar),
+                GeneratedFile::new("00_POSCAR", poscar_r),
+                GeneratedFile::new(format!("{last_idx}_POSCAR"), poscar_p),
+            ])
+        }
+        InputFormat::QuantumEspresso => {
+            let ecutwfc = (f64::from(input.parsed_encut()) / 13.6057).round() as u32;
+            let mut text = format!(
+                "BEGIN\nBEGIN_PATH_INPUT\n&PATH\n  string_method = 'neb'\n  nstep_path = 100\n  num_of_images = {n_images}\n  opt_scheme = 'broyden'\n  CI_scheme = 'auto'\n  path_thr = 0.05\n/\nEND_PATH_INPUT\nBEGIN_ENGINE_INPUT\n&CONTROL\n  prefix = '{stem}_neb'\n/\n&SYSTEM\n  ibrav = 0\n  nat = {}\n  ecutwfc = {ecutwfc}\n/\n&ELECTRONS\n  conv_thr = 1.0d-6\n/\nBEGIN_POSITIONS\nFIRST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}LAST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}END_POSITIONS\nEND_ENGINE_INPUT\nEND\n",
+                reactant.atoms.len(),
+                write_block(&r_coords),
+                write_block(&p_coords),
+            );
+            text.push('\n');
+            Ok(vec![GeneratedFile::new(format!("{stem}_neb.in"), text)])
+        }
+        InputFormat::Gamess | InputFormat::Xyz | InputFormat::AseMlip | InputFormat::ExtXyz => {
+            let mut xyz = format!(
+                "{}\nReactant — ReShiki 3D Studio\n{}",
+                reactant.atoms.len(),
+                write_block(&r_coords)
+            );
+            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                xyz.push_str(&format!(
+                    "{}\nTS Guess — ReShiki 3D Studio\n{}",
+                    reactant.atoms.len(),
+                    write_block(ts)
+                ));
+            }
+            xyz.push_str(&format!(
+                "{}\nProduct — ReShiki 3D Studio\n{}",
+                reactant.atoms.len(),
+                write_block(&p_coords)
+            ));
+            Ok(vec![GeneratedFile::new(format!("{stem}_neb.xyz"), xyz)])
+        }
+    }
+}
+
 fn generate_qc_input(
     structure: &Structure,
     input: &InputConfig,
@@ -810,7 +968,9 @@ fn generate_vasp_bundle(
                 "VASP export does not support Freq / IR. Choose another task in Compute.".into(),
             );
         }
-        ComputeTask::GeometryOpt => (2, 2, compute.max_steps()),
+        ComputeTask::GeometryOpt | ComputeTask::Conformers | ComputeTask::Neb => {
+            (2, 2, compute.max_steps())
+        }
         ComputeTask::CellOpt => (2, 3, compute.max_steps()),
         ComputeTask::MolecularDynamics => (0, 2, compute.max_steps()),
     };
@@ -978,7 +1138,7 @@ fn generate_qe_input(
                 "QE export does not support Freq / IR. Choose another task in Compute.".into(),
             );
         }
-        ComputeTask::GeometryOpt => "relax",
+        ComputeTask::GeometryOpt | ComputeTask::Conformers | ComputeTask::Neb => "relax",
         ComputeTask::CellOpt => "vc-relax",
         ComputeTask::MolecularDynamics => "md",
     };

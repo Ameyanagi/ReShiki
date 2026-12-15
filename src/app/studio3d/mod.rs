@@ -3,6 +3,7 @@ mod analyze;
 pub(super) mod cif;
 mod compute;
 mod editing;
+mod ensemble;
 pub(crate) mod icons;
 mod input;
 mod jobs;
@@ -326,6 +327,36 @@ pub enum Action {
     ExportAnimationPngs,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ExportedAnimation(TabId, Result<Option<String>, String>),
+    // Conformer Search & NEB / Transition-State Reaction Paths
+    SetConformerStarts(String),
+    SetConformerWindow(String),
+    CompareConformerToBest,
+    ExportConformersXyz,
+    SetNebReactant,
+    SetNebProduct,
+    ImportNebProduct,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ImportedNebProduct(TabId, Result<Option<persistence::StudioImport>, String>),
+    SwapNebEndpoints,
+    ClearNebEndpoints,
+    SetNebImages(String),
+    PreviewNebIdpp,
+    JumpToNebTs,
+    OpenNebInInput,
+    SetNebInputMode(bool),
+    EnsembleFinished(
+        TabId,
+        u64,
+        u64,
+        Result<
+            (
+                ComputeResult,
+                Option<ensemble::ConformerEnsemble>,
+                Option<ensemble::NebPathSummary>,
+            ),
+            String,
+        >,
+    ),
 }
 
 /// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
@@ -557,6 +588,14 @@ pub(super) struct Studio {
     overlay_heavy_only: bool,
     trajectory_plot_mode: analyze::TrajectoryPlotMode,
     rdf_pair: String,
+    conformer_starts_input: String,
+    conformer_window_input: String,
+    conformer_ensemble: Option<ensemble::ConformerEnsemble>,
+    neb_reactant: Option<Structure>,
+    neb_product: Option<Structure>,
+    neb_images_input: String,
+    neb_summary: Option<ensemble::NebPathSummary>,
+    neb_input_mode: bool,
     status: String,
 }
 
@@ -630,6 +669,35 @@ impl Studio {
     pub(super) fn active_mode_for_export(&self) -> Option<usize> {
         let res = self.compute_result.as_ref()?;
         (!res.modes.is_empty()).then_some(self.active_mode)
+    }
+
+    pub(super) fn has_neb_endpoints(&self) -> bool {
+        self.neb_reactant.is_some() && self.neb_product.is_some()
+    }
+
+    fn generated_input_files(&self) -> Result<Vec<input::GeneratedFile>, String> {
+        if self.neb_input_mode
+            && let (Some(r), Some(p)) = (self.neb_reactant.as_ref(), self.neb_product.as_ref())
+        {
+            let ts_guess = self
+                .neb_summary
+                .as_ref()
+                .filter(|s| !s.is_idpp_only)
+                .and_then(|s| {
+                    self.compute_result
+                        .as_ref()
+                        .and_then(|res| res.frames.get(s.ts_image))
+                        .map(|f| f.coords.as_slice())
+                });
+            let n_images = self
+                .neb_images_input
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(9)
+                .clamp(5, 19);
+            return input::generate_neb_files(r, p, ts_guess, &self.input, n_images);
+        }
+        input::generate_files(&self.structure, &self.input, &self.compute)
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -779,6 +847,14 @@ impl Studio {
             overlay_heavy_only: true,
             trajectory_plot_mode: analyze::TrajectoryPlotMode::Geometry,
             rdf_pair: "All–All".into(),
+            conformer_starts_input: "12".into(),
+            conformer_window_input: "10.0".into(),
+            conformer_ensemble: None,
+            neb_reactant: None,
+            neb_product: None,
+            neb_images_input: "9".into(),
+            neb_summary: None,
+            neb_input_mode: false,
             status,
         }
     }
@@ -1418,6 +1494,50 @@ impl App {
             }
             Action::ExportAnimationGif => self.export_studio3d_animation_gif(),
             Action::ExportAnimationPngs => self.export_studio3d_animation_pngs(),
+            Action::ExportConformersXyz => self.export_conformers_multixyz(),
+            Action::ImportNebProduct => self.pick_neb_product_import(),
+            Action::ImportedNebProduct(tab_id, result) => {
+                self.handle_neb_product_import(tab_id, result);
+                Task::none()
+            }
+            Action::EnsembleFinished(tab_id, job_id, source_geom_id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
+                    && studio.compute_job.finish(job_id)
+                {
+                    match result {
+                        Ok((comp, ensemble, neb)) => {
+                            if studio.geometry_state_id == source_geom_id {
+                                let status_msg = if let Some(ens) = &ensemble {
+                                    format!(
+                                        "Found {} conformers ({} starts, {})",
+                                        ens.entries.len(),
+                                        ens.generated_starts,
+                                        ens.backend_label
+                                    )
+                                } else if let Some(n) = &neb {
+                                    format!(
+                                        "CI-NEB finished: ΔE‡ fwd {:.1} kcal/mol, ΔE rxn {:+.1} kcal/mol (TS image #{})",
+                                        n.forward_barrier_kcal, n.reaction_energy_kcal, n.ts_image
+                                    )
+                                } else {
+                                    "Calculation finished".into()
+                                };
+                                studio.conformer_ensemble = ensemble;
+                                studio.neb_summary = neb;
+                                studio.compute_result = Some(comp);
+                                studio.compute_result_rev =
+                                    studio.compute_result_rev.wrapping_add(1);
+                                studio.pre_apply_structure = None;
+                                studio.status = status_msg;
+                            }
+                        }
+                        Err(err) => {
+                            studio.status = err;
+                        }
+                    }
+                }
+                Task::none()
+            }
             Action::ExportedAnimation(tab_id, result) => {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
                     match result {
@@ -3151,6 +3271,99 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetRdfPair(pair) => {
             studio.rdf_pair = pair;
         }
+        Action::SetConformerStarts(v) => studio.conformer_starts_input = v,
+        Action::SetConformerWindow(v) => studio.conformer_window_input = v,
+        Action::CompareConformerToBest => {
+            if let Some(frame0) = studio
+                .compute_result
+                .as_ref()
+                .and_then(|r| r.frames.first())
+                .cloned()
+            {
+                let mut best = studio.structure.clone();
+                for (a, &xyz) in best.atoms.iter_mut().zip(&frame0.coords) {
+                    a.xyz = xyz;
+                }
+                studio.reference_overlay = Some(analyze::ReferenceOverlay {
+                    label: "Conformer #1 (Global min)".into(),
+                    structure: best,
+                });
+                studio.show_reference_overlay = true;
+                studio.status = "Set Conformer #1 as overlay reference".into();
+            }
+        }
+        Action::SetNebReactant => {
+            if studio.structure.atoms.len() >= 2 {
+                let n = studio.structure.atoms.len();
+                studio.neb_reactant = Some(studio.structure.clone());
+                studio.status = format!("Captured current structure as NEB Reactant ({n} atoms)");
+            }
+        }
+        Action::SetNebProduct => {
+            if studio.structure.atoms.len() >= 2 {
+                let n = studio.structure.atoms.len();
+                studio.neb_product = Some(studio.structure.clone());
+                studio.status = format!("Captured current structure as NEB Product ({n} atoms)");
+            }
+        }
+        Action::SwapNebEndpoints => {
+            std::mem::swap(&mut studio.neb_reactant, &mut studio.neb_product);
+            studio.status = "Swapped NEB Reactant ↔ Product".into();
+        }
+        Action::ClearNebEndpoints => {
+            studio.neb_reactant = None;
+            studio.neb_product = None;
+            studio.neb_summary = None;
+            studio.neb_input_mode = false;
+            studio.status = "Cleared NEB endpoints".into();
+        }
+        Action::SetNebImages(v) => studio.neb_images_input = v,
+        Action::PreviewNebIdpp => {
+            if let (Some(r), Some(p)) = (studio.neb_reactant.as_ref(), studio.neb_product.as_ref())
+            {
+                let n_img = studio
+                    .neb_images_input
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap_or(9)
+                    .clamp(5, 19);
+                match ensemble::build_idpp_preview(r, p, n_img) {
+                    Ok((res, summary)) => {
+                        let count = res.frames.len();
+                        studio.conformer_ensemble = None;
+                        studio.neb_summary = Some(summary);
+                        studio.compute_result = Some(res);
+                        studio.compute_result_rev = studio.compute_result_rev.wrapping_add(1);
+                        studio.pre_apply_structure = None;
+                        studio.status =
+                            format!("Generated {count}-image IDPP reaction path preview");
+                    }
+                    Err(err) => studio.status = err,
+                }
+            } else {
+                studio.status = "Set both Reactant and Product first.".into();
+            }
+        }
+        Action::JumpToNebTs => {
+            if let (Some(summary), Some(res)) =
+                (studio.neb_summary.as_ref(), studio.compute_result.as_mut())
+            {
+                res.active_frame = summary.ts_image.min(res.frames.len().saturating_sub(1));
+                studio.status = format!("Inspecting NEB TS image #{}", res.active_frame);
+            }
+        }
+        Action::OpenNebInInput => {
+            if studio.has_neb_endpoints() {
+                studio.neb_input_mode = true;
+                studio.input.active_file = 0;
+                studio.page = InspectorPage::Input;
+                studio.status = "Switched to Input tab in TS / NEB mode".into();
+            }
+        }
+        Action::SetNebInputMode(enabled) => {
+            studio.neb_input_mode = enabled && studio.has_neb_endpoints();
+            studio.input.active_file = 0;
+        }
         Action::ToggleStudio
         | Action::OpenNewTab
         | Action::OpenLinkedFromSelection
@@ -3168,6 +3381,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ExportAnimationGif
         | Action::ExportAnimationPngs
         | Action::ExportedAnimation(..)
+        | Action::ExportConformersXyz
+        | Action::ImportNebProduct
+        | Action::ImportedNebProduct(..)
+        | Action::EnsembleFinished(..)
         | Action::CopyActiveInput
         | Action::CopySelectedXyz
         | Action::CopyGroup
