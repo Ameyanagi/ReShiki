@@ -166,7 +166,10 @@ pub fn volume_build(doc: &Document, model: &Model3d) -> Option<volume::Build> {
     cube_volume(doc, model)?.build()
 }
 
-fn cube_volume<'a>(doc: &Document, model: &'a Model3d) -> Option<&'a volume::Volume> {
+pub(in crate::models3d) fn cube_volume<'a>(
+    doc: &Document,
+    model: &'a Model3d,
+) -> Option<&'a volume::Volume> {
     if !supported(model) || model.display == crate::models3d::Display::TwoD {
         return None;
     }

@@ -5061,8 +5061,8 @@ fn paint_model(
         if groups.is_empty() {
             return None;
         }
-        let repaint_look = if let Some(placed) = model.volume.as_ref().and_then(|v| v.placed) {
-            placed.esp.is_none().then_some(placed.look)
+        let repaint_look = if let Some(volume) = surface::draw::cube_volume(doc, model) {
+            volume.placed.filter(|p| p.esp.is_none()).map(|p| p.look)
         } else {
             model.surface.as_ref().map(|f| f.look)
         };
