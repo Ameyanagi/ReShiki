@@ -427,6 +427,8 @@ pub const ENCOUNTER_COMPLEXES: u32 = 58;
 pub const SEPARATED_REACTANTS: u32 = 59;
 /// Double and triple bonds across crystal unit-cell boundaries.
 pub const CROSSING_BOND_ORDERS: u32 = 60;
+/// Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots.
+pub const ORBITAL_PHASE_COLORS: u32 = 61;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -508,7 +510,8 @@ pub const CROSSING_BOND_ORDERS: u32 = 60;
 /// | 58 | The route and level of a 2→2 search's encounter complex. |
 /// | 59 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
 /// | 60 | Double and triple bonds across crystal unit-cell boundaries. |
-pub const VERSION: u32 = CROSSING_BOND_ORDERS;
+/// | 61 | Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots. |
+pub const VERSION: u32 = ORBITAL_PHASE_COLORS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -820,6 +823,7 @@ impl Document {
         {
             mo.refresh_snapshots(self);
         }
+        saved.version = saved.version.max(saved.file_version());
         saved
     }
 
@@ -1152,6 +1156,51 @@ impl Document {
         } else {
             0
         };
+        let orbital_phase_floor = if self.custom_theme.as_ref().is_some_and(|theme| {
+            theme.light.orbital_phases.is_some() || theme.dark.orbital_phases.is_some()
+        }) || self.orbital_figures().any(|(_, figure)| {
+            figure.look.phase_colors.is_some()
+                || figure
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+        }) || self
+            .models
+            .iter()
+            .filter_map(|model| model.volume.as_ref())
+            .any(|volume| {
+                volume
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+                    || volume.panels.iter().any(|panel| {
+                        panel
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+                    })
+            })
+            || self
+                .graphics
+                .iter()
+                .filter_map(|g| g.path_animation.as_deref())
+                .any(|animation| {
+                    animation
+                        .surface
+                        .iter()
+                        .chain(animation.panels.iter().filter_map(|p| p.surface.as_ref()))
+                        .any(|figure| {
+                            figure.look.phase_colors.is_some()
+                                || figure
+                                    .snapshot
+                                    .as_ref()
+                                    .is_some_and(|snapshot| snapshot.phase_colors.is_some())
+                        })
+                }) {
+            ORBITAL_PHASE_COLORS
+        } else {
+            0
+        };
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)
@@ -1159,6 +1208,7 @@ impl Document {
             .max(mo_floor)
             .max(localized_floor)
             .max(encounter_floor)
+            .max(orbital_phase_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.

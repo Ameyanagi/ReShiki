@@ -131,6 +131,9 @@ pub enum Action {
     Reference(ReferenceChoice),
     Lightness(CanvasTheme, f64),
     Chroma(CanvasTheme, f64),
+    OrbitalPhase(CanvasTheme, usize, String),
+    ApplyOrbitalPhase(CanvasTheme, usize),
+    ResetOrbitalPhases(CanvasTheme),
     Preview(Preview),
     Bold(bool),
     Fill(Hue),
@@ -151,6 +154,33 @@ pub(super) struct Editor {
     bold: bool,
     fill: Hue,
     element: String,
+    orbital_inputs: OrbitalPhaseInputs,
+}
+struct OrbitalPhaseInputs {
+    light: [String; 2],
+    dark: [String; 2],
+}
+impl OrbitalPhaseInputs {
+    fn from_theme(theme: &ThemeFile) -> Self {
+        Self {
+            light: theme.orbital_phases(CanvasTheme::Light).map(hex),
+            dark: theme.orbital_phases(CanvasTheme::Dark).map(hex),
+        }
+    }
+    fn mode(&self, mode: CanvasTheme) -> &[String; 2] {
+        if mode.is_dark() {
+            &self.dark
+        } else {
+            &self.light
+        }
+    }
+    fn mode_mut(&mut self, mode: CanvasTheme) -> &mut [String; 2] {
+        if mode.is_dark() {
+            &mut self.dark
+        } else {
+            &mut self.light
+        }
+    }
 }
 impl Editor {
     fn new(doc: &Document, epoch: u64, library: &[ThemeFile]) -> Self {
@@ -200,6 +230,7 @@ impl Editor {
         // Preview the authored palette exactly. A recipe is applied only after
         // a generation control changes, never merely by opening/importing it.
         let palette = template.clone();
+        let orbital_inputs = OrbitalPhaseInputs::from_theme(&palette);
         Self {
             epoch,
             selection,
@@ -213,6 +244,7 @@ impl Editor {
             bold: true,
             fill: Hue::Blue,
             element: "N".into(),
+            orbital_inputs,
         }
     }
     fn load_theme(&mut self, theme: ThemeFile, selection: Selection) {
@@ -225,10 +257,22 @@ impl Editor {
         }
         self.name = theme.name.clone();
         self.template = theme.clone();
+        self.orbital_inputs = OrbitalPhaseInputs::from_theme(&theme);
         self.palette = theme;
         self.selection = selection;
     }
     fn candidate(&self) -> Result<ThemeFile, String> {
+        for mode in CanvasTheme::ALL {
+            let inputs = self.orbital_inputs.mode(mode);
+            for (index, sign) in [(0, "+"), (1, "−")] {
+                let raw = inputs.get(index).map(String::as_str).unwrap_or_default();
+                if reshiki::palette::parse_color(raw).is_none() {
+                    return Err(format!(
+                        "{mode} orbital {sign} color is invalid: enter #RRGGBB, rgb(…), or oklch(…)"
+                    ));
+                }
+            }
+        }
         let mut theme = self.palette.clone();
         theme.name = self.name.trim().into();
         theme.validate()?;
@@ -237,6 +281,12 @@ impl Editor {
     fn refresh(&mut self) {
         if let Ok(palette) = self.recipe.generate(&self.template) {
             self.palette = palette;
+            for mode in CanvasTheme::ALL {
+                if self.palette.palette(mode).orbital_phases.is_none() {
+                    *self.orbital_inputs.mode_mut(mode) =
+                        self.palette.orbital_phases(mode).map(hex);
+                }
+            }
         }
     }
     /// Ring interiors use the draft theme's Tint row.
@@ -591,6 +641,70 @@ impl App {
                         }
                         editor.refresh();
                     }
+                    Action::OrbitalPhase(mode, phase, value) if phase < 2 => {
+                        if let Some(slot) = editor.orbital_inputs.mode_mut(mode).get_mut(phase) {
+                            *slot = value.clone();
+                        }
+                        if let Some(rgb) = reshiki::palette::parse_color(&value) {
+                            let mut phases = editor.palette.orbital_phases(mode);
+                            if let Some(target_phase) = phases.get_mut(phase) {
+                                *target_phase = rgb;
+                            }
+                            let stored = phases.map(theme_files::ColorValue::Rgb);
+                            for target in [&mut editor.template, &mut editor.palette] {
+                                let palette = if mode.is_dark() {
+                                    &mut target.dark
+                                } else {
+                                    &mut target.light
+                                };
+                                palette.orbital_phases = Some(stored.clone());
+                            }
+                        }
+                    }
+                    Action::ApplyOrbitalPhase(mode, phase) if phase < 2 => {
+                        let raw = editor
+                            .orbital_inputs
+                            .mode(mode)
+                            .get(phase)
+                            .cloned()
+                            .unwrap_or_default();
+                        if let Some(rgb) = reshiki::palette::parse_color(&raw) {
+                            let mut phases = editor.palette.orbital_phases(mode);
+                            if let Some(target_phase) = phases.get_mut(phase) {
+                                *target_phase = rgb;
+                            }
+                            let stored = phases.map(theme_files::ColorValue::Rgb);
+                            for target in [&mut editor.template, &mut editor.palette] {
+                                let palette = if mode.is_dark() {
+                                    &mut target.dark
+                                } else {
+                                    &mut target.light
+                                };
+                                palette.orbital_phases = Some(stored.clone());
+                            }
+                            if let Some(slot) = editor.orbital_inputs.mode_mut(mode).get_mut(phase)
+                            {
+                                *slot = hex(rgb);
+                            }
+                        } else {
+                            self.error = true;
+                            self.status =
+                                "Enter a color such as #3A78BD, rgb(58 120 189), or oklch(…)"
+                                    .into();
+                        }
+                    }
+                    Action::ResetOrbitalPhases(mode) => {
+                        for target in [&mut editor.template, &mut editor.palette] {
+                            let palette = if mode.is_dark() {
+                                &mut target.dark
+                            } else {
+                                &mut target.light
+                            };
+                            palette.orbital_phases = None;
+                        }
+                        *editor.orbital_inputs.mode_mut(mode) =
+                            editor.palette.orbital_phases(mode).map(hex);
+                    }
                     Action::Preview(preview) => editor.preview = preview,
                     Action::Bold(bold) => editor.bold = bold,
                     Action::Fill(fill) => editor.fill = fill,
@@ -714,11 +828,37 @@ impl App {
                 Some(Paint::Palette(editor.fill, Row::Tint)),
             );
         }
+        let [pos_phase, neg_phase] = editor.palette.orbital_phases(mode);
+        let phase_dot = |c: [u8; 3]| {
+            container(Space::new().width(14).height(14)).style(move |_| container::Style {
+                background: Some(rgb(c).into()),
+                border: Border {
+                    color: foreground.scale_alpha(0.35),
+                    width: 1.,
+                    radius: 7.into(),
+                },
+                ..Default::default()
+            })
+        };
         let mut body = column![
             row![
-                text(format!("{mode} · {}", editor.preview))
-                    .size(17)
-                    .color(foreground),
+                column![
+                    text(format!("{mode} · {}", editor.preview))
+                        .size(17)
+                        .color(foreground),
+                    row![
+                        text("Orbitals:")
+                            .size(11)
+                            .color(foreground.scale_alpha(0.75)),
+                        phase_dot(pos_phase),
+                        text("+").size(11).color(foreground),
+                        phase_dot(neg_phase),
+                        text("−").size(11).color(foreground),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(4),
                 Space::new().width(Length::Fill),
                 canvas(DrawingThumbnail(molecule)).width(150).height(100),
             ]
@@ -976,6 +1116,53 @@ impl App {
                         .step(1.),
                     );
             }
+            let [pos_rgb, neg_rgb] = editor.palette.orbital_phases(mode);
+            let [pos_input, neg_input] = editor.orbital_inputs.mode(mode);
+            let custom_phases = editor.palette.palette(mode).orbital_phases.is_some()
+                || reshiki::palette::parse_color(pos_input).is_none()
+                || reshiki::palette::parse_color(neg_input).is_none();
+            let phase_field = |phase: usize, sign: &'static str, c: [u8; 3], val: &str| {
+                row![
+                    container(Space::new().width(16).height(16)).style(move |_| container::Style {
+                        background: Some(rgb(c).into()),
+                        border: Border {
+                            color: Color::from_rgba8(128, 128, 128, 0.45),
+                            width: 1.,
+                            radius: 4.into(),
+                        },
+                        ..Default::default()
+                    }),
+                    text(sign).size(12).width(10),
+                    crate::appearance::text_input("#RRGGBB", val)
+                        .on_input(move |v| action(Action::OrbitalPhase(mode, phase, v)))
+                        .on_submit(action(Action::ApplyOrbitalPhase(mode, phase)))
+                        .padding([4, 6])
+                        .size(11)
+                        .width(Length::Fill),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+            };
+            let mut phase_header = row![
+                text("Orbital phases").size(12),
+                Space::new().width(Length::Fill)
+            ]
+            .align_y(Alignment::Center);
+            if custom_phases {
+                phase_header = phase_header.push(
+                    button(text("Reset").size(11))
+                        .padding([2, 6])
+                        .style(crate::appearance::secondary)
+                        .on_press(action(Action::ResetOrbitalPhases(mode))),
+                );
+            }
+            body = body.push(phase_header).push(
+                row![
+                    phase_field(0, "+", pos_rgb, pos_input),
+                    phase_field(1, "−", neg_rgb, neg_input),
+                ]
+                .spacing(8),
+            );
         }
         body = body.push(text("Lightness: dark → light\nIntensity: 0% gray · 100% reference chroma · 200% twice reference chroma").size(11).style(super::workspace::muted_text))
             .push(text("Very vivid colors may reach the RGB display limit before 200%.").size(11).style(super::workspace::muted_text))

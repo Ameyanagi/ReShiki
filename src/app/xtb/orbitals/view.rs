@@ -254,29 +254,95 @@ impl App {
             look.mesh,
             (live && chosen != LookChoice::Mesh).then(|| Action::MeshLines(!look.mesh).into()),
         );
-        let dark = self.tab.doc.canvas_theme.is_dark();
-        let swatch = |rgb: [u8; 3]| {
-            container(Space::new().width(14).height(14)).style(move |_: &Theme| container::Style {
-                background: Some(Color::from_rgb8(rgb[0], rgb[1], rgb[2]).into()),
-                border: iced::Border {
-                    color: Color::from_rgba8(0, 0, 0, 0.25),
-                    width: 1.,
-                    radius: 3.0.into(),
-                },
-                ..Default::default()
-            })
+        let [positive, negative] = reshiki::models3d::surface::draw::resolved_figure_colors(
+            &self.tab.doc,
+            look,
+            self.tab.doc.canvas_theme,
+        );
+        let editing_phase = self.tab.xtb.orbitals.editing_phase;
+        let phase_button = |phase: usize, id: &'static str, sign: &'static str, rgb: [u8; 3]| {
+            let active = editing_phase == Some(phase);
+            let next = (!active).then_some(phase);
+            let box_swatch =
+                container(Space::new().width(14).height(14)).style(move |_: &Theme| {
+                    container::Style {
+                        background: Some(Color::from_rgb8(rgb[0], rgb[1], rgb[2]).into()),
+                        border: iced::Border {
+                            color: if active {
+                                Color::from_rgb8(20, 145, 120)
+                            } else {
+                                Color::from_rgba8(0, 0, 0, 0.25)
+                            },
+                            width: if active { 2. } else { 1. },
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    }
+                });
+            reshiki::accessibility::button(
+                id,
+                format!("Choose {sign} orbital phase color"),
+                row![box_swatch, text(sign).size(12)]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+            )
+            .padding([2, 5])
+            .checked(active)
+            .style(control(active))
+            .on_press_maybe(live.then(|| Action::EditPhase(next).into()))
         };
-        let [positive, negative] = reshiki::models3d::surface::draw::figure_colors(dark);
-        let colors = row![
+        let mut phase_row = row![
             field("Phases"),
-            swatch(positive),
-            text("+").size(12),
-            swatch(negative),
-            text("−").size(12),
-            text("from the canvas theme").size(11).style(muted_text),
+            phase_button(0, "xtb-orbital-phase-pos", "+", positive),
+            phase_button(1, "xtb-orbital-phase-neg", "−", negative),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
+        if look.phase_colors.is_some() {
+            phase_row = phase_row.push(
+                accessible_command(
+                    "xtb-orbital-phase-reset",
+                    "Reset orbital phase colors to the theme",
+                    "Reset",
+                )
+                .padding([2, 6])
+                .on_press_maybe(live.then(|| Action::ResetPhaseColors.into())),
+            );
+        } else {
+            phase_row = phase_row.push(text("from the theme").size(11).style(muted_text));
+        }
+        let mut colors = column![phase_row].spacing(6);
+        if let Some(phase) = editing_phase {
+            use reshiki::palette::{Color as Paint, Hues, Palette, Row};
+            let palette = Palette::of(&self.tab.doc);
+            let hues = Hues::of(&self.tab.doc);
+            let current = look.phase_colors.map(|p| p[phase]);
+            let sign = if phase == 0 { "+" } else { "−" };
+            let pick = |c: Paint| live.then(|| Action::PhaseColor(phase, c).into());
+            colors = colors.push(
+                column![
+                    text(format!("{sign} phase color"))
+                        .size(11)
+                        .style(muted_text),
+                    crate::app::color_popover::paper(
+                        crate::app::color_popover::palette_row(
+                            &palette,
+                            Row::Strong,
+                            hues,
+                            20.,
+                            (current == Some(Paint::Ink), pick(Paint::Ink)),
+                            |hue| {
+                                let c = Paint::Palette(hue, Row::Strong);
+                                (current == Some(c), pick(c))
+                            },
+                        ),
+                        self.tab.doc.canvas_theme,
+                    )
+                    .padding([6, 6]),
+                ]
+                .spacing(4),
+            );
+        }
 
         // The shown orbital, then the presets that place several; the list's
         // ticks place one at a time.

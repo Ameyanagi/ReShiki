@@ -57,6 +57,9 @@ pub struct Palette {
     /// and checked; ring interiors now use the palette's Tint row.
     #[serde(default)]
     pub ring_fills: BTreeMap<String, ColorValue>,
+    /// Optional positive and negative lobe colors for 3D molecular orbitals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbital_phases: Option<[ColorValue; 2]>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,6 +108,20 @@ impl ThemeFile {
             .get(element)
             .map(ColorValue::rgb)
             .or_else(|| self.base.element_swatch(element, mode))
+    }
+    /// Positive and negative lobe RGBs for 3D molecular orbitals on `mode`.
+    pub fn orbital_phases(&self, mode: CanvasTheme) -> [Rgb; 2] {
+        if let Some([pos, neg]) = &self.palette(mode).orbital_phases {
+            return [pos.rgb(), neg.rgb()];
+        }
+        if self.hues != Hues::default() {
+            let palette = crate::palette::Palette::new(self.tones(mode), self.hues, mode);
+            return [
+                palette.swatch(crate::palette::Hue::Blue, crate::palette::Row::Strong),
+                palette.swatch(crate::palette::Hue::Orange, crate::palette::Row::Strong),
+            ];
+        }
+        self.base.orbital_phases(mode)
     }
     /// Palette tones: a generator recipe sets Strong lightness over Publication's
     /// values; a captured built-in keeps its base theme's tones.
@@ -172,6 +189,10 @@ impl ThemeFile {
                     ));
                 }
             }
+            if let Some([pos, neg]) = &palette.orbital_phases {
+                pos.validate()?;
+                neg.validate()?;
+            }
         }
         Ok(())
     }
@@ -179,6 +200,9 @@ impl ThemeFile {
         self.validate()?;
         self.base.apply(doc);
         doc.require_version(crate::document::CUSTOM_THEMES);
+        if self.light.orbital_phases.is_some() || self.dark.orbital_phases.is_some() {
+            doc.require_version(crate::document::ORBITAL_PHASE_COLORS);
+        }
         doc.custom_theme = Some(Box::new(self.expanded()));
         Ok(())
     }
@@ -227,6 +251,7 @@ impl ThemeFile {
                 })
                 .collect(),
             ring_fills: BTreeMap::new(),
+            orbital_phases: None,
         };
         Self {
             version: 1,

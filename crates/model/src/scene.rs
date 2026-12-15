@@ -245,12 +245,18 @@ pub struct SurfaceFill {
     pub region: Vec<crate::graphics::PathCommand>,
     pub color: [u8; 3],
     pub tones: Vec<(Vec<crate::graphics::PathCommand>, [u8; 3])>,
+    /// Orbital lobe sign (`Some(true)` = `+`, `Some(false)` = `−`), or `None`
+    /// for non-phase surfaces such as mapped ESP or legacy RSF2 snapshots.
+    pub phase: Option<bool>,
 }
 /// Surface mesh lines or silhouette runs with an exact stroke paint.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceStroke {
     pub paths: Vec<crate::graphics::PathCommand>,
     pub outline: Outline,
+    /// Orbital lobe sign for mesh lines (`Some(true)` = `+`, `Some(false)` = `−`),
+    /// or `None` for silhouette rims and legacy RSF2 snapshots.
+    pub phase: Option<bool>,
 }
 fn visible(a: &Atom, doc: &Document) -> bool {
     crate::atom_labels::visible(a, doc)

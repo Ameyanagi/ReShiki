@@ -210,7 +210,7 @@ fn cached_surface_matches_fresh_surface_translated_to_a_new_origin() {
     assert!(Rc::ptr_eq(&warm, &same));
 
     let inputs = SurfacePaint {
-        colors: vec![phase_colors(model, paint.dark)],
+        colors: vec![phase_colors(&doc, model, doc.canvas_theme)],
         backdrop: float(paint.backdrop),
         page: float(paint.backdrop),
         fade: paint.fade(view.reach, 0.),
@@ -789,7 +789,7 @@ fn finishing_a_turn_restores_the_same_surface_primitives() {
         assert!(Arc::ptr_eq(view.orbital_meshes.as_ref().unwrap(), &meshes));
         let paint = ModelPaint::new(&doc, model);
         let inputs = SurfacePaint {
-            colors: vec![phase_colors(model, paint.dark)],
+            colors: vec![phase_colors(&doc, model, doc.canvas_theme)],
             backdrop: float(paint.backdrop),
             page: float(paint.backdrop),
             fade: paint.fade(view.reach, 0.),

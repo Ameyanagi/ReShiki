@@ -67,6 +67,12 @@ pub(crate) enum Action {
     Settle,
     Look(LookChoice),
     MeshLines(bool),
+    /// Toggle the inline phase-color picker (`Some(0)` = `+`, `Some(1)` = `−`).
+    EditPhase(Option<usize>),
+    /// Override phase `.0` (`0` = `+`, `1` = `−`) color on the active orbital.
+    PhaseColor(usize, reshiki::palette::Color),
+    /// Reset orbital phase colors back to the active theme.
+    ResetPhaseColors,
     /// Pin the shown orbital on the molecule's model, or replace the
     /// pinned one with it.
     Place,
@@ -208,6 +214,8 @@ pub(crate) struct Orbitals {
     sliding: Option<(u64, u64)>,
     /// The appearance controls are unfolded.
     appearance: bool,
+    /// Which orbital phase (`0` = `+`, `1` = `−`) has its inline color picker open.
+    editing_phase: Option<usize>,
     /// The drawing state when an orbital was chosen in the tab: ↑ and ↓ go
     /// on choosing while it lasts.
     keys: Option<(u64, u64)>,
@@ -245,6 +253,7 @@ impl Default for Orbitals {
             look: Look::default(),
             sliding: None,
             appearance: false,
+            editing_phase: None,
             keys: None,
             pending_pictures: vec![],
             computed: vec![],
@@ -1076,6 +1085,37 @@ impl App {
                 self.xtb_orbital_setting(
                     |figure| figure.look = lines(figure.look),
                     |state| state.look = lines(state.look),
+                );
+            }
+            Action::EditPhase(phase) => {
+                self.tab.xtb.orbitals.editing_phase = phase.filter(|&p| p < 2);
+            }
+            Action::PhaseColor(phase, color) => {
+                if phase >= 2 {
+                    return Task::none();
+                }
+                let theme_phases = reshiki::canvas_theme::orbital_phases(&self.tab.doc);
+                let apply = move |look: Look| {
+                    let mut phases = look.phase_colors.unwrap_or([
+                        reshiki::palette::Color::Custom(theme_phases[0]),
+                        reshiki::palette::Color::Custom(theme_phases[1]),
+                    ]);
+                    phases[phase] = color;
+                    Look {
+                        phase_colors: Some(phases),
+                        ..look
+                    }
+                };
+                self.xtb_orbital_setting(
+                    |figure| figure.look = apply(figure.look),
+                    |state| state.look = apply(state.look),
+                );
+            }
+            Action::ResetPhaseColors => {
+                self.tab.xtb.orbitals.editing_phase = None;
+                self.xtb_orbital_setting(
+                    |figure| figure.look.phase_colors = None,
+                    |state| state.look.phase_colors = None,
                 );
             }
             Action::Place => self.xtb_orbital_place(),

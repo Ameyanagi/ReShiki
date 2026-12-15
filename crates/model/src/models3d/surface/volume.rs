@@ -486,6 +486,7 @@ impl Volume {
                 fill: super::Fill::Solid,
                 mesh: false,
                 opacity: 100,
+                phase_colors: None,
             },
             esp: computed.map(|esp| Esp {
                 field: esp.potential,

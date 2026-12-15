@@ -1355,7 +1355,11 @@ struct View<'a> {
     /// Wireframe line width in drawing units.
     wire: f32,
     orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
-    orbital_snapshot: Option<(&'a surface::Snapshot, crate::canvas_theme::CanvasTheme)>,
+    orbital_snapshot: Option<(
+        &'a surface::Snapshot,
+        crate::canvas_theme::CanvasTheme,
+        [[u8; 3]; 2],
+    )>,
 }
 
 fn camera_distance(reach: f32, perspective: f32) -> f32 {
@@ -1451,7 +1455,7 @@ impl View<'_> {
             .then(|| surface::draw::matching_snapshot(doc, model))
             .flatten();
         let surface_reach = orbital_meshes.as_ref().map_or_else(
-            || orbital_snapshot.map_or(0., |(saved, _)| saved.reach),
+            || orbital_snapshot.map_or(0., |(saved, _, _)| saved.reach),
             |meshes| surface::draw::reach(meshes, c),
         );
         // The bounding sphere holds the cell and its labels too.
@@ -4183,7 +4187,7 @@ impl View<'_> {
             model,
             self,
             surface::draw::SurfacePaint {
-                colors: surface::draw::orbital_colors(model, paint.dark),
+                colors: surface::draw::orbital_colors(doc, model, doc.canvas_theme),
                 backdrop: float(paint.backdrop),
                 page: float(surface::draw::page(paint.backdrop)),
                 fade: paint.fade(self.reach, 0.),
@@ -4260,9 +4264,25 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
             view.live_surface(doc, render_model, &ModelPaint::new(doc, render_model))?;
         // Even when occluded, the mesh still sets the projection scale.
         let primitive = primitive.unwrap_or_else(|| Primitive::Surface { groups: vec![] });
+        let is_esp = cube
+            && render_model
+                .volume
+                .as_ref()
+                .and_then(|v| v.placed)
+                .and_then(|p| p.esp)
+                .is_some();
+        let phase_colors = (!is_esp)
+            .then(|| surface::draw::phase_colors_u8(doc, render_model, doc.canvas_theme))
+            .filter(|&colors| colors != surface::draw::figure_colors(doc.canvas_theme.is_dark()));
+        let shapes = if phase_colors.is_some() {
+            surface::snapshot::encode_phased(&primitive, view.origin)?
+        } else {
+            surface::snapshot::encode(&primitive, view.origin)?
+        };
         Some(surface::Snapshot {
             esp_limit,
-            shapes: surface::snapshot::encode(&primitive, view.origin)?,
+            phase_colors,
+            shapes,
             view: surface::draw::view_signature(doc, render_model),
             reach: view.reach,
         })
@@ -5029,7 +5049,7 @@ fn paint_model(
         }
     }
     if let Some(orbital) = orbital.map(|(_, primitive)| primitive).or_else(|| {
-        let (saved, source) = view.orbital_snapshot?;
+        let (saved, source, source_phases) = view.orbital_snapshot?;
         if model.morph.is_some_and(|m| m < 1.) {
             return None;
         }
@@ -5041,10 +5061,24 @@ fn paint_model(
         if groups.is_empty() {
             return None;
         }
-        if source != doc.canvas_theme
-            && let Some(figure) = &model.surface
-        {
-            surface::draw::repaint_snapshot(groups, model, figure.look, source, doc.canvas_theme);
+        let repaint_look = if let Some(volume) = surface::draw::cube_volume(doc, model) {
+            volume.placed.filter(|p| p.esp.is_none()).map(|p| p.look)
+        } else {
+            model.surface.as_ref().map(|f| f.look)
+        };
+        if let Some(look) = repaint_look {
+            let target_phases = surface::draw::resolved_figure_colors(doc, look, doc.canvas_theme);
+            if source != doc.canvas_theme || source_phases != target_phases {
+                surface::draw::repaint_snapshot(
+                    groups,
+                    model,
+                    look,
+                    source,
+                    doc.canvas_theme,
+                    source_phases,
+                    target_phases,
+                );
+            }
         }
         Some(primitive)
     }) {

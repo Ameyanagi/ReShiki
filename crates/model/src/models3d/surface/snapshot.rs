@@ -16,6 +16,7 @@ use crate::graphics::PathCommand;
 use crate::scene::{Outline, Primitive, SurfaceFill, SurfaceGroup, SurfaceStroke};
 
 const MAGIC: &[u8; 4] = b"RSF2";
+const MAGIC_PHASED: &[u8; 4] = b"RSF3";
 const MAX_INFLATED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PATH_COMMANDS: usize = 1_000_000;
 const MIN_PATH_BYTES: usize = 4 + 1 + 8;
@@ -29,6 +30,17 @@ pub const MAX_BYTES: usize = 300 * 1024;
 /// and strokes are always retained exactly. Returns `None` for invalid data,
 /// other primitives, or a surface that cannot fit even without tones.
 pub fn encode(surface: &Primitive, origin: Point) -> Option<String> {
+    encode_with_format(surface, origin, false)
+}
+
+/// Like [`encode`], using the `RSF3` format that records each fill and mesh
+/// stroke's orbital lobe sign so repainting keeps phases distinct even when the
+/// saved snapshot used identical or colliding `+` / `−` RGB colors.
+pub(in crate::models3d) fn encode_phased(surface: &Primitive, origin: Point) -> Option<String> {
+    encode_with_format(surface, origin, true)
+}
+
+fn encode_with_format(surface: &Primitive, origin: Point, phased: bool) -> Option<String> {
     let Primitive::Surface { groups } = surface else {
         return None;
     };
@@ -37,7 +49,7 @@ pub fn encode(surface: &Primitive, origin: Point) -> Option<String> {
     }
     let mut tone_stride = 1;
     loop {
-        let (bytes, command_count) = write_snapshot(groups, origin, tone_stride)?;
+        let (bytes, command_count) = write_snapshot(groups, origin, tone_stride, phased)?;
         if command_count <= MAX_PATH_COMMANDS && bytes.len() <= MAX_INFLATED_BYTES {
             let packed = compress_to_vec(&bytes, 9);
             if packed.len().div_ceil(3) * 4 <= MAX_BYTES {
@@ -55,12 +67,34 @@ pub fn encode(surface: &Primitive, origin: Point) -> Option<String> {
     }
 }
 
+fn phase_byte(phase: Option<bool>) -> u8 {
+    match phase {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    }
+}
+
+fn decode_phase(byte: u8) -> Result<Option<bool>, String> {
+    match byte {
+        0 => Ok(None),
+        1 => Ok(Some(true)),
+        2 => Ok(Some(false)),
+        _ => Err("Invalid snapshot phase tag".into()),
+    }
+}
+
 fn write_snapshot(
     groups: &[SurfaceGroup],
     origin: Point,
     tone_stride: usize,
+    phased: bool,
 ) -> Option<(Vec<u8>, usize)> {
-    let mut bytes = MAGIC.to_vec();
+    let mut bytes = if phased {
+        MAGIC_PHASED.to_vec()
+    } else {
+        MAGIC.to_vec()
+    };
     let mut command_count = 0;
     write_count(&mut bytes, groups.len())?;
     for group in groups {
@@ -70,6 +104,9 @@ fn write_snapshot(
         bytes.extend_from_slice(&group.alpha.to_le_bytes());
         write_count(&mut bytes, group.fills.len())?;
         for fill in &group.fills {
+            if phased {
+                bytes.push(phase_byte(fill.phase));
+            }
             bytes.extend_from_slice(&fill.color);
             command_count += write_path(&mut bytes, &fill.region, origin)?;
             write_count(&mut bytes, fill.tones.len() / tone_stride)?;
@@ -84,6 +121,9 @@ fn write_snapshot(
         for stroke in &group.strokes {
             if !valid_outline(&stroke.outline) {
                 return None;
+            }
+            if phased {
+                bytes.push(phase_byte(stroke.phase));
             }
             bytes.extend_from_slice(&stroke.outline.color);
             bytes.extend_from_slice(&stroke.outline.alpha.to_le_bytes());
@@ -188,9 +228,15 @@ pub(in crate::models3d) fn decode_scaled(
         .map_err(|_| "Invalid snapshot base64")?;
     let data = inflate(&packed)?;
     let mut bytes = data.as_slice();
-    if &take::<4>(&mut bytes)? != MAGIC {
+    let magic = take::<4>(&mut bytes)?;
+    let phased = if &magic == MAGIC {
+        false
+    } else if &magic == MAGIC_PHASED {
+        true
+    } else {
         return Err("Invalid snapshot magic".into());
-    }
+    };
+    let phase_extra = usize::from(phased);
     // A group always contains its alpha and both collection counts.
     let group_count = read_count(&mut bytes, 4 + 4 + 4)?;
     let mut groups = Vec::with_capacity(group_count);
@@ -200,9 +246,14 @@ pub(in crate::models3d) fn decode_scaled(
         if !valid_alpha(alpha) {
             return Err("Invalid snapshot group alpha".into());
         }
-        let fill_count = read_count(&mut bytes, 3 + MIN_PATH_BYTES + 4)?;
+        let fill_count = read_count(&mut bytes, phase_extra + 3 + MIN_PATH_BYTES + 4)?;
         let mut fills = Vec::with_capacity(fill_count);
         for _ in 0..fill_count {
+            let phase = if phased {
+                decode_phase(take::<1>(&mut bytes)?[0])?
+            } else {
+                None
+            };
             let color = take(&mut bytes)?;
             let region = read_path(&mut bytes, origin, scale, &mut total_path_commands)?;
             let tone_count = read_count(&mut bytes, 3 + MIN_PATH_BYTES)?;
@@ -216,11 +267,17 @@ pub(in crate::models3d) fn decode_scaled(
                 region,
                 color,
                 tones,
+                phase,
             });
         }
-        let stroke_count = read_count(&mut bytes, 3 + 4 + 4 + MIN_PATH_BYTES)?;
+        let stroke_count = read_count(&mut bytes, phase_extra + 3 + 4 + 4 + MIN_PATH_BYTES)?;
         let mut strokes = Vec::with_capacity(stroke_count);
         for _ in 0..stroke_count {
+            let phase = if phased {
+                decode_phase(take::<1>(&mut bytes)?[0])?
+            } else {
+                None
+            };
             let outline = Outline {
                 color: take(&mut bytes)?,
                 alpha: f32::from_le_bytes(take(&mut bytes)?),
@@ -230,7 +287,11 @@ pub(in crate::models3d) fn decode_scaled(
                 return Err("Invalid snapshot outline".into());
             }
             let paths = read_path(&mut bytes, origin, scale, &mut total_path_commands)?;
-            strokes.push(SurfaceStroke { paths, outline });
+            strokes.push(SurfaceStroke {
+                paths,
+                outline,
+                phase,
+            });
         }
         groups.push(SurfaceGroup {
             alpha,
@@ -383,6 +444,7 @@ mod tests {
                             ),
                             (vec![PathCommand::Move(Point::new(10., -4.))], [255; 3]),
                         ],
+                        phase: None,
                     }],
                     strokes: vec![SurfaceStroke {
                         paths: vec![
@@ -400,6 +462,7 @@ mod tests {
                             alpha: 0.45,
                             width: 0.8,
                         },
+                        phase: None,
                     }],
                 },
                 SurfaceGroup {
@@ -459,6 +522,7 @@ mod tests {
                     region: vec![PathCommand::Move(Point::new(12., -1.))],
                     color: [1, 2, 3],
                     tones: vec![(vec![PathCommand::Move(Point::new(14., 1.))], [4, 5, 6])],
+                    phase: None,
                 }],
                 strokes: vec![SurfaceStroke {
                     paths: vec![PathCommand::Move(Point::new(16., 3.))],
@@ -467,6 +531,7 @@ mod tests {
                         alpha: 0.75,
                         width: 1.25,
                     },
+                    phase: None,
                 }],
             }],
         };
@@ -534,7 +599,7 @@ mod tests {
                 .map(|index| (noisy_path(&mut noise, 6000), [fill_index as u8, index, 60]))
                 .collect();
         }
-        let (original, _) = write_snapshot(groups(&surface), Point::default(), 1).unwrap();
+        let (original, _) = write_snapshot(groups(&surface), Point::default(), 1, false).unwrap();
         assert!(STANDARD.encode(compress_to_vec(&original, 9)).len() > MAX_BYTES);
         let text = encode(&surface, Point::default()).unwrap();
         assert!(text.len() <= MAX_BYTES);
@@ -747,7 +812,7 @@ mod tests {
         ] {
             let mut surface = small_surface();
             groups_mut(&mut surface)[0].fills[0].region = path;
-            let (bytes, _) = write_snapshot(groups(&surface), point, 1).unwrap();
+            let (bytes, _) = write_snapshot(groups(&surface), point, 1, false).unwrap();
             assert_eq!(
                 decode_bytes(&bytes).unwrap_err(),
                 "Snapshot Close does not follow a segment in its subpath"

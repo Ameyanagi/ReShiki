@@ -55,6 +55,11 @@ pub struct Snapshot {
     /// Automatic potential range used by a saved cube surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub esp_limit: Option<f32>,
+    /// Positive and negative lobe RGBs baked into `shapes` when they differ
+    /// from the legacy default pair, so snapshot-only rendering can match and
+    /// repaint arbitrary custom phase colors after switching themes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_colors: Option<[[u8; 3]; 2]>,
 }
 
 fn positive_reach<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {

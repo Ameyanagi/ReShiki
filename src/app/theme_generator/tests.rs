@@ -490,3 +490,106 @@ async fn manual_theme_generator_headless_snapshot() {
     }
     eprintln!("Theme generator screenshots: {}", directory.display());
 }
+
+#[test]
+fn theme_editor_edits_and_resets_orbital_phase_colors_and_persists_them() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::ThemeGenerator(Action::Open));
+    let _ = app.update(Message::ThemeGenerator(Action::Name(
+        "Orbital Custom".into(),
+    )));
+
+    // Edit Light + and Dark − orbital phases; live preview updates immediately.
+    let _ = app.update(Message::ThemeGenerator(Action::OrbitalPhase(
+        CanvasTheme::Light,
+        0,
+        "#28AA78".into(),
+    )));
+    let _ = app.update(Message::ThemeGenerator(Action::OrbitalPhase(
+        CanvasTheme::Dark,
+        1,
+        "#EB73C3".into(),
+    )));
+    {
+        let editor = app.theme_library.editor.as_ref().unwrap();
+        assert_eq!(
+            editor.palette.orbital_phases(CanvasTheme::Light)[0],
+            [0x28, 0xAA, 0x78]
+        );
+        assert_eq!(
+            editor.palette.orbital_phases(CanvasTheme::Dark)[1],
+            [0xEB, 0x73, 0xC3]
+        );
+    }
+
+    // Invalid input blocks saving/exporting even if a temporary valid prefix
+    // (like a 3-digit hex) was parsed along the way, without clobbering the
+    // preview palette.
+    let _ = app.update(Message::ThemeGenerator(Action::OrbitalPhase(
+        CanvasTheme::Light,
+        1,
+        "#123".into(),
+    )));
+    let _ = app.update(Message::ThemeGenerator(Action::OrbitalPhase(
+        CanvasTheme::Light,
+        1,
+        "#1234".into(),
+    )));
+    assert!(
+        app.theme_library
+            .editor
+            .as_ref()
+            .unwrap()
+            .candidate()
+            .is_err()
+    );
+    let _ = app.update(Message::ThemeGenerator(Action::Apply));
+    assert!(app.error);
+    assert!(app.tab.doc.custom_theme.is_none());
+
+    let _ = app.update(Message::ThemeGenerator(Action::ApplyOrbitalPhase(
+        CanvasTheme::Light,
+        1,
+    )));
+    assert!(app.error);
+
+    // Fix the input and apply the theme directly to the document.
+    let _ = app.update(Message::ThemeGenerator(Action::OrbitalPhase(
+        CanvasTheme::Light,
+        1,
+        "#C84696".into(),
+    )));
+    let _ = app.update(Message::ThemeGenerator(Action::ApplyOrbitalPhase(
+        CanvasTheme::Light,
+        1,
+    )));
+    assert!(!app.error);
+    let candidate = app
+        .theme_library
+        .editor
+        .as_ref()
+        .unwrap()
+        .candidate()
+        .unwrap();
+    assert!(app.apply_theme_file(candidate));
+    assert_eq!(
+        reshiki::canvas_theme::orbital_phases_on(&app.tab.doc, CanvasTheme::Light),
+        [[0x28, 0xAA, 0x78], [0xC8, 0x46, 0x96]]
+    );
+    assert_eq!(
+        reshiki::canvas_theme::orbital_phases_on(&app.tab.doc, CanvasTheme::Dark)[1],
+        [0xEB, 0x73, 0xC3]
+    );
+
+    // Reset restores Light orbital phases back to the theme's base default.
+    let _ = app.update(Message::ThemeGenerator(Action::ResetOrbitalPhases(
+        CanvasTheme::Light,
+    )));
+    let editor = app.theme_library.editor.as_ref().unwrap();
+    assert!(editor.palette.light.orbital_phases.is_none());
+    assert_eq!(
+        editor.palette.orbital_phases(CanvasTheme::Light),
+        editor.palette.base.orbital_phases(CanvasTheme::Light)
+    );
+}
