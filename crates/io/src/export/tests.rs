@@ -165,6 +165,7 @@ async fn editable_png_preserves_custom_colors_from_older_dark_snapshots() {
         let mut format = TextFormat::default();
         format.style.color = color;
         doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 1,
             position: Point::default(),
@@ -514,6 +515,7 @@ fn an_oversized_png_is_refused_before_the_scene_is_written() {
     let mut text = Document::default();
     text.add_atom("C", Point::default());
     text.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: text.next_id(),
         position: Point::default(),
@@ -637,6 +639,7 @@ fn clipboard_is_transparent_and_files_keep_canvas_background() {
     format.style.color = crate::palette::Color::Custom([180, 50, 55]);
     let mut doc = Document::default();
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Point::default(),
@@ -699,6 +702,7 @@ fn dark_ink_drawing() -> Document {
     let mut format = TextFormat::default();
     format.style.color = crate::palette::Color::Custom([180, 50, 55]);
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: doc.next_id(),
         position: Point::new(0., 40.),
@@ -842,6 +846,7 @@ fn picture_backgrounds_keep_palette_and_element_colors() {
         let mut format = TextFormat::default();
         format.style.color = blue;
         doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: doc.next_id(),
             position: Point::new(0., 40.),
@@ -1442,6 +1447,7 @@ fn transparent_label_halo_reaches_vector_readers_as_a_named_knockout_mask() {
 fn vector_payload_document() -> Document {
     let mut doc = Document::default();
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Default::default(),
@@ -1973,6 +1979,7 @@ fn vector_bond_lines_paint_the_same_ink_as_the_filled_outlines() {
 fn colour_emoji_reach_the_pdf_as_pictures() {
     let mut doc = Document::default();
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         id: 1,
         position: crate::document::Point::default(),
         text: "H 💡".into(),

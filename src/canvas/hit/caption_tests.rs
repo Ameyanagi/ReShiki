@@ -11,6 +11,7 @@ fn retained_caption_hits_preserve_rotation_wrapping_overlap_and_boundaries() {
         (30, "Upper caption", World::new(-30., -20.), 315.),
     ] {
         let mut annotation = Annotation {
+            background: None,
             id,
             text: text.into(),
             position,
@@ -79,6 +80,7 @@ fn retained_caption_targets_keep_caption_priority_and_refusals() {
         ),
     ] {
         doc.annotations.push(Annotation {
+            background: None,
             id,
             text: text.into(),
             position,

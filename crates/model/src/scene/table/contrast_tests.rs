@@ -51,6 +51,7 @@ fn table(members: Vec<Vec<u64>>) -> Graphic {
 
 fn caption(id: u64, x: f32, text: &str) -> Annotation {
     Annotation {
+        background: None,
         id,
         position: Point::new(x, 65.),
         text: text.into(),

@@ -564,6 +564,7 @@ fn compact_properties_reveals_a_selected_shape() {
 fn compact_properties_reveals_a_selected_caption() {
     assert_compact_object_reveal(|doc, id, anchor| {
         doc.annotations.push(reshiki::document::Annotation {
+            background: None,
             id,
             position: anchor.offset(-20., -2.),
             text: "Rate-limiting step".into(),

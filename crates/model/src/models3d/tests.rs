@@ -169,6 +169,7 @@ fn both_placement_moves_farther_down_past_an_obstacle_below_the_scheme() {
     let bond = doc.drawing_style.bond_length_world;
     let id = doc.next_id();
     let note = crate::document::Annotation {
+        background: None,
         id,
         position: Point::new(10., ink.1.y + bond + 20.),
         text: "Reaction conditions".into(),
@@ -198,6 +199,7 @@ fn both_placement_clears_more_than_32_staggered_obstacles() {
     let mut obstacles = Vec::new();
     for _ in 0..40 {
         let note = crate::document::Annotation {
+            background: None,
             id: doc.next_id(),
             position: Point::new(10., top + height / 2.),
             text: "Conditions".into(),
@@ -349,6 +351,7 @@ fn both_placement_avoids_each_kind_of_neighboring_ink_and_visible_model_frame() 
                 let id = doc.next_id();
                 let text = "Nearby caption".to_owned();
                 doc.annotations.push(crate::document::Annotation {
+                    background: None,
                     id,
                     position: Point::new(130., -10.),
                     text: text.clone(),
@@ -386,6 +389,7 @@ fn both_placement_excludes_its_own_linked_captions_and_hidden_model_frames() {
     doc.atom_mut(methane).unwrap().position = Point::new(500., 0.);
     let id = doc.next_id();
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         id,
         position: Point::new(130., -10.),
         text: "Ethanol".into(),
@@ -425,6 +429,7 @@ fn both_placement_starts_right_of_its_own_linked_annotation_ink() {
             let id = doc.next_id();
             let text = "A long linked annotation across the right candidate".to_owned();
             doc.annotations.push(crate::document::Annotation {
+                background: None,
                 id,
                 position: Point::new(130., -10.),
                 text: text.clone(),
@@ -505,6 +510,7 @@ fn selected_molecule_preserves_document_order_groups_and_ignored_nonatoms() {
     let (mut doc, atoms, other) = drawing();
     let note = doc.next_id();
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: note,
         position: Point::new(0., 80.),

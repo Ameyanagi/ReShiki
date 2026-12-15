@@ -386,6 +386,7 @@ pub fn add_callout(doc: &mut Document, target: Target, text: &str) -> Result<u64
     let mut candidate = doc.clone();
     let id = candidate.next_id();
     candidate.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id,
         position,

@@ -202,6 +202,7 @@ fn drawable_id_order_excludes_groups_but_next_id_includes_them() {
     doc.atoms[0].id = 10;
     doc.atoms[1].id = 2;
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 7,
         position: Point::default(),
@@ -805,6 +806,7 @@ fn annotation_text_is_capped_per_text_box_and_per_drawing() {
     let add = |doc: &mut Document, bytes: usize| {
         let id = doc.next_id();
         doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id,
             position: Point::default(),
@@ -1044,6 +1046,7 @@ fn history_estimates_only_newly_stored_frames_and_keeps_cached_totals_exact() {
     let mut doc = Document::default();
     doc.add_atom("C", Point::default());
     doc.annotations.push(Annotation {
+        background: None,
         id: 99,
         position: Point::default(),
         text: String::new(),

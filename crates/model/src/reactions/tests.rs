@@ -144,6 +144,7 @@ fn resting_caption_variants_require_a_molecule_link() {
     let atom = doc.add_atom("Cl", Point::default());
     let id = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id,
         text: "Resting-state.".into(),
         position: Point::default(),
@@ -172,6 +173,7 @@ fn linked_species_captions_are_not_reaction_conditions() {
     let caption = doc.next_id();
     for (id, text) in [(caption, "Methane"), (caption + 1, "heat")] {
         doc.annotations.push(Annotation {
+            background: None,
             id,
             text: text.into(),
             position: Point::default(),
@@ -210,6 +212,7 @@ fn legacy_species_caption_ignores_yield_and_equivalents_below_a_molecule() {
     ));
     let caption = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id: caption,
         text: "85%".into(),
         position: Point::new(0., 20.),

@@ -2560,6 +2560,7 @@ fn double_click_edits_grouped_labels_but_drag_moves_the_group() {
     let atom = doc.add_atom("C", World::new(-100., -80.));
     let label = doc.next_id();
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: label,
         position: World::default(),
@@ -3783,6 +3784,7 @@ fn arrow_end_drag_preview_keeps_condition_labels_like_the_commit() {
     ));
     let before = doc.clone();
     let mut text = reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: 2,
         position: World::default(),
@@ -4369,6 +4371,7 @@ fn text_in_a_front_shape_picks_its_own_shape_over_a_filled_one_below() {
     doc.graphics
         .push(shape(2, World::new(-40., -20.), World::new(40., 20.)));
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: 3,
         position: World::default(),
@@ -4529,6 +4532,7 @@ fn borderless_table_fixture(degrees: f32, reflected: bool, zero_width: bool) -> 
         .point(World::new(0.5, 0.5))
         .offset(-10., -17.5);
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         id: 2,
         position,
         text: "H".into(),

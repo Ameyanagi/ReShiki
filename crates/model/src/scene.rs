@@ -2781,6 +2781,7 @@ fn primitives_with_tables(
         });
         if let Some(text) = graphic.text.and_then(|t| held.get(&t)) {
             options.paint(text.id, &mut out, |out| {
+                out.extend(textbox_background(doc, text, cell_text));
                 push_annotation(out, text, cell_text)
             });
         }
@@ -3695,7 +3696,10 @@ fn push_arrows_and_annotations(
         .filter_map(|g| g.text)
         .collect();
     for a in doc.annotations.iter().filter(|a| !front.contains(&a.id)) {
-        options.paint(a.id, out, |out| push_annotation(out, a, cell_text));
+        options.paint(a.id, out, |out| {
+            out.extend(textbox_background(doc, a, cell_text));
+            push_annotation(out, a, cell_text);
+        });
     }
 }
 pub(crate) fn push_annotation(
@@ -3728,6 +3732,95 @@ pub(crate) fn push_annotation(
             primitives: runs,
         });
     }
+}
+/// The background box of an annotation, painted before its text runs so the
+/// box lies beneath the glyphs. Empty without a background, which is every
+/// annotation saved before the field existed.
+///
+/// The box is the text's minimal bounding box — the layout box `size()` and
+/// `corners()` report, grown by the background's padding on every side —
+/// turned with the annotation about the centre the runs turn about. It is
+/// drawn exactly like a rectangle carrying the same fill and effects, so
+/// `Color::Paper`, the canvas theme, shading, shadows, gradients and opacity
+/// all resolve the way they do for a drawn rectangle.
+fn textbox_background(
+    doc: &Document,
+    a: &crate::document::Annotation,
+    cell_text: bool,
+) -> Vec<Primitive> {
+    let Some(background) = a.background else {
+        return vec![];
+    };
+    if background.fill.is_none() && background.effects.is_plain() {
+        // A transparent box with no effects paints nothing, and an empty
+        // outline would draw a hairline on the canvas.
+        return vec![];
+    }
+    // Grow the same layout the runs use, so the box fits the text exactly
+    // however it is formatted or wrapped.
+    let layout = if cell_text {
+        crate::typography::cell_layout(&a.text, &a.format)
+    } else {
+        crate::typography::layout(&a.text, &a.format)
+    };
+    // The padding is stored in points like every other length; the bounds
+    // live in world units, the space `size()` and the layout share.
+    let pad = STYLE.world(background.padding_pt);
+    let (w, h) = (layout.width + 2. * pad, layout.height + 2. * pad);
+    if !(w.is_finite() && h.is_finite()) || w <= 0. || h <= 0. {
+        return vec![];
+    }
+    let pivot = a.position.offset(layout.width / 2., layout.height / 2.);
+    let origin = a.position.offset(-pad, -pad).turned(pivot, a.angle);
+    let axis_x = Point::new(w, 0.).turned(Point::default(), a.angle);
+    let axis_y = Point::new(0., h).turned(Point::default(), a.angle);
+    let mut effects = background.effects;
+    if let Some(gradient) = &mut effects.gradient
+        && gradient.from == crate::palette::Color::Paper
+    {
+        // A paper gradient start follows the canvas the text sits on, as a
+        // gradient arrow body's does.
+        gradient.from = drawn_paper(doc, a.id);
+    }
+    let shape = crate::graphics::Graphic {
+        depth: [0.; 3],
+        arc: None,
+        picture: None,
+        piece: None,
+        icon: None,
+        tlc: None,
+        mo: None,
+        energy_profile: None,
+        ir: None,
+        uv: None,
+        orbital_path: None,
+        path_animation: None,
+        id: a.id,
+        kind: crate::graphics::GraphicKind::Rectangle,
+        origin,
+        axis_x,
+        axis_y,
+        style: crate::graphics::GraphicStyle {
+            fill: background.fill,
+            width_pt: 0.,
+            effects,
+            ..Default::default()
+        },
+        sides: Default::default(),
+        superscript: None,
+        phase: Default::default(),
+        phase_flipped: false,
+        layer: -1,
+        path: vec![],
+        node_types: vec![],
+        heads: None,
+        panel: None,
+        leader: None,
+        cycle: None,
+        table: None,
+        text: None,
+    };
+    graphic_primitive(&&shape, doc, doc, 1, None, None)
 }
 /// Read-only state shared by every bond of the bond pass.
 #[derive(Clone, Copy)]
@@ -4987,3 +5080,5 @@ mod round_label_trim_tests;
 mod stroked_bond_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod textbox_background_tests;

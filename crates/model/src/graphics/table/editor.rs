@@ -35,6 +35,7 @@ pub fn new_text(
     }
     format.validate(&text)?;
     let annotation = Annotation {
+        background: None,
         id,
         position: lo,
         text,

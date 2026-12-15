@@ -205,6 +205,7 @@ fn restore_electronic_state(
 
 fn caption(doc: &mut Document, text: String, center: Point) -> u64 {
     let mut annotation = Annotation {
+        background: None,
         id: doc.next_id(),
         position: center,
         text,

@@ -627,6 +627,7 @@ async fn set_oversized_annotation_uses_the_document_text_budget() {
     let mut doc = Document::default();
     let id = doc.next_id();
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         id,
         position: Point::default(),
         text: "before".into(),
@@ -1073,6 +1074,7 @@ async fn a_set_batch_is_atomic_and_undoes_all_targets_together() {
     before.atoms[2].map_num = 2;
     let id = before.next_id();
     before.annotations.push(crate::document::Annotation {
+        background: None,
         id,
         position: Point::new(0., 75.),
         text: "before".into(),
@@ -1263,6 +1265,7 @@ async fn set_updates_the_requested_atom_bond_and_text_properties() {
     let atom = before.add_atom("N", Point::new(0., 75.));
     let id = before.next_id();
     before.annotations.push(crate::document::Annotation {
+        background: None,
         id,
         position: Point::new(100., 75.),
         text: "before".into(),

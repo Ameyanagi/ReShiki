@@ -315,6 +315,7 @@ mod tests {
             ArrowStyle::preset(Preset::Forward),
         ));
         doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 2,
             position: Point::new(40., -40.),

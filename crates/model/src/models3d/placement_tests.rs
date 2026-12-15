@@ -139,6 +139,7 @@ fn diels_alder() -> Scheme {
     let arrow = arrow(&mut doc, Point::new(190., 0.), Point::new(270., 0.));
     let plus = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id: plus,
         position: Point::new(86., -5.),
         text: "+".into(),
@@ -199,6 +200,7 @@ fn assert_row(scheme: &Scheme, expected: &[InkBox], top: f32) {
 fn annotation(doc: &mut Document, text: &str, x: f32, y: f32) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id,
         position: Point::new(x, y),
         text: text.into(),

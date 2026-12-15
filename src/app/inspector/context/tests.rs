@@ -367,6 +367,7 @@ async fn rendered_properties_follow_selection_and_tool_defaults() -> Result<(), 
 
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(20., 180.),

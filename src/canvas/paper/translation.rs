@@ -193,6 +193,7 @@ mod tests {
         ));
         let text = original.next_id();
         original.annotations.push(Annotation {
+            background: None,
             id: text,
             position: World::new(100., -90.),
             text: "sample".into(),

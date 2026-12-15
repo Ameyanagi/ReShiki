@@ -9,6 +9,7 @@ use crate::{
 fn text(doc: &mut Document, center: Point, label: &str) -> u64 {
     let id = doc.next_id();
     let mut annotation = Annotation {
+        background: None,
         id,
         angle: 0.,
         position: Point::default(),

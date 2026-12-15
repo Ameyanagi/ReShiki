@@ -214,6 +214,29 @@ pub struct Annotation {
     /// Clockwise turn in degrees about the box's centre.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub angle: f32,
+    /// A filled box behind the text, like a rectangle's fill. Absent in
+    /// every drawing saved before this field, and `None` draws no box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<TextboxBackground>,
+}
+/// The background box of a text annotation: a filled rectangle behind the
+/// glyphs, drawn exactly like a [`crate::graphics`] shape carrying the same
+/// fill and effects, over the text's layout box grown by `padding_pt`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct TextboxBackground {
+    /// The box's fill: `None` leaves it transparent, `Some(Color::Paper)`
+    /// matches the canvas, and palette or custom colors resolve through the
+    /// canvas theme exactly as a rectangle's fill does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<crate::palette::Color>,
+    /// The space added around the text's minimal bounding box on every side,
+    /// in points, the unit every other stored length uses; drawing converts
+    /// it to world units exactly as `Annotation::size()` converts font sizes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub padding_pt: f32,
+    /// Shading, shadow, gradient and opacity, exactly as a rectangle's.
+    #[serde(default, skip_serializing_if = "crate::graphics::Effects::is_plain")]
+    pub effects: crate::graphics::Effects,
 }
 /// The clockwise turn in degrees, from 0 to 360, of text whose rightward
 /// and downward directions now point along `x` and `y`. Text is never
@@ -2386,5 +2409,7 @@ impl History {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod textbox_background_tests;
 #[cfg(test)]
 mod turned_text_tests;

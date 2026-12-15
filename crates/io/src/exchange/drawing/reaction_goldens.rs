@@ -85,6 +85,7 @@ fn forward_arrow(document: &mut Document, start: f32, end: f32) -> u64 {
 fn text(document: &mut Document, position: Point, value: &str) -> u64 {
     let id = document.next_id();
     document.annotations.push(Annotation {
+        background: None,
         id,
         position,
         text: value.into(),

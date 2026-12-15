@@ -575,6 +575,7 @@ fn cycle_with_text_intermediate() -> (App, u64, u64) {
     let structure = app.tab.doc.add_atom("C", Point::new(160., 60.));
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         id: caption,
         text: "Resting state".into(),
         position: Point::new(-160., -60.),

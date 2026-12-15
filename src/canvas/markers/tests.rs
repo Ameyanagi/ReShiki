@@ -88,6 +88,7 @@ fn cell_caption() -> Document {
         .unwrap();
     table.table.as_mut().unwrap().cells[0].members.push(1);
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         id: 1,
         position: frame.point(World::new(0.05, 0.08)),
         text: "Reaction conditions and solvent".into(),
@@ -408,6 +409,7 @@ fn a_group_outline_includes_its_3d_only_model_and_caption() {
     use reshiki::{document::Annotation, grouping::Group, models3d};
     let (mut doc, molecule, _) = crate::canvas::tilt::shown(models3d::Display::ThreeD);
     let caption = Annotation {
+        background: None,
         id: doc.next_id(),
         position: World::new(100., 65.),
         text: "3D structure".into(),

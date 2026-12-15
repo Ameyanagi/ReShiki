@@ -13,6 +13,7 @@ fn named_cycle(count: usize) -> Document {
         let angle = std::f32::consts::TAU * i as f32 / count as f32;
         let id = doc.next_id();
         let mut text = Annotation {
+            background: None,
             id,
             angle: 0.,
             position: Point::default(),
@@ -217,6 +218,7 @@ fn cached_cycle_names_do_not_expand_distant_arrow_hit_scope() {
     let mut doc = named_cycle(3);
     let reagent = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id: reagent,
         position: Point::new(5000., 5000.),
         text: "Ar–X".into(),

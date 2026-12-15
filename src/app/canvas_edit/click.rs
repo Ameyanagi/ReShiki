@@ -72,6 +72,7 @@ impl App {
                     let mut format = self.tab.caption_format.clone();
                     reshiki::typography::normalize_subscript_digits(&mut text, &mut format);
                     self.tab.doc.annotations.push(Annotation {
+                        background: None,
                         angle: 0.,
                         id,
                         position: p,

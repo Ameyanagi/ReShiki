@@ -25,6 +25,7 @@ fn arrow(doc: &mut Document, x: f32, y: f32) -> u64 {
 fn text(doc: &mut Document, value: &str, x: f32, y: f32) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id,
         text: value.into(),
         position: Point::new(x, y),

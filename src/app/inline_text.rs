@@ -158,6 +158,7 @@ impl App {
             (None, false) => {
                 let id = doc.next_id();
                 doc.annotations.push(Annotation {
+                    background: None,
                     angle: 0.,
                     id,
                     position: state.position,
@@ -596,6 +597,7 @@ impl App {
                 canvas_theme: self.tab.doc.canvas_theme,
                 color_theme: self.tab.doc.color_theme,
                 annotations: vec![Annotation {
+                    background: None,
                     angle: 0.,
                     id: 1,
                     position: Point::default(),
