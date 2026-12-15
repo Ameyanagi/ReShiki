@@ -617,8 +617,7 @@ fn reflow_reaction_separators(
                             .iter_mut()
                             .filter(|a| lane.atoms.contains(&a.id))
                         {
-                            atom.position =
-                                atom.position.offset(shift * axis.x, shift * axis.y);
+                            atom.position = atom.position.offset(shift * axis.x, shift * axis.y);
                         }
                         lane.lo += shift;
                         lane.hi += shift;

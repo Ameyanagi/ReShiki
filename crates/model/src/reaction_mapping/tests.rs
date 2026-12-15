@@ -380,7 +380,10 @@ fn a_protected_atom_stays_put_while_the_other_side_opens_the_gap() {
     crammed(&mut doc, [a, b]);
     let before = doc.clone();
     reflow_separators(&before, &mut doc, &[a]);
-    assert_eq!(doc.atom(a).unwrap().position, before.atom(a).unwrap().position);
+    assert_eq!(
+        doc.atom(a).unwrap().position,
+        before.atom(a).unwrap().position
+    );
     assert!(doc.atom(b).unwrap().position.x > before.atom(b).unwrap().position.x);
     assert_label_separator_gap(&doc, [a, b], plus);
     // A key spanning both sides of the gap leaves it unopened rather than
@@ -389,8 +392,14 @@ fn a_protected_atom_stays_put_while_the_other_side_opens_the_gap() {
     crammed(&mut doc, [a, b]);
     let before = doc.clone();
     reflow_separators(&before, &mut doc, &[a, b]);
-    assert_eq!(doc.atom(a).unwrap().position, before.atom(a).unwrap().position);
-    assert_eq!(doc.atom(b).unwrap().position, before.atom(b).unwrap().position);
+    assert_eq!(
+        doc.atom(a).unwrap().position,
+        before.atom(a).unwrap().position
+    );
+    assert_eq!(
+        doc.atom(b).unwrap().position,
+        before.atom(b).unwrap().position
+    );
 }
 
 /// With the leftmost reactant protected, both reactant gaps open on the other

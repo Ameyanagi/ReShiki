@@ -939,7 +939,8 @@ fn key_object_fixture() -> Document {
 fn align_to_key_moves_only_the_non_key_groups_to_the_key_edges() {
     let original = key_object_fixture();
     let ids = vec![1, 2, 3, 4];
-    let cases: [(Arrange, fn(&(Point, Point)) -> f32); 6] = [
+    type Edge = fn(&(Point, Point)) -> f32;
+    let cases: [(Arrange, Edge); 6] = [
         (Arrange::AlignLeft, |b: &(Point, Point)| b.0.x),
         (Arrange::AlignRight, |b: &(Point, Point)| b.1.x),
         (Arrange::AlignTop, |b: &(Point, Point)| b.0.y),

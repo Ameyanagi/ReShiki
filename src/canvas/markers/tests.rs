@@ -591,15 +591,18 @@ fn a_standalone_text_key_anchors_the_badge_on_its_caption_extents() {
     let ids = doc.all_ids();
     let camera = Camera::default();
     let bounds = Rectangle::with_size(Size::new(1000., 800.));
-    let screen_corners: [Point; 4] = doc.annotations[0].corners().map(|p| camera.screen(p, bounds));
-    let text_extent = screen_corners.iter().fold((screen_corners[0], screen_corners[0]), |
-        (lo, hi),
-        p| {
-        (
-            Point::new(lo.x.min(p.x), lo.y.min(p.y)),
-            Point::new(hi.x.max(p.x), hi.y.max(p.y)),
-        )
-    });
+    let screen_corners: [Point; 4] = doc.annotations[0]
+        .corners()
+        .map(|p| camera.screen(p, bounds));
+    let text_extent =
+        screen_corners
+            .iter()
+            .fold((screen_corners[0], screen_corners[0]), |(lo, hi), p| {
+                (
+                    Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+                    Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+                )
+            });
 
     // The keyed text keeps its annotation id on the outline, so the draw
     // loop strokes it in KEY instead of the teal OUTLINE.
@@ -620,8 +623,14 @@ fn a_standalone_text_key_anchors_the_badge_on_its_caption_extents() {
     let both = Markers::with_key(&doc, &ids, &[atom, text]);
     let atom_screen = camera.screen(World::new(0., 0.), bounds);
     let expected = (
-        Point::new(text_extent.0.x.min(atom_screen.x), text_extent.0.y.min(atom_screen.y)),
-        Point::new(text_extent.1.x.max(atom_screen.x), text_extent.1.y.max(atom_screen.y)),
+        Point::new(
+            text_extent.0.x.min(atom_screen.x),
+            text_extent.0.y.min(atom_screen.y),
+        ),
+        Point::new(
+            text_extent.1.x.max(atom_screen.x),
+            text_extent.1.y.max(atom_screen.y),
+        ),
     );
     assert_eq!(both.key_bounds(camera, bounds), Some(expected));
 
