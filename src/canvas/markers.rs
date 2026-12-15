@@ -34,17 +34,27 @@ pub(super) struct Markers {
     artwork: Vec<(World, World)>,
 }
 
+/// A selected caption's turned box, clipped when owned by a table cell.
+/// The annotation id rides along so the draw loop can stroke a keyed text
+/// object in [`KEY`] instead of [`OUTLINE`], and the badge anchor can fold
+/// a standalone text key's extents in.
 #[derive(Debug, PartialEq)]
 enum CaptionOutline {
-    Box([World; 4]),
-    Cell(Vec<World>),
+    Box(u64, [World; 4]),
+    Cell(u64, Vec<World>),
 }
 
 impl CaptionOutline {
+    fn id(&self) -> u64 {
+        match self {
+            Self::Box(id, _) | Self::Cell(id, _) => *id,
+        }
+    }
+
     fn points(&self) -> &[World] {
         match self {
-            Self::Box(points) => points,
-            Self::Cell(points) => points,
+            Self::Box(_, points) => points,
+            Self::Cell(_, points) => points,
         }
     }
 }
@@ -244,8 +254,8 @@ impl Markers {
                     cells
                         .as_ref()
                         .and_then(|cells| cells.annotation_polygon(caption))
-                        .map(CaptionOutline::Cell)
-                        .unwrap_or_else(|| CaptionOutline::Box(caption.corners()))
+                        .map(|polygon| CaptionOutline::Cell(caption.id, polygon))
+                        .unwrap_or_else(|| CaptionOutline::Box(caption.id, caption.corners()))
                 })
                 .filter(|caption| !caption.points().is_empty())
                 .collect(),
@@ -425,43 +435,74 @@ impl Markers {
                         }
                         path.close();
                     });
-                    frame.stroke(&outline, Stroke::default().with_color(OUTLINE));
+                    // A keyed text object carries the key color so users can
+                    // see which text controls the alignment.
+                    let color = if self.key.contains(&caption.id()) {
+                        KEY
+                    } else {
+                        OUTLINE
+                    };
+                    frame.stroke(&outline, Stroke::default().with_color(color));
                 }
             }
         }
     }
 
-    /// A small key glyph just outside the key object's upper-left corner, so
-    /// the designated object stays identifiable without obscuring the drawing.
-    fn draw_key_badge(&self, frame: &mut layered::Frame<'_>, camera: Camera, bounds: Rectangle) {
+    /// The union of the key object's screen-space extents: its keyed atom
+    /// markers, its [`Markers::key_artwork`] and its keyed caption outlines.
+    /// A standalone text key has no atoms or artwork, so its caption extents
+    /// anchor the badge instead.
+    fn key_bounds(&self, camera: Camera, bounds: Rectangle) -> Option<(Point, Point)> {
+        let merge = |box_: Option<(Point, Point)>, lo: Point, hi: Point| {
+            Some(match box_ {
+                Some((outer_lo, outer_hi)) => (
+                    Point::new(outer_lo.x.min(lo.x), outer_lo.y.min(lo.y)),
+                    Point::new(outer_hi.x.max(hi.x), outer_hi.y.max(hi.y)),
+                ),
+                None => (lo, hi),
+            })
+        };
         let mut box_: Option<(Point, Point)> = None;
         for &(id, atom) in &self.atoms {
-            if !self.key.contains(&id) {
-                continue;
+            if self.key.contains(&id) {
+                let point = camera.screen(atom, bounds);
+                box_ = merge(box_, point, point);
             }
-            let point = camera.screen(atom, bounds);
-            box_ = Some(match box_ {
-                Some((lo, hi)) => (
-                    Point::new(lo.x.min(point.x), lo.y.min(point.y)),
-                    Point::new(hi.x.max(point.x), hi.y.max(point.y)),
-                ),
-                None => (point, point),
-            });
         }
         // A graphic or arrow key has no atoms: its outlined extents anchor
         // the badge instead.
         for &(lo, hi) in &self.key_artwork {
             let lo = camera.screen(lo, bounds);
             let hi = camera.screen(hi, bounds);
-            box_ = Some(match box_ {
-                Some((outer_lo, outer_hi)) => (
-                    Point::new(outer_lo.x.min(lo.x), outer_lo.y.min(lo.y)),
-                    Point::new(outer_hi.x.max(hi.x), outer_hi.y.max(hi.y)),
-                ),
-                None => (lo, hi),
-            });
+            box_ = merge(box_, lo, hi);
         }
-        let Some((lo, _)) = box_ else { return };
+        // A standalone text key has neither: its caption outline anchors the
+        // badge instead.
+        for caption in &self.captions {
+            if !self.key.contains(&caption.id()) {
+                continue;
+            }
+            let mut points = caption.points().iter().map(|p| camera.screen(*p, bounds));
+            let Some(first) = points.next() else {
+                continue;
+            };
+            let (lo, hi) = points.fold((first, first), |(lo, hi), p| {
+                (
+                    Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+                    Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+                )
+            });
+            box_ = merge(box_, lo, hi);
+        }
+        box_
+    }
+
+    /// A small key glyph just outside the key object's upper-left corner, so
+    /// the designated object stays identifiable without obscuring the drawing.
+    fn draw_key_badge(&self, frame: &mut layered::Frame<'_>, camera: Camera, bounds: Rectangle) {
+        let Some((lo, _)) = self.key_bounds(camera, bounds) else {
+            return;
+        };
         let scale = camera.zoom.clamp(0.15, 1.);
         let radius = 3. * scale.sqrt();
         let center = Point::new(lo.x - radius - 4., lo.y - radius - 4.);

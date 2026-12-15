@@ -37,7 +37,7 @@ fn indexed_markers_preserve_document_and_selection_order_and_abbreviation_visibi
                         grouped.contains(&group.id) && group.members.contains(&caption.id)
                     })
             })
-            .map(|caption| CaptionOutline::Box(caption.corners()))
+            .map(|caption| CaptionOutline::Box(caption.id, caption.corners()))
             .collect::<Vec<_>>();
         assert_eq!(markers.bonds, bonds);
         assert_eq!(
@@ -133,7 +133,7 @@ fn wrapped_cell_caption_markers_and_cached_handles_follow_the_painted_layout() {
     );
     assert_eq!(scene::selection_bounds(&doc, &[a.id]), Some(expected));
     let markers = Markers::new(&doc, &[a.id]);
-    assert_eq!(markers.captions, [CaptionOutline::Cell(polygon)]);
+    assert_eq!(markers.captions, [CaptionOutline::Cell(a.id, polygon)]);
 
     let camera = Camera::default();
     let bounds = Rectangle::with_size(Size::new(1000., 800.));
@@ -209,7 +209,7 @@ fn turned_cell_caption_outlines_clip_the_same_glyph_layout_without_changing_ordi
     assert_eq!(cells.annotation_polygon(a), Some(expected.clone()));
     assert_eq!(
         Markers::new(&doc, &[a.id]).captions,
-        [CaptionOutline::Cell(expected.clone())]
+        [CaptionOutline::Cell(a.id, expected.clone())]
     );
     assert_eq!(
         scene::selection_bounds(&doc, &[a.id]),
@@ -275,7 +275,7 @@ fn turned_cell_caption_outlines_clip_the_same_glyph_layout_without_changing_ordi
     assert!(scene::table::Layout::selected_annotations(&doc, |_| true).is_none());
     assert_eq!(
         Markers::new(&doc, &[1]).captions,
-        [CaptionOutline::Box(source.corners())]
+        [CaptionOutline::Box(source.id, source.corners())]
     );
     assert_eq!(scene::selection_bounds(&doc, &[1]), Some(source.bounds()));
     assert_eq!(doc.annotations[0], source);
@@ -573,4 +573,63 @@ fn a_graphics_only_selection_with_a_key_paints_the_key_treatment() {
     assert_eq!(outlines.artwork, [doc.arrows[0].bounds()]);
     let outlines = Markers::object_outlines_with_key(&doc, &ids, &[1]);
     assert_eq!(outlines.artwork, [doc.graphics[0].bounds()]);
+}
+
+#[test]
+fn a_standalone_text_key_anchors_the_badge_on_its_caption_extents() {
+    use reshiki::document::Annotation;
+    let mut doc = Document::default();
+    let atom = doc.add_atom("C", World::new(0., 0.));
+    doc.annotations.push(Annotation {
+        id: doc.next_id(),
+        position: World::new(120., 60.),
+        text: "align here".into(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    let text = doc.annotations[0].id;
+    let ids = doc.all_ids();
+    let camera = Camera::default();
+    let bounds = Rectangle::with_size(Size::new(1000., 800.));
+    let screen_corners: [Point; 4] = doc.annotations[0].corners().map(|p| camera.screen(p, bounds));
+    let text_extent = screen_corners.iter().fold((screen_corners[0], screen_corners[0]), |
+        (lo, hi),
+        p| {
+        (
+            Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+            Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+        )
+    });
+
+    // The keyed text keeps its annotation id on the outline, so the draw
+    // loop strokes it in KEY instead of the teal OUTLINE.
+    let keyed = Markers::with_key(&doc, &ids, &[text]);
+    assert_eq!(
+        keyed.captions,
+        [CaptionOutline::Box(text, doc.annotations[0].corners())]
+    );
+
+    // The badge measures the keyed text: a text-only key has no atom markers
+    // or artwork, so the caption extents must anchor the badge on their own.
+    let text_only = Markers::with_key(&doc, &[text], &[text]);
+    assert!(text_only.atoms.is_empty());
+    assert!(text_only.key_artwork.is_empty());
+    assert_eq!(text_only.key_bounds(camera, bounds), Some(text_extent));
+
+    // A mixed key folds the text extents in with the atom's.
+    let both = Markers::with_key(&doc, &ids, &[atom, text]);
+    let atom_screen = camera.screen(World::new(0., 0.), bounds);
+    let expected = (
+        Point::new(text_extent.0.x.min(atom_screen.x), text_extent.0.y.min(atom_screen.y)),
+        Point::new(text_extent.1.x.max(atom_screen.x), text_extent.1.y.max(atom_screen.y)),
+    );
+    assert_eq!(both.key_bounds(camera, bounds), Some(expected));
+
+    // An unkeyed caption never anchors the badge: an atom-only key stays on
+    // the atom even though the text outline is selected.
+    let atom_key = Markers::with_key(&doc, &ids, &[atom]);
+    assert_eq!(
+        atom_key.key_bounds(camera, bounds),
+        Some((atom_screen, atom_screen))
+    );
 }
