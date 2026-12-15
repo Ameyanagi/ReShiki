@@ -1290,6 +1290,7 @@ fn a_stale_rerun_keeps_the_linked_mo_diagram_and_its_snapshots() {
         .figure
         .snapshot = Some(surface::Snapshot {
         esp_limit: None,
+        phase_colors: None,
         view,
         shapes,
         reach: 1.,
@@ -1741,6 +1742,7 @@ fn native_mo_paste_and_delete(cross_theme: bool) {
         .figure
         .snapshot = Some(surface::Snapshot {
         esp_limit: None,
+        phase_colors: None,
         view,
         shapes,
         reach: 1.,

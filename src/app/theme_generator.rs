@@ -262,6 +262,17 @@ impl Editor {
         self.selection = selection;
     }
     fn candidate(&self) -> Result<ThemeFile, String> {
+        for mode in CanvasTheme::ALL {
+            let inputs = self.orbital_inputs.mode(mode);
+            for (index, sign) in [(0, "+"), (1, "−")] {
+                let raw = inputs.get(index).map(String::as_str).unwrap_or_default();
+                if reshiki::palette::parse_color(raw).is_none() {
+                    return Err(format!(
+                        "{mode} orbital {sign} color is invalid: enter #RRGGBB, rgb(…), or oklch(…)"
+                    ));
+                }
+            }
+        }
         let mut theme = self.palette.clone();
         theme.name = self.name.trim().into();
         theme.validate()?;
@@ -1107,7 +1118,9 @@ impl App {
             }
             let [pos_rgb, neg_rgb] = editor.palette.orbital_phases(mode);
             let [pos_input, neg_input] = editor.orbital_inputs.mode(mode);
-            let custom_phases = editor.palette.palette(mode).orbital_phases.is_some();
+            let custom_phases = editor.palette.palette(mode).orbital_phases.is_some()
+                || reshiki::palette::parse_color(pos_input).is_none()
+                || reshiki::palette::parse_color(neg_input).is_none();
             let phase_field = |phase: usize, sign: &'static str, c: [u8; 3], val: &str| {
                 row![
                     container(Space::new().width(16).height(16)).style(move |_| container::Style {

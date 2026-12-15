@@ -523,12 +523,31 @@ fn theme_editor_edits_and_resets_orbital_phase_colors_and_persists_them() {
         );
     }
 
-    // Invalid input reports an error without clobbering the valid theme.
+    // Invalid input blocks saving/exporting even if a temporary valid prefix
+    // (like a 3-digit hex) was parsed along the way, without clobbering the
+    // preview palette.
     let _ = app.update(Message::ThemeGenerator(Action::OrbitalPhase(
         CanvasTheme::Light,
         1,
-        "not-a-color".into(),
+        "#123".into(),
     )));
+    let _ = app.update(Message::ThemeGenerator(Action::OrbitalPhase(
+        CanvasTheme::Light,
+        1,
+        "#1234".into(),
+    )));
+    assert!(
+        app.theme_library
+            .editor
+            .as_ref()
+            .unwrap()
+            .candidate()
+            .is_err()
+    );
+    let _ = app.update(Message::ThemeGenerator(Action::Apply));
+    assert!(app.error);
+    assert!(app.tab.doc.custom_theme.is_none());
+
     let _ = app.update(Message::ThemeGenerator(Action::ApplyOrbitalPhase(
         CanvasTheme::Light,
         1,

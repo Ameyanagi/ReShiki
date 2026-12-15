@@ -759,7 +759,9 @@ pub(crate) fn canonical_document_on<'a>(
         return resolved;
     }
     let mut canonical = resolved.into_owned();
-    crate::palette::for_each_color_mut(&mut canonical, |color| {
+    // Only 2D canvas colors pass through `canvas.color()` in the renderers;
+    // 3D surface `phase_colors` paint exact RGBs directly into `Primitive::Surface`.
+    crate::palette::for_each_canvas_color_mut(&mut canonical, |color| {
         if let Color::Custom(rgb) = *color {
             *color = Color::Custom(canvas.color(rgb));
         }

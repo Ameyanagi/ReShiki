@@ -396,6 +396,7 @@ fn mo_diagram_current_refreshes_each_picture_in_its_own_slot() {
     stale.orbital.result = "stale".into();
     stale.snapshot = Some(Snapshot {
         esp_limit: None,
+        phase_colors: None,
         view: "stale".into(),
         reach: 3.,
         shapes: "the first slot is retained".into(),
@@ -882,6 +883,7 @@ fn snapshot_reach_does_not_depend_on_decoding() {
     let signature = view_signature(&doc, &doc.models[0]);
     let saved = Snapshot {
         esp_limit: None,
+        phase_colors: None,
         view: signature.clone(),
         reach: 10.,
         shapes: "invalid base64!".into(),
@@ -904,6 +906,7 @@ fn view_signature_preserves_existing_snapshot_signatures() {
     model.notes.push("view signature".into());
     model.surface.as_mut().unwrap().snapshot = Some(Snapshot {
         esp_limit: None,
+        phase_colors: None,
         view: String::new(),
         reach: 3.,
         shapes: "A".repeat(snapshot::MAX_BYTES),
@@ -1185,7 +1188,7 @@ fn orbital_phase_colors_follow_theme_custom_theme_and_per_figure_override() {
     assert!(bad.validate().is_err());
 
     let mut custom_doc = saved_pub.clone();
-    loaded.apply(&mut custom_doc).unwrap();
+    loaded.clone().apply(&mut custom_doc).unwrap();
     assert_eq!(orbital_phases(&custom_doc)[0], [40, 170, 120]);
     custom_doc.canvas_theme = CanvasTheme::Dark;
     assert_eq!(
@@ -1231,4 +1234,88 @@ fn orbital_phase_colors_follow_theme_custom_theme_and_per_figure_override() {
     });
     assert_eq!(visited, 1);
     assert!(any_color(&overridden, |c| c == Color::Custom([180, 60, 200])));
+
+    // A snapshot saved under custom theme phase colors retains its source phase
+    // colors so reopening without live meshes and switching themes still renders
+    // and repaints the lobes instead of dropping the snapshot.
+    register(key_id, two_lobes());
+    let mut custom_saved_doc = doc.clone();
+    loaded.apply(&mut custom_saved_doc).unwrap();
+    let custom_saved = custom_saved_doc.current();
+    assert_eq!(
+        custom_saved.models[0]
+            .surface
+            .as_ref()
+            .unwrap()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .phase_colors,
+        Some(orbital_phases(&custom_saved_doc))
+    );
+    REGISTERED.lock().unwrap().clear();
+    let mut reopened_custom = Document::from_json(&custom_saved.file_json().unwrap()).unwrap();
+    let before_switch = fill_colors(&reopened_custom);
+    assert!(!before_switch.is_empty());
+    reopened_custom.custom_theme = None;
+    reopened_custom.color_theme = ColorTheme::Vesta;
+    let after_switch = fill_colors(&reopened_custom);
+    assert!(!after_switch.is_empty());
+    assert_ne!(after_switch, before_switch);
+    reopened_custom.canvas_theme = CanvasTheme::Dark;
+    let after_dark = fill_colors(&reopened_custom);
+    assert!(!after_dark.is_empty());
+    assert_ne!(after_dark, after_switch);
+}
+
+#[test]
+fn dark_canvas_mo_thumbnails_keep_exact_custom_phase_colors() {
+    use crate::canvas_theme::CanvasTheme;
+    use crate::palette::{Color, Hue, Palette, Row};
+
+    let _guard = lock_registry();
+    REGISTERED.lock().unwrap().clear();
+
+    let mut doc = mo_diagram_document();
+    doc.canvas_theme = CanvasTheme::Dark;
+    let custom_pos = [32, 188, 124];
+    let palette_neg = Color::Palette(Hue::Purple, Row::Strong);
+    let expected_neg = Palette::of(&doc).rgb(palette_neg);
+    for picture in &mut doc.graphics[0].mo.as_mut().unwrap().pictures {
+        picture.figure.look = Look::with_phase_colors(
+            Fill::Solid,
+            false,
+            100,
+            Some([Color::Custom(custom_pos), palette_neg]),
+        )
+        .unwrap();
+    }
+    register_mo_picture(&doc, 0);
+
+    let surface_fills = |prims: Vec<Primitive>| -> Vec<[u8; 3]> {
+        prims
+            .into_iter()
+            .filter_map(|p| match p {
+                Primitive::Surface { groups } => Some(groups),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|g| g.fills.into_iter().map(|f| f.color))
+            .collect()
+    };
+    let (_, _, direct_pictures) =
+        doc.graphics[0]
+            .mo
+            .as_ref()
+            .unwrap()
+            .draw(&doc.graphics[0], &doc.drawing_style, &doc);
+    let expected_fills = surface_fills(direct_pictures);
+    let scene_fills = surface_fills(crate::scene::primitives(&doc));
+    assert!(!expected_fills.is_empty());
+    assert_eq!(
+        scene_fills, expected_fills,
+        "dark-canvas scene MO thumbnails must match un-shifted figure phase colors"
+    );
+    let _ = expected_neg;
+    REGISTERED.lock().unwrap().clear();
 }

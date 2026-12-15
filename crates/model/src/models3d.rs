@@ -4233,8 +4233,12 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
             view.live_surface(doc, render_model, &ModelPaint::new(doc, render_model))?;
         // Even when occluded, the mesh still sets the projection scale.
         let primitive = primitive.unwrap_or_else(|| Primitive::Surface { groups: vec![] });
+        let phase_colors = (!cube)
+            .then(|| surface::draw::phase_colors_u8(doc, render_model, doc.canvas_theme))
+            .filter(|&colors| colors != surface::draw::figure_colors(doc.canvas_theme.is_dark()));
         Some(surface::Snapshot {
             esp_limit,
+            phase_colors,
             shapes: surface::snapshot::encode(&primitive, view.origin)?,
             view: surface::draw::view_signature(doc, render_model),
             reach: view.reach,

@@ -571,6 +571,14 @@ pub(in crate::models3d) fn matching_snapshot<'a>(
     // A saved orbital's signature identifies its original paint as well as
     // its geometry. Reuse that geometry when only its canvas or phase palette changed.
     let other = canvas.toggled();
+    if let Some(saved_phases) = saved.phase_colors {
+        for source in [canvas, other] {
+            let encoded = (saved_phases != figure_colors(source.is_dark())).then_some(saved_phases);
+            if saved.view == view_signature_with_phases(doc, model, source, encoded) {
+                return Some((saved, source, saved_phases));
+            }
+        }
+    }
     if saved.view == view_signature_on(doc, model, other) {
         return Some((saved, other, phase_colors_u8(doc, model, other)));
     }

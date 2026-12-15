@@ -412,6 +412,53 @@ pub fn parse_color(text: &str) -> Option<Rgb> {
 
 /// Every stored document color, for resolution and migration passes.
 pub fn for_each_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color)) {
+    for_each_canvas_color_mut(doc, &mut visit);
+    for graphic in &mut doc.graphics {
+        if let Some(mo) = &mut graphic.mo {
+            for picture in &mut mo.pictures {
+                if let Some(phases) = &mut picture.figure.look.phase_colors {
+                    visit(&mut phases[0]);
+                    visit(&mut phases[1]);
+                }
+            }
+        }
+        if let Some(animation) = &mut graphic.path_animation {
+            if let Some(figure) = &mut animation.surface
+                && let Some(phases) = &mut figure.look.phase_colors
+            {
+                visit(&mut phases[0]);
+                visit(&mut phases[1]);
+            }
+            for panel in &mut animation.panels {
+                if let Some(figure) = &mut panel.surface
+                    && let Some(phases) = &mut figure.look.phase_colors
+                {
+                    visit(&mut phases[0]);
+                    visit(&mut phases[1]);
+                }
+            }
+        }
+    }
+    for model in &mut doc.models {
+        if let Some(figure) = &mut model.surface
+            && let Some(phases) = &mut figure.look.phase_colors
+        {
+            visit(&mut phases[0]);
+            visit(&mut phases[1]);
+        }
+        for panel in &mut model.panels {
+            if let Some(phases) = &mut panel.figure.look.phase_colors {
+                visit(&mut phases[0]);
+                visit(&mut phases[1]);
+            }
+        }
+    }
+}
+
+/// Stored 2D document colors that rendering backends pass through
+/// `CanvasTheme::color`. Excludes 3D surface `phase_colors`, which emit exact
+/// RGB values directly into `Primitive::Surface`.
+pub(crate) fn for_each_canvas_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color)) {
     for atom in &mut doc.atoms {
         if let Some(color) = &mut atom.display.highlight {
             visit(color);
@@ -456,50 +503,12 @@ pub fn for_each_color_mut(doc: &mut Document, mut visit: impl FnMut(&mut Color))
         if let Some(tlc) = &mut graphic.tlc {
             tlc.for_each_color_mut(&mut visit);
         }
-        if let Some(mo) = &mut graphic.mo {
-            for picture in &mut mo.pictures {
-                if let Some(phases) = &mut picture.figure.look.phase_colors {
-                    visit(&mut phases[0]);
-                    visit(&mut phases[1]);
-                }
-            }
-        }
-        if let Some(animation) = &mut graphic.path_animation {
-            if let Some(figure) = &mut animation.surface
-                && let Some(phases) = &mut figure.look.phase_colors
-            {
-                visit(&mut phases[0]);
-                visit(&mut phases[1]);
-            }
-            for panel in &mut animation.panels {
-                if let Some(figure) = &mut panel.surface
-                    && let Some(phases) = &mut figure.look.phase_colors
-                {
-                    visit(&mut phases[0]);
-                    visit(&mut phases[1]);
-                }
-            }
-        }
         visit(&mut graphic.style.stroke);
         if let Some(fill) = &mut graphic.style.fill {
             visit(fill);
         }
         if let Some(gradient) = &mut graphic.style.effects.gradient {
             visit(&mut gradient.from);
-        }
-    }
-    for model in &mut doc.models {
-        if let Some(figure) = &mut model.surface
-            && let Some(phases) = &mut figure.look.phase_colors
-        {
-            visit(&mut phases[0]);
-            visit(&mut phases[1]);
-        }
-        for panel in &mut model.panels {
-            if let Some(phases) = &mut panel.figure.look.phase_colors {
-                visit(&mut phases[0]);
-                visit(&mut phases[1]);
-            }
         }
     }
     for fill in &mut doc.ring_fills {
