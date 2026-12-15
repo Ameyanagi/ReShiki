@@ -231,6 +231,63 @@ fn label_edit_fixture(role: Role) -> (Document, [u64; 2], u64, u64) {
     (doc, [a, b], plus, conditions_plus)
 }
 
+/// Three single-atom participants 30 apart, with cramped `+` separators in
+/// both gaps between them. Reactants sit left of the arrow, products right of
+/// it; one sign sits in each gap.
+fn three_crammed_participants(role: Role) -> (Document, [u64; 3], [u64; 2]) {
+    use crate::{
+        atom_labels::LabelAttachment,
+        document::{Annotation, Arrow},
+        reactions::Participant,
+    };
+    let mut doc = Document::default();
+    let base = if role == Role::Reactant { 30. } else { 310. };
+    let ids: Vec<u64> = (0..3)
+        .map(|i| doc.add_atom("*", Point::new(base + 30. * i as f32, 0.)))
+        .collect();
+    for (id, text) in ids.iter().zip(["O", "N", "S"]) {
+        let atom = doc.atom_mut(*id).unwrap();
+        atom.display.variable = Some(text.into());
+        atom.display.label_attachment = LabelAttachment::Left;
+    }
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(150., 0.),
+        Point::new(250., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut sign = |centre: Point| {
+        let id = doc.next_id();
+        let mut annotation = Annotation {
+            angle: 0.,
+            id,
+            position: Point::default(),
+            text: "+".into(),
+            format: Default::default(),
+        };
+        let origin = glyph_box(&annotation).0;
+        annotation.position = Point::new(centre.x - origin.x, centre.y - origin.y);
+        doc.annotations.push(annotation);
+        id
+    };
+    let first = sign(Point::new(base + 15., 0.));
+    let second = sign(Point::new(base + 45., 0.));
+    let mut reaction = Reaction::new(arrow);
+    *reaction.participants_mut(role) = ids
+        .iter()
+        .copied()
+        .map(|id| Participant {
+            atoms: vec![id],
+            coefficient: 1,
+        })
+        .collect();
+    reaction.annotations = vec![first, second];
+    doc.reactions.push(reaction);
+    (doc, ids.try_into().unwrap(), [first, second])
+}
+
 fn assert_label_separator_gap(doc: &Document, atoms: [u64; 2], plus: u64) {
     let extent = |id| {
         let x = doc.atom(id).unwrap().position.x;
@@ -334,6 +391,42 @@ fn a_protected_atom_stays_put_while_the_other_side_opens_the_gap() {
     reflow_separators(&before, &mut doc, &[a, b]);
     assert_eq!(doc.atom(a).unwrap().position, before.atom(a).unwrap().position);
     assert_eq!(doc.atom(b).unwrap().position, before.atom(b).unwrap().position);
+}
+
+/// With the leftmost reactant protected, both reactant gaps open on the other
+/// side. The arrow-ward sign must not be left behind when the farther gap
+/// opens and shifts both of its neighbours.
+#[test]
+fn a_protected_leftmost_reactant_keeps_both_separator_signs_in_their_gaps() {
+    let (mut doc, [a, b, c], [first, second]) = three_crammed_participants(Role::Reactant);
+    let before = doc.clone();
+    reflow_separators(&before, &mut doc, &[a]);
+    // The key stays put; the other side opens both gaps.
+    assert_eq!(
+        doc.atom(a).unwrap().position,
+        before.atom(a).unwrap().position
+    );
+    assert!(doc.atom(b).unwrap().position.x > before.atom(b).unwrap().position.x);
+    assert!(doc.atom(c).unwrap().position.x > before.atom(c).unwrap().position.x);
+    assert_label_separator_gap(&doc, [a, b], first);
+    assert_label_separator_gap(&doc, [b, c], second);
+}
+
+/// Mirror image for products: the rightmost product is the key, so both gaps
+/// open by moving the two left products back instead.
+#[test]
+fn a_protected_rightmost_product_keeps_both_separator_signs_in_their_gaps() {
+    let (mut doc, [a, b, c], [first, second]) = three_crammed_participants(Role::Product);
+    let before = doc.clone();
+    reflow_separators(&before, &mut doc, &[c]);
+    assert_eq!(
+        doc.atom(c).unwrap().position,
+        before.atom(c).unwrap().position
+    );
+    assert!(doc.atom(a).unwrap().position.x < before.atom(a).unwrap().position.x);
+    assert!(doc.atom(b).unwrap().position.x < before.atom(b).unwrap().position.x);
+    assert_label_separator_gap(&doc, [a, b], first);
+    assert_label_separator_gap(&doc, [b, c], second);
 }
 
 #[test]

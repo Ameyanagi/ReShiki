@@ -540,11 +540,17 @@ fn reflow_reaction_separators(
             .enumerate()
             .take(new.len().saturating_sub(1))
             .collect();
-        // Reactant gaps open backwards, so place the signs nearest the arrow
-        // first; earlier signs then follow their already-shifted neighbours.
+        // Reactant gaps open backwards, arrow-ward first, so a farther gap
+        // measures its neighbours after the arrow-ward gap may have moved them.
         if *role == Role::Reactant {
             gaps.reverse();
         }
+        // Signs are placed only after every molecule shift in this role: a
+        // later gap can move the neighbours of an earlier gap's sign, and the
+        // sign must follow its gap's final position. Each pending sign holds
+        // its id, original along-coordinate, gap centre, projected half-width
+        // and gap index.
+        let mut placed = Vec::new();
         for (index, old) in gaps {
             let [a, b] = old else { continue };
             // A separator lies between the neighbours' centres along the arrow
@@ -620,6 +626,12 @@ fn reflow_reaction_separators(
                     }
                 }
             }
+            // The gap's lanes exist (the first check above) and shifts never
+            // remove lanes, so the sign is simply deferred.
+            placed.push((id, along, from, half, index));
+        }
+        let margin = if expand_gaps { clearance } else { 0. };
+        for (id, along, from, half, index) in placed {
             let (Some(c), Some(d)) = (new.get(index), new.get(index + 1)) else {
                 continue;
             };
@@ -628,7 +640,6 @@ fn reflow_reaction_separators(
             // leaves a narrowed gap, centre the glyph in it instead.
             let to = gap(c, d);
             let target = along - from.0 + to.0;
-            let margin = if expand_gaps { clearance } else { 0. };
             let target = if (c.hi + half + margin..=d.lo - half - margin).contains(&target) {
                 target
             } else {
