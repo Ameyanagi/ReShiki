@@ -2,7 +2,9 @@
 //! Kabsch RMSD deduplication + Boltzmann ensemble ranking) and Climbing-Image
 //! Nudged Elastic Band (IDPP interpolation + CI-NEB barrier paths).
 
-use super::compute::{ComputeResult, ComputeTask, TrajectoryFrame};
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
+use super::compute::{ComputeResult, ComputeTask, TrajectoryFrame, VibrationalMode};
 use super::structure::{Structure, add3, cross3, dot3, element_info, len3, scale3, sub3};
 use reshiki_optimize::{
     Accuracy, KCAL_PER_HARTREE, Options as OptOptions, Potential, Status, optimize,
@@ -408,13 +410,20 @@ pub(super) fn run_conformer_search_with_potential(
     let starts = generate_conformer_starts(structure, &rotors, config.num_starts);
     let generated_starts = starts.len();
 
+    let fixed_atoms: Vec<usize> = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| a.frozen.then_some(i))
+        .collect();
     let opt_opts = OptOptions {
         max_steps: 80,
+        fixed_atoms: fixed_atoms.clone(),
         ..OptOptions::default()
     };
 
-    // Optimize each start and collect (energy_ha, coords_ang, fmax_ev_a).
-    let mut relaxed: Vec<(f64, Vec<[f64; 3]>, f64)> = Vec::new();
+    // Optimize each start and collect (energy_ha, coords_ang, fmax_ev_a, converged).
+    let mut relaxed: Vec<(f64, Vec<[f64; 3]>, f64, bool)> = Vec::new();
     for start_coords in &starts {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err("Conformer search canceled".into());
@@ -430,17 +439,17 @@ pub(super) fn run_conformer_search_with_potential(
             }
         });
         match outcome.status {
-            Status::Converged | Status::MaxSteps => {
+            Status::Converged => {
                 let coords_ang = bohr_flat_to_coords(&outcome.positions);
-                relaxed.push((outcome.energy, coords_ang, last_fmax));
+                relaxed.push((outcome.energy, coords_ang, last_fmax, true));
+            }
+            Status::MaxSteps => {
+                let coords_ang = bohr_flat_to_coords(&outcome.positions);
+                relaxed.push((outcome.energy, coords_ang, last_fmax, false));
             }
             Status::Cancelled => return Err("Conformer search canceled".into()),
             Status::Failed(_) | Status::ScfFailure(_) => {
-                // Keep single-point energy of start if optimizer hits an engine quirk.
-                if let Ok((e_ha, forces)) = eval_angstrom(potential, start_coords) {
-                    let fmax = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
-                    relaxed.push((e_ha, start_coords.clone(), fmax));
-                }
+                // Exclude failed / SCF-failed starts so unoptimized geometries never enter Boltzmann ranking.
             }
         }
     }
@@ -453,7 +462,7 @@ pub(super) fn run_conformer_search_with_potential(
     let best_e = relaxed.first().map_or(0.0, |x| x.0);
 
     // Deduplicate by heavy-atom Kabsch RMSD and filter by energy window.
-    let mut unique: Vec<(f64, Vec<[f64; 3]>, f64)> = Vec::new();
+    let mut unique: Vec<(f64, Vec<[f64; 3]>, f64, bool)> = Vec::new();
     for cand in relaxed {
         let rel_kcal = (cand.0 - best_e) * KCAL_PER_HARTREE;
         if rel_kcal > config.window_kcal && !unique.is_empty() {
@@ -468,6 +477,7 @@ pub(super) fn run_conformer_search_with_potential(
         }
     }
 
+    let all_converged = unique.iter().all(|x| x.3);
     let energies_ha: Vec<f64> = unique.iter().map(|x| x.0).collect();
     let weights =
         reshiki_optimize::conformers::boltzmann_weights(&energies_ha, config.temperature_k)
@@ -477,7 +487,7 @@ pub(super) fn run_conformer_search_with_potential(
 
     let mut entries = Vec::with_capacity(unique.len());
     let mut frames = Vec::with_capacity(unique.len());
-    for (i, ((e_ha, coords, fmax), &w)) in unique.iter().zip(&weights).enumerate() {
+    for (i, ((e_ha, coords, fmax, _), &w)) in unique.iter().zip(&weights).enumerate() {
         let rel_kcal = (*e_ha - best_e) * KCAL_PER_HARTREE;
         let rel_ev = (*e_ha - best_e) * EV_PER_HARTREE;
         let rmsd = if i == 0 {
@@ -485,8 +495,9 @@ pub(super) fn run_conformer_search_with_potential(
         } else {
             heavy_rmsd_ang(structure, coords, best_coords)
         };
-        // Superpose every conformer onto the lowest-energy conformer so browsing is visually rock-steady.
-        let display_coords = if i == 0 {
+        // Superpose every conformer onto the lowest-energy conformer so browsing is visually rock-steady,
+        // unless atoms are frozen (in which case preserve exact frozen coordinates).
+        let display_coords = if i == 0 || !fixed_atoms.is_empty() {
             coords.clone()
         } else {
             reshiki::materials3d::kabsch_align(coords, best_coords)
@@ -516,7 +527,7 @@ pub(super) fn run_conformer_search_with_potential(
         fmax_target: 0.05,
         smax_target_gpa: None,
         fmax_is_component: false,
-        converged: true,
+        converged: all_converged,
         frames,
         modes: Vec::new(),
         zpe_ev: None,
@@ -972,6 +983,11 @@ pub(super) fn run_neb_with_potential(
             converged = true;
             break;
         }
+        // Stop before taking an unevaluated step so returned coordinates, energies,
+        // forces, barriers, and ts_image always describe the exact same images.
+        if step + 1 >= config.max_steps {
+            break;
+        }
 
         // QuickMin / damped velocity Verlet step on interior images.
         for k in 1..(n_img - 1) {
@@ -1086,6 +1102,224 @@ pub(super) fn run_neb_with_potential(
     // Keep EV_PER_KCAL referenced cleanly for future barrier-in-eV displays.
     let _ = EV_PER_KCAL;
     Ok((result, summary))
+}
+
+fn structure_from_numbers_and_coords(
+    name: impl Into<String>,
+    numbers: &[u8],
+    coords: &[[f64; 3]],
+) -> Structure {
+    let mut s = Structure::empty();
+    s.name = name.into();
+    for (&z, &xyz) in numbers.iter().zip(coords) {
+        let sym = reshiki::chemistry::ELEMENTS
+            .get(usize::from(z))
+            .map_or("C", |e| e.symbol);
+        s.add_atom(sym, xyz, None);
+    }
+    s.detect_bonds();
+    s
+}
+
+/// Imports a completed 2D Transition-State search (`doc.science.results`) directly
+/// into 3D Studio's NEB/TS path, endpoints, barrier summary, and harmonic modes.
+pub(super) fn import_from_2d_ts_result(
+    doc: &reshiki::document::Document,
+    calc: &reshiki::qcdata::CalcResult,
+) -> Result<(Structure, Structure, ComputeResult, NebPathSummary), String> {
+    if calc.task != reshiki::qcdata::Task::TransitionState {
+        return Err("Selected 2D result is not a transition-state search.".into());
+    }
+    let ts_run = calc
+        .run
+        .as_ref()
+        .and_then(|r| r.transition_state.as_deref());
+
+    let mut path_coords: Vec<Vec<[f64; 3]>> = Vec::new();
+    let mut energies_ha: Vec<f64> = Vec::new();
+    let mut numbers: Vec<u8> = Vec::new();
+    let mut ts_hint: Option<usize> = None;
+    let mut path_kind = "2D TS";
+
+    // Prefer the IRC path if present, otherwise the NEB band trajectory, otherwise [R, TS, P].
+    let chosen_traj = ts_run
+        .and_then(|t| t.irc.as_ref())
+        .filter(|irc| irc.trajectory.steps() >= 2 && !irc.trajectory.positions_angstrom.is_empty())
+        .map(|irc| (&irc.trajectory, Some(irc.ts_index), "2D TS IRC"))
+        .or_else(|| {
+            calc.trajectory
+                .as_ref()
+                .filter(|tr| tr.steps() >= 2 && !tr.positions_angstrom.is_empty())
+                .map(|tr| (tr, ts_run.map(|t| t.climbing_image), "2D TS NEB"))
+        });
+
+    if let Some((traj, hint, kind)) = chosen_traj {
+        numbers = traj.numbers.clone();
+        ts_hint = hint;
+        path_kind = kind;
+        let steps = traj.steps();
+        for i in 0..steps {
+            if let Some(frame) = traj.frame(i) {
+                path_coords.push(frame.positions_angstrom);
+                let e = traj
+                    .energies_hartree
+                    .get(i)
+                    .copied()
+                    .or(calc.energy_hartree)
+                    .unwrap_or(0.0);
+                energies_ha.push(e);
+            }
+        }
+    } else if let Some(endpoints) = calc.endpoints.as_ref() {
+        let r_frame = doc
+            .science
+            .frame(&endpoints.reactant)
+            .ok_or("2D TS reactant geometry is missing.")?;
+        let ts_frame = doc
+            .science
+            .frame(&calc.frame)
+            .ok_or("2D TS saddle geometry is missing.")?;
+        let p_frame = doc
+            .science
+            .frame(&endpoints.product)
+            .ok_or("2D TS product geometry is missing.")?;
+        numbers = ts_frame.numbers.clone();
+        path_coords = vec![
+            r_frame.positions_angstrom.clone(),
+            ts_frame.positions_angstrom.clone(),
+            p_frame.positions_angstrom.clone(),
+        ];
+        let (e_r, e_p) = ts_run
+            .and_then(|t| t.endpoint_energies_hartree)
+            .map_or((0.0, 0.0), |[er, ep]| (er, ep));
+        let e_ts = calc.energy_hartree.unwrap_or(e_r);
+        energies_ha = vec![e_r, e_ts, e_p];
+        ts_hint = Some(1);
+    }
+
+    if path_coords.len() < 2 || numbers.len() < 2 {
+        return Err("2D TS search has no usable 3D path geometries.".into());
+    }
+
+    let r_coords = calc
+        .endpoints
+        .as_ref()
+        .and_then(|e| doc.science.frame(&e.reactant))
+        .filter(|f| f.numbers == numbers)
+        .map(|f| f.positions_angstrom.clone())
+        .unwrap_or_else(|| path_coords.first().cloned().unwrap_or_default());
+    let p_coords = calc
+        .endpoints
+        .as_ref()
+        .and_then(|e| doc.science.frame(&e.product))
+        .filter(|f| f.numbers == numbers)
+        .map(|f| f.positions_angstrom.clone())
+        .unwrap_or_else(|| path_coords.last().cloned().unwrap_or_default());
+
+    let reactant = structure_from_numbers_and_coords("2D TS Reactant", &numbers, &r_coords);
+    let product = structure_from_numbers_and_coords("2D TS Product", &numbers, &p_coords);
+
+    let n_img = path_coords.len();
+    let e0_ha = energies_ha.first().copied().unwrap_or(0.0);
+    let e_last_ha = energies_ha.last().copied().unwrap_or(e0_ha);
+    let energies_kcal: Vec<f64> = energies_ha
+        .iter()
+        .map(|&e| (e - e0_ha) * KCAL_PER_HARTREE)
+        .collect();
+
+    let ts_image = ts_hint.filter(|&idx| idx < n_img).unwrap_or_else(|| {
+        energies_kcal
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map_or(n_img / 2, |(idx, _)| idx)
+    });
+    let ts_kcal = energies_kcal.get(ts_image).copied().unwrap_or(0.0);
+    let rxn_kcal = (e_last_ha - e0_ha) * KCAL_PER_HARTREE;
+    let fwd_barrier = ts_kcal.max(0.0);
+    let rev_barrier = (ts_kcal - rxn_kcal).max(0.0);
+    let arcs = path_arc_lengths(&path_coords);
+
+    let frames: Vec<TrajectoryFrame> = path_coords
+        .into_iter()
+        .enumerate()
+        .map(|(k, coords)| {
+            let e_ha = energies_ha.get(k).copied().unwrap_or(e0_ha);
+            TrajectoryFrame {
+                energy_ev: Some(e_ha * EV_PER_HARTREE),
+                delta_e_ev: Some((e_ha - e0_ha) * EV_PER_HARTREE),
+                coords,
+                ..TrajectoryFrame::default()
+            }
+        })
+        .collect();
+
+    // Carry over harmonic vibrational modes (including the imaginary TS mode) if present.
+    let mut modes = Vec::new();
+    if let Some(vib) = calc.vibrations.as_ref() {
+        let stride = numbers.len() * 3;
+        for (m, &freq_cm1) in vib.frequencies_cm1.iter().enumerate() {
+            let start = m * stride;
+            let end = start + stride;
+            let displacements = if stride > 0 {
+                vib.modes
+                    .get(start..end)
+                    .map_or_else(Vec::new, |slice| slice.as_chunks::<3>().0.to_vec())
+            } else {
+                Vec::new()
+            };
+            modes.push(VibrationalMode {
+                freq_cm1,
+                ir_intensity_km_mol: vib.ir_intensities_km_mol.get(m).copied(),
+                displacements,
+            });
+        }
+    }
+
+    let method_label = if !calc.provenance.program.is_empty() {
+        format!("{} ({path_kind})", calc.provenance.program)
+    } else {
+        path_kind.to_owned()
+    };
+
+    let result = ComputeResult {
+        executed_backend: method_label.clone(),
+        target_engine: method_label.clone(),
+        task: ComputeTask::Neb,
+        fmax_target: 0.05,
+        smax_target_gpa: None,
+        fmax_is_component: false,
+        converged: ts_run.is_none_or(|t| t.saddle_converged),
+        frames,
+        modes,
+        zpe_ev: calc
+            .thermo
+            .as_ref()
+            .map(|t| t.zero_point_energy_hartree * EV_PER_HARTREE),
+        enthalpy_correction_ev: calc
+            .thermo
+            .as_ref()
+            .map(|t| t.enthalpy_correction_hartree * EV_PER_HARTREE),
+        gibbs_correction_ev: calc
+            .thermo
+            .as_ref()
+            .map(|t| t.gibbs_correction_hartree * EV_PER_HARTREE),
+        active_frame: ts_image,
+        applied_frame: None,
+    };
+
+    let summary = NebPathSummary {
+        backend_label: method_label,
+        ts_image,
+        forward_barrier_kcal: fwd_barrier,
+        reverse_barrier_kcal: rev_barrier,
+        reaction_energy_kcal: rxn_kcal,
+        energies_kcal,
+        arc_lengths_a: arcs,
+        is_idpp_only: false,
+    };
+
+    Ok((reactant, product, result, summary))
 }
 
 #[cfg(test)]
@@ -1243,5 +1477,212 @@ mod tests {
                 .text
                 .contains("BEGIN_PATH_INPUT")
         );
+    }
+
+    #[test]
+    fn conformer_search_pins_frozen_atoms_and_excludes_failed_starts() {
+        let mut s = Structure::preset(Preset::Ethanol);
+        s.atoms[0].frozen = true;
+        s.atoms[1].frozen = true;
+        let pinned0 = s.atoms[0].xyz;
+        let pinned1 = s.atoms[1].xyz;
+
+        struct FailingPotential;
+        impl Potential for FailingPotential {
+            fn evaluate(
+                &mut self,
+                _positions_bohr: &[f64],
+                _gradient_out: &mut [f64],
+                _accuracy: Accuracy,
+            ) -> Result<f64, reshiki_optimize::EvalError> {
+                Err(reshiki_optimize::EvalError::Failed("boom".into()))
+            }
+        }
+        let conf_cfg = ConformerConfig {
+            num_starts: 3,
+            window_kcal: 15.0,
+            rmsd_cutoff_ang: 0.2,
+            temperature_k: 298.15,
+        };
+        let err = run_conformer_search_with_potential(
+            &s,
+            &mut FailingPotential,
+            &conf_cfg,
+            "Fail".into(),
+            None,
+        )
+        .expect_err("all failed starts must fail rather than rank unoptimized starts");
+        assert!(err.contains("No conformer candidates"));
+
+        // With a working potential, frozen atoms must keep exact coordinates across all frames.
+        let cancel_flag = AtomicBool::new(false);
+        let cancel_xtb = reshiki_xtb_worker::client::Cancel::default();
+        let cfg = ComputeConfig::default();
+        let (res, _ens) = crate::app::studio3d::compute::run_conformer_search_cancellable(
+            &s,
+            &cfg,
+            conf_cfg,
+            true,
+            &cancel_xtb,
+            &cancel_flag,
+        )
+        .expect("frozen conformer search");
+        for frame in &res.frames {
+            assert!(len3(sub3(frame.coords[0], pinned0)) < 1e-6);
+            assert!(len3(sub3(frame.coords[1], pinned1)) < 1e-6);
+        }
+    }
+
+    #[test]
+    fn import_from_2d_ts_result_populates_neb_endpoints_path_and_imaginary_mode() {
+        use reshiki::qcdata::{
+            CalcResult, Endpoints, Frame, IrcEndpoint, IrcPath, Provenance, RunSummary, Settings,
+            Source, Status as QcStatus, Task as QcTask, Trajectory, TransitionStateMapping,
+            TransitionStateRun, Vibrations, XtbMethod,
+        };
+
+        let mut doc = reshiki::document::Document::default();
+        let numbers = vec![6_u8, 8, 1];
+        let r_pos = vec![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [2.2, 0.4, 0.0]];
+        let ts_pos = vec![[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [1.5, 1.0, 0.0]];
+        let p_pos = vec![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [-0.4, 0.8, 0.0]];
+
+        let mk_frame = |positions_angstrom: Vec<[f64; 3]>| Frame {
+            numbers: numbers.clone(),
+            positions_angstrom,
+            isotopes: Vec::new(),
+            masses_amu: Vec::new(),
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: Vec::new(),
+        };
+        let r_frame = mk_frame(r_pos.clone());
+        let ts_frame = mk_frame(ts_pos.clone());
+        let p_frame = mk_frame(p_pos.clone());
+        let r_hash = r_frame.hash();
+        let ts_hash = ts_frame.hash();
+        let p_hash = p_frame.hash();
+        doc.science.frames.push(std::sync::Arc::new(r_frame));
+        doc.science.frames.push(std::sync::Arc::new(ts_frame));
+        doc.science.frames.push(std::sync::Arc::new(p_frame));
+
+        let mut positions = Vec::new();
+        for pos in [&r_pos, &ts_pos, &p_pos] {
+            for p in pos {
+                positions.extend_from_slice(p);
+            }
+        }
+        let traj = Trajectory {
+            numbers: numbers.clone(),
+            isotopes: Vec::new(),
+            masses_amu: Vec::new(),
+            charge: 0,
+            multiplicity: 1,
+            positions_angstrom: positions,
+            energies_hartree: vec![-10.0, -9.97, -10.01],
+            labels: vec!["R".into(), "TS".into(), "P".into()],
+            minimizer_energies_hartree: Vec::new(),
+            cluster_sizes: Vec::new(),
+            rmsd_to_best_angstrom: Vec::new(),
+        };
+        let irc = IrcPath {
+            trajectory: traj.clone(),
+            arc_lengths_sqrt_amu_bohr: vec![-1.0, 0.0, 1.0],
+            neb_arc_lengths_sqrt_amu_bohr: Vec::new(),
+            orbitals: Default::default(),
+            orbital_geometries: Vec::new(),
+            forming_distances_angstrom: Vec::new(),
+            product_projection_angstrom: None,
+            ts_index: 1,
+            reached: [IrcEndpoint::Reactant, IrcEndpoint::Product],
+            relaxed_ends: None,
+            completed: [true, true],
+        };
+        let ts_run = TransitionStateRun {
+            method: XtbMethod::default(),
+            refined_from: None,
+            irc: Some(irc),
+            arrow: None,
+            context: None,
+            free_energy: false,
+            endpoint_energies_hartree: Some([-10.0, -10.01]),
+            independent_endpoints: None,
+            separated_reactants_hartree: None,
+            endpoint_thermo: None,
+            reached_positions_angstrom: Vec::new(),
+            saddle_converged: true,
+            imaginary: 1,
+            imaginary_cm1: Some(-420.0),
+            climbing_image: 1,
+            forming_bonds: Vec::new(),
+            breaking_bonds: Vec::new(),
+            mapping: TransitionStateMapping {
+                formed: Vec::new(),
+                broken: Vec::new(),
+                hydrogen_moves: Vec::new(),
+                automatic: true,
+            },
+            diagnostics: Vec::new(),
+        };
+        let calc = CalcResult {
+            frame: ts_hash,
+            input_frame: None,
+            task: QcTask::TransitionState,
+            endpoints: Some(Endpoints {
+                reactant: r_hash,
+                product: p_hash,
+            }),
+            settings: Settings::Imported {
+                keywords: Vec::new(),
+            },
+            provenance: Provenance {
+                source: Source::Calculated {
+                    engine_revision: "test".into(),
+                },
+                program: "gfn2-xtb".into(),
+                program_version: None,
+                method: None,
+                basis: None,
+            },
+            status: QcStatus::Converged,
+            energy_hartree: Some(-9.97),
+            energy_terms: Default::default(),
+            gradient_hartree_per_bohr: Vec::new(),
+            hessian_hartree_per_bohr2: Vec::new(),
+            charges: Vec::new(),
+            dipole_e_bohr: None,
+            bond_orders: Vec::new(),
+            orbitals: None,
+            excited_states: Vec::new(),
+            vibrations: Some(Vibrations {
+                frequencies_cm1: vec![-420.0],
+                ir_intensities_km_mol: vec![12.5],
+                modes: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+                reduced_masses_amu: vec![1.0],
+                masses_amu: vec![12.0, 16.0, 1.0],
+            }),
+            thermo: None,
+            trajectory: Some(traj),
+            keep_full: true,
+            omitted_bytes: None,
+            run: Some(RunSummary {
+                seconds: 1.0,
+                scf_iterations: Vec::new(),
+                finished: None,
+                search: None,
+                transition_state: Some(Box::new(ts_run)),
+            }),
+        };
+
+        let (r_struct, p_struct, comp, summary) =
+            import_from_2d_ts_result(&doc, &calc).expect("import 2D TS");
+        assert_eq!(r_struct.atoms.len(), 3);
+        assert_eq!(p_struct.atoms.len(), 3);
+        assert_eq!(comp.frames.len(), 3);
+        assert_eq!(summary.ts_image, 1);
+        assert!(summary.forward_barrier_kcal > 15.0);
+        assert!(summary.reaction_energy_kcal < 0.0);
+        assert_eq!(comp.modes.len(), 1);
+        assert!((comp.modes[0].freq_cm1 - (-420.0)).abs() < 1e-6);
     }
 }

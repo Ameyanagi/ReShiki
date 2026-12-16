@@ -897,6 +897,7 @@ impl App {
                 Ok(structure) => {
                     let n = structure.atoms.len();
                     studio.neb_product = Some(structure);
+                    studio.invalidate_neb_path();
                     studio.status = format!("Loaded NEB product ({n} atoms)");
                 }
                 Err(err) => {

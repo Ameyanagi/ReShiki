@@ -136,6 +136,7 @@ impl App {
         studio.cancel_compute_if_running("Replaced by newer run");
         let cancel = studio.compute_job.start();
         let job_id = studio.compute_job.id;
+        studio.compute_running_task = Some(studio.compute.task);
         studio.compute_is_scan = is_scan;
         studio.compute_is_worker = use_worker;
         studio.compute_source_state_id = Some(source_geom_id);
@@ -250,8 +251,7 @@ impl App {
             let (Some(reactant), Some(product)) =
                 (studio.neb_reactant.clone(), studio.neb_product.clone())
             else {
-                studio.status =
-                    "Set both Reactant and Product endpoints before running CI-NEB.".into();
+                studio.status = "Set both Reactant and Product before running CI-NEB.".into();
                 return Task::none();
             };
             if let Err(err) = super::ensemble::validate_and_align_endpoints(&reactant, &product) {
@@ -348,6 +348,7 @@ impl App {
         studio.cancel_compute_if_running("Replaced by newer run");
         let cancel = studio.compute_job.start();
         let job_id = studio.compute_job.id;
+        studio.compute_running_task = Some(studio.compute.task);
         studio.compute_is_scan = false;
         studio.compute_is_worker = false;
         studio.compute_source_state_id = Some(source_geom_id);

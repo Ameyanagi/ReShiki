@@ -720,6 +720,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetNebReactant
                 | Action::SetNebProduct
                 | Action::ImportNebProduct
+                | Action::Import2dTsResult
                 | Action::SwapNebEndpoints
                 | Action::ClearNebEndpoints
                 | Action::SetNebImages(..)

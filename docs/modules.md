@@ -223,6 +223,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/compute/local.rs`: Harmonic bonds and short-range repulsion for the Local Preview engine.
 - `src/app/studio3d/compute/worker.rs`: External MLIP worker requests, process lifetime and trajectory validation.
 - `src/app/studio3d/editing.rs`: Coordinate editing, placement tools and viewport gestures for the active Studio tab.
+- `src/app/studio3d/ensemble.rs`: Native 3D Studio Conformer Search (torsion sampling + native optimization + Kabsch RMSD deduplication + Boltzmann ensemble ranking) and Climbing-Image Nudged Elastic Band (IDPP interpolation + CI-NEB barrier paths).
 - `src/app/studio3d/icons.rs`: Minimalist monochrome vector glyphs for ReShiki 3D Studio, matching ReShiki's native `src/app/icons.rs` line weight and visual grammar.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.

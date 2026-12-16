@@ -250,6 +250,10 @@ pub(super) fn compute_page<'a>(
                                 (studio.structure.atoms.len() >= 2)
                                     .then_some(Action::SetNebReactant)
                             ),
+                        button(text("From 2D TS").size(10.5))
+                            .padding([3, 8])
+                            .style(secondary)
+                            .on_press(Action::Import2dTsResult),
                     ]
                     .align_y(Alignment::Center)
                     .spacing(6),
@@ -1205,7 +1209,7 @@ impl<Message> iced::widget::canvas::Program<Message> for NebBarrierChart {
             ..Text::default()
         });
         frame.fill_text(Text {
-            content: format!("◆ TS #{}", self.summary.ts_image),
+            content: format!("• TS #{}", self.summary.ts_image),
             position: Point::new(bounds.width - 8.0, 4.0),
             color: amber,
             size: iced::Pixels(10.0),

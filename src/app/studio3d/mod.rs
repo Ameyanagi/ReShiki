@@ -335,6 +335,7 @@ pub enum Action {
     SetNebReactant,
     SetNebProduct,
     ImportNebProduct,
+    Import2dTsResult,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedNebProduct(TabId, Result<Option<persistence::StudioImport>, String>),
     SwapNebEndpoints,
@@ -565,6 +566,7 @@ pub(super) struct Studio {
     compute_result: Option<ComputeResult>,
     compute_result_rev: u64,
     compute_job: jobs::Job,
+    compute_running_task: Option<ComputeTask>,
     clean_job: jobs::Job,
     compute_is_scan: bool,
     active_mode: usize,
@@ -824,6 +826,7 @@ impl Studio {
             compute_result: None,
             compute_result_rev: 0,
             compute_job: jobs::Job::default(),
+            compute_running_task: None,
             clean_job: jobs::Job::default(),
             compute_is_scan: false,
             active_mode: 0,
@@ -931,10 +934,30 @@ impl Studio {
     fn cancel_compute_if_running(&mut self, reason: &str) {
         if self.compute_job.cancel() {
             self.compute_is_scan = false;
+            self.compute_running_task = None;
             if self.compute_is_worker {
                 self.compute.worker_status = reason.into();
             }
             self.compute_is_worker = false;
+        }
+    }
+
+    pub(super) fn invalidate_neb_path(&mut self) {
+        self.neb_summary = None;
+        if !self.has_neb_endpoints() {
+            self.neb_input_mode = false;
+        }
+        if self
+            .compute_result
+            .as_ref()
+            .is_some_and(|r| r.task == ComputeTask::Neb)
+        {
+            self.compute_result = None;
+            self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
+            self.pre_apply_structure = None;
+        }
+        if self.compute_running_task == Some(ComputeTask::Neb) {
+            self.cancel_compute_if_running("NEB endpoints changed");
         }
     }
 
@@ -1496,6 +1519,10 @@ impl App {
             Action::ExportAnimationPngs => self.export_studio3d_animation_pngs(),
             Action::ExportConformersXyz => self.export_conformers_multixyz(),
             Action::ImportNebProduct => self.pick_neb_product_import(),
+            Action::Import2dTsResult => {
+                self.import_2d_ts_result_into_studio();
+                Task::none()
+            }
             Action::ImportedNebProduct(tab_id, result) => {
                 self.handle_neb_product_import(tab_id, result);
                 Task::none()
@@ -1504,6 +1531,7 @@ impl App {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.compute_job.finish(job_id)
                 {
+                    studio.compute_running_task = None;
                     match result {
                         Ok((comp, ensemble, neb)) => {
                             if studio.geometry_state_id == source_geom_id {
@@ -1739,6 +1767,7 @@ impl App {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.compute_job.finish(job_id)
                 {
+                    studio.compute_running_task = None;
                     studio.finish_compute(source_geom_id, is_worker, result);
                 }
                 Task::none()
@@ -1864,6 +1893,95 @@ impl App {
                 .iter_mut()
                 .find(|t| t.id == tab_id)
                 .and_then(|t| t.studio3d.as_deref_mut())
+        }
+    }
+
+    fn import_2d_ts_result_into_studio(&mut self) {
+        fn latest_ts(doc: &reshiki::document::Document) -> Option<&reshiki::qcdata::CalcResult> {
+            doc.science
+                .results
+                .iter()
+                .rev()
+                .find(|stored| stored.result.task == reshiki::qcdata::Task::TransitionState)
+                .map(|stored| stored.result.as_ref())
+        }
+
+        let origin_tab = self
+            .tab
+            .studio3d
+            .as_ref()
+            .and_then(|s| s.origin.as_ref())
+            .map(|o| o.tab);
+
+        // Prefer the linked 2D drawing tab, otherwise check any open 2D tab.
+        let found = origin_tab
+            .and_then(|tab_id| self.tabs.background.iter().find(|t| t.id == tab_id))
+            .and_then(|t| latest_ts(&t.doc).map(|calc| (&t.doc, calc)))
+            .or_else(|| {
+                self.tabs
+                    .background
+                    .iter()
+                    .filter(|t| t.studio3d.is_none())
+                    .find_map(|t| latest_ts(&t.doc).map(|calc| (&t.doc, calc)))
+            });
+
+        let Some((doc, calc)) = found else {
+            if let Some(studio) = self.tab.studio3d.as_deref_mut() {
+                studio.status = "No 2D transition-state search result found in open tabs".into();
+            }
+            return;
+        };
+
+        let imported = ensemble::import_from_2d_ts_result(doc, calc);
+        let Some(studio) = self.tab.studio3d.as_deref_mut() else {
+            return;
+        };
+        match imported {
+            Ok((reactant, product, comp, summary)) => {
+                let ts_coords = comp
+                    .frames
+                    .get(summary.ts_image)
+                    .map(|f| f.coords.clone())
+                    .unwrap_or_else(|| reactant.atoms.iter().map(|a| a.xyz).collect());
+                let mut saddle = reactant.clone();
+                saddle.name = "2D Transition State".into();
+                for (atom, &xyz) in saddle.atoms.iter_mut().zip(&ts_coords) {
+                    atom.xyz = xyz;
+                }
+                saddle.detect_bonds();
+                let frames = comp.frames.len();
+                let fwd = summary.forward_barrier_kcal;
+                studio.invalidate_neb_path();
+                studio.push_undo();
+                studio.structure = saddle;
+                studio.active_preset = None;
+                studio.selection.clear();
+                studio.bond_anchor = None;
+                studio.repeat = [1, 1, 1];
+                studio.show_polyhedra = studio.structure.has_polyhedra();
+                studio.atom_table_fractional = false;
+                studio.sync_cell_inputs();
+                studio.sync_selection_inputs();
+                studio.input.sync_from_structure(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
+                studio.neb_reactant = Some(reactant);
+                studio.neb_product = Some(product);
+                studio.conformer_ensemble = None;
+                studio.neb_summary = Some(summary);
+                studio.compute.task = ComputeTask::Neb;
+                studio.compute_result = Some(comp);
+                studio.compute_result_rev = studio.compute_result_rev.wrapping_add(1);
+                studio.pre_apply_structure = None;
+                studio.active_mode = 0;
+                studio.mode_animating = false;
+                studio.camera = Camera3d::for_structure(&studio.structure);
+                studio.fit_camera();
+                studio.status =
+                    format!("Loaded 2D TS path ({frames} frames, ΔE‡ {fwd:.1} kcal/mol)");
+            }
+            Err(err) => {
+                studio.status = err;
+            }
         }
     }
 }
@@ -3284,10 +3402,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 for (a, &xyz) in best.atoms.iter_mut().zip(&frame0.coords) {
                     a.xyz = xyz;
                 }
-                studio.reference_overlay = Some(analyze::ReferenceOverlay {
+                studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
                     label: "Conformer #1 (Global min)".into(),
                     structure: best,
-                });
+                }));
                 studio.show_reference_overlay = true;
                 studio.status = "Set Conformer #1 as overlay reference".into();
             }
@@ -3296,6 +3414,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if studio.structure.atoms.len() >= 2 {
                 let n = studio.structure.atoms.len();
                 studio.neb_reactant = Some(studio.structure.clone());
+                studio.invalidate_neb_path();
                 studio.status = format!("Captured current structure as NEB Reactant ({n} atoms)");
             }
         }
@@ -3303,18 +3422,19 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if studio.structure.atoms.len() >= 2 {
                 let n = studio.structure.atoms.len();
                 studio.neb_product = Some(studio.structure.clone());
+                studio.invalidate_neb_path();
                 studio.status = format!("Captured current structure as NEB Product ({n} atoms)");
             }
         }
         Action::SwapNebEndpoints => {
             std::mem::swap(&mut studio.neb_reactant, &mut studio.neb_product);
+            studio.invalidate_neb_path();
             studio.status = "Swapped NEB Reactant ↔ Product".into();
         }
         Action::ClearNebEndpoints => {
             studio.neb_reactant = None;
             studio.neb_product = None;
-            studio.neb_summary = None;
-            studio.neb_input_mode = false;
+            studio.invalidate_neb_path();
             studio.status = "Cleared NEB endpoints".into();
         }
         Action::SetNebImages(v) => studio.neb_images_input = v,
@@ -3383,6 +3503,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ExportedAnimation(..)
         | Action::ExportConformersXyz
         | Action::ImportNebProduct
+        | Action::Import2dTsResult
         | Action::ImportedNebProduct(..)
         | Action::EnsembleFinished(..)
         | Action::CopyActiveInput

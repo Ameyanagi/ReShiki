@@ -792,10 +792,8 @@ pub(in super::super) fn run_conformer_search_cancellable(
             Some(cancel_flag),
         );
     }
-    let ((mut result, mut ensemble), engine, fallback_note) = if config.family
-        == BackendFamily::ForceField
-    {
-        let (res, engine) = with_classical_or_local(structure, config, Some(cancel_flag), |pot| {
+    let ((mut result, mut ensemble), engine, fallback_note) =
+        with_selected_potential(structure, config, cancel, cancel_flag, |pot| {
             super::super::ensemble::run_conformer_search_with_potential(
                 structure,
                 pot,
@@ -804,18 +802,6 @@ pub(in super::super) fn run_conformer_search_cancellable(
                 Some(cancel_flag),
             )
         })?;
-        (res, engine, None)
-    } else {
-        with_best_potential(structure, config, cancel, cancel_flag, |pot| {
-            super::super::ensemble::run_conformer_search_with_potential(
-                structure,
-                pot,
-                &conf_cfg,
-                config.target_engine_label(structure),
-                Some(cancel_flag),
-            )
-        })?
-    };
     let label = match fallback_note {
         Some(note) => format!("{engine} ({note})"),
         None => engine,
@@ -850,10 +836,8 @@ pub(in super::super) fn run_neb_cancellable(
             Some(cancel_flag),
         );
     }
-    let ((mut result, mut summary), engine, fallback_note) = if config.family
-        == BackendFamily::ForceField
-    {
-        let (res, engine) = with_classical_or_local(reactant, config, Some(cancel_flag), |pot| {
+    let ((mut result, mut summary), engine, fallback_note) =
+        with_selected_potential(reactant, config, cancel, cancel_flag, |pot| {
             super::super::ensemble::run_neb_with_potential(
                 reactant,
                 product,
@@ -863,19 +847,6 @@ pub(in super::super) fn run_neb_cancellable(
                 Some(cancel_flag),
             )
         })?;
-        (res, engine, None)
-    } else {
-        with_best_potential(reactant, config, cancel, cancel_flag, |pot| {
-            super::super::ensemble::run_neb_with_potential(
-                reactant,
-                product,
-                pot,
-                &neb_cfg,
-                config.target_engine_label(reactant),
-                Some(cancel_flag),
-            )
-        })?
-    };
     let label = match fallback_note {
         Some(note) => format!("{engine} ({note})"),
         None => engine,
