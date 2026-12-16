@@ -972,8 +972,8 @@ impl Writer<'_> {
     /// outline in another color follows as a curve in the same group. Rotated
     /// rectangles and wavy or dotted outlines stay curves; a line without
     /// heads becomes ChemDraw's line, which reads back as a line and is the
-    /// one shape ChemDraw draws wavy. `outline` carries the shape's own
-    /// curves: a drawn graphic's stored path, or the synthetic rectangle a
+    /// one shape ChemDraw draws wavy. `curves` carries the shape's own
+    /// outline: a drawn graphic's stored path, or the synthetic rectangle a
     /// textbox background builds; `None` reads the graphic's stored path.
     fn native_shape(
         &mut self,
