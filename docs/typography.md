@@ -20,18 +20,36 @@ The canvas, selection bounds, SVG, PDF and PNG share the rich-text layout. Chemi
 
 ## Compound labels
 
-To refer to the same compound in several figures, give it a label separate from its name. Right-click the molecule and choose **Compound labels…**, or find **Compound labels** in the command palette.
+To refer to the same compound in several figures, give it a label separate from its name. Right-click a molecule or its linked caption and choose **Compound labels…**, or find **Compound labels** in the command palette.
 
 1. Choose **All molecules** to start a sheet, **Selection** to work on selected molecules or **Existing labels** to leave unlabeled molecules alone.
 2. For a new series, set **Start at** to the first number. Apply labels in reading order. Repeated structures share a label. If phenol, aniline and phenol appear in that order and numbering starts at 3, the captions read **3**, **4**, **3**.
-3. Select one molecule to give it a label such as **3a**. Check **Parentheses** and enter **82%** in **Yield** to display **(3a), 82%**. Other automatic copies of that molecule share **3a** and keep their own punctuation and yield. Drag the caption to move it.
+3. Select one molecule and enter **3a** as the compound number. In **Custom caption**, place `{number}` wherever the shared value belongs. Use one of the three presets or select part of your own text and choose **Insert number**. Check **Preview**, then **Apply labels**. Drag the caption to place it.
 4. For another figure, keep the numbered drawing open. In the new drawing choose the source tab under **Use labels from**, then set the starting number for new compounds. **Last series** continues the most recent series in this session. The source stays unchanged.
 
 ![The first and third structures share the label 3a. Only the first carries a yield.](images/compound-labels/parent-wide.png)
 
+### One number, different captions
+
+Each occurrence can have its own wording. In this scheme, all four drawings of phenol refer to the same compound.
+
+| Custom caption                 | With 3a                | After changing the shared number to 7b |
+| ------------------------------ | ---------------------- | -------------------------------------- |
+| `{number} (81%)`               | 3a (81%)               | 7b (81%)                               |
+| `{number}`                     | 3a                     | 7b                                     |
+| `({number})`                   | (3a)                   | (7b)                                   |
+| `{number} (R=Me)`              | 3a (R=Me)              | 7b (R=Me)                              |
+| `Product {number} (81%, R=Me)` | Product 3a (81%, R=Me) | Product 7b (81%, R=Me)                 |
+
+![Four occurrences of phenol share 3a with different surrounding text.](images/compound-labels/examples-wide.png)
+
+Right-click any shared caption, choose **Compound labels…**, and change the compound number to **7b**. All four references in this drawing update. Yields, R groups and literal text stay with their own occurrence. To carry the new number into another drawing, apply the updated series there.
+
+![The four phenol references now show 7b.](images/compound-labels/renumbered-wide.png)
+
 Matching uses a whole connected molecule and takes account of charge, isotope, bond order, donor direction and assigned stereochemistry. Names, reaction mapping and page positions do not identify a compound. Reference molecules take part. Illustrations are skipped. If two coordination isomers differ only in their arrangement on the page, or a structure cannot be matched, use **This occurrence only** and give it a manual label. That caption reserves its number without providing a rule for other drawings.
 
-Reapply the series after structural edits to check the new identities. Each application is one undoable edit. A conflict leaves the drawing unchanged. Saved ReShiki drawings keep the label, parentheses and yield together. Typing over a caption fixes its visible text. For a numeric label such as **(3a), 82%**, the number still transfers separately. If a caption includes other text, open **Compound labels** to separate it before sharing. The original **Number compound** and **Renumber** actions still number individual occurrences.
+Reapply the series after structural edits to check the new identities. Each application is one undoable edit. A conflict leaves the drawing unchanged. Saved ReShiki drawings keep the number and the text on each side of it. Use the dialog for shared edits. Typing over a caption directly fixes its visible text. For a numeric label such as **(3a), 82%**, the number still transfers separately. If a caption includes other text, open **Compound labels** to separate it before sharing. The original **Number compound** and **Renumber** actions still number individual occurrences.
 
 ## Computer-use verification
 

@@ -17,6 +17,7 @@ pub struct TextInput<'a, Message> {
     inner: input::TextInput<'a, Message>,
     on_input: Option<Rc<dyn Fn(String) -> Message + 'a>>,
     on_unfocus: Option<Message>,
+    on_cursor_change: Option<fn(input::Cursor) -> Message>,
 }
 
 pub fn text_input<'a, Message: Clone + 'static>(
@@ -33,6 +34,7 @@ pub fn text_input<'a, Message: Clone + 'static>(
         value: value.into(),
         on_input: None,
         on_unfocus: None,
+        on_cursor_change: None,
     }
 }
 
@@ -57,6 +59,12 @@ impl<'a, Message: Clone + 'static> TextInput<'a, Message> {
         self.inner = self.inner.on_submit_maybe(message);
         self
     }
+    /// Remember the selection when an adjacent button can insert text here.
+    pub fn on_cursor_change(mut self, callback: fn(input::Cursor) -> Message) -> Self {
+        self.on_cursor_change = Some(callback);
+        self
+    }
+
     /// Publish when the input loses focus through normal widget interaction.
     pub fn on_unfocus(mut self, message: Message) -> Self {
         self.on_unfocus = Some(message);
@@ -207,6 +215,9 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for TextInput<'_
                 // Focus operations such as Tab traversal run between events.
                 shell.publish(message.clone());
             }
+            let previous_caret = self
+                .on_cursor_change
+                .map(|_| child.state.downcast_ref::<InputState>().cursor());
             Widget::update(
                 &mut self.inner,
                 child,
@@ -218,6 +229,12 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for TextInput<'_
                 shell,
                 viewport,
             );
+            if let Some(callback) = self.on_cursor_change {
+                let state = child.state.downcast_ref::<InputState>();
+                if state.is_focused() && Some(state.cursor()) != previous_caret {
+                    shell.publish(callback(state.cursor()));
+                }
+            }
             if let Some(message) = &self.on_unfocus {
                 let after = child.state.downcast_ref::<InputState>().is_focused();
                 if before && !after {

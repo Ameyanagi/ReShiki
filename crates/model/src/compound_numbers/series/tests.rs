@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    compound_numbers::number,
+    compound_numbers::{number, set_reference},
     document::{Annotation, History, Point},
     transaction,
     typography::StyleChange,
@@ -18,8 +18,8 @@ fn reference(text: &str, automatic: bool) -> CompoundReference {
         label: text.into(),
         automatic,
         local: false,
-        parentheses: false,
-        yield_text: String::new(),
+        before: String::new(),
+        after: String::new(),
     }
 }
 
@@ -199,7 +199,7 @@ fn explicit_and_automatic_edits_keep_peer_format_and_support_undo_reapply() {
     number(&mut doc, &outside, TextFormat::default()).unwrap();
     number(&mut doc, &selected, TextFormat::default()).unwrap();
     let mut old = reference("17", true);
-    old.yield_text = "95%".into();
+    old.after = ", 95%".into();
     set_reference(&mut doc, &peer, TextFormat::default(), old).unwrap();
     let id = caption(&doc, &peer).id;
     doc.translate(&[id], 33., 14.);
@@ -209,8 +209,8 @@ fn explicit_and_automatic_edits_keep_peer_format_and_support_undo_reapply() {
     let centre = a.centre();
     let before = doc.clone();
     let mut local = reference("3a", false);
-    local.parentheses = true;
-    local.yield_text = "82%".into();
+    local.before = "(".into();
+    local.after = "), 82%".into();
     let mut history = History::default();
     let mut series = CompoundSeries::new(1).unwrap();
     let changes = series
@@ -354,7 +354,7 @@ fn another_drawing_reuses_only_the_label_even_with_recycled_atom_ids() {
     let mut source = Document::default();
     let oxygen = pair(&mut source, 0., "O");
     let mut master = reference("3a", false);
-    master.yield_text = "82%".into();
+    master.after = ", 82%".into();
     set_reference(&mut source, &oxygen, TextFormat::default(), master).unwrap();
 
     let mut target = Document::default();
@@ -364,8 +364,8 @@ fn another_drawing_reuses_only_the_label_even_with_recycled_atom_ids() {
     let c = target.add_atom("C", Point::new(142., 0.));
     target.add_bond(o, c, 1, "plain");
     let mut local = reference("17", true);
-    local.parentheses = true;
-    local.yield_text = "95%".into();
+    local.before = "(".into();
+    local.after = "), 95%".into();
     set_reference(&mut target, &[o, c], TextFormat::default(), local).unwrap();
 
     let mut series = CompoundSeries::from_source(&source, 3).unwrap();
@@ -429,8 +429,8 @@ fn typed_parentheses_and_yield_stay_on_the_original_figure() {
     let peer = pair(&mut target, 0., "O");
     let next = pair(&mut target, 200., "N");
     let mut style = reference("2", true);
-    style.parentheses = true;
-    style.yield_text = "90%".into();
+    style.before = "(".into();
+    style.after = "), 90%".into();
     set_reference(&mut target, &peer, TextFormat::default(), style).unwrap();
     series
         .apply(&mut target, SeriesScope::All, TextFormat::default())
@@ -496,8 +496,8 @@ fn occurrence_only_edits_check_the_displayed_number_before_changing_a_caption() 
     assert!(error.contains("3a"));
     assert_eq!(doc, previous);
 
-    local.parentheses = true;
-    local.yield_text = "93%".into();
+    local.before = "(".into();
+    local.after = "), 93%".into();
     set_reference(&mut doc, &other_amine, TextFormat::default(), local.clone()).unwrap();
     assert_eq!(caption(&doc, &other_amine).text, "(3a), 93%");
     local.label = "3b".into();
@@ -528,4 +528,44 @@ fn local_labels_leave_unrelated_prose_alone_but_still_detect_a_matching_caption(
             .unwrap_err()
             .contains("separate the label")
     );
+}
+
+#[test]
+fn renaming_from_a_peer_keeps_exceptions_and_refuses_conflicts() {
+    let mut doc = Document::default();
+    let first = pair(&mut doc, 0., "O");
+    let other = pair(&mut doc, 200., "O");
+    let local = pair(&mut doc, 400., "O");
+    let different = pair(&mut doc, 600., "N");
+    let mut special = reference("3a", false);
+    special.local = true;
+    set_reference(&mut doc, &local, TextFormat::default(), special).unwrap();
+    set_reference(
+        &mut doc,
+        &different,
+        TextFormat::default(),
+        reference("4", false),
+    )
+    .unwrap();
+    let mut primary = reference("3a", false);
+    primary.before = "Product ".into();
+    primary.after = " (81%, R=Me)".into();
+    let rename = |doc: &mut Document, ids: &[u64], request| {
+        CompoundSeries::new(1)
+            .unwrap()
+            .edit(doc, ids, TextFormat::default(), request)
+    };
+    rename(&mut doc, &first, primary).unwrap();
+    let before = doc.clone();
+    assert!(rename(&mut doc, &other, reference("4", false)).is_err());
+    assert_eq!(doc, before);
+    let report = rename(&mut doc, &other, reference("7b", false)).unwrap();
+    assert_eq!(report.updated, 2);
+    assert_eq!(caption(&doc, &first).text, "Product 7b (81%, R=Me)");
+    assert_eq!(caption(&doc, &other).text, "7b");
+    assert_eq!(caption(&doc, &local).text, "3a");
+    assert_eq!(caption(&doc, &different).text, "4");
+    // Importing the old series does not amount to an explicit rename.
+    let mut old = CompoundSeries::from_source(&before, 1).unwrap();
+    assert!(old.reserve_manual(&doc).is_err());
 }

@@ -3,6 +3,7 @@ use crate::{
     atom_labels::Carbons,
     atom_text::{self, Mode},
     document::{AtomStereo, Point},
+    editing::duplicate,
 };
 
 fn key(doc: &Document) -> String {
@@ -16,6 +17,70 @@ fn pair(left: &str, right: &str, order: u8) -> (Document, u64, u64) {
     let b = doc.add_atom(right, Point::new(30., 0.));
     doc.add_bond(a, b, order, "plain");
     (doc, a, b)
+}
+
+#[test]
+fn matcher_reuses_copies_but_checks_membership_even_after_a_hit() {
+    let (mut doc, c, o) = pair("C", "O", 1);
+    let copy = duplicate(&mut doc, &[c, o], Point::new(100., 0.));
+    doc.atom_mut(copy[0]).unwrap().map_num = 42;
+    let mut matcher = Matcher::new(&doc);
+    let original = matcher.key(&[c, o]).unwrap();
+    // Tag the graph entry to distinguish reuse from computing the same key twice.
+    *matcher.repeated.values_mut().next().unwrap() = "cached".into();
+    assert_eq!(matcher.key(&copy).unwrap(), "cached");
+    assert_eq!(matcher.key(&[o, c]).unwrap(), original);
+    let [a, b] = [copy[0], copy[1]];
+    for invalid in [vec![a], vec![a, a], vec![a, o], vec![a, b, c]] {
+        assert!(matcher.key(&invalid).is_err());
+    }
+}
+
+#[test]
+fn matcher_distinguishes_isotopes_charges_and_dative_direction() {
+    let (mut doc, c, o) = pair("C", "O", 1);
+    let heavy = duplicate(&mut doc, &[c, o], Point::new(100., 0.));
+    let anion = duplicate(&mut doc, &[c, o], Point::new(200., 0.));
+    let unknown = duplicate(&mut doc, &[c, o], Point::new(300., 0.));
+    doc.atom_mut(heavy[1]).unwrap().isotope = 18;
+    doc.atom_mut(anion[1]).unwrap().charge = -1;
+    doc.bonds.last_mut().unwrap().display = "wavy".into();
+    let mut matcher = Matcher::new(&doc);
+    let ordinary = matcher.key(&[c, o]).unwrap();
+    assert_ne!(matcher.key(&heavy).unwrap(), ordinary);
+    assert_ne!(matcher.key(&anion).unwrap(), ordinary);
+    assert!(matcher.key(&unknown).is_err());
+
+    let (mut doc, n, b) = pair("N", "B", DATIVE);
+    let reversed = duplicate(&mut doc, &[n, b], Point::new(100., 0.));
+    doc.bonds[1].reverse();
+    let mut matcher = Matcher::new(&doc);
+    assert_ne!(
+        matcher.key(&[n, b]).unwrap(),
+        matcher.key(&reversed).unwrap()
+    );
+}
+
+#[test]
+fn matcher_checks_source_restrictions_before_reusing_a_plain_graph() {
+    let (mut doc, a, b) = pair("C", "C", 1);
+    let c = doc.add_atom("C", Point::new(60., 0.));
+    doc.add_bond(b, c, 1, "plain");
+    let ordinary = [a, b, c];
+    let generic = duplicate(&mut doc, &ordinary, Point::new(100., 0.));
+    let inferred = duplicate(&mut doc, &ordinary, Point::new(200., 0.));
+    doc.generic.links.push(crate::generic::LinkNode {
+        atom: generic[1],
+        min: 1,
+        max: 3,
+    });
+    doc.bonds.last_mut().unwrap().distance_derived = true;
+    doc.require_version(crate::document::DISTANCE_BONDS);
+    doc.validate().unwrap();
+    let mut matcher = Matcher::new(&doc);
+    assert!(matcher.key(&ordinary).is_ok());
+    assert!(matcher.key(&generic).is_err());
+    assert!(matcher.key(&inferred).is_err());
 }
 
 #[test]
@@ -142,6 +207,13 @@ fn configurations_survive_permutation_and_unknown_is_not_unspecified() {
     let same_side = key(&alkene);
     alkene.atom_mut(cl).unwrap().position.y = -25.;
     assert_ne!(key(&alkene), same_side);
+
+    let opposite = [a, b, f, cl];
+    let copy = duplicate(&mut alkene, &opposite, Point::new(100., 0.));
+    alkene.atom_mut(copy[3]).unwrap().position.y = 25.;
+    let mut matcher = Matcher::new(&alkene);
+    assert_ne!(matcher.key(&opposite).unwrap(), same_side);
+    assert_eq!(matcher.key(&copy).unwrap(), same_side);
 }
 
 #[test]

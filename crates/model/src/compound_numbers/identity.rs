@@ -2,11 +2,11 @@
 //! identifier is part of the key. Coordinates supply chemical stereo only.
 use crate::{
     bonds::DATIVE,
-    chemistry::{self, smiles, stereo_lint},
-    document::Document,
+    chemistry::{self, graph::Graph, smiles, stereo_lint},
+    document::{Atom, Bond, Document},
     molecule_names,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Change this prefix when the meaning or serialization of a key changes.
 pub const IDENTITY_PREFIX: &str = "v1:";
@@ -23,55 +23,134 @@ pub(super) fn illustration(doc: &Document, atoms: &[u64]) -> bool {
 /// Opaque, canonical key for one entire connected component. A failure calls
 /// for a manual label. Never use a common fallback key for rejected structures.
 pub fn identity(doc: &Document, atoms: &[u64]) -> Result<String, String> {
-    let whole = "Select one complete molecule for automatic matching.";
-    let &seed = atoms.first().ok_or(whole)?;
-    if illustration(doc, atoms) {
-        return Err("Choose a Chemistry or Reference molecule to match labels.".into());
-    }
-    if atoms.len() > molecule_names::MAX_NAMING_ATOMS {
-        return Err(format!(
-            "Automatic matching supports up to {} atoms.",
-            molecule_names::MAX_NAMING_ATOMS
-        ));
-    }
-    let ids: HashSet<_> = atoms.iter().copied().collect();
-    let component = molecule_names::component(doc, seed);
-    if ids.len() != atoms.len()
-        || component.len() != ids.len()
-        || !component.iter().all(|id| ids.contains(id))
-    {
-        return Err(whole.into());
-    }
-    // A bond to a ring centre does not join the target atoms in the
-    // ordinary bond graph. Never match the coordinated ring as a free ligand.
-    if doc.atoms.iter().any(|a| {
-        a.centroid.iter().any(|id| ids.contains(id))
-            && doc.bonds.iter().any(|b| b.a == a.id || b.b == a.id)
-    }) {
-        return Err("Use a manual label for ring-centre contacts.".into());
-    }
-    if crate::generic::touches(doc, atoms) || crate::models3d::crystal::touches(doc, atoms) {
-        return Err("Automatic matching requires a specific molecule with assigned bonds.".into());
-    }
+    Matcher::new(doc).key(atoms)
+}
 
-    // Keep the chemical graph without cloning unrelated pages, 3D models or
-    // calculations. Remove reaction maps before perceiving equivalent ligands.
-    let mut part = Document {
-        version: doc.version,
-        atoms: doc
+struct Molecule<'a> {
+    ids: Vec<u64>,
+    atoms: Vec<&'a Atom>,
+    bonds: Vec<&'a Bond>,
+    key: Option<Result<String, String>>,
+}
+
+/// Borrow one immutable drawing for one numbering operation. No cached
+/// identities survive edits, Undo, opening another file or switching tabs.
+pub(super) struct Matcher<'a> {
+    doc: &'a Document,
+    molecules: Vec<Molecule<'a>>,
+    owner: HashMap<u64, usize>,
+    contacts: HashSet<u64>,
+    crystal: HashSet<u64>,
+    generic: bool,
+    repeated: HashMap<Graph, String>,
+}
+
+impl<'a> Matcher<'a> {
+    pub(super) fn new(doc: &'a Document) -> Self {
+        let mut owner = HashMap::with_capacity(doc.atoms.len());
+        let mut molecules: Vec<_> = molecule_names::components(doc, doc.atoms.iter().map(|a| a.id))
+            .into_iter()
+            .enumerate()
+            .map(|(index, ids)| {
+                owner.extend(ids.iter().map(|id| (*id, index)));
+                Molecule {
+                    atoms: Vec::with_capacity(ids.len()),
+                    bonds: Vec::new(),
+                    ids,
+                    key: None,
+                }
+            })
+            .collect();
+        for atom in &doc.atoms {
+            if let Some(part) = owner.get(&atom.id).and_then(|&i| molecules.get_mut(i)) {
+                part.atoms.push(atom);
+            }
+        }
+        for bond in &doc.bonds {
+            if let Some(part) = owner.get(&bond.a).and_then(|&i| molecules.get_mut(i)) {
+                part.bonds.push(bond);
+            }
+        }
+        // A bonded centroid does not join the ring in the ordinary graph.
+        let contacts = doc
             .atoms
             .iter()
-            .filter(|a| ids.contains(&a.id))
-            .cloned()
-            .collect(),
-        bonds: doc
-            .bonds
-            .iter()
-            .filter(|b| ids.contains(&b.a))
-            .cloned()
-            .collect(),
-        ..Document::default()
-    };
+            .filter(|a| {
+                !a.centroid.is_empty() && doc.bonds.iter().any(|b| b.a == a.id || b.b == a.id)
+            })
+            .flat_map(|a| a.centroid.iter().copied())
+            .collect();
+        Self {
+            doc,
+            molecules,
+            owner,
+            contacts,
+            crystal: crate::models3d::crystal::analysis_atoms(doc),
+            generic: crate::generic::present(doc),
+            repeated: HashMap::new(),
+        }
+    }
+
+    pub(super) fn components(&self, seeds: impl Iterator<Item = u64>) -> Vec<Vec<u64>> {
+        let mut selected = HashSet::new();
+        seeds
+            .filter_map(|id| self.owner.get(&id).copied())
+            .filter(|i| selected.insert(*i))
+            .filter_map(|i| self.molecules.get(i).map(|part| part.ids.clone()))
+            .collect()
+    }
+
+    pub(super) fn key(&mut self, atoms: &[u64]) -> Result<String, String> {
+        let whole = "Select one complete molecule for automatic matching.";
+        let index = *atoms
+            .first()
+            .and_then(|id| self.owner.get(id))
+            .ok_or(whole)?;
+        let part = self.molecules.get_mut(index).ok_or(whole)?;
+        // Existing links can arrive out of order or cover only part of a
+        // changed component. Check membership even on a cache hit.
+        if part.ids != atoms
+            && (atoms.len() != part.ids.len()
+                || !atoms.iter().all(|id| self.owner.get(id) == Some(&index))
+                || atoms.iter().collect::<HashSet<_>>().len() != atoms.len())
+        {
+            return Err(whole.into());
+        }
+        if let Some(key) = &part.key {
+            return key.clone();
+        }
+        if part.atoms.first().is_some_and(|a| !a.purpose.is_chemical()) {
+            return Err("Choose a Chemistry or Reference molecule to match labels.".into());
+        }
+        if atoms.len() > molecule_names::MAX_NAMING_ATOMS {
+            return Err(format!(
+                "Automatic matching supports up to {} atoms.",
+                molecule_names::MAX_NAMING_ATOMS
+            ));
+        }
+        if atoms.iter().any(|id| self.contacts.contains(id)) {
+            return Err("Use a manual label for ring-centre contacts.".into());
+        }
+        if self.generic && crate::generic::touches(self.doc, atoms)
+            || atoms.iter().any(|id| self.crystal.contains(id))
+        {
+            return Err(
+                "Automatic matching requires a specific molecule with assigned bonds.".into(),
+            );
+        }
+        let drawing = Document {
+            version: self.doc.version,
+            atoms: part.atoms.iter().copied().cloned().collect(),
+            bonds: part.bonds.iter().copied().cloned().collect(),
+            ..Document::default()
+        };
+        let key = canonical(drawing, &mut self.repeated);
+        part.key = Some(key.clone());
+        key
+    }
+}
+
+fn canonical(mut part: Document, repeated: &mut HashMap<Graph, String>) -> Result<String, String> {
     crate::atom_labels::clear_computed(&mut part);
     for a in &mut part.atoms {
         if a.element == "*" || a.display.variable.is_some() || a.singlet || a.stereo_group.is_some()
@@ -87,6 +166,21 @@ pub fn identity(doc: &Document, atoms: &[u64]) -> Result<String, String> {
         || part.bonds.iter().any(|b| !matches!(b.order, 1..=6))
     {
         return Err("This bonding pattern needs a manual label.".into());
+    }
+    // Graphs use dense local indices and directed edges. A hash hit
+    // still compares the entire typed graph. Do not bypass any drawing
+    // stereo, including E/Z that is implicit in the positions alone.
+    let plain = part.atoms.iter().all(|a| a.stereo.is_none())
+        && part
+            .bonds
+            .iter()
+            .all(|b| !b.projection && !b.specifies_stereo());
+    let input = plain
+        .then(|| chemistry::document::drawing_graph(&part))
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    if let Some(key) = input.as_ref().and_then(|graph| repeated.get(graph)) {
+        return Ok(key.clone());
     }
     let mut state = chemistry::document::prepare(&part)
         .map_err(|e| e.to_string())?
@@ -144,6 +238,9 @@ pub fn identity(doc: &Document, atoms: &[u64]) -> Result<String, String> {
         return Err("Check charges and coordination bonds before automatic matching.".into());
     }
 
+    // An unmarked double bond can use its neighbors' coordinates for
+    // stereochemistry. Decide before removing any explicit hydrogens.
+    let reusable = input.filter(|_| !state.graph.bonds.iter().any(|b| b.order == 2));
     if state
         .graph
         .atoms
@@ -219,7 +316,11 @@ pub fn identity(doc: &Document, atoms: &[u64]) -> Result<String, String> {
         },
     )
     .map_err(|e| e.to_string())?;
-    Ok(format!("{IDENTITY_PREFIX}{}", output.text))
+    let key = format!("{IDENTITY_PREFIX}{}", output.text);
+    if let Some(graph) = reusable {
+        repeated.insert(graph, key.clone());
+    }
+    Ok(key)
 }
 
 #[cfg(test)]
