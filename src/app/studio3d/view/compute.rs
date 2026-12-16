@@ -600,11 +600,8 @@ pub(super) fn compute_page<'a>(
                     (title, detail)
                 }
                 ComputeTask::SinglePoint => (
-                    "Single-point completed".to_owned(),
-                    match final_criterion {
-                        Some(fm) => format!("{} · {crit_label} {fm:.3} eV/Å", res.executed_backend),
-                        None => res.executed_backend.clone(),
-                    },
+                    "Single point complete".to_owned(),
+                    res.executed_backend.clone(),
                 ),
                 ComputeTask::MolecularDynamics => {
                     let time_part = res
@@ -685,8 +682,20 @@ pub(super) fn compute_page<'a>(
         } else {
             "final".into()
         };
+        let (energy_label, energy_value) = if let Some(energy) = res.single_point_energy() {
+            let label = if res.is_local_preview() {
+                "Preview strain energy"
+            } else {
+                "Energy"
+            };
+            (label.to_owned(), energy)
+        } else {
+            (format!("ΔE ({frame_tag})"), frame.energy_change_label(3))
+        };
         let fmax_row_label = if res.uses_projected_force() {
             format!("Projected max |Fα| ({frame_tag})")
+        } else if res.task == ComputeTask::SinglePoint {
+            "Max force".into()
         } else {
             format!("Max force ({frame_tag})")
         };
@@ -707,13 +716,9 @@ pub(super) fn compute_page<'a>(
             .padding([6, 8])
             .style(banner_style),
             row![
-                text(format!("ΔE ({frame_tag})"))
-                    .size(11.5)
-                    .style(muted_text),
+                text(energy_label).size(11.5).style(muted_text),
                 Space::new().width(Length::Fill),
-                text(frame.energy_change_label(3))
-                    .size(12)
-                    .font(Font::MONOSPACE),
+                text(energy_value).size(12).font(Font::MONOSPACE),
             ],
             row![
                 text(fmax_row_label).size(11.5).style(muted_text),
@@ -812,14 +817,7 @@ pub(super) fn compute_page<'a>(
             ));
         } else if let Some(ens) = &studio.conformer_ensemble {
             res_col = res_col.push(conformer_ensemble_block(ens, res.active_frame));
-        } else if (res.task != ComputeTask::Frequencies || max_frame > 0)
-            && res.frames.iter().any(|f| {
-                f.delta_e_ev.is_some()
-                    || res.frame_criterion(f).is_some()
-                    || f.temperature_k.is_some()
-                    || f.stress_max_gpa.is_some()
-            })
-        {
+        } else if show_convergence_chart(res) {
             res_col = res_col.push(
                 canvas(ConvergenceChart { result: res })
                     .width(Length::Fill)
@@ -994,6 +992,17 @@ pub(super) fn compute_page<'a>(
     }
 
     col.into()
+}
+
+pub(super) fn show_convergence_chart(res: &ComputeResult) -> bool {
+    res.task != ComputeTask::SinglePoint
+        && res.frames.len() > 1
+        && res.frames.iter().any(|f| {
+            f.delta_e_ev.is_some()
+                || res.frame_criterion(f).is_some()
+                || f.temperature_k.is_some()
+                || f.stress_max_gpa.is_some()
+        })
 }
 
 fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<'a, Action> {

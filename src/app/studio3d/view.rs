@@ -125,23 +125,30 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
     let energy_badge: Element<'_, Action> = if let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
     {
-        let engine_short = if res.is_local_preview() {
-            format!("Preview #{}", res.active_frame)
+        let engine = if res.is_local_preview() {
+            "Preview"
         } else {
-            let short = res
-                .executed_backend
+            res.executed_backend
                 .split(" · ")
                 .next()
-                .unwrap_or(&res.executed_backend);
-            format!("{short} #{}", res.active_frame)
+                .unwrap_or(&res.executed_backend)
         };
-        let energy = frame.energy_change_label(2);
-        let label = match res.frame_criterion(frame) {
-            Some(fm) if res.uses_projected_force() => {
-                format!("{engine_short}: ΔE {energy} · |Fα| {fm:.3} eV/Å")
+        let label = if let Some(energy) = res.single_point_energy() {
+            if res.is_local_preview() {
+                format!("Preview strain · {energy}")
+            } else {
+                format!("{engine} · E {energy}")
             }
-            Some(fm) => format!("{engine_short}: ΔE {energy} · {fm:.3} eV/Å"),
-            None => format!("{engine_short}: ΔE {energy}"),
+        } else {
+            let engine_short = format!("{engine} #{}", res.active_frame);
+            let energy = frame.energy_change_label(2);
+            match res.frame_criterion(frame) {
+                Some(fm) if res.uses_projected_force() => {
+                    format!("{engine_short}: ΔE {energy} · |Fα| {fm:.3} eV/Å")
+                }
+                Some(fm) => format!("{engine_short}: ΔE {energy} · {fm:.3} eV/Å"),
+                None => format!("{engine_short}: ΔE {energy}"),
+            }
         };
         let badge_style = if res.converged && !res.non_stationary_frequencies() {
             neutral_pill_surface

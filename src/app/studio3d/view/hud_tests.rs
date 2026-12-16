@@ -11,6 +11,81 @@ use iced_runtime::{UserInterface, user_interface::Cache};
 #[derive(Default)]
 struct HudText(Vec<(String, Rectangle)>);
 
+#[tokio::test]
+async fn single_point_energy_matches_the_completed_backend_in_the_badge_and_card() {
+    use super::super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let mlip = MlipState::default();
+    let mut result = run_local_calculation(
+        &studio.structure,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..ComputeConfig::default()
+        },
+    );
+    // Editing the next task must not switch this result back to relative energy.
+    studio.compute.task = ComputeTask::GeometryOpt;
+    for (backend, ev, row, value, badge) in [
+        (
+            "OrbMol-v2 · CPU",
+            -427.123456,
+            "Energy",
+            "-427.123456 eV",
+            "OrbMol-v2 · E -427.123456 eV",
+        ),
+        (
+            "Local Preview (Harmonic+LJ)",
+            0.123456,
+            "Preview strain energy",
+            "0.123 eV",
+            "Preview strain · 0.123 eV",
+        ),
+    ] {
+        result.executed_backend = backend.into();
+        result.frames[0].energy_ev = Some(ev);
+        assert!(!compute::show_convergence_chart(&result));
+        studio.compute_result = Some(result.clone());
+        let mut ui = UserInterface::build(
+            iced::widget::column![
+                context_bar(&studio, false),
+                container(compute_page(&studio, &mlip)).width(360)
+            ],
+            Size::new(1280., 1400.),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        for expected in [row, value, badge, "Max force", "Force vectors"] {
+            assert!(
+                labels.0.iter().any(|(label, _)| label == expected),
+                "missing {expected}: {:?}",
+                labels.0
+            );
+        }
+        assert!(labels.0.iter().all(|(label, _)| !label.contains("ΔE")));
+    }
+    result.task = ComputeTask::Frequencies;
+    assert!(!compute::show_convergence_chart(&result));
+    result.frames.push(result.frames[0].clone());
+    for task in [
+        ComputeTask::GeometryOpt,
+        ComputeTask::Frequencies,
+        ComputeTask::MolecularDynamics,
+    ] {
+        result.task = task;
+        assert!(result.single_point_energy().is_none());
+        assert!(compute::show_convergence_chart(&result));
+    }
+}
+
 impl Operation for HudText {
     fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
         visit(self);
