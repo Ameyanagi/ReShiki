@@ -18,6 +18,7 @@ pub struct TextInput<'a, Message> {
     on_input: Option<Rc<dyn Fn(String) -> Message + 'a>>,
     on_unfocus: Option<Message>,
     on_cursor_change: Option<fn(input::Cursor) -> Message>,
+    focus: Option<(u64, &'a std::cell::Cell<bool>)>,
 }
 
 pub fn text_input<'a, Message: Clone + 'static>(
@@ -35,6 +36,7 @@ pub fn text_input<'a, Message: Clone + 'static>(
         on_input: None,
         on_unfocus: None,
         on_cursor_change: None,
+        focus: None,
     }
 }
 
@@ -70,6 +72,13 @@ impl<'a, Message: Clone + 'static> TextInput<'a, Message> {
         self.on_unfocus = Some(message);
         self
     }
+    /// Record the actual focus for this owner, including traversal and native
+    /// focus operations. A different owner starts with a fresh editor state
+    /// even when the visible control keeps the same accessibility ID.
+    pub fn track_focus(mut self, owner: u64, focused: &'a std::cell::Cell<bool>) -> Self {
+        self.focus = Some((owner, focused));
+        self
+    }
     pub fn font(mut self, font: Font) -> Self {
         self.inner = self.inner.font(font);
         self
@@ -93,6 +102,7 @@ impl<'a, Message: Clone + 'static> TextInput<'a, Message> {
 }
 
 struct Identity {
+    owner: Option<u64>,
     id: String,
     enabled: bool,
     was_focused: bool,
@@ -103,6 +113,7 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for TextInput<'_
     }
     fn state(&self) -> tree::State {
         tree::State::new(Identity {
+            owner: self.focus.map(|(owner, _)| owner),
             id: self.id.clone(),
             enabled: self.on_input.is_some(),
             was_focused: false,
@@ -115,8 +126,10 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for TextInput<'_
     }
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<Identity>();
-        if state.id != self.id || state.enabled != self.on_input.is_some() {
+        let owner = self.focus.map(|(owner, _)| owner);
+        if state.id != self.id || state.enabled != self.on_input.is_some() || state.owner != owner {
             *state = Identity {
+                owner,
                 id: self.id.clone(),
                 enabled: self.on_input.is_some(),
                 was_focused: false,
@@ -160,6 +173,9 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for TextInput<'_
             child.state.downcast_mut::<InputState>().unfocus();
         }
         let focused = child.state.downcast_ref::<InputState>().is_focused();
+        if let Some((_, memory)) = self.focus {
+            memory.set(focused);
+        }
         let id = Id::from(self.id.clone());
         operation.custom(
             Some(&id),
@@ -234,6 +250,9 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for TextInput<'_
                 if state.is_focused() && Some(state.cursor()) != previous_caret {
                     shell.publish(callback(state.cursor()));
                 }
+            }
+            if let Some((_, memory)) = self.focus {
+                memory.set(child.state.downcast_ref::<InputState>().is_focused());
             }
             if let Some(message) = &self.on_unfocus {
                 let after = child.state.downcast_ref::<InputState>().is_focused();

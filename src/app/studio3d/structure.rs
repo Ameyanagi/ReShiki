@@ -19,15 +19,6 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 /// Built structures must fit in a calculation frame.
 pub(super) const MAX_STUDIO_ATOMS: usize = reshiki::qcdata::MAX_FRAME_ATOMS;
 
-/// Elements shown in the Periodic Table picker popover.
-pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [
-    &["H", "Li", "Be", "B", "C", "N", "O", "F"],
-    &["Na", "Mg", "Al", "Si", "P", "S", "Cl", "K"],
-    &["Ca", "Ti", "Cr", "Mn", "Fe", "Co", "Ni", "Cu"],
-    &["Zn", "Br", "Ru", "Rh", "Pd", "Ag", "I", "Cs"],
-    &["Ir", "Pt", "Au", "Pb"],
-];
-
 // Flat drawings use small alternating depth offsets to seed optimization.
 // Never interpret those offsets as a copied stereocentre's configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -109,6 +100,10 @@ pub(super) struct Atom3 {
     /// An Undo snapshot can restore a drawn H after its old drawing ID was retired.
     #[serde(skip)]
     pub was_drawn_hydrogen: bool,
+    /// Drawing ID of the P for which a flat lift inferred this H. Keep it
+    /// through Undo, but never infer this provenance from a saved H site.
+    #[serde(skip)]
+    lifted_p_parent: Option<u64>,
     /// The loaded conformer's Step 0, independent of its current handedness.
     /// Undo restores this with the original atom, even after ID reassignment.
     #[serde(skip)]
@@ -197,6 +192,7 @@ impl Atom3 {
         if self.element != symbol {
             self.element = symbol.to_owned();
             self.isotope = None;
+            self.lifted_p_parent = None;
         }
     }
 }
@@ -1445,6 +1441,7 @@ impl Structure {
                 charge,
                 source,
                 was_drawn_hydrogen: false,
+                lifted_p_parent: None,
                 drawing_input: model
                     .drawing_seeds
                     .get(slot_idx)
@@ -1594,6 +1591,7 @@ impl Structure {
                 charge: atom.charge.clamp(-8, 8) as i8,
                 source: Some(atom.id),
                 was_drawn_hydrogen: false,
+                lifted_p_parent: None,
                 drawing_input: None,
                 group_source: Some(seed_source(atom.id)),
                 label: String::new(),
@@ -1633,7 +1631,22 @@ impl Structure {
         let graph = reshiki::chemistry::document::drawing_graph(&physical).ok()?;
         let graph = reshiki::chemistry::normalize::functional_groups(&graph).ok()?;
         for (parent, fact) in graph.atom_facts().ok()?.into_iter().enumerate() {
+            let first_h = s.atoms.len();
             s.append_hydrogens(parent, usize::from(fact.hydrogens));
+            // AtomFacts combines typed and inferred H. Only an inferred P–H
+            // can become redundant when a metal contact changes to dative.
+            // label_h is a display cache and includes inferred hydrogens.
+            if fact.hydrogens == 1
+                && let Some(p) = physical.atoms.get(parent)
+                && p.element == "P"
+                && p.charge == 0
+                && !p.no_implicit
+                && p.explicit_h == 0
+                && s.bond_order_sum(parent) == 5
+                && let Some(h) = s.atoms.get_mut(first_h)
+            {
+                h.lifted_p_parent = Some(p.id);
+            }
         }
         s.name = s.formula_unicode();
         Some(s)
@@ -2007,6 +2020,7 @@ impl Structure {
                 self.atoms.push(Atom3 {
                     xyz: add3(atom.xyz, shift),
                     source: None,
+                    lifted_p_parent: None,
                     drawing_input: None,
                     ..atom
                 });
@@ -2624,6 +2638,7 @@ fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
         charge: 0,
         source: None,
         was_drawn_hydrogen: false,
+        lifted_p_parent: None,
         drawing_input: None,
         group_source: None,
         label: String::new(),

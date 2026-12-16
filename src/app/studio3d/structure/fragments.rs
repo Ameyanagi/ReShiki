@@ -559,6 +559,42 @@ impl Structure {
         Ok(self.add_atom("H", pos, Some(idx)))
     }
 
+    /// After P→metal conversion the contact contributes zero to the donor.
+    /// Trim only a lifted H that would leave three ordinary substituents.
+    pub(in super::super) fn excess_phosphine_h(&self, bond: Bond3) -> Option<usize> {
+        let p = self.atoms.get(bond.a)?;
+        let source = p.source?;
+        if self.cell.is_some()
+            || p.element != "P"
+            || p.charge != 0
+            || !is_metal_element(&self.atoms.get(bond.b)?.element)
+        {
+            return None;
+        }
+        let index = self.removable_hydrogens(bond.a).next()?;
+        let h = self.atoms.get(index)?;
+        if h.lifted_p_parent != Some(source)
+            || !h.label.is_empty()
+            || h.magmom != 0.
+            || h.layer != super::OniomLayer::None
+            || self.constraints.iter().any(|c| c.atoms.contains(&index))
+        {
+            return None;
+        }
+        let neighbors = self.bonded_neighbors(bond.a);
+        (neighbors.len() == 5
+            && neighbors.iter().all(|n| {
+                n.index == bond.b
+                    || n.index == index
+                    || (n.order == 1
+                        && self
+                            .atoms
+                            .get(n.index)
+                            .is_some_and(|a| a.element != "H" && !is_metal_element(&a.element)))
+            }))
+        .then_some(index)
+    }
+
     // Only ordinary terminal H sites can be removed as a side effect of an edit.
     fn removable_hydrogens(&self, parent: usize) -> impl Iterator<Item = usize> + '_ {
         self.bonded_neighbors(parent)

@@ -24,7 +24,7 @@ To refer to the same compound in several figures, give it a label separate from 
 
 1. Choose **All molecules** to start a sheet, **Selection** to work on selected molecules or **Existing labels** to leave unlabeled molecules alone.
 2. For a new series, set **Start at** to the first number. Apply labels in reading order. Repeated structures share a label. If phenol, aniline and phenol appear in that order and numbering starts at 3, the captions read **3**, **4**, **3**.
-3. Select one molecule and enter **3a** as the compound number. In **Custom caption**, place `{number}` wherever the shared value belongs. Use one of the three presets or select part of your own text and choose **Insert number**. Check **Preview**, then **Apply labels**. Drag the caption to place it.
+3. Select one molecule and enter **3a** as the compound number. In **Custom caption**, place `{number}` wherever the shared value belongs. Use one of the three presets or select part of your own text and choose **Insert number**. Check **Preview**, then choose **Apply labels**. The shortcut is **⌘Return** on macOS and **Ctrl+Enter** on Windows and Linux. Drag the caption to place it.
 4. For another figure, keep the numbered drawing open. In the new drawing choose the source tab under **Use labels from**, then set the starting number for new compounds. **Last series** continues the most recent series in this session. The source stays unchanged.
 
 ![The first and third structures share the label 3a. Only the first carries a yield.](images/compound-labels/parent-wide.png)

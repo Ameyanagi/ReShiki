@@ -1,20 +1,28 @@
 # Bond tools and exchange
 
-The bond palette and contextual menu offer **17 presets**. Single, double and triple bonds have direct toolbar buttons. Other styles open from the separate bond palette. Select a bond to change its preset, RGB color and double-line position in Properties. The drawing canvas, SVG, PDF and PNG use the same geometry.
+The bond palette and contextual menu offer **18 presets**. Single, double and triple bonds have direct toolbar buttons. Other styles open from the separate bond palette. Select a bond to change its preset, RGB color and double-line position in Properties. The drawing canvas, SVG, PDF and PNG use the same geometry.
 
-| Preset                                            | Meaning in ReShiki                                                             |
-| ------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Single, double, triple                            | Ordinary covalent orders; existing midpoint click cycling remains available    |
-| Solid wedge, hashed wedge                         | Tetrahedral up/down depiction from the first endpoint                          |
-| Hollow wedge, parallel hashed                     | Alternate up/down depictions                                                   |
-| Bold                                              | Up depiction for a single bond; thick stroke                                   |
-| Wavy                                              | Unspecified single-bond stereochemistry                                        |
-| Coordination (dashed), dative                     | Directed donor-to-acceptor dative bond; dashed line or arrow                   |
-| Hydrogen bond                                     | Noncovalent interaction from an explicit bonded H to an acceptor               |
-| Partial (solid / dashed), partial (double dashed) | Fractional 1.5 order and the indicated line pattern; see semantic limits below |
-| Bold double                                       | Bold primary line and ordinary secondary line                                  |
-| Crossed double                                    | Double bond with unspecified E/Z stereochemistry                               |
-| Quadruple                                         | Four-line bond and quadruple order; shortcut `4`                               |
+| Preset                                              | Meaning in ReShiki                                                             |
+| --------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Single, double, triple                              | Ordinary covalent orders; existing midpoint click cycling remains available    |
+| Solid wedge, hashed wedge                           | Tetrahedral up/down depiction from the first endpoint                          |
+| Hollow wedge, parallel hashed                       | Alternate up/down depictions                                                   |
+| Bold                                                | Up depiction for a single bond; thick stroke                                   |
+| Wavy                                                | Unspecified single-bond stereochemistry                                        |
+| Coordination (solid), Coordination (dashed), Dative | Directed donor-to-acceptor bond drawn as a line, a dashed line or an arrow     |
+| Hydrogen bond                                       | Noncovalent interaction from an explicit bonded H to an acceptor               |
+| Partial (solid / dashed), partial (double dashed)   | Fractional 1.5 order and the indicated line pattern; see semantic limits below |
+| Bold double                                         | Bold primary line and ordinary secondary line                                  |
+| Crossed double                                      | Double bond with unspecified E/Z stereochemistry                               |
+| Quadruple                                           | Four-line bond and quadruple order; shortcut `4`                               |
+
+## Show a coordination bond as a solid line
+
+Draw a single P–Lu bond, select the bond, and check **Dative · P → Lu** in **Properties**. The line stays solid and the phosphine keeps its three covalent bonds. Leave **Dative** unchecked on the Lu–O single bonds of alkoxide ligands. You can now clean up the drawing. Use **Undo** to step back through the edits.
+
+For repeated contacts, choose **Coordination (solid)** in the bond palette. With one recognized coordination metal the other atom is the donor, even if you draw from the metal. Otherwise the first atom is the donor. In 3D Studio, select the two bonded atoms with Shift and use **Dative** under **Build → Selection**.
+
+When Studio builds a model from a flat drawing, an ordinary single bond between a phosphine and a metal can add an extra hydrogen to phosphorus. Checking **Dative** removes that inferred hydrogen in the same edit. **Undo** restores both the bond and the hydrogen. Studio keeps hydrogens you drew or specified, protected hydrogens and those from a previously saved model. If you already have a model, check the hydrogens before saving.
 
 ## Workflow
 
@@ -60,11 +68,12 @@ The public SDK describes [bond display](https://bobhanson.github.io/IUPAC-FAIRSp
 Live file exchange exposed encoding details absent from the older SDK:
 
 - The supported external hydrogen-bond encoding is `Display="Dash" Display2="DottedHydrogen"`, with ordinary/default order. ReShiki restores its noncovalent meaning and emits that encoding.
-- Dashed coordination saves as an ordinary/default order plus `Display="Dash"`; ReShiki imports it as directed dative chemistry.
+- ReShiki writes `Order="dative"` with the donor first. Dashed coordination uses `Display="Dash"`. Import also recognizes older dashed contacts with ordinary or default order.
+- **Coordination (solid)** includes a `ReShikiSolidDative` object tag in CDXML and CDX. ReShiki uses it to distinguish the line from the default dative arrow. A program that drops the tag may show an arrow. Native drawings with a solid contact require version 62 or later.
 - Double-dashed partial bonds need an explicit second `Dash` display when exported.
 - Import supplies the ordinary secondary display when a bold double bond omits it.
 
-A saved interchange gallery under `tests/fixtures/` contains 18 bonds. These cover all 17 presets plus the donor–H covalent bond. Tests assert styles, chemical orders, selected line patterns and hydrogen valence after import. Atom association must be unambiguous; an incomplete or ambiguous fragment parse cancels import rather than attaching styles to the wrong atoms.
+A saved interchange gallery under `tests/fixtures/` contains 18 bonds. These cover the original 17 presets plus the donor–H covalent bond. Separate tests cover solid coordination. Tests assert styles, chemical orders, selected line patterns and hydrogen valence after import. Atom association must be unambiguous; an incomplete or ambiguous fragment parse cancels import rather than attaching styles to the wrong atoms.
 
 ## Verification and limits
 
