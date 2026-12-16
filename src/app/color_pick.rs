@@ -108,7 +108,7 @@ fn sampled_line(doc: &Document, probe: Probe) -> (f32, LinePattern) {
 impl App {
     /// Arm the eyedropper for one pane's stroke, fill, or stroke-settings
     /// control; pressing the armed control again disarms it. The status bar
-    /// carries the hint until the sample lands or the pick is cancelled.
+    /// carries the hint until the sample lands or the pick is canceled.
     pub(super) fn arm_color_pick(&mut self, pane: Pane, field: Field) {
         if self.tab.color_pick == Some(Pick { pane, field }) {
             self.cancel_color_pick();
@@ -122,7 +122,7 @@ impl App {
     /// End picking without changing anything: Escape or a right-click.
     pub(super) fn cancel_color_pick(&mut self) {
         if self.tab.color_pick.take().is_some() {
-            self.status = "Color picking cancelled".into();
+            self.status = "Color picking canceled".into();
         }
     }
 
