@@ -830,15 +830,19 @@ pub(super) fn resolve(app: &App, command: Command) -> Dispatch {
 
         Command::Group => one(Message::Group),
         Command::Ungroup => one(Message::Ungroup),
-        Command::BringToFront => one(Message::BondDepth(true)),
-        Command::SendToBack => one(Message::BondDepth(false)),
+        Command::BringToFront => one(Message::ObjectToolbar(
+            super::object_toolbar::Action::Layer(true),
+        )),
+        Command::SendToBack => one(Message::ObjectToolbar(
+            super::object_toolbar::Action::Layer(false),
+        )),
         Command::FlipHorizontal => one(Message::Transform(Transform::FlipHorizontal)),
         Command::FlipVertical => one(Message::Transform(Transform::FlipVertical)),
         Command::AlignLeft => one(Message::Arrange(Arrange::AlignLeft)),
-        Command::AlignCenter => one(Message::Arrange(Arrange::AlignVertical)),
+        Command::AlignCenter => one(Message::Arrange(Arrange::AlignHorizontal)),
         Command::AlignRight => one(Message::Arrange(Arrange::AlignRight)),
         Command::AlignTop => one(Message::Arrange(Arrange::AlignTop)),
-        Command::AlignMiddle => one(Message::Arrange(Arrange::AlignHorizontal)),
+        Command::AlignMiddle => one(Message::Arrange(Arrange::AlignVertical)),
         Command::AlignBottom => one(Message::Arrange(Arrange::AlignBottom)),
         Command::DistributeHorizontally => one(Message::Arrange(Arrange::DistributeHorizontal)),
         Command::DistributeVertically => one(Message::Arrange(Arrange::DistributeVertical)),
@@ -945,6 +949,135 @@ pub(super) fn subscription() -> Subscription<Message> {
     })
 }
 
+/// Checks whether any non-button text field or editor currently holds keyboard focus.
+/// Mirrors `file_shortcuts::Fields` so native Edit menu commands never hijack a focused
+/// inspector or modal input field and modify the drawing behind it.
+#[derive(Default)]
+struct FocusedTextField {
+    focused: bool,
+    button: bool,
+}
+
+impl iced::advanced::widget::Operation<bool> for FocusedTextField {
+    fn custom(
+        &mut self,
+        _: Option<&iced::widget::Id>,
+        _: iced::Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        if state.is::<reshiki::accessibility::ButtonFocus>() {
+            self.button = true;
+        }
+    }
+
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<bool>),
+    ) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _: Option<&iced::widget::Id>,
+        _: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if state.is_focused() && !self.button {
+            self.focused = true;
+        }
+        self.button = false;
+    }
+
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<bool> {
+        iced::advanced::widget::operation::Outcome::Some(self.focused)
+    }
+}
+
+fn route_focused_editor_command(app: &mut App, command: Command) -> Option<Task<Message>> {
+    use iced::widget::text_editor;
+
+    if app.tab.atom_text.is_some() {
+        let task = match command {
+            Command::SelectAll => Task::done(Message::AtomText(super::atom_text::Action::Editor(
+                text_editor::Action::SelectAll,
+            ))),
+            Command::Delete => Task::done(Message::AtomText(super::atom_text::Action::Editor(
+                text_editor::Action::Edit(text_editor::Edit::Delete),
+            ))),
+            Command::Copy => app
+                .tab
+                .atom_text
+                .as_ref()
+                .and_then(|s| s.editor.selection())
+                .map(iced::clipboard::write)
+                .unwrap_or_else(Task::none),
+            Command::Cut => {
+                let copy = app
+                    .tab
+                    .atom_text
+                    .as_ref()
+                    .and_then(|s| s.editor.selection())
+                    .map(iced::clipboard::write)
+                    .unwrap_or_else(Task::none);
+                copy.chain(Task::done(Message::AtomText(
+                    super::atom_text::Action::Editor(text_editor::Action::Edit(
+                        text_editor::Edit::Delete,
+                    )),
+                )))
+            }
+            Command::Paste => iced::clipboard::read().then(|text| match text {
+                Some(text) if !text.is_empty() => {
+                    Task::done(Message::AtomText(super::atom_text::Action::Editor(
+                        text_editor::Action::Edit(text_editor::Edit::Paste(text.into())),
+                    )))
+                }
+                _ => Task::none(),
+            }),
+            _ => return None,
+        };
+        return Some(task);
+    }
+
+    if app.tab.inline_text.is_some() {
+        let task = match command {
+            Command::SelectAll => {
+                Task::done(Message::CaptionAction(text_editor::Action::SelectAll))
+            }
+            Command::Delete => Task::done(Message::CaptionAction(text_editor::Action::Edit(
+                text_editor::Edit::Delete,
+            ))),
+            Command::Copy => app
+                .tab
+                .caption_editor
+                .selection()
+                .map(iced::clipboard::write)
+                .unwrap_or_else(Task::none),
+            Command::Cut => {
+                let copy = app
+                    .tab
+                    .caption_editor
+                    .selection()
+                    .map(iced::clipboard::write)
+                    .unwrap_or_else(Task::none);
+                copy.chain(Task::done(Message::CaptionAction(
+                    text_editor::Action::Edit(text_editor::Edit::Delete),
+                )))
+            }
+            Command::Paste => iced::clipboard::read().then(|text| match text {
+                Some(text) if !text.is_empty() => Task::done(Message::CaptionAction(
+                    text_editor::Action::Edit(text_editor::Edit::Paste(text.into())),
+                )),
+                _ => Task::none(),
+            }),
+            _ => return None,
+        };
+        return Some(task);
+    }
+
+    None
+}
+
 impl App {
     /// Route a macOS menu bar command through ReShiki's normal message loop
     /// so every modal gate, tab router, and undo step behaves identically to
@@ -953,6 +1086,30 @@ impl App {
         let Some(command) = command else {
             return Task::none();
         };
+        if matches!(
+            command,
+            Command::Cut | Command::Copy | Command::Paste | Command::Delete | Command::SelectAll
+        ) {
+            if let Some(task) = route_focused_editor_command(self, command) {
+                return task;
+            }
+            let Dispatch::Messages(messages) = resolve(self, command) else {
+                return Task::none();
+            };
+            let op = FocusedTextField::default();
+            return iced::advanced::widget::operate(op).then(move |focused| {
+                if focused {
+                    return Task::none();
+                }
+                let mut iter = messages.clone().into_iter();
+                let Some(first) = iter.next() else {
+                    return Task::none();
+                };
+                iter.fold(Task::done(first), |task, message| {
+                    task.chain(Task::done(message))
+                })
+            });
+        }
         match resolve(self, command) {
             Dispatch::Messages(messages) => {
                 let mut iter = messages.into_iter();

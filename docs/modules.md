@@ -150,6 +150,7 @@ explains how the crates and modules fit together.
 - `src/app/label_refresh.rs`: A single label calculation in flight, with exact snapshot identity checks.
 - `src/app/linked_properties.rs`: Property captions shown from the Properties panel pins and the right-click "Show properties" menu.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
+- `src/app/macos_menu.rs`: Native macOS menu bar specification, action dispatch, and event subscription.
 - `src/app/mlip.rs`: Machine Learning Potential (OrbMol / Orb-v3) management for Settings
 - `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
@@ -1415,6 +1416,7 @@ explains how the crates and modules fit together.
 - `native/macos/src/attach.rs`: The two macOS calls live attach needs that no safe wrapper offers.
 - `native/macos/src/clipboard.rs`: Explicit, bounded access to one pasteboard item.
 - `native/macos/src/lib.rs`: macOS document-open events, isolated from the safe editor and chemistry code.
+- `native/macos/src/menu.rs`: Native macOS top menu bar (`NSMenu`) wired into ReShiki's event stream.
 - `native/macos/src/mp4.rs`: H.264 export through the system AVFoundation encoder.
 - `native/macos/src/printing.rs`: Snapshot printing through AppKit/PDFKit, on the worker's main thread.
 - `native/macos/src/save_panel.rs`: The AppKit Save panel for drawings and fixed-format exports.

@@ -190,4 +190,24 @@ fn menu_actions_update_app_state_through_standard_messages() {
             .units()
             > 0
     );
+
+    // Align Center aligns horizontal (x) centers; Align Middle aligns vertical (y) midpoints.
+    assert!(matches!(
+        resolve(&app, Command::AlignCenter),
+        Dispatch::Messages(ref msgs) if matches!(msgs.as_slice(), [Message::Arrange(Arrange::AlignHorizontal)])
+    ));
+    assert!(matches!(
+        resolve(&app, Command::AlignMiddle),
+        Dispatch::Messages(ref msgs) if matches!(msgs.as_slice(), [Message::Arrange(Arrange::AlignVertical)])
+    ));
+
+    // Bring to Front / Send to Back route through ObjectToolbar::Layer so both graphics and bonds reorder.
+    assert!(matches!(
+        resolve(&app, Command::BringToFront),
+        Dispatch::Messages(ref msgs) if matches!(msgs.as_slice(), [Message::ObjectToolbar(crate::app::object_toolbar::Action::Layer(true))])
+    ));
+    assert!(matches!(
+        resolve(&app, Command::SendToBack),
+        Dispatch::Messages(ref msgs) if matches!(msgs.as_slice(), [Message::ObjectToolbar(crate::app::object_toolbar::Action::Layer(false))])
+    ));
 }
