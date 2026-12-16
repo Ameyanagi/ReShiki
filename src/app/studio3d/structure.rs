@@ -19,15 +19,6 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 /// Built structures must fit in a calculation frame.
 pub(super) const MAX_STUDIO_ATOMS: usize = reshiki::qcdata::MAX_FRAME_ATOMS;
 
-/// Elements shown in the Periodic Table picker popover.
-pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [
-    &["H", "Li", "Be", "B", "C", "N", "O", "F"],
-    &["Na", "Mg", "Al", "Si", "P", "S", "Cl", "K"],
-    &["Ca", "Ti", "Cr", "Mn", "Fe", "Co", "Ni", "Cu"],
-    &["Zn", "Br", "Ru", "Rh", "Pd", "Ag", "I", "Cs"],
-    &["Ir", "Pt", "Au", "Pb"],
-];
-
 // Flat drawings use small alternating depth offsets to seed optimization.
 // Never interpret those offsets as a copied stereocentre's configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

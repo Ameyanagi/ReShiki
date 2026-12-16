@@ -544,7 +544,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetTool(..)
                 | Action::SetActiveElement(..)
                 | Action::SetElementGeometry(..)
-                | Action::TogglePeriodicPicker
+                | Action::SetPeriodicPicker(..)
                 | Action::PickPeriodicElement(..)
                 | Action::SetBuildPalette(..)
                 | Action::SelectFragmentCategory(..)

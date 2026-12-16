@@ -363,7 +363,7 @@ fn stale_and_invalid_drafts_cannot_apply_and_tables_cover_every_element() {
     let _ = app.theme_generator_action(Action::Apply);
     assert!(app.error);
     assert_eq!(app.tab.doc, before);
-    let symbols: std::collections::HashSet<_> = ROWS
+    let symbols: std::collections::HashSet<_> = PERIODIC_TABLE
         .iter()
         .flat_map(|row| row.split_whitespace())
         .filter(|s| *s != ".")

@@ -48,6 +48,10 @@ static NEXT_STUDIO_IMAGE_OWNER: AtomicU64 = AtomicU64::new(0x5354_3344_0000_0001
 
 pub(super) const INSPECTOR_SCROLL_ID: &str = "studio3d-inspector-scroll";
 
+fn periodic_element_id(symbol: &str) -> String {
+    format!("studio3d-element-{symbol}")
+}
+
 fn plural(n: usize, singular: &str, plural: &str) -> String {
     if n == 1 {
         format!("{n} {singular}")
@@ -141,7 +145,7 @@ pub enum Action {
     SetTool(Tool),
     SetActiveElement(String),
     SetElementGeometry(ElementGeometry),
-    TogglePeriodicPicker,
+    SetPeriodicPicker(Option<&'static str>),
     PickPeriodicElement(String),
     SetBuildPalette(BuildPalette),
     SelectFragmentCategory(FragmentCategory),
@@ -551,7 +555,7 @@ pub(super) struct Studio {
     fragment_attach_site: Option<usize>,
     fragment_category: FragmentCategory,
     build_palette: BuildPalette,
-    periodic_picker_open: bool,
+    periodic_picker_opener: Option<&'static str>,
     selection: Vec<usize>,
     hover: Option<usize>,
     bond_anchor: Option<usize>,
@@ -843,7 +847,7 @@ impl Studio {
             fragment_attach_site: None,
             fragment_category: FragmentCategory::Groups,
             build_palette: BuildPalette::Element,
-            periodic_picker_open: false,
+            periodic_picker_opener: None,
             selection: Vec::new(),
             hover: None,
             bond_anchor: None,
@@ -1398,13 +1402,14 @@ impl App {
                         self.end_studio_gesture();
                         return Some(Task::none());
                     }
+                    if studio.periodic_picker_opener.is_some() {
+                        return Some(self.studio3d_action(Action::SetPeriodicPicker(None)));
+                    }
                     let had_overlay_or_sel = studio.context_menu.is_some()
-                        || studio.periodic_picker_open
                         || studio.bond_anchor.is_some()
                         || !studio.selection.is_empty();
                     studio.selection.clear();
                     studio.bond_anchor = None;
-                    studio.periodic_picker_open = false;
                     studio.context_menu = None;
                     if had_overlay_or_sel {
                         studio.status = "Selection cleared".into();
@@ -2058,14 +2063,31 @@ impl App {
                     }
                     _ => None,
                 };
+                let opener = studio.periodic_picker_opener;
                 handle_studio_local_action(studio, other);
+                let focus = match (opener, studio.periodic_picker_opener) {
+                    (None, Some(_)) => {
+                        let symbol = studio.active_element.trim();
+                        let symbol = if structure::lookup_atomic_number(symbol).is_some() {
+                            symbol
+                        } else {
+                            "H"
+                        };
+                        Some(periodic_element_id(symbol))
+                    }
+                    (Some(id), None) => Some(id.to_owned()),
+                    _ => None,
+                };
                 let changed = studio.state_id != before;
                 let relax = studio.relax_after_edit && (released || changed);
                 self.finish_studio_change(changed);
                 if relax && let Some(constraint) = constraint {
                     return self.run_studio3d_clean(Some(constraint), true);
                 }
-                Task::none()
+                focus.map_or_else(Task::none, |id| {
+                    iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(id))
+                        .discard()
+                })
             }
         }
     }
@@ -2290,9 +2312,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.active_geometry = geom;
             studio.activate_palette(BuildPalette::Element);
         }
-        Action::TogglePeriodicPicker => studio.periodic_picker_open = !studio.periodic_picker_open,
+        Action::SetPeriodicPicker(opener) => studio.periodic_picker_opener = opener,
         Action::PickPeriodicElement(el) => {
-            studio.periodic_picker_open = false;
+            studio.periodic_picker_opener = None;
             studio.activate_element(el);
         }
         Action::SetBuildPalette(palette) => studio.activate_palette(palette),
@@ -2715,7 +2737,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.sterimol_axis = None;
             studio.buried_center_atom = None;
             studio.bond_anchor = None;
-            studio.periodic_picker_open = false;
+            studio.periodic_picker_opener = None;
         }
         Action::SelectAllAtoms => {
             studio.selection = (0..studio.structure.atoms.len()).collect();

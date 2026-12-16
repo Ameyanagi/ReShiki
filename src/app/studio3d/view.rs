@@ -13,7 +13,7 @@ mod hud_tests;
 mod input;
 
 use super::icons::{StudioGlyph, StudioIcon};
-use super::structure::{PERIODIC_PICKER_ROWS, Preset, SmartSelectKind};
+use super::structure::{Preset, SmartSelectKind};
 use super::viewport::{RenderStyle, Tool, Viewport};
 use super::{Action, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
 use crate::app::mlip::State as MlipState;
@@ -75,7 +75,11 @@ pub(super) fn view<'a>(
     saved_templates: &'a [reshiki::qc_input::Template],
 ) -> Element<'a, Action> {
     let ctx_bar = context_bar(studio, linked);
-    let left_rail = tool_rail(studio);
+    let left_rail = container(responsive(move |size| {
+        tool_rail(studio, size.height < 640.)
+    }))
+    .width(68)
+    .height(Length::Fill);
     let preview = group_preview(studio, inspector_width, clipboard);
     let center = viewport_area(studio, preview, canvas_theme, color_theme);
     let status = status_bar(studio, canvas_theme, color_theme);
@@ -209,8 +213,10 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
 
 /// Left tool rail matching ReShiki's authentic 2D rail:
 /// monochrome vector glyphs + calm 3-column borderless ATOMS grid.
-fn tool_rail(studio: &Studio) -> Element<'_, Action> {
-    let mut rail = column![].spacing(4).align_x(Alignment::Center);
+fn tool_rail(studio: &Studio, compact: bool) -> Element<'_, Action> {
+    let mut rail = column![]
+        .spacing(if compact { 2 } else { 4 })
+        .align_x(Alignment::Center);
     for tool in Tool::ALL {
         let active = studio.tool == tool;
         let glyph = canvas(StudioGlyph {
@@ -221,8 +227,7 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         .height(20);
         let btn = button(glyph)
             .width(38)
-            .height(34)
-            .padding([7, 9])
+            .padding([if compact { 3 } else { 7 }, 9])
             .style(control(active))
             .on_press(Action::SetTool(tool));
         rail = rail.push(studio_hint(
@@ -269,11 +274,15 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
     }
 
     // Centered Periodic Table button inside the 68px rail.
-    let pt_btn = button(
+    let table_id = "studio3d-periodic-table";
+    let expanded = studio.periodic_picker_opener.is_some();
+    let pt_btn = accessible_button(
+        table_id,
+        "Periodic table",
         column![
             canvas(StudioGlyph {
                 icon: StudioIcon::PeriodicTable,
-                active: studio.periodic_picker_open,
+                active: expanded,
             })
             .width(16)
             .height(16),
@@ -283,16 +292,17 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         .width(Length::Fill)
         .align_x(Alignment::Center),
     )
+    .expanded(expanded)
     .width(56)
     .height(38)
     .padding([4, 2])
-    .style(control(studio.periodic_picker_open))
-    .on_press(Action::TogglePeriodicPicker);
-    rail = rail.push(studio_hint(
+    .style(control(expanded))
+    .on_press(Action::SetPeriodicPicker((!expanded).then_some(table_id)));
+    let table = studio_hint(
         pt_btn,
-        "Periodic table element picker (Cs, Pb, I, Pt, Ti, Fe…)",
+        "Periodic table · All 118 elements",
         tooltip::Position::Right,
-    ));
+    );
 
     let help_btn = button(
         column![
@@ -317,6 +327,7 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
         scrollable(rail.width(Length::Fill))
             .style(slim_scrollbar)
             .height(Length::Fill),
+        table,
         help_btn,
     ]
     .spacing(6)
@@ -325,7 +336,7 @@ fn tool_rail(studio: &Studio) -> Element<'_, Action> {
     .height(Length::Fill);
 
     container(rail_col)
-        .width(68)
+        .width(Length::Fill)
         .height(Length::Fill)
         .padding([10, 4])
         .style(panel)
@@ -489,7 +500,22 @@ fn viewport_area(
         .width(Length::Fill)
         .height(Length::Fill);
 
-    if let Some(menu) = studio.context_menu {
+    if studio.periodic_picker_opener.is_some() {
+        // A click in a gap or outside the picker must never place an atom.
+        layers = layers
+            .push(
+                mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                    .on_press(Action::SetPeriodicPicker(None)),
+            )
+            .push(
+                container(iced::widget::opaque(periodic_table_popover(
+                    studio,
+                    color_theme,
+                )))
+                .padding(12)
+                .center(Length::Fill),
+            );
+    } else if let Some(menu) = studio.context_menu {
         layers = layers.push(context_menu_overlay(studio, menu));
     }
 
@@ -875,21 +901,16 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
     .padding([4, 6])
     .style(hud_card);
 
-    let mut overlay_col = column![top]
-        .spacing(8)
-        .padding(12)
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    if studio.periodic_picker_open {
-        overlay_col = overlay_col.push(periodic_table_popover(studio));
-    }
-
-    overlay_col = overlay_col
-        .push(Space::new().height(Length::Fill))
-        .push(row![Space::new().width(Length::Fill), cam_bar].align_y(Alignment::End));
-
-    overlay_col.into()
+    column![
+        top,
+        Space::new().height(Length::Fill),
+        row![Space::new().width(Length::Fill), cam_bar].align_y(Alignment::End),
+    ]
+    .spacing(8)
+    .padding(12)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Element<'_, Action> {
@@ -1060,40 +1081,97 @@ fn context_menu_item(
         .into()
 }
 
-fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
+fn element_name(symbol: &str) -> &str {
+    // The naming library reads an XML dictionary. Resolve each element at most once.
+    static NAMES: [std::sync::OnceLock<String>; reshiki::chemistry::ELEMENTS.len()] =
+        [const { std::sync::OnceLock::new() }; reshiki::chemistry::ELEMENTS.len()];
+    let Some(slot) = super::structure::lookup_atomic_number(symbol)
+        .and_then(|number| NAMES.get(usize::from(number)))
+    else {
+        return symbol;
+    };
+    slot.get_or_init(|| reshiki::naming::element_name(symbol).unwrap_or_else(|| symbol.to_owned()))
+}
+
+fn periodic_table_popover(studio: &Studio, colors: ColorTheme) -> Element<'_, Action> {
     let mut grid = column![
         row![
-            text("Select Element").size(12).font(semibold()),
+            text("Periodic table").size(14).font(semibold()),
+            text("118 elements").size(11).style(muted_text),
             Space::new().width(Length::Fill),
-            button(text("×").size(14))
-                .padding([1, 6])
-                .style(control(false))
-                .on_press(Action::TogglePeriodicPicker),
+            accessible_button(
+                "studio3d-close-table",
+                "Close periodic table",
+                text("×").size(16)
+            )
+            .padding([1, 6])
+            .style(control(false))
+            .on_press(Action::SetPeriodicPicker(None)),
         ]
+        .spacing(8)
         .align_y(Alignment::Center),
     ]
-    .spacing(5);
+    .spacing(2);
 
-    for row_syms in PERIODIC_PICKER_ROWS {
-        let mut r = row![].spacing(3);
-        for &sym in row_syms {
-            let active = studio.active_element == sym;
-            r = r.push(
-                button(text(sym).size(11).center())
-                    .width(30)
-                    .height(26)
-                    .padding([3, 0])
-                    .style(control(active))
-                    .on_press(Action::PickPeriodicElement(sym.to_owned())),
-            );
+    for (i, symbols) in crate::app::palettes::PERIODIC_TABLE.iter().enumerate() {
+        if i == 7 {
+            grid = grid.push(Space::new().height(6));
         }
-        grid = grid.push(r);
+        let mut line = row![].spacing(2);
+        for symbol in symbols.split_whitespace() {
+            let Some(number) = super::structure::lookup_atomic_number(symbol) else {
+                line = line.push(Space::new().width(Length::Fill));
+                continue;
+            };
+            let selected = studio.active_element == symbol;
+            let label = column![
+                text(number.to_string()).size(9),
+                text(symbol).size(13).font(semibold()),
+            ]
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
+            let name = element_name(symbol);
+            let swatch = crate::app::workspace::element_swatch_control(selected, move |mode| {
+                colors.element_swatch(symbol, mode)
+            });
+            let tile = accessible_button(
+                super::periodic_element_id(symbol),
+                format!("{name}, {symbol}, atomic number {number}"),
+                label,
+            )
+            .checked(selected)
+            .width(Length::Fill)
+            .height(31)
+            .padding([1, 0])
+            .style(move |theme, status| {
+                let mut style = swatch(theme, status);
+                if style.background.is_none() {
+                    style.background = Some(crate::appearance::panel_colors(theme).raised.into());
+                }
+                style
+            })
+            .on_press(Action::PickPeriodicElement(symbol.to_owned()));
+            line = line.push(studio_hint(
+                tile,
+                format!("{name} · {number}"),
+                if i == 0 {
+                    tooltip::Position::Bottom
+                } else {
+                    tooltip::Position::Top
+                },
+            ));
+        }
+        grid = grid.push(line);
     }
 
     container(grid)
-        .width(292)
+        .width(Length::Fill)
+        .max_width(650)
         .padding(10)
-        .style(hud_card)
+        .style(|theme| container::Style {
+            background: Some(crate::appearance::panel_colors(theme).card.into()),
+            ..hud_card(theme)
+        })
         .into()
 }
 

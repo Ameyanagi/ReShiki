@@ -137,6 +137,8 @@ pub(super) fn build_page<'a>(
     let mut build_card = column![palette_track].spacing(7);
     match studio.build_palette {
         BuildPalette::Element => {
+            let table_id = "studio3d-build-table";
+            let expanded = studio.periodic_picker_opener.is_some();
             let geom_options = ElementGeometry::options_for(&studio.active_element);
             const QUICK_METALS: [&str; 10] =
                 ["Fe", "Co", "Ni", "Cu", "Ru", "Rh", "Pd", "Ir", "Pt", "Au"];
@@ -153,19 +155,18 @@ pub(super) fn build_page<'a>(
                 }
                 metal_rows = metal_rows.push(r);
             }
-            let free_preview = studio
-                .active_geometry
-                .fragment_preview(&studio.active_element, false);
-            let attach_preview = studio
-                .active_geometry
-                .fragment_preview(&studio.active_element, true);
+            let element = &studio.active_element;
+            let formula = if studio.active_geometry == ElementGeometry::Bare {
+                format!("{element} · {}", super::element_name(element))
+            } else {
+                let free = studio.active_geometry.fragment_preview(element, false);
+                let attached = studio.active_geometry.fragment_preview(element, true);
+                format!("{element} · {free} / {attached}")
+            };
             build_card = build_card
                 .push(
                     row![
-                        text(format!(
-                            "{} · {free_preview} / {attach_preview}",
-                            studio.active_element
-                        ))
+                        text(formula)
                         .size(12.5)
                         .font(semibold()),
                         Space::new().width(Length::Fill),
@@ -188,12 +189,17 @@ pub(super) fn build_page<'a>(
                 ))
                 .push(
                     row![
-                        text("Metals & coordination").size(10.5).style(muted_text),
+                        text("Common metals").size(10.5).style(muted_text),
                         Space::new().width(Length::Fill),
-                        button(text("Periodic table…").size(10.5))
+                        reshiki::accessibility::button(
+                            table_id,
+                            "Periodic table, all 118 elements",
+                            text("Periodic table…").size(10.5),
+                        )
+                            .expanded(expanded)
                             .padding([2, 6])
-                            .style(control(studio.periodic_picker_open))
-                            .on_press(Action::TogglePeriodicPicker),
+                            .style(control(expanded))
+                            .on_press(Action::SetPeriodicPicker((!expanded).then_some(table_id))),
                     ]
                     .align_y(Alignment::Center),
                 )
