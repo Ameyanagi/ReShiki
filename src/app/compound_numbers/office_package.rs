@@ -1,9 +1,9 @@
-//! Edit only declared ReShiki objects and verified, independently placed
-//! pictures. Leave XML, relationships and all other ZIP entries untouched.
-use super::{office_objects, office_picture, office_storage};
+//! Edit only verified ReShiki drawings. Word add-in controls also need new
+//! immutable records and links. Raw-copy every unrelated package entry.
+use super::{office_objects, office_picture, office_record, office_storage, office_word};
 use reshiki::document::{Document, View};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Cursor, Read, Write};
 use zip::{ZipArchive, ZipWriter};
 
@@ -35,6 +35,10 @@ struct Target {
 enum Candidate {
     Ole(Target),
     Protected(String),
+    Word {
+        image: String,
+        record: Box<office_record::Record>,
+    },
     Picture {
         image: String,
         mime: &'static str,
@@ -92,9 +96,54 @@ fn targets(xml: &office_objects::Xml, parts: &HashSet<String>) -> Result<Vec<Can
     let mut result: Vec<Candidate> = Vec::new();
     let mut positions = HashMap::new();
     let mut owners = HashMap::new();
-    for placement in office_objects::placements(xml, parts)? {
+    let (placements, record_paths) = office_objects::placements(xml, parts)?;
+    let mut records = HashMap::new();
+    if placements
+        .iter()
+        .any(|p| matches!(p, office_objects::Placement::Word { .. }))
+    {
+        // Past revisions can have incomplete owner information. They are
+        // immutable and never participate in numbering or document matching.
+        for path in record_paths {
+            let part = office_objects::parse(xml, &path)?;
+            let root = part.root_element();
+            if root.tag_name().namespace() != Some(office_record::NS) {
+                continue;
+            }
+            let id = root
+                .attribute("record-id")
+                .filter(|id| office_record::valid_id(id))
+                .ok_or("Invalid Word add-in record ID")?;
+            if records.insert(id.to_owned(), path).is_some() {
+                return Err("Duplicate Word add-in record ID".into());
+            }
+            if records.len() > 256 {
+                return Err("Word add-in history exceeds the 256-record limit".into());
+            }
+        }
+    }
+    for placement in placements {
         let object = match placement {
             office_objects::Placement::Ole(object) => object,
+            office_objects::Placement::Word {
+                image,
+                record_id,
+                control_id,
+            } => {
+                let path = records
+                    .get(&record_id)
+                    .ok_or("Missing active Word add-in drawing")?;
+                let part = office_objects::parse(xml, path)?;
+                let record = office_record::decode(part.root_element())?;
+                if record.control_id != control_id || mime(&image) != Some(office_picture::PNG) {
+                    return Err("The Word control no longer matches its ReShiki drawing".into());
+                }
+                result.push(Candidate::Word {
+                    image,
+                    record: Box::new(record),
+                });
+                continue;
+            }
             office_objects::Placement::Protected(path) => {
                 if matches!(mime(&path), Some(office_picture::PNG | office_picture::SVG)) {
                     result.push(Candidate::Protected(path));
@@ -168,11 +217,18 @@ fn targets(xml: &office_objects::Xml, parts: &HashSet<String>) -> Result<Vec<Can
 
 // Normalize only the in-memory copy used for relationship lookups. Keep
 // the original XML (including its declaration and byte order) in the ZIP.
+fn utf16_little_endian(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        [0xff, 0xfe, ..] | [b'<', 0, ..] => Some(true),
+        [0xfe, 0xff, ..] | [0, b'<', ..] => Some(false),
+        _ => None,
+    }
+}
+
 fn decode_xml(bytes: Vec<u8>, name: &str) -> Result<String, String> {
     let invalid = || format!("Invalid or unsupported XML encoding in {name}");
-    let (text, encoding) = match bytes.as_slice() {
-        [0xff, 0xfe, ..] | [0xfe, 0xff, ..] | [b'<', 0, ..] | [0, b'<', ..] => {
-            let little = matches!(bytes.as_slice(), [0xff | b'<', ..]);
+    let (text, encoding) = match utf16_little_endian(&bytes) {
+        Some(little) => {
             let (pairs, rest) = bytes.as_chunks::<2>();
             if !rest.is_empty() {
                 return Err(invalid());
@@ -189,7 +245,7 @@ fn decode_xml(bytes: Vec<u8>, name: &str) -> Result<String, String> {
                 .map_err(|_| invalid())?;
             (text, if little { "UTF-16LE" } else { "UTF-16BE" })
         }
-        _ => (String::from_utf8(bytes).map_err(|_| invalid())?, "UTF-8"),
+        None => (String::from_utf8(bytes).map_err(|_| invalid())?, "UTF-8"),
     };
     // roxmltree accepts an encoding attribute but expects UTF-8 input.
     if let Some(prolog) = text.trim_start_matches('\u{feff}').strip_prefix("<?xml")
@@ -217,7 +273,21 @@ fn decode_xml(bytes: Vec<u8>, name: &str) -> Result<String, String> {
     Ok(text)
 }
 
-fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Candidate>), String> {
+#[derive(Debug)]
+struct WordParts {
+    xml: office_objects::Xml,
+    names: HashSet<String>,
+    utf16: HashMap<String, bool>,
+}
+
+#[derive(Debug)]
+struct Scan<'a> {
+    archive: Archive<'a>,
+    objects: Vec<Candidate>,
+    word: Option<WordParts>,
+}
+
+fn inspect(bytes: &[u8]) -> Result<Scan<'_>, String> {
     if bytes.len() > MAX_PACKAGE || !bytes.starts_with(b"PK\x03\x04") {
         return Err("Choose an unencrypted DOCX, PPTX or XLSX no larger than 128 MB".into());
     }
@@ -227,6 +297,7 @@ fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Candidate>), String> {
     }
     archive.validate_header_consistency().map_err(zip_error)?;
     let mut xml = office_objects::Xml::new();
+    let mut utf16 = HashMap::new();
     let mut names = HashSet::new();
     let (mut expanded, mut xml_size) = (0, 0);
     for i in 0..archive.len() {
@@ -271,6 +342,9 @@ fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Candidate>), String> {
             return Err(format!("Invalid Office part size at {name}"));
         }
         if is_xml {
+            if let Some(little) = utf16_little_endian(&buffer) {
+                utf16.insert(name.clone(), little);
+            }
             let text = decode_xml(buffer, &name)?;
             xml_size += size.max(text.len() as u64);
             if xml_size > MAX_PART {
@@ -283,14 +357,23 @@ fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Candidate>), String> {
         }
     }
     let objects = targets(&xml, &names)?;
-    Ok((archive, objects))
+    let word = objects
+        .iter()
+        .any(|p| matches!(p, Candidate::Word { .. }))
+        .then_some(WordParts { xml, names, utf16 });
+    Ok(Scan {
+        archive,
+        objects,
+        word,
+    })
 }
 
 fn rewrite(
     mut archive: Archive<'_>,
     mut edits: HashMap<String, Vec<u8>>,
+    added: BTreeMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    if edits.is_empty() {
+    if edits.is_empty() && added.is_empty() {
         return Ok(archive.into_inner().into_inner().to_vec());
     }
     let mut out = ZipWriter::new(Cursor::new(Vec::new()));
@@ -317,14 +400,34 @@ fn rewrite(
     if !edits.is_empty() {
         return Err("A required Office part is missing".into());
     }
+    let changed_controls = !added.is_empty();
+    for (name, bytes) in added {
+        expanded += bytes.len() as u64;
+        if expanded > MAX_EXPANDED {
+            return Err("Updated Office document exceeds the expanded size limit".into());
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .map_err(zip_error)?;
+        out.write_all(&bytes).map_err(zip_error)?;
+    }
     let bytes = out.finish().map_err(zip_error)?.into_inner();
     if bytes.len() > MAX_PACKAGE {
         return Err("Updated Office document exceeds 128 MB".into());
+    }
+    // A Word control edit grows the package. Recheck the record, part and XML
+    // budgets and resolve active relationships before publishing the copy.
+    if changed_controls {
+        inspect(&bytes)?;
     }
     Ok(bytes)
 }
 
 enum Source {
+    Word {
+        image: String,
+        record: Box<office_record::Record>,
+        picture: office_picture::Picture,
+    },
     Ole {
         target: Target,
         frame_pt: [f32; 2],
@@ -344,6 +447,7 @@ struct Original {
 
 pub(super) struct Package<'a> {
     archive: Archive<'a>,
+    word: Option<WordParts>,
     originals: Vec<Original>,
     documents: Vec<Document>,
     pub(super) unverified_pictures: usize,
@@ -371,7 +475,11 @@ fn check_shared(path: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
-    let (mut archive, targets) = scan(bytes)?;
+    let Scan {
+        mut archive,
+        objects: targets,
+        word,
+    } = inspect(bytes)?;
     let mut documents = Vec::with_capacity(targets.len());
     let mut originals = Vec::with_capacity(targets.len());
     let mut unverified_pictures = 0;
@@ -388,6 +496,24 @@ pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
                     document,
                     View::read(&native),
                     Source::Ole { target, frame_pt },
+                )
+            }
+            Candidate::Word { image, record } => {
+                if storage(&mut archive, &image)? != record.png {
+                    return Err(
+                        "The picture in Word differs from its ReShiki add-in preview".into(),
+                    );
+                }
+                let document = Document::from_json(&record.native)?;
+                let picture = office_picture::record_picture(&document, &record.png)?;
+                (
+                    document,
+                    View::read(&record.native),
+                    Source::Word {
+                        image,
+                        record,
+                        picture,
+                    },
                 )
             }
             Candidate::Protected(path) => {
@@ -461,6 +587,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
     }
     Ok(Package {
         archive,
+        word,
         originals,
         documents,
         unverified_pictures,
@@ -483,6 +610,7 @@ impl Package<'_> {
         settings: &crate::appearance::Settings,
     ) -> Result<Vec<u8>, String> {
         let mut edits = HashMap::new();
+        let mut updates = Vec::new();
         let mut total = 0;
         let mut replace = |path: String, bytes: &[u8]| -> Result<(), String> {
             total += bytes.len() as u64;
@@ -499,6 +627,39 @@ impl Package<'_> {
                 continue;
             }
             match original.source {
+                Source::Word {
+                    image,
+                    record,
+                    picture,
+                } => {
+                    let png = picture.write_record_png(&doc)?;
+                    replace(image, &png)?;
+                    // A deterministic UUIDv8 for this revision. Include the prior
+                    // immutable record so returning to an old label creates a new ID.
+                    let mut key = Sha256::new()
+                        .chain_update(b"ReShiki Word numbering v1")
+                        .chain_update(record.id.as_bytes())
+                        .chain_update(digest)
+                        .finalize();
+                    let bytes: &mut [u8; 32] = key.as_mut();
+                    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+                    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                    let id = format!("{key:x}");
+                    let new_id = format!(
+                        "{}-{}-{}-{}-{}",
+                        &id[..8],
+                        &id[8..12],
+                        &id[12..16],
+                        &id[16..20],
+                        &id[20..32]
+                    );
+                    let xml = record.encode_next(&new_id, &native, &png)?;
+                    updates.push(office_word::Update {
+                        old_id: record.id,
+                        new_id,
+                        xml,
+                    });
+                }
                 Source::Picture {
                     image,
                     fallback,
@@ -536,7 +697,28 @@ impl Package<'_> {
                 }
             }
         }
-        rewrite(self.archive, edits)
+        let mut added = BTreeMap::new();
+        if !updates.is_empty() {
+            let word = self.word.ok_or("Missing Word document parts")?;
+            office_word::append(&word.xml, &word.names, updates, &mut edits, &mut added)?;
+            for (name, little) in word.utf16 {
+                if let Some(bytes) = edits.get_mut(&name) {
+                    // The leading BOM, if present, was retained by decode_xml.
+                    *bytes = std::str::from_utf8(bytes)
+                        .map_err(zip_error)?
+                        .encode_utf16()
+                        .flat_map(|c| {
+                            if little {
+                                c.to_le_bytes()
+                            } else {
+                                c.to_be_bytes()
+                            }
+                        })
+                        .collect();
+                }
+            }
+        }
+        rewrite(self.archive, edits, added)
     }
 }
 
@@ -545,6 +727,15 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use zip::write::SimpleFileOptions;
+
+    fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Candidate>), String> {
+        inspect(bytes).map(|s| (s.archive, s.objects))
+    }
+
+    fn rewrite(archive: Archive<'_>, edits: HashMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+        super::rewrite(archive, edits, BTreeMap::new())
+    }
+
     const A: &str = "word/embeddings/a.bin";
     const B: &str = "word/embeddings/b.bin";
     const PIC: &str = "word/media/first.wmf";
@@ -738,6 +929,192 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/office-numbering/two-figures.docx"
     ));
+
+    const CONTROLS: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/office-numbering/word-addin.docx"
+    ));
+
+    #[test]
+    fn word_addin_edits_only_active_drawings_and_preserves_history_and_frames() {
+        let settings = crate::appearance::Settings::default();
+        let mut package = read(CONTROLS).unwrap();
+        assert!(!package.has_objects());
+        assert_eq!(package.documents.len(), 2);
+        assert_eq!(package.unverified_pictures, 0);
+        let mut series = reshiki::compound_numbers::CompoundSeries::new(1).unwrap();
+        for (doc, old) in package.documents_mut().iter_mut().zip(["2", "1"]) {
+            assert_eq!(doc.compound_numbers[0].text, old);
+            assert_eq!(
+                series
+                    .apply(doc, Default::default(), Default::default())
+                    .unwrap()
+                    .updated,
+                1
+            );
+        }
+        let output = package.write(&settings).unwrap();
+        let mut before = read(CONTROLS).unwrap();
+        let mut after = read(&output).unwrap();
+        assert_eq!(after.originals.len(), 2);
+        assert_eq!(before.archive.len() + 6, after.archive.len());
+        let mut expected = decode_xml(storage(&mut before.archive, DOC).unwrap(), DOC).unwrap();
+        for (i, (old, new)) in before.originals.iter().zip(&after.originals).enumerate() {
+            let (
+                Source::Word {
+                    record: a,
+                    image: old_path,
+                    ..
+                },
+                Source::Word {
+                    record: b, image, ..
+                },
+            ) = (&old.source, &new.source)
+            else {
+                panic!("Expected Word add-in controls")
+            };
+            assert_eq!(old_path, image);
+            assert_ne!(a.id, b.id);
+            assert_eq!(a.object_id, b.object_id);
+            assert_eq!(a.control_id, b.control_id);
+            assert_ne!(a.png, b.png);
+            assert_eq!(&a.png[16..24], &b.png[16..24]);
+            assert_eq!(storage(&mut after.archive, image).unwrap(), b.png);
+            assert_eq!(
+                after.documents[i].compound_numbers[0].text,
+                (i + 1).to_string()
+            );
+            expected = expected.replace(&a.id, &b.id);
+        }
+        assert_eq!(
+            storage(&mut after.archive, DOC).unwrap(),
+            expected.as_bytes()
+        );
+        for i in 0..before.archive.len() {
+            let name = before
+                .archive
+                .name_for_index(i)
+                .unwrap()
+                .unwrap()
+                .into_owned();
+            if !matches!(
+                name.as_str(),
+                TYPES | RELS | DOC | "word/media/image1.png" | "word/media/image2.png"
+            ) {
+                assert_eq!(
+                    compressed(&mut before.archive, &name),
+                    compressed(&mut after.archive, &name),
+                    "{name}"
+                );
+            }
+        }
+        let mut same = reshiki::compound_numbers::CompoundSeries::new(1).unwrap();
+        for doc in after.documents_mut() {
+            assert_eq!(
+                same.apply(doc, Default::default(), Default::default())
+                    .unwrap()
+                    .updated,
+                0
+            );
+        }
+        assert_eq!(after.write(&settings).unwrap(), output);
+    }
+
+    #[test]
+    fn word_addin_rejects_moved_owner_stale_picture_and_wrong_revision() {
+        let (mut archive, _) = scan(CONTROLS).unwrap();
+        let body = decode_xml(storage(&mut archive, DOC).unwrap(), DOC).unwrap();
+        let active = read(CONTROLS).unwrap();
+        let Source::Word { record, .. } = &active.originals[0].source else {
+            panic!()
+        };
+        let record_path = active
+            .word
+            .as_ref()
+            .unwrap()
+            .xml
+            .iter()
+            .find(|(name, text)| name.starts_with("customXml/") && text.contains(&record.id))
+            .unwrap();
+        let wrong_revision = record_path.1.replace("revision=\"", "revision=\"0");
+        let other = storage(&mut archive, "word/media/image2.png").unwrap();
+        for (name, bytes, reason) in [
+            (
+                DOC,
+                body.replace("107780401", "107780499").into_bytes(),
+                "control no longer matches",
+            ),
+            ("word/media/image1.png", other, "differs from"),
+            (
+                record_path.0.as_str(),
+                wrong_revision.into_bytes(),
+                "ReShiki",
+            ),
+        ] {
+            let input =
+                rewrite(archive.clone(), HashMap::from([(name.to_owned(), bytes)])).unwrap();
+            let error = read(&input)
+                .err()
+                .expect("An uncertain drawing must not claim a number");
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn word_addin_edits_preserve_utf16_and_inactive_unowned_records() {
+        let (mut archive, _) = scan(CONTROLS).unwrap();
+        let mut changes = HashMap::new();
+        for (name, little) in [(DOC, true), (RELS, false), (TYPES, false)] {
+            let xml = decode_xml(storage(&mut archive, name).unwrap(), name).unwrap();
+            let text = format!("\u{feff}{}", xml.replace("UTF-8", "UTF-16"));
+            let bytes = text
+                .encode_utf16()
+                .flat_map(|code| {
+                    if little {
+                        code.to_le_bytes()
+                    } else {
+                        code.to_be_bytes()
+                    }
+                })
+                .collect();
+            changes.insert(name.to_owned(), bytes);
+        }
+        let history = "customXml/item1.xml";
+        let mut inactive = decode_xml(storage(&mut archive, history).unwrap(), history).unwrap();
+        let range = roxmltree::Document::parse(&inactive)
+            .unwrap()
+            .root_element()
+            .attribute_node("owner")
+            .unwrap()
+            .range_value();
+        inactive.replace_range(range, "");
+        changes.insert(history.into(), inactive.as_bytes().to_vec());
+        let input = rewrite(archive, changes).unwrap();
+        let mut package = read(&input).unwrap();
+        let mut series = reshiki::compound_numbers::CompoundSeries::new(11).unwrap();
+        series
+            .apply(
+                &mut package.documents[0],
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap();
+        let output = package
+            .write(&crate::appearance::Settings::default())
+            .unwrap();
+        let mut updated = read(&output).unwrap();
+        assert_eq!(updated.documents[0].compound_numbers[0].text, "11");
+        assert_eq!(updated.documents[1].compound_numbers[0].text, "1");
+        assert_eq!(
+            storage(&mut updated.archive, history).unwrap(),
+            inactive.as_bytes()
+        );
+        for (name, little) in [(DOC, true), (RELS, false), (TYPES, false)] {
+            let part = storage(&mut updated.archive, name).unwrap();
+            assert_eq!(utf16_little_endian(&part), Some(little));
+            assert!(decode_xml(part, name).unwrap().starts_with('\u{feff}'));
+        }
+    }
 
     fn ole(original: &Original) -> (&Target, [f32; 2]) {
         let Source::Ole { target, frame_pt } = &original.source else {

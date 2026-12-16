@@ -1,12 +1,15 @@
 //! Resolve existing OLE and picture placements without following external links or modifying XML.
 //! Both a relationship and every use of its owner-local ID must belong to a
 //! supported placement before the caller can replace a storage or preview.
+use super::office_record::{valid_control_id, valid_id};
 use roxmltree::{Document, Node};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const WORD_DOC: &str = "word/document.xml";
+const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const X: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
@@ -32,6 +35,11 @@ pub(super) struct EmbeddedDrawing {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Placement {
     Ole(EmbeddedDrawing),
+    Word {
+        image: String,
+        record_id: String,
+        control_id: i64,
+    },
     // Another use prevents replacing this part. Only a native drawing
     // warrants a warning; the package reader checks the bytes.
     Protected(String),
@@ -530,7 +538,190 @@ fn picture<'a>(
     })
 }
 
-pub(super) fn placements(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Placement>, String> {
+fn word_record_paths(links: &Links) -> Vec<String> {
+    // A save can renumber both relationships and items. Only the main
+    // document's custom XML relationships establish the record inventory.
+    let mut paths: Vec<_> = links
+        .get(WORD_DOC)
+        .into_iter()
+        .flat_map(|m| m.values())
+        .filter(|r| r.kind == "customXml")
+        .filter_map(|r| r.target.clone())
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+fn child<'a, 'i>(node: Node<'a, 'i>, ns: &str, name: &str) -> Option<Node<'a, 'i>> {
+    one(node.children().filter(|n| n.has_tag_name((ns, name))))
+}
+
+// Keep the same narrow rich-text picture contract as the Word add-in.
+// Never descend through a group, tracked revision or alternate rendering.
+fn word_image<'a>(links: &'a Links, control: Node<'_, '_>) -> Option<&'a str> {
+    let parent = control.parent_element()?;
+    let body = if parent.has_tag_name((W, "p")) {
+        parent.parent_element()?
+    } else {
+        parent
+    };
+    if !body.has_tag_name((W, "body"))
+        || body.parent_element()? != control.document().root_element()
+    {
+        return None;
+    }
+    let content = child(control, W, "sdtContent")?;
+    let line = one(content.children().filter(Node::is_element))?;
+    let run = if line.has_tag_name((W, "p")) {
+        child(line, W, "r")?
+    } else {
+        line
+    };
+    if !run.has_tag_name((W, "r")) {
+        return None;
+    }
+    let drawing = child(run, W, "drawing")?;
+    let inline = child(drawing, WP, "inline")?;
+    let extent = child(inline, WP, "extent")?;
+    let data = child(child(inline, A, "graphic")?, A, "graphicData")?;
+    let pic = child(data, PIC, "pic")?;
+    let blip = child(child(pic, PIC, "blipFill")?, A, "blip")?;
+    if data.attribute("uri") != Some(PIC)
+        || !["cx", "cy"].iter().all(|&k| {
+            extent
+                .attribute(k)
+                .and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|v| v > 0)
+        })
+    {
+        return None;
+    }
+
+    // Mac Word saves a placeholder reference even for a populated control.
+    // w:showingPlcHdr would mean the placeholder itself is displayed.
+    let placeholder = child(child(control, W, "sdtPr")?, W, "placeholder");
+    // Accept only the original, whole picture and ordinary Word formatting.
+    // Word adds useLocalDpi metadata, but picture effects use extLst too.
+    for n in control.descendants().skip(1) {
+        if n.is_text() && n.text().is_some_and(|s| !s.trim().is_empty()) {
+            return None;
+        }
+        if !n.is_element() {
+            continue;
+        }
+        if n.attributes()
+            .any(|a| a.namespace() == Some(R) && (n != blip || a.name() != "embed"))
+        {
+            return None;
+        }
+        let ok = match (n.tag_name().namespace(), n.tag_name().name()) {
+            (
+                Some(W),
+                "sdtPr" | "sdtEndPr" | "alias" | "tag" | "id" | "richText" | "sdtContent" | "p"
+                | "pPr" | "r" | "rPr" | "rFonts" | "lang" | "noProof" | "rStyle" | "drawing",
+            ) => true,
+            (Some(W), "lock") => n.attribute((W, "val")) == Some("unlocked"),
+            (Some(W), "placeholder") => {
+                Some(n) == placeholder
+                    && one(n.children().filter(Node::is_element))?.has_tag_name((W, "docPart"))
+            }
+            (Some(W), "docPart") => {
+                n.parent_element() == placeholder
+                    && n.attribute((W, "val")).is_some_and(|v| !v.is_empty())
+                    && n.first_element_child().is_none()
+            }
+            (Some(WP), "inline" | "extent" | "effectExtent" | "cNvGraphicFramePr") => true,
+            (Some(WP), "docPr") | (Some(PIC), "cNvPr") => {
+                matches!(n.attribute("hidden"), None | Some("0" | "false"))
+            }
+            (Some(PIC), "pic" | "nvPicPr" | "cNvPicPr" | "blipFill" | "spPr") => true,
+            (Some(A), "graphic" | "graphicData" | "stretch" | "avLst") => true,
+            (Some(A), "graphicFrameLocks" | "picLocks") => n
+                .attributes()
+                .all(|a| a.name() == "noChangeAspect" || matches!(a.value(), "0" | "false")),
+            (Some(A), "blip") => n == blip,
+            (Some(A), "xfrm") => {
+                matches!(n.attribute("rot"), None | Some("0"))
+                    && ["flipH", "flipV"]
+                        .iter()
+                        .all(|&k| matches!(n.attribute(k), None | Some("0" | "false")))
+            }
+            (Some(A), "srcRect" | "fillRect" | "off") => n.attributes().all(|a| a.value() == "0"),
+            (Some(A), "prstGeom") => n.attribute("prst") == Some("rect"),
+            (Some(A), "extLst") => {
+                n.parent_element() == Some(blip)
+                    && n.attributes().len() == 0
+                    && child(blip, A, "extLst") == Some(n)
+                    && n.children().filter(Node::is_element).count() <= 1
+            }
+            (Some(A), "ext") if n.parent_element()?.has_tag_name((A, "xfrm")) => true,
+            (Some(A), "ext") => {
+                n.parent_element()?.has_tag_name((A, "extLst"))
+                    && n.attributes().len() == 1
+                    && matches!(
+                        n.attribute("uri")?.to_ascii_lowercase().as_str(),
+                        "28a0092b-c50c-407e-a947-70e740481c1c"
+                            | "{28a0092b-c50c-407e-a947-70e740481c1c}"
+                    )
+                    && one(n.children().filter(Node::is_element))?
+                        .has_tag_name((A14, "useLocalDpi"))
+            }
+            (Some(A14), "useLocalDpi") => {
+                n.parent_element()?.has_tag_name((A, "ext"))
+                    && n.attributes().all(|a| {
+                        a.namespace().is_none()
+                            && a.name() == "val"
+                            && matches!(a.value(), "0" | "1" | "true" | "false")
+                    })
+                    && n.first_element_child().is_none()
+            }
+            _ => false,
+        };
+        if !ok {
+            return None;
+        }
+    }
+    let image = internal(links, WORD_DOC, blip.attribute((R, "embed")), "image")?;
+    let (_, ext) = image.rsplit_once('.')?;
+    ext.eq_ignore_ascii_case("png").then_some(image)
+}
+
+fn word_control(links: &Links, tag: Node<'_, '_>, record_id: &str) -> Result<Placement, String> {
+    if !valid_id(record_id) {
+        return Err("Invalid ReShiki Word record identifier".into());
+    }
+    let invalid = "Missing or ambiguous ReShiki Word control identifier";
+    let props = tag.parent_element().ok_or(invalid)?;
+    let control = props.parent_element().ok_or(invalid)?;
+    if !control.has_tag_name((W, "sdt"))
+        || child(control, W, "sdtPr") != Some(props)
+        || child(props, W, "tag") != Some(tag)
+    {
+        return Err(invalid.into());
+    }
+    let id = child(props, W, "id")
+        .and_then(|n| n.attribute((W, "val")))
+        .ok_or(invalid)?;
+    let control_id = id
+        .parse::<i64>()
+        .ok()
+        .filter(|&v| valid_control_id(v) && v.to_string() == id)
+        .ok_or(invalid)?;
+    let image = word_image(links, control).ok_or_else(|| format!(
+        "Unsupported ReShiki Word control {control_id}. Use one unlocked, unmodified inline PNG in the document body."
+    ))?;
+    Ok(Placement::Word {
+        image: image.into(),
+        record_id: record_id.into(),
+        control_id,
+    })
+}
+
+pub(super) fn placements(
+    xml: &Xml,
+    parts: &HashSet<String>,
+) -> Result<(Vec<Placement>, Vec<String>), String> {
     let links = relationships(xml, parts)?;
     let mut hidden = HashSet::new();
     let order = order(xml, &links, &mut hidden)?;
@@ -541,6 +732,7 @@ pub(super) fn placements(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Place
         .collect();
     let mut ordered = Vec::new();
     let mut pictures = Vec::new();
+    let mut control_ids = HashMap::new();
     let mut drawings = HashMap::new();
     let mut sheet_objects = HashSet::new();
     let mut legacy_parts = HashSet::new();
@@ -582,6 +774,27 @@ pub(super) fn placements(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Place
                 {
                     rel.references.set(rel.references.get() + 1);
                 }
+            }
+            // A foreign content control with the same numeric ID also makes
+            // Word's getById ambiguous. Ignore its contents, but count its ID.
+            if n.has_tag_name((W, "id"))
+                && n.parent_element()
+                    .is_some_and(|p| p.has_tag_name((W, "sdtPr")))
+                && let Some(id) = n.attribute((W, "val")).and_then(|s| s.parse::<i64>().ok())
+            {
+                *control_ids.entry(id).or_insert(0usize) += 1;
+            }
+            if n.has_tag_name((W, "tag"))
+                && let Some(record_id) = n
+                    .attribute((W, "val"))
+                    .and_then(|v| v.strip_prefix("reshiki:"))
+            {
+                if name != WORD_DOC || rank != Some(0) || !root.has_tag_name((W, "document")) {
+                    return Err(format!(
+                        "Unsupported ReShiki Word control location in {name}"
+                    ));
+                }
+                ordered.push(((0, n.range().start, 0), word_control(&links, n, record_id)?));
             }
             if picture_ns.is_some_and(|ns| n.has_tag_name((ns, "pic")))
                 && let Some((image, fallback)) = picture(&links, name, n)
@@ -698,6 +911,24 @@ pub(super) fn placements(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Place
             return Err(format!("Cannot replace shared Office content at {target}"));
         }
     }
+    let mut records = HashSet::new();
+    for (_, entry) in &ordered {
+        if let Placement::Word {
+            image,
+            record_id,
+            control_id,
+        } = entry
+        {
+            if control_ids.get(control_id) != Some(&1) || !records.insert(record_id) {
+                return Err("Duplicate ReShiki Word control or record identifier".into());
+            }
+            if references.get(image.as_str()) != Some(&1) {
+                return Err(format!(
+                    "Cannot replace shared ReShiki Word picture at {image}"
+                ));
+            }
+        }
+    }
     // A repeated ordinary picture is one drawing only when every use of
     // each part belongs to the very same (primary, optional fallback) pair.
     let mut groups = HashMap::new();
@@ -741,7 +972,7 @@ pub(super) fn placements(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Place
         ));
     }
     ordered.sort_by_key(|(key, _)| *key);
-    Ok(ordered
+    let placements = ordered
         .into_iter()
         .map(|(_, placement)| placement)
         .chain(
@@ -749,7 +980,8 @@ pub(super) fn placements(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Place
                 .into_iter()
                 .map(|path| Placement::Protected(path.into())),
         )
-        .collect())
+        .collect();
+    Ok((placements, word_record_paths(&links)))
 }
 
 #[cfg(test)]
@@ -778,7 +1010,7 @@ mod tests {
             .cloned()
             .chain(files.iter().map(|s| s.to_string()))
             .collect();
-        placements(xml, &parts)
+        placements(xml, &parts).map(|(items, _)| items)
     }
 
     fn read(xml: &Xml, files: &[&str]) -> Result<Vec<EmbeddedDrawing>, String> {
@@ -786,7 +1018,9 @@ mod tests {
             .into_iter()
             .filter_map(|p| match p {
                 Placement::Ole(obj) => Some(obj),
-                Placement::Picture { .. } | Placement::Protected(_) => None,
+                Placement::Word { .. } | Placement::Picture { .. } | Placement::Protected(_) => {
+                    None
+                }
             })
             .collect())
     }
@@ -1118,6 +1352,240 @@ mod tests {
 
     const INLINE: &str = r#"<w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="base"><a:extLst><a:ext><a14:useLocalDpi xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" val="0"/></a:ext></a:extLst></a:blip></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#;
 
+    const ACTIVE: &str = "661c7854-7aac-4c51-8e76-46f3fcfe4341";
+    const SECOND: &str = "8aa4de70-1c92-40ef-a1b0-4e02ea051518";
+    const IMAGE: &str = "word/media/first.png";
+
+    fn control(record: &str, id: &str, image: &str) -> String {
+        let drawing = INLINE
+            .replace("base", image)
+            .replace(
+                "<a:graphic>",
+                r#"<wp:extent cx="854820" cy="1015200"/><a:graphic>"#,
+            )
+            .replace(
+                "<a:graphicData>",
+                &format!(r#"<a:graphicData uri="{PIC}">"#),
+            )
+            .replace(
+                "<a:ext>",
+                r#"<a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}">"#,
+            )
+            .replace(
+                "</pic:pic>",
+                r#"<pic:spPr><a:xfrm/><a:prstGeom prst="rect"/></pic:spPr></pic:pic>"#,
+            );
+        format!(
+            r#"<w:sdt><w:sdtPr><w:tag w:val="reshiki:{record}"/><w:id w:val="{id}"/></w:sdtPr><w:sdtContent><w:r>{drawing}</w:r></w:sdtContent></w:sdt>"#
+        )
+    }
+
+    fn with_controls(body: &str) -> Xml {
+        let mut xml = word(&format!("<w:body><w:p>{body}</w:p></w:body>"));
+        xml.insert(
+            "word/_rels/document.xml.rels".into(),
+            rels(&[
+                ("other", "image", "media/other.png"),
+                ("third", "image", "media/third.png"),
+                ("ole", "oleObject", "embeddings/a.bin"),
+                ("pic", "image", "media/a.emf"),
+                ("base", "image", "media/first.png"),
+            ]),
+        );
+        xml
+    }
+
+    #[test]
+    fn mac_word_keeps_a_placeholder_reference_on_the_populated_picture() {
+        // The adapter's reduced Flat OPC retains the control from a saved Mac DOCX.
+        let saved = include_str!(
+            "../../../integrations/office/host-adapters/tests/fixtures/word-plain-picture-theme.xml"
+        );
+        let doc = Document::parse(saved).unwrap();
+        let sdt = one(doc.descendants().filter(|n| n.has_tag_name((W, "sdt")))).unwrap();
+        let body = &saved[sdt.range()];
+        let mut xml = with_controls(body);
+        xml.insert(
+            "word/_rels/document.xml.rels".into(),
+            rels(&[("rId6", "image", "media/first.png")]),
+        );
+        assert_eq!(
+            all(&xml, &[IMAGE]).unwrap(),
+            [Placement::Word {
+                image: IMAGE.into(),
+                record_id: "23a276c1-0c12-4c2b-a7a8-f81510c05cb8".into(),
+                control_id: 399796563,
+            }]
+        );
+        for extra in [
+            "<w:showingPlcHdr/>",
+            "<w:placeholder/>",
+            r#"<w:docPart w:val="stray"/>"#,
+        ] {
+            let modified = body.replace("</w:sdtPr>", &format!("{extra}</w:sdtPr>"));
+            xml.insert(
+                WORD_DOC.into(),
+                part(
+                    "w:document",
+                    &format!("<w:body><w:p>{modified}</w:p></w:body>"),
+                ),
+            );
+            assert!(all(&xml, &[IMAGE]).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn word_controls_never_alias_signed_and_positive_host_ids() {
+        for (left, right) in [(-1_i64, 4_294_967_295_i64), (0, 9_007_199_254_740_991)] {
+            let first = control(ACTIVE, &left.to_string(), "base");
+            let second = control(SECOND, &right.to_string(), "other");
+            let xml = with_controls(&format!("{first}{second}"));
+            let placements = all(&xml, &[IMAGE, "word/media/other.png"]).unwrap();
+            assert!(matches!(placements.as_slice(), [
+                Placement::Word { control_id: a, .. },
+                Placement::Word { control_id: b, .. },
+            ] if (*a, *b) == (left, right)));
+            let duplicate = format!(r#"<w:sdt><w:sdtPr><w:id w:val="{right}"/></w:sdtPr></w:sdt>"#);
+            let xml = with_controls(&format!("{second}{duplicate}"));
+            assert!(
+                all(&xml, &["word/media/other.png"])
+                    .unwrap_err()
+                    .contains("Duplicate")
+            );
+        }
+    }
+
+    #[test]
+    fn word_controls_keep_signed_ids_and_follow_body_order() {
+        let first = control(ACTIVE, "-107780402", "base");
+        let second = control(SECOND, "107780401", "other");
+        let plain_pic = INLINE.replace("base", "third");
+        let xml = with_controls(&format!("{first}{WORD}{plain_pic}{second}"));
+        let other = "word/media/other.png";
+        let third = "word/media/third.png";
+        assert_eq!(
+            all(&xml, &[FILES[0], FILES[1], IMAGE, other, third]).unwrap(),
+            [
+                Placement::Word {
+                    image: IMAGE.into(),
+                    record_id: ACTIVE.into(),
+                    control_id: -107780402
+                },
+                Placement::Ole(EmbeddedDrawing {
+                    owner: WORD_DOC.into(),
+                    storage: FILES[1].into(),
+                    previews: vec![FILES[0].into()]
+                }),
+                plain(third, None),
+                Placement::Word {
+                    image: other.into(),
+                    record_id: SECOND.into(),
+                    control_id: 107780401
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn word_controls_require_unique_identity_and_exclusive_media() {
+        let first = control(ACTIVE, "-7", "base");
+        for extra in [
+            control(ACTIVE, "8", "other"),
+            control(SECOND, "-7", "other"),
+            control(SECOND, "8", "base"),
+            r#"<w:sdt><w:sdtPr><w:id w:val="-7"/></w:sdtPr></w:sdt>"#.into(),
+            format!("<w:del>{INLINE}</w:del>"),
+        ] {
+            let xml = with_controls(&format!("{first}{extra}"));
+            assert!(
+                all(&xml, &[IMAGE, "word/media/other.png"]).is_err(),
+                "{extra}"
+            );
+        }
+        let mut header = word("");
+        header.insert("word/header1.xml".into(), part("w:hdr", &first));
+        assert!(all(&header, &[IMAGE]).unwrap_err().contains("location"));
+        let mut external = with_controls(&first);
+        external.insert(
+            "word/_rels/document.xml.rels".into(),
+            rels(&[("base", "image", r#"media/first.png" TargetMode="External"#)]),
+        );
+        assert!(all(&external, &[IMAGE]).is_err());
+        let mut xml = with_controls(&first);
+        xml.insert(
+            "word/_rels/header1.xml.rels".into(),
+            rels(&[("also", "image", "media/first.png")]),
+        );
+        assert!(all(&xml, &[IMAGE]).unwrap_err().contains("shared"));
+    }
+
+    #[test]
+    fn word_controls_fail_closed_for_unsupported_content() {
+        let valid = control(ACTIVE, "-7", "base");
+        for modified in [
+            control(ACTIVE, "-2147483649", "base"),
+            control(ACTIVE, "9007199254740992", "base"),
+            control(ACTIVE, "-07", "base"),
+            control(ACTIVE, "+7", "base"),
+            control(&format!("{ACTIVE}x"), "8", "base"),
+            valid.replace(r#"<w:id w:val="-7"/>"#, ""),
+            valid.replace("<w:tag", r#"<w:lock w:val="contentLocked"/><w:tag"#),
+            valid.replace("<w:drawing>", "<w:t>Note</w:t><w:drawing>"),
+            valid.replace("<a:xfrm/>", r#"<a:xfrm rot="900000"/>"#),
+            valid.replace("<a:xfrm/>", r#"<a:xfrm flipV="1"/>"#),
+            valid.replace("</pic:blipFill>", r#"<a:srcRect l="50"/></pic:blipFill>"#),
+            valid.replace(
+                "<pic:spPr>",
+                "<pic:spPr><a:effectLst><a:glow/></a:effectLst>",
+            ),
+            valid.replace("wp:inline", "wp:anchor"),
+            valid.replace("r:embed", "r:link"),
+            valid.replace("base", "pic"),
+            valid.replace("base", "missing"),
+            valid.replace("28A0092B", "88A0092B"),
+            valid.replace("</w:r>", &format!("{INLINE}</w:r>")),
+            format!("<w:ins>{valid}</w:ins>"),
+            format!("<w:del>{valid}</w:del>"),
+            format!("<w:sdt><w:sdtContent>{valid}</w:sdtContent></w:sdt>"),
+        ] {
+            assert!(
+                all(&with_controls(&modified), &[IMAGE, FILES[0]]).is_err(),
+                "{modified}"
+            );
+        }
+    }
+
+    #[test]
+    fn word_records_follow_existing_main_document_relationships_only() {
+        let mut xml = word("");
+        xml.insert(
+            "word/_rels/document.xml.rels".into(),
+            rels(&[
+                ("late", "customXml", "../customXml/item9.xml"),
+                ("same", "customXml", "/customXml/item9.xml"),
+                ("gone", "customXml", "../customXml/item3.xml"),
+                ("else", "image", "../customXml/item4.xml"),
+                (
+                    "outside",
+                    "customXml",
+                    r#"../customXml/item4.xml" TargetMode="External"#,
+                ),
+            ]),
+        );
+        xml.insert(
+            "word/_rels/header1.xml.rels".into(),
+            rels(&[("also", "customXml", "../customXml/item4.xml")]),
+        );
+        for i in [4, 9] {
+            xml.insert(format!("customXml/item{i}.xml"), "<item/>".into());
+        }
+        let parts = xml.keys().cloned().collect();
+        assert_eq!(
+            word_record_paths(&relationships(&xml, &parts).unwrap()),
+            ["customXml/item9.xml"]
+        );
+    }
+
     #[test]
     fn word_mixes_plain_images_ole_and_svg_pairs_in_story_order() {
         let svg = INLINE.replace("base", "png").replace(
@@ -1220,7 +1688,7 @@ mod tests {
             format!("<w:del>{INLINE}</w:del>"),
             format!("<w:moveFrom>{INLINE}</w:moveFrom>"),
             format!(
-                r#"<w:sdt><w:sdtPr><w:tag w:val="reshiki:23a276c1-0c12-4c2b-a7a8-f81510c05cb8"/></w:sdtPr><w:sdtContent>{INLINE}</w:sdtContent></w:sdt>"#
+                r#"<w:sdt><w:sdtPr><w:tag w:val="unrelated-control"/></w:sdtPr><w:sdtContent>{INLINE}</w:sdtContent></w:sdt>"#
             ),
             format!(
                 "<mc:AlternateContent><mc:Choice>{INLINE}</mc:Choice><mc:Fallback/></mc:AlternateContent>"
