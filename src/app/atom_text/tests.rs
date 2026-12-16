@@ -255,8 +255,25 @@ fn key_press(key: Key, modifiers: Modifiers) -> text_editor::KeyPress {
     }
 }
 
+fn layout_key_press(
+    key: Key,
+    modified_key: Key,
+    physical_key: Physical,
+    modifiers: Modifiers,
+) -> text_editor::KeyPress {
+    text_editor::KeyPress {
+        key,
+        modified_key,
+        physical_key,
+        modifiers,
+        text: None,
+        status: text_editor::Status::Focused { is_hovered: false },
+    }
+}
+
 #[test]
 fn label_keys_share_caption_script_aliases_and_keep_plain_local() {
+    use iced::keyboard::key::Code;
     for (key, script) in [
         ("-", Script::Subscript),
         ("+", Script::Superscript),
@@ -266,20 +283,149 @@ fn label_keys_share_caption_script_aliases_and_keep_plain_local() {
     ] {
         let key = Key::Character(key.into());
         for modifiers in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+            let press = key_press(key.clone(), modifiers);
             assert!(matches!(
-                key_binding(key_press(key.clone(), modifiers)),
+                key_binding(press.clone()),
                 Some(text_editor::Binding::Custom(Message::AtomText(Action::Script(value)))) if value == script
             ));
             if script != Script::Normal {
-                assert_eq!(script_key(&key, modifiers), Some(script));
+                assert_eq!(script_key(&press), Some(script));
             } else {
-                assert_eq!(script_key(&key, modifiers), None);
+                assert_eq!(script_key(&press), None);
             }
         }
         assert!(!matches!(
             key_binding(key_press(key, Modifiers::empty())),
             Some(text_editor::Binding::Custom(_))
         ));
+    }
+    // Cross-layout shortcuts: JIS (Shift+- => =, Shift+; => +), US (Shift+= => +),
+    // German/ISO (unshifted +, Shift+0 => =), numpad, and AltGr exclusion.
+    let layout_cases = [
+        (
+            "JIS Ctrl+-",
+            Key::Character("-".into()),
+            Key::Character("-".into()),
+            Physical::Code(Code::Minus),
+            Modifiers::COMMAND,
+            Some(Script::Subscript),
+        ),
+        (
+            "JIS Ctrl+= (Shift+-)",
+            Key::Character("-".into()),
+            Key::Character("=".into()),
+            Physical::Code(Code::Minus),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Some(Script::Superscript),
+        ),
+        (
+            "JIS Ctrl++ (Shift+;)",
+            Key::Character(";".into()),
+            Key::Character("+".into()),
+            Physical::Code(Code::Semicolon),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Some(Script::Superscript),
+        ),
+        (
+            "US Ctrl+=",
+            Key::Character("=".into()),
+            Key::Character("=".into()),
+            Physical::Code(Code::Equal),
+            Modifiers::COMMAND,
+            Some(Script::Superscript),
+        ),
+        (
+            "US Ctrl++ (Shift+=)",
+            Key::Character("=".into()),
+            Key::Character("+".into()),
+            Physical::Code(Code::Equal),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Some(Script::Superscript),
+        ),
+        (
+            "US Ctrl+Shift+- (_)",
+            Key::Character("-".into()),
+            Key::Character("_".into()),
+            Physical::Code(Code::Minus),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            None,
+        ),
+        (
+            "German Ctrl++",
+            Key::Character("+".into()),
+            Key::Character("+".into()),
+            Physical::Code(Code::BracketRight),
+            Modifiers::COMMAND,
+            Some(Script::Superscript),
+        ),
+        (
+            "German Ctrl+= (Shift+0)",
+            Key::Character("0".into()),
+            Key::Character("=".into()),
+            Physical::Code(Code::Digit0),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Some(Script::Superscript),
+        ),
+        (
+            "German Ctrl+* (Shift++)",
+            Key::Character("+".into()),
+            Key::Character("*".into()),
+            Physical::Code(Code::BracketRight),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            None,
+        ),
+        (
+            "Numpad Ctrl++",
+            Key::Unidentified,
+            Key::Unidentified,
+            Physical::Code(Code::NumpadAdd),
+            Modifiers::COMMAND,
+            Some(Script::Superscript),
+        ),
+        (
+            "Numpad Ctrl+-",
+            Key::Unidentified,
+            Key::Unidentified,
+            Physical::Code(Code::NumpadSubtract),
+            Modifiers::COMMAND,
+            Some(Script::Subscript),
+        ),
+        (
+            "Ctrl+- with control modified_key",
+            Key::Character("-".into()),
+            Key::Character("\u{1f}".into()),
+            Physical::Code(Code::Minus),
+            Modifiers::COMMAND,
+            Some(Script::Subscript),
+        ),
+        (
+            "AltGr does not trigger subscript",
+            Key::Character("-".into()),
+            Key::Character("-".into()),
+            Physical::Code(Code::Minus),
+            Modifiers::COMMAND | Modifiers::ALT,
+            None,
+        ),
+    ];
+    for (name, key, modified, physical, modifiers, expected) in layout_cases {
+        let press = layout_key_press(key, modified, physical, modifiers);
+        assert_eq!(script_key(&press), expected, "{name}");
+        match (key_binding(press), expected) {
+            (
+                Some(text_editor::Binding::Custom(Message::AtomText(Action::Script(got)))),
+                Some(want),
+            ) => assert_eq!(got, want, "{name}"),
+            (binding, None) => assert!(
+                !matches!(
+                    binding,
+                    Some(text_editor::Binding::Custom(Message::AtomText(
+                        Action::Script(_)
+                    )))
+                ),
+                "{name}"
+            ),
+            (got, want) => panic!("{name}: expected {want:?}, got {got:?}"),
+        }
     }
     for modifiers in [Modifiers::empty(), Modifiers::COMMAND, Modifiers::SHIFT] {
         assert!(matches!(
@@ -298,6 +444,103 @@ fn label_keys_share_caption_script_aliases_and_keep_plain_local() {
     let mut unfocused = key_press(Key::Character("t".into()), Modifiers::COMMAND);
     unfocused.status = text_editor::Status::Active;
     assert!(key_binding(unfocused).is_none());
+}
+
+#[test]
+fn atom_label_script_shortcuts_toggle_on_and_off_across_layouts_and_empty_draft() {
+    use iced::keyboard::key::Code;
+    let press_key = |app: &mut App, press: text_editor::KeyPress| {
+        let Some(text_editor::Binding::Custom(message)) = key_binding(press) else {
+            panic!("expected custom atom-text binding");
+        };
+        let _ = app.update(message);
+    };
+
+    let (mut app, _) = rich_label("M2+");
+    editor_action(&mut app, Input::Move(Motion::DocumentEnd));
+    editor_action(&mut app, Input::Select(Motion::Left));
+
+    // JIS Ctrl+= (Shift+-) sets superscript, then toggles it off.
+    let jis_equals = layout_key_press(
+        Key::Character("-".into()),
+        Key::Character("=".into()),
+        Physical::Code(Code::Minus),
+        Modifiers::COMMAND | Modifiers::SHIFT,
+    );
+    press_key(&mut app, jis_equals.clone());
+    assert!(
+        app.tab
+            .atom_text
+            .as_ref()
+            .unwrap()
+            .selected_script(Script::Superscript)
+    );
+    press_key(&mut app, jis_equals);
+    assert!(
+        app.tab
+            .atom_text
+            .as_ref()
+            .unwrap()
+            .selected_script(Script::Normal)
+    );
+
+    // JIS Ctrl++ (Shift+;) sets superscript, then toggles it off.
+    let jis_plus = layout_key_press(
+        Key::Character(";".into()),
+        Key::Character("+".into()),
+        Physical::Code(Code::Semicolon),
+        Modifiers::COMMAND | Modifiers::SHIFT,
+    );
+    press_key(&mut app, jis_plus.clone());
+    assert!(
+        app.tab
+            .atom_text
+            .as_ref()
+            .unwrap()
+            .selected_script(Script::Superscript)
+    );
+    press_key(&mut app, jis_plus);
+    assert!(
+        app.tab
+            .atom_text
+            .as_ref()
+            .unwrap()
+            .selected_script(Script::Normal)
+    );
+
+    // Empty draft: toggling subscript on and off before typing updates the pending style.
+    let _ = app.update(Message::AtomText(Action::Input(String::new())));
+    let ctrl_minus = layout_key_press(
+        Key::Character("-".into()),
+        Key::Character("-".into()),
+        Physical::Code(Code::Minus),
+        Modifiers::COMMAND,
+    );
+    press_key(&mut app, ctrl_minus.clone());
+    assert!(
+        app.tab
+            .atom_text
+            .as_ref()
+            .unwrap()
+            .selected_script(Script::Subscript)
+    );
+    press_key(&mut app, ctrl_minus.clone());
+    assert!(
+        app.tab
+            .atom_text
+            .as_ref()
+            .unwrap()
+            .selected_script(Script::Normal)
+    );
+    editor_action(&mut app, Input::Edit(TextEdit::Insert('X')));
+    assert_eq!(
+        app.tab.atom_text.as_ref().unwrap().scripts(),
+        vec![ScriptRun {
+            start: 0,
+            end: 1,
+            script: Script::Normal,
+        }]
+    );
 }
 
 #[test]
