@@ -394,6 +394,8 @@ struct StudioSnapshot {
     show_cell: bool,
     show_polyhedra: bool,
     selection: Vec<usize>,
+    sterimol_axis: Option<(usize, usize)>,
+    buried_center_atom: Option<usize>,
     state_id: u64,
     geometry_state_id: u64,
 }
@@ -794,6 +796,8 @@ impl Studio {
             show_cell: self.show_cell,
             show_polyhedra: self.show_polyhedra,
             selection: self.selection.clone(),
+            sterimol_axis: self.sterimol_axis,
+            buried_center_atom: self.buried_center_atom,
             state_id: self.state_id,
             geometry_state_id: self.geometry_state_id,
         }
@@ -823,6 +827,8 @@ impl Studio {
         self.show_polyhedra = snap.show_polyhedra;
         // The snapshot owns both the indices and their original atom order.
         self.selection = snap.selection;
+        self.sterimol_axis = snap.sterimol_axis;
+        self.buried_center_atom = snap.buried_center_atom;
         self.hover = None;
         self.sync_selection_inputs();
         self.state_id = snap.state_id;
@@ -892,6 +898,17 @@ impl Studio {
         structure_changed: bool,
         invalidate_compute: bool,
     ) {
+        let atom_identities_changed = before.structure.atoms.len() != self.structure.atoms.len()
+            || before
+                .structure
+                .atoms
+                .iter()
+                .zip(&self.structure.atoms)
+                .any(|(a, b)| a.element != b.element);
+        if atom_identities_changed {
+            self.sterimol_axis = None;
+            self.buried_center_atom = None;
+        }
         self.undo_stack.push(before);
         if self.undo_stack.len() > 64 {
             self.undo_stack.remove(0);
@@ -1766,6 +1783,18 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             .as_ref()
             .or(studio.undo_stack.last())
     {
+        let atom_identities_changed = previous.structure.atoms.len()
+            != studio.structure.atoms.len()
+            || previous
+                .structure
+                .atoms
+                .iter()
+                .zip(&studio.structure.atoms)
+                .any(|(a, b)| a.element != b.element);
+        if atom_identities_changed {
+            studio.sterimol_axis = None;
+            studio.buried_center_atom = None;
+        }
         studio
             .structure
             .retire_changed_symmetry(&previous.structure);
@@ -2248,6 +2277,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::ClearSelection => {
             studio.selection.clear();
+            studio.sterimol_axis = None;
+            studio.buried_center_atom = None;
             studio.bond_anchor = None;
             studio.periodic_picker_open = false;
         }
@@ -2435,6 +2466,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.structure = Structure::preset(preset);
             studio.active_preset = Some(preset);
             studio.selection.clear();
+            studio.sterimol_axis = None;
+            studio.buried_center_atom = None;
             studio.bond_anchor = None;
             studio.repeat = if preset.is_periodic() {
                 [2, 2, 1]

@@ -796,6 +796,16 @@ pub(super) fn compute_overlay_alignment(
             reference.atoms.len()
         ));
     }
+    for (i, (a, b)) in current.atoms.iter().zip(&reference.atoms).enumerate() {
+        if a.element != b.element {
+            return Err(format!(
+                "Element mismatch at atom #{}: {} vs {} (matching atom order is required).",
+                i + 1,
+                a.element,
+                b.element
+            ));
+        }
+    }
     let n = current.atoms.len();
     let fit_indices: Vec<usize> = if heavy_only {
         let heavy: Vec<usize> = current
@@ -1101,9 +1111,27 @@ pub(super) fn compute_rdf(
         frames
     };
 
-    let dr = r_max / (bins as f64);
-    let mut hist = vec![0.0_f64; bins];
-    let mut vol_sum = 0.0_f64;
+    // For periodic cells, limit r_max to half the shortest perpendicular cell height
+    // so minimum-image shells stay strictly within the Wigner-Seitz inscribed sphere.
+    let mut effective_r_max = r_max;
+    for frame in active_frames {
+        if let Some(cell) = frame.cell.or(structure.cell) {
+            let [va, vb, vc] = cell.vectors;
+            let vol = cell.volume();
+            if vol > 1e-6 {
+                let ha = vol / len3(cross3(vb, vc)).max(1e-9);
+                let hb = vol / len3(cross3(vc, va)).max(1e-9);
+                let hc = vol / len3(cross3(va, vb)).max(1e-9);
+                let half_min = 0.5 * ha.min(hb).min(hc);
+                if half_min > 0.5 {
+                    effective_r_max = effective_r_max.min(half_min);
+                }
+            }
+        }
+    }
+    let dr = effective_r_max / (bins as f64);
+    let mut cn_hist = vec![0.0_f64; bins];
+    let mut g_weighted_hist = vec![0.0_f64; bins];
 
     for frame in active_frames {
         let cell = frame.cell.or(structure.cell);
@@ -1124,7 +1152,7 @@ pub(super) fn compute_rdf(
                 + 1.7;
             (4.0 / 3.0) * PI * max_r.powi(3)
         });
-        vol_sum += vol.max(1.0);
+        let frame_vol = vol.max(1.0);
 
         for &i in &idx_a {
             let Some(&pi) = frame.coords.get(i) else {
@@ -1138,10 +1166,14 @@ pub(super) fn compute_rdf(
                     continue;
                 };
                 let d = len3(mic(sub3(pj, pi)));
-                if d > 1e-6 && d < r_max {
+                if d > 1e-6 && d < effective_r_max {
                     let bin = ((d / dr) as usize).min(bins - 1);
-                    if let Some(slot) = hist.get_mut(bin) {
+                    if let Some(slot) = cn_hist.get_mut(bin) {
                         *slot += 1.0;
+                    }
+                    // Normalize each frame's contribution by its own volume before averaging.
+                    if let Some(slot) = g_weighted_hist.get_mut(bin) {
+                        *slot += frame_vol;
                     }
                 }
             }
@@ -1149,41 +1181,55 @@ pub(super) fn compute_rdf(
     }
 
     let n_frames = active_frames.len() as f64;
-    let avg_vol = (vol_sum / n_frames).max(1.0);
     let n_a = idx_a.len() as f64;
     let n_b = idx_b.len() as f64;
-    let rho_b = n_b / avg_vol;
 
     let mut r_ang = Vec::with_capacity(bins);
     let mut g_r = Vec::with_capacity(bins);
     let mut coord_num = Vec::with_capacity(bins);
     let mut running_cn = 0.0_f64;
-    let mut first_peak_r = None;
-    let mut best_peak = 0.0_f64;
     let mut coord_at_3a = 0.0_f64;
 
-    for (b, &count) in hist.iter().enumerate() {
+    for (b, (&count, &vol_weighted)) in cn_hist.iter().zip(&g_weighted_hist).enumerate() {
         let r0 = (b as f64) * dr;
         let r1 = r0 + dr;
         let rm = 0.5 * (r0 + r1);
         let shell_vol = (4.0 / 3.0) * PI * (r1.powi(3) - r0.powi(3));
         let avg_pairs_per_a = count / (n_frames * n_a);
         running_cn += avg_pairs_per_a;
-        let g = if shell_vol > 1e-12 && rho_b > 1e-12 {
-            avg_pairs_per_a / (shell_vol * rho_b)
+        let g = if shell_vol > 1e-12 && n_a > 0.0 && n_b > 0.0 {
+            (vol_weighted / (n_frames * n_a * n_b)) / shell_vol
         } else {
             0.0
         };
-        if g > best_peak && rm > 0.6 {
-            best_peak = g;
-            first_peak_r = Some(rm);
-        }
         if rm <= 3.0 {
             coord_at_3a = running_cn;
         }
         r_ang.push(rm);
         g_r.push(g);
         coord_num.push(running_cn);
+    }
+
+    // Identify the first local maximum above 0.6 Å (not merely the tallest later shell).
+    let mut first_peak_r = None;
+    for b in 1..bins.saturating_sub(1) {
+        let rm = r_ang.get(b).copied().unwrap_or(0.0);
+        let prev = g_r.get(b - 1).copied().unwrap_or(0.0);
+        let cur = g_r.get(b).copied().unwrap_or(0.0);
+        let next = g_r.get(b + 1).copied().unwrap_or(0.0);
+        if rm > 0.6 && cur > 0.1 && cur >= prev && cur > next {
+            first_peak_r = Some(rm);
+            break;
+        }
+    }
+    if first_peak_r.is_none() {
+        let mut best_peak = 0.0_f64;
+        for (&rm, &g) in r_ang.iter().zip(&g_r) {
+            if rm > 0.6 && g > best_peak {
+                best_peak = g;
+                first_peak_r = Some(rm);
+            }
+        }
     }
 
     Some(RdfSeries {
