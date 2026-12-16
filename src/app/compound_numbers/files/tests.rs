@@ -1,0 +1,224 @@
+use super::*;
+use reshiki::{
+    compound_numbers::{self, CompoundReference},
+    document::{Point, VERSION},
+};
+
+fn drawing(element: &str, label: Option<&str>) -> Document {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom(element, Point::new(42., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    match label {
+        None => (),
+        Some("") => compound_numbers::number(&mut doc, &[a, b], TextFormat::default()).unwrap(),
+        Some(text) => compound_numbers::set_reference(
+            &mut doc,
+            &[a, b],
+            TextFormat::default(),
+            CompoundReference {
+                label: text.into(),
+                parentheses: true,
+                yield_text: "93%".into(),
+                automatic: false,
+                local: false,
+            },
+        )
+        .unwrap(),
+    }
+    doc
+}
+
+fn save(path: &Path, doc: &Document) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, doc.file_json().unwrap()).unwrap();
+}
+
+fn batch(paths: Vec<PathBuf>, scope: SeriesScope<'_>) -> Plan {
+    prepare(
+        paths,
+        CompoundSeries::new(3).unwrap(),
+        scope,
+        TextFormat::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+}
+
+fn load(path: &Path) -> Document {
+    Document::from_json(&fs::read(path).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn preview_reserves_later_manual_labels_and_publishes_only_confirmed_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let drawings = root.path().join("figures");
+    let first = drawings.join("a.rsk");
+    let next = drawings.join("nested/b.RSK");
+    let manual = drawings.join("z.rsk");
+    save(&manual, &drawing("O", Some("3a")));
+    save(&next, &drawing("N", Some("")));
+    save(&drawings.join("blank.rsk"), &drawing("Cl", None));
+    save(&drawings.join("source-match.rsk"), &drawing("F", Some("")));
+    let source = drawing("F", Some("37"));
+    let mut original = drawing("O", Some(""));
+    original.annotations[0].format.style.italic = true;
+    let view = View {
+        center: Point::new(21., 1.),
+        zoom: 1.5,
+    };
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&original.file_json_with_view(Some(view)).unwrap()).unwrap();
+    json["version"] = VERSION.into();
+    let source_bytes = serde_json::to_vec(&json).unwrap();
+    fs::write(&first, &source_bytes).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let plan = preview(
+        vec![manual.clone(), drawings.clone(), first.clone()],
+        CompoundSeries::from_source(&source, 3).unwrap(),
+        SeriesScope::default(),
+        TextFormat::default(),
+        cancel.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(plan.summary.inputs, 5);
+    assert_eq!(plan.summary.drawings, 5);
+    assert_eq!(plan.summary.changed_files, 3);
+    assert_eq!(plan.summary.updated, 3);
+    assert_eq!(plan.summary.added, 0);
+    assert!(plan.can_write());
+    assert!(
+        plan.details
+            .iter()
+            .any(|s| s.contains("a.rsk") && s.contains("1 → 3a"))
+    );
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    let output = write(plan, root.path().to_owned(), cancel).await.unwrap();
+    assert_eq!(fs::read(&first).unwrap(), source_bytes);
+    assert_eq!(load(&manual).compound_numbers[0].text, "(3a), 93%");
+    assert!(!output.join("figures/z.rsk").exists());
+    assert!(!output.join("figures/blank.rsk").exists());
+    let updated = output.join("figures/a.rsk");
+    let changed = load(&updated);
+    assert_eq!(changed.compound_numbers[0].text, "3a");
+    assert_eq!(changed.version, VERSION);
+    assert!(changed.annotations[0].format.style.italic);
+    assert_eq!(View::read(&fs::read(&updated).unwrap()), Some(view));
+    assert_eq!(
+        load(&output.join("figures/nested/b.RSK")).compound_numbers[0].text,
+        "4"
+    );
+    assert_eq!(
+        load(&output.join("figures/source-match.rsk")).compound_numbers[0].text,
+        "37"
+    );
+}
+
+#[test]
+fn all_scope_orders_duplicate_names_and_ignores_generated_copies() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a/same.rsk");
+    let b = root.path().join("b/same.rsk");
+    save(&b, &drawing("F", None));
+    save(&a, &drawing("O", None));
+    let plan = batch(vec![b.clone(), a.clone(), a], SeriesScope::All);
+    assert_eq!(plan.summary.added, 2);
+    let output = publish(&plan, root.path(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(load(&output.join("same.rsk")).compound_numbers[0].text, "3");
+    assert_eq!(
+        load(&output.join("same (2).rsk")).compound_numbers[0].text,
+        "4"
+    );
+    let repeated = batch(vec![root.path().into()], SeriesScope::All);
+    assert_eq!(repeated.summary.inputs, 2);
+    assert_eq!(repeated.summary.drawings, 2);
+    assert_eq!(repeated.summary.skipped, 1);
+    assert_eq!(repeated.summary.added, 2);
+
+    let explicit = batch(vec![output.clone()], SeriesScope::Existing);
+    assert_eq!(explicit.summary.drawings, 2);
+    assert_eq!(explicit.summary.skipped, 0);
+    let copy = output.join("same (2).rsk");
+    let individual = batch(vec![copy.clone()], SeriesScope::Existing);
+    assert_eq!(individual.summary.updated, 1);
+    let second = publish(&individual, &output, &AtomicBool::new(false)).unwrap();
+    assert_eq!(load(&copy).compound_numbers[0].text, "4");
+    assert_eq!(
+        load(&second.join("same (2).rsk")).compound_numbers[0].text,
+        "3"
+    );
+    let nested = batch(vec![output], SeriesScope::Existing);
+    assert_eq!(nested.summary.drawings, 2);
+    assert_eq!(nested.summary.skipped, 1);
+}
+
+#[test]
+fn conflicting_manual_labels_block_the_batch_and_name_the_offending_file() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, element) in [("a", "N"), ("b", "O")] {
+        save(
+            &root.path().join(format!("{name}.rsk")),
+            &drawing(element, Some("7")),
+        );
+    }
+    save(&root.path().join("c.rsk"), &drawing("F", None));
+    let plan = batch(vec![root.path().into()], SeriesScope::All);
+    assert_eq!(plan.summary.conflicts, 1);
+    assert!(!plan.can_write());
+    assert!(
+        plan.details
+            .iter()
+            .any(|s| s.contains("b.rsk") && s.contains("7"))
+    );
+    assert!(publish(&plan, root.path(), &AtomicBool::new(false)).is_err());
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn cancelling_stale_reservations_and_failed_saves_leave_no_partial_output() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path();
+    save(&parent.join("a.rsk"), &drawing("N", None));
+    save(&parent.join("b.rsk"), &drawing("C", None));
+    let manual = parent.join("z.rsk");
+    save(&manual, &drawing("O", Some("1")));
+    let mut plan = batch(vec![parent.into()], SeriesScope::All);
+    assert!(publish(&plan, parent, &AtomicBool::new(true)).is_err());
+    let cancel = AtomicBool::new(false);
+    let files = Arc::get_mut(&mut plan.files).unwrap();
+    files[1].relative = files[0].relative.clone();
+    assert!(publish(&plan, parent, &cancel).is_err());
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 3);
+    let fresh = batch(vec![parent.into()], SeriesScope::All);
+    save(&manual, &drawing("O", Some("2")));
+    assert!(
+        publish(&fresh, parent, &cancel)
+            .unwrap_err()
+            .contains("changed")
+    );
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 3);
+}
+
+#[test]
+fn skips_unsupported_malformed_and_oversized_files_without_following_links() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    save(&dir.join("valid.rsk"), &drawing("N", None));
+    save(&dir.join(format!("{OUTPUT}lab.rsk")), &drawing("O", None));
+    fs::write(dir.join("other.txt"), b"text").unwrap();
+    fs::write(dir.join("invalid.rsk"), b"not a document").unwrap();
+    fs::File::create(dir.join("large.rsk"))
+        .unwrap()
+        .set_len(MAX_FILE as u64 + 1)
+        .unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir, dir.join("loop")).unwrap();
+        std::os::unix::fs::symlink(dir.join("valid.rsk"), dir.join("link.rsk")).unwrap();
+    }
+    let plan = batch(vec![dir.into()], SeriesScope::All);
+    assert_eq!(plan.summary.skipped, if cfg!(unix) { 5 } else { 3 });
+    assert_eq!(plan.summary.changed_files, 2);
+    assert_eq!(plan.summary.drawings, 2);
+}

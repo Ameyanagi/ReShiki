@@ -33,6 +33,20 @@ Matching uses a whole connected molecule and takes account of charge, isotope, b
 
 Reapply the series after structural edits to check the new identities. Each application is one undoable edit. A conflict leaves the drawing unchanged. Saved ReShiki drawings keep the label, parentheses and yield together. Typing over a caption fixes its visible text. For a numeric label such as **(3a), 82%**, the number still transfers separately. If a caption includes other text, open **Compound labels** to separate it before sharing. The original **Number compound** and **Renumber** actions still number individual occurrences.
 
+### Number compounds in files
+
+On desktop, open the drawing with your reference labels. Choose **Number compounds in files…** from the command palette. You can also open **Compound labels…** and choose **Number files…**.
+
+1. Under **Use labels from**, choose the reference drawing or **Last series**. To start fresh, choose **New series** and enter a starting number.
+2. Drop drawings or folders into the dialog. **Add files…** and **Add folders…** open the system picker. The list includes subfolders and processes files in path order. Save edits to your input drawings first. Only the reference comes from an open tab.
+3. By default, only molecules with existing labels participate. Turn on **Also label molecules without a number** to include new structures. Manual labels stay fixed. A label reserved in a later file is already taken when numbering the first one.
+4. Choose **Preview changes**. Review the changes and skipped files. A conflict blocks saving. Choose **Back to files** to remove a conflicting input, or correct its labels in the editor and preview again.
+5. Choose **Choose folder…**, then **Save copies**. **Open folder** shows the new numbered copies. The originals and your open tabs stay unchanged. Only changed drawings are copied. After a successful save, **Last series** includes the new assignments.
+
+![Preview of three drawings, including a number exchange and an unchanged reference](images/compound-file-numbering/preview-compact.png)
+
+The desktop batch accepts `.rsk`, `.reshiki` and `.moruno` drawings. Folder scans skip links and previous numbered output folders. To reuse a numbered folder, add it directly. Select at most 8,192 entries, 64 MiB per drawing and 256 MiB in total. If an input changes on disk after preview, preview it again before saving.
+
 ## Computer-use verification
 
 Used a separate QA app so existing drawings in older ReShiki windows remained open. Through actual desktop controls:

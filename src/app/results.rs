@@ -1053,6 +1053,32 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Exported(..) | Message::QcExport(super::qc_export::Action::Saved(..)) => {
             Some(Completion::Export)
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::CompoundBatch(action) => {
+            use super::compound_numbers::batch::Action;
+            match action {
+                Action::Picked(..)
+                | Action::Previewed(..)
+                | Action::Parent(..)
+                | Action::Saved(..) => Some(Completion::Export),
+                Action::Open(..)
+                | Action::Source(..)
+                | Action::Start(..)
+                | Action::Close
+                | Action::Drop(..)
+                | Action::AddFiles
+                | Action::AddFolders
+                | Action::Remove(..)
+                | Action::Clear
+                | Action::IncludeUnlabeled(..)
+                | Action::Page(..)
+                | Action::Preview
+                | Action::Back
+                | Action::ChooseParent
+                | Action::OpenFolder
+                | Action::Save => None,
+            }
+        }
         Message::QcExport(_)
         | Message::CifImport(_)
         | Message::FramesImport(_)

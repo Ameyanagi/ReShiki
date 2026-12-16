@@ -1,5 +1,9 @@
 //! Compound numbering uses the normal caption transaction and text editor.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::app) mod batch;
 mod dialog;
+#[cfg(not(target_arch = "wasm32"))]
+mod files;
 pub use dialog::Action;
 pub(super) use dialog::{State, modal_key};
 

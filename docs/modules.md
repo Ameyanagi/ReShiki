@@ -63,7 +63,9 @@ explains how the crates and modules fit together.
 - `src/app/command_palette/catalog.rs`: The palette's commands
 - `src/app/command_palette/focus.rs`: F6 moves between the palette search and its live action buttons.
 - `src/app/compound_numbers.rs`: Compound numbering uses the normal caption transaction and text editor.
+- `src/app/compound_numbers/batch.rs`: Desktop batch numbering.
 - `src/app/compound_numbers/dialog.rs`: A drawing owns the captions.
+- `src/app/compound_numbers/files.rs`: A preview owns the exact changed copies.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
 - `src/app/cube.rs`: Open and place sampled surfaces on the models they describe.
