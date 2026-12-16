@@ -627,22 +627,74 @@ pub(super) fn compute_buried_volume(
     let r2 = sphere_radius_a * sphere_radius_a;
 
     // Collect ligand atoms whose scaled vdW sphere can intersect the coordination sphere.
+    // For periodic cells, wrap displacements into the centered unit cell and enumerate all
+    // periodic images within sphere_radius + max_vdw so atoms across cell boundaries count.
     let mut lig_atoms: Vec<([f64; 3], f64)> = Vec::new();
     let mut avg_dir = [0.0; 3];
-    for (i, atom) in structure.atoms.iter().enumerate() {
-        if i == center_atom {
-            continue;
+    if let Some(cell) = structure.cell.filter(|c| c.volume() > 1e-6) {
+        let [va, vb, vc] = cell.vectors;
+        let vol = cell.volume();
+        let h_a = vol / len3(cross3(vb, vc)).max(1e-9);
+        let h_b = vol / len3(cross3(vc, va)).max(1e-9);
+        let h_c = vol / len3(cross3(va, vb)).max(1e-9);
+        let max_vdw = structure
+            .atoms
+            .iter()
+            .filter(|a| include_hydrogens || a.element != "H")
+            .map(|a| bondi_vdw_radius(&a.element) * vdw_scale)
+            .fold(0.0_f64, f64::max);
+        let max_cut = sphere_radius_a + max_vdw;
+        let na = ((max_cut / h_a) + 0.5).ceil().clamp(1.0, 8.0) as i32;
+        let nb = ((max_cut / h_b) + 0.5).ceil().clamp(1.0, 8.0) as i32;
+        let nc = ((max_cut / h_c) + 0.5).ceil().clamp(1.0, 8.0) as i32;
+        for (i, atom) in structure.atoms.iter().enumerate() {
+            if !include_hydrogens && atom.element == "H" {
+                continue;
+            }
+            let rad = bondi_vdw_radius(&atom.element) * vdw_scale;
+            let cut = sphere_radius_a + rad;
+            let Some(frac) = cell.fractional(sub3(atom.xyz, c_xyz)) else {
+                continue;
+            };
+            let f0 = frac.map(|x| x - x.round());
+            for ia in -na..=na {
+                for ib in -nb..=nb {
+                    for ic in -nc..=nc {
+                        if i == center_atom && ia == 0 && ib == 0 && ic == 0 {
+                            continue;
+                        }
+                        let rel = cell.cartesian([
+                            f0[0] + f64::from(ia),
+                            f0[1] + f64::from(ib),
+                            f0[2] + f64::from(ic),
+                        ]);
+                        let d = len3(rel);
+                        if d < cut {
+                            lig_atoms.push((rel, rad * rad));
+                            if d > 1e-6 {
+                                avg_dir = add3(avg_dir, scale3(rel, 1.0 / d));
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if !include_hydrogens && atom.element == "H" {
-            continue;
-        }
-        let rel = sub3(atom.xyz, c_xyz);
-        let rad = bondi_vdw_radius(&atom.element) * vdw_scale;
-        let d = len3(rel);
-        if d < sphere_radius_a + rad {
-            lig_atoms.push((rel, rad * rad));
-            if d > 1e-6 {
-                avg_dir = add3(avg_dir, scale3(rel, 1.0 / d));
+    } else {
+        for (i, atom) in structure.atoms.iter().enumerate() {
+            if i == center_atom {
+                continue;
+            }
+            if !include_hydrogens && atom.element == "H" {
+                continue;
+            }
+            let rel = sub3(atom.xyz, c_xyz);
+            let rad = bondi_vdw_radius(&atom.element) * vdw_scale;
+            let d = len3(rel);
+            if d < sphere_radius_a + rad {
+                lig_atoms.push((rel, rad * rad));
+                if d > 1e-6 {
+                    avg_dir = add3(avg_dir, scale3(rel, 1.0 / d));
+                }
             }
         }
     }
@@ -1300,13 +1352,25 @@ pub(super) fn compute_msd(
         unwrapped.push(cur);
     }
 
-    // Remove COM drift of the tracked group so MSD reflects internal/diffusive motion.
+    // Remove mass-weighted COM drift of the tracked group so MSD reflects internal/diffusive motion.
+    let masses: Vec<f64> = indices
+        .iter()
+        .map(|&idx| {
+            structure
+                .atoms
+                .get(idx)
+                .map(|a| element_mass(&a.element, a.isotope))
+                .filter(|m| m.is_finite() && *m > 0.0)
+                .unwrap_or(1.0)
+        })
+        .collect();
+    let total_mass = masses.iter().sum::<f64>().max(1e-12);
     let com = |pts: &[[f64; 3]]| -> [f64; 3] {
         let mut s = [0.0; 3];
-        for &p in pts {
-            s = add3(s, p);
+        for (&p, &m) in pts.iter().zip(&masses) {
+            s = add3(s, scale3(p, m));
         }
-        scale3(s, 1.0 / (pts.len().max(1) as f64))
+        scale3(s, 1.0 / total_mass)
     };
     let com0 = com(unwrapped.first()?);
     let r0 = unwrapped.first()?;
@@ -2016,6 +2080,56 @@ mod tests {
             (angle_series.values[0] - 135.0).abs() < 1e-6,
             "got {}, expected 135.0",
             angle_series.values[0]
+        );
+    }
+
+    #[test]
+    fn periodic_buried_volume_and_mass_weighted_msd() {
+        // Center at x=0.5, ligand C at x=9.0 in a 10 Å cubic cell (1.5 Å across boundary).
+        let mut periodic = Structure::empty();
+        periodic.add_atom("Fe", [0.5, 5.0, 5.0], None);
+        periodic.add_atom("C", [9.0, 5.0, 5.0], None);
+        periodic.cell = Lattice::from_parameters(10.0, 10.0, 10.0, 90.0, 90.0, 90.0);
+        let vbur_periodic =
+            compute_buried_volume(&periodic, 0, 3.5, 1.17, true).expect("periodic vbur");
+        // Same relative placement without cell wrapping (at x=-1.0, i.e. 1.5 Å away).
+        let mut direct = Structure::empty();
+        direct.add_atom("Fe", [0.5, 5.0, 5.0], None);
+        direct.add_atom("C", [-1.0, 5.0, 5.0], None);
+        let vbur_direct = compute_buried_volume(&direct, 0, 3.5, 1.17, true).expect("direct vbur");
+        assert!(vbur_periodic.percent_buried > 5.0);
+        assert!(
+            (vbur_periodic.percent_buried - vbur_direct.percent_buried).abs() < 0.25,
+            "periodic {} vs direct {}",
+            vbur_periodic.percent_buried,
+            vbur_direct.percent_buried
+        );
+
+        // Stationary-COM internal stretch in a heavy-light pair (Pb-H): COM does not move.
+        let mut pair = Structure::empty();
+        pair.add_atom("Pb", [0.0, 0.0, 0.0], None);
+        pair.add_atom("H", [1.0, 0.0, 0.0], None);
+        let m_pb = element_mass("Pb", None);
+        let m_h = element_mass("H", None);
+        let d_h = 1.0_f64;
+        let d_pb = -d_h * (m_h / m_pb);
+        let frames = vec![
+            TrajectoryFrame {
+                coords: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                ..TrajectoryFrame::default()
+            },
+            TrajectoryFrame {
+                coords: vec![[d_pb, 0.0, 0.0], [1.0 + d_h, 0.0, 0.0]],
+                ..TrajectoryFrame::default()
+            },
+        ];
+        let msd = compute_msd(&pair, &frames, None).expect("msd");
+        let expected_msd = 0.5 * (d_pb * d_pb + d_h * d_h);
+        assert!(
+            (msd.msd_a2[1] - expected_msd).abs() < 1e-6,
+            "got {}, expected {}",
+            msd.msd_a2[1],
+            expected_msd
         );
     }
 }

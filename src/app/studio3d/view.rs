@@ -446,8 +446,16 @@ pub(super) fn viewport(
         suppress_placement_ghost: studio.context_menu.is_some()
             || studio.page != InspectorPage::Build,
         force_vectors,
-        reference_overlay: studio.active_reference_overlay(),
-        sterimol_overlay: studio.active_sterimol_overlay(),
+        reference_overlay: if preview_coords.is_none() && mode.is_none() && !studio.mode_animating {
+            studio.active_reference_overlay()
+        } else {
+            None
+        },
+        sterimol_overlay: if preview_coords.is_none() && mode.is_none() && !studio.mode_animating {
+            studio.active_sterimol_overlay()
+        } else {
+            None
+        },
         canvas_theme,
         color_theme,
     }

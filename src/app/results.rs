@@ -521,6 +521,8 @@ fn completion(message: &Message) -> Option<Completion> {
             use super::studio3d::Action;
             match action {
                 Action::ImportedFile(..)
+                | Action::ImportedReferenceOverlay(..)
+                | Action::ExportedAnimation(..)
                 | Action::CleanFinished(..)
                 | Action::ComputeFinished(..)
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
@@ -700,7 +702,6 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ToggleBuriedIncludeH
                 | Action::SnapshotReferenceOverlay
                 | Action::ImportReferenceOverlay
-                | Action::ImportedReferenceOverlay(..)
                 | Action::SetReferenceFromFrame0
                 | Action::ClearReferenceOverlay
                 | Action::ToggleShowReferenceOverlay
@@ -709,8 +710,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetTrajectoryPlotMode(..)
                 | Action::SetRdfPair(..)
                 | Action::ExportAnimationGif
-                | Action::ExportAnimationPngs
-                | Action::ExportedAnimation(..) => None,
+                | Action::ExportAnimationPngs => None,
             }
         }
         Message::Optimization(action) => {
