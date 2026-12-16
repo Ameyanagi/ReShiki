@@ -410,7 +410,7 @@ pub enum Action {
     HpcCommandFinished(TabId, Result<String, String>),
 }
 
-/// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
+/// Serializable ReShiki 3D Studio document (`.rsk3d` or `.rsk3d.json`).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct StudioDocument {
     format: String,
@@ -1313,7 +1313,7 @@ pub(super) fn is_studio3d_path(path: &std::path::Path) -> bool {
     name.ends_with(".rsk3d") || name.ends_with(".rsk3d.json")
 }
 
-/// Validates serialized `.rsk3d.json` content before opening it as a 3D Studio tab.
+/// Validates a serialized Studio document before opening it as a 3D Studio tab.
 pub(super) fn validate_studio3d_json(text: &str) -> Result<(), String> {
     StudioDocument::from_json(text).map(|_| ())
 }

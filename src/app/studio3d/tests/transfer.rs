@@ -537,6 +537,62 @@ fn native_import_keeps_each_documents_history_and_save_path_separate() {
     }
 }
 
+#[test]
+fn studio_save_suggestions_keep_formula_case_and_counts() {
+    let suffix = if cfg!(target_arch = "wasm32") {
+        "rsk3d.json"
+    } else {
+        "rsk3d"
+    };
+    for (name, stem) in [
+        ("C₆H₁₈LuO₃P", "C6H18LuO3P"),
+        ("Pt₀₁₂₃₄₅₆₇₈₉", "Pt0123456789"),
+        ("Pt(111)", "Pt_111"),
+        (" / ", "structure"),
+    ] {
+        let suggested = App::studio3d_default_filename(name);
+        assert_eq!(suggested, format!("{stem}.{suffix}"));
+        assert!(super::super::is_studio3d_path(suggested.as_ref()));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn studio_save_reuses_the_exact_opened_path_for_both_suffixes() {
+    use iced::futures::StreamExt;
+    for name in [
+        "Lu corrected studio.rsk3d",
+        "Lu corrected studio.rsk3d.json",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        let (mut app, _) = App::new();
+        let studio =
+            super::Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+        let text = StudioDocument::from_studio(&studio)
+            .to_json_pretty()
+            .unwrap();
+        let super::super::persistence::StudioImport::Native(opened, text) =
+            prepare_import(path.clone(), text).unwrap()
+        else {
+            panic!("Expected a native Studio document");
+        };
+        app.open_studio3d_from_file(opened, text);
+        assert_eq!(app.tab.display_path(), Some(path.as_path()));
+        let task = app.save_studio3d_document(false);
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                let _ = app.update(message);
+            }
+        }
+        let saved = std::fs::read_to_string(&path).unwrap();
+        StudioDocument::from_json(&saved).unwrap();
+        assert_eq!(app.tab.display_path(), Some(path.as_path()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn reopening_a_studio_path_reuses_the_unsaved_tab() {
