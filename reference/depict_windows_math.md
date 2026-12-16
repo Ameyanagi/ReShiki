@@ -29,6 +29,20 @@ and [run 39957835372](https://github.com/Ameyanagi/ReShiki/actions/runs/39957835
 showed byte-identical rows on both DLLs, so the classifier still accepts both.
 No current runner offers UCRT 5622 for a 2026.09.1 recapture.
 
+### UCRT 10.0.20348.6016 (windows-2022 image 20261213)
+
+The windows-2022 image `20261213.394.1` replaced UCRT `10.0.20348.5756` with
+`10.0.20348.6016` (SHA-256
+`785b86238f1d85f0e588eb33e8bc1f5e75336b2326afaf8b68ebebc81c1e43ff`), so saved
+replay failed as an uncaptured CRT. Its Python and native acos and ring
+witnesses equal the earlier Server 2022 capture.
+[Run 49749218691](https://github.com/Ameyanagi/ReShiki/actions/runs/49749218691)
+of the Windows depiction workflow rebuilt all eight observers on that image and
+passed all 32 live Windows x64 tests. Every stage's captured data rows are
+byte-identical to the fixture that the `server2022` profile replays, so this
+DLL selects the same fixtures and no fixture changed. The audit file records
+the capture under `server2022_ucrt_6016`.
+
 When a runner image changes the UCRT again, dispatch the Windows depiction
 workflow on a branch, compare each stage's captured rows with the saved
 fixtures, and add the DLL hash only when they match. Otherwise preserve the
