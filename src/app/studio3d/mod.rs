@@ -2823,8 +2823,30 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 let before = studio.snapshot();
                 if let Some(selected) = studio.structure.bonds.get_mut(index) {
                     *selected = bond;
+                    let excess_h = studio.structure.excess_phosphine_h(bond);
+                    if let Some(h) = excess_h {
+                        let named_by_formula = studio.named_by_formula();
+                        studio.structure.delete_atoms(&[h]);
+                        if named_by_formula {
+                            studio.structure.name = studio.structure.formula_unicode();
+                        }
+                        for i in studio
+                            .selection
+                            .iter_mut()
+                            .chain([&mut bond.a, &mut bond.b])
+                        {
+                            if *i > h {
+                                *i -= 1;
+                            }
+                        }
+                        studio.hover = None;
+                        studio.sync_selection_inputs();
+                    }
                     studio.record_undo(before, true, true);
                     studio.status = format!("Dative bond #{} → #{}", bond.a + 1, bond.b + 1);
+                    if excess_h.is_some() {
+                        studio.status.push_str(" · removed inferred P–H");
+                    }
                 }
             }
         }
