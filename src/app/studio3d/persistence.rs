@@ -1035,21 +1035,39 @@ impl App {
             }
             return Task::none();
         }
-        let entries = if studio.batch_queue.is_empty() {
-            vec![super::hpc::BatchEntry {
-                name: studio.structure.name.clone(),
-                structure: studio.structure.clone(),
-                energy_ev: None,
-                rel_kcal: None,
-                status: "Submitting".into(),
-            }]
+        let single_files = if studio.batch_queue.is_empty() {
+            match studio.generated_input_files() {
+                Ok(files) if !files.is_empty() => Some(files),
+                Ok(_) => {
+                    if let Some(st) = &mut self.tab.studio3d {
+                        st.status = "No input files to submit".into();
+                    }
+                    return Task::none();
+                }
+                Err(err) => {
+                    if let Some(st) = &mut self.tab.studio3d {
+                        st.status = format!("Input error: {err}");
+                    }
+                    return Task::none();
+                }
+            }
+        } else {
+            None
+        };
+        let entries = if single_files.is_some() {
+            Vec::new()
         } else {
             studio.batch_queue.clone()
+        };
+        let job_count = if single_files.is_some() {
+            1
+        } else {
+            entries.len()
         };
         if let Some(st) = &mut self.tab.studio3d {
             st.status = format!(
                 "Submitting {} to {}…",
-                super::plural(entries.len(), "job", "jobs"),
+                super::plural(job_count, "job", "jobs"),
                 hpc.ssh_host
             );
         }
@@ -1063,7 +1081,30 @@ impl App {
                     let unique_name =
                         format!("reshiki_job_{stamp}_{:04x}", std::process::id() & 0xffff);
                     let job_dir = tmp.path().join(unique_name);
-                    super::hpc::export_batch_project(&job_dir, &entries, &input, &compute, &hpc)?;
+                    if let Some(files) = single_files {
+                        std::fs::create_dir_all(&job_dir)
+                            .map_err(|e| format!("Failed to create staging dir: {e}"))?;
+                        for file in &files {
+                            std::fs::write(job_dir.join(&file.name), &file.text)
+                                .map_err(|e| format!("Failed to write {}: {e}", file.name))?;
+                        }
+                        let primary_file = files
+                            .first()
+                            .map(|f| f.name.clone())
+                            .ok_or_else(|| "No input files to submit".to_owned())?;
+                        let target = super::hpc::HpcJobTarget {
+                            dir: None,
+                            primary_file,
+                        };
+                        let script =
+                            super::hpc::generate_hpc_script(&hpc, &input, "reshiki_job", &[target]);
+                        std::fs::write(job_dir.join("submit_batch.sh"), script)
+                            .map_err(|e| format!("Failed to write submit script: {e}"))?;
+                    } else {
+                        super::hpc::export_batch_project(
+                            &job_dir, &entries, &input, &compute, &hpc,
+                        )?;
+                    }
                     super::hpc::ssh_submit_directory(&job_dir, &hpc, "submit_batch.sh")
                 })
                 .await
