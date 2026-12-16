@@ -636,3 +636,202 @@ fn two_overlapping_captions_keep_the_scene_box_then_text_order() {
         "{boxes:?} against {texts:?}"
     );
 }
+
+/// The colortable's rgb per stored color id: ids follow the table's order
+/// from 2.
+fn color_table(xml: &str) -> HashMap<String, [u8; 3]> {
+    tree(xml)
+        .descendants()
+        .filter(|n| n.has_tag_name("color"))
+        .enumerate()
+        .map(|(index, node)| {
+            let channels = ["r", "g", "b"].map(|key| {
+                node.attribute(key)
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+                    .mul_add(255., 0.5) as u8
+            });
+            ((index + 2).to_string(), channels)
+        })
+        .collect()
+}
+
+/// Every curve's paint, in document order: fill type, curve type, line
+/// type, line width and the color's rgb. Geometry, Z and grouping are
+/// deliberately left out.
+fn curve_paint(xml: &str) -> Vec<(String, String, String, String, [u8; 3])> {
+    let table = color_table(xml);
+    tree(xml)
+        .descendants()
+        .filter(|n| n.has_tag_name("curve"))
+        .map(|n| {
+            let attribute = |key: &str| n.attribute(key).unwrap().to_owned();
+            (
+                attribute("FillType"),
+                attribute("CurveType"),
+                attribute("LineType"),
+                attribute("LineWidth"),
+                table[n.attribute("color").unwrap()],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_rotated_shadowed_background_casts_a_grey_shadow_curve() {
+    // ChemDraw draws no shadow on curves, so the rotated box's shadow
+    // travels as its own grey curve, the part a drawn rectangle exports.
+    let a = caption(
+        7,
+        30.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                effects: Effects {
+                    shadow_pt: Some(4.),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    let xml = exported(a);
+    // The turn keeps curves: no native shape carries the shadow.
+    assert!(
+        !tree(&xml)
+            .descendants()
+            .any(|n| n.has_tag_name("graphic") && n.attribute("GraphicType").is_some()),
+        "{xml}"
+    );
+    let table = tree(&xml);
+    let curves: Vec<_> = table
+        .descendants()
+        .filter(|n| n.has_tag_name("curve"))
+        .collect();
+    assert_eq!(curves.len(), 2, "{xml}");
+    // The grey shadow shape goes first: filled, closed, in the shadow grey.
+    let shadow = &curves[0];
+    assert_eq!(shadow.attribute("FillType"), Some("Solid"), "{xml}");
+    assert_eq!(shadow.attribute("Closed"), Some("yes"), "{xml}");
+    assert_eq!(
+        shadow.attribute("color"),
+        Some(color_id(&xml, crate::graphics::SHADOW_RGB).as_str()),
+        "{xml}"
+    );
+    // The box's own fill follows.
+    assert_eq!(
+        curves[1].attribute("color"),
+        Some(color_id(&xml, [220, 230, 240]).as_str()),
+        "{xml}"
+    );
+    // The shadow is the box's outline moved by one constant offset, the
+    // shadow's own offset in the box's turned frame.
+    let points = |n: &roxmltree::Node<'_, '_>| -> Vec<f64> {
+        n.attribute("CurvePoints")
+            .unwrap()
+            .split_whitespace()
+            .map(|part| part.parse().unwrap())
+            .collect()
+    };
+    let (shadow_points, box_points) = (points(shadow), points(&curves[1]));
+    assert_eq!(shadow_points.len(), box_points.len(), "{xml}");
+    let (dx, dy) = (
+        shadow_points[0] - box_points[0],
+        shadow_points[1] - box_points[1],
+    );
+    assert!(dx.abs() > 1e-6 || dy.abs() > 1e-6, "no shadow offset");
+    for (shadow, box_) in shadow_points.chunks(2).zip(box_points.chunks(2)) {
+        assert!(
+            (shadow[0] - box_[0] - dx).abs() < 1e-4 && (shadow[1] - box_[1] - dy).abs() < 1e-4,
+            "{shadow_points:?} against {box_points:?}"
+        );
+    }
+}
+
+#[test]
+fn a_rotated_shaded_background_marks_its_fill_shaded() {
+    // A drawn rectangle's shaded closed fill travels as CurveType 257 with
+    // FillType "Shaded"; the rotated box's fill must too.
+    let a = caption(
+        7,
+        30.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                effects: Effects {
+                    shaded: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    let xml = exported(a);
+    let table = tree(&xml);
+    let curves: Vec<_> = table
+        .descendants()
+        .filter(|n| n.has_tag_name("curve"))
+        .collect();
+    assert_eq!(curves.len(), 1, "{xml}");
+    assert_eq!(curves[0].attribute("CurveType"), Some("257"), "{xml}");
+    assert_eq!(curves[0].attribute("FillType"), Some("Shaded"), "{xml}");
+}
+
+#[test]
+fn a_rotated_background_with_effects_exports_the_drawn_rectangle_curves() {
+    // For the same style, the background box's curves are the drawn
+    // rectangle's curves: a grey shadow, a shaded fill and the outline.
+    let style = GraphicStyle {
+        fill: Some(FILL),
+        stroke: STROKE,
+        width_pt: 1.0,
+        effects: Effects {
+            shadow_pt: Some(4.),
+            shaded: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let box_xml = exported(caption(7, 30., Some(background(style.clone(), 5.))));
+    // The same style drawn as its own turned rectangle.
+    let mut document = Document::default();
+    let mut rect = Graphic::dragged(
+        3,
+        GraphicKind::Rectangle,
+        Point::new(0., 0.),
+        Point::new(40., 25.),
+        style,
+        Default::default(),
+        false,
+    );
+    rect.axis_x = rect.axis_x.turned(Point::default(), 30.);
+    rect.axis_y = rect.axis_y.turned(Point::default(), 30.);
+    document.graphics.push(rect);
+    let paths: HashMap<u64, Vec<PathCommand>> = document
+        .graphics
+        .iter()
+        .map(|g| (g.id, g.commands()))
+        .collect();
+    let drawn_xml = write(
+        &document,
+        Options {
+            graphic_paths: Some(&paths),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (drawn, box_) = (curve_paint(&drawn_xml), curve_paint(&box_xml));
+    assert_eq!(drawn.len(), 3, "{drawn_xml}");
+    assert_eq!(box_, drawn, "{box_xml}");
+    // The three curves are the shadow, the shaded fill and the outline.
+    assert_eq!(drawn[0].4, crate::graphics::SHADOW_RGB);
+    assert_eq!(drawn[1].4, [220, 230, 240]);
+    assert_eq!(drawn[1].1, "257");
+    assert_eq!(drawn[1].0, "Shaded");
+    assert_eq!(drawn[2].4, [128, 0, 128]);
+}

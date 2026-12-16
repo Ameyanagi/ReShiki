@@ -1221,13 +1221,35 @@ impl Writer<'_> {
             // chemdraw style keeps opacity only on a filled, stroked box in
             // its own color, which one curve draws.
             let fade = paint.effects.opacity;
-            let parent = if fade.is_none() && paint.fill.is_some() && paint.width_pt > 0. {
+            // ChemDraw draws no shadow on curves: the box's shadow goes
+            // first as a grey shape, the same part a drawn rectangle of the
+            // style exports, and only one closed outline can be it.
+            let shadow = shape.shadow_commands().filter(|commands| {
+                curve_points(commands).is_ok_and(|paths| matches!(paths.as_slice(), [(_, true)]))
+            });
+            // The curves share one group when more than one draws, as a
+            // drawn rectangle's shadow, fill and outline share theirs.
+            let drawn = usize::from(shadow.is_some())
+                + if fade.is_some() {
+                    1
+                } else {
+                    usize::from(paint.fill.is_some()) + usize::from(paint.width_pt > 0.)
+                };
+            let parent = if drawn > 1 {
                 let id = self.id()?;
                 self.tree
                     .add(Some(self.page), "group", [("id", id), ("Z", z.to_string())])?
             } else {
                 self.page
             };
+            if let Some(commands) = &shadow {
+                let grey = crate::palette::Color::Custom(
+                    self.doc.canvas_theme.color(crate::graphics::SHADOW_RGB),
+                );
+                for (points, closed) in curve_points(commands)? {
+                    self.curve(parent, &points, closed, grey, true, 0., false, z)?;
+                }
+            }
             for (points, closed) in &paths {
                 if let Some(alpha) = fade {
                     let n = self.curve(
@@ -1244,7 +1266,13 @@ impl Writer<'_> {
                     continue;
                 }
                 if let Some(fill) = paint.fill {
-                    self.curve(parent, points, *closed, fill, true, 0., false, z)?;
+                    let n = self.curve(parent, points, *closed, fill, true, 0., false, z)?;
+                    // A shaded box shades like a drawn rectangle's shaded
+                    // fill: ChemDraw grades it from the fill's own color.
+                    if paint.effects.shaded && *closed {
+                        self.tree.set(n, "CurveType", "257")?;
+                        self.tree.set(n, "FillType", "Shaded")?;
+                    }
                 }
                 if paint.width_pt > 0. {
                     self.curve(
