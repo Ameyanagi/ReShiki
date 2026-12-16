@@ -29,7 +29,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static EVENTS: event_slot::Slot<mpsc::Receiver<Action>> = event_slot::Slot::new();
 const EVENT_CAPACITY: usize = 64;
 
-fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
+pub(super) fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
     // Element::map wraps Studio's events, but widget operations still see
     // the button's local Action. Resolve it against the current tree first.
     if id.starts_with("studio3d-") {

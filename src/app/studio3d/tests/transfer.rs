@@ -1483,6 +1483,86 @@ fn aromatic_ring_takes_one_hydrogen_per_carbon_and_returns_as_aromatic() {
     assert_eq!(reopened.models[0].hydrogens.len(), 6);
 }
 
+#[tokio::test]
+async fn studio_transfer_reminders_fit_compact_new_and_linked_sends() {
+    use crate::app::{Message, drawing_polish_qa::Ui};
+    let size = iced::Size::new(1024., 640.);
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let output = std::env::var_os("RESHIKI_STUDIO_TRANSFER_QA").map(std::path::PathBuf::from);
+    if let Some(dir) = &output {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for (case, expected) in [
+        ("ordinary", None),
+        ("frozen", Some("Save a Studio file to keep atoms frozen.")),
+        ("internal", Some("Save a Studio file to keep constraints.")),
+        (
+            "both",
+            Some("Save a Studio file to keep frozen atoms and constraints."),
+        ),
+    ] {
+        let (mut app, _) = App::new();
+        app.recovered.clear();
+        app.tab.busy = false;
+        let _ = app.update(Message::WindowSize(size));
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let source = app.tab.id;
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        match case {
+            "frozen" => {
+                studio.selection = vec![0];
+                let _ = app.studio3d_action(Action::ToggleFreezeSelected);
+            }
+            "internal" | "both" => {
+                if case == "both" {
+                    studio.structure.atoms[2].frozen = true;
+                }
+                studio.selection = vec![0, 1];
+                let _ = app.studio3d_action(Action::ToggleInternalFreeze);
+            }
+            _ => {}
+        }
+        for (id, action, prefix) in [
+            ("studio3d-send-to-2d", "send", "Sent "),
+            (
+                "studio3d-update-2d-model",
+                "update",
+                "Updated linked 3D model",
+            ),
+        ] {
+            let snapshot = ui.semantics(&app);
+            let button = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+            assert_eq!(button.value.as_deref(), expected);
+            assert!(button.enabled && button.bounds.is_within(&iced::Rectangle::with_size(size)));
+            let visible = button.visible_bounds.unwrap();
+            assert!(
+                visible.width + 0.5 >= button.bounds.width
+                    && visible.height + 0.5 >= button.bounds.height
+            );
+            if let Some(dir) = &output {
+                ui.capture(&app, Some(&dir.join(format!("{case}-{action}.png"))));
+            }
+            ui.activate(&mut app, id);
+            assert!(
+                !app.error && app.status.starts_with(prefix),
+                "{}",
+                app.status
+            );
+            assert_eq!(app.tab.doc.models.len(), 1);
+            if let Some(reminder) = expected {
+                assert!(app.status.ends_with(reminder), "{}", app.status);
+            } else {
+                assert!(!app.status.contains("Save a Studio file"));
+            }
+            if let Some(dir) = &output {
+                ui.capture(&app, Some(&dir.join(format!("{case}-{action}-status.png"))));
+            }
+            app.select_tab(app.tab_index(source).unwrap());
+        }
+    }
+}
+
 #[test]
 fn sending_a_standalone_model_keeps_the_existing_drawing_visible() {
     let (mut app, _) = App::new();
@@ -1512,6 +1592,7 @@ fn dative_crossing_can_be_saved_in_studio_but_cannot_be_sent_as_a_drawing_crossi
     s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
     s.add_atom("Pt", [1., 0., 0.], None);
     s.add_atom("N", [9., 0., 0.], None);
+    s.atoms[0].frozen = true;
     s.crossings = Some(vec![ImageBond {
         a: 1,
         b: 0,
@@ -1531,6 +1612,7 @@ fn dative_crossing_can_be_saved_in_studio_but_cannot_be_sent_as_a_drawing_crossi
     let _ = app.studio3d_action(Action::SendTo2d);
     assert_eq!(app.tab.id, tab);
     assert!(app.error && app.status.contains("across cells"));
+    assert!(!app.status.contains("Save a Studio file"));
 }
 
 #[test]
