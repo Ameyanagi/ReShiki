@@ -1514,6 +1514,21 @@ async fn studio_worker_setup_reveals_command_and_keeps_edit_keys_in_the_field() 
         let task = app.update(message);
         ui.run_task(&mut app, task).await;
         ui.assert_focused(&app, field);
+        let (status, messages) = ui.event(&app, key(Named::Enter, Modifiers::empty(), false));
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Studio3d(Action::TestMlipWorker)]
+        ));
+        let _ = ui.event(
+            &app,
+            release(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
+        );
+        for message in messages {
+            let task = app.update(message);
+            ui.run_task(&mut app, task).await;
+        }
+        ui.assert_focused(&app, field);
         let (status, messages) = ui.command(&app, "a", Code::KeyA);
         assert_eq!(status, iced::event::Status::Captured);
         assert!(messages.is_empty());
@@ -1530,16 +1545,6 @@ async fn studio_worker_setup_reveals_command_and_keeps_edit_keys_in_the_field() 
         assert_eq!(
             app.tab.studio3d.as_ref().unwrap().accessibility_context(),
             before
-        );
-        let (status, messages) = ui.event(&app, key(Named::Enter, Modifiers::empty(), false));
-        assert_eq!(status, iced::event::Status::Captured);
-        assert!(matches!(
-            messages.as_slice(),
-            [Message::Studio3d(Action::TestMlipWorker)]
-        ));
-        let _ = ui.event(
-            &app,
-            release(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
         );
     }
 }

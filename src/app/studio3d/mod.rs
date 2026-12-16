@@ -47,7 +47,7 @@ const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
 static NEXT_STUDIO_IMAGE_OWNER: AtomicU64 = AtomicU64::new(0x5354_3344_0000_0001);
 
 pub(super) const INSPECTOR_SCROLL_ID: &str = "studio3d-inspector-scroll";
-const WORKER_COMMAND_ID: &str = "studio3d-worker-command";
+pub(super) const WORKER_COMMAND_ID: &str = "studio3d-worker-command";
 
 fn plural(n: usize, singular: &str, plural: &str) -> String {
     if n == 1 {
