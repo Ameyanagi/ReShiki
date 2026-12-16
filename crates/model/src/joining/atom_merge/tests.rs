@@ -627,11 +627,17 @@ fn intramolecular_pair_merge_closes_fluorene_ring_keeping_benzene_vertex_fixed()
         joined.validate().unwrap();
     }
 
-    // Aromatic-circle display mode on the phenyl ring (aromatic=true on ring carbons,
-    // aromatic=false on the terminal stub) also merges cleanly.
+    // Aromatic-circle display mode on the phenyl ring (aromatic=true on ring carbons
+    // and order-4 aromatic ring bonds, with aromatic=false on the terminal stub) also
+    // merges cleanly.
     let mut aromatic_doc = doc.clone();
     for id in right {
         aromatic_doc.atom_mut(id).unwrap().aromatic = true;
+    }
+    for bond in &mut aromatic_doc.bonds {
+        if right.contains(&bond.a) && right.contains(&bond.b) {
+            bond.order = 4;
+        }
     }
     let (joined, surviving) = merge_atom_pair(&aromatic_doc, stub, ortho).unwrap();
     assert_eq!(surviving, [ortho]);

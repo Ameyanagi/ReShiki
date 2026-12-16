@@ -1123,7 +1123,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/highlights.rs`: Persistent atom and bond paint, independent of molecular ink and selection.
 - `crates/model/src/ionic.rs`: Explicitly replace selected metal–heteroatom lines with separated ions.
 - `crates/model/src/joining.rs`: Move existing fragments through the same geometry used by template attachment.
-- `crates/model/src/joining/atom_merge.rs`: Join three or more selected atoms without moving the surrounding fragments.
+- `crates/model/src/joining/atom_merge.rs`: Join selected atoms in place without moving the surrounding fragments.
 - `crates/model/src/joining/coordination.rs`: In-place donor-to-metal contacts preserve both endpoint atoms.
 - `crates/model/src/joining/plan.rs`: Route classification shared by Join admission and shortcut execution.
 - `crates/model/src/layouts.rs`: Lasting rows, columns and grids.

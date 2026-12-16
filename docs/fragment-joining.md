@@ -10,7 +10,9 @@ moving anything.
 ### Join selected atoms or bonds
 
 1. Select the atoms. Shift-click adds atoms in the order you want; the first
-   atom you select is kept when atoms merge.
+   atom you select is kept when atoms merge (except when joining a degree-1
+   terminal stub onto a higher-degree or ring atom in the same molecule, which
+   keeps the higher-degree atom fixed, including its ID and style).
 2. Choose **Join** in the context row, or right-click and choose **Join
    selected atoms or bonds** (Ctrl+J, ⌘J on macOS).
 
