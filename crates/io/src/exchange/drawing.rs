@@ -7,7 +7,7 @@ use crate::{
     style::HydrogenIsotopes,
     typography::{TextFormat, TextStyle},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod bracket_superscript_tests;
 mod clipboard;
@@ -549,13 +549,35 @@ fn write_impl(
     // each above its own background box (written at the matching offset in
     // textbox_backgrounds) and below whatever comes next. Plain captions
     // before every boxed one keep `middle`, already below the band.
-    for (index, _, text_offset) in objects::caption_band(document) {
-        let Some(annotation) = document.annotations.get(index) else {
-            continue;
-        };
-        let z = (middle + 1 + text_offset).to_string();
+    let band = objects::caption_band(document);
+    if !band.is_empty() {
+        // One indexed scan of the exported nodes replaces rescanning every
+        // object per caption: a large drawing with one early background
+        // would otherwise compare its whole node list once per band entry.
+        // Documents without a painted background keep the zero-cost path,
+        // and the sweep charges the work budget like the other passes'.
+        let ids: HashSet<u64> = band
+            .iter()
+            .filter_map(|(index, _, _)| document.annotations.get(*index))
+            .map(|a| a.id)
+            .collect();
+        let mut nodes_by_annotation: HashMap<u64, Vec<Key>> = HashMap::new();
+        let scanned = w.objects.len();
+        w.spend(scanned)?;
         for &(id, node) in &w.objects {
-            if id == annotation.id {
+            if ids.contains(&id) {
+                nodes_by_annotation.entry(id).or_default().push(node);
+            }
+        }
+        for (index, _, text_offset) in &band {
+            let Some(annotation) = document.annotations.get(*index) else {
+                continue;
+            };
+            let Some(nodes) = nodes_by_annotation.get(&annotation.id) else {
+                continue;
+            };
+            let z = (middle + 1 + text_offset).to_string();
+            for &node in nodes {
                 w.tree.set(node, "Z", z.clone())?;
             }
         }
