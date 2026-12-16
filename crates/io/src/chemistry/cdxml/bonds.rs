@@ -374,8 +374,18 @@ pub fn read_native(
                     .map(display)
                     .transpose()?
             };
-            let display = if order == 5 {
+            let display = if order == DATIVE {
                 match primary {
+                    // Unmarked Solid dative bonds are the historical donor arrows.
+                    // The label reader validates the marker and rejects duplicates.
+                    "Solid"
+                        if node.children().any(|tag| {
+                            named(tag, "objecttag")
+                                && tag.attribute("Name") == Some(crate::exchange::SOLID_DATIVE_TAG)
+                        }) =>
+                    {
+                        "solid".into()
+                    }
                     "WedgeEnd" => "wedge_end".into(),
                     "WedgedHashEnd" => "hash_end".into(),
                     "HollowWedgeEnd" => "hollow_wedge_end".into(),

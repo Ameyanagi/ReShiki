@@ -130,7 +130,7 @@ impl Coordination {
     }
 }
 
-/// Connect an existing lone-pair donor to a transition metal without changing
+/// Connect an existing lone-pair donor to a supported metal without changing
 /// either atom's identity, position, charge, hydrogen metadata or covalent bonds.
 /// This explicit drawing operation does not infer metal geometry or complex stereo.
 pub fn coordinate_atoms(source: &Document, donor: u64, metal: u64) -> Result<Coordination, String> {
@@ -182,7 +182,9 @@ pub fn coordinate_atoms(source: &Document, donor: u64, metal: u64) -> Result<Coo
         return Err("The donor has no supported lone pair at its current covalent valence.".into());
     }
     if !coordination_metal(m) {
-        return Err("Choose a supported transition-metal acceptor (Sc–Zn, Y–Cd or Hf–Hg).".into());
+        return Err(
+            "Choose a transition-metal or lanthanide acceptor (Sc–Zn, Y–Cd or La–Hg).".into(),
+        );
     }
     if let Some(bond) = source
         .bonds
@@ -258,6 +260,21 @@ pub fn coordination_metal_element(element: &str) -> bool {
             | "Pd"
             | "Ag"
             | "Cd"
+            | "La"
+            | "Ce"
+            | "Pr"
+            | "Nd"
+            | "Pm"
+            | "Sm"
+            | "Eu"
+            | "Gd"
+            | "Tb"
+            | "Dy"
+            | "Ho"
+            | "Er"
+            | "Tm"
+            | "Yb"
+            | "Lu"
             | "Hf"
             | "Ta"
             | "W"

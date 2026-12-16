@@ -117,6 +117,11 @@ fn drawing_losses(
     if matches!(format, "mol" | "smiles" | "inchi") && crate::rear_opacity::present(appearance) {
         notices.push(crate::rear_opacity::EXPORT_NOTICE.into());
     }
+    coordination_notices(document, format, &mut notices);
+    notices
+}
+
+pub(crate) fn coordination_notices(document: &Document, format: &str, notices: &mut Vec<String>) {
     if document.bonds.iter().any(|bond| bond.is_projected_dative()) {
         match format {
             "mol" => notices.push(DATIVE_MOL_NOTICE.into()),
@@ -124,7 +129,17 @@ fn drawing_losses(
             _ => {}
         }
     }
-    notices
+    if document
+        .bonds
+        .iter()
+        .any(|bond| bond.is_dative() && bond.display == "solid")
+    {
+        match format {
+            "mol" => notices.push("MOL keeps donor direction and metal charge. It omits the solid coordination line style.".into()),
+            "cdxml" | "cdx" => notices.push("ReShiki saves solid coordination lines in a bond tag. Other editors may display arrows or discard the tag when saving.".into()),
+            _ => {}
+        }
+    }
 }
 
 /// What ChemDraw has no place for: panels and object purpose. ReShiki keeps

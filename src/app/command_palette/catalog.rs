@@ -717,6 +717,9 @@ fn bonds() -> Vec<Command> {
                     BondPreset::BoldDouble => "thick",
                     BondPreset::CrossedDouble => "either e z stereo",
                     BondPreset::Dative => "coordinate arrow",
+                    BondPreset::SolidDative => {
+                        "dative single coordination metal donor ligand lone pair"
+                    }
                 };
                 Command::new(
                 name,

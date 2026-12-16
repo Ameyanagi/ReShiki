@@ -283,6 +283,7 @@ pub enum Message {
     ChainAtoms(String),
     ChainAngle(String),
     ApplyBondPreset(reshiki::bonds::BondPreset),
+    SetBondDative(bool),
     BondPosition(reshiki::bonds::DoublePosition),
     BondColor(String),
     ApplyBondColor,

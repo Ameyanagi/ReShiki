@@ -291,6 +291,94 @@ fn a_third_cp_on_ferrocene_warns_about_overlap_and_can_be_undone() {
 }
 
 #[test]
+fn phosphine_dative_is_explicit_and_donor_first_in_either_pick_order() {
+    use super::super::{CleanOutcome, Tool};
+    use reshiki::bonds::DATIVE;
+
+    let mut s = Structure::empty();
+    let lu = s.add_atom("Lu", [-2.8, 0., 0.], None);
+    s.atoms[lu].charge = 3;
+    let p = s.attach_fragment(None, FragmentKind::PMe3);
+    for picks in [[lu, p], [p, lu]] {
+        let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SetTool(Tool::Bond));
+        for index in picks {
+            handle_studio_local_action(
+                &mut tab,
+                Action::Viewport(ViewportEvent::ClickAtom {
+                    index,
+                    additive: false,
+                    alt: false,
+                }),
+            );
+        }
+        assert_eq!(tab.selection, picks);
+        let (_, candidate) = tab.selected_dative_bond().unwrap();
+        assert_eq!((candidate.a, candidate.b, candidate.order), (p, lu, 1));
+        let single = tab.structure.clone();
+        handle_studio_local_action(&mut tab, Action::SetSelectedBond(DATIVE));
+        let (i, bond) = tab.selected_dative_bond().unwrap();
+        assert_eq!((bond.a, bond.b, bond.order), (p, lu, DATIVE));
+        assert_eq!(tab.structure.bonds[i], bond);
+        assert_eq!(tab.structure.atoms, single.atoms);
+        assert_eq!(tab.structure.bond_order_sum(p), 3);
+        assert_eq!(tab.structure.bond_order_sum(lu), 1);
+        assert_eq!(tab.structure.add_hydrogens(), 0);
+        assert_eq!(
+            tab.structure
+                .atoms
+                .iter()
+                .filter(|a| a.element == "H")
+                .count(),
+            9
+        );
+
+        tab.selection.reverse();
+        assert_eq!(tab.selected_dative_bond().unwrap().1, bond);
+        let mut coords: Vec<_> = tab.structure.atoms.iter().map(|atom| atom.xyz).collect();
+        coords[lu][0] -= 0.1;
+        assert!(tab.apply_clean_result(
+            Ok(CleanOutcome {
+                coords,
+                engine_label: "Test".into(),
+                delta_e_ev: -0.1,
+                fallback_note: None,
+                internal_constraint_count: 0,
+                held_frozen: 0,
+            }),
+            false
+        ));
+        assert_eq!(tab.structure.bonds[i], bond);
+        assert_eq!(tab.structure.total_charge(), 3);
+        handle_studio_local_action(&mut tab, Action::SetSelectedBond(1));
+        assert_eq!(tab.structure.bonds, single.bonds);
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure.bonds[i], bond);
+    }
+}
+
+#[test]
+fn alkoxo_single_stays_covalent_and_multiple_or_missing_bonds_cannot_be_toggled() {
+    let mut s = Structure::empty();
+    let lu = s.add_atom("Lu", [0.; 3], None);
+    let o = s.add_atom("O", [2.1, 0., 0.], Some(lu));
+    let c = s.add_atom("C", [3.2, 0.8, 0.], Some(o));
+    assert_eq!(s.add_hydrogens(), 3);
+    assert_eq!(s.bond_order_sum(o), 2);
+    let mut tab = Studio::new(None, s, None, None, [1; 3]);
+    tab.selection = vec![lu, o];
+    assert_eq!(tab.selected_dative_bond().unwrap().1.order, 1);
+    handle_studio_local_action(&mut tab, Action::AddHydrogens);
+    assert_eq!(tab.structure.bonds[0].order, 1);
+    assert_eq!(tab.structure.atoms.len(), 6);
+    tab.selection = vec![lu, c];
+    assert!(tab.selected_dative_bond().is_none());
+    tab.selection = vec![o, c];
+    tab.structure.set_bond_order(o, c, 2);
+    assert!(tab.selected_dative_bond().is_none());
+}
+
+#[test]
 fn bipyridine_has_complete_rings_and_two_nitrogen_donors() {
     for bound in [false, true] {
         let mut s = Structure::empty();

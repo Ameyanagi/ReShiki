@@ -15,7 +15,9 @@ use super::{
 };
 use crate::app::workspace::{control, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
-use iced::widget::{Space, button, column, container, row, slider, text, text_input, tooltip};
+use iced::widget::{
+    Space, button, checkbox, column, container, row, slider, text, text_input, tooltip,
+};
 use iced::{Alignment, Element, Font, Length};
 
 pub(super) fn build_page<'a>(
@@ -300,6 +302,36 @@ pub(super) fn build_page<'a>(
             .map_or("?", |a| a.element.as_str())
     };
     let mut sel_col = column![].spacing(8);
+    if let Some((_, bond)) = studio.selected_dative_bond() {
+        let checked = bond.order == reshiki::bonds::DATIVE;
+        let label = format!(
+            "Dative · {} #{} → {} #{}",
+            element(bond.a),
+            bond.a + 1,
+            element(bond.b),
+            bond.b + 1
+        );
+        let toggle = Action::SetSelectedBond(if checked { 1 } else { reshiki::bonds::DATIVE });
+        let click = toggle.clone();
+        sel_col = sel_col.push(
+            reshiki::accessibility::button(
+                "studio3d-dative",
+                label.clone(),
+                checkbox(checked)
+                    .label(label)
+                    .size(14)
+                    .text_size(12)
+                    .on_toggle(move |_| click.clone()),
+            )
+            .checked(checked)
+            .on_press(toggle)
+            .padding(0)
+            .style(|theme: &iced::Theme, _| button::Style {
+                text_color: theme.palette().text,
+                ..Default::default()
+            }),
+        );
+    }
     if let &[a, b] = studio.selection.as_slice()
         && matches!(studio.tool, Tool::Select | Tool::Measure)
         && studio.structure.cell.is_none()

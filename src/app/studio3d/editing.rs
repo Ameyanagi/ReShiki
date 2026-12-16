@@ -447,6 +447,8 @@ impl Studio {
                         if anchor != index {
                             self.push_undo();
                             let order = self.structure.cycle_bond_order(anchor, index);
+                            self.selection = vec![anchor, index];
+                            self.sync_selection_inputs();
                             self.status =
                                 format!("Bond #{}–#{} (order {order})", anchor + 1, index + 1);
                         }
