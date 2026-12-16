@@ -22,6 +22,69 @@ impl Operation for HudText {
 }
 
 #[tokio::test]
+async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_reachable() {
+    use crate::app::studio3d::compute::MlipModel;
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let mlip = MlipState::default();
+    for preset in [Preset::Ethanol, Preset::Pt111Slab] {
+        let mut studio = Studio::new(None, Structure::preset(preset), None, None, [1; 3]);
+        // Even on machines with a worker installed, a missing custom command is unavailable.
+        studio
+            .compute
+            .set_mlip_model_for(MlipModel::UmaS1p1, studio.structure.cell.is_some());
+        studio.compute.worker_cmd.clear();
+        studio.mlip_models_open = true;
+        let size = Size::new(306., 1100.);
+        let mut ui = UserInterface::build(
+            compute::mlip_picker(&studio, &mlip),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let mut click = |label: &str| {
+            let bounds = labels
+                .0
+                .iter()
+                .rev()
+                .find(|(name, _)| name == label)
+                .unwrap_or_else(|| panic!("missing model option {label}"))
+                .1;
+            assert!(bounds.width > 0. && bounds.is_within(&Rectangle::with_size(size)));
+            let mut actions = Vec::new();
+            let _ = ui.update(
+                &[
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ],
+                mouse::Cursor::Available(bounds.center()),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut actions,
+            );
+            actions
+        };
+        assert!(click("UMA-S-1p1").is_empty());
+        assert!(click("Custom JSONL worker").is_empty());
+        assert!(matches!(
+            &*click("Set up"),
+            [Action::SetMlipModel(MlipModel::CustomStdio)]
+        ));
+        assert!(matches!(
+            &*click("Local Preview"),
+            [Action::SetMlipModel(MlipModel::LocalDemo)]
+        ));
+    }
+}
+
+#[tokio::test]
 async fn studio_hud_controls_fit_and_respond_after_resizing_the_inspector() {
     let mut renderer = <iced::Renderer as Headless>::new(
         Font::with_name(reshiki::style::ui_font_family()),

@@ -1209,12 +1209,21 @@ fn status_bar(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_scan_button(index: usize, label: String, running: bool) -> Element<'static, Action> {
-    button(text(label).size(11))
+fn run_scan_button(index: usize, label: String, studio: &Studio) -> Element<'static, Action> {
+    let unavailable = studio
+        .compute
+        .scan_unavailability(studio.structure.cell.is_some());
+    let btn = button(text(label).size(11))
         .padding([4, 8])
         .style(secondary)
-        .on_press_maybe((!running).then_some(Action::RunScan(index)))
-        .into()
+        .on_press_maybe(
+            (!studio.compute_job.running() && unavailable.is_none())
+                .then_some(Action::RunScan(index)),
+        );
+    match unavailable {
+        Some(reason) => studio_hint(btn, reason, tooltip::Position::Top),
+        None => btn.into(),
+    }
 }
 
 fn studio_hint<'a>(

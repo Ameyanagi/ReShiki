@@ -159,12 +159,44 @@ pub(in super::super) fn split_command_args(cmd: &str) -> Vec<String> {
 /// Resolve a worker command to `(executable, args)` when present on `PATH` or as an explicit file.
 #[cfg(not(target_arch = "wasm32"))]
 pub(in super::super) fn resolve_worker_exe(cmd: &str) -> Option<(String, Vec<String>)> {
-    let parts = split_command_args(cmd);
-    let exe = parts.first()?.clone();
-    let exists = std::path::Path::new(&exe).is_file()
-        || std::env::var_os("PATH")
-            .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(&exe).is_file()));
-    exists.then(|| (exe, parts.get(1..).unwrap_or(&[]).to_vec()))
+    use std::path::{Path, PathBuf};
+
+    let mut parts = split_command_args(cmd).into_iter();
+    let program = PathBuf::from(parts.next()?);
+    #[cfg(windows)]
+    let program = match program.extension() {
+        None => program.with_extension("exe"),
+        Some(ext) if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com") => program,
+        _ => return None,
+    };
+
+    let runnable = |path: &Path| {
+        let Ok(metadata) = path.metadata() else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return false;
+            }
+        }
+        metadata.is_file()
+    };
+    let path = if program.components().count() > 1 {
+        runnable(&program).then_some(program)?
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(&program))
+            .find(|candidate| runnable(candidate))?
+    };
+    // Launch the checked file instead of repeating the platform's command search.
+    let exe = std::path::absolute(path)
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()?;
+    Some((exe, parts.collect()))
 }
 
 /// Execute a configured `reshiki.mlip.v1` JSONL stdio worker subprocess with cooperative
@@ -184,6 +216,9 @@ pub(in super::super) fn try_run_stdio_worker_cancellable(
     if config.task != ComputeTask::SinglePoint && has_frozen_internal(original) {
         return Err(WORKER_CONSTRAINT_ERROR.into());
     }
+    if matches!(config.task, ComputeTask::Conformers | ComputeTask::Neb) {
+        return Err(super::WORKER_ENSEMBLE_ERROR.into());
+    }
     if config.is_isotope_md(original) {
         return Err(WORKER_ISOTOPE_MD_ERROR.into());
     }
@@ -196,7 +231,7 @@ pub(in super::super) fn try_run_stdio_worker_cancellable(
         return Err(if head.is_empty() {
             "Empty worker command".into()
         } else {
-            format!("`{head}` not found on PATH or as file")
+            format!("`{head}` not found or not executable")
         });
     };
 

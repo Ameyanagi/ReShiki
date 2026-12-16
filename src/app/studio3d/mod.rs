@@ -269,11 +269,13 @@ pub enum Action {
     AddVacuumSlab,
     WrapToCell,
     SetBackendFamily(BackendFamily),
+    ToggleMlipModels,
     SetMlipModel(MlipModel),
     SetForceField(ForceFieldKind),
     SetXtbMethod(XtbMethod),
     SetComputeTask(ComputeTask),
     SetDevice(Device),
+    SetNativeDevice(crate::appearance::MlipDevicePref),
     SetNativeTight(bool),
     SetFmaxInput(String),
     SetStepsInput(String),
@@ -613,6 +615,7 @@ pub(super) struct Studio {
     atom_table_fractional: bool,
     show_all_atoms: bool,
     compute: ComputeConfig,
+    mlip_models_open: bool,
     compute_result: Option<ComputeResult>,
     compute_result_rev: u64,
     compute_job: jobs::Job,
@@ -907,6 +910,7 @@ impl Studio {
             compute_result: None,
             compute_result_rev: 0,
             compute_job: jobs::Job::default(),
+            mlip_models_open: false,
             compute_running_task: None,
             clean_job: jobs::Job::default(),
             compute_is_scan: false,
@@ -1396,6 +1400,10 @@ impl App {
                         studio.status = "Move canceled".into();
                         self.finish_studio_change(changed);
                         self.end_studio_gesture();
+                        return Some(Task::none());
+                    }
+                    if studio.mlip_models_open {
+                        studio.mlip_models_open = false;
                         return Some(Task::none());
                     }
                     let had_overlay_or_sel = studio.context_menu.is_some()
@@ -1948,10 +1956,10 @@ impl App {
                         "Relaxed scan canceled"
                     } else if was_worker {
                         "Worker run canceled"
-                    } else if studio.compute.task == ComputeTask::Frequencies {
+                    } else if studio.compute_running_task == Some(ComputeTask::Frequencies) {
                         "Frequency calculation canceled"
                     } else {
-                        "Local preview canceled"
+                        "Calculation canceled"
                     };
                     studio.cancel_compute_if_running(label);
                     studio.compute_source_state_id = None;
@@ -2269,6 +2277,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::SelectPage(page) => {
             if page != InspectorPage::Compute {
+                studio.mlip_models_open = false;
                 studio.mode_animating = false;
                 studio.mode_last_tick = None;
             }
@@ -3311,8 +3320,13 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Wrapped atoms into primary unit cell [0, 1)³".into();
             }
         }
-        Action::SetBackendFamily(fam) => studio.compute.family = fam,
+        Action::SetBackendFamily(fam) => {
+            studio.mlip_models_open = false;
+            studio.compute.family = fam;
+        }
+        Action::ToggleMlipModels => studio.mlip_models_open = !studio.mlip_models_open,
         Action::SetMlipModel(model) => {
+            studio.mlip_models_open = false;
             let is_periodic = studio.structure.cell.is_some();
             studio.compute.set_mlip_model_for(model, is_periodic);
         }
@@ -3320,11 +3334,15 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetXtbMethod(m) => studio.compute.xtb_method = m,
         Action::SetComputeTask(task) => studio.compute.task = task,
         Action::SetDevice(dev) => studio.compute.device = dev,
+        Action::SetNativeDevice(dev) => studio.compute.native_device = dev,
         Action::SetNativeTight(tight) => studio.compute.native_tight = tight,
         Action::SetFmaxInput(v) => studio.compute.fmax_input = v,
         Action::SetStepsInput(v) => studio.compute.steps_input = v,
         Action::SetTempInput(v) => studio.compute.temp_k_input = v,
-        Action::SetWorkerCmd(v) => studio.compute.worker_cmd = v,
+        Action::SetWorkerCmd(v) => {
+            studio.compute.worker_cmd = v;
+            studio.compute.worker_status.clear();
+        }
         Action::TestMlipWorker => {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -3333,10 +3351,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if exe.is_empty() {
                     studio.compute.worker_status = "Empty worker command".into();
                 } else if compute::resolve_worker_exe(&studio.compute.worker_cmd).is_some() {
-                    studio.compute.worker_status = format!("Ready · `{exe}` available");
+                    studio.compute.worker_status = format!("Found `{exe}`");
                 } else {
-                    studio.compute.worker_status =
-                        format!("`{exe}` not found · Local Preview active");
+                    studio.compute.worker_status = format!("`{exe}` not found or not executable");
                 }
             }
             #[cfg(target_arch = "wasm32")]

@@ -7,7 +7,7 @@ fn external_worker_rejects_isotope_md_before_launch() {
     let mut cfg = ComputeConfig {
         task: ComputeTask::MolecularDynamics,
         mlip_model: MlipModel::CustomStdio,
-        worker_cmd: format!("\"{}/Cargo.toml\"", env!("CARGO_MANIFEST_DIR")),
+        worker_cmd: format!("\"{}\" --help", std::env::current_exe().unwrap().display()),
         ..ComputeConfig::default()
     };
     assert_eq!(cfg.unavailability_for_structure(&s, false), None);
@@ -227,4 +227,157 @@ print(json.dumps({'energy_ev': -10, 'positions_angstrom': req['positions_angstro
         .expect_err("canceled worker must terminate");
     assert!(cancel_err.contains("canceled"));
     assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn model_defaults_use_installed_weights_or_local_preview() {
+    let mut cfg = ComputeConfig::default();
+    for (periodic, preset) in [(false, Preset::Benzene), (true, Preset::NaCl)] {
+        cfg.sync_for_structure(&Structure::preset(preset));
+        assert_eq!(
+            cfg.mlip_model,
+            MlipModel::preferred_installed_native_for(periodic).unwrap_or(MlipModel::LocalDemo)
+        );
+        assert!(cfg.worker_cmd.is_empty());
+        assert!(!cfg.worker_is_available());
+    }
+    cfg.periodic_mlip_model = MlipModel::OrbMolV2Fp16;
+    cfg.sync_for_structure(&Structure::preset(Preset::NaCl));
+    assert_eq!(cfg.mlip_model, MlipModel::LocalDemo);
+}
+
+#[test]
+fn custom_and_preset_commands_have_independent_readiness() {
+    let mut cfg = ComputeConfig::default();
+    let custom = format!(
+        "\"{}\" --custom",
+        std::env::current_exe().unwrap().display()
+    );
+    let available = |cfg: &ComputeConfig, model| {
+        cfg.mlip_model_options(true)
+            .find(|(m, _)| *m == model)
+            .unwrap()
+            .1
+            .is_none()
+    };
+    cfg.set_mlip_model_for(MlipModel::CustomStdio, true);
+    assert!(!available(&cfg, MlipModel::CustomStdio));
+    cfg.worker_cmd = custom.clone();
+    assert!(available(&cfg, MlipModel::CustomStdio));
+    let preset_ready = resolve_worker_exe("reshiki-mlip-worker").is_some();
+    assert_eq!(available(&cfg, MlipModel::UmaS1p1), preset_ready);
+
+    cfg.set_mlip_model_for(MlipModel::UmaS1p1, true);
+    assert_eq!(
+        cfg.worker_cmd,
+        "reshiki-mlip-worker --model uma-s-1p1 --jsonl"
+    );
+    cfg.worker_cmd.clear();
+    assert!(!available(&cfg, MlipModel::UmaS1p1));
+    assert!(available(&cfg, MlipModel::CustomStdio));
+    cfg.worker_cmd = custom.clone();
+    cfg.sync_for_structure(&Structure::preset(Preset::NaCl));
+    assert!(available(&cfg, MlipModel::UmaS1p1));
+    assert_eq!(available(&cfg, MlipModel::MaceMp0b3), preset_ready);
+    for model in [MlipModel::LocalDemo, MlipModel::OrbV3Omat] {
+        cfg.set_mlip_model_for(model, true);
+        assert!(available(&cfg, MlipModel::UmaS1p1));
+        assert!(!cfg.worker_is_available());
+        cfg.set_mlip_model_for(MlipModel::CustomStdio, true);
+        assert_eq!(cfg.worker_cmd, custom);
+    }
+    cfg.set_mlip_model_for(MlipModel::UmaS1p1, true);
+    assert_eq!(cfg.worker_cmd, custom);
+    cfg.device = super::super::Device::Cuda;
+    cfg.native_device = crate::appearance::MlipDevicePref::Cpu;
+    let structure = Structure::preset(Preset::NaCl);
+    let request = build_protocol_request(&structure, &cfg, false);
+    assert_eq!(request.model, "uma-s-1p1");
+    assert_eq!(request.device, "CUDA");
+    assert_eq!(request.uma_task, Some("OMat"));
+}
+
+#[test]
+fn unavailable_engines_never_imply_local_preview() {
+    let molecule = Structure::preset(Preset::Benzene);
+    let mut cfg = ComputeConfig {
+        mlip_model: MlipModel::UmaS1p1,
+        worker_cmd: String::new(),
+        ..ComputeConfig::default()
+    };
+    for model in [MlipModel::UmaS1p1, MlipModel::CustomStdio] {
+        cfg.mlip_model = model;
+        assert!(
+            cfg.unavailability_for_structure(&molecule, false)
+                .unwrap()
+                .contains("executable")
+        );
+        assert_eq!(cfg.unavailability_for_structure(&molecule, true), None);
+        assert!(cfg.browser_unavailability(&molecule, false).is_some());
+        assert_eq!(cfg.browser_unavailability(&molecule, true), None);
+    }
+    cfg.worker_cmd = format!("\"{}\"", std::env::current_exe().unwrap().display());
+    assert_eq!(cfg.unavailability_for_structure(&molecule, false), None);
+    for task in [ComputeTask::Neb, ComputeTask::Conformers] {
+        cfg.task = task;
+        assert!(cfg.unavailability_for_structure(&molecule, false).is_some());
+        assert_eq!(cfg.unavailability_for_structure(&molecule, true), None);
+        assert!(cfg.browser_unavailability(&molecule, true).is_some());
+    }
+    cfg.task = ComputeTask::SinglePoint;
+    cfg.mlip_model = MlipModel::OrbMolV2Fp16;
+    assert!(cfg.browser_unavailability(&molecule, false).is_some());
+    assert_eq!(cfg.browser_unavailability(&molecule, true), None);
+    cfg.family = super::super::BackendFamily::Xtb;
+    assert_eq!(
+        cfg.unavailability_for_structure(&molecule, false).is_none(),
+        reshiki_xtb_worker::INCLUDED
+    );
+    assert_eq!(cfg.unavailability_for_structure(&molecule, true), None);
+}
+
+#[test]
+fn worker_resolution_checks_executability_and_keeps_quoted_arguments() {
+    let exe = std::env::current_exe().unwrap();
+    let (path, args) = resolve_worker_exe(&format!("\"{}\" 'two words'", exe.display())).unwrap();
+    assert_eq!(std::path::Path::new(&path), exe);
+    assert_eq!(args, ["two words"]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("worker with spaces");
+    std::fs::write(&file, b"no executable").unwrap();
+    let command = format!("\"{}\"", file.display());
+    assert!(resolve_worker_exe(&command).is_none());
+    #[cfg(windows)]
+    {
+        let extensionless = exe.with_extension("");
+        assert!(resolve_worker_exe(&format!("\"{}\"", extensionless.display())).is_some());
+    }
+}
+
+#[test]
+fn empty_structure_and_unsupported_families_do_not_offer_a_calculation() {
+    use super::super::BackendFamily;
+    for family in BackendFamily::ALL {
+        let cfg = ComputeConfig {
+            family,
+            task: ComputeTask::SinglePoint,
+            ..ComputeConfig::default()
+        };
+        for local in [false, true] {
+            assert!(
+                cfg.unavailability_for_structure(&Structure::empty(), local)
+                    .unwrap()
+                    .contains("Add atoms")
+            );
+        }
+        assert_eq!(
+            family.unavailability(true).is_none(),
+            family == BackendFamily::Mlip
+        );
+    }
+    assert_eq!(
+        BackendFamily::Xtb.unavailability(false).is_none(),
+        reshiki_xtb_worker::INCLUDED
+    );
+    assert!(BackendFamily::ForceField.unavailability(false).is_none());
 }
