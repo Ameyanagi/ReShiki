@@ -3681,7 +3681,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             {
                 studio.selection.clear();
                 studio.repeat = [1, 1, 1];
+                studio.atom_table_fractional = false;
                 studio.sync_cell_inputs();
+                studio.input.sync_format(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
                 studio.fit_camera();
                 studio.status =
                     format!("Extracted spherical QM cluster (R={radius:.1} Å, {count} atoms)");
@@ -3720,7 +3723,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.active_preset = None;
                 studio.selection.clear();
                 studio.repeat = [1, 1, 1];
+                studio.atom_table_fractional = false;
                 studio.sync_cell_inputs();
+                studio.input.sync_format(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
                 studio.fit_camera();
                 studio.status = format!("Built polymer chain: {name} ({atoms} atoms)");
             }

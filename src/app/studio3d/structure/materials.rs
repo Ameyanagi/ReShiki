@@ -943,6 +943,7 @@ impl Structure {
             return 0;
         }
         self.atoms = new_atoms;
+        self.display_formula = None;
         let mut seen = std::collections::HashSet::new();
         let mut new_bonds = Vec::new();
         for b in &self.bonds {
@@ -1062,67 +1063,80 @@ impl Structure {
         Ok(())
     }
 
-    /// Transforms a hexagonal / trigonal cell (γ ≈ 120° or 60°) into an orthogonal
-    /// √3 × 1 orthorhombic cell (2× volume, exact integer lattice transform).
+    /// Transforms a hexagonal / trigonal cell (`a ≈ b`, `α ≈ β ≈ 90°`, `γ ≈ 120° or 60°`)
+    /// into an orthogonal √3 × 1 orthorhombic cell (2× volume, exact integer lattice transform).
     pub(in super::super) fn hexagonal_to_orthorhombic(&mut self) -> Result<usize, String> {
         let Some(old_cell) = self.cell else {
             return Err("Enable a periodic unit cell first.".into());
         };
-        let [_a, _b, _c, _al, _be, gamma] = old_cell.parameters();
-        let mat: [[i32; 3]; 3] = if (gamma - 120.0).abs() <= 6.0 {
+        let [a, b, _c, al, be, gamma] = old_cell.parameters();
+        if (a - b).abs() > 0.05 * a.max(b) || (al - 90.0).abs() > 3.0 || (be - 90.0).abs() > 3.0 {
+            return Err(format!(
+                "Expected a hexagonal cell (a ≈ b, α = β ≈ 90°; got a={a:.2}, b={b:.2}, α={al:.1}°, β={be:.1}°)."
+            ));
+        }
+        let mat: [[i32; 3]; 3] = if (gamma - 120.0).abs() <= 3.0 {
             [[1, 0, 0], [1, 2, 0], [0, 0, 1]]
-        } else if (gamma - 60.0).abs() <= 6.0 {
+        } else if (gamma - 60.0).abs() <= 3.0 {
             [[1, 0, 0], [-1, 2, 0], [0, 0, 1]]
         } else {
             return Err(format!(
                 "Expected a hexagonal cell with γ ≈ 120° or 60° (current γ = {gamma:.1}°)."
             ));
         };
+        // Preview resulting cell angles before mutating.
+        let [va, vb, vc] = old_cell.vectors;
+        let comb = |row: [i32; 3]| -> [f64; 3] {
+            add3(
+                add3(scale3(va, f64::from(row[0])), scale3(vb, f64::from(row[1]))),
+                scale3(vc, f64::from(row[2])),
+            )
+        };
+        let preview = Lattice {
+            vectors: [comb(mat[0]), comb(mat[1]), comb(mat[2])],
+        };
+        let [_, _, _, nal, nbe, nga] = preview.parameters();
+        if (nal - 90.0).abs() > 3.0 || (nbe - 90.0).abs() > 3.0 || (nga - 90.0).abs() > 3.0 {
+            return Err(format!(
+                "Resulting cell is not orthorhombic (α={nal:.1}°, β={nbe:.1}°, γ={nga:.1}°)."
+            ));
+        }
         self.transform_cell_integer(mat)?;
         self.space_group = Some("Orthorhombic".into());
         Ok(self.atoms.len())
     }
 
-    /// Detects Bravais centering translations (`F`, `I`, `C`, `A`, `B`, `R`) and converts
-    /// a conventional centered cell into its primitive cell.
+    /// Detects Bravais centering translations (`F`, `I`, `C`, `A`, `B`) using a unified
+    /// physical distance tolerance and converts a conventional centered cell into its primitive cell.
     pub(in super::super) fn convert_to_primitive_cell(&mut self) -> Result<&'static str, String> {
         let Some(old_cell) = self.cell else {
             return Err("Enable a periodic unit cell first.".into());
         };
-        let fracs: Vec<(&str, [f64; 3])> = self
-            .atoms
-            .iter()
-            .filter_map(|a| old_cell.fractional(a.xyz).map(|f| (a.element.as_str(), f)))
-            .collect();
-        let has_shift = |shift: [f64; 3]| -> bool {
-            let tol = 0.04;
-            fracs.iter().all(|&(el, f)| {
-                let target = [
-                    (f[0] + shift[0]).rem_euclid(1.0),
-                    (f[1] + shift[1]).rem_euclid(1.0),
-                    (f[2] + shift[2]).rem_euclid(1.0),
-                ];
-                fracs.iter().any(|&(el2, f2)| {
-                    if el2 != el {
+        let tol_ang = 0.25_f64;
+        let tol2 = tol_ang * tol_ang;
+        let mic = reshiki::materials3d::minimum_image_search(Some(old_cell.vectors));
+        let has_shift = |shift_frac: [f64; 3]| -> bool {
+            let shift_xyz = old_cell.cartesian(shift_frac);
+            self.atoms.iter().all(|a| {
+                let target = add3(a.xyz, shift_xyz);
+                self.atoms.iter().any(|b| {
+                    if b.element != a.element {
                         return false;
                     }
-                    let df = [
-                        (f2[0] - target[0] + 0.5).rem_euclid(1.0) - 0.5,
-                        (f2[1] - target[1] + 0.5).rem_euclid(1.0) - 0.5,
-                        (f2[2] - target[2] + 0.5).rem_euclid(1.0) - 0.5,
-                    ];
-                    df[0].abs() < tol && df[1].abs() < tol && df[2].abs() < tol
+                    let d = mic(sub3(b.xyz, target));
+                    dot3(d, d) <= tol2
                 })
             })
         };
 
         let [va, vb, vc] = old_cell.vectors;
-        let (label, new_vecs) = if has_shift([0.0, 0.5, 0.5])
+        let (label, factor, new_vecs) = if has_shift([0.0, 0.5, 0.5])
             && has_shift([0.5, 0.0, 0.5])
             && has_shift([0.5, 0.5, 0.0])
         {
             (
                 "FCC → Primitive (¼ volume)",
+                4_usize,
                 [
                     scale3(add3(vb, vc), 0.5),
                     scale3(add3(va, vc), 0.5),
@@ -1132,6 +1146,7 @@ impl Structure {
         } else if has_shift([0.5, 0.5, 0.5]) {
             (
                 "BCC → Primitive (½ volume)",
+                2_usize,
                 [
                     scale3(add3(sub3(vb, va), vc), 0.5),
                     scale3(add3(sub3(va, vb), vc), 0.5),
@@ -1141,16 +1156,19 @@ impl Structure {
         } else if has_shift([0.5, 0.5, 0.0]) {
             (
                 "C-centered → Primitive (½ volume)",
+                2_usize,
                 [scale3(sub3(va, vb), 0.5), scale3(add3(va, vb), 0.5), vc],
             )
         } else if has_shift([0.0, 0.5, 0.5]) {
             (
                 "A-centered → Primitive (½ volume)",
+                2_usize,
                 [va, scale3(sub3(vb, vc), 0.5), scale3(add3(vb, vc), 0.5)],
             )
         } else if has_shift([0.5, 0.0, 0.5]) {
             (
                 "B-centered → Primitive (½ volume)",
+                2_usize,
                 [scale3(sub3(va, vc), 0.5), vb, scale3(add3(va, vc), 0.5)],
             )
         } else {
@@ -1159,9 +1177,14 @@ impl Structure {
             );
         };
 
+        if !self.atoms.len().is_multiple_of(factor) {
+            return Err("Atom count is incompatible with detected Bravais centering.".into());
+        }
+        let expected_atoms = self.atoms.len() / factor;
         let new_cell = Lattice { vectors: new_vecs };
-        self.cell = Some(new_cell);
-        for atom in &mut self.atoms {
+        let mut candidate = self.clone();
+        candidate.cell = Some(new_cell);
+        for atom in &mut candidate.atoms {
             if let Some(f) = new_cell.fractional(atom.xyz) {
                 let wrapped = f.map(|x| {
                     let w = x.rem_euclid(1.0);
@@ -1170,17 +1193,26 @@ impl Structure {
                 atom.xyz = new_cell.cartesian(wrapped);
             }
         }
-        if !self.constraints.is_empty() {
-            self.constraints.clear();
-            self.notes.push(
+        let _ = candidate.remove_duplicate_atoms(tol_ang);
+        if candidate.atoms.len() != expected_atoms {
+            return Err(format!(
+                "Centering reduction expected {expected_atoms} atoms but found {}; keeping original cell.",
+                candidate.atoms.len()
+            ));
+        }
+
+        if !candidate.constraints.is_empty() {
+            candidate.constraints.clear();
+            candidate.notes.push(
                 "Cleared internal freezes and scans because primitive cell reduction changed sites."
                     .into(),
             );
         }
-        let _ = self.remove_duplicate_atoms(0.25);
-        self.crossings = None;
-        self.detect_bonds();
-        self.space_group = Some("Primitive".into());
+        candidate.crossings = None;
+        candidate.display_formula = None;
+        candidate.detect_bonds();
+        candidate.space_group = Some("Primitive".into());
+        *self = candidate;
         Ok(label)
     }
 
@@ -1233,14 +1265,40 @@ impl Structure {
         if new_cell.volume() < 1e-4 {
             return Err("Integer cell transform produced zero volume.".into());
         }
+        let det = (mat[0][0] * (mat[1][1] * mat[2][2] - mat[1][2] * mat[2][1])
+            - mat[0][1] * (mat[1][0] * mat[2][2] - mat[1][2] * mat[2][0])
+            + mat[0][2] * (mat[1][0] * mat[2][1] - mat[1][1] * mat[2][0]))
+            .unsigned_abs() as usize;
+        if det == 0 {
+            return Err("Integer cell transform has zero determinant.".into());
+        }
+        let expected_atoms = self.atoms.len().saturating_mul(det);
+        if expected_atoms > MAX_STUDIO_ATOMS {
+            return Err(format!(
+                "Cell conversion ({expected_atoms} atoms) exceeds the {MAX_STUDIO_ATOMS}-atom limit."
+            ));
+        }
+        // Wrap all input atoms into [0, 1) under old_cell so moved atoms are never dropped.
+        let wrapped_atoms: Vec<Atom3> = self
+            .atoms
+            .iter()
+            .map(|atom| {
+                let mut a = atom.clone();
+                if let Some(f) = old_cell.fractional(a.xyz) {
+                    a.xyz = old_cell.cartesian(f.map(|x| x.rem_euclid(1.0)));
+                }
+                a
+            })
+            .collect();
         let max_span = mat
             .iter()
             .flatten()
             .map(|v| v.abs())
             .max()
             .unwrap_or(1)
-            .clamp(1, 3);
-        let mut new_atoms = Vec::new();
+            .clamp(1, 3)
+            + 1;
+        let mut new_atoms = Vec::with_capacity(expected_atoms);
         for ix in -max_span..=max_span {
             for iy in -max_span..=max_span {
                 for iz in -max_span..=max_span {
@@ -1248,7 +1306,7 @@ impl Structure {
                         add3(scale3(va, f64::from(ix)), scale3(vb, f64::from(iy))),
                         scale3(vc, f64::from(iz)),
                     );
-                    for atom in &self.atoms {
+                    for atom in &wrapped_atoms {
                         let p = add3(atom.xyz, shift);
                         if let Some(f) = new_cell.fractional(p)
                             && f.iter().all(|&x| (-1e-4..1.0 - 1e-4).contains(&x))
@@ -1269,6 +1327,7 @@ impl Structure {
         self.cell = Some(new_cell);
         self.bonds.clear();
         self.crossings = None;
+        self.display_formula = None;
         if !self.constraints.is_empty() {
             self.constraints.clear();
             self.notes.push(
@@ -1415,6 +1474,11 @@ impl Structure {
                         for idx in 0..n_orig {
                             let p = atom_world(idx, shift);
                             if len3(sub3(p, center_xyz)) <= r {
+                                if seeds.len() >= MAX_STUDIO_ATOMS {
+                                    return Err(format!(
+                                        "Extracted shell exceeds the {MAX_STUDIO_ATOMS}-atom limit. Use a smaller radius."
+                                    ));
+                                }
                                 seeds.push((idx, shift));
                             }
                         }
@@ -1566,6 +1630,7 @@ impl Structure {
         self.atoms = extracted;
         self.cell = None;
         self.space_group = None;
+        self.display_formula = None;
         self.bonds = new_bonds;
         self.crossings = None;
         if !self.constraints.is_empty() {
