@@ -835,3 +835,190 @@ fn a_rotated_background_with_effects_exports_the_drawn_rectangle_curves() {
     assert_eq!(drawn[1].0, "Shaded");
     assert_eq!(drawn[2].4, [128, 0, 128]);
 }
+
+/// A foreground rectangle (layer >= 0) filled with the given color.
+fn foreground_rectangle(id: u64, fill: Color) -> Graphic {
+    let mut rect = Graphic::dragged(
+        id,
+        GraphicKind::Rectangle,
+        Point::new(0., 0.),
+        Point::new(30., 30.),
+        GraphicStyle {
+            fill: Some(fill),
+            ..Default::default()
+        },
+        Default::default(),
+        false,
+    );
+    rect.layer = 0;
+    rect
+}
+
+#[test]
+fn a_painted_background_band_stays_below_a_foreground_rectangle() {
+    // The canvas paints foreground graphics over every caption, so the
+    // rectangle ranks above the caption's text, which ranks above its own
+    // box, which still ranks above the bond it covers.
+    let mut document = Document::default();
+    let first = document.add_atom("C", Point::new(0., 20.));
+    let second = document.add_atom("C", Point::new(60., 20.));
+    document.add_bond(first, second, 1, "plain");
+    document
+        .graphics
+        .push(foreground_rectangle(3, Color::Custom([0, 200, 0])));
+    document.annotations.push(caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    ));
+    let paths: HashMap<u64, Vec<PathCommand>> = document
+        .graphics
+        .iter()
+        .map(|g| (g.id, g.commands()))
+        .collect();
+    let xml = write(
+        &document,
+        Options {
+            graphic_paths: Some(&paths),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let table = tree(&xml);
+    let bond = table
+        .descendants()
+        .find(|n| n.has_tag_name("b"))
+        .expect("the bond under the box");
+    let text = table
+        .descendants()
+        .find(|n| {
+            n.has_tag_name("t")
+                && n.descendants()
+                    .any(|d| d.has_tag_name("s") && d.text() == Some("nuevo label"))
+        })
+        .expect("the caption");
+    let box_z = stacking_z(
+        &table
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("curve")
+                    && n.attribute("FillType") == Some("Solid")
+                    && n.attribute("color") == Some(color_id(&xml, [220, 230, 240]).as_str())
+            })
+            .expect("the box's fill curve"),
+    );
+    let rect_z = stacking_z(
+        &table
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("curve")
+                    && n.attribute("color") == Some(color_id(&xml, [0, 200, 0]).as_str())
+            })
+            .expect("the foreground rectangle's fill curve"),
+    );
+    assert!(
+        rect_z > stacking_z(&text) && stacking_z(&text) > box_z && box_z > stacking_z(&bond),
+        "rect {rect_z} against text {} against box {box_z} against bond {}",
+        stacking_z(&text),
+        stacking_z(&bond)
+    );
+}
+
+#[test]
+fn a_plain_caption_stays_below_the_band_while_the_annotated_pair_rises() {
+    // Only painted-background captions lift into the band: the plain
+    // caption keeps the middle layer beneath the band, the annotated pair
+    // takes the band's box-then-text slots, and the foreground graphics
+    // still rank above the whole band.
+    let mut document = Document::default();
+    let mut plain = caption(
+        8,
+        0.,
+        Some(background(
+            GraphicStyle {
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    plain.text = "plain label".into();
+    let mut annotated = caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    annotated.text = "boxed label".into();
+    document.annotations.push(plain);
+    document.annotations.push(annotated);
+    document
+        .graphics
+        .push(foreground_rectangle(3, Color::Custom([0, 200, 0])));
+    let paths: HashMap<u64, Vec<PathCommand>> = document
+        .graphics
+        .iter()
+        .map(|g| (g.id, g.commands()))
+        .collect();
+    let xml = write(
+        &document,
+        Options {
+            graphic_paths: Some(&paths),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let table = tree(&xml);
+    let text_z = |text: &str| {
+        stacking_z(
+            &table
+                .descendants()
+                .find(|n| {
+                    n.has_tag_name("t")
+                        && n.descendants()
+                            .any(|d| d.has_tag_name("s") && d.text() == Some(text))
+                })
+                .unwrap(),
+        )
+    };
+    let box_z = stacking_z(
+        &table
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("curve")
+                    && n.attribute("FillType") == Some("Solid")
+                    && n.attribute("color") == Some(color_id(&xml, [220, 230, 240]).as_str())
+            })
+            .expect("the box's fill curve"),
+    );
+    let rect_z = stacking_z(
+        &table
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("curve")
+                    && n.attribute("color") == Some(color_id(&xml, [0, 200, 0]).as_str())
+            })
+            .expect("the foreground rectangle's fill curve"),
+    );
+    assert!(
+        text_z("plain label") < box_z
+            && box_z < text_z("boxed label")
+            && text_z("boxed label") < rect_z,
+        "plain {} against box {box_z} against boxed {} against rect {rect_z}",
+        text_z("plain label"),
+        text_z("boxed label")
+    );
+}

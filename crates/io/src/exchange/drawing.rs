@@ -542,22 +542,27 @@ fn write_impl(
         }
     }
     // The canvas draws each annotation's background box and then its glyphs
-    // in document order, over the whole middle layer, so every caption
-    // ranks above atoms, bonds and arrows. Lift the captions to distinct Z
-    // values in document order, each above its own background box (written
-    // at the matching `middle + 1 + 2 * index` in textbox_backgrounds) and
-    // below the next annotation's.
-    if document
-        .annotations
-        .iter()
-        .any(|a| a.background.as_ref().is_some_and(|b| !b.is_plain()))
-    {
-        for (index, a) in document.annotations.iter().enumerate() {
-            let z = (middle + 2 + 2 * index).to_string();
-            for &(id, node) in &w.objects {
-                if id == a.id {
-                    w.tree.set(node, "Z", z.clone())?;
-                }
+    // in document order, over the whole middle layer but below the
+    // foreground graphics, which `graphics()` lifts by the caption band. In
+    // that band reserved below the foreground graphics, lift ONLY the
+    // painted-background captions to distinct Z values in document order —
+    // the k-th one above its own background box (written at the matching
+    // `middle + 1 + 2 * k` in textbox_backgrounds) and below the next
+    // one. Plain captions keep `middle`, as the canvas leaves them with
+    // the middle layer.
+    let mut k = 0;
+    for a in &document.annotations {
+        let Some(background) = a.background.as_ref() else {
+            continue;
+        };
+        if background.is_plain() {
+            continue;
+        }
+        let z = (middle + 2 + 2 * k).to_string();
+        k += 1;
+        for &(id, node) in &w.objects {
+            if id == a.id {
+                w.tree.set(node, "Z", z.clone())?;
             }
         }
     }
@@ -585,12 +590,7 @@ fn write_impl(
         };
         w.tree.set(node, crate::exchange::MAP_ORIGIN, origin)?;
     }
-    if !document.ring_fills.is_empty()
-        || document
-            .annotations
-            .iter()
-            .any(|a| a.background.as_ref().is_some_and(|b| !b.is_plain()))
-    {
+    if !document.ring_fills.is_empty() || objects::painted_background_count(document) > 0 {
         // Editable readers need a distinct stacking ordinal for every object.
         // Equal Z values on atoms/bonds can make an opaque fill cover them.
         // Each textbox background sits directly beneath its own caption,
