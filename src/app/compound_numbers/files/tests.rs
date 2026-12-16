@@ -223,13 +223,67 @@ fn skips_unsupported_malformed_and_oversized_files_without_following_links() {
     assert_eq!(plan.summary.drawings, 2);
 }
 
+const WORD: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/office-numbering/two-figures.docx"
+));
+
+#[test]
+fn unsupported_office_cache_skips_the_file_before_reserving_labels() {
+    use std::io::Cursor;
+
+    // The first object would reserve 7 for C–N. The second has two caches,
+    // so neither drawing should contribute to the batch.
+    let mut input = zip::ZipArchive::new(Cursor::new(WORD)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut part = input.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        output.start_file(&name, part.options()).unwrap();
+        if !name.starts_with("word/embeddings/") {
+            std::io::copy(&mut part, &mut output).unwrap();
+            continue;
+        }
+        let mut bytes = Vec::new();
+        part.read_to_end(&mut bytes).unwrap();
+        let mut object = cfb::CompoundFile::open_strict(Cursor::new(bytes)).unwrap();
+        if name.ends_with("oleObject1.bin") {
+            object
+                .create_stream("ReShiki.Drawing")
+                .unwrap()
+                .write_all(&drawing("N", Some("7")).file_json().unwrap())
+                .unwrap();
+        } else {
+            object.create_stream("\x02OlePres001").unwrap();
+        }
+        output.write_all(&object.into_inner().into_inner()).unwrap();
+    }
+    let damaged = output.finish().unwrap().into_inner();
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("a.docx");
+    let good = dir.path().join("b.rsk");
+    fs::write(&bad, &damaged).unwrap();
+    save(&good, &drawing("N", Some("")));
+
+    let plan = batch(vec![bad.clone(), good], SeriesScope::Existing);
+    assert_eq!(plan.summary.skipped, 1);
+    assert_eq!(plan.summary.drawings, 1);
+    assert_eq!(plan.summary.changed_files, 1);
+    assert!(
+        plan.details.iter().any(
+            |line| line.contains("a.docx") && line.contains("Multiple OLE presentation caches")
+        )
+    );
+    let out = publish(&plan, dir.path(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(load(&out.join("b.rsk")).compound_numbers[0].text, "3");
+    assert!(!out.join("a.docx").exists());
+    assert_eq!(fs::read(&bad).unwrap(), damaged);
+}
+
 #[tokio::test]
 async fn word_document_numbers_related_drawings_without_overwriting_the_source() {
     use super::super::office_package;
-    let source = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/office-numbering/two-figures.docx"
-    ));
+    let source = WORD;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Figures.DOCX");
     fs::write(&path, source).unwrap();

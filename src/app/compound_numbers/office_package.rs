@@ -3,7 +3,7 @@
 use super::{office_objects, office_storage};
 use reshiki::document::{Document, View};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor, Read, Write};
 use zip::{ZipArchive, ZipWriter};
 
@@ -33,10 +33,7 @@ struct Target {
 
 // One drawing can occur in several stories or slides. Visit its first
 // placement once and keep every associated fallback image up to date.
-fn targets(
-    xml: &BTreeMap<String, Vec<u8>>,
-    parts: &HashSet<String>,
-) -> Result<Vec<Target>, String> {
+fn targets(xml: &office_objects::Xml, parts: &HashSet<String>) -> Result<Vec<Target>, String> {
     let manifest = office_objects::parse(xml, TYPES)?;
     let root = manifest.root_element();
     if !root.has_tag_name((CONTENT_TYPES, "Types")) {
@@ -122,6 +119,57 @@ fn targets(
     Ok(result)
 }
 
+// Normalize only the in-memory copy used for relationship lookups. Keep
+// the original XML (including its declaration and byte order) in the ZIP.
+fn decode_xml(bytes: Vec<u8>, name: &str) -> Result<String, String> {
+    let invalid = || format!("Invalid or unsupported XML encoding in {name}");
+    let (text, encoding) = match bytes.as_slice() {
+        [0xff, 0xfe, ..] | [0xfe, 0xff, ..] | [b'<', 0, ..] | [0, b'<', ..] => {
+            let little = matches!(bytes.as_slice(), [0xff | b'<', ..]);
+            let (pairs, rest) = bytes.as_chunks::<2>();
+            if !rest.is_empty() {
+                return Err(invalid());
+            }
+            let words = pairs.iter().map(|&pair| {
+                if little {
+                    u16::from_le_bytes(pair)
+                } else {
+                    u16::from_be_bytes(pair)
+                }
+            });
+            let text = char::decode_utf16(words)
+                .collect::<Result<String, _>>()
+                .map_err(|_| invalid())?;
+            (text, if little { "UTF-16LE" } else { "UTF-16BE" })
+        }
+        _ => (String::from_utf8(bytes).map_err(|_| invalid())?, "UTF-8"),
+    };
+    // roxmltree accepts an encoding attribute but expects UTF-8 input.
+    if let Some(prolog) = text.trim_start_matches('\u{feff}').strip_prefix("<?xml")
+        && prolog.starts_with(char::is_whitespace)
+        && let Some((declaration, _)) = prolog.split_once("?>")
+        && let Some((_, value)) = declaration.split_once("encoding")
+    {
+        let value = value
+            .trim_start()
+            .strip_prefix('=')
+            .ok_or_else(invalid)?
+            .trim_start();
+        let quote = if value.starts_with('"') { '"' } else { '\'' };
+        let declared = value
+            .strip_prefix(quote)
+            .and_then(|v| v.split_once(quote))
+            .ok_or_else(invalid)?
+            .0;
+        if !declared.eq_ignore_ascii_case(encoding)
+            && !(encoding.starts_with("UTF-16") && declared.eq_ignore_ascii_case("UTF-16"))
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(text)
+}
+
 fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Target>), String> {
     if bytes.len() > MAX_PACKAGE || !bytes.starts_with(b"PK\x03\x04") {
         return Err("Choose an unencrypted DOCX, PPTX or XLSX no larger than 128 MB".into());
@@ -131,7 +179,7 @@ fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Target>), String> {
         return Err("Unsupported or oversized Office package".into());
     }
     archive.validate_header_consistency().map_err(zip_error)?;
-    let mut xml = BTreeMap::new();
+    let mut xml = office_objects::Xml::new();
     let mut names = HashSet::new();
     let (mut expanded, mut xml_size) = (0, 0);
     for i in 0..archive.len() {
@@ -159,20 +207,15 @@ fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Target>), String> {
         }
         expanded += size;
         let is_xml = lower.ends_with(".xml") || lower.ends_with(".rels") || lower.ends_with(".vml");
-        if is_xml {
-            xml_size += size;
-            if xml_size > MAX_PART {
-                return Err("Office XML exceeds 64 MB".into());
-            }
+        if is_xml && xml_size + size > MAX_PART {
+            return Err("Office XML exceeds 64 MB".into());
         }
         let directory = file.is_dir();
         // Verify actual sizes and CRCs even for parts that will be raw-copied.
         let mut reader = file.take(size + 1);
+        let mut buffer = Vec::new();
         let count = if is_xml {
-            io::copy(
-                &mut reader,
-                xml.entry(name.clone()).or_insert_with(Vec::new),
-            )
+            io::copy(&mut reader, &mut buffer)
         } else {
             io::copy(&mut reader, &mut io::sink())
         }
@@ -180,8 +223,16 @@ fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Target>), String> {
         if count != size || (directory && count != 0) {
             return Err(format!("Invalid Office part size at {name}"));
         }
-        if !directory {
-            names.insert(name);
+        if is_xml {
+            let text = decode_xml(buffer, &name)?;
+            xml_size += size.max(text.len() as u64);
+            if xml_size > MAX_PART {
+                return Err("Office XML exceeds 64 MB".into());
+            }
+            xml.insert(name.clone(), text);
+        }
+        if !directory && !names.insert(name.clone()) {
+            return Err(format!("Duplicate Office part {name}"));
         }
     }
     let objects = targets(&xml, &names)?;
@@ -332,6 +383,7 @@ impl Package<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use zip::write::SimpleFileOptions;
     const A: &str = "word/embeddings/a.bin";
     const B: &str = "word/embeddings/b.bin";
@@ -413,6 +465,67 @@ mod tests {
             .read_to_end(&mut data)
             .unwrap();
         data
+    }
+
+    #[test]
+    fn utf16_document_relationships_and_custom_parts_stay_byte_identical() {
+        let input = fixture(|parts| {
+            parts.insert("customXml/item1.xml", "<entry>合成 😄</entry>".into());
+        });
+        let (mut archive, _) = scan(&input).unwrap();
+        let mut changed = HashMap::new();
+        for (path, encoding, little) in [
+            (DOC, "UTF-16", true),
+            (RELS, "utf-16be", false),
+            ("customXml/item1.xml", "UTF-16", false),
+        ] {
+            let mut xml = format!("\u{feff}<?xml version=\"1.0\" encoding=\"{encoding}\"?>");
+            archive
+                .by_name(path)
+                .unwrap()
+                .read_to_string(&mut xml)
+                .unwrap();
+            let data = xml
+                .encode_utf16()
+                .flat_map(|word| {
+                    if little {
+                        word.to_le_bytes()
+                    } else {
+                        word.to_be_bytes()
+                    }
+                })
+                .collect();
+            changed.insert(path.to_owned(), data);
+        }
+        let input = rewrite(archive, changed.clone()).unwrap();
+        let (archive, targets) = scan(&input).unwrap();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].storage, B);
+        let output = rewrite(
+            archive,
+            HashMap::from([(B.to_owned(), b"replacement".to_vec())]),
+        )
+        .unwrap();
+        let (mut output, _) = scan(&output).unwrap();
+        for (name, bytes) in changed {
+            let mut saved = Vec::new();
+            output
+                .by_name(&name)
+                .unwrap()
+                .read_to_end(&mut saved)
+                .unwrap();
+            assert_eq!(saved, bytes);
+        }
+    }
+
+    #[test]
+    fn invalid_utf16_and_mismatched_xml_declarations_are_rejected() {
+        let xml = r#"<?xml version="1.0" encoding='UTF-16LE'?><entry/>"#;
+        let encoded = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode_xml(encoded, DOC).unwrap(), xml);
+        assert!(decode_xml(xml.as_bytes().to_vec(), DOC).is_err());
+        assert!(decode_xml(vec![0xfe, 0xff, 0], DOC).is_err());
+        assert!(decode_xml(vec![0xff, 0xfe, 0, 0xd8], DOC).is_err());
     }
 
     #[test]
@@ -595,6 +708,81 @@ mod tests {
         assert_eq!(&wmf[12..14], &preview.metafile[36..38]);
         let px = |i: usize| u32::from_be_bytes(png[i..i + 4].try_into().unwrap()) as f32;
         assert!((px(16) * frame[1] - px(20) * frame[0]).abs() <= frame[0].max(frame[1]));
+    }
+
+    #[test]
+    fn slides_and_sheets_use_published_order_and_refresh_each_content_preview() {
+        let slides = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/office-numbering/two-figures.pptx"
+        ));
+        let sheets = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/office-numbering/two-figures.xlsx"
+        ));
+        let settings = crate::appearance::Settings::default();
+        for (bytes, prefix) in [(slides.as_slice(), "ppt"), (sheets.as_slice(), "xl")] {
+            let mut package = read(bytes).unwrap();
+            // Owner part 2 appears first in each document. A filename sort
+            // accidentally starts with ethylamine, reversing both assignments.
+            assert_eq!(package.documents.len(), 2);
+            assert_eq!(package.documents[0].compound_numbers.len(), 1);
+            assert_eq!(package.documents[1].compound_numbers.len(), 2);
+            let target = &package.originals[1].target;
+            assert_eq!(
+                target.storage,
+                format!("{prefix}/embeddings/oleObject2.bin")
+            );
+            let mut media = vec![(format!("{prefix}/media/image2.png"), Image::Png)];
+            if prefix == "xl" {
+                media.push(("xl/media/image2.emf".to_owned(), Image::Emf));
+            }
+            assert_eq!(target.previews, media);
+            let embedded = target.storage.clone();
+            let frame = package.originals[1].frame_pt;
+            let mut series = reshiki::compound_numbers::CompoundSeries::new(11).unwrap();
+            for (doc, count) in package.documents_mut().iter_mut().zip([1, 2]) {
+                let edits = series
+                    .apply(doc, Default::default(), Default::default())
+                    .unwrap();
+                assert_eq!(edits.updated, count);
+            }
+            let output = package.write(&settings).unwrap();
+            let (mut before, _) = scan(bytes).unwrap();
+            let (mut after, _) = scan(&output).unwrap();
+            assert_eq!(before.len(), after.len());
+            for i in 0..before.len() {
+                let name = before.name_for_index(i).unwrap().unwrap().into_owned();
+                let edited = name.starts_with(&format!("{prefix}/media/"))
+                    || name.starts_with(&format!("{prefix}/embeddings/"));
+                assert_eq!(
+                    compressed(&mut before, &name) != compressed(&mut after, &name),
+                    edited,
+                    "{name}"
+                );
+            }
+            let new = storage(&mut after, &embedded).unwrap();
+            let (native, saved_frame) = office_storage::unpack(&new).unwrap();
+            assert_eq!(saved_frame, Some(frame));
+            let parsed: serde_json::Value = serde_json::from_slice(&native).unwrap();
+            assert_eq!(parsed["compound_numbers"][0]["text"], "12");
+            assert_eq!(parsed["compound_numbers"][1]["text"], "11");
+            let mut file = cfb::CompoundFile::open_strict(Cursor::new(&new)).unwrap();
+            for (name, kind) in media {
+                let stream = if kind == Image::Png {
+                    "ReShiki.Preview"
+                } else {
+                    "ReShiki.Metafile"
+                };
+                let mut data = Vec::new();
+                file.open_stream(stream)
+                    .unwrap()
+                    .read_to_end(&mut data)
+                    .unwrap();
+                assert_eq!(data, storage(&mut after, &name).unwrap(), "{name}");
+            }
+            assert_eq!(read(&output).unwrap().write(&settings).unwrap(), output);
+        }
     }
 
     #[test]

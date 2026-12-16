@@ -31,13 +31,12 @@ struct Rel {
 }
 
 type Links = HashMap<String, HashMap<String, Rel>>;
-type Xml = BTreeMap<String, Vec<u8>>;
+pub(super) type Xml = BTreeMap<String, String>;
 
 pub(super) fn parse<'a>(xml: &'a Xml, name: &str) -> Result<Document<'a>, String> {
-    let data = xml
+    let text = xml
         .get(name)
         .ok_or_else(|| format!("Missing Office XML part {name}"))?;
-    let text = std::str::from_utf8(data).map_err(|_| format!("Expected UTF-8 XML in {name}"))?;
     Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {
@@ -394,10 +393,7 @@ fn placement(
     Ok(out)
 }
 
-pub(super) fn objects(
-    xml: &BTreeMap<String, Vec<u8>>,
-    parts: &HashSet<String>,
-) -> Result<Vec<EmbeddedDrawing>, String> {
+pub(super) fn objects(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<EmbeddedDrawing>, String> {
     let links = relationships(xml, parts)?;
     let order = order(xml, &links)?;
     let ranks: HashMap<_, _> = order
@@ -525,18 +521,20 @@ pub(super) fn objects(
 mod tests {
     use super::*;
 
-    fn rels(rows: &[(&str, &str, &str)]) -> Vec<u8> {
+    fn rels(rows: &[(&str, &str, &str)]) -> String {
         let mut body = format!(r#"<Relationships xmlns="{PKG}">"#);
         for &(id, kind, target) in rows {
             body.push_str(&format!(
                 r#"<Relationship Id="{id}" Type="{R}/{kind}" Target="{target}"/>"#
             ));
         }
-        format!("{body}</Relationships>").into_bytes()
+        format!("{body}</Relationships>")
     }
 
-    fn part(root: &str, content: &str) -> Vec<u8> {
-        format!(r#"<{root} xmlns:w="{W}" xmlns:o="{O}" xmlns:v="{V}" xmlns:r="{R}" xmlns:x="{X}" xmlns:p="{P}" xmlns:a="{A}" xmlns:mc="{MC}">{content}</{root}>"#).into_bytes()
+    fn part(root: &str, content: &str) -> String {
+        format!(
+            r#"<{root} xmlns:w="{W}" xmlns:o="{O}" xmlns:v="{V}" xmlns:r="{R}" xmlns:x="{X}" xmlns:p="{P}" xmlns:a="{A}" xmlns:mc="{MC}">{content}</{root}>"#
+        )
     }
 
     fn read(xml: &Xml, files: &[&str]) -> Result<Vec<EmbeddedDrawing>, String> {
