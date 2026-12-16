@@ -1739,13 +1739,15 @@ mod tests {
         // Gaussian TwoLevel with internal freeze places ModRedundant constraints before --Link1--.
         let mut constrained = Structure::preset(Preset::Ethanol);
         assert!(constrained.toggle_internal_freeze(&[0, 1]));
-        let mut two_level = InputConfig::default();
-        two_level.qc_job = QcJob::TwoLevel;
-        two_level.refinement = Some(Refinement {
-            method: "wB97X-D".into(),
-            basis: "def2-TZVP".into(),
-            extra: String::new(),
-        });
+        let two_level = InputConfig {
+            qc_job: QcJob::TwoLevel,
+            refinement: Some(Refinement {
+                method: "wB97X-D".into(),
+                basis: "def2-TZVP".into(),
+                extra: String::new(),
+            }),
+            ..InputConfig::default()
+        };
         let files = generate_files(&constrained, &two_level, &compute).expect("gaussian two-level");
         let text = &files[0].text;
         let link1_pos = text.find("--Link1--").expect("Link1 separator");
