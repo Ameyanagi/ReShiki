@@ -411,6 +411,364 @@ pub(super) fn generate_files(
     Ok(files)
 }
 
+/// Generates TS / NEB calculation input files (Gaussian QST2/QST3, ORCA NEB-TS, VASP NEB, QE neb.x)
+/// when Reactant and Product endpoints are paired in Studio 3D.
+pub(super) fn generate_neb_files(
+    reactant: &Structure,
+    product: &Structure,
+    ts_guess: Option<&[[f64; 3]]>,
+    input: &InputConfig,
+    n_images: usize,
+) -> Result<Vec<GeneratedFile>, String> {
+    let (r_coords, p_coords) = super::ensemble::validate_and_align_endpoints(reactant, product)?;
+    let stem = safe_stem(&reactant.name);
+    let (charge, mult) = input.electronic_state(reactant)?;
+    let method = if input.method.trim().is_empty() {
+        "B3LYP"
+    } else {
+        input.method.trim()
+    };
+    let basis = if input.basis.trim().is_empty() {
+        "def2-SVP"
+    } else {
+        input.basis.trim()
+    };
+    let n_interior = n_images.saturating_sub(2).clamp(3, 17);
+    if reactant.constraints.iter().any(|c| c.scan.is_some()) {
+        return Err(
+            "NEB / QST transition-state exports do not support coordinate scans. Remove scans before exporting."
+                .into(),
+        );
+    }
+    let frozen_indices: Vec<usize> = reactant
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| a.frozen.then_some(i))
+        .collect();
+    let any_frozen = !frozen_indices.is_empty();
+    let frozen_internals: Vec<&super::structure::InternalConstraint> = reactant
+        .constraints
+        .iter()
+        .filter(|c| c.scan.is_none())
+        .collect();
+    let has_internal_freezes = !frozen_internals.is_empty();
+
+    let write_block = |coords: &[[f64; 3]]| -> String {
+        let mut s = String::new();
+        for (a, &xyz) in reactant.atoms.iter().zip(coords) {
+            let _ = writeln!(
+                s,
+                "{:<2} {:>12.6} {:>12.6} {:>12.6}",
+                a.element, xyz[0], xyz[1], xyz[2]
+            );
+        }
+        s
+    };
+
+    let write_gaussian_block = |coords: &[[f64; 3]]| -> String {
+        if !any_frozen {
+            return write_block(coords);
+        }
+        let mut s = String::new();
+        for (a, &xyz) in reactant.atoms.iter().zip(coords) {
+            let flag = if a.frozen { -1 } else { 0 };
+            let _ = writeln!(
+                s,
+                "{:<2} {:>2} {:>12.6} {:>12.6} {:>12.6}",
+                a.element, flag, xyz[0], xyz[1], xyz[2]
+            );
+        }
+        s
+    };
+
+    let shared_neb_box = || -> (super::structure::Lattice, [f64; 3]) {
+        if let Some(cell) = reactant.cell {
+            return (cell, [0.0; 3]);
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let ts_slice = ts_guess
+            .filter(|g| g.len() == reactant.atoms.len())
+            .unwrap_or(&[]);
+        for &xyz in r_coords
+            .iter()
+            .chain(p_coords.iter())
+            .chain(ts_slice.iter())
+        {
+            lo = [lo[0].min(xyz[0]), lo[1].min(xyz[1]), lo[2].min(xyz[2])];
+            hi = [hi[0].max(xyz[0]), hi[1].max(xyz[1]), hi[2].max(xyz[2])];
+        }
+        let span = [
+            (hi[0] - lo[0] + 12.0).max(12.0),
+            (hi[1] - lo[1] + 12.0).max(12.0),
+            (hi[2] - lo[2] + 12.0).max(12.0),
+        ];
+        let cell = super::structure::Lattice {
+            vectors: [
+                [span[0], 0.0, 0.0],
+                [0.0, span[1], 0.0],
+                [0.0, 0.0, span[2]],
+            ],
+        };
+        let shift = [
+            0.5 * (span[0] - (lo[0] + hi[0])),
+            0.5 * (span[1] - (lo[1] + hi[1])),
+            0.5 * (span[2] - (lo[2] + hi[2])),
+        ];
+        (cell, shift)
+    };
+
+    match input.format {
+        InputFormat::Gaussian => {
+            for constraint in &frozen_internals {
+                reactant.require_same_image(&constraint.atoms)?;
+            }
+            let has_ts = ts_guess.is_some_and(|g| g.len() == reactant.atoms.len());
+            let qst = if has_ts { "QST3" } else { "QST2" };
+            let extra = if input.extra.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" {}", input.extra.trim())
+            };
+            let opt_clause = if has_internal_freezes {
+                format!("Opt=({qst},CalcFC,ModRedundant)")
+            } else {
+                format!("Opt=({qst},CalcFC) Freq")
+            };
+            let mut text = format!(
+                "%nprocshared={}\n%mem={}GB\n%chk={stem}_{qst}.chk\n#p {method}/{basis} {opt_clause}{extra}\n\nReactant — ReShiki 3D Studio\n\n{charge} {mult}\n{}\nProduct — ReShiki 3D Studio\n\n{charge} {mult}\n{}",
+                input.cores,
+                input.memory_gb,
+                write_gaussian_block(&r_coords),
+                write_gaussian_block(&p_coords),
+            );
+            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                text.push_str(&format!(
+                    "\nTS Guess (NEB climbing image) — ReShiki 3D Studio\n\n{charge} {mult}\n{}",
+                    write_gaussian_block(ts)
+                ));
+            }
+            if has_internal_freezes {
+                text.push('\n');
+                for c in &frozen_internals {
+                    let tag = match c.atoms.len() {
+                        2 => "B",
+                        3 => "A",
+                        4 => "D",
+                        _ => continue,
+                    };
+                    let ids: Vec<String> = c.atoms.iter().map(|i| (i + 1).to_string()).collect();
+                    let _ = writeln!(text, "{tag} {} F", ids.join(" "));
+                }
+            }
+            text.push('\n');
+            Ok(vec![GeneratedFile::new(format!("{stem}_{qst}.gjf"), text)])
+        }
+        InputFormat::Orca => {
+            for constraint in &frozen_internals {
+                reactant.require_same_image(&constraint.atoms)?;
+            }
+            let extra = if input.extra.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" {}", input.extra.trim())
+            };
+            let mut inp = format!(
+                "! {method} {basis} NEB-TS Freq{extra}\n%pal nprocs {} end\n%neb\n  NEB_End_XYZFile \"{stem}_product.xyz\"\n  NImages {n_interior}\n",
+                input.cores
+            );
+            let mut files = Vec::new();
+            let mut prod_xyz = format!("{}\nProduct — ReShiki 3D Studio\n", reactant.atoms.len());
+            prod_xyz.push_str(&write_block(&p_coords));
+
+            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                inp.push_str(&format!("  NEB_TS_XYZFile \"{stem}_ts_guess.xyz\"\n"));
+                let mut ts_xyz = format!(
+                    "{}\nNEB Climbing-Image TS Guess — ReShiki 3D Studio\n",
+                    reactant.atoms.len()
+                );
+                ts_xyz.push_str(&write_block(ts));
+                files.push(GeneratedFile::new(format!("{stem}_ts_guess.xyz"), ts_xyz));
+            }
+            inp.push_str("end\n");
+            if any_frozen || has_internal_freezes {
+                inp.push_str("%geom\n  Constraints\n");
+                for &idx in &frozen_indices {
+                    let _ = writeln!(inp, "    {{ C {idx} C }}");
+                }
+                for c in &frozen_internals {
+                    let tag = match c.atoms.len() {
+                        2 => "B",
+                        3 => "A",
+                        4 => "D",
+                        _ => continue,
+                    };
+                    let ids: Vec<String> = c.atoms.iter().map(usize::to_string).collect();
+                    let _ = writeln!(inp, "    {{ {tag} {} C }}", ids.join(" "));
+                }
+                inp.push_str("  end\nend\n");
+            }
+            inp.push_str(&format!(
+                "\n* xyz {charge} {mult}\n{}*\n",
+                write_block(&r_coords)
+            ));
+            let mut all = vec![
+                GeneratedFile::new(format!("{stem}_neb.inp"), inp),
+                GeneratedFile::new(format!("{stem}_product.xyz"), prod_xyz),
+            ];
+            all.extend(files);
+            Ok(all)
+        }
+        InputFormat::Vasp => {
+            if has_internal_freezes {
+                return Err(
+                    "VASP NEB export supports frozen atoms but not internal bond, angle, or dihedral constraints."
+                        .into(),
+                );
+            }
+            let encut = input.parsed_encut();
+            let incar = format!(
+                "SYSTEM = {stem} CI-NEB\nENCUT = {encut}\nEDIFF = 1E-5\nEDIFFG = -0.05\nIBRION = 3\nPOTIM = 0.0\nIOPT = 3\nIMAGES = {n_interior}\nSPRING = -5.0\nLCLIMB = .TRUE.\nNSW = 200\n"
+            );
+            let (shared_cell, shift) = shared_neb_box();
+            let mut r_struct = reactant.clone();
+            r_struct.cell = Some(shared_cell);
+            for (a, &xyz) in r_struct.atoms.iter_mut().zip(&r_coords) {
+                a.xyz = [xyz[0] + shift[0], xyz[1] + shift[1], xyz[2] + shift[2]];
+            }
+            let mut p_struct = reactant.clone();
+            p_struct.cell = Some(shared_cell);
+            for (a, &xyz) in p_struct.atoms.iter_mut().zip(&p_coords) {
+                a.xyz = [xyz[0] + shift[0], xyz[1] + shift[1], xyz[2] + shift[2]];
+            }
+            let poscar_r = generate_vasp_bundle(&r_struct, input, &ComputeConfig::default())?
+                .into_iter()
+                .find(|f| f.name == "POSCAR")
+                .map(|f| f.text)
+                .unwrap_or_default();
+            let poscar_p = generate_vasp_bundle(&p_struct, input, &ComputeConfig::default())?
+                .into_iter()
+                .find(|f| f.name == "POSCAR")
+                .map(|f| f.text)
+                .unwrap_or_default();
+            let last_idx = format!("{:02}", n_interior + 1);
+            Ok(vec![
+                GeneratedFile::new("INCAR", incar),
+                GeneratedFile::new("00_POSCAR", poscar_r),
+                GeneratedFile::new(format!("{last_idx}_POSCAR"), poscar_p),
+            ])
+        }
+        InputFormat::QuantumEspresso => {
+            if has_internal_freezes {
+                return Err(
+                    "Quantum ESPRESSO NEB export supports frozen atoms but not internal bond, angle, or dihedral constraints."
+                        .into(),
+                );
+            }
+            let ecutwfc_ry = (f64::from(input.parsed_encut()) / 13.6057).round() as u32;
+            let (cell, shift) = shared_neb_box();
+            let write_qe_block = |coords: &[[f64; 3]]| -> String {
+                let mut s = String::new();
+                for (a, &xyz) in reactant.atoms.iter().zip(coords) {
+                    let p = [xyz[0] + shift[0], xyz[1] + shift[1], xyz[2] + shift[2]];
+                    if a.frozen {
+                        let _ = writeln!(
+                            s,
+                            "{:<2} {:>12.6} {:>12.6} {:>12.6} 0 0 0",
+                            a.element, p[0], p[1], p[2]
+                        );
+                    } else {
+                        let _ = writeln!(
+                            s,
+                            "{:<2} {:>12.6} {:>12.6} {:>12.6}",
+                            a.element, p[0], p[1], p[2]
+                        );
+                    }
+                }
+                s
+            };
+            let mut species: Vec<String> =
+                reactant.atoms.iter().map(|a| a.element.clone()).collect();
+            species.sort();
+            species.dedup();
+            let kmesh = if reactant.cell.is_some() {
+                kmesh_from_kspacing(&cell, input.parsed_kspacing())
+            } else {
+                [1, 1, 1]
+            };
+            let mut engine = String::new();
+            let _ = writeln!(engine, "&CONTROL");
+            let _ = writeln!(engine, "  prefix = '{stem}_neb',");
+            let _ = writeln!(engine, "  pseudo_dir = './pseudo',");
+            let _ = writeln!(engine, "/");
+            let _ = writeln!(engine, "&SYSTEM");
+            let _ = writeln!(engine, "  ibrav = 0,");
+            let charge = reactant.total_charge();
+            if charge != 0 {
+                let _ = writeln!(engine, "  tot_charge = {charge},");
+            }
+            let _ = writeln!(engine, "  nat = {},", reactant.atoms.len());
+            let _ = writeln!(engine, "  ntyp = {},", species.len());
+            let _ = writeln!(engine, "  ecutwfc = {ecutwfc_ry}.0,");
+            let _ = writeln!(engine, "  ecutrho = {}.0,", ecutwfc_ry * 8);
+            let _ = writeln!(engine, "  occupations = 'smearing',");
+            let _ = writeln!(engine, "  degauss = 0.01,");
+            let _ = writeln!(engine, "/");
+            let _ = writeln!(engine, "&ELECTRONS");
+            let _ = writeln!(engine, "  conv_thr = 1.0d-8,");
+            let _ = writeln!(engine, "/");
+            let _ = writeln!(engine, "ATOMIC_SPECIES");
+            for sym in &species {
+                let _ = writeln!(
+                    engine,
+                    "  {sym:<3} {:8.4}  {sym}.UPF",
+                    element_mass(sym, None)
+                );
+            }
+            let _ = writeln!(engine, "CELL_PARAMETERS angstrom");
+            for v in cell.vectors {
+                let _ = writeln!(engine, " {:14.10} {:14.10} {:14.10}", v[0], v[1], v[2]);
+            }
+            let _ = writeln!(engine, "K_POINTS automatic");
+            let _ = writeln!(engine, "  {} {} {} 0 0 0", kmesh[0], kmesh[1], kmesh[2]);
+            let mid_block = match ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                Some(ts) => format!(
+                    "INTERMEDIATE_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}",
+                    write_qe_block(ts)
+                ),
+                None => String::new(),
+            };
+            let text = format!(
+                "BEGIN\nBEGIN_PATH_INPUT\n&PATH\n  string_method = 'neb'\n  nstep_path = 100\n  num_of_images = {n_images}\n  opt_scheme = 'broyden'\n  CI_scheme = 'auto'\n  path_thr = 0.05\n/\nEND_PATH_INPUT\nBEGIN_ENGINE_INPUT\n{engine}BEGIN_POSITIONS\nFIRST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}{mid_block}LAST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}END_POSITIONS\nEND_ENGINE_INPUT\nEND\n",
+                write_qe_block(&r_coords),
+                write_qe_block(&p_coords),
+            );
+            Ok(vec![GeneratedFile::new(format!("{stem}_neb.in"), text)])
+        }
+        InputFormat::Gamess | InputFormat::Xyz | InputFormat::AseMlip | InputFormat::ExtXyz => {
+            let mut xyz = format!(
+                "{}\nReactant — ReShiki 3D Studio\n{}",
+                reactant.atoms.len(),
+                write_block(&r_coords)
+            );
+            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                xyz.push_str(&format!(
+                    "{}\nTS Guess — ReShiki 3D Studio\n{}",
+                    reactant.atoms.len(),
+                    write_block(ts)
+                ));
+            }
+            xyz.push_str(&format!(
+                "{}\nProduct — ReShiki 3D Studio\n{}",
+                reactant.atoms.len(),
+                write_block(&p_coords)
+            ));
+            Ok(vec![GeneratedFile::new(format!("{stem}_neb.xyz"), xyz)])
+        }
+    }
+}
+
 fn generate_qc_input(
     structure: &Structure,
     input: &InputConfig,
@@ -810,7 +1168,9 @@ fn generate_vasp_bundle(
                 "VASP export does not support Freq / IR. Choose another task in Compute.".into(),
             );
         }
-        ComputeTask::GeometryOpt => (2, 2, compute.max_steps()),
+        ComputeTask::GeometryOpt | ComputeTask::Conformers | ComputeTask::Neb => {
+            (2, 2, compute.max_steps())
+        }
         ComputeTask::CellOpt => (2, 3, compute.max_steps()),
         ComputeTask::MolecularDynamics => (0, 2, compute.max_steps()),
     };
@@ -978,7 +1338,7 @@ fn generate_qe_input(
                 "QE export does not support Freq / IR. Choose another task in Compute.".into(),
             );
         }
-        ComputeTask::GeometryOpt => "relax",
+        ComputeTask::GeometryOpt | ComputeTask::Conformers | ComputeTask::Neb => "relax",
         ComputeTask::CellOpt => "vc-relax",
         ComputeTask::MolecularDynamics => "md",
     };
@@ -1760,5 +2120,64 @@ mod tests {
             !text[link1_pos..].contains("ModRedundant"),
             "Refinement job after --Link1-- must not receive ModRedundant:\n{text}"
         );
+    }
+
+    #[test]
+    fn neb_exports_preserve_constraints_and_share_vasp_box() {
+        let mut reactant = Structure::preset(Preset::Ethanol);
+        reactant.atoms[0].frozen = true;
+        assert!(reactant.toggle_internal_freeze(&[0, 1]));
+        let mut product = reactant.clone();
+        // Stretch a bond so reactant and product have different coordinate spans.
+        product.atoms[2].xyz[0] += 3.5;
+
+        let gauss = InputConfig {
+            format: InputFormat::Gaussian,
+            ..InputConfig::default()
+        };
+        let g_files =
+            generate_neb_files(&reactant, &product, None, &gauss, 7).expect("gaussian neb");
+        let g_text = &g_files[0].text;
+        assert!(g_text.contains("Opt=(QST2,CalcFC,ModRedundant)"));
+        assert!(g_text.contains(" -1 "));
+        assert!(g_text.contains("B 1 2 F"));
+
+        let orca = InputConfig {
+            format: InputFormat::Orca,
+            ..InputConfig::default()
+        };
+        let o_files = generate_neb_files(&reactant, &product, None, &orca, 7).expect("orca neb");
+        let o_text = &o_files[0].text;
+        assert!(o_text.contains("%geom\n  Constraints\n"));
+        assert!(o_text.contains("{ C 0 C }"));
+        assert!(o_text.contains("{ B 0 1 C }"));
+
+        // VASP NEB rejects internal constraints, and with only frozen atoms gives both POSCARs the same lattice.
+        let vasp = InputConfig {
+            format: InputFormat::Vasp,
+            ..InputConfig::default()
+        };
+        assert!(generate_neb_files(&reactant, &product, None, &vasp, 7).is_err());
+
+        let mut vasp_r = Structure::preset(Preset::Ethanol);
+        vasp_r.atoms[0].frozen = true;
+        let mut vasp_p = vasp_r.clone();
+        vasp_p.atoms[2].xyz[0] += 3.5;
+        let v_files = generate_neb_files(&vasp_r, &vasp_p, None, &vasp, 7).expect("vasp neb");
+        let pos0 = &v_files
+            .iter()
+            .find(|f| f.name == "00_POSCAR")
+            .expect("00_POSCAR")
+            .text;
+        let pos6 = &v_files
+            .iter()
+            .find(|f| f.name == "06_POSCAR")
+            .expect("06_POSCAR")
+            .text;
+        fn lattice_lines(p: &str) -> Vec<&str> {
+            p.lines().skip(2).take(3).collect()
+        }
+        assert_eq!(lattice_lines(pos0), lattice_lines(pos6));
+        assert!(pos0.contains("Selective dynamics"));
     }
 }

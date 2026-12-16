@@ -1,6 +1,6 @@
 //! Input inspector for file formats, calculation parameters and generated file previews.
 use super::super::compute::ComputeTask;
-use super::super::input::{InputFormat, generate_files, templates_for, vasp_potcar_order};
+use super::super::input::{InputFormat, templates_for, vasp_potcar_order};
 use super::super::{Action, InputField, Studio};
 use super::{
     code_surface, full_button, labeled_input, labeled_input_with_hint, notice_surface,
@@ -45,6 +45,21 @@ pub(super) fn input_page<'a>(
         ),
     ]
     .spacing(4);
+
+    if studio.has_neb_endpoints() {
+        cfg_col = cfg_col.push(segmented_pair_fill(
+            (
+                "Single structure",
+                !studio.neb_input_mode,
+                Action::SetNebInputMode(false),
+            ),
+            (
+                "TS / NEB (QST2 / NEB-TS)",
+                studio.neb_input_mode,
+                Action::SetNebInputMode(true),
+            ),
+        ));
+    }
 
     if let Some(res) = &studio.compute_result
         && res.applied_frame.is_none()
@@ -247,7 +262,7 @@ pub(super) fn input_page<'a>(
 
 fn preview(studio: &Studio) -> Element<'_, Action> {
     let inp = &studio.input;
-    match generate_files(&studio.structure, inp, &studio.compute) {
+    match studio.generated_input_files() {
         Ok(files) => {
             let active_idx = inp.active_file.min(files.len().saturating_sub(1));
             let mut prev_col = column![].spacing(7);
