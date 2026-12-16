@@ -10,17 +10,20 @@ moving anything.
 ### Join selected atoms or bonds
 
 1. Select the atoms. Shift-click adds atoms in the order you want; the first
-   atom you select is kept when atoms merge.
+   atom you select is kept when atoms merge (except when joining a degree-1
+   terminal stub onto a higher-degree or ring atom in the same molecule, which
+   keeps the higher-degree atom fixed, including its ID and style).
 2. Choose **Join** in the context row, or right-click and choose **Join
    selected atoms or bonds** (Ctrl+J, ⌘J on macOS).
 
-| Selection                                      | Result                                                    |
-| ---------------------------------------------- | --------------------------------------------------------- |
-| One atom in each of two fragments              | The fragments share that atom.                            |
-| Both ends of one bond in each of two fragments | The fragments fuse along the bond.                        |
-| Three or more atoms                            | The atoms merge into one. Nothing else moves.             |
-| A donor atom and a metal                       | A donor → metal bond is added. Neither atom moves.        |
-| Ligands and one or more metals                 | Each N, O, S or P donor gets a bond to its nearest metal. |
+| Selection                                      | Result                                                               |
+| ---------------------------------------------- | -------------------------------------------------------------------- |
+| One atom in each of two fragments              | The fragments share that atom.                                       |
+| Two atoms in the same molecule                 | The two atoms merge in place to close a ring or fuse the attachment. |
+| Both ends of one bond in each of two fragments | The fragments fuse along the bond.                                   |
+| Three or more atoms                            | The atoms merge into one. Nothing else moves.                        |
+| A donor atom and a metal                       | A donor → metal bond is added. Neither atom moves.                   |
+| Ligands and one or more metals                 | Each N, O, S or P donor gets a bond to its nearest metal.            |
 
 If the selection contains a metal, Join adds donor → metal bonds and never
 merges or moves atoms. Every selected N, O, S or P atom is joined to the
@@ -86,8 +89,9 @@ dative bond again with the **Dative** tool swaps donor and metal, the same as
 
 ## Limits
 
-- The two fragments must be separate. Join and Move & attach check element,
-  bond order, valence and stereo at the attachment site, as template
+- Move & attach and bond fusion require two separate fragments. Two atoms in
+  the same molecule merge in place with Join. Join and Move & attach check
+  element, bond order, valence and stereo at the attachment site, as template
   attachment does.
 - Expand abbreviations before you join or merge at their atoms.
 - A merge is rejected when the atoms have different charge, isotope, fixed

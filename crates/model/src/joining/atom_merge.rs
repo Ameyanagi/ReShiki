@@ -1,4 +1,4 @@
-//! Join three or more selected atoms without moving the surrounding fragments.
+//! Join selected atoms in place without moving the surrounding fragments.
 use crate::document::{Atom, Bond, Document, Point};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -21,6 +21,82 @@ pub fn merge_atoms_at(
     merge_atoms_with_position(doc, selected, Some(position))
 }
 
+/// Merge two compatible atoms in place (e.g. closing an intramolecular ring).
+/// When one atom is a degree-1 terminal stub and the other has degree >= 2,
+/// the higher-degree vertex is kept at its position so rings stay undistorted;
+/// otherwise the first atom is kept at the midpoint.
+pub fn merge_atom_pair(
+    doc: &Document,
+    source: u64,
+    target: u64,
+) -> Result<(Document, Vec<u64>), String> {
+    merge_atom_pair_with_position(doc, source, target, None)
+}
+
+/// Merge two compatible atoms in place at a caller-supplied finite position.
+pub fn merge_atom_pair_at(
+    doc: &Document,
+    source: u64,
+    target: u64,
+    position: Point,
+) -> Result<(Document, Vec<u64>), String> {
+    if !position.x.is_finite() || !position.y.is_finite() {
+        return Err("The atom merge position must be finite.".into());
+    }
+    merge_atom_pair_with_position(doc, source, target, Some(position))
+}
+
+fn merge_atom_pair_with_position(
+    doc: &Document,
+    source: u64,
+    target: u64,
+    position: Option<Point>,
+) -> Result<(Document, Vec<u64>), String> {
+    doc.validate()?;
+    let selected = [source, target];
+    crate::graphics::table::require_same_cell(doc, &selected)?;
+    if source == target {
+        return Err("Select two distinct atoms to join.".into());
+    }
+    let first = doc.atom(source).ok_or("Select only atoms to join.")?;
+    let second = doc.atom(target).ok_or("Select only atoms to join.")?;
+    if crate::generic::touches(doc, &selected) {
+        return Err(crate::generic::JOIN_NOTICE.into());
+    }
+    super::shown_in_3d(doc, &selected)?;
+    if first.element != second.element || first.charge != second.charge {
+        return Err(format!(
+            "Join shares only atoms of the same element and charge; {} and {} differ",
+            ion_name(first),
+            ion_name(second)
+        ));
+    }
+    let degree = |id| doc.bonds.iter().filter(|b| b.a == id || b.b == id).count();
+    let deg_source = degree(source);
+    let deg_target = degree(target);
+    let (ordered, anchored_pos, allow_terminal_aromatic) = if deg_source == 1 && deg_target >= 2 {
+        (
+            [target, source],
+            Some(second.position),
+            second.aromatic && !first.aromatic,
+        )
+    } else if deg_target == 1 && deg_source >= 2 {
+        (
+            [source, target],
+            Some(first.position),
+            first.aromatic && !second.aromatic,
+        )
+    } else {
+        ([source, target], None, false)
+    };
+    merge_checked_atoms(
+        doc,
+        &ordered,
+        position.or(anchored_pos),
+        allow_terminal_aromatic,
+    )
+}
+
 fn merge_atoms_with_position(
     doc: &Document,
     selected: &[u64],
@@ -32,14 +108,27 @@ fn merge_atoms_with_position(
     if selected.len() < 3 || selected_set.len() != selected.len() {
         return Err("Select at least three distinct atoms to merge.".into());
     }
-    let atoms: Vec<_> = selected
-        .iter()
-        .map(|id| doc.atom(*id).ok_or("Select only atoms to merge."))
-        .collect::<Result<_, _>>()?;
+    if selected.iter().any(|id| doc.atom(*id).is_none()) {
+        return Err("Select only atoms to merge.".into());
+    }
     if crate::generic::touches(doc, selected) {
         return Err(crate::generic::JOIN_NOTICE.into());
     }
     super::shown_in_3d(doc, selected)?;
+    merge_checked_atoms(doc, selected, position, false)
+}
+
+fn merge_checked_atoms(
+    doc: &Document,
+    selected: &[u64],
+    position: Option<Point>,
+    allow_terminal_aromatic: bool,
+) -> Result<(Document, Vec<u64>), String> {
+    let selected_set: HashSet<_> = selected.iter().copied().collect();
+    let atoms: Vec<_> = selected
+        .iter()
+        .map(|id| doc.atom(*id).ok_or("Select only atoms to merge."))
+        .collect::<Result<_, _>>()?;
     let first = atoms.first().copied().ok_or("Select atoms to merge.")?;
     for atom in &atoms {
         if doc
@@ -57,7 +146,7 @@ fn merge_atoms_with_position(
                 "Merging a stereocenter needs an explicit stereochemistry edit first.".into(),
             );
         }
-        metadata_compatible(first, atom)?;
+        metadata_compatible(first, atom, allow_terminal_aromatic)?;
     }
     for bond in &doc.bonds {
         if (selected_set.contains(&bond.a) || selected_set.contains(&bond.b))
@@ -241,7 +330,11 @@ fn merge_atoms_with_position(
     Ok((result, vec![survivor]))
 }
 
-fn metadata_compatible(first: &Atom, atom: &Atom) -> Result<(), String> {
+fn metadata_compatible(
+    first: &Atom,
+    atom: &Atom,
+    allow_terminal_aromatic: bool,
+) -> Result<(), String> {
     for (conflict, label) in [
         (first.charge != atom.charge, "charges"),
         (first.isotope != atom.isotope, "isotopes"),
@@ -254,7 +347,10 @@ fn metadata_compatible(first: &Atom, atom: &Atom) -> Result<(), String> {
             first.explicit_h != atom.explicit_h || first.no_implicit != atom.no_implicit,
             "fixed hydrogens",
         ),
-        (first.aromatic != atom.aromatic, "aromatic states"),
+        (
+            !allow_terminal_aromatic && first.aromatic != atom.aromatic,
+            "aromatic states",
+        ),
         (first.map_num != atom.map_num, "atom maps"),
         (first.stereo_group != atom.stereo_group, "stereo groups"),
         (first.marks != atom.marks, "atom marks"),
@@ -266,6 +362,15 @@ fn metadata_compatible(first: &Atom, atom: &Atom) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn ion_name(atom: &Atom) -> String {
+    let sign = if atom.charge > 0 { "+" } else { "−" };
+    match atom.charge.unsigned_abs() {
+        0 => atom.element.clone(),
+        1 => format!("{}{sign}", atom.element),
+        n => format!("{}{n}{sign}", atom.element),
+    }
 }
 
 fn dedup(ids: &mut Vec<u64>) {

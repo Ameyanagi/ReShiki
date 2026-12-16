@@ -540,6 +540,18 @@ fn join_routes_statuses_and_generic_admission_match_the_baseline_table() {
             generic_sites: &[3, 1],
         },
         Case {
+            name: "merge pair in same fragment",
+            elements: &["C", "C", "C"],
+            bonds: &[(1, 2), (2, 3)],
+            selected: &[1, 3],
+            route: JoinPlan::MergePair {
+                source: 1,
+                target: 3,
+            },
+            merge: false,
+            generic_sites: &[1, 3],
+        },
+        Case {
             name: "merge four atoms with shared bond endpoint",
             elements: &["C", "C", "C", "C"],
             bonds: &[(1, 2), (2, 3)],
@@ -659,6 +671,9 @@ fn join_routes_statuses_and_generic_admission_match_the_baseline_table() {
                                 Connection::FuseBond,
                             )
                             .unwrap()
+                    }
+                    JoinPlan::MergePair { source, target } => {
+                        app.merge_selected_pair(source, target).unwrap()
                     }
                     JoinPlan::Merge => app.merge_selected_atoms().unwrap(),
                 }
