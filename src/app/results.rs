@@ -525,6 +525,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ExportedAnimation(..)
                 | Action::ImportedNebProduct(..)
                 | Action::EnsembleFinished(..)
+                | Action::HpcCommandFinished(..)
                 | Action::CleanFinished(..)
                 | Action::ComputeFinished(..)
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
@@ -765,8 +766,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetHpcWalltime(..)
                 | Action::CopyHpcScript
                 | Action::SubmitHpcRemote
-                | Action::PollHpcQueue
-                | Action::HpcCommandFinished(..) => None,
+                | Action::PollHpcQueue => None,
             }
         }
         Message::Optimization(action) => {

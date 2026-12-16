@@ -876,6 +876,7 @@ fn generate_qc_input(
 
     // ORCA QM/MM block when ONIOM / QM-MM layers are assigned.
     let has_oniom = structure.has_oniom_layers();
+    let mut orca_qmmm_block = String::new();
     if program == QcProgram::Orca && has_oniom {
         let qm_atoms: Vec<String> = structure
             .atoms
@@ -885,14 +886,15 @@ fn generate_qc_input(
             .map(|(i, _)| i.to_string())
             .collect();
         if !qm_atoms.is_empty() {
-            if !extra.is_empty() {
-                extra.push('\n');
-            }
             let _ = writeln!(
-                extra,
+                orca_qmmm_block,
                 "%qmmm\n  QMAtoms {{ {} }} end\nend",
                 qm_atoms.join(" ")
             );
+            if !extra.is_empty() {
+                extra.push('\n');
+            }
+            extra.push_str(&orca_qmmm_block);
         }
     }
 
@@ -910,10 +912,17 @@ fn generate_qc_input(
         },
         excited_states: input.excited_states.clone(),
         refinement: (input.qc_job == QcJob::TwoLevel).then(|| {
-            input
+            let mut r = input
                 .refinement
                 .clone()
-                .unwrap_or_else(|| Refinement::for_program(program))
+                .unwrap_or_else(|| Refinement::for_program(program));
+            if !orca_qmmm_block.is_empty() && !r.extra.contains("%qmmm") {
+                if !r.extra.trim().is_empty() {
+                    r.extra.push('\n');
+                }
+                r.extra.push_str(&orca_qmmm_block);
+            }
+            r
         }),
         method: input.method.clone(),
         basis: input.basis.clone(),
@@ -976,13 +985,14 @@ fn generate_qc_input(
     Ok(files)
 }
 
-/// Merge `ModRedundant` into a Gaussian route line without producing malformed `Opt=ModRedundant=Tight`.
 fn apply_orca_qmmm_keyword(raw: &str) -> String {
     let mut lines: Vec<String> = raw.lines().map(ToOwned::to_owned).collect();
-    if let Some(first) = lines.iter_mut().find(|l| l.trim_start().starts_with('!'))
-        && !first.contains("QMMM")
-    {
-        *first = format!("! QMMM {}", first.trim_start_matches('!').trim());
+    for line in &mut lines {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('!') && !trimmed.contains("QMMM") {
+            let indent = &line[..(line.len() - trimmed.len())];
+            *line = format!("{indent}! QMMM {}", trimmed.trim_start_matches('!').trim());
+        }
     }
     let mut out = lines.join("\n");
     out.push('\n');
@@ -1005,6 +1015,13 @@ fn apply_gaussian_oniom(raw: &str, structure: &Structure) -> String {
     let mut seen_charge_mult = false;
 
     for line in raw.lines() {
+        if line.trim().eq_ignore_ascii_case("--Link1--") {
+            blank_sections = 0;
+            atom_idx = 0;
+            seen_charge_mult = false;
+            out.push(line.to_owned());
+            continue;
+        }
         if line.trim().is_empty() {
             blank_sections += 1;
             out.push(line.to_owned());
@@ -2306,8 +2323,10 @@ mod tests {
         assert!(gauss[0].text.contains(" L\n"), "{}", gauss[0].text);
 
         // Basis-free semi-empirical PM6 must wrap PM6 cleanly without adding a basis or duplicating PM6.
-        let mut pm6_cfg = InputConfig::default();
-        pm6_cfg.method = "PM6".into();
+        let pm6_cfg = InputConfig {
+            method: "PM6".into(),
+            ..InputConfig::default()
+        };
         let gauss_pm6 = generate_files(&s, &pm6_cfg, &compute).expect("gaussian pm6 oniom");
         assert!(
             gauss_pm6[0].text.contains("ONIOM(PM6:UFF)"),
@@ -2315,6 +2334,24 @@ mod tests {
             gauss_pm6[0].text
         );
         assert!(!gauss_pm6[0].text.contains("PM6/"), "{}", gauss_pm6[0].text);
+
+        // TwoLevel refinement must keep ONIOM on the --Link1-- refinement step too.
+        let gauss_two = InputConfig {
+            qc_job: QcJob::TwoLevel,
+            refinement: Some(Refinement {
+                method: "wB97X-D".into(),
+                basis: "def2-TZVP".into(),
+                extra: String::new(),
+            }),
+            ..InputConfig::default()
+        };
+        let gauss_tl = generate_files(&s, &gauss_two, &compute).expect("gaussian two-level oniom");
+        let link1_pos = gauss_tl[0].text.find("--Link1--").expect("Link1");
+        assert!(
+            gauss_tl[0].text[link1_pos..].contains("ONIOM("),
+            "Refinement route must also use ONIOM:\n{}",
+            gauss_tl[0].text
+        );
 
         cfg.set_format(InputFormat::Orca, &[])
             .expect("switch to orca");
@@ -2325,6 +2362,19 @@ mod tests {
             orca[0].text.contains("QMAtoms { 0 1 } end"),
             "{}",
             orca[0].text
+        );
+
+        // ORCA TwoLevel must preserve QMMM and %qmmm on the second %compound NewStep too.
+        let mut orca_two = cfg.clone();
+        orca_two.qc_job = QcJob::TwoLevel;
+        orca_two.refinement = Some(Refinement::for_program(QcProgram::Orca));
+        let orca_tl = generate_files(&s, &orca_two, &compute).expect("orca two-level qmmm");
+        let second_step_pos = orca_tl[0].text.rfind("NewStep").expect("second NewStep");
+        assert!(
+            orca_tl[0].text[second_step_pos..].contains("QMMM")
+                && orca_tl[0].text[second_step_pos..].contains("QMAtoms { 0 1 } end"),
+            "ORCA refinement step must keep QMMM and %qmmm:\n{}",
+            orca_tl[0].text
         );
     }
 }

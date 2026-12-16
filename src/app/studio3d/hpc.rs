@@ -397,9 +397,11 @@ mod tests {
     #[test]
     fn hpc_script_and_batch_project_export_all_schedulers() {
         let mut hpc = HpcConfig::default();
-        let mut input = InputConfig::default();
-        input.cores = 12;
-        input.memory_gb = 32;
+        let input = InputConfig {
+            cores: 12,
+            memory_gb: 32,
+            ..InputConfig::default()
+        };
         let targets = vec![
             HpcJobTarget {
                 dir: Some("01_ethanol".into()),

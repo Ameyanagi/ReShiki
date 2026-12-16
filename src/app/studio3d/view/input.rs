@@ -3,7 +3,6 @@ use super::super::compute::ComputeTask;
 use super::super::hpc::HpcScheduler;
 use super::super::input::{InputFormat, templates_for, vasp_potcar_order};
 use super::super::structure::OniomLayer;
-use super::super::zmatrix;
 use super::super::{Action, InputField, Studio};
 use super::{
     code_surface, full_button, labeled_input, labeled_input_with_hint, notice_surface,
@@ -265,10 +264,10 @@ pub(super) fn input_page<'a>(
         "QM/MM Layers & Initial Spin",
         oniom_spin_card(studio),
     ));
-    col = col.push(section_card(
+    col = col.push(section_card_lazy(
         studio,
         "Z-Matrix (XYZ ↔ Internal)",
-        zmatrix_card(studio),
+        || zmatrix_card(studio),
     ));
     col = col.push(section_card(
         studio,
@@ -364,10 +363,12 @@ fn oniom_spin_card(studio: &Studio) -> Element<'_, Action> {
 }
 
 fn zmatrix_card(studio: &Studio) -> Element<'_, Action> {
-    let preview_text = if studio.zmatrix_input.trim().is_empty() {
-        zmatrix::format_zmatrix(&zmatrix::structure_to_zmatrix(&studio.structure))
+    let cached_preview;
+    let preview_text: &str = if studio.zmatrix_input.trim().is_empty() {
+        cached_preview = studio.zmatrix_preview();
+        &cached_preview
     } else {
-        studio.zmatrix_input.clone()
+        &studio.zmatrix_input
     };
     let lines = column(preview_text.lines().take(18).enumerate().map(|(i, l)| {
         row![

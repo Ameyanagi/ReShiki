@@ -28,6 +28,7 @@ pub(in super::super) struct ViewCache {
     rdf: Cached<(u64, u64, String), Option<Arc<RdfSeries>>>,
     msd: Cached<(u64, u64), Option<Arc<MsdSeries>>>,
     hbonds: Cached<(u64, u64, usize), Option<Arc<HBondSeries>>>,
+    zmatrix_preview: Cached<u64, Arc<str>>,
 }
 
 fn cached<K: PartialEq, V: Clone>(slot: &Cached<K, V>, key: K, build: impl FnOnce() -> V) -> V {
@@ -270,6 +271,15 @@ impl Studio {
         let key = (id, self.compute_result_rev, active_frame);
         cached(&self.view_cache.hbonds, key, || {
             analyze::compute_hbonds(s, frames, active_frame, 3.5, 120.0).map(Arc::new)
+        })
+    }
+
+    pub(super) fn zmatrix_preview(&self) -> Arc<str> {
+        let (id, s) = self.analysis_source();
+        cached(&self.view_cache.zmatrix_preview, id, || {
+            Arc::from(super::super::zmatrix::format_zmatrix(
+                &super::super::zmatrix::structure_to_zmatrix(s),
+            ))
         })
     }
 }

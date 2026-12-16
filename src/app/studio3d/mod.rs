@@ -3929,21 +3929,46 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                         parsed.name = studio.structure.name.clone();
                     }
                     let count = parsed.atoms.len();
+                    let same_topology = parsed.atoms.len() == studio.structure.atoms.len()
+                        && studio
+                            .structure
+                            .atoms
+                            .iter()
+                            .zip(&parsed.atoms)
+                            .all(|(a, b)| a.element == b.element);
                     if studio
                         .try_edit(|s| {
-                            *s = parsed;
+                            if same_topology {
+                                for (atom, new_atom) in s.atoms.iter_mut().zip(&parsed.atoms) {
+                                    atom.xyz = new_atom.xyz;
+                                }
+                                s.detect_bonds();
+                            } else {
+                                *s = parsed;
+                            }
                             Ok(())
                         })
                         .is_some()
                     {
-                        studio.selection.clear();
-                        studio.repeat = [1, 1, 1];
-                        studio.sync_cell_inputs();
-                        studio.fit_camera();
-                        studio.status = format!(
-                            "Rebuilt 3D geometry from Z-Matrix ({})",
-                            plural(count, "atom", "atoms")
-                        );
+                        if same_topology {
+                            studio.sync_selection_inputs();
+                            studio.status = format!(
+                                "Updated coordinates from Z-Matrix ({})",
+                                plural(count, "atom", "atoms")
+                            );
+                        } else {
+                            studio.selection.clear();
+                            studio.repeat = [1, 1, 1];
+                            studio.atom_table_fractional = false;
+                            studio.sync_cell_inputs();
+                            studio.input.sync_format(&studio.structure);
+                            studio.compute.sync_for_structure(&studio.structure);
+                            studio.fit_camera();
+                            studio.status = format!(
+                                "Rebuilt 3D geometry from Z-Matrix ({})",
+                                plural(count, "atom", "atoms")
+                            );
+                        }
                     }
                 }
                 Err(err) => {
