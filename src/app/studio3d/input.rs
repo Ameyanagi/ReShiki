@@ -638,24 +638,66 @@ fn format_gaussian_coords(
     optimize: bool,
 ) -> String {
     let has_modred = optimize && !structure.constraints.is_empty();
-    let mut out = String::with_capacity(gjf.len() + structure.atoms.len() * 8 + 64);
+    let mut modred_lines = String::new();
+    if has_modred {
+        for c in &structure.constraints {
+            let tag = match c.atoms.len() {
+                2 => "B",
+                3 => "A",
+                4 => "D",
+                _ => continue,
+            };
+            let ids: Vec<String> = c.atoms.iter().map(|i| (i + 1).to_string()).collect();
+            if let Some((steps, step_size)) = c.scan {
+                let _ = writeln!(
+                    modred_lines,
+                    "{tag} {} S {steps} {step_size:.4}",
+                    ids.join(" ")
+                );
+            } else {
+                let _ = writeln!(modred_lines, "{tag} {} F", ids.join(" "));
+            }
+        }
+    }
+
+    let mut out =
+        String::with_capacity(gjf.len() + structure.atoms.len() * 8 + modred_lines.len() + 64);
     let mut atom_idx = 0usize;
     let mut in_coords = false;
+    let mut in_first_job = true;
+    let mut modred_written = false;
     for line in gjf.lines() {
+        if line.trim().eq_ignore_ascii_case("--Link1--") {
+            if has_modred && !modred_written {
+                if !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
+                out.push_str(&modred_lines);
+                out.push('\n');
+                modred_written = true;
+            }
+            in_first_job = false;
+            in_coords = false;
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
         if !in_coords {
-            if has_modred && line.trim_start().starts_with('#') {
+            if in_first_job && has_modred && line.trim_start().starts_with('#') {
                 out.push_str(&merge_gaussian_modredundant_route(line));
                 out.push('\n');
                 continue;
             }
             out.push_str(line);
             out.push('\n');
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() == 2
-                && parts.first().is_some_and(|p| p.parse::<i32>().is_ok())
-                && parts.get(1).is_some_and(|p| p.parse::<u32>().is_ok())
-            {
-                in_coords = true;
+            if in_first_job {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() == 2
+                    && parts.first().is_some_and(|p| p.parse::<i32>().is_ok())
+                    && parts.get(1).is_some_and(|p| p.parse::<u32>().is_ok())
+                {
+                    in_coords = true;
+                }
             }
             continue;
         }
@@ -686,24 +728,11 @@ fn format_gaussian_coords(
             out.push('\n');
         }
     }
-    if has_modred {
+    if has_modred && !modred_written {
         if !out.ends_with("\n\n") {
             out.push('\n');
         }
-        for c in &structure.constraints {
-            let tag = match c.atoms.len() {
-                2 => "B",
-                3 => "A",
-                4 => "D",
-                _ => continue,
-            };
-            let ids: Vec<String> = c.atoms.iter().map(|i| (i + 1).to_string()).collect();
-            if let Some((steps, step_size)) = c.scan {
-                let _ = writeln!(out, "{tag} {} S {steps} {step_size:.4}", ids.join(" "));
-            } else {
-                let _ = writeln!(out, "{tag} {} F", ids.join(" "));
-            }
-        }
+        out.push_str(&modred_lines);
         out.push('\n');
     }
     out
@@ -1706,5 +1735,28 @@ mod tests {
         gamess_ts.set_format(InputFormat::Gamess, &[]).unwrap();
         gamess_ts.qc_job = QcJob::TransitionState;
         assert!(generate_files(&frozen, &gamess_ts, &compute).is_err());
+
+        // Gaussian TwoLevel with internal freeze places ModRedundant constraints before --Link1--.
+        let mut constrained = Structure::preset(Preset::Ethanol);
+        assert!(constrained.toggle_internal_freeze(&[0, 1]));
+        let mut two_level = InputConfig::default();
+        two_level.qc_job = QcJob::TwoLevel;
+        two_level.refinement = Some(Refinement {
+            method: "wB97X-D".into(),
+            basis: "def2-TZVP".into(),
+            extra: String::new(),
+        });
+        let files = generate_files(&constrained, &two_level, &compute).expect("gaussian two-level");
+        let text = &files[0].text;
+        let link1_pos = text.find("--Link1--").expect("Link1 separator");
+        let constraint_pos = text.find("B 1 2 F").expect("ModRedundant freeze line");
+        assert!(
+            constraint_pos < link1_pos,
+            "ModRedundant lines must appear before --Link1--:\n{text}"
+        );
+        assert!(
+            !text[link1_pos..].contains("ModRedundant"),
+            "Refinement job after --Link1-- must not receive ModRedundant:\n{text}"
+        );
     }
 }
