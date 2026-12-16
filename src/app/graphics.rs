@@ -185,7 +185,8 @@ pub enum Action {
     Superscript(Superscript),
     SuperscriptText(String),
     ApplySuperscript,
-    /// Arm or disarm this pane's eyedropper for a stroke or fill sample.
+    /// Arm or disarm this pane's eyedropper for a stroke, fill, or
+    /// stroke-settings sample.
     Pick(color_pick::Field),
     Path(path::Action),
     Cleanup(Cleanup),
@@ -723,43 +724,59 @@ impl App {
         self.sync_cycle();
     }
     pub(super) fn apply_graphic_style(&mut self, change: GraphicChange) {
-        change.apply(&mut self.tab.graphic_style);
+        self.apply_graphic_styles(std::slice::from_ref(&change));
+    }
+
+    /// Applies every change in `changes` to the pane's draft and the
+    /// selection as ONE undo step, each change under the same per-kind skips
+    /// a single change gets.
+    pub(super) fn apply_graphic_styles(&mut self, changes: &[GraphicChange]) {
+        for change in changes {
+            change.apply(&mut self.tab.graphic_style);
+        }
         let before = self.tab.doc.clone();
         for g in self
             .selected_graphics_mut()
             .filter(|g| g.picture.is_none() && g.table.is_none() && g.tlc.is_none())
         {
-            if matches!(change, GraphicChange::Pattern(_))
-                && matches!(g.kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile)
-            {
-                continue;
+            for change in changes {
+                if matches!(change, GraphicChange::Pattern(_))
+                    && matches!(g.kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile)
+                {
+                    continue;
+                }
+                // Symbols and orbitals draw no waves.
+                if matches!(
+                    change,
+                    GraphicChange::Pattern(reshiki::graphics::LinePattern::Wavy)
+                ) && matches!(
+                    g.kind,
+                    GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
+                ) {
+                    continue;
+                }
+                // An icon keeps its disc when a selection's fill or shading changes.
+                if matches!(change, GraphicChange::Fill(_) | GraphicChange::Shaded(_))
+                    && g.is_icon()
+                {
+                    continue;
+                }
+                // Only a closed shape has an inside for a gradient to fill.
+                if matches!(
+                    change,
+                    GraphicChange::Gradient(Some(_)) | GraphicChange::GradientKind(Some(_))
+                ) && !g.closed_shape()
+                {
+                    continue;
+                }
+                change.apply(&mut g.style);
             }
-            // Symbols and orbitals draw no waves.
-            if matches!(
-                change,
-                GraphicChange::Pattern(reshiki::graphics::LinePattern::Wavy)
-            ) && matches!(
-                g.kind,
-                GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
-            ) {
-                continue;
-            }
-            // An icon keeps its disc when a selection's fill or shading changes.
-            if matches!(change, GraphicChange::Fill(_) | GraphicChange::Shaded(_)) && g.is_icon() {
-                continue;
-            }
-            // Only a closed shape has an inside for a gradient to fill.
-            if matches!(
-                change,
-                GraphicChange::Gradient(Some(_)) | GraphicChange::GradientKind(Some(_))
-            ) && !g.closed_shape()
-            {
-                continue;
-            }
-            change.apply(&mut g.style);
         }
-        if let GraphicChange::Stroke(color) | GraphicChange::Fill(Some(color)) = change {
-            self.remember_custom(Some(color), &before);
+        match changes {
+            [GraphicChange::Stroke(color)] | [GraphicChange::Fill(Some(color))] => {
+                self.remember_custom(Some(*color), &before)
+            }
+            _ => {}
         }
         self.changed(before);
         self.sync_graphics();

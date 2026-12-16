@@ -29,7 +29,8 @@ pub enum Control {
     ApplyOpacity,
     Corner(String),
     ApplyCorner,
-    /// Arm or disarm the pane's eyedropper for a stroke or fill sample.
+    /// Arm or disarm the pane's eyedropper for a stroke, fill, or
+    /// stroke-settings sample.
     Pick(Field),
 }
 
@@ -84,11 +85,12 @@ impl<'a> StyleControls<'a> {
         (self.to_message)(control)
     }
 
-    /// The line's width entry and, when the pane's shapes may pick one,
-    /// the pattern picker.
+    /// The line's width entry, the stroke-settings eyedropper before it, and,
+    /// when the pane's shapes may pick one, the pattern picker.
     pub fn push_line<'panel>(&self, panel: Column<'panel, Message>) -> Column<'panel, Message> {
         let to_message = self.to_message;
         let mut line = row![
+            self.stroke_settings_eyedropper(),
             text("Line (pt)").size(11),
             reshiki::accessibility::text_input(
                 format!("{}-line-width", self.prefix),
@@ -114,6 +116,7 @@ impl<'a> StyleControls<'a> {
                 .padding(5),
             );
         }
+        let line = line.push(self.picking_label(Field::StrokeSettings));
         panel.push(line)
     }
 
@@ -155,6 +158,41 @@ impl<'a> StyleControls<'a> {
             format!(
                 "Eyedropper color picker - click on an object in the canvas to copy its {what} color"
             ),
+            tooltip::Position::Bottom,
+        )
+    }
+
+    /// The square eyedropper icon button that sits before the "Line (pt)"
+    /// control: arming it lets the next click on the drawing sample that
+    /// object's border stroke settings — its line width and pattern; pressing
+    /// the armed control again disarms it.
+    fn stroke_settings_eyedropper(&self) -> tooltip::Tooltip<'static, Message> {
+        let to_message = self.to_message;
+        let armed = self.picking == Some(Field::StrokeSettings);
+        let base = if armed {
+            crate::appearance::primary
+        } else {
+            crate::appearance::secondary
+        };
+        hover_hint(
+            reshiki::accessibility::button(
+                format!("{}-stroke-settings-eyedropper", self.prefix),
+                if armed {
+                    "Stop picking border stroke settings from the drawing"
+                } else {
+                    "Pick border stroke settings from the drawing"
+                },
+                iced::widget::canvas(crate::app::icons::Glyph(
+                    crate::app::icons::Icon::Eyedropper,
+                    true,
+                ))
+                .width(16)
+                .height(16),
+            )
+            .padding([5, 5])
+            .style(base)
+            .on_press(to_message(Control::Pick(Field::StrokeSettings))),
+            "Eyedropper - click on an object in the canvas to copy its border stroke settings (line width and style)",
             tooltip::Position::Bottom,
         )
     }

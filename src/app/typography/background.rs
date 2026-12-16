@@ -42,7 +42,8 @@ pub enum Action {
     ApplyAngle,
     Corner(String),
     ApplyCorner,
-    /// Arm or disarm this pane's eyedropper for a stroke or fill sample.
+    /// Arm or disarm this pane's eyedropper for a stroke, fill, or
+    /// stroke-settings sample.
     Pick(color_pick::Field),
 }
 impl From<Control> for Action {
@@ -272,20 +273,32 @@ impl App {
         }
     }
 
-    /// Applies one graphic-panel style change to every selected caption's
-    /// background as ONE undo step. When the result is a plain transparent
+    pub(in crate::app) fn apply_text_background(&mut self, change: GraphicChange) {
+        self.apply_text_background_styles(std::slice::from_ref(&change));
+    }
+
+    /// Applies every change in `changes` to every selected caption's
+    /// background as ONE undo step, each change under the same borderless
+    /// rule a single change gets. When the result is a plain transparent
     /// box with zero padding it becomes `None`, so nothing draws and nothing
     /// serializes.
-    pub(in crate::app) fn apply_text_background(&mut self, change: GraphicChange) {
-        apply_background_change(&change, &mut self.tab.text_background);
+    pub(in crate::app) fn apply_text_background_styles(&mut self, changes: &[GraphicChange]) {
+        for change in changes {
+            apply_background_change(change, &mut self.tab.text_background);
+        }
         let before = self.tab.doc.clone();
         for annotation in self.selected_annotations_mut() {
             let mut background = annotation.background.clone().unwrap_or_default();
-            apply_background_change(&change, &mut background);
+            for change in changes {
+                apply_background_change(change, &mut background);
+            }
             annotation.background = normalized(background);
         }
-        if let GraphicChange::Stroke(color) | GraphicChange::Fill(Some(color)) = change {
-            self.remember_custom(Some(color), &before);
+        match changes {
+            [GraphicChange::Stroke(color)] | [GraphicChange::Fill(Some(color))] => {
+                self.remember_custom(Some(*color), &before)
+            }
+            _ => {}
         }
         self.changed(before);
         self.sync_text_background();

@@ -2,7 +2,7 @@ use super::*;
 use crate::app::{App, Message, graphics::Action};
 use crate::canvas::Edit;
 use reshiki::document::{Annotation, Point};
-use reshiki::graphics::{BracketSides, Graphic, GraphicKind, GraphicStyle};
+use reshiki::graphics::{BracketSides, Graphic, GraphicKind, GraphicStyle, LinePattern};
 use reshiki::palette::Color as Paint;
 
 /// One default-styled selected rectangle at the origin, plus an unselected
@@ -127,6 +127,109 @@ fn an_unfilled_shape_samples_the_paper_through_it() {
         Some(Paint::Paper),
         "a shape with no fill shows the document background"
     );
+}
+
+#[test]
+fn the_stroke_settings_eyedropper_copies_width_and_pattern_in_one_undo_step() {
+    let width = 3.5;
+    let pattern = LinePattern::Dashed;
+    let mut app = shapes_app(Paint::Ink, None);
+    // The sampler rectangle carries a border the selection does not, and a
+    // fill so its inside stays hittable (an unfilled shape has no area).
+    app.tab.doc.graphics[1].style.fill = Some(Paint::Paper);
+    app.tab.doc.graphics[1].style.width_pt = width;
+    app.tab.doc.graphics[1].style.pattern = pattern;
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    let _ = app.update(Message::Graphics(Action::Pick(Field::StrokeSettings)));
+    assert_eq!(
+        app.tab.color_pick,
+        Some(Pick {
+            pane: Pane::Graphic,
+            field: Field::StrokeSettings
+        })
+    );
+    assert_eq!(
+        app.status,
+        "Click the drawing to copy its border stroke settings (line width and style) \u{b7} Esc or right-click cancels"
+    );
+    // The pane renders its armed stroke-settings eyedropper while the pick waits.
+    let _ = app.graphic_panel();
+    sample(&mut app, sampler());
+    assert!(
+        app.tab.color_pick.is_none(),
+        "the pick ends after one sample"
+    );
+    assert_eq!(app.tab.doc.graphics[0].style.width_pt, width);
+    assert_eq!(app.tab.doc.graphics[0].style.pattern, pattern);
+    assert_eq!(
+        app.status,
+        format!("Picked the border stroke settings: {width} pt, {pattern}")
+    );
+    assert_eq!(app.tab.revision, revision + 1, "one undo step");
+    let after = app.tab.doc.clone();
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before, "one undo restores the entire edit");
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, after);
+}
+
+#[test]
+fn stroke_settings_from_bare_canvas_take_the_document_default_line() {
+    let mut app = shapes_app(Paint::Ink, None);
+    app.tab.doc.drawing_style.line_width_pt = 1.75;
+    app.arm_color_pick(Pane::Graphic, Field::StrokeSettings);
+    sample(&mut app, blank());
+    assert_eq!(
+        app.tab.doc.graphics[0].style.width_pt, 1.75,
+        "an object-less sample copies the document's default line"
+    );
+    assert_eq!(app.tab.doc.graphics[0].style.pattern, LinePattern::Solid);
+    assert_eq!(app.tab.color_pick, None);
+}
+
+#[test]
+fn the_text_pane_copies_border_stroke_settings_to_the_selected_background() {
+    let mut app = shapes_app(Paint::Ink, None);
+    // A fill keeps the sampler rectangle's inside hittable.
+    app.tab.doc.graphics[1].style.fill = Some(Paint::Paper);
+    app.tab.doc.graphics[1].style.width_pt = 2.5;
+    app.tab.doc.graphics[1].style.pattern = LinePattern::Dotted;
+    app.tab.doc.annotations = vec![Annotation {
+        id: 9,
+        position: Point::new(20., 30.),
+        text: "A caption".into(),
+        format: Default::default(),
+        angle: 0.,
+        background: None,
+    }];
+    app.tab.selected = vec![9];
+    app.sync_typography();
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(
+        crate::app::typography::background::Action::Pick(Field::StrokeSettings),
+    ));
+    assert_eq!(
+        app.tab.color_pick,
+        Some(Pick {
+            pane: Pane::TextBackground,
+            field: Field::StrokeSettings
+        })
+    );
+    sample(&mut app, sampler());
+    let background = app.tab.doc.annotations[0].background.clone();
+    let (width, pattern) = (
+        background
+            .as_ref()
+            .map(|background| background.style.width_pt),
+        background
+            .as_ref()
+            .map(|background| background.style.pattern),
+    );
+    assert_eq!(width, Some(2.5));
+    assert_eq!(pattern, Some(LinePattern::Dotted));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before, "one undo step");
 }
 
 #[test]

@@ -143,8 +143,9 @@ pub(super) struct DocumentTab {
     pub(super) graphic_stroke_input: String,
     pub(super) graphic_fill_input: String,
     pub(super) graphic_color_errors: super::graphics::ColorErrors,
-    /// The armed style-panel eyedropper: the pane and stroke-or-fill target
-    /// waiting for the next click on the drawing to sample a color.
+    /// The armed style-panel eyedropper: the pane and the stroke, fill, or
+    /// stroke-settings target waiting for the next click on the drawing to
+    /// sample from it.
     pub(super) color_pick: Option<super::color_pick::Pick>,
     pub(super) bracket_sides: BracketSides,
     pub(super) bracket_superscript: graphics::Superscript,
