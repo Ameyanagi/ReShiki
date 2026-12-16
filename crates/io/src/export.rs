@@ -542,6 +542,128 @@ pub fn office_preview(
     })
 }
 
+/// Intrinsic frame of an ordinary, tightly cropped Office copy.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn office_frame_points(doc: &Document) -> [f32; 2] {
+    let (lo, hi) = scene::bounds(&scene::vector_primitives(doc));
+    let scale = crate::style::DEFAULT.points_per_world();
+    [(hi.x - lo.x) * scale, (hi.y - lo.y) * scale]
+}
+
+/// A numbered copy can have extra margins to fit its existing Word frame.
+/// Compare the frame with the drawing *before* editing. A change of shape
+/// during an ordinary Office edit must not turn it into a fixed-size figure.
+#[cfg(windows)]
+pub fn office_edit_preview(
+    previous: &[u8],
+    bytes: &[u8],
+    frame_pt: Option<[f32; 2]>,
+    background: Background,
+    dpi: u32,
+) -> Result<Option<reshiki_windows::OfficePreview>, String> {
+    let edited = Document::from_json(bytes)?;
+    if let Some(frame) = frame_pt
+        && !edited.compound_numbers.is_empty()
+        && let Ok(original) = Document::from_json(previous)
+        && !original.compound_numbers.is_empty()
+        // An EMF frame coordinate is rounded to 0.01 mm (about 0.028 pt).
+        && office_frame_points(&original).into_iter().zip(frame)
+            .any(|(tight, recorded)| (tight - recorded).abs() > 0.03)
+    {
+        // Document omits the editor's pan and zoom, unlike the file bytes.
+        // Editor Save may also lower the stored file version to the required floor.
+        if original == edited || original.current() == edited {
+            return Ok(None);
+        }
+        return office_preview_in_frame(&edited, background, dpi, frame).map(Some);
+    }
+    office_preview(&edited, background, dpi).map(Some)
+}
+
+/// Rebuild a placed object without changing its Office layout. Use one
+/// vector scene and transform for both the raster and vector presentations.
+#[cfg(windows)]
+pub fn office_preview_in_frame(
+    doc: &Document,
+    background: Background,
+    dpi: u32,
+    frame_pt: [f32; 2],
+) -> Result<reshiki_windows::OfficePreview, String> {
+    let (doc, paper) = background.apply(doc);
+    let tree = office_tree(&doc, paper, frame_pt)?;
+    Ok(reshiki_windows::OfficePreview {
+        png: png_figure(&tree, paper, RasterBudget::clipboard(true, dpi))?.bytes,
+        metafile: crate::native_windows::metafile(&tree, &doc)?,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn office_tree(
+    doc: &Document,
+    paper: Option<[u8; 3]>,
+    frame_pt: [f32; 2],
+) -> Result<resvg::usvg::Tree, String> {
+    doc.validate()?;
+    if !frame_pt.iter().all(|v| (0.1..=2880.).contains(v)) {
+        return Err("Invalid Office preview size.".into());
+    }
+    parse_svg(scene::svg_in_frame(
+        doc,
+        scene::vector_primitives(doc),
+        paper,
+        frame_pt,
+    ))
+}
+
+#[cfg(all(not(windows), not(target_arch = "wasm32")))]
+mod office_metafile;
+
+/// Representations for the Office package picture, embedded native preview
+/// and offline OLE presentation. All three use the existing object's frame.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct OfficeFilePreview {
+    pub png: Vec<u8>,
+    pub metafile: Vec<u8>,
+    pub wmf: Vec<u8>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn office_file_preview(
+    doc: &Document,
+    background: Background,
+    dpi: u32,
+    frame_pt: [f32; 2],
+) -> Result<OfficeFilePreview, String> {
+    #[cfg(windows)]
+    {
+        let preview = office_preview_in_frame(doc, background, dpi, frame_pt)?;
+        Ok(OfficeFilePreview {
+            png: preview.png,
+            wmf: reshiki_windows::office_wmf(&preview.metafile)?,
+            metafile: preview.metafile,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let (doc, paper) = background.apply(doc);
+        let tree = office_tree(&doc, paper, frame_pt)?;
+        let (width, height, dpi) = png_dimensions(
+            tree.size().width(),
+            tree.size().height(),
+            RasterBudget::clipboard(true, dpi),
+        )?;
+        let rgba = straight_alpha(raster(&tree, paper, dpi as f32, (width, height), (0., 0.))?);
+        let png = encode_png(&rgba, width, height, dpi)?.bytes;
+        let fallback = office_metafile::encode(&rgba, width, height, frame_pt)?;
+        let metafile = office_metafile::vector(&tree, frame_pt).unwrap_or(fallback.emf);
+        Ok(OfficeFilePreview {
+            png,
+            metafile,
+            wmf: fallback.wmf,
+        })
+    }
+}
+
 fn with_attachment_notice(
     doc: &Document,
     result: Result<Figure, String>,
@@ -627,30 +749,7 @@ fn render_drawing(
             bytes,
             detail: None,
         }),
-        "png" => {
-            let (width, height, dpi) =
-                png_dimensions(tree.size().width(), tree.size().height(), budget)?;
-            let pixmap = raster(&tree, paper, dpi as f32, (width, height), (0., 0.))?;
-            let mut bytes = Vec::new();
-            {
-                let mut encoder = png::Encoder::new(&mut bytes, width, height);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder.set_pixel_dims(Some(png::PixelDimensions {
-                    xppu: (dpi as f64 / 0.0254).round() as u32,
-                    yppu: (dpi as f64 / 0.0254).round() as u32,
-                    unit: png::Unit::Meter,
-                }));
-                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-                writer
-                    .write_image_data(&straight_alpha(pixmap))
-                    .map_err(|e| e.to_string())?;
-            }
-            Ok(Figure {
-                bytes,
-                detail: Some(format!("PNG: {width} × {height} pixels at {dpi} dpi")),
-            })
-        }
+        "png" => png_figure(&tree, paper, budget),
         _ => Err("Unsupported drawing export".into()),
     }?;
     if let Some(drawing) = drawing
@@ -659,6 +758,36 @@ fn render_drawing(
         figure.bytes = crate::payload::embed(format, figure.bytes, drawing)?;
     }
     Ok(figure)
+}
+
+fn png_figure(
+    tree: &resvg::usvg::Tree,
+    paper: Option<[u8; 3]>,
+    budget: RasterBudget,
+) -> Result<Figure, String> {
+    let (width, height, dpi) = png_dimensions(tree.size().width(), tree.size().height(), budget)?;
+    let pixmap = raster(tree, paper, dpi as f32, (width, height), (0., 0.))?;
+    encode_png(&straight_alpha(pixmap), width, height, dpi)
+}
+
+fn encode_png(rgba: &[u8], width: u32, height: u32, dpi: u32) -> Result<Figure, String> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_pixel_dims(Some(png::PixelDimensions {
+            xppu: (dpi as f64 / 0.0254).round() as u32,
+            yppu: (dpi as f64 / 0.0254).round() as u32,
+            unit: png::Unit::Meter,
+        }));
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(rgba).map_err(|e| e.to_string())?;
+    }
+    Ok(Figure {
+        bytes,
+        detail: Some(format!("PNG: {width} × {height} pixels at {dpi} dpi")),
+    })
 }
 
 fn vector_figure(

@@ -170,7 +170,124 @@ fn read_stream(storage: &IStorage, name: PCWSTR) -> CResult<Vec<u8>> {
         Ok(bytes)
     }
 }
+
+pub(super) fn emf_frame_points(prefix: &[u8]) -> Option<[f32; 2]> {
+    let word = |i: usize| Some(u32::from_le_bytes(prefix.get(i..i + 4)?.try_into().ok()?));
+    if word(0)? != 1 || word(4)? < 88 || word(40)? != 0x464d4520 {
+        return None;
+    }
+    // ReShiki writes an origin of zero, in 0.01 mm units. Match the native
+    // recorder's 0.1–2880 point limit and ignore foreign frame conventions.
+    let frame = [word(32)?, word(36)?];
+    (word(24)? == 0 && word(28)? == 0 && frame.iter().all(|v| (4..=101_600).contains(v)))
+        .then(|| frame.map(|v| v as f32 * 72. / 2540.))
+}
+
+fn metafile_medium(emf: &[u8]) -> CResult<STGMEDIUM> {
+    if !(88..=LIMIT).contains(&emf.len()) {
+        return Err(error("Invalid Office vector preview size"));
+    }
+    // SAFETY: GDI copies this bounded buffer, and the medium owns the result.
+    let handle = unsafe { SetEnhMetaFileBits(emf) };
+    if handle.is_invalid() {
+        return Err(error("Invalid Office vector preview"));
+    }
+    Ok(STGMEDIUM {
+        tymed: TYMED_ENHMF.0 as u32,
+        u: STGMEDIUM_0 {
+            hEnhMetaFile: handle,
+        },
+        pUnkForRelease: ManuallyDrop::new(None),
+    })
+}
+
+pub(crate) fn wmf(emf: &[u8]) -> CResult<Vec<u8>> {
+    let _apartment = Apartment::new()?;
+    let source = Medium(metafile_medium(emf)?);
+    // SAFETY: source is TYMED_ENHMF and outlives all GDI calls.
+    let handle = unsafe { source.0.u.hEnhMetaFile };
+    let mut header = ENHMETAHEADER::default();
+    let header_size = std::mem::size_of::<ENHMETAHEADER>() as u32;
+    // SAFETY: the writable output is exactly the supplied size.
+    if unsafe { GetEnhMetaFileHeader(handle, header_size, Some(&mut header)) } == 0 {
+        return Err(error("Missing Office metafile frame"));
+    }
+    let frame = header.rclFrame;
+    let width = i64::from(frame.right) - i64::from(frame.left);
+    let height = i64::from(frame.bottom) - i64::from(frame.top);
+    if width <= 0 || height <= 0 {
+        return Err(error("Invalid Office metafile frame"));
+    }
+    // MS-WMF 2.3.2.3. Keep EMF's 0.01 mm units unless the placeable
+    // header's signed 16-bit bounding box needs a lower resolution.
+    let inch = (i64::from(i16::MAX) * 2540 / width.max(height)).min(2540);
+    if inch == 0 {
+        return Err(error("Office metafile frame too large for WMF"));
+    }
+    let units = |n: i64| ((n * inch + 1270) / 2540).max(1) as u16;
+    let words = [
+        0xcdd7,
+        0x9ac6,
+        0,
+        0,
+        0,
+        units(width),
+        units(height),
+        inch as u16,
+        0,
+        0,
+    ];
+    let checksum = words.iter().fold(0u16, |sum, word| sum ^ word);
+    let mut bytes: Vec<_> = words
+        .into_iter()
+        .chain([checksum])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let offset = bytes.len();
+    // SAFETY: use the same live reference DC for both requests and release
+    // it on this thread. The second call receives exactly the queried space.
+    unsafe {
+        let dc = GetDC(None);
+        if dc.is_invalid() {
+            return Err(Error::from_win32());
+        }
+        let size = GetWinMetaFileBits(handle, None, MM_ANISOTROPIC.0, dc) as usize;
+        if size == 0 || size > LIMIT - offset {
+            ReleaseDC(None, dc);
+            return Err(error("Office WMF preview is empty or exceeds 64 MB"));
+        }
+        bytes.resize(offset + size, 0);
+        let written = GetWinMetaFileBits(handle, Some(&mut bytes[offset..]), MM_ANISOTROPIC.0, dc);
+        ReleaseDC(None, dc);
+        if written as usize != size {
+            return Err(error("Incomplete Office WMF preview"));
+        }
+    }
+    Ok(bytes)
+}
+
 impl Drawing {
+    /// The editor may change only the saved view. Office must acknowledge
+    /// those exact bytes even when its cached pictures are still current.
+    pub(super) fn apply_save(
+        &mut self,
+        bytes: &[u8],
+        preview: Option<crate::OfficePreview>,
+    ) -> std::result::Result<bool, String> {
+        if let Some(preview) = preview {
+            *self = Self::new(bytes.to_vec(), preview.png, Some(preview.metafile))
+                .map_err(|e| e.to_string())?;
+        } else if self.document == bytes {
+            return Ok(false);
+        } else {
+            if bytes.is_empty() || bytes.len() + self.png.len() > LIMIT {
+                return Err("Office drawing exceeds 64 MB".into());
+            }
+            self.document = bytes.to_vec();
+        }
+        Ok(true)
+    }
+
     pub fn new(document: Vec<u8>, png: Vec<u8>, metafile: Option<Vec<u8>>) -> CResult<Self> {
         if document.is_empty() || document.len() + png.len() > LIMIT {
             return Err(error("Office drawing exceeds 64 MB"));
@@ -196,16 +313,7 @@ impl Drawing {
                 as i32,
         };
         if let Some(emf) = metafile {
-            if emf.len() > LIMIT || emf.len() < 88 {
-                return Err(error("Invalid Office vector preview size"));
-            }
-            let handle = unsafe { SetEnhMetaFileBits(&emf) };
-            if handle.is_invalid() {
-                return Err(error("Invalid Office vector preview"));
-            }
-            unsafe {
-                let _ = DeleteEnhMetaFile(handle);
-            }
+            drop(Medium(metafile_medium(&emf)?));
             return Ok(Self {
                 document,
                 png,
@@ -328,17 +436,7 @@ impl Drawing {
         }
     }
     pub fn metafile(&self) -> CResult<STGMEDIUM> {
-        let handle = unsafe { SetEnhMetaFileBits(&self.emf) };
-        if handle.is_invalid() {
-            return Err(Error::from_win32());
-        }
-        Ok(STGMEDIUM {
-            tymed: TYMED_ENHMF.0 as u32,
-            u: STGMEDIUM_0 {
-                hEnhMetaFile: handle,
-            },
-            pUnkForRelease: ManuallyDrop::new(None),
-        })
+        metafile_medium(&self.emf)
     }
     pub fn descriptor(&self) -> CResult<STGMEDIUM> {
         let label: Vec<_> = "ReShiki drawing".encode_utf16().chain(Some(0)).collect();

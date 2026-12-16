@@ -256,3 +256,144 @@ fn compound_storage_retains_drawing_and_offline_presentation() {
         );
     }
 }
+
+const OFFICE_DOCUMENT: &[u8] = br#"{"version":15,"atoms":[],"bonds":[]}"#;
+const OFFICE_SCENE: &[u8] = br#"{
+    "version":1,"width_pt":72,"height_pt":36,"pages":[[0,0]],
+    "primitives":[{"kind":"path","transform":[1,0,0,1,0,0],
+        "commands":[[0,1,1],[1,71,1],[1,36,35],[4]],"fill":[20,100,180,255]}]
+}"#;
+
+fn open_compound(bytes: &[u8]) -> CResult<IStorage> {
+    if bytes.len() > LIMIT || !bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1") {
+        return Err(error("Invalid or oversized Office compound file"));
+    }
+    // SAFETY: the input slice stays alive for the copy and its length fits
+    // u32. IStorage retains the COM-owned lock bytes for its whole lifetime.
+    unsafe {
+        let backing = CreateILockBytesOnHGlobal(None, true)?;
+        let mut written = 0;
+        backing.WriteAt(
+            0,
+            bytes.as_ptr().cast(),
+            bytes.len() as u32,
+            Some(&mut written),
+        )?;
+        if written as usize != bytes.len() {
+            return Err(error("Incomplete Office compound file copy"));
+        }
+        StgOpenStorageOnILockBytes(&backing, None, STGM_READ | STGM_SHARE_EXCLUSIVE, None, 0)
+    }
+}
+
+#[test]
+fn office_file_mac_numbering_preserves_the_native_drawing_and_windows_cache() {
+    let _apartment = Apartment::new().unwrap();
+    let storage = open_compound(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/office-numbering/numbered-on-mac.bin"
+    )))
+    .unwrap();
+    let drawing = Drawing::load(&storage).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&drawing.document).unwrap();
+    assert_eq!(doc["compound_numbers"][0]["text"], "2");
+    assert_eq!(doc["compound_numbers"][1]["text"], "1");
+    assert!(drawing.png.starts_with(b"\x89PNG"));
+    assert!(emf_frame_points(&drawing.emf).is_some());
+    assert_eq!(cached_emf(&storage), drawing.emf);
+}
+
+fn cached_emf(storage: &IStorage) -> Vec<u8> {
+    // SAFETY: the cache comes from a controlled test fixture. Never do this
+    // when opening a compound file supplied by a user.
+    unsafe {
+        let cache: IOleCache = CreateDataCache(None, &CLSID).unwrap();
+        cache
+            .cast::<IPersistStorage>()
+            .unwrap()
+            .Load(storage)
+            .unwrap();
+        let data: IDataObject = cache.cast().unwrap();
+        let medium = Medium(data.GetData(&format_etc(14, TYMED_ENHMF)).unwrap());
+        assert_eq!(medium.0.tymed, TYMED_ENHMF.0 as u32);
+        let handle = medium.0.u.hEnhMetaFile;
+        let size = GetEnhMetaFileBits(handle, None);
+        let mut bytes = vec![0; size as usize];
+        assert_eq!(GetEnhMetaFileBits(handle, Some(&mut bytes)), size);
+        bytes
+    }
+}
+
+#[test]
+fn office_file_view_saves_retain_offline_cache_and_real_edits_refresh_it() {
+    let _apartment = Apartment::new().unwrap();
+    let preview = |scene: &[u8]| crate::OfficePreview {
+        png: crate::render(scene, 96.).unwrap(),
+        metafile: crate::metafile(scene).unwrap(),
+    };
+    let original = preview(OFFICE_SCENE);
+    let storage = Drawing::new(
+        OFFICE_DOCUMENT.to_vec(),
+        original.png.clone(),
+        Some(original.metafile.clone()),
+    )
+    .unwrap()
+    .storage()
+    .unwrap();
+    let cached = cached_emf(&storage);
+    let mut drawing = Drawing::load(&storage).unwrap();
+    // A container can assign its own display extent through IOleObject.
+    drawing.extent = SIZE { cx: 3810, cy: 1905 };
+    let with_view =
+        br#"{"version":15,"atoms":[],"bonds":[],"view":{"center":{"x":1,"y":2},"zoom":2}}"#;
+    for changed in [true, false] {
+        assert_eq!(drawing.apply_save(with_view, None).unwrap(), changed);
+        assert_eq!((drawing.extent.cx, drawing.extent.cy), (3810, 1905));
+        let saved = drawing.storage().unwrap();
+        let opened = Drawing::load(&saved).unwrap();
+        assert_eq!(opened.document, with_view);
+        assert_eq!(opened.png, original.png);
+        assert_eq!(opened.emf, original.metafile);
+        assert_eq!(cached_emf(&saved), cached);
+    }
+    let scene = std::str::from_utf8(OFFICE_SCENE)
+        .unwrap()
+        .replace("20,100,180", "170,80,30");
+    let edit = br#"{"version":15,"atoms":[{"id":1}],"bonds":[]}"#;
+    assert!(
+        drawing
+            .apply_save(edit, Some(preview(scene.as_bytes())))
+            .unwrap()
+    );
+    let saved = drawing.storage().unwrap();
+    let changed = Drawing::load(&saved).unwrap();
+    assert_eq!(changed.document, edit);
+    assert_ne!(changed.png, original.png);
+    assert_ne!(cached_emf(&saved), cached);
+    assert_eq!(emf_frame_points(&changed.emf), Some([72., 36.]));
+}
+
+#[test]
+fn office_file_wmf_has_the_recorded_frame_and_valid_placeable_header() {
+    assert!(crate::office_wmf(&[]).is_err());
+    let emf = crate::metafile(OFFICE_SCENE).unwrap();
+    let bytes = crate::office_wmf(&emf).unwrap();
+    let words = bytes[..22]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        &words[..10],
+        &[0xcdd7, 0x9ac6, 0, 0, 0, 2540, 1270, 2540, 0, 0]
+    );
+    assert_eq!(words.iter().fold(0u16, |sum, word| sum ^ word), 0);
+    // SAFETY: the standard WMF after the placeable header is our own output.
+    unsafe {
+        let handle = SetMetaFileBitsEx(&bytes[22..]);
+        assert!(!handle.is_invalid());
+        let _ = DeleteMetaFile(handle);
+    }
+}

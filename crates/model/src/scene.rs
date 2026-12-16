@@ -4871,7 +4871,17 @@ pub fn svg(doc: &Document) -> String {
 }
 /// [`svg_on`] from the [`primitives`] of `doc` when they are already made.
 pub fn svg_of(doc: &Document, drawing: Vec<Primitive>, paper: Option<[u8; 3]>) -> String {
-    svg::render_svg(doc, drawing, paper)
+    svg::render_svg(doc, drawing, paper, None)
+}
+/// Center this scene, with its usual margins, inside a fixed physical frame.
+/// The two dimensions are positive point sizes.
+pub fn svg_in_frame(
+    doc: &Document,
+    drawing: Vec<Primitive>,
+    paper: Option<[u8; 3]>,
+    frame_pt: [f32; 2],
+) -> String {
+    svg::render_svg(doc, drawing, paper, Some(frame_pt))
 }
 /// Part of a scene alone over `lo..hi`, for rasterizing it the way figure
 /// export does: the canvas paints 3D models this way.

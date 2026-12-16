@@ -222,3 +222,73 @@ fn skips_unsupported_malformed_and_oversized_files_without_following_links() {
     assert_eq!(plan.summary.changed_files, 2);
     assert_eq!(plan.summary.drawings, 2);
 }
+
+#[tokio::test]
+async fn word_document_numbers_related_drawings_without_overwriting_the_source() {
+    use super::super::office_package;
+    let source = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/office-numbering/two-figures.docx"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Figures.DOCX");
+    fs::write(&path, source).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let plan = preview(
+        vec![path.clone()],
+        CompoundSeries::new(1).unwrap(),
+        SeriesScope::Existing,
+        TextFormat::default(),
+        cancel.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(plan.can_write(), "{:?}", plan.details);
+    assert_eq!(plan.summary.drawings, 2);
+    assert_eq!(plan.summary.changed_files, 1);
+    assert_eq!(plan.summary.updated, 3);
+    assert!(plan.summary.office_background.is_some());
+    assert!(plan.details.iter().any(|line| line.contains("Drawing 2")
+        && line.contains("2 → 1")
+        && line.contains("1 → 2")));
+    let out = write(plan, dir.path().to_owned(), cancel).await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), source);
+    let copy = out.join("Figures.DOCX");
+    let bytes = fs::read(&copy).unwrap();
+    let mut reopened = office_package::read(&bytes).unwrap();
+    let mut original = office_package::read(source).unwrap();
+    for (old, new) in original
+        .documents_mut()
+        .iter()
+        .zip(reopened.documents_mut())
+    {
+        assert_eq!(old.atoms, new.atoms);
+        assert_eq!(old.bonds, new.bonds);
+        for link in &new.compound_numbers {
+            let nitrogen = link
+                .atoms
+                .iter()
+                .any(|&id| new.atom(id).unwrap().element == "N");
+            assert_eq!(link.label_text(), if nitrogen { "2" } else { "1" });
+            assert!(link.is_automatic());
+            assert_eq!(
+                new.annotations
+                    .iter()
+                    .find(|a| a.id == link.annotation)
+                    .unwrap()
+                    .text,
+                link.text
+            );
+        }
+    }
+    let again = prepare(
+        vec![copy],
+        CompoundSeries::new(1).unwrap(),
+        SeriesScope::Existing,
+        TextFormat::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(again.summary.changed_files, 0);
+    assert_eq!(again.summary.drawings, 2);
+}

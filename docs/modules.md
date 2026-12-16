@@ -66,6 +66,9 @@ explains how the crates and modules fit together.
 - `src/app/compound_numbers/batch.rs`: Desktop batch numbering.
 - `src/app/compound_numbers/dialog.rs`: A drawing owns the captions.
 - `src/app/compound_numbers/files.rs`: A preview owns the exact changed copies.
+- `src/app/compound_numbers/office_objects.rs`: Resolve existing OLE placements without following external links or modifying XML.
+- `src/app/compound_numbers/office_package.rs`: Native Office packages stay in memory.
+- `src/app/compound_numbers/office_storage.rs`: In-memory editing of ReShiki's OLE compound file.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
 - `src/app/cube.rs`: Open and place sampled surfaces on the models they describe.
@@ -890,6 +893,8 @@ explains how the crates and modules fit together.
 - `crates/io/src/exchange/schema.rs`
 - `crates/io/src/exchange/values.rs`
 - `crates/io/src/export.rs`
+- `crates/io/src/export/office_metafile.rs`: Raster fallback for Office previews, using the same uncompressed 24-bit DIB in MS-EMF EMR_STRETCHDIBITS and MS-WMF META_STRETCHDIB.
+- `crates/io/src/export/office_metafile/vector.rs`: EMF paths for opaque 2D drawings.
 - `crates/io/src/formats.rs`: Drawings read from and written to named formats, as the CLI and the MCP tools exchange them.
 - `crates/io/src/geometry.rs`: Detached molecular geometry, stable drawing identities and isolated solving.
 - `crates/io/src/geometry/client.rs`: One immutable native request per disposable process.

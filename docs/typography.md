@@ -38,14 +38,30 @@ Reapply the series after structural edits to check the new identities. Each appl
 On desktop, open the drawing with your reference labels. Choose **Number compounds in files…** from the command palette. You can also open **Compound labels…** and choose **Number files…**.
 
 1. Under **Use labels from**, choose the reference drawing or **Last series**. To start fresh, choose **New series** and enter a starting number.
-2. Drop drawings or folders into the dialog. **Add files…** and **Add folders…** open the system picker. The list includes subfolders and processes files in path order. Save edits to your input drawings first. Only the reference comes from an open tab.
+2. Drop drawings, Office files or folders into the dialog. **Add files…** and **Add folders…** open the system picker. The list includes subfolders and processes files in path order. Save edits to your input drawings first. Only the reference comes from an open tab.
 3. By default, only molecules with existing labels participate. Turn on **Also label molecules without a number** to include new structures. Manual labels stay fixed. A label reserved in a later file is already taken when numbering the first one.
 4. Choose **Preview changes**. Review the changes and skipped files. A conflict blocks saving. Choose **Back to files** to remove a conflicting input, or correct its labels in the editor and preview again.
-5. Choose **Choose folder…**, then **Save copies**. **Open folder** shows the new numbered copies. The originals and your open tabs stay unchanged. Only changed drawings are copied. After a successful save, **Last series** includes the new assignments.
+5. Choose **Choose folder…**, then **Save copies**. **Open folder** shows the new numbered copies. The originals and your open tabs stay unchanged. Only changed files are copied. After a successful save, **Last series** includes the new assignments.
 
 ![Preview of three drawings, including a number exchange and an unchanged reference](images/compound-file-numbering/preview-compact.png)
 
-The desktop batch accepts `.rsk`, `.reshiki` and `.moruno` drawings. Folder scans skip links and previous numbered output folders. To reuse a numbered folder, add it directly. Select at most 8,192 entries, 64 MiB per drawing and 256 MiB in total. If an input changes on disk after preview, preview it again before saving.
+The desktop batch accepts `.rsk`, `.reshiki` and `.moruno` drawings as well as [Office files](#number-figures-in-office-files). Folder scans skip links and previous numbered output folders. To reuse a numbered folder, add it directly. Select at most 8,192 entries, 64 MiB per drawing and 256 MiB in total. If an input changes on disk after preview, preview it again before saving.
+
+### Number figures in Office files
+
+Use **Number compounds in files… → Add Office files…** on Mac, Windows or Linux. Choose a Word document (`.docx`), PowerPoint presentation (`.pptx`) or Excel workbook (`.xlsx`). You can mix them with other files and folders. Save any open Office edits first.
+
+![Choose Office files or drop a folder](images/compound-office-numbering/empty-compact.png)
+
+ReShiki reads the saved file directly. It looks for editable ReShiki objects, such as those made by copying from Windows ReShiki and pasting into Word. You can number those on a Mac without installing Word or activating an object. A picture pasted from the Mac clipboard may look identical but contain no such object. Text in paragraphs, slide titles and cells stays unchanged.
+
+Choose **Preview changes**. ReShiki visits the Word body before headers, footers, footnotes and endnotes. It follows slide and worksheet order. Within a part, the file's object order determines which drawing comes first. A reused object counts once. A number described as **linked** has kept its visible text and joined the shared series.
+
+![Word document with two editable drawings](images/compound-office-numbering/preview-wide.png)
+
+Choose a destination and use **Save copies**. Open the copy to check the result. The editable drawing and its previews are updated together. Existing frames keep their position and dimensions, so a wider label can make the drawing appear smaller inside the frame. Previews use the background and resolution from **Settings → Copy & export**. Some legacy previews use white paper.
+
+If a file has no editable ReShiki objects, check whether the figures were pasted as pictures. ReShiki skips ordinary images, linked files and other editors' objects. It also skips signed, encrypted, macro-enabled or ambiguous packages. Review the skipped files before saving. Each Office file may be up to 128 MiB, with a 64 MiB limit per internal part and a 256 MiB limit on expanded content.
 
 ## Computer-use verification
 

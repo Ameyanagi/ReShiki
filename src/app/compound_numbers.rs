@@ -4,6 +4,12 @@ pub(in crate::app) mod batch;
 mod dialog;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
+#[cfg(not(target_arch = "wasm32"))]
+mod office_objects;
+#[cfg(not(target_arch = "wasm32"))]
+mod office_package;
+#[cfg(not(target_arch = "wasm32"))]
+mod office_storage;
 pub use dialog::Action;
 pub(super) use dialog::{State, modal_key};
 

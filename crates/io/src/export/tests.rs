@@ -803,6 +803,126 @@ fn picture_backgrounds_set_the_condition_icon_paper_color() {
     }
 }
 
+#[test]
+fn office_preview_frame_centers_the_same_square_on_wide_and_tall_paper() {
+    use crate::document::Point;
+    let doc = Document {
+        canvas_theme: crate::canvas_theme::CanvasTheme::Light,
+        ..Default::default()
+    };
+    let side = crate::style::DEFAULT.world(40.);
+    let lo = Point::new(-36., 101.);
+    let square = scene::Primitive::Polygon(vec![
+        lo,
+        lo.offset(side, 0.),
+        lo.offset(side, side),
+        lo.offset(0., side),
+    ]);
+    for (width, height, paper) in [(144usize, 48usize, None), (48, 144, Some([252, 245, 225]))] {
+        let tree = parse_svg(scene::svg_in_frame(
+            &doc,
+            vec![square.clone()],
+            paper,
+            [width as f32, height as f32],
+        ))
+        .unwrap();
+        // Leave the raster surface clear to check that even the vector scene
+        // has the full paper rectangle, including the padding.
+        let png = png_figure(&tree, None, RasterBudget::clipboard(true, 144)).unwrap();
+        let pixels = rgba(&png.bytes);
+        let (w, h) = (2 * width, 2 * height);
+        assert_eq!(pixels.len(), w * h);
+        let margin = paper.map_or([0; 4], |[r, g, b]| [r, g, b, 255]);
+        assert_eq!(pixels[0], margin);
+        let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+        for (i, pixel) in pixels.iter().enumerate() {
+            if pixel[3] < 128 || pixel[0] > 128 {
+                continue;
+            }
+            let (x, y) = (i % w, i / w);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+        // The original 4 pt margins and the square fit the short axis.
+        assert!((right - left).abs_diff(80) <= 2);
+        assert!((bottom - top).abs_diff(80) <= 2);
+        assert!(left.abs_diff(w - right) <= 1);
+        assert!(top.abs_diff(h - bottom) <= 1);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn office_edit_preview_keeps_numbered_padding_through_view_saves_and_updates_ink() {
+    use crate::document::{Point, View};
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("C", Point::new(84., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    let paper = Background::Color([255; 3]);
+    let frame = |preview: &reshiki_windows::OfficePreview| {
+        [32, 36].map(|at| {
+            let v = u32::from_le_bytes(preview.metafile[at..at + 4].try_into().unwrap());
+            v as f32 * 72. / 2540.
+        })
+    };
+    let placed = frame(&office_preview(&doc, paper, 144).unwrap());
+    crate::compound_numbers::number(&mut doc, &[a, b], Default::default()).unwrap();
+    let numbered = office_preview_in_frame(&doc, paper, 144, placed).unwrap();
+    assert_eq!(frame(&numbered), placed);
+
+    // Batch output preserves the original version, even if it is higher
+    // than the version a normal editor Save requires.
+    doc.require_version(crate::document::VERSION);
+    let mut previous = serde_json::to_vec(&doc).unwrap();
+    for zoom in [1., 2., 2.] {
+        let opened = Document::from_native_file(&previous).unwrap();
+        let saved = opened
+            .file_json_with_view(Some(View {
+                center: Point::default(),
+                zoom,
+            }))
+            .unwrap();
+        assert!(
+            office_edit_preview(
+                &previous,
+                &saved,
+                Some(placed),
+                Background::Transparent,
+                300
+            )
+            .unwrap()
+            .is_none()
+        );
+        previous = saved;
+    }
+
+    // A normally pasted numbered drawing is tight. Its first explicit Save
+    // still rebuilds the preview with the current Copy settings.
+    let tight = frame(&office_preview(&doc, paper, 144).unwrap());
+    assert_ne!(tight, placed);
+    assert!(
+        office_edit_preview(
+            &previous,
+            &previous,
+            Some(tight),
+            Background::Transparent,
+            144
+        )
+        .unwrap()
+        .is_some()
+    );
+    doc.atom_mut(b).unwrap().position.y += 24.;
+    let edited = doc.file_json().unwrap();
+    let updated = office_edit_preview(&previous, &edited, Some(placed), paper, 144)
+        .unwrap()
+        .unwrap();
+    assert_ne!(updated.png, numbered.png);
+    assert_eq!(frame(&updated), placed);
+}
+
 /// Office rebuilds the preview of an edited drawing on Copy's background.
 #[cfg(windows)]
 #[test]
