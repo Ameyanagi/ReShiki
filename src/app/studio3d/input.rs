@@ -874,6 +874,30 @@ fn generate_qc_input(
         extra.push_str("end");
     }
 
+    // ORCA QM/MM block when ONIOM / QM-MM layers are assigned.
+    let has_oniom = structure.has_oniom_layers();
+    let mut orca_qmmm_block = String::new();
+    if program == QcProgram::Orca && has_oniom {
+        let qm_atoms: Vec<String> = structure
+            .atoms
+            .iter()
+            .enumerate()
+            .filter(|&(_, a)| a.layer == super::structure::OniomLayer::High)
+            .map(|(i, _)| i.to_string())
+            .collect();
+        if !qm_atoms.is_empty() {
+            let _ = writeln!(
+                orca_qmmm_block,
+                "%qmmm\n  QMAtoms {{ {} }} end\nend",
+                qm_atoms.join(" ")
+            );
+            if !extra.is_empty() {
+                extra.push('\n');
+            }
+            extra.push_str(&orca_qmmm_block);
+        }
+    }
+
     let omit_frequency = constrained
         && input.qc_job == QcJob::OptFreq
         && matches!(program, QcProgram::Orca | QcProgram::Gaussian);
@@ -888,10 +912,17 @@ fn generate_qc_input(
         },
         excited_states: input.excited_states.clone(),
         refinement: (input.qc_job == QcJob::TwoLevel).then(|| {
-            input
+            let mut r = input
                 .refinement
                 .clone()
-                .unwrap_or_else(|| Refinement::for_program(program))
+                .unwrap_or_else(|| Refinement::for_program(program));
+            if !orca_qmmm_block.is_empty() && !r.extra.contains("%qmmm") {
+                if !r.extra.trim().is_empty() {
+                    r.extra.push('\n');
+                }
+                r.extra.push_str(&orca_qmmm_block);
+            }
+            r
         }),
         method: input.method.clone(),
         basis: input.basis.clone(),
@@ -936,6 +967,11 @@ fn generate_qc_input(
         }
         main_text =
             format_gaussian_coords(&main_text, structure, !frozen_indices.is_empty(), optimize);
+        if has_oniom {
+            main_text = apply_gaussian_oniom(&main_text, structure);
+        }
+    } else if program == QcProgram::Orca && has_oniom {
+        main_text = apply_orca_qmmm_keyword(&main_text);
     }
 
     let mut files = vec![GeneratedFile {
@@ -947,6 +983,92 @@ fn generate_qc_input(
         files.push(GeneratedFile::new(comp.name, comp.text));
     }
     Ok(files)
+}
+
+fn apply_orca_qmmm_keyword(raw: &str) -> String {
+    let mut lines: Vec<String> = raw.lines().map(ToOwned::to_owned).collect();
+    for line in &mut lines {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('!') && !trimmed.contains("QMMM") {
+            let indent = &line[..(line.len() - trimmed.len())];
+            *line = format!("{indent}! QMMM {}", trimmed.trim_start_matches('!').trim());
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+fn apply_gaussian_oniom(raw: &str, structure: &Structure) -> String {
+    let (_h, med_count, _l) = structure.layer_counts();
+    let wrap_oniom = |high_level: &str| {
+        if med_count > 0 {
+            format!("ONIOM({high_level}:PM6:UFF)")
+        } else {
+            format!("ONIOM({high_level}:UFF)")
+        }
+    };
+
+    let mut out = Vec::new();
+    let mut blank_sections = 0_usize;
+    let mut atom_idx = 0_usize;
+    let mut seen_charge_mult = false;
+
+    for line in raw.lines() {
+        if line.trim().eq_ignore_ascii_case("--Link1--") {
+            blank_sections = 0;
+            atom_idx = 0;
+            seen_charge_mult = false;
+            out.push(line.to_owned());
+            continue;
+        }
+        if line.trim().is_empty() {
+            blank_sections += 1;
+            out.push(line.to_owned());
+            continue;
+        }
+        if blank_sections == 0 && line.trim_start().starts_with('#') {
+            // Wrap the Gaussian writer's already-converted model-chemistry token
+            // (e.g. `B3LYP/def2SVP` or basis-free `PM6`) inside `ONIOM(...)`.
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let mut replaced = Vec::with_capacity(tokens.len());
+            let mut wrapped = false;
+            for (idx, &tok) in tokens.iter().enumerate() {
+                if !wrapped
+                    && ((idx == 1 && !tok.starts_with('#'))
+                        || (idx > 1 && tok.contains('/') && !tok.contains('=')))
+                {
+                    replaced.push(wrap_oniom(tok));
+                    wrapped = true;
+                } else {
+                    replaced.push(tok.to_owned());
+                }
+            }
+            let joined = if wrapped {
+                replaced.join(" ")
+            } else {
+                format!("{line} {}", wrap_oniom("B3LYP/def2SVP"))
+            };
+            out.push(joined);
+            continue;
+        }
+        if blank_sections == 2 {
+            if !seen_charge_mult {
+                seen_charge_mult = true;
+                out.push(line.to_owned());
+                continue;
+            }
+            if let Some(atom) = structure.atoms.get(atom_idx) {
+                atom_idx += 1;
+                out.push(format!("{line} {}", atom.layer.gaussian_tag()));
+                continue;
+            }
+        }
+        out.push(line.to_owned());
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
 }
 
 /// Merge `ModRedundant` into a Gaussian route line without producing malformed `Opt=ModRedundant=Tight`.
@@ -2179,5 +2301,80 @@ mod tests {
         }
         assert_eq!(lattice_lines(pos0), lattice_lines(pos6));
         assert!(pos0.contains("Selective dynamics"));
+    }
+
+    #[test]
+    fn gaussian_oniom_and_orca_qmmm_emit_layer_sections() {
+        let mut s = Structure::preset(Preset::Ethanol);
+        s.atoms[0].layer = super::super::structure::OniomLayer::High;
+        s.atoms[1].layer = super::super::structure::OniomLayer::High;
+        s.atoms[2].layer = super::super::structure::OniomLayer::Low;
+        let compute = ComputeConfig::default();
+
+        let mut cfg = InputConfig::default();
+        let gauss = generate_files(&s, &cfg, &compute).expect("gaussian oniom");
+        assert!(
+            gauss[0].text.contains("ONIOM(B3LYP/Def2SVP:UFF)"),
+            "{}",
+            gauss[0].text
+        );
+        assert!(!gauss[0].text.contains("B3LYP-D3BJ/"), "{}", gauss[0].text);
+        assert!(gauss[0].text.contains(" H\n"), "{}", gauss[0].text);
+        assert!(gauss[0].text.contains(" L\n"), "{}", gauss[0].text);
+
+        // Basis-free semi-empirical PM6 must wrap PM6 cleanly without adding a basis or duplicating PM6.
+        let pm6_cfg = InputConfig {
+            method: "PM6".into(),
+            ..InputConfig::default()
+        };
+        let gauss_pm6 = generate_files(&s, &pm6_cfg, &compute).expect("gaussian pm6 oniom");
+        assert!(
+            gauss_pm6[0].text.contains("ONIOM(PM6:UFF)"),
+            "{}",
+            gauss_pm6[0].text
+        );
+        assert!(!gauss_pm6[0].text.contains("PM6/"), "{}", gauss_pm6[0].text);
+
+        // TwoLevel refinement must keep ONIOM on the --Link1-- refinement step too.
+        let gauss_two = InputConfig {
+            qc_job: QcJob::TwoLevel,
+            refinement: Some(Refinement {
+                method: "wB97X-D".into(),
+                basis: "def2-TZVP".into(),
+                extra: String::new(),
+            }),
+            ..InputConfig::default()
+        };
+        let gauss_tl = generate_files(&s, &gauss_two, &compute).expect("gaussian two-level oniom");
+        let link1_pos = gauss_tl[0].text.find("--Link1--").expect("Link1");
+        assert!(
+            gauss_tl[0].text[link1_pos..].contains("ONIOM("),
+            "Refinement route must also use ONIOM:\n{}",
+            gauss_tl[0].text
+        );
+
+        cfg.set_format(InputFormat::Orca, &[])
+            .expect("switch to orca");
+        let orca = generate_files(&s, &cfg, &compute).expect("orca qmmm");
+        assert!(orca[0].text.contains("QMMM"), "{}", orca[0].text);
+        assert!(orca[0].text.contains("%qmmm"), "{}", orca[0].text);
+        assert!(
+            orca[0].text.contains("QMAtoms { 0 1 } end"),
+            "{}",
+            orca[0].text
+        );
+
+        // ORCA TwoLevel must preserve QMMM and %qmmm on the second %compound NewStep too.
+        let mut orca_two = cfg.clone();
+        orca_two.qc_job = QcJob::TwoLevel;
+        orca_two.refinement = Some(Refinement::for_program(QcProgram::Orca));
+        let orca_tl = generate_files(&s, &orca_two, &compute).expect("orca two-level qmmm");
+        let second_step_pos = orca_tl[0].text.rfind("NewStep").expect("second NewStep");
+        assert!(
+            orca_tl[0].text[second_step_pos..].contains("QMMM")
+                && orca_tl[0].text[second_step_pos..].contains("QMAtoms { 0 1 } end"),
+            "ORCA refinement step must keep QMMM and %qmmm:\n{}",
+            orca_tl[0].text
+        );
     }
 }

@@ -78,6 +78,41 @@ impl Viewport<'_> {
                         Stroke::default().with_color(frozen_color).with_width(2.0),
                     );
                 }
+                if i < self.structure.atoms.len()
+                    && atom.layer != super::super::structure::OniomLayer::None
+                {
+                    let layer_color = match atom.layer {
+                        super::super::structure::OniomLayer::High => Color::from_rgb8(13, 148, 136),
+                        super::super::structure::OniomLayer::Medium => {
+                            Color::from_rgb8(217, 119, 6)
+                        }
+                        super::super::structure::OniomLayer::Low => Color::from_rgb8(100, 116, 139),
+                        super::super::structure::OniomLayer::None => Color::TRANSPARENT,
+                    };
+                    frame.fill(
+                        &Path::circle(p, r + 4.5),
+                        Color {
+                            a: 0.16,
+                            ..layer_color
+                        },
+                    );
+                    frame.stroke(
+                        &Path::circle(p, r + 4.5),
+                        Stroke::default().with_color(layer_color).with_width(2.0),
+                    );
+                }
+                if i < self.structure.atoms.len()
+                    && atom.magmom.abs() > 0.05
+                    && !projection.label_occluded(i, p, r, z)
+                {
+                    draw_halo_label(
+                        &mut guides,
+                        Point::new(p.x, p.y - r - 9.0),
+                        &format!("{:+.1}μB", atom.magmom),
+                        10.0,
+                        dark,
+                    );
+                }
                 if self.selection.contains(&i) {
                     frame.fill(&Path::circle(p, r + 5.0), Color { a: 0.14, ..accent });
                     frame.stroke(

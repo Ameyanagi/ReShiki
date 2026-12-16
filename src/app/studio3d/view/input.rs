@@ -1,14 +1,16 @@
 //! Input inspector for file formats, calculation parameters and generated file previews.
 use super::super::compute::ComputeTask;
+use super::super::hpc::HpcScheduler;
 use super::super::input::{InputFormat, templates_for, vasp_potcar_order};
+use super::super::structure::OniomLayer;
 use super::super::{Action, InputField, Studio};
 use super::{
     code_surface, full_button, labeled_input, labeled_input_with_hint, notice_surface,
-    section_card, section_card_lazy, segmented_pair_fill, slim_scrollbar, tab_row,
+    section_card, section_card_lazy, segmented_pair_fill, semibold, slim_scrollbar, tab_row,
 };
-use crate::app::workspace::{error_text, muted_text};
+use crate::app::workspace::{control, error_text, muted_text};
 use crate::appearance::{primary, secondary};
-use iced::widget::{button, column, container, row, scrollable, text};
+use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length};
 use reshiki::qc_input::{self, Job as QcJob, Template as QcTemplate};
 
@@ -254,10 +256,313 @@ pub(super) fn input_page<'a>(
     }
     col = col.push(section_card(studio, "Calculation Input", cfg_col.into()));
 
-    col.push(section_card_lazy(studio, "Preview & Export", || {
+    col = col.push(section_card_lazy(studio, "Preview & Export", || {
         preview(studio)
+    }));
+    col = col.push(section_card(
+        studio,
+        "QM/MM Layers & Initial Spin",
+        oniom_spin_card(studio),
+    ));
+    col = col.push(section_card_lazy(
+        studio,
+        "Z-Matrix (XYZ ↔ Internal)",
+        || zmatrix_card(studio),
+    ));
+    col = col.push(section_card(
+        studio,
+        "Batch Project & Remote HPC",
+        batch_hpc_card(studio),
+    ));
+    col.into()
+}
+
+fn oniom_spin_card(studio: &Studio) -> Element<'_, Action> {
+    let sel_count = studio.selection.len();
+    let has_sel = sel_count > 0;
+    let (h_n, m_n, l_n) = studio.structure.layer_counts();
+    let layer_summary = if studio.structure.has_oniom_layers() {
+        format!("ONIOM active · High: {h_n} · Med: {m_n} · Low: {l_n}")
+    } else {
+        "No ONIOM / QM-MM layers assigned (all atoms single-level).".into()
+    };
+
+    let layer_row = row(OniomLayer::ALL.into_iter().map(|layer| {
+        full_button(layer.label(), 10.5, [4, 4])
+            .style(secondary)
+            .on_press_maybe(has_sel.then_some(Action::SetSelectedLayer(layer)))
+            .into()
     }))
+    .spacing(4);
+
+    let spin_atoms: Vec<String> = studio
+        .structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter(|&(_, a)| a.magmom.abs() > 0.05)
+        .map(|(i, a)| format!("{}{} ({:+.1} μB)", a.display_symbol(), i + 1, a.magmom))
+        .collect();
+    let spin_summary = if spin_atoms.is_empty() {
+        "No non-zero atomic spins (used by VASP MAGMOM & open-shell setup).".into()
+    } else {
+        format!("Spins: {}", spin_atoms.join(", "))
+    };
+
+    let mut card = column![
+        row![
+            text(layer_summary)
+                .size(10.5)
+                .style(muted_text)
+                .width(Length::Fill),
+            button(text("Clear").size(10.0))
+                .padding([3, 7])
+                .style(secondary)
+                .on_press_maybe(
+                    studio
+                        .structure
+                        .has_oniom_layers()
+                        .then_some(Action::ClearAllLayers)
+                ),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(6),
+        layer_row,
+        row![
+            container(labeled_input(
+                "Initial spin (μB)",
+                &studio.spin_input,
+                Action::SetSpinInput
+            ))
+            .width(110),
+            full_button(
+                if has_sel {
+                    "Apply spin to selection"
+                } else {
+                    "Select atoms first"
+                },
+                11.0,
+                [5, 8]
+            )
+            .style(secondary)
+            .on_press_maybe(has_sel.then_some(Action::ApplySelectedSpin)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::End),
+        text(spin_summary).size(10.5).style(muted_text),
+    ]
+    .spacing(7);
+    if !has_sel {
+        card = card.push(
+            text("Tip: select atoms in the 3D viewport to tag High (QM) / Med / Low (MM) layers or set spin moments.")
+                .size(10.0)
+                .style(muted_text),
+        );
+    }
+    card.into()
+}
+
+fn zmatrix_card(studio: &Studio) -> Element<'_, Action> {
+    let cached_preview;
+    let preview_text: &str = if studio.zmatrix_input.trim().is_empty() {
+        cached_preview = studio.zmatrix_preview();
+        &cached_preview
+    } else {
+        &studio.zmatrix_input
+    };
+    let lines = column(preview_text.lines().take(18).enumerate().map(|(i, l)| {
+        row![
+            text(format!("{:>2}│", i + 1))
+                .size(9.5)
+                .font(Font::MONOSPACE)
+                .style(muted_text)
+                .width(24),
+            text(l.to_owned()).size(9.8).font(Font::MONOSPACE),
+        ]
+        .spacing(4)
+        .into()
+    }))
+    .spacing(1);
+
+    column![
+        row![
+            full_button("Sync from 3D", 11.0, [5, 7])
+                .style(secondary)
+                .on_press_maybe(
+                    (!studio.structure.atoms.is_empty())
+                        .then_some(Action::SyncZMatrixFromStructure)
+                ),
+            full_button("Copy", 11.0, [5, 7])
+                .style(secondary)
+                .on_press_maybe(
+                    (!studio.structure.atoms.is_empty()).then_some(Action::CopyZMatrix)
+                ),
+            full_button("Apply to 3D", 11.0, [5, 7])
+                .style(primary)
+                .on_press_maybe(
+                    (!studio.zmatrix_input.trim().is_empty()).then_some(Action::ApplyZMatrix)
+                ),
+        ]
+        .spacing(5),
+        container(scrollable(lines).height(142).style(slim_scrollbar))
+            .width(Length::Fill)
+            .padding([6, 8])
+            .style(code_surface),
+        labeled_input(
+            "Edit / paste Z-Matrix (';' separates rows)",
+            &studio.zmatrix_input,
+            Action::SetZMatrixInput
+        ),
+    ]
+    .spacing(6)
     .into()
+}
+
+fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
+    let has_atoms = !studio.structure.atoms.is_empty();
+    let has_traj = studio
+        .compute_result
+        .as_ref()
+        .is_some_and(|r| r.frames.len() >= 2);
+    let sched_tabs = tab_row(
+        HpcScheduler::ALL.map(|s| {
+            (
+                s.label(),
+                studio.hpc.scheduler == s,
+                Action::SetHpcScheduler(s),
+            )
+        }),
+        11.0,
+        [4, 4],
+    )
+    .padding(2);
+
+    let mut card = column![
+        row![
+            text(format!("Batch Queue ({})", studio.batch_queue.len()))
+                .size(11.0)
+                .font(semibold()),
+            Space::new().width(Length::Fill),
+            button(text("+ Current").size(10.5))
+                .padding([3, 7])
+                .style(secondary)
+                .on_press_maybe(has_atoms.then_some(Action::BatchAddCurrent)),
+            button(text("+ Frames").size(10.5))
+                .padding([3, 7])
+                .style(secondary)
+                .on_press_maybe(has_traj.then_some(Action::BatchAddTrajectory)),
+            button(text("Clear").size(10.5))
+                .padding([3, 7])
+                .style(secondary)
+                .on_press_maybe((!studio.batch_queue.is_empty()).then_some(Action::BatchClear)),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(4),
+    ]
+    .spacing(7);
+
+    if !studio.batch_queue.is_empty() {
+        let mut q_rows = column![].spacing(2);
+        for (i, entry) in studio.batch_queue.iter().enumerate() {
+            let meta = match (entry.rel_kcal, entry.energy_ev) {
+                (Some(dk), _) => format!("{dk:+.2} kcal · {} at", entry.structure.atoms.len()),
+                (None, Some(e)) => format!("{e:.3} eV · {} at", entry.structure.atoms.len()),
+                (None, None) => format!("{} atoms · {}", entry.structure.atoms.len(), entry.status),
+            };
+            q_rows = q_rows.push(
+                row![
+                    button(
+                        row![
+                            text(format!("{:02}", i + 1))
+                                .width(22)
+                                .size(10.5)
+                                .style(muted_text),
+                            text(&entry.name)
+                                .width(Length::Fill)
+                                .size(11.0)
+                                .font(semibold()),
+                            text(meta).size(10.0).style(muted_text),
+                        ]
+                        .align_y(Alignment::Center)
+                    )
+                    .padding([4, 7])
+                    .width(Length::Fill)
+                    .style(control(false))
+                    .on_press(Action::BatchLoadEntry(i)),
+                    button(text("×").size(11.0))
+                        .padding([4, 6])
+                        .style(secondary)
+                        .on_press(Action::BatchRemoveEntry(i)),
+                ]
+                .spacing(4),
+            );
+        }
+        card = card.push(
+            scrollable(q_rows)
+                .height((studio.batch_queue.len() as f32 * 28.0).clamp(32.0, 108.0))
+                .style(slim_scrollbar),
+        );
+    }
+
+    card = card.push(
+        column![
+            text("Scheduler & Remote SSH").size(10.5).style(muted_text),
+            sched_tabs,
+            row![
+                labeled_input("SSH host", &studio.hpc.ssh_host, Action::SetHpcHost),
+                labeled_input(
+                    "Remote dir",
+                    &studio.hpc.remote_dir,
+                    Action::SetHpcRemoteDir
+                ),
+            ]
+            .spacing(6),
+            row![
+                labeled_input("Partition", &studio.hpc.partition, Action::SetHpcPartition),
+                labeled_input("Walltime", &studio.hpc.walltime, Action::SetHpcWalltime),
+            ]
+            .spacing(6),
+            row![
+                full_button("Export project…", 11.0, [5, 7])
+                    .style(secondary)
+                    .on_press_maybe(
+                        (!studio.batch_queue.is_empty()).then_some(Action::ExportBatchProject)
+                    ),
+                full_button("Copy submit.sh", 11.0, [5, 7])
+                    .style(secondary)
+                    .on_press(Action::CopyHpcScript),
+            ]
+            .spacing(5),
+            row![
+                full_button("Submit via SSH", 11.0, [5, 7])
+                    .style(primary)
+                    .on_press_maybe(
+                        (!studio.hpc.ssh_host.trim().is_empty()).then_some(Action::SubmitHpcRemote)
+                    ),
+                full_button("Poll queue", 11.0, [5, 7])
+                    .style(secondary)
+                    .on_press_maybe(
+                        (!studio.hpc.ssh_host.trim().is_empty()).then_some(Action::PollHpcQueue)
+                    ),
+            ]
+            .spacing(5),
+        ]
+        .spacing(6),
+    );
+
+    if !studio.hpc.last_output.trim().is_empty() {
+        card = card.push(
+            container(
+                text(&studio.hpc.last_output)
+                    .size(10.0)
+                    .font(Font::MONOSPACE),
+            )
+            .width(Length::Fill)
+            .padding([6, 8])
+            .style(code_surface),
+        );
+    }
+    card.into()
 }
 
 fn preview(studio: &Studio) -> Element<'_, Action> {

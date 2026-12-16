@@ -4,6 +4,7 @@ pub(super) mod cif;
 mod compute;
 mod editing;
 mod ensemble;
+mod hpc;
 pub(crate) mod icons;
 mod input;
 mod jobs;
@@ -14,6 +15,7 @@ mod surface;
 mod transfer;
 mod view;
 mod viewport;
+mod zmatrix;
 
 use super::document_tab::TabId;
 use super::{App, Message};
@@ -22,6 +24,7 @@ use compute::{
     BackendFamily, CleanOutcome, ComputeConfig, ComputeResult, ComputeTask, Device, ForceFieldKind,
     InternalConstraint, MlipModel, XtbMethod,
 };
+pub use hpc::HpcScheduler;
 use iced::{Element, Size, Subscription, Task, time::Instant};
 use input::{InputConfig, InputFormat};
 pub use polymer::{MonomerKind, PolymerArchitecture, PolymerTacticity};
@@ -30,6 +33,7 @@ use reshiki::qc_input::Job as QcJob;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+pub use structure::OniomLayer;
 use structure::{
     AdsorbateKind, AdsorbateSite, CoordMoveMode, ElementGeometry, ElementPlacement,
     FragmentCategory, Lattice, SmartSelectKind, SolventKind, Structure, add3,
@@ -378,6 +382,32 @@ pub enum Action {
     SetPolymerTacticity(PolymerTacticity),
     SetPolymerDegree(String),
     BuildPolymerChain,
+    // Tier 2 #8: QM/MM & ONIOM layers, per-atom initial spin, XYZ <-> Z-Matrix
+    SetSelectedLayer(OniomLayer),
+    ClearAllLayers,
+    SetSpinInput(String),
+    ApplySelectedSpin,
+    SyncZMatrixFromStructure,
+    SetZMatrixInput(String),
+    ApplyZMatrix,
+    CopyZMatrix,
+    // Tier 2 #9: Batch Screening (Project Mode) & Remote SSH/HPC Runner
+    BatchAddCurrent,
+    BatchAddTrajectory,
+    BatchLoadEntry(usize),
+    BatchRemoveEntry(usize),
+    BatchClear,
+    ExportBatchProject,
+    SetHpcScheduler(HpcScheduler),
+    SetHpcHost(String),
+    SetHpcRemoteDir(String),
+    SetHpcPartition(String),
+    SetHpcWalltime(String),
+    CopyHpcScript,
+    SubmitHpcRemote,
+    PollHpcQueue,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    HpcCommandFinished(TabId, Result<String, String>),
 }
 
 /// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
@@ -627,6 +657,10 @@ pub(super) struct Studio {
     polymer_arch: PolymerArchitecture,
     polymer_tacticity: PolymerTacticity,
     polymer_degree_input: String,
+    spin_input: String,
+    zmatrix_input: String,
+    batch_queue: Vec<hpc::BatchEntry>,
+    hpc: hpc::HpcConfig,
     status: String,
 }
 
@@ -896,6 +930,10 @@ impl Studio {
             polymer_arch: PolymerArchitecture::Homo,
             polymer_tacticity: PolymerTacticity::Syndiotactic,
             polymer_degree_input: "6".into(),
+            spin_input: "2.0".into(),
+            zmatrix_input: String::new(),
+            batch_queue: Vec::new(),
+            hpc: hpc::HpcConfig::default(),
             status,
         }
     }
@@ -1704,6 +1742,82 @@ impl App {
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.status = "Copied worker command to clipboard".into();
                     return iced::clipboard::write(studio.compute.worker_cmd.clone());
+                }
+                Task::none()
+            }
+            Action::CopyZMatrix => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    let zm = if studio.zmatrix_input.trim().is_empty() {
+                        zmatrix::format_zmatrix(&zmatrix::structure_to_zmatrix(&studio.structure))
+                    } else {
+                        studio.zmatrix_input.clone()
+                    };
+                    studio.status = "Copied Z-Matrix to clipboard".into();
+                    return iced::clipboard::write(zm);
+                }
+                Task::none()
+            }
+            Action::CopyHpcScript => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    let targets: Vec<hpc::HpcJobTarget> = if studio.batch_queue.is_empty() {
+                        let primary = studio
+                            .generated_input_files()
+                            .ok()
+                            .and_then(|f| f.first().map(|x| x.name.clone()))
+                            .unwrap_or_else(|| "job.inp".into());
+                        vec![hpc::HpcJobTarget {
+                            dir: None,
+                            primary_file: primary,
+                        }]
+                    } else {
+                        studio
+                            .batch_queue
+                            .iter()
+                            .enumerate()
+                            .map(|(i, e)| {
+                                let primary_file = input::generate_files(
+                                    &e.structure,
+                                    &studio.input,
+                                    &studio.compute,
+                                )
+                                .ok()
+                                .and_then(|f| f.first().map(|x| x.name.clone()))
+                                .unwrap_or_else(|| "input.gjf".into());
+                                hpc::HpcJobTarget {
+                                    dir: Some(hpc::safe_dir_name(i, &e.name)),
+                                    primary_file,
+                                }
+                            })
+                            .collect()
+                    };
+                    let script = hpc::generate_hpc_script(
+                        &studio.hpc,
+                        &studio.input,
+                        "reshiki_job",
+                        &targets,
+                    );
+                    studio.status =
+                        format!("Copied {} submit script", studio.hpc.scheduler.label());
+                    return iced::clipboard::write(script);
+                }
+                Task::none()
+            }
+            Action::ExportBatchProject => self.export_studio3d_batch_project(),
+            Action::SubmitHpcRemote => self.submit_studio3d_hpc_remote(),
+            Action::PollHpcQueue => self.poll_studio3d_hpc_queue(),
+            Action::HpcCommandFinished(tab_id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    match result {
+                        Ok(out) => {
+                            studio.hpc.last_output = out.clone();
+                            let first_line = out.lines().next().unwrap_or("Done").trim();
+                            studio.status = format!("HPC: {first_line}");
+                        }
+                        Err(err) => {
+                            studio.hpc.last_output = err.clone();
+                            studio.status = format!("HPC error: {err}");
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -3732,6 +3846,238 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = format!("Built polymer chain: {name} ({atoms} atoms)");
             }
         }
+        Action::SetSelectedLayer(layer) => {
+            if studio.selection.is_empty() {
+                studio.status = "Select atoms first to assign an ONIOM / QM-MM layer.".into();
+            } else {
+                let sel = studio.selection.clone();
+                let count = sel.len();
+                if studio
+                    .try_edit(|s| {
+                        for &idx in &sel {
+                            if let Some(atom) = s.atoms.get_mut(idx) {
+                                atom.layer = layer;
+                            }
+                        }
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    studio.status = format!(
+                        "Assigned {} to {} layer",
+                        plural(count, "atom", "atoms"),
+                        layer.label()
+                    );
+                }
+            }
+        }
+        Action::ClearAllLayers => {
+            if studio.structure.has_oniom_layers()
+                && studio
+                    .try_edit(|s| {
+                        for atom in &mut s.atoms {
+                            atom.layer = OniomLayer::None;
+                        }
+                        Ok(())
+                    })
+                    .is_some()
+            {
+                studio.status = "Cleared all ONIOM / QM-MM layer tags".into();
+            }
+        }
+        Action::SetSpinInput(v) => studio.spin_input = v,
+        Action::ApplySelectedSpin => {
+            if studio.selection.is_empty() {
+                studio.status = "Select atoms first to set initial spin.".into();
+            } else if let Ok(spin) = studio.spin_input.trim().parse::<f32>()
+                && spin.is_finite()
+                && spin.abs() <= 20.0
+            {
+                let sel = studio.selection.clone();
+                let count = sel.len();
+                if studio
+                    .try_edit(|s| {
+                        for &idx in &sel {
+                            if let Some(atom) = s.atoms.get_mut(idx) {
+                                atom.magmom = spin;
+                            }
+                        }
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    studio.status = format!(
+                        "Set initial spin {spin:+.1} μB on {}",
+                        plural(count, "atom", "atoms")
+                    );
+                }
+            } else {
+                studio.status = "Enter a valid spin moment in [-20, 20] μB.".into();
+            }
+        }
+        Action::SyncZMatrixFromStructure => {
+            let rows = zmatrix::structure_to_zmatrix(&studio.structure);
+            studio.zmatrix_input = zmatrix::format_zmatrix(&rows);
+            studio.status = format!("Synced Z-Matrix ({} internal coordinate rows)", rows.len());
+        }
+        Action::SetZMatrixInput(v) => studio.zmatrix_input = v,
+        Action::ApplyZMatrix => {
+            let text = studio.zmatrix_input.clone();
+            match zmatrix::parse_zmatrix(&text) {
+                Ok(mut parsed) => {
+                    if !studio.structure.name.trim().is_empty() {
+                        parsed.name = studio.structure.name.clone();
+                    }
+                    let count = parsed.atoms.len();
+                    let same_topology = parsed.atoms.len() == studio.structure.atoms.len()
+                        && studio
+                            .structure
+                            .atoms
+                            .iter()
+                            .zip(&parsed.atoms)
+                            .all(|(a, b)| a.element == b.element);
+                    if studio
+                        .try_edit(|s| {
+                            if same_topology {
+                                for (atom, new_atom) in s.atoms.iter_mut().zip(&parsed.atoms) {
+                                    atom.xyz = new_atom.xyz;
+                                }
+                                s.detect_bonds();
+                            } else {
+                                *s = parsed;
+                            }
+                            Ok(())
+                        })
+                        .is_some()
+                    {
+                        if same_topology {
+                            studio.sync_selection_inputs();
+                            studio.status = format!(
+                                "Updated coordinates from Z-Matrix ({})",
+                                plural(count, "atom", "atoms")
+                            );
+                        } else {
+                            studio.selection.clear();
+                            studio.repeat = [1, 1, 1];
+                            studio.atom_table_fractional = false;
+                            studio.sync_cell_inputs();
+                            studio.input.sync_format(&studio.structure);
+                            studio.compute.sync_for_structure(&studio.structure);
+                            studio.fit_camera();
+                            studio.status = format!(
+                                "Rebuilt 3D geometry from Z-Matrix ({})",
+                                plural(count, "atom", "atoms")
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    studio.status = format!("Z-Matrix error: {err}");
+                }
+            }
+        }
+        Action::BatchAddCurrent => {
+            if !studio.structure.atoms.is_empty() {
+                let name = if studio.structure.name.trim().is_empty() {
+                    format!("Structure_{}", studio.batch_queue.len() + 1)
+                } else {
+                    studio.structure.name.clone()
+                };
+                // Only attach an energy when the active result actually describes this geometry.
+                let energy_ev = (studio.compute_source_state_id == Some(studio.geometry_state_id))
+                    .then_some(studio.compute_result.as_ref())
+                    .flatten()
+                    .and_then(|r| {
+                        let matches_working = r.applied_frame == Some(r.active_frame)
+                            || (r.frames.len() == 1 && r.active_frame == 0);
+                        matches_working
+                            .then(|| r.frames.get(r.active_frame).and_then(|f| f.energy_ev))
+                            .flatten()
+                    });
+                studio.batch_queue.push(hpc::BatchEntry {
+                    name: name.clone(),
+                    structure: studio.structure.clone(),
+                    energy_ev,
+                    rel_kcal: None,
+                    status: "Queued".into(),
+                });
+                studio.status = format!("Queued '{name}' ({} in batch)", studio.batch_queue.len());
+            }
+        }
+        Action::BatchAddTrajectory => {
+            if let Some(res) = &studio.compute_result
+                && res.frames.len() >= 2
+            {
+                let base_structure = studio
+                    .pre_apply_structure
+                    .as_ref()
+                    .unwrap_or(&studio.structure);
+                let base_name = base_structure.name.clone();
+                let mut min_e = f64::INFINITY;
+                for frame in &res.frames {
+                    if let Some(e) = frame.energy_ev {
+                        min_e = min_e.min(e);
+                    }
+                }
+                let mut added = 0_usize;
+                for (i, frame) in res.frames.iter().enumerate() {
+                    if frame.coords.len() != base_structure.atoms.len() {
+                        continue;
+                    }
+                    let mut st = base_structure.clone();
+                    st.apply_frame(&frame.coords, frame.cell);
+                    st.name = format!("{base_name}_frame_{:02}", i + 1);
+                    let rel_kcal = frame
+                        .energy_ev
+                        .filter(|_| min_e.is_finite())
+                        .map(|e| (e - min_e) * 23.060548);
+                    studio.batch_queue.push(hpc::BatchEntry {
+                        name: st.name.clone(),
+                        structure: st,
+                        energy_ev: frame.energy_ev,
+                        rel_kcal,
+                        status: "Queued".into(),
+                    });
+                    added += 1;
+                }
+                studio.status = format!(
+                    "Queued {added} frames ({} total in batch)",
+                    studio.batch_queue.len()
+                );
+            }
+        }
+        Action::BatchLoadEntry(idx) => {
+            if let Some(entry) = studio.batch_queue.get(idx).cloned() {
+                let name = entry.name.clone();
+                if studio
+                    .try_edit(|s| {
+                        *s = entry.structure;
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    studio.selection.clear();
+                    studio.sync_cell_inputs();
+                    studio.fit_camera();
+                    studio.status = format!("Loaded batch entry '{name}'");
+                }
+            }
+        }
+        Action::BatchRemoveEntry(idx) => {
+            if idx < studio.batch_queue.len() {
+                let removed = studio.batch_queue.remove(idx);
+                studio.status = format!("Removed '{}' from batch queue", removed.name);
+            }
+        }
+        Action::BatchClear => {
+            studio.batch_queue.clear();
+            studio.status = "Cleared batch queue".into();
+        }
+        Action::SetHpcScheduler(sched) => studio.hpc.scheduler = sched,
+        Action::SetHpcHost(host) => studio.hpc.ssh_host = host,
+        Action::SetHpcRemoteDir(dir) => studio.hpc.remote_dir = dir,
+        Action::SetHpcPartition(part) => studio.hpc.partition = part,
+        Action::SetHpcWalltime(wall) => studio.hpc.walltime = wall,
         Action::ToggleStudio
         | Action::OpenNewTab
         | Action::OpenLinkedFromSelection
@@ -3759,6 +4105,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::CopyGroup
         | Action::ClearCopiedGroup
         | Action::CopyWorkerCmd
+        | Action::CopyZMatrix
+        | Action::CopyHpcScript
+        | Action::ExportBatchProject
+        | Action::SubmitHpcRemote
+        | Action::PollHpcQueue
+        | Action::HpcCommandFinished(..)
         | Action::SaveActiveInput
         | Action::SaveInputBundle
         | Action::SavedInput(..)
