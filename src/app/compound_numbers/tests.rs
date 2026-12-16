@@ -265,6 +265,44 @@ fn manual_occurrence_only_changes_one_caption_and_existing_scope_keeps_other_ato
 }
 
 #[test]
+fn an_occurrence_only_caption_cannot_take_another_compounds_label() {
+    use super::dialog::Action as A;
+    let (mut app, carbon, oxygen) = app();
+    let query = app.tab.doc.add_atom("*", Point::new(400., 0.));
+    act(&mut app, A::Open(carbon.clone()));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Parentheses(true));
+    act(&mut app, A::Yield("82%".into()));
+    act(&mut app, A::Apply);
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    for target in [oxygen.as_slice(), &[query]] {
+        act(&mut app, A::Open(target.to_vec()));
+        act(&mut app, A::Local(true));
+        act(&mut app, A::Label("3a".into()));
+        act(&mut app, A::Apply);
+        assert!(app.compound_labels.open());
+        assert!(app.status.contains("3a"), "{}", app.status);
+        assert_eq!(app.tab.doc, before);
+        assert_eq!(app.tab.revision, revision);
+        act(&mut app, A::Close);
+    }
+    act(&mut app, A::Open(vec![query]));
+    act(&mut app, A::Local(true));
+    act(&mut app, A::Label("4b".into()));
+    act(&mut app, A::Apply);
+    assert!(!app.compound_labels.open(), "{}", app.status);
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &[query])
+            .unwrap()
+            .text,
+        "4b"
+    );
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
 fn a_label_field_owns_keyboard_input_until_escape_or_a_tab_change() {
     use super::dialog::Action as A;
     let (mut app, carbon, _) = app();

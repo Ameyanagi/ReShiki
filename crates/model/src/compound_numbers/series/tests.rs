@@ -478,3 +478,30 @@ fn an_occurrence_only_label_cannot_silently_shadow_a_shared_label() {
     assert!(other.reserve_manual(&parent).is_err());
     assert!(other.is_empty());
 }
+
+#[test]
+fn occurrence_only_edits_check_the_displayed_number_before_changing_a_caption() {
+    let mut doc = Document::default();
+    let amine = pair(&mut doc, 0., "N");
+    let alcohol = pair(&mut doc, 220., "O");
+    let other_amine = pair(&mut doc, 440., "N");
+    number(&mut doc, &amine, TextFormat::default()).unwrap();
+    // The annotation changed immediately before the dialog opened.
+    doc.annotations[0].text = "(3a), 82%".into();
+    let mut local = reference("3a", false);
+    local.local = true;
+    let previous = doc.clone();
+    let error =
+        set_reference(&mut doc, &alcohol, TextFormat::default(), local.clone()).unwrap_err();
+    assert!(error.contains("3a"));
+    assert_eq!(doc, previous);
+
+    local.parentheses = true;
+    local.yield_text = "93%".into();
+    set_reference(&mut doc, &other_amine, TextFormat::default(), local.clone()).unwrap();
+    assert_eq!(caption(&doc, &other_amine).text, "(3a), 93%");
+    local.label = "3b".into();
+    set_reference(&mut doc, &other_amine, TextFormat::default(), local).unwrap();
+    assert_eq!(caption(&doc, &other_amine).text, "(3b), 93%");
+    assert!(CompoundSeries::from_source(&doc, 1).is_ok());
+}

@@ -97,22 +97,8 @@ impl CompoundSeries {
             // An inline edit may still be pending pin_edits.
             let edited = caption.text != link.text;
             if include(link, !edited && link.is_automatic()) {
-                let parsed;
-                let text = if edited || link.reference.is_none() {
-                    parsed = CompoundReference::formatted(&caption.text);
-                    if let Some(r) = &parsed {
-                        &r.label
-                    } else if caption.text.contains('%') || caption.text.starts_with('(') {
-                        return Err(format!(
-                            "Open Compound labels for “{}” and separate the label, parentheses and yield before sharing it.",
-                            caption.text
-                        ));
-                    } else {
-                        &caption.text
-                    }
-                } else {
-                    link.label_text()
-                };
+                let reservation = link.reservation(&caption.text)?;
+                let text = reservation.as_ref();
                 if link.reference.as_ref().is_some_and(|r| r.local) {
                     // Honor the number without exporting this exception as
                     // a rule for every visually identical structure.

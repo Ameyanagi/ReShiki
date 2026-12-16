@@ -114,6 +114,23 @@ impl CompoundNumber {
         self.reference.as_ref().map_or(&self.text, |r| &r.label)
     }
 
+    // A direct text edit can still be waiting for pin_edits. Compare the
+    // underlying number in both the old caption form and structured labels.
+    fn reservation<'a>(&'a self, displayed: &'a str) -> Result<std::borrow::Cow<'a, str>, String> {
+        if displayed == self.text && self.reference.is_some() {
+            return Ok(self.label_text().into());
+        }
+        if let Some(r) = CompoundReference::formatted(displayed) {
+            return Ok(r.label.into());
+        }
+        if displayed.contains('%') || displayed.starts_with('(') {
+            return Err(format!(
+                "Open Compound labels for “{displayed}” and separate the label, parentheses and yield before sharing it."
+            ));
+        }
+        Ok(displayed.into())
+    }
+
     /// Shared automatic labels are fixed for ordinary sequential renumbering.
     pub fn is_automatic(&self) -> bool {
         self.reference.as_ref().map_or(!self.fixed, |r| r.automatic)
@@ -182,6 +199,31 @@ pub fn set_reference(
     format: TextFormat,
     reference: CompoundReference,
 ) -> Result<(), String> {
+    // Occurrence-only labels reserve their number even when there is no
+    // usable graph identity. Only compare structures if a number collides.
+    if reference.local {
+        for link in &doc.compound_numbers {
+            if link.matches(atoms) || identity::illustration(doc, &link.atoms) {
+                continue;
+            }
+            let caption = doc
+                .annotations
+                .iter()
+                .find(|a| a.id == link.annotation)
+                .ok_or("A compound label has lost its annotation.")?;
+            let label = link.reservation(&caption.text)?;
+            if label.trim() == reference.label.trim() {
+                match (identity(doc, atoms), identity(doc, &link.atoms)) {
+                    (Ok(a), Ok(b)) if a == b => (),
+                    _ => {
+                        return Err(format!(
+                            "Label “{label}” is already used. Choose a different label for this occurrence."
+                        ));
+                    }
+                }
+            }
+        }
+    }
     place(doc, atoms, format, Some(reference))
 }
 

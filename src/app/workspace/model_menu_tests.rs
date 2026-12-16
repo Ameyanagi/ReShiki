@@ -75,7 +75,7 @@ fn fitting_folds_the_3d_model_menu_as_one_trailing_command() {
     let commands = app.context_commands();
     assert_eq!(
         commands.iter().map(|c| c.label).collect::<Vec<_>>(),
-        ["Keyboard drawing", "3D model ▾",]
+        ["Labels…", "Keyboard drawing", "3D model ▾"]
     );
     let widths: Vec<_> = commands
         .iter()
