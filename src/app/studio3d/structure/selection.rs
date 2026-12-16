@@ -126,108 +126,22 @@ impl Structure {
                         ));
                     }
                 }
-                // 1 atom X: find Tarjan bridges in X's component and cut the bridge closest to core.
-                let comp = bfs_component(&adj, anchor, None);
-                if comp.len() <= 1 {
-                    return Ok((vec![anchor], "Selected single atom".into()));
-                }
-                let bridges = tarjan_bridges(&adj, &comp);
-                // Partition `comp` into 2-edge-connected blocks (dropping all bridges).
-                let mut block_of: HashMap<usize, usize> = HashMap::new();
-                let mut blocks: Vec<Vec<usize>> = Vec::new();
-                for &u in &comp {
-                    if block_of.contains_key(&u) {
-                        continue;
+                let (set, label) = match self.select_group_in_graph(&adj, &adj, anchor) {
+                    Some(res) => res,
+                    None => {
+                        let nm_adj = self.nonmetal_adjacency(adj.clone());
+                        self.select_group_in_graph(&nm_adj, &adj, anchor)
+                            .unwrap_or_else(|| (HashSet::from([anchor]), "Selected single atom"))
                     }
-                    let bid = blocks.len();
-                    let mut blk = Vec::new();
-                    let mut q = VecDeque::new();
-                    block_of.insert(u, bid);
-                    q.push_back(u);
-                    while let Some(cur) = q.pop_front() {
-                        blk.push(cur);
-                        if let Some(nbs) = adj.get(cur) {
-                            for &v in nbs {
-                                let edge = (cur.min(v), cur.max(v));
-                                if !bridges.contains(&edge) && !block_of.contains_key(&v) {
-                                    block_of.insert(v, bid);
-                                    q.push_back(v);
-                                }
-                            }
-                        }
-                    }
-                    blocks.push(blk);
-                }
-                // Identify the core block: prefers metal center, else largest cyclic block (>= 3),
-                // else heaviest atom with highest degree.
-                let core_bid = blocks
-                    .iter()
-                    .enumerate()
-                    .max_by_key(|(_, blk)| {
-                        let has_metal = blk.iter().any(|&i| {
-                            self.atoms
-                                .get(i)
-                                .is_some_and(|a| is_metal_element(&a.element))
-                        });
-                        let is_ring = blk.len() >= 3;
-                        let heavy = blk
-                            .iter()
-                            .filter(|&&i| self.atoms.get(i).is_some_and(|a| a.element != "H"))
-                            .count();
-                        let deg: usize = blk.iter().map(|&i| adj.get(i).map_or(0, Vec::len)).sum();
-                        (has_metal, is_ring, blk.len(), heavy, deg)
-                    })
-                    .map_or(0, |(bid, _)| bid);
-                let anchor_bid = block_of.get(&anchor).copied().unwrap_or(0);
-                if anchor_bid == core_bid {
-                    // Anchor is in the core ring system or central atom; select that core (or molecule if acyclic).
-                    let set: HashSet<usize> = match blocks.get(core_bid) {
-                        Some(core) if core.len() >= 3 => core.iter().copied().collect(),
-                        _ => comp,
-                    };
-                    let out = preserve_order(&set);
-                    let cnt = out.len();
-                    return Ok((out, format!("Selected core group ({cnt} atoms)")));
-                }
-                // Find the unique bridge-tree path from `anchor_bid` to `core_bid`, and cut the
-                // bridge incident to `core_bid` so the entire substituent attached to the core is chosen.
-                let mut tree_adj: Vec<Vec<(usize, (usize, usize))>> =
-                    vec![Vec::new(); blocks.len()];
-                for &(u, v) in &bridges {
-                    if let (Some(&bu), Some(&bv)) = (block_of.get(&u), block_of.get(&v))
-                        && bu != bv
-                    {
-                        if let Some(list) = tree_adj.get_mut(bu) {
-                            list.push((bv, (u, v)));
-                        }
-                        if let Some(list) = tree_adj.get_mut(bv) {
-                            list.push((bu, (u, v)));
-                        }
-                    }
-                }
-                let mut parent: HashMap<usize, (usize, (usize, usize))> = HashMap::new();
-                let mut q = VecDeque::new();
-                q.push_back(anchor_bid);
-                let mut seen = HashSet::new();
-                seen.insert(anchor_bid);
-                while let Some(cur) = q.pop_front() {
-                    if cur == core_bid {
-                        break;
-                    }
-                    if let Some(edges) = tree_adj.get(cur) {
-                        for &(nxt, edge) in edges {
-                            if seen.insert(nxt) {
-                                parent.insert(nxt, (cur, edge));
-                                q.push_back(nxt);
-                            }
-                        }
-                    }
-                }
-                let cut_edge = parent.get(&core_bid).map(|&(_, edge)| edge);
-                let branch = bfs_component(&adj, anchor, cut_edge);
-                let out = preserve_order(&branch);
+                };
+                let out = preserve_order(&set);
                 let cnt = out.len();
-                Ok((out, format!("Selected group ({cnt} atoms)")))
+                let msg = if cnt <= 1 {
+                    "Selected single atom".into()
+                } else {
+                    format!("{label} ({cnt} atoms)")
+                };
+                Ok((out, msg))
             }
             SmartSelectKind::Ligand => {
                 let Some(&anchor) = valid_seed.last() else {
@@ -284,16 +198,19 @@ impl Structure {
                 };
                 // Prefer nonmetal edges so chelates / metallacycles don't merge separate ligands.
                 let ring_adj = if is_metal(anchor) {
-                    adj
+                    adj.clone()
                 } else {
-                    self.nonmetal_adjacency(adj)
+                    self.nonmetal_adjacency(adj.clone())
                 };
-                let comp = bfs_component(&ring_adj, anchor, None);
+                let start = self
+                    .terminal_nonmetal_h_parent(anchor, &ring_adj)
+                    .unwrap_or(anchor);
+                let comp = bfs_component(&ring_adj, start, None);
                 let bridges = tarjan_bridges(&ring_adj, &comp);
                 let mut set = HashSet::new();
                 let mut q = VecDeque::new();
-                set.insert(anchor);
-                q.push_back(anchor);
+                set.insert(start);
+                q.push_back(start);
                 while let Some(cur) = q.pop_front() {
                     if let Some(nbs) = ring_adj.get(cur) {
                         for &v in nbs {
@@ -307,6 +224,7 @@ impl Structure {
                 if set.len() < 3 {
                     return Err("Selected atom is not part of a ring".into());
                 }
+                self.attach_terminal_hydrogens(&mut set, &adj);
                 let out = preserve_order(&set);
                 let cnt = out.len();
                 Ok((out, format!("Selected ring system ({cnt} atoms)")))
@@ -399,6 +317,231 @@ impl Structure {
                 Ok((out, format!("Inverted selection ({cnt} atoms)")))
             }
         }
+    }
+
+    /// If `atom` is a terminal hydrogen bonded to a single non-metal heavy atom in `graph`,
+    /// return that parent atom so clicking a ring/group H selects its parent ring/group
+    /// (while keeping metal hydrides `M-H` selectable as standalone ligands).
+    fn terminal_nonmetal_h_parent(&self, atom: usize, graph: &[Vec<usize>]) -> Option<usize> {
+        if self.atoms.get(atom).is_some_and(|a| a.element == "H")
+            && let Some(nbs) = graph.get(atom)
+            && nbs.len() == 1
+            && let Some(&nb) = nbs.first()
+            && self
+                .atoms
+                .get(nb)
+                .is_some_and(|a| a.element != "H" && !is_metal_element(&a.element))
+        {
+            return Some(nb);
+        }
+        None
+    }
+
+    /// Include terminal hydrogens directly bonded to non-metal atoms already in `set`.
+    fn attach_terminal_hydrogens(&self, set: &mut HashSet<usize>, full_adj: &[Vec<usize>]) {
+        let members: Vec<usize> = set.iter().copied().collect();
+        for u in members {
+            if self
+                .atoms
+                .get(u)
+                .is_some_and(|a| a.element != "H" && !is_metal_element(&a.element))
+                && let Some(nbs) = full_adj.get(u)
+            {
+                for &v in nbs {
+                    if self.terminal_nonmetal_h_parent(v, full_adj) == Some(u) {
+                        set.insert(v);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Select a chemical group around `anchor` within `adj`, attaching terminal hydrogens
+    /// from `full_adj`. Returns `None` when `anchor` is a non-metal atom merged into a
+    /// metal-containing cyclic core (such as η⁵-Cp or κ²-bpy) so the caller can re-run on
+    /// the non-metal subgraph without grabbing the metal center.
+    fn select_group_in_graph(
+        &self,
+        adj: &[Vec<usize>],
+        full_adj: &[Vec<usize>],
+        anchor: usize,
+    ) -> Option<(HashSet<usize>, &'static str)> {
+        let focus = self
+            .terminal_nonmetal_h_parent(anchor, adj)
+            .unwrap_or(anchor);
+        let comp = bfs_component(adj, focus, None);
+        if comp.len() <= 1 {
+            return Some((HashSet::from([anchor]), "Selected single atom"));
+        }
+        if comp.len() == 2
+            && !comp.iter().any(|&u| {
+                self.atoms
+                    .get(u)
+                    .is_some_and(|a| is_metal_element(&a.element))
+            })
+        {
+            return Some((comp, "Selected group"));
+        }
+        let bridges = tarjan_bridges(adj, &comp);
+        // Partition `comp` into 2-edge-connected blocks (dropping all bridges).
+        let mut block_of: HashMap<usize, usize> = HashMap::new();
+        let mut blocks: Vec<Vec<usize>> = Vec::new();
+        for &u in &comp {
+            if block_of.contains_key(&u) {
+                continue;
+            }
+            let bid = blocks.len();
+            let mut blk = Vec::new();
+            let mut q = VecDeque::new();
+            block_of.insert(u, bid);
+            q.push_back(u);
+            while let Some(cur) = q.pop_front() {
+                blk.push(cur);
+                if let Some(nbs) = adj.get(cur) {
+                    for &v in nbs {
+                        let edge = (cur.min(v), cur.max(v));
+                        if !bridges.contains(&edge) && !block_of.contains_key(&v) {
+                            block_of.insert(v, bid);
+                            q.push_back(v);
+                        }
+                    }
+                }
+            }
+            blocks.push(blk);
+        }
+        let block_has_metal = |blk: &[usize]| {
+            blk.iter().any(|&i| {
+                self.atoms
+                    .get(i)
+                    .is_some_and(|a| is_metal_element(&a.element))
+            })
+        };
+        // Identify the core block: prefers metal center, else largest cyclic block (>= 3),
+        // else heaviest atom with highest heavy-atom degree (e.g. P in PMe3, central C in tBu).
+        let core_bid = blocks
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, blk)| {
+                let has_metal = block_has_metal(blk);
+                let is_ring = blk.len() >= 3;
+                let heavy = blk
+                    .iter()
+                    .filter(|&&i| self.atoms.get(i).is_some_and(|a| a.element != "H"))
+                    .count();
+                let heavy_deg: usize = blk
+                    .iter()
+                    .map(|&i| {
+                        adj.get(i).map_or(0, |nbs| {
+                            nbs.iter()
+                                .filter(|&&nb| self.atoms.get(nb).is_some_and(|a| a.element != "H"))
+                                .count()
+                        })
+                    })
+                    .sum();
+                let deg: usize = blk.iter().map(|&i| adj.get(i).map_or(0, Vec::len)).sum();
+                (has_metal, is_ring, blk.len(), heavy, heavy_deg, deg)
+            })
+            .map_or(0, |(bid, _)| bid);
+        let anchor_bid = block_of.get(&focus).copied().unwrap_or(0);
+        if anchor_bid == core_bid {
+            let core = blocks.get(core_bid)?;
+            let focus_is_metal = self
+                .atoms
+                .get(focus)
+                .is_some_and(|a| is_metal_element(&a.element));
+            if !focus_is_metal && block_has_metal(core) {
+                return None;
+            }
+            // Anchor is in the core ring system or central atom; select that core + its
+            // terminal hydrogens (or whole molecule if acyclic).
+            let mut set: HashSet<usize> = if core.len() >= 3 {
+                core.iter().copied().collect()
+            } else {
+                comp
+            };
+            if core.len() >= 3 {
+                self.attach_terminal_hydrogens(&mut set, full_adj);
+            }
+            return Some((set, "Selected core group"));
+        }
+        // Build the bridge tree and find the unique path from `anchor_bid` to `core_bid`.
+        let mut tree_adj: Vec<Vec<(usize, (usize, usize))>> = vec![Vec::new(); blocks.len()];
+        for &(u, v) in &bridges {
+            if let (Some(&bu), Some(&bv)) = (block_of.get(&u), block_of.get(&v))
+                && bu != bv
+            {
+                if let Some(list) = tree_adj.get_mut(bu) {
+                    list.push((bv, (u, v)));
+                }
+                if let Some(list) = tree_adj.get_mut(bv) {
+                    list.push((bu, (u, v)));
+                }
+            }
+        }
+        let mut parent: HashMap<usize, (usize, (usize, usize))> = HashMap::new();
+        let mut q = VecDeque::new();
+        q.push_back(anchor_bid);
+        let mut seen = HashSet::new();
+        seen.insert(anchor_bid);
+        while let Some(cur) = q.pop_front() {
+            if cur == core_bid {
+                break;
+            }
+            if let Some(edges) = tree_adj.get(cur) {
+                for &(nxt, edge) in edges {
+                    if seen.insert(nxt) {
+                        parent.insert(nxt, (cur, edge));
+                        q.push_back(nxt);
+                    }
+                }
+            }
+        }
+        // Reconstruct path: `steps` holds `(bid, edge_entering_bid)` from `anchor_bid` to `core_bid`.
+        let mut rev = Vec::new();
+        let mut cur = core_bid;
+        while let Some(&(prev, edge)) = parent.get(&cur) {
+            rev.push((cur, edge));
+            cur = prev;
+        }
+        rev.reverse();
+        let is_terminal_h_block = |bid: usize| {
+            blocks.get(bid).is_some_and(|blk| {
+                blk.len() == 1
+                    && blk
+                        .first()
+                        .and_then(|&idx| self.atoms.get(idx))
+                        .is_some_and(|a| a.element == "H")
+                    && tree_adj.get(bid).is_some_and(|e| e.len() == 1)
+            })
+        };
+        let cut_edge = if let Some(&(next_bid, first_edge)) = rev.first() {
+            let anchor_is_ring = blocks.get(anchor_bid).is_some_and(|blk| blk.len() >= 3);
+            let anchor_has_heavy_branch = tree_adj.get(anchor_bid).is_some_and(|edges| {
+                edges
+                    .iter()
+                    .any(|&(nb, _)| nb != next_bid && !is_terminal_h_block(nb))
+            });
+            if anchor_is_ring && !anchor_has_heavy_branch {
+                // Terminal ring (e.g. outer phenyl in Ph-Ph-Naph or Ph-CH2-Ph): select just that ring.
+                Some(first_edge)
+            } else {
+                // Walk toward `core_bid` and stop at the first ring or metal block so
+                // substituents on a secondary ring (e.g. -CF3 on Naph-Ph-CF3) pick just -CF3.
+                rev.iter()
+                    .find(|&&(bid, _)| {
+                        blocks
+                            .get(bid)
+                            .is_some_and(|blk| blk.len() >= 3 || block_has_metal(blk))
+                    })
+                    .or_else(|| rev.last())
+                    .map(|&(_, edge)| edge)
+            }
+        } else {
+            None
+        };
+        let mut branch = bfs_component(adj, focus, cut_edge);
+        self.attach_terminal_hydrogens(&mut branch, full_adj);
+        Some((branch, "Selected group"))
     }
 
     /// Cluster substrate atoms of a periodic slab into bottom-to-top atomic layers along `a × b`.
