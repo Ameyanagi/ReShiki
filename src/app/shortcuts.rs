@@ -665,11 +665,14 @@ impl App {
                     )
                     .map(|(doc, selected)| (doc, selected, JOINED.into()))
             }
+            Some(JoinPlan::MergePair { source, target }) => self
+                .merge_selected_pair(source, target)
+                .map(|(doc, selected)| (doc, selected, JOINED.into())),
             Some(JoinPlan::Merge) => self
                 .merge_selected_atoms()
                 .map(|(doc, selected)| (doc, selected, JOINED.into())),
             None => {
-                const SELECTION_NOTICE: &str = "Select two atoms or two bonds from separate fragments, or at least three atoms to merge";
+                const SELECTION_NOTICE: &str = "Select two atoms, two bonds from separate fragments, or at least three atoms to merge";
                 Err(SELECTION_NOTICE.into())
             }
         }

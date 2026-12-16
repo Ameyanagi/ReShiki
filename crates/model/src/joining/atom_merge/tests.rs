@@ -567,3 +567,104 @@ fn mixed_objects_duplicate_ids_small_selections_and_abbreviations_are_rejected()
         .unwrap();
     rejects(&doc, &selected, "Expand abbreviations");
 }
+
+#[test]
+fn intramolecular_pair_merge_closes_fluorene_ring_keeping_benzene_vertex_fixed() {
+    // Reproduces biphenyl + C(Me)2-C_stub joined onto the ortho carbon of the
+    // second phenyl ring (forming 9,9-dimethylfluorene) in either selection order.
+    let mut doc = Document::default();
+    let r = 42.0_f32;
+    let ring = |doc: &mut Document, cx: f32, cy: f32| -> [u64; 6] {
+        let mut ids = [0; 6];
+        for (i, slot) in ids.iter_mut().enumerate() {
+            let a = (i as f32) * std::f32::consts::TAU / 6.0;
+            *slot = doc.add_atom("C", Point::new(cx + r * a.cos(), cy + r * a.sin()));
+        }
+        for i in 0..6 {
+            doc.add_bond(
+                ids[i],
+                ids[(i + 1) % 6],
+                if i % 2 == 0 { 2 } else { 1 },
+                "plain",
+            );
+        }
+        ids
+    };
+    let left = ring(&mut doc, 0.0, 0.0);
+    let right = ring(&mut doc, 100.0, -60.0);
+    // Connect the two phenyl rings (biphenyl bond)
+    doc.add_bond(left[0], right[3], 1, "plain");
+    // Attach C(Me)2 + dangling C_stub from left[5] toward right[2]
+    let c9 = doc.add_atom("C", Point::new(15.0, -65.0));
+    let me1 = doc.add_atom("C", Point::new(-15.0, -90.0));
+    let me2 = doc.add_atom("C", Point::new(-20.0, -55.0));
+    let stub = doc.add_atom("C", Point::new(50.0, -95.0));
+    doc.add_bond(left[5], c9, 1, "plain");
+    doc.add_bond(c9, me1, 1, "plain");
+    doc.add_bond(c9, me2, 1, "plain");
+    doc.add_bond(c9, stub, 1, "plain");
+    let ortho = right[2];
+    let ortho_pos = doc.atom(ortho).unwrap().position;
+    doc.validate().unwrap();
+
+    for (source, target) in [(stub, ortho), (ortho, stub)] {
+        assert_eq!(
+            crate::joining::join_plan(&doc, &[source, target]),
+            Some(crate::joining::JoinPlan::MergePair { source, target })
+        );
+        let (joined, surviving) = merge_atom_pair(&doc, source, target).unwrap();
+        assert_eq!(surviving, [ortho]);
+        assert_eq!(joined.atoms.len(), doc.atoms.len() - 1);
+        assert_eq!(joined.bonds.len(), doc.bonds.len());
+        assert_eq!(joined.atom(ortho).unwrap().position, ortho_pos);
+        assert!(joined.atom(stub).is_none());
+        assert!(
+            joined
+                .bonds
+                .iter()
+                .any(|b| (b.a == c9 && b.b == ortho) || (b.a == ortho && b.b == c9))
+        );
+        joined.validate().unwrap();
+    }
+
+    // Aromatic-circle display mode on the phenyl ring (aromatic=true on ring carbons,
+    // aromatic=false on the terminal stub) also merges cleanly.
+    let mut aromatic_doc = doc.clone();
+    for id in right {
+        aromatic_doc.atom_mut(id).unwrap().aromatic = true;
+    }
+    let (joined, surviving) = merge_atom_pair(&aromatic_doc, stub, ortho).unwrap();
+    assert_eq!(surviving, [ortho]);
+    assert!(joined.atom(ortho).unwrap().aromatic);
+    joined.validate().unwrap();
+}
+
+#[test]
+fn intramolecular_pair_merge_closes_open_chain_at_midpoint_and_checks_element() {
+    let mut doc = Document::default();
+    let chain: Vec<_> = (0..6)
+        .map(|i| {
+            let a = (i as f32) * std::f32::consts::TAU / 6.0;
+            doc.add_atom("C", Point::new(42.0 * a.cos(), 42.0 * a.sin()))
+        })
+        .collect();
+    for pair in chain.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let p0 = doc.atom(chain[0]).unwrap().position;
+    let p5 = doc.atom(chain[5]).unwrap().position;
+    let (joined, surviving) = merge_atom_pair(&doc, chain[0], chain[5]).unwrap();
+    assert_eq!(surviving, [chain[0]]);
+    assert_eq!(joined.atoms.len(), 5);
+    assert_eq!(joined.bonds.len(), 5);
+    assert_eq!(
+        joined.atom(chain[0]).unwrap().position,
+        Point::new((p0.x + p5.x) / 2.0, (p0.y + p5.y) / 2.0)
+    );
+    joined.validate().unwrap();
+
+    // Different element or charge is rejected without mutating the document.
+    doc.atom_mut(chain[5]).unwrap().element = "O".into();
+    let err = merge_atom_pair(&doc, chain[0], chain[5]).unwrap_err();
+    assert!(err.contains("same element and charge"), "{err}");
+}

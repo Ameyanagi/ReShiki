@@ -220,9 +220,48 @@ impl App {
         if reshiki::generic::touches(&self.tab.doc, &self.tab.selected) {
             return Err(reshiki::generic::JOIN_NOTICE.into());
         }
+        let center = self.selected_atom_label_center(
+            &self.tab.selected,
+            "Select at least three distinct atoms to merge.",
+        )?;
+        reshiki::joining::merge_atoms_at(&self.tab.doc, &self.tab.selected, center)
+    }
+
+    /// Merge two atoms in the same fragment in place. When one atom is a
+    /// degree-1 terminal stub and the other has degree >= 2, keep the anchored
+    /// vertex in place so rings and junctions stay undistorted; otherwise place
+    /// the merged atom at the selected labels' bounds center.
+    pub(super) fn merge_selected_pair(
+        &self,
+        source: u64,
+        target: u64,
+    ) -> Result<(Document, Vec<u64>), String> {
+        let pair = [source, target];
+        if reshiki::generic::touches(&self.tab.doc, &pair) {
+            return Err(reshiki::generic::JOIN_NOTICE.into());
+        }
+        let degree = |id| {
+            self.tab
+                .doc
+                .bonds
+                .iter()
+                .filter(|b| b.a == id || b.b == id)
+                .count()
+        };
+        let deg_source = degree(source);
+        let deg_target = degree(target);
+        if (deg_source == 1 && deg_target >= 2) || (deg_target == 1 && deg_source >= 2) {
+            return reshiki::joining::merge_atom_pair(&self.tab.doc, source, target);
+        }
+        let center =
+            self.selected_atom_label_center(&pair, "Select two distinct atoms to join.")?;
+        reshiki::joining::merge_atom_pair_at(&self.tab.doc, source, target, center)
+    }
+
+    fn selected_atom_label_center(&self, ids: &[u64], empty: &str) -> Result<Point, String> {
         let drawn = self.tab.doc.abbreviation_render_copy();
         let mut bounds: Option<(Point, Point)> = None;
-        for id in &self.tab.selected {
+        for id in ids {
             let atom = self
                 .tab
                 .doc
@@ -237,12 +276,11 @@ impl App {
                 )
             }));
         }
-        let (lo, hi) = bounds.ok_or("Select at least three distinct atoms to merge.")?;
-        let center = Point::new(
+        let (lo, hi) = bounds.ok_or(empty)?;
+        Ok(Point::new(
             ((f64::from(lo.x) + f64::from(hi.x)) / 2.) as f32,
             ((f64::from(lo.y) + f64::from(hi.y)) / 2.) as f32,
-        );
-        reshiki::joining::merge_atoms_at(&self.tab.doc, &self.tab.selected, center)
+        ))
     }
 
     pub(super) fn cancel_join(&mut self) {
