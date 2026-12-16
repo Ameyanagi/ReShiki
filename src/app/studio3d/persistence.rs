@@ -1035,6 +1035,18 @@ impl App {
             }
             return Task::none();
         }
+        if studio.batch_queue.is_empty()
+            && studio.neb_input_mode
+            && !matches!(
+                input.format,
+                super::input::InputFormat::Gaussian | super::input::InputFormat::Orca
+            )
+        {
+            if let Some(st) = &mut self.tab.studio3d {
+                st.status = "TS / NEB SSH submit supports Gaussian or ORCA only.".into();
+            }
+            return Task::none();
+        }
         let single_files = if studio.batch_queue.is_empty() {
             match studio.generated_input_files() {
                 Ok(files) if !files.is_empty() => Some(files),
