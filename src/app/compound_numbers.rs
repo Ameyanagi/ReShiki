@@ -1,4 +1,8 @@
 //! Compound numbering uses the normal caption transaction and text editor.
+mod dialog;
+pub use dialog::Action;
+pub(super) use dialog::{State, modal_key};
+
 use super::App;
 use reshiki::compound_numbers;
 

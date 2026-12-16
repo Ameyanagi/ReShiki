@@ -1,0 +1,473 @@
+//! A drawing owns the captions. Only an explicit choice reuses another
+//! drawing's assignments, and applying a series never edits the source.
+use crate::app::{
+    App, Message,
+    document_tab::TabId,
+    help::{Placement, modal, no_modal},
+    widgets::{dialog_actions, padded_scrollable, standard_modal_key},
+    workspace::{accessible_checkbox, accessible_command, control, error_text, muted_text},
+};
+use iced::{
+    Alignment, Element, Length, Task,
+    keyboard::{Key, Modifiers},
+    widget::{Space, column, operation, row, text},
+};
+use reshiki::{
+    accessibility::text_input,
+    compound_numbers::{self, CompoundReference, CompoundSeries, SeriesChanges, SeriesScope},
+    molecule_names::components,
+};
+use std::fmt;
+
+const LABEL: &str = "compound-label-text";
+const START: &str = "compound-label-start";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    New,
+    Drawing(TabId, u64, String),
+    Last(usize),
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::New => f.write_str("New series"),
+            Self::Drawing(_, _, name) => f.write_str(name),
+            Self::Last(1) => f.write_str("Last series · 1 compound"),
+            Self::Last(n) => write!(f, "Last series · {n} compounds"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Selection,
+    All,
+    Existing,
+}
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    Open(Vec<u64>),
+    Close,
+    Source(Source),
+    Scope(Scope),
+    Start(String),
+    Label(String),
+    Parentheses(bool),
+    Yield(String),
+    Local(bool),
+    Apply,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct State {
+    dialog: Option<Dialog>,
+    last: Option<CompoundSeries>,
+}
+
+impl State {
+    pub(in crate::app) fn close(&mut self) {
+        self.dialog = None;
+    }
+
+    pub(in crate::app) fn open(&self) -> bool {
+        self.dialog.is_some()
+    }
+}
+
+struct Dialog {
+    tab: TabId,
+    epoch: u64,
+    revision: u64,
+    source: Source,
+    targets: Vec<Vec<u64>>,
+    scope: Scope,
+    start: String,
+    label: String,
+    // A parent may have assigned “3a” to an automatic occurrence. Keep it
+    // when editing just the punctuation or yield, even after reopening.
+    current_auto: Option<String>,
+    parentheses: bool,
+    yield_text: String,
+    local: bool,
+    error: String,
+}
+
+impl Dialog {
+    fn single(&self) -> Option<&[u64]> {
+        match self.targets.as_slice() {
+            [atoms] if self.scope == Scope::Selection => Some(atoms),
+            _ => None,
+        }
+    }
+
+    fn reference(&self) -> CompoundReference {
+        CompoundReference {
+            label: self.label.trim().to_owned(),
+            automatic: self.label.trim().is_empty(),
+            local: self.local,
+            parentheses: self.parentheses,
+            yield_text: self.yield_text.trim().to_owned(),
+        }
+    }
+
+    fn series(&self, app: &App) -> Result<CompoundSeries, String> {
+        if let Source::Last(_) = self.source {
+            return app
+                .compound_labels
+                .last
+                .clone()
+                .ok_or_else(|| "Choose a series.".to_owned());
+        }
+        let start = self
+            .start
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| "Enter a positive whole number.")?;
+        match self.source {
+            Source::Drawing(id, epoch, _) => {
+                let source = app
+                    .strip()
+                    .find(|t| t.id == id && t.file_epoch == epoch && !t.busy)
+                    .ok_or("Reopen the source drawing or choose another series.")?;
+                CompoundSeries::from_source(&source.doc, start)
+            }
+            _ => CompoundSeries::new(start),
+        }
+    }
+}
+
+pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
+    standard_modal_key(
+        key,
+        modifiers,
+        Message::CompoundLabels(Action::Close),
+        Some(Message::CompoundLabels(Action::Apply)),
+    )
+}
+
+impl App {
+    pub(in crate::app) fn compound_labels_action(&mut self, action: Action) -> Task<Message> {
+        if let Action::Open(mut seeds) = action {
+            let tab = &self.tab;
+            if tab.busy || tab.studio3d.is_some() || tab.doc.atoms.is_empty() {
+                self.status = "Open a drawing with molecules to label.".into();
+                return Task::none();
+            }
+            if seeds.is_empty() {
+                seeds.clone_from(&tab.selected);
+            }
+            let targets = components(&tab.doc, seeds);
+            let old = match targets.as_slice() {
+                [atoms] => compound_numbers::label(&tab.doc, atoms),
+                _ => None,
+            };
+            let reference = old.and_then(|link| link.reference.as_ref());
+            let scope = if targets.is_empty() {
+                Scope::All
+            } else {
+                Scope::Selection
+            };
+            let single = targets.len() == 1;
+            self.compound_labels.dialog = Some(Dialog {
+                tab: tab.id,
+                epoch: tab.file_epoch,
+                revision: tab.revision,
+                source: Source::New,
+                scope,
+                targets,
+                start: old
+                    .filter(|link| link.is_automatic())
+                    .and_then(|link| link.label_text().parse::<u64>().ok())
+                    .unwrap_or(1)
+                    .to_string(),
+                current_auto: reference.filter(|r| r.automatic).map(|r| r.label.clone()),
+                label: old
+                    .filter(|link| !link.is_automatic())
+                    .map_or_else(String::new, |link| link.label_text().to_owned()),
+                parentheses: reference.is_some_and(|r| r.parentheses),
+                yield_text: reference.map_or_else(String::new, |r| r.yield_text.clone()),
+                error: String::new(),
+                local: reference.is_some_and(|r| r.local),
+            });
+            return operation::focus(if single { LABEL } else { START });
+        }
+        let Some(mut dialog) = self.compound_labels.dialog.take() else {
+            return Task::none();
+        };
+        dialog.error.clear();
+        if matches!(
+            action,
+            Action::Source(_) | Action::Scope(_) | Action::Start(_) | Action::Label(_)
+        ) {
+            dialog.current_auto = None;
+        }
+        match action {
+            Action::Open(_) | Action::Close => return Task::none(),
+            Action::Source(source) => dialog.source = source,
+            Action::Scope(scope) => dialog.scope = scope,
+            Action::Start(start) => dialog.start = start,
+            Action::Label(label) => dialog.label = label,
+            Action::Parentheses(yes) => dialog.parentheses = yes,
+            Action::Yield(yield_text) => dialog.yield_text = yield_text,
+            Action::Local(yes) => dialog.local = yes,
+            Action::Apply => match self.apply_compound_labels(&dialog) {
+                Ok(()) => return Task::none(),
+                Err(error) => dialog.error = error,
+            },
+        }
+        self.compound_labels.dialog = Some(dialog);
+        Task::none()
+    }
+
+    fn apply_compound_labels(&mut self, dialog: &Dialog) -> Result<(), String> {
+        if self.tab.busy
+            || self.tab.id != dialog.tab
+            || self.tab.file_epoch != dialog.epoch
+            || self.tab.revision != dialog.revision
+        {
+            return Err(
+                "The drawing changed. Reopen Compound labels to use the current selection.".into(),
+            );
+        }
+        if let Some(atoms) = dialog.single()
+            && (dialog.local || dialog.current_auto.is_some())
+        {
+            let mut reference = dialog.reference();
+            if dialog.local && reference.automatic {
+                return Err("Enter a label for this occurrence.".into());
+            }
+            if let Some(label) = &dialog.current_auto {
+                reference.label.clone_from(label);
+            }
+            if !self.edit_captions(|doc, format, _| {
+                compound_numbers::set_reference(doc, atoms, format, reference)
+            }) {
+                return Err(self.status.clone());
+            }
+            self.status = if dialog.local {
+                "Updated this occurrence only"
+            } else {
+                "Updated compound label formatting"
+            }
+            .into();
+            return Ok(());
+        }
+        let mut series = dialog.series(self)?;
+        let mut changes = SeriesChanges::default();
+        if !self.edit_captions(|doc, format, _| {
+            changes = if let Some(atoms) = dialog.single() {
+                series.edit(doc, atoms, format, dialog.reference())?
+            } else {
+                let seeds: Vec<_> = dialog
+                    .targets
+                    .iter()
+                    .filter_map(|a| a.first().copied())
+                    .collect();
+                let scope = match dialog.scope {
+                    Scope::Selection => SeriesScope::Selected(&seeds),
+                    Scope::All => SeriesScope::All,
+                    Scope::Existing => SeriesScope::Existing,
+                };
+                series.apply(doc, scope, format)?
+            };
+            Ok(())
+        }) {
+            return Err(self.status.clone());
+        }
+        self.status = format!(
+            "Compound labels · {} added · {} updated",
+            changes.added, changes.updated
+        );
+        if !series.is_empty() {
+            self.compound_labels.last = Some(series);
+        }
+        Ok(())
+    }
+
+    pub(in crate::app) fn with_compound_labels<'a>(
+        &'a self,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let Some(d) = &self.compound_labels.dialog else {
+            return no_modal(base);
+        };
+        let send = Message::CompoundLabels;
+        let mut scopes = row![].spacing(5).align_y(Alignment::Center);
+        for (scope, id, title, enabled) in [
+            (
+                Scope::Selection,
+                "selection",
+                "Selection",
+                !d.targets.is_empty(),
+            ),
+            (Scope::All, "all", "All molecules", true),
+            (
+                Scope::Existing,
+                "existing",
+                "Existing labels",
+                !self.tab.doc.compound_numbers.is_empty(),
+            ),
+        ] {
+            scopes = scopes.push(
+                accessible_command(format!("compound-label-{id}"), title, title)
+                    .checked(d.scope == scope)
+                    .style(control(d.scope == scope))
+                    .on_press_maybe(enabled.then_some(send(Action::Scope(scope)))),
+            );
+        }
+        let mut form = column![scopes].spacing(14);
+        let input = |id: &'static str,
+                     title: &'static str,
+                     placeholder: &str,
+                     value: &str,
+                     make: fn(String) -> Action| {
+            column![
+                text(title).size(12).style(muted_text),
+                text_input(id, title, placeholder, value)
+                    .style(crate::appearance::input_style)
+                    .size(13)
+                    .padding([7, 9])
+                    .on_input(move |v| send(make(v)))
+            ]
+            .spacing(4)
+            .width(Length::Fill)
+        };
+        if !(d.single().is_some() && d.local) {
+            let mut sources = vec![Source::New];
+            sources.extend(
+                self.strip()
+                    .enumerate()
+                    .filter(|(_, t)| {
+                        t.id != self.tab.id
+                            && !t.busy
+                            && t.studio3d.is_none()
+                            && !t.doc.compound_numbers.is_empty()
+                    })
+                    .map(|(i, t)| {
+                        Source::Drawing(t.id, t.file_epoch, format!("Tab {} · {}", i + 1, t.name()))
+                    }),
+            );
+            if let Some(last) = &self.compound_labels.last {
+                sources.push(Source::Last(last.len()));
+            }
+            let choose = move |s| send(Action::Source(s));
+            let picker =
+                crate::appearance::pick_list(sources.clone(), Some(d.source.clone()), choose)
+                    .padding([7, 9])
+                    .text_size(13)
+                    .width(Length::Fill);
+            let source = reshiki::accessibility::select(
+                "compound-label-source",
+                "Use labels from",
+                sources,
+                d.source.to_string(),
+                choose,
+                picker,
+            );
+            let mut numbering = row![
+                column![text("Use labels from").size(12).style(muted_text), source]
+                    .spacing(4)
+                    .width(Length::Fill)
+            ]
+            .spacing(12);
+            if !matches!(d.source, Source::Last(_)) {
+                numbering = numbering
+                    .push(input(START, "Start at", "1", &d.start, Action::Start).width(108));
+            }
+            form = form.push(numbering);
+        }
+        if d.single().is_some() {
+            let toggle = |id, title, value, action| {
+                accessible_checkbox(id, title, value, Some(send(action)))
+            };
+            let mut sample = d.reference();
+            if sample.automatic {
+                sample.label = d.current_auto.clone().unwrap_or_else(|| "#".into());
+            }
+            form = form
+                .push(
+                    row![
+                        input(
+                            LABEL,
+                            "Label",
+                            if d.local {
+                                "3a"
+                            } else {
+                                d.current_auto.as_deref().unwrap_or("Automatic")
+                            },
+                            &d.label,
+                            Action::Label
+                        ),
+                        input(
+                            "compound-label-yield",
+                            "Yield (optional)",
+                            "82%",
+                            &d.yield_text,
+                            Action::Yield
+                        ),
+                    ]
+                    .spacing(12),
+                )
+                .push(
+                    row![
+                        toggle(
+                            "compound-label-parens",
+                            "Parentheses",
+                            d.parentheses,
+                            Action::Parentheses(!d.parentheses)
+                        ),
+                        toggle(
+                            "compound-label-local",
+                            "This occurrence only",
+                            d.local,
+                            Action::Local(!d.local)
+                        ),
+                        Space::new().width(Length::Fill),
+                        text(sample.text()).size(16),
+                    ]
+                    .spacing(7)
+                    .align_y(Alignment::Center),
+                );
+        }
+        let hint = if d.single().is_some() && d.local {
+            "Only this caption changes. It reserves the number without sharing the label with other structures."
+        } else if d.single().is_some() {
+            "Matching structures on this sheet share the label. Parentheses and yield apply here only. Drag the caption to reposition it."
+        } else {
+            "Identical structures share a label. New numbers follow reading order and skip reserved labels. Open another labeled drawing to reuse its series."
+        };
+        form = form.push(text(hint).size(12).style(muted_text));
+        if !d.error.is_empty() {
+            form = form.push(text(d.error.as_str()).size(12).style(error_text));
+        }
+        let footer = dialog_actions(
+            [],
+            accessible_command("compound-label-cancel", "Cancel", "Cancel")
+                .on_press(send(Action::Close)),
+            accessible_command(
+                "compound-label-apply",
+                "Apply compound labels",
+                "Apply labels",
+            )
+            .style(crate::appearance::primary)
+            .on_press(send(Action::Apply)),
+        );
+        let content = column![
+            text("Compound labels").size(21),
+            padded_scrollable(form.width(Length::Fill)).height(Length::Shrink),
+            footer,
+        ]
+        .spacing(18);
+        modal(
+            base,
+            content.into(),
+            556.,
+            520.,
+            Placement::Fit,
+            send(Action::Close),
+        )
+    }
+}

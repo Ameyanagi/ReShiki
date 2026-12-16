@@ -2170,7 +2170,7 @@ pub(crate) fn frame_bytes(doc: &Document) -> usize {
         + doc
             .compound_numbers
             .iter()
-            .map(|n| bytes(&n.atoms[..]) + n.text.len())
+            .map(|n| bytes(&n.atoms[..]) + n.text.len() + n.reference_bytes())
             .sum::<usize>()
         + bytes(&doc.graphics[..])
         + bytes(&doc.groups[..])

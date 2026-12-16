@@ -1284,6 +1284,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ToggleProperty(..)
         | Message::ShowMasses(..)
         | Message::NumberCompound(..)
+        | Message::CompoundLabels(..)
         | Message::RenumberCompounds
         | Message::PropertyPlaces(..)
         | Message::FontSize(..)

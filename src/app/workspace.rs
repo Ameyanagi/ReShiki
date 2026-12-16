@@ -1406,6 +1406,14 @@ impl App {
                 });
             }
         }
+        if !self.tab.doc.atoms.is_empty() {
+            commands.push(RowCommand {
+                label: "Labels…",
+                menu: "Compound labels…",
+                message: Message::CompoundLabels(super::compound_numbers::Action::Open(Vec::new())),
+                enabled: !self.tab.busy,
+            });
+        }
         if !self.tab.doc.compound_numbers.is_empty() {
             commands.push(RowCommand {
                 label: "Renumber",

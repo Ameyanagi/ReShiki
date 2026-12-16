@@ -1,13 +1,17 @@
-//! Compound numbers are ordinary bold text, linked to atom instances rather
-//! than chemical identity. Text edits pin a number; Renumber only changes the
-//! remaining automatic numbers. The optional native links flatten harmlessly
-//! to visible annotations in readers that do not know them.
+//! Compound labels are ordinary bold annotations attached to atom instances.
+//! A structured reference keeps the compound label separate from this
+//! occurrence's punctuation and yield. Ordinary text edits pin the visible text.
 use crate::{
     document::{Annotation, Document, Point},
     typography::{Script, TextAlign, TextFormat},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+mod identity;
+mod series;
+pub use identity::{IDENTITY_PREFIX, identity};
+pub use series::{CompoundSeries, SeriesChanges, SeriesScope};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompoundNumber {
@@ -17,12 +21,125 @@ pub struct CompoundNumber {
     pub text: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fixed: bool,
+    /// Absent on ordinary sequential numbers and hand-edited annotations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<CompoundReference>,
+}
+
+/// One occurrence of a shared compound label. The structure is read from
+/// the linked atoms when applying labels, never cached in the annotation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompoundReference {
+    pub label: String,
+    pub parentheses: bool,
+    pub yield_text: String,
+    pub automatic: bool,
+    /// This occurrence can reserve its number without identifying a compound.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+}
+
+impl CompoundReference {
+    /// Recognize only the numeric captions we render, e.g. "(3a), 82%".
+    /// Never guess where the compound name ends in arbitrary prose.
+    fn formatted(text: &str) -> Option<Self> {
+        let (wrapped, yield_text) = match text.split_once(", ") {
+            Some((n, y)) => {
+                let percent = y.strip_suffix('%')?.parse::<f64>().ok()?;
+                if !percent.is_finite() {
+                    return None;
+                }
+                (n, y)
+            }
+            None => (text, ""),
+        };
+        let inner = wrapped.strip_prefix('(').and_then(|n| n.strip_suffix(')'));
+        let label = inner.unwrap_or(wrapped);
+        if (inner.is_none() && yield_text.is_empty())
+            || family(label).is_none()
+            || !label.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        Some(Self {
+            label: label.to_owned(),
+            parentheses: inner.is_some(),
+            yield_text: yield_text.to_owned(),
+            automatic: false,
+            local: false,
+        })
+    }
+
+    /// The exact text displayed on the page, including any yield suffix.
+    pub fn text(&self) -> String {
+        let mut text = if self.parentheses {
+            format!("({})", self.label)
+        } else {
+            self.label.clone()
+        };
+        if !self.yield_text.is_empty() {
+            text.push_str(", ");
+            text.push_str(&self.yield_text);
+        }
+        text
+    }
+
+    fn checked_text(&self) -> Result<String, String> {
+        if self.local && self.automatic {
+            return Err("A label for this occurrence needs a fixed value.".into());
+        }
+        if self.label.trim().is_empty()
+            || self
+                .label
+                .chars()
+                .chain(self.yield_text.chars())
+                .any(char::is_control)
+        {
+            return Err("Enter a compound label and keep the label and yield on one line.".into());
+        }
+        let text = self.text();
+        Annotation::validate_text(&text)?;
+        Ok(text)
+    }
+}
+
+impl CompoundNumber {
+    pub(crate) fn reference_bytes(&self) -> usize {
+        self.reference
+            .as_ref()
+            .map_or(0, |r| r.label.len() + r.yield_text.len())
+    }
+
+    pub fn label_text(&self) -> &str {
+        self.reference.as_ref().map_or(&self.text, |r| &r.label)
+    }
+
+    /// Shared automatic labels are fixed for ordinary sequential renumbering.
+    pub fn is_automatic(&self) -> bool {
+        self.reference.as_ref().map_or(!self.fixed, |r| r.automatic)
+    }
+
+    fn matches(&self, atoms: &[u64]) -> bool {
+        self.atoms.len() == atoms.len() && self.atoms.iter().all(|id| atoms.contains(id))
+    }
+
+    fn replace_text(&mut self, caption: &mut Annotation, text: String) {
+        if caption.text != text {
+            let centre = caption.centre();
+            // The editor preserves styles on the common prefix and suffix.
+            caption
+                .format
+                .edited(&caption.text, &text, 0..caption.text.len());
+            caption.text.clone_from(&text);
+            let (w, h) = caption.size();
+            caption.position = centre.offset(-w / 2., -h / 2.);
+        }
+        self.text = text;
+    }
 }
 
 pub fn label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a CompoundNumber> {
-    doc.compound_numbers
-        .iter()
-        .find(|n| n.atoms.len() == atoms.len() && n.atoms.iter().all(|id| atoms.contains(id)))
+    doc.compound_numbers.iter().find(|n| n.matches(atoms))
 }
 
 /// Below the molecule and its linked chemical name/property caption. Manual
@@ -53,15 +170,49 @@ fn anchor(doc: &Document, atoms: &[u64]) -> Option<Point> {
 
 /// Add a number to one whole connected component. Existing numbers are not
 /// duplicated; adding a new number also puts automatic numbers in reading order.
-pub fn number(doc: &mut Document, atoms: &[u64], mut format: TextFormat) -> Result<(), String> {
+pub fn number(doc: &mut Document, atoms: &[u64], format: TextFormat) -> Result<(), String> {
+    place(doc, atoms, format, None)
+}
+
+/// Create or replace just this occurrence. Supply the complete reference,
+/// including its local punctuation and yield. Existing typography wins.
+pub fn set_reference(
+    doc: &mut Document,
+    atoms: &[u64],
+    format: TextFormat,
+    reference: CompoundReference,
+) -> Result<(), String> {
+    place(doc, atoms, format, Some(reference))
+}
+
+fn place(
+    doc: &mut Document,
+    atoms: &[u64],
+    mut format: TextFormat,
+    reference: Option<CompoundReference>,
+) -> Result<(), String> {
     let whole = atoms
         .first()
         .map_or(vec![], |id| crate::molecule_names::component(doc, *id));
-    if whole.is_empty() || whole.len() != atoms.len() || atoms.iter().any(|id| !whole.contains(id))
-    {
+    let ids: HashSet<_> = atoms.iter().copied().collect();
+    if whole.is_empty() || whole.len() != atoms.len() || !whole.iter().all(|id| ids.contains(id)) {
         return Err("Select one whole molecule to number it".into());
     }
-    if label(doc, &whole).is_some() {
+    let text = match &reference {
+        Some(r) => r.checked_text()?,
+        None => "1".into(),
+    };
+    if let Some(link) = doc.compound_numbers.iter_mut().find(|n| n.matches(&whole)) {
+        if reference.is_some() {
+            let caption = doc
+                .annotations
+                .iter_mut()
+                .find(|a| a.id == link.annotation)
+                .ok_or("Missing compound label.")?;
+            link.replace_text(caption, text);
+            link.fixed = true;
+            link.reference = reference;
+        }
         return Ok(());
     }
     crate::graphics::table::require_same_cell(doc, &whole)?;
@@ -78,7 +229,7 @@ pub fn number(doc: &mut Document, atoms: &[u64], mut format: TextFormat) -> Resu
         angle: 0.,
         id: doc.next_id(),
         position: at.offset(0., doc.drawing_style.font_size().max(12.) * 0.5),
-        text: "1".into(),
+        text,
         format,
     };
     caption.position.x -= caption.size().0 / 2.;
@@ -88,11 +239,13 @@ pub fn number(doc: &mut Document, atoms: &[u64], mut format: TextFormat) -> Resu
         .any(|g| g.table.is_some())
         .then(|| doc.clone());
     let annotation = caption.id;
+    let sequential = reference.is_none();
     doc.compound_numbers.push(CompoundNumber {
         annotation: caption.id,
         atoms: whole,
         text: caption.text.clone(),
-        fixed: false,
+        fixed: !sequential,
+        reference,
     });
     doc.annotations.push(caption);
     if let Some(before) = before
@@ -102,16 +255,33 @@ pub fn number(doc: &mut Document, atoms: &[u64], mut format: TextFormat) -> Resu
         *doc = before;
         return Err(error);
     }
-    renumber(doc);
+    if sequential {
+        renumber(doc);
+    }
     Ok(())
 }
 
-fn pin_edits(doc: &mut Document) {
+/// Commit user-written text verbatim, including in a saved inline draft.
+/// Keep known numeric formatting separate from the shared part of the label.
+pub fn pin_edits(doc: &mut Document) {
     for link in &mut doc.compound_numbers {
         if let Some(a) = doc.annotations.iter().find(|a| a.id == link.annotation)
             && a.text != link.text
         {
             link.fixed = true;
+            let local = link.reference.as_ref().is_some_and(|r| r.local);
+            link.reference = CompoundReference::formatted(&a.text);
+            if local {
+                link.reference
+                    .get_or_insert_with(|| CompoundReference {
+                        label: a.text.clone(),
+                        parentheses: false,
+                        yield_text: String::new(),
+                        automatic: false,
+                        local: true,
+                    })
+                    .local = true;
+            }
             link.text.clone_from(&a.text);
         }
     }
@@ -132,13 +302,8 @@ fn write(doc: &mut Document, index: usize, value: u64) {
     let Some(link) = doc.compound_numbers.get_mut(index) else {
         return;
     };
-    let text = value.to_string();
     if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == link.annotation) {
-        let width = a.size().0;
-        a.format.edited(&a.text, &text, 0..a.text.len());
-        a.text.clone_from(&text);
-        a.position.x += (width - a.size().0) / 2.;
-        link.text = text;
+        link.replace_text(a, value.to_string());
     }
 }
 
@@ -152,15 +317,13 @@ fn next_free(used: &HashSet<u64>) -> u64 {
 
 /// Stable reading rows: top to bottom, then left to right. A row has a common
 /// vertical band, so a tall molecule cannot chain two otherwise separate rows.
-fn reading_order(doc: &Document) -> Vec<usize> {
+fn reading_order<'a>(doc: &Document, components: impl Iterator<Item = &'a [u64]>) -> Vec<usize> {
     let tolerance = doc.drawing_style.bond_length_world * 0.25;
-    let mut items: Vec<_> = doc
-        .compound_numbers
-        .iter()
+    let mut items: Vec<_> = components
         .enumerate()
-        .filter_map(|(i, n)| {
-            let (lo, hi) = crate::scene::selection_bounds(doc, &n.atoms)?;
-            Some((i, lo, hi, n.atoms.iter().copied().min().unwrap_or(0)))
+        .filter_map(|(i, atoms)| {
+            let (lo, hi) = crate::scene::selection_bounds(doc, atoms)?;
+            Some((i, lo, hi, atoms.iter().copied().min().unwrap_or(0)))
         })
         .collect();
     items.sort_by(|a, b| {
@@ -202,9 +365,10 @@ pub fn renumber(doc: &mut Document) {
         .compound_numbers
         .iter()
         .filter(|n| n.fixed)
-        .filter_map(|n| family(&n.text))
+        .filter_map(|n| family(n.label_text()))
         .collect();
-    for index in reading_order(doc) {
+    let components = doc.compound_numbers.iter().map(|n| n.atoms.as_slice());
+    for index in reading_order(doc, components) {
         if doc.compound_numbers.get(index).is_some_and(|n| !n.fixed) {
             let value = next_free(&used);
             used.insert(value);
@@ -261,38 +425,46 @@ pub fn preview_layout(doc: &mut Document, before: &Document) {
 /// Keep existing automatic values where possible. Inserting a copied molecule
 /// gives its automatic label a fresh value, while fixed copies remain fixed.
 fn unique(doc: &mut Document, before: &Document) {
-    let mut used: HashSet<_> = doc
+    // A new reference reserves its family for future copies and Renumber,
+    // without changing an unrelated existing number during a label edit.
+    let mut used = HashSet::new();
+    let mut reserved = HashSet::new();
+    for n in doc.compound_numbers.iter().filter(|n| n.fixed) {
+        if let Some(value) = family(n.label_text()) {
+            if n.reference.is_some() {
+                reserved.insert(value);
+            } else {
+                used.insert(value);
+            }
+        }
+    }
+    let previous: HashSet<_> = before
         .compound_numbers
         .iter()
-        .filter(|n| n.fixed)
-        .filter_map(|n| family(&n.text))
+        .map(|n| n.annotation)
         .collect();
     let mut indices: Vec<_> = (0..doc.compound_numbers.len()).collect();
     indices.sort_by_key(|i| {
-        doc.compound_numbers.get(*i).map(|n| {
-            (
-                !before
-                    .compound_numbers
-                    .iter()
-                    .any(|old| old.annotation == n.annotation),
-                n.annotation,
-            )
-        })
+        doc.compound_numbers
+            .get(*i)
+            .map(|n| (!previous.contains(&n.annotation), n.annotation))
     });
     let mut pending = vec![];
     for index in indices {
         let Some(n) = doc.compound_numbers.get(index).filter(|n| !n.fixed) else {
             continue;
         };
+        let existing = previous.contains(&n.annotation);
         if n.text
             .parse::<u64>()
             .ok()
             .filter(|v| *v > 0)
-            .is_none_or(|v| !used.insert(v))
+            .is_none_or(|v| (!existing && reserved.contains(&v)) || !used.insert(v))
         {
             pending.push(index);
         }
     }
+    used.extend(reserved);
     for index in pending {
         let value = next_free(&used);
         used.insert(value);
@@ -343,14 +515,9 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                 before.annotations.iter().any(|a| {
                     a.id == caption.id
                         && (a.position == caption.position
-                            || !link.fixed
+                            || (!link.fixed || link.reference.is_some())
                                 && a.text != caption.text
-                                && a.position.y == caption.position.y
-                                && (a.position.x + a.size().0 / 2.
-                                    - caption.position.x
-                                    - caption.size().0 / 2.)
-                                    .abs()
-                                    < 0.001)
+                                && a.centre().distance(caption.centre()) < 0.001)
                 })
             })
             .and_then(|old| anchor(before, &old.atoms))
@@ -386,6 +553,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     let mut text = 0usize;
     for n in &doc.compound_numbers {
         text = text.saturating_add(n.text.len());
+        if let Some(reference) = &n.reference
+            && (!n.fixed || reference.checked_text()? != n.text)
+        {
+            return Err("Invalid compound reference.".into());
+        }
         if !captions.insert(n.annotation)
             || !doc.annotations.iter().any(|a| a.id == n.annotation)
             || doc

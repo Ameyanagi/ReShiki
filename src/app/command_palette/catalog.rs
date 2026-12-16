@@ -925,6 +925,13 @@ fn edits(app: &App) -> Vec<Command> {
             Message::Figure(figure_panels::Action::Wrap),
         ),
         send(
+            "Compound labels…",
+            Edit,
+            "Number matching structures together or use labels from another drawing.",
+            "label compounds number numbering renumber series parent drawing yield",
+            Message::CompoundLabels(crate::app::compound_numbers::Action::Open(Vec::new())),
+        ),
+        send(
             "Define as equipment piece…",
             Edit,
             "Set a measured length and turn the selected shapes into an equipment piece.",

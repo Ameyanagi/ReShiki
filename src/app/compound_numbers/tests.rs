@@ -159,3 +159,221 @@ fn editing_a_compound_number_in_the_text_panel_keeps_it_centred() {
         centre.y
     );
 }
+
+fn act(app: &mut App, action: super::Action) {
+    let _ = app.update(Message::CompoundLabels(action));
+}
+
+#[test]
+fn shared_labels_match_across_tabs_without_copying_the_yield_or_editing_the_parent() {
+    use super::dialog::{Action as A, Source};
+    let (mut app, carbon, _) = app();
+    let duplicate = app.tab.doc.add_atom("C", Point::new(400., 0.));
+    let before = app.tab.doc.clone();
+    app.tab.selected = carbon.clone();
+    act(&mut app, A::Open(vec![]));
+    assert!(app.compound_labels.open());
+    act(&mut app, A::Label("3a".to_owned()));
+    act(&mut app, A::Parentheses(true));
+    act(&mut app, A::Yield("82%".to_owned()));
+    act(&mut app, A::Apply);
+    assert!(!app.compound_labels.open(), "{}", app.status);
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &carbon).unwrap().text,
+        "(3a), 82%"
+    );
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &[duplicate])
+            .unwrap()
+            .text,
+        "3a"
+    );
+    assert_eq!(app.tab.doc.compound_numbers.len(), 2);
+    let labeled = app.tab.doc.clone();
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, labeled);
+    let source = Source::Drawing(app.tab.id, app.tab.file_epoch, app.tab.name());
+    app.add_tab();
+    app.tab.busy = false;
+    let n = app.tab.doc.add_atom("N", Point::new(-100., 0.));
+    let c = app.tab.doc.add_atom("C", Point::new(50., 0.));
+    let other = app.tab.doc.clone();
+    act(&mut app, A::Open(vec![]));
+    act(&mut app, A::Source(source));
+    act(&mut app, A::Start("7".into()));
+    act(&mut app, A::Apply);
+    assert!(!app.compound_labels.open(), "{}", app.status);
+    let file = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(compound_numbers::label(&file, &[c]).unwrap().text, "3a");
+    assert_eq!(compound_numbers::label(&file, &[n]).unwrap().text, "7");
+    assert_eq!(app.strip().next().unwrap().doc, labeled);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, other);
+    act(&mut app, A::Open(vec![n]));
+    act(&mut app, A::Source(Source::Last(2)));
+    act(&mut app, A::Apply);
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &[n]).unwrap().text,
+        "7"
+    );
+    assert_eq!(app.tab.doc.compound_numbers.len(), 1);
+    app.select_tab(0);
+    assert_eq!(app.tab.doc, labeled);
+}
+
+#[test]
+fn invalid_start_and_stale_selection_leave_the_drawing_and_history_untouched() {
+    use super::dialog::Action as A;
+    let (mut app, a, _) = app();
+    let before = app.tab.doc.clone();
+    act(&mut app, A::Open(a));
+    act(&mut app, A::Start("0".into()));
+    act(&mut app, A::Apply);
+    assert!(app.compound_labels.open());
+    assert_eq!(app.tab.doc, before);
+    act(&mut app, A::Start("8".into()));
+    app.tab.file_epoch += 1;
+    act(&mut app, A::Apply);
+    assert!(app.compound_labels.open());
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(app.tab.history.undo_frames().count(), 0);
+    act(&mut app, A::Close);
+    assert!(!app.compound_labels.open());
+}
+
+#[test]
+fn manual_occurrence_only_changes_one_caption_and_existing_scope_keeps_other_atoms_bare() {
+    use super::dialog::{Action as A, Scope};
+    let (mut app, a, _) = app();
+    let same = app.tab.doc.add_atom("C", Point::new(400., 0.));
+    act(&mut app, A::Open(a.clone()));
+    act(&mut app, A::Local(true));
+    act(&mut app, A::Label("cis-4".into()));
+    act(&mut app, A::Apply);
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &a).unwrap().text,
+        "cis-4"
+    );
+    assert!(compound_numbers::label(&app.tab.doc, &[same]).is_none());
+    let before = app.tab.doc.clone();
+    act(&mut app, A::Open(vec![]));
+    act(&mut app, A::Scope(Scope::Existing));
+    act(&mut app, A::Apply);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn a_label_field_owns_keyboard_input_until_escape_or_a_tab_change() {
+    use super::dialog::Action as A;
+    let (mut app, carbon, _) = app();
+    app.set_selection(carbon.clone());
+    app.number_compound(&carbon);
+    let before = app.tab.doc.clone();
+    act(&mut app, A::Open(carbon.clone()));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    assert!(app.compound_labels.open());
+    let _ = app.update(Message::Escape);
+    assert!(!app.compound_labels.open());
+    act(&mut app, A::Open(carbon));
+    app.add_tab();
+    assert!(!app.compound_labels.open());
+    act(&mut app, A::Apply);
+    assert!(app.tab.doc.compound_numbers.is_empty());
+    assert_eq!(app.strip().next().unwrap().doc, before);
+}
+
+#[test]
+fn a_yield_edit_after_reopening_keeps_the_inherited_automatic_suffix() {
+    use super::dialog::{Action as A, Source};
+    let (mut source, carbon, _) = app();
+    act(&mut source, A::Open(carbon));
+    act(&mut source, A::Label("3a".into()));
+    act(&mut source, A::Apply);
+    let parent = Source::Drawing(source.tab.id, source.tab.file_epoch, source.tab.name());
+    source.add_tab();
+    source.tab.busy = false;
+    let a = source.tab.doc.add_atom("C", Point::new(40., 0.));
+    let b = source.tab.doc.add_atom("C", Point::new(180., 0.));
+    act(&mut source, A::Open(vec![]));
+    act(&mut source, A::Source(parent));
+    act(&mut source, A::Apply);
+    let (mut reopened, _) = App::new();
+    reopened.tab.busy = false;
+    let saved = Document::from_native_file(&source.tab.doc.file_json().unwrap()).unwrap();
+    reopened.tab.doc = saved.clone();
+    act(&mut reopened, A::Open(vec![a]));
+    act(&mut reopened, A::Parentheses(true));
+    act(&mut reopened, A::Yield("93%".into()));
+    act(&mut reopened, A::Apply);
+    let changed = compound_numbers::label(&reopened.tab.doc, &[a]).unwrap();
+    assert_eq!(changed.text, "(3a), 93%");
+    assert!(changed.is_automatic());
+    assert_eq!(
+        compound_numbers::label(&reopened.tab.doc, &[b])
+            .unwrap()
+            .text,
+        "3a"
+    );
+    let _ = reopened.update(Message::Undo);
+    assert_eq!(reopened.tab.doc, saved);
+    act(&mut reopened, A::Open(vec![a]));
+    act(&mut reopened, A::Start("8".into()));
+    act(&mut reopened, A::Apply);
+    assert!(
+        reopened
+            .tab
+            .doc
+            .compound_numbers
+            .iter()
+            .all(|n| n.text == "8")
+    );
+}
+
+#[tokio::test]
+#[ignore = "Opt-in desktop controls for compound labels"]
+async fn the_source_picker_exposes_the_current_series_and_accepts_the_named_parent() {
+    use super::dialog::Action as A;
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::widget::{Operation, operation};
+    use reshiki::accessibility::SetValue;
+    let (mut app, a, _) = app();
+    let size = crate::MIN_DESKTOP_SIZE;
+    let _ = app.update(Message::WindowSize(size));
+    act(&mut app, A::Open(a));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Apply);
+    let source_label = format!("Tab 1 · {}", app.tab.name());
+    app.add_tab();
+    app.tab.busy = false;
+    let target = app.tab.doc.add_atom("C", Point::default());
+    act(&mut app, A::Open(vec![]));
+    let mut ui = Ui::new(size, false).await;
+    let id = "compound-label-source";
+    let source = |ui: &mut Ui, app: &App| {
+        ui.semantics(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id && n.visible_bounds.is_some())
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    assert_eq!(source(&mut ui, &app), "New series");
+    let mut edit = SetValue::<Message>::new(id, source_label.clone());
+    ui.operate(&app, &mut operation::black_box(&mut edit));
+    let operation::Outcome::Some(action) = edit.finish() else {
+        panic!("missing source tab")
+    };
+    let _ = app.update(action);
+    assert_eq!(source(&mut ui, &app), source_label);
+    ui.activate(&mut app, "compound-label-apply");
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &[target])
+            .unwrap()
+            .text,
+        "3a"
+    );
+}

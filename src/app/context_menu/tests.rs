@@ -455,6 +455,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Mark as resting state",
             "Show chemical name",
             "Chemical names…",
+            "Compound labels…",
             "Number compound",
             "Show formula & masses below",
             "Show properties",
@@ -1363,13 +1364,18 @@ fn row_menus_toggle_and_explain_unavailable_arrange_commands() -> Result<(), Str
     };
     let folded = |labels: &[&'static str]| -> Vec<&'static str> { [labels, &model].concat() };
     assert_eq!(
-        labels(&app, Page::More(2)),
-        folded(&["Group"]),
+        labels(&app, Page::More(3)),
+        folded(&["Group", "Compound labels…"]),
         "Default keyboard drawing folds the global commands first"
     );
     assert_eq!(
-        labels(&app, Page::More(4)),
-        folded(&["Move & attach…", "Coordinate in place…", "Group",]),
+        labels(&app, Page::More(5)),
+        folded(&[
+            "Move & attach…",
+            "Coordinate in place…",
+            "Group",
+            "Compound labels…"
+        ]),
         "⋯ keeps the folded commands in row order"
     );
     let _ = app.update(Message::KeyboardDrawing(

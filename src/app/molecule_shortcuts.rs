@@ -156,6 +156,7 @@ impl App {
                 || self.help_open
                 || self.settings.open
                 || self.qc_export.is_some()
+                || self.compound_labels.open()
                 || !self.cif_imports.is_empty()
                 || self.frames_import.is_some()
                 || self.commands.open

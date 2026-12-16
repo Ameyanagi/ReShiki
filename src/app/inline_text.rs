@@ -190,6 +190,7 @@ impl App {
         }
         // Text in a shape is centred as it is drawn, also in a save made
         // mid-draft.
+        reshiki::compound_numbers::pin_edits(&mut doc);
         reshiki::shape_text::reconcile_changes(&mut doc, &self.tab.doc);
         if validate {
             doc.validate()?;
@@ -990,6 +991,7 @@ pub(super) fn commits_draft(message: &Message) -> bool {
             | Message::ToggleProperty(..)
             | Message::ShowMasses(..)
             | Message::NumberCompound(..)
+            | Message::CompoundLabels(..)
             | Message::RenumberCompounds
             | Message::PropertyPlaces(..)
             | Message::Paste

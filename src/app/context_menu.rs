@@ -759,6 +759,11 @@ impl App {
                 .into_iter()
                 .any(|p| !shown(&self.tab.doc, &target, p));
             entries.push(command(
+                "Compound labels…",
+                Message::CompoundLabels(super::compound_numbers::Action::Open(target.clone())),
+                !self.tab.busy,
+            ));
+            entries.push(command(
                 "Number compound",
                 Message::NumberCompound(target.clone()),
                 reshiki::compound_numbers::label(&self.tab.doc, &target).is_none(),
