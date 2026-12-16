@@ -1378,6 +1378,21 @@ impl App {
             built.dedup();
             run.model_notes.splice(0..0, built);
         }
+        // Shortcuts can bypass Setup, and building a model can change the electron parity.
+        if run.ts.is_none()
+            && run.config.method == qcdata::XtbMethod::Mlip
+            && let Some(model) = self
+                .appearance
+                .mlip
+                .active_model(run.config.mlip_model.as_deref())
+            && let Some(reason) = model.state_error(
+                (run.config.charge, run.config.unpaired),
+                run.config.mlip_model.is_some(),
+            )
+        {
+            self.xtb_fail(state::Failure::Other(reason));
+            return Task::none();
+        }
         if run.search.is_some() {
             return self.xtb_search_start(launch);
         }

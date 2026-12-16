@@ -79,6 +79,8 @@ pub(super) struct Analysis {
     pub clashes: Arc<[(usize, usize, f64)]>,
     pub point_group: Option<String>,
     pub formula: String,
+    pub charge: i32,
+    pub electrons: i64,
     pub is_slab: bool,
     pub has_hydrogens: bool,
     pub has_isotopes: bool,
@@ -128,12 +130,15 @@ impl Studio {
     pub(super) fn analysis(&self) -> Arc<Analysis> {
         let (id, s) = self.analysis_source();
         cached(&self.view_cache.analysis, id, || {
+            let charge = s.total_charge();
             Arc::new(Analysis {
                 polyhedra: s.coordination_polyhedra().into(),
                 clashes: s.steric_clashes().into(),
                 point_group: (s.cell.is_none() && s.atoms.len() > 1)
                     .then(|| s.detect_point_group(SYMMETRY_TOLERANCE_ANG)),
                 formula: s.formula_unicode(),
+                charge,
+                electrons: s.electrons_at_charge(charge),
                 is_slab: s.is_slab(),
                 has_hydrogens: s.atoms.iter().any(|a| a.element == "H"),
                 has_isotopes: s.atoms.iter().any(|a| a.isotope.is_some()),
