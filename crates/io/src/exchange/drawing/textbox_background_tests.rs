@@ -855,6 +855,118 @@ fn foreground_rectangle(id: u64, fill: Color) -> Graphic {
 }
 
 #[test]
+fn a_plain_caption_after_a_boxed_one_rises_above_the_earlier_box() {
+    // The canvas paints a plain caption's glyphs after an earlier caption's
+    // box when it follows one in document order, so the export lifts it
+    // into the band between the two boxed pairs instead of leaving it under
+    // the first box; the foreground graphics still rank above the whole
+    // band.
+    const SECOND_FILL: Color = Color::Custom([230, 240, 220]);
+    let mut document = Document::default();
+    let mut first = caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    first.text = "boxed label".into();
+    document.annotations.push(first);
+    let mut plain = caption(
+        8,
+        0.,
+        Some(background(
+            GraphicStyle {
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    plain.text = "plain label".into();
+    document.annotations.push(plain);
+    let mut third = caption(
+        9,
+        0.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(SECOND_FILL),
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    third.text = "third label".into();
+    document.annotations.push(third);
+    document
+        .graphics
+        .push(foreground_rectangle(3, Color::Custom([0, 200, 0])));
+    let paths: HashMap<u64, Vec<PathCommand>> = document
+        .graphics
+        .iter()
+        .map(|g| (g.id, g.commands()))
+        .collect();
+    let xml = write(
+        &document,
+        Options {
+            graphic_paths: Some(&paths),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let table = tree(&xml);
+    let text_z = |label: &str| {
+        stacking_z(
+            &table
+                .descendants()
+                .find(|n| {
+                    n.has_tag_name("t")
+                        && n.descendants()
+                            .any(|d| d.has_tag_name("s") && d.text() == Some(label))
+                })
+                .unwrap_or_else(|| panic!("the {label} caption")),
+        )
+    };
+    let fill_z = |rgb: [u8; 3]| {
+        stacking_z(
+            &table
+                .descendants()
+                .find(|n| {
+                    n.has_tag_name("curve")
+                        && n.attribute("FillType") == Some("Solid")
+                        && n.attribute("color") == Some(color_id(&xml, rgb).as_str())
+                })
+                .unwrap_or_else(|| panic!("the fill curve of {rgb:?}")),
+        )
+    };
+    let rect_z = stacking_z(
+        &table
+            .descendants()
+            .find(|n| {
+                n.has_tag_name("curve")
+                    && n.attribute("color") == Some(color_id(&xml, [0, 200, 0]).as_str())
+            })
+            .expect("the foreground rectangle's curve"),
+    );
+    let (box0, text0) = (fill_z([220, 230, 240]), text_z("boxed label"));
+    let (text1, box2, text2) = (
+        text_z("plain label"),
+        fill_z([230, 240, 220]),
+        text_z("third label"),
+    );
+    assert!(
+        box0 < text0 && text0 < text1 && text1 < box2 && box2 < text2 && text2 < rect_z,
+        "box {box0} < text {text0} < plain {text1} < box {box2} < text {text2} < rect {rect_z}"
+    );
+}
+
+#[test]
 fn a_painted_background_band_stays_below_a_foreground_rectangle() {
     // The canvas paints foreground graphics over every caption, so the
     // rectangle ranks above the caption's text, which ranks above its own
@@ -932,11 +1044,12 @@ fn a_painted_background_band_stays_below_a_foreground_rectangle() {
 }
 
 #[test]
-fn a_plain_caption_stays_below_the_band_while_the_annotated_pair_rises() {
-    // Only painted-background captions lift into the band: the plain
-    // caption keeps the middle layer beneath the band, the annotated pair
-    // takes the band's box-then-text slots, and the foreground graphics
-    // still rank above the whole band.
+fn a_plain_caption_before_every_box_stays_below_the_band() {
+    // A plain caption BEFORE every boxed one needs no slot: it already
+    // keeps the middle layer beneath the band, the annotated pair takes
+    // the band's box-then-text slots, and the foreground graphics still
+    // rank above the whole band. A plain caption AFTER a boxed pair rises
+    // instead — the next test pins that.
     let mut document = Document::default();
     let mut plain = caption(
         8,

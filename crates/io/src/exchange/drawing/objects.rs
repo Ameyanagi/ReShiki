@@ -7,15 +7,37 @@ use crate::{
 };
 use std::collections::HashSet;
 
-/// Annotations whose background box paints something: each takes a slot of
-/// two in the caption band — its box, then its text — that `graphics()`
-/// reserves below the foreground graphics and `textbox_backgrounds()` fills
-/// in document order. Shared so the band size stays one arithmetic.
-pub(super) fn painted_background_count(doc: &Document) -> usize {
-    doc.annotations
-        .iter()
-        .filter(|a| a.background.as_ref().is_some_and(|b| !b.is_plain()))
-        .count()
+/// The caption band's occupancy, shared so the band stays one arithmetic
+/// across `graphics()` (which reserves it below the foreground graphics),
+/// `textbox_backgrounds()` (which writes each box) and the caption lift in
+/// `write_impl`. Annotations walk in document order as the scene paints
+/// them: a caption whose background paints something takes two slots — its
+/// box, then its text; a plain caption AFTER the first painted one takes a
+/// text slot too, because the canvas paints its glyphs over the earlier
+/// box. Plain captions before every painted background take nothing and
+/// keep `middle`, already below the band. Each entry is an annotation's
+/// index with its box slot (None for a trailing plain caption) and text
+/// slot, counting from `middle`: the box sits at `middle + 1 + box`, the
+/// text at `middle + 1 + text`, and the band ends after its last text.
+pub(super) fn caption_band(doc: &Document) -> Vec<(usize, Option<usize>, usize)> {
+    let mut band = Vec::new();
+    let mut slot = 0;
+    let mut opened = false;
+    for (index, annotation) in doc.annotations.iter().enumerate() {
+        if annotation
+            .background
+            .as_ref()
+            .is_some_and(|background| !background.is_plain())
+        {
+            band.push((index, Some(slot), slot + 1));
+            slot += 2;
+            opened = true;
+        } else if opened {
+            band.push((index, None, slot));
+            slot += 1;
+        }
+    }
+    band
 }
 
 pub(super) fn native_plus(graphic: &Graphic) -> bool {
@@ -582,9 +604,10 @@ impl Writer<'_> {
         let fill_layer = usize::from(!doc.ring_fills.is_empty());
         let middle = ordered.iter().filter(|g| g.layer < 0).count() + 1 + fill_layer;
         // The canvas paints foreground graphics over every caption, so the
-        // caption band sits between the middle layer and them: each
-        // painted-background caption reserves a box slot and a text slot.
-        let band = 2 * painted_background_count(doc);
+        // caption band sits between the middle layer and them: each boxed
+        // caption reserves a box slot and a text slot, and plain captions
+        // the scene paints over an earlier box reserve their text slot.
+        let band = caption_band(doc).last().map_or(0, |(_, _, text)| text + 1);
         for (index, g) in ordered.into_iter().enumerate() {
             let z = if g.layer < 0 {
                 index + 1
@@ -1144,26 +1167,28 @@ impl Writer<'_> {
     /// Every painted annotation background as a rectangle directly beneath
     /// its own caption, as the scene paints it: the scene draws each
     /// annotation's box and then its glyphs, in document order, over the
-    /// whole middle layer but below the foreground graphics. The k-th
-    /// painted-background annotation (k counting only those) takes the
-    /// compact band pair — its box at `middle + 1 + 2 * k`, its caption
-    /// `write_impl` lifts to `middle + 2 + 2 * k` — so overlapping captions
-    /// keep their box-then-text order. CDXML import keeps no link between
-    /// the two: the box returns as its own rectangle.
+    /// whole middle layer but below the foreground graphics. Each boxed
+    /// annotation takes its `caption_band` box slot, and `write_impl`
+    /// lifts its caption to the matching text slot, so overlapping captions
+    /// — including plain ones the scene paints over an earlier box — keep
+    /// their painted order. CDXML import keeps no link between the two:
+    /// the box returns as its own rectangle.
     pub(super) fn textbox_backgrounds(&mut self, middle: usize) -> Result<()> {
         let doc = self.doc;
-        let mut k = 0;
-        for a in doc.annotations.iter() {
+        for (index, box_slot, _) in caption_band(doc) {
+            // A trailing plain caption owns no box; `write_impl` lifts only
+            // its text. A transparent box with plain effects and no line of
+            // its own never enters the band, as the scene paints it.
+            let Some(box_offset) = box_slot else {
+                continue;
+            };
+            let Some(a) = doc.annotations.get(index) else {
+                continue;
+            };
             let Some(background) = a.background.as_ref() else {
                 continue;
             };
-            if background.is_plain() {
-                // A transparent box with plain effects and no line of its
-                // own paints nothing, as the scene draws it.
-                continue;
-            }
-            let z = middle + 1 + 2 * k;
-            k += 1;
+            let z = middle + 1 + box_offset;
             // The box is the text's minimal bounding box grown by the
             // padding on every side, turned about the centre the runs turn
             // about, exactly as the scene draws it.
