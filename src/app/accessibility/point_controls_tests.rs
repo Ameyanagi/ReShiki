@@ -1473,6 +1473,80 @@ async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_key
 }
 
 #[tokio::test]
+async fn studio_periodic_table_focus_tiny_skia() {
+    studio_periodic_table_focus("tiny-skia").await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a wgpu adapter"]
+async fn studio_periodic_table_focus_wgpu() {
+    studio_periodic_table_focus("wgpu").await;
+}
+
+async fn studio_periodic_table_focus(backend: &str) {
+    use crate::app::studio3d::{Action, InspectorPage};
+
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui {
+        renderer: <iced::Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            Some(backend),
+        )
+        .await
+        .expect("requested renderer"),
+        cache: Cache::new(),
+        size,
+    };
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Build));
+
+    for opener in ["studio3d-periodic-table", "studio3d-build-table"] {
+        let _ = app.studio3d_action(Action::SetActiveElement("C".into()));
+        ui.focus(&app, opener);
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, "studio3d-element-C");
+        ui.tab(&app, false);
+        ui.assert_focused(&app, "studio3d-element-N");
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, opener);
+
+        // Enter on the restored opener reopens directly at the new selection.
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, "studio3d-element-N");
+        let (_, messages) = ui.event(&app, key(Named::Escape, Modifiers::empty(), false));
+        assert!(matches!(messages.as_slice(), [Message::Escape]));
+        for message in messages {
+            let task = app.update(message);
+            ui.run_task(&mut app, task).await;
+        }
+        ui.assert_focused(&app, opener);
+
+        // Choosing a non-rail element inserts a new row above the rail opener.
+        for (id, target) in [
+            (opener, "studio3d-element-N"),
+            ("studio3d-element-W", opener),
+            (opener, "studio3d-element-W"),
+            ("studio3d-close-table", opener),
+        ] {
+            let messages = ui.click(&app, id);
+            assert_eq!(messages.len(), 1);
+            for message in messages {
+                let task = app.update(message);
+                ui.run_task(&mut app, task).await;
+            }
+            ui.assert_focused(&app, target);
+        }
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in Studio keyboard and linked drawing regression"]
 async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
     use crate::app::studio3d::Action;

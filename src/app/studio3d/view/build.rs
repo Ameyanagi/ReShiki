@@ -137,6 +137,8 @@ pub(super) fn build_page<'a>(
     let mut build_card = column![palette_track].spacing(7);
     match studio.build_palette {
         BuildPalette::Element => {
+            let table_id = "studio3d-build-table";
+            let expanded = studio.periodic_picker_opener.is_some();
             let geom_options = ElementGeometry::options_for(&studio.active_element);
             const QUICK_METALS: [&str; 10] =
                 ["Fe", "Co", "Ni", "Cu", "Ru", "Rh", "Pd", "Ir", "Pt", "Au"];
@@ -190,14 +192,14 @@ pub(super) fn build_page<'a>(
                         text("Common metals").size(10.5).style(muted_text),
                         Space::new().width(Length::Fill),
                         reshiki::accessibility::button(
-                            "studio3d-build-table",
+                            table_id,
                             "Periodic table, all 118 elements",
                             text("Periodic table…").size(10.5),
                         )
-                            .expanded(studio.periodic_picker_open)
+                            .expanded(expanded)
                             .padding([2, 6])
-                            .style(control(studio.periodic_picker_open))
-                            .on_press(Action::TogglePeriodicPicker),
+                            .style(control(expanded))
+                            .on_press(Action::SetPeriodicPicker((!expanded).then_some(table_id))),
                     ]
                     .align_y(Alignment::Center),
                 )

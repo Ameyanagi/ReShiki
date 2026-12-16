@@ -143,7 +143,10 @@ async fn periodic_table_reaches_every_element_with_the_inspector_open() {
     .unwrap();
 
     let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
-    handle_studio_local_action(&mut studio, Action::TogglePeriodicPicker);
+    handle_studio_local_action(
+        &mut studio,
+        Action::SetPeriodicPicker(Some("studio3d-periodic-table")),
+    );
     let mut ui = UserInterface::build(
         viewport_area(&studio, None, CanvasTheme::Light, ColorTheme::Publication),
         studio.viewport_size,
@@ -192,9 +195,12 @@ async fn periodic_table_reaches_every_element_with_the_inspector_open() {
             );
             if size.width == 596. {
                 let mut target = Studio::new(None, Structure::empty(), None, None, [1; 3]);
-                handle_studio_local_action(&mut target, Action::TogglePeriodicPicker);
+                handle_studio_local_action(
+                    &mut target,
+                    Action::SetPeriodicPicker(Some("studio3d-periodic-table")),
+                );
                 handle_studio_local_action(&mut target, action);
-                assert!(!target.periodic_picker_open);
+                assert!(target.periodic_picker_opener.is_none());
                 assert_eq!(target.tool, Tool::Atom);
                 handle_studio_local_action(
                     &mut target,
@@ -215,7 +221,7 @@ async fn periodic_table_reaches_every_element_with_the_inspector_open() {
         }
         assert!(matches!(
             click(iced::Point::new(4., 4.)),
-            Action::TogglePeriodicPicker
+            Action::SetPeriodicPicker(None)
         ));
     }
 }
@@ -227,9 +233,9 @@ fn escape_dismisses_the_table_without_losing_the_selected_site() {
     let _ = app.studio3d_action(Action::OpenNewTab);
     let _ = app.studio3d_action(Action::LoadPreset(Preset::Ferrocene));
     let _ = app.studio3d_action(Action::SelectAtomFromList(0));
-    let _ = app.studio3d_action(Action::TogglePeriodicPicker);
+    let _ = app.studio3d_action(Action::SetPeriodicPicker(Some("studio3d-periodic-table")));
     let _ = app.update(Message::Escape);
     let studio = app.tab.studio3d.as_ref().unwrap();
-    assert!(!studio.periodic_picker_open);
+    assert!(studio.periodic_picker_opener.is_none());
     assert_eq!(studio.selection, [0]);
 }

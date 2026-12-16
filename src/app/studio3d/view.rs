@@ -274,13 +274,15 @@ fn tool_rail(studio: &Studio, compact: bool) -> Element<'_, Action> {
     }
 
     // Centered Periodic Table button inside the 68px rail.
+    let table_id = "studio3d-periodic-table";
+    let expanded = studio.periodic_picker_opener.is_some();
     let pt_btn = accessible_button(
-        "studio3d-periodic-table",
+        table_id,
         "Periodic table",
         column![
             canvas(StudioGlyph {
                 icon: StudioIcon::PeriodicTable,
-                active: studio.periodic_picker_open,
+                active: expanded,
             })
             .width(16)
             .height(16),
@@ -290,12 +292,12 @@ fn tool_rail(studio: &Studio, compact: bool) -> Element<'_, Action> {
         .width(Length::Fill)
         .align_x(Alignment::Center),
     )
-    .expanded(studio.periodic_picker_open)
+    .expanded(expanded)
     .width(56)
     .height(38)
     .padding([4, 2])
-    .style(control(studio.periodic_picker_open))
-    .on_press(Action::TogglePeriodicPicker);
+    .style(control(expanded))
+    .on_press(Action::SetPeriodicPicker((!expanded).then_some(table_id)));
     let table = studio_hint(
         pt_btn,
         "Periodic table · All 118 elements",
@@ -498,17 +500,20 @@ fn viewport_area(
         .width(Length::Fill)
         .height(Length::Fill);
 
-    if studio.periodic_picker_open {
+    if studio.periodic_picker_opener.is_some() {
         // A click in a gap or outside the picker must never place an atom.
         layers = layers
             .push(
                 mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
-                    .on_press(Action::TogglePeriodicPicker),
+                    .on_press(Action::SetPeriodicPicker(None)),
             )
             .push(
-                container(iced::widget::opaque(periodic_table_popover(studio)))
-                    .padding(12)
-                    .center(Length::Fill),
+                container(iced::widget::opaque(periodic_table_popover(
+                    studio,
+                    color_theme,
+                )))
+                .padding(12)
+                .center(Length::Fill),
             );
     } else if let Some(menu) = studio.context_menu {
         layers = layers.push(context_menu_overlay(studio, menu));
@@ -1088,7 +1093,7 @@ fn element_name(symbol: &str) -> &str {
     slot.get_or_init(|| reshiki::naming::element_name(symbol).unwrap_or_else(|| symbol.to_owned()))
 }
 
-fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
+fn periodic_table_popover(studio: &Studio, colors: ColorTheme) -> Element<'_, Action> {
     let mut grid = column![
         row![
             text("Periodic table").size(14).font(semibold()),
@@ -1101,7 +1106,7 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
             )
             .padding([1, 6])
             .style(control(false))
-            .on_press(Action::TogglePeriodicPicker),
+            .on_press(Action::SetPeriodicPicker(None)),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -1120,14 +1125,17 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
             };
             let selected = studio.active_element == symbol;
             let label = column![
-                text(number.to_string()).size(9).style(muted_text),
+                text(number.to_string()).size(9),
                 text(symbol).size(13).font(semibold()),
             ]
             .align_x(Alignment::Center)
             .width(Length::Fill);
             let name = element_name(symbol);
+            let swatch = crate::app::workspace::element_swatch_control(selected, move |mode| {
+                colors.element_swatch(symbol, mode)
+            });
             let tile = accessible_button(
-                format!("studio3d-element-{symbol}"),
+                super::periodic_element_id(symbol),
                 format!("{name}, {symbol}, atomic number {number}"),
                 label,
             )
@@ -1136,7 +1144,7 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
             .height(31)
             .padding([1, 0])
             .style(move |theme, status| {
-                let mut style = control(selected)(theme, status);
+                let mut style = swatch(theme, status);
                 if style.background.is_none() {
                     style.background = Some(crate::appearance::panel_colors(theme).raised.into());
                 }
@@ -1146,7 +1154,11 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
             line = line.push(studio_hint(
                 tile,
                 format!("{name} · {number}"),
-                tooltip::Position::Top,
+                if i == 0 {
+                    tooltip::Position::Bottom
+                } else {
+                    tooltip::Position::Top
+                },
             ));
         }
         grid = grid.push(line);

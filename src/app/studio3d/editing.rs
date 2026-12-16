@@ -530,7 +530,7 @@ impl Studio {
                         self.selection.clear();
                     }
                     self.bond_anchor = None;
-                    self.periodic_picker_open = false;
+                    self.periodic_picker_opener = None;
                 }
             },
         }
