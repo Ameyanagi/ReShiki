@@ -2820,9 +2820,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 && bond.order == 1
             {
                 bond.order = reshiki::bonds::DATIVE;
-                studio.push_undo();
-                studio.structure.bonds[index] = bond;
-                studio.status = format!("Dative bond #{} → #{}", bond.a + 1, bond.b + 1);
+                let before = studio.snapshot();
+                if let Some(selected) = studio.structure.bonds.get_mut(index) {
+                    *selected = bond;
+                    studio.record_undo(before, true, true);
+                    studio.status = format!("Dative bond #{} → #{}", bond.a + 1, bond.b + 1);
+                }
             }
         }
         Action::SetSelectedBond(order) => {
