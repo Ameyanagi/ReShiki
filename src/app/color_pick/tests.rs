@@ -286,3 +286,125 @@ fn the_text_pane_applies_the_sample_to_the_selected_captions_background() {
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, before, "one undo step");
 }
+
+/// A caption at the origin with `format` and `background`, unselected, so a
+/// sample of it changes the selected rectangle instead.
+fn caption_app(
+    format: reshiki::typography::TextFormat,
+    background: Option<reshiki::document::TextboxBackground>,
+) -> App {
+    let mut app = shapes_app(Paint::Ink, None);
+    app.tab.doc.annotations = vec![Annotation {
+        id: 9,
+        position: Point::new(20., 30.),
+        text: "A caption".into(),
+        format,
+        angle: 0.,
+        background,
+    }];
+    app.tab.selected = vec![1];
+    app.sync_typography();
+    app
+}
+
+#[test]
+fn a_colored_caption_samples_its_text_color() {
+    let color = Paint::Custom([17, 126, 108]);
+    let format = reshiki::typography::TextFormat {
+        style: reshiki::typography::TextStyle {
+            color,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut app = caption_app(format, None);
+    let before = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    app.arm_color_pick(Pane::Graphic, Field::Stroke);
+    let centre = app.tab.doc.annotations[0].centre();
+    sample(&mut app, centre);
+    assert_eq!(
+        app.tab.doc.graphics[0].style.stroke, color,
+        "a caption samples its own text color, not ink"
+    );
+    assert_eq!(app.tab.revision, revision + 1);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before, "one undo step");
+}
+
+#[test]
+fn a_caption_with_a_painted_background_samples_the_background_colors() {
+    let border = Paint::Custom([17, 126, 108]);
+    let fill = Paint::Custom([220, 239, 233]);
+    let background = reshiki::document::TextboxBackground {
+        style: GraphicStyle {
+            stroke: border,
+            fill: Some(fill),
+            width_pt: 1.5,
+            ..GraphicStyle::default()
+        },
+        padding_pt: 4.,
+    };
+    // The Fill field samples the painted background's fill…
+    let mut app = caption_app(Default::default(), Some(background.clone()));
+    app.arm_color_pick(Pane::Graphic, Field::Fill);
+    let centre = app.tab.doc.annotations[0].centre();
+    sample(&mut app, centre);
+    assert_eq!(app.tab.doc.graphics[0].style.fill, Some(fill));
+    // …and the Stroke field its border color.
+    let mut app = caption_app(Default::default(), Some(background));
+    app.arm_color_pick(Pane::Graphic, Field::Stroke);
+    let centre = app.tab.doc.annotations[0].centre();
+    sample(&mut app, centre);
+    assert_eq!(app.tab.doc.graphics[0].style.stroke, border);
+}
+
+/// A horizontal arrow with `style`, far from the selected rectangle.
+fn arrow_app(style: &reshiki::arrows::ArrowStyle) -> App {
+    let mut app = shapes_app(Paint::Ink, None);
+    app.tab.doc.arrows = vec![reshiki::document::Arrow {
+        id: 5,
+        start: Point::new(400., 500.),
+        end: Point::new(560., 500.),
+        start_anchor: None,
+        end_anchor: None,
+        kind: "forward".into(),
+        control: None,
+        cubic: None,
+        nodes: vec![],
+        style: Some(style.clone()),
+        purpose: Default::default(),
+        arc: None,
+    }];
+    app.tab.selected = vec![1];
+    app
+}
+
+#[test]
+fn an_arrow_samples_its_own_color_and_line() {
+    let color = Paint::Custom([17, 126, 108]);
+    let style = reshiki::arrows::ArrowStyle {
+        color,
+        width_pt: 2.5,
+        pattern: LinePattern::Dashed,
+        ..Default::default()
+    };
+    let mut app = arrow_app(&style);
+    let before = app.tab.doc.clone();
+    // The color fields answer with the arrow's own color, not ink.
+    app.arm_color_pick(Pane::Graphic, Field::Stroke);
+    sample(&mut app, Point::new(480., 500.));
+    assert_eq!(
+        app.tab.doc.graphics[0].style.stroke, color,
+        "an arrow samples its own color, not ink"
+    );
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+
+    // The stroke-settings target answers with the arrow's own line.
+    let mut app = arrow_app(&style);
+    app.arm_color_pick(Pane::Graphic, Field::StrokeSettings);
+    sample(&mut app, Point::new(480., 500.));
+    assert_eq!(app.tab.doc.graphics[0].style.width_pt, 2.5);
+    assert_eq!(app.tab.doc.graphics[0].style.pattern, LinePattern::Dashed);
+}

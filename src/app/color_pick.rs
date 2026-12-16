@@ -56,9 +56,11 @@ pub struct Pick {
 }
 
 /// The color a probe resolves to for one field. A shape answers with its
-/// own line or inside (an unfilled shape shows the paper through); a bond
-/// answers with its ink; any other object draws ink text and no area of its
-/// own; bare canvas is the document background.
+/// own line or inside (an unfilled shape shows the paper through); a caption
+/// answers with its text color, or with the stroke or fill of a background
+/// it paints; a bond answers with its ink; an arrow with its style's color;
+/// any other object draws ink text and no area of its own; bare canvas is
+/// the document background.
 fn sampled_paint(doc: &Document, probe: Probe, field: Field) -> Paint {
     match probe {
         Probe::Graphic(id) => {
@@ -80,6 +82,33 @@ fn sampled_paint(doc: &Document, probe: Probe, field: Field) -> Paint {
             .iter()
             .find(|bond| (bond.a == a && bond.b == b) || (bond.a == b && bond.b == a))
             .map_or(Paint::Ink, |bond| bond.color),
+        Probe::Caption(id) => doc
+            .annotations
+            .iter()
+            .find(|annotation| annotation.id == id)
+            .map_or(Paint::Ink, |annotation| {
+                // Only the color fields call this; a stroke-settings sample
+                // answers with the line, never a color.
+                match annotation
+                    .background
+                    .clone()
+                    .filter(|background| !background.is_plain())
+                {
+                    // A painted background answers like the rectangle it is
+                    // drawn as: the Fill field its fill (the paper through
+                    // an unfilled box), the Stroke field its border color.
+                    Some(background) if field == Field::Fill => {
+                        background.style.fill.unwrap_or(Paint::Paper)
+                    }
+                    Some(background) => background.style.stroke,
+                    None => annotation.format.style.color,
+                }
+            }),
+        Probe::Arrow(id) => doc
+            .arrows
+            .iter()
+            .find(|arrow| arrow.id == id)
+            .map_or(Paint::Ink, |arrow| arrow.appearance().color),
         Probe::Object => Paint::Ink,
         Probe::Canvas => Paint::Paper,
     }
@@ -87,21 +116,39 @@ fn sampled_paint(doc: &Document, probe: Probe, field: Field) -> Paint {
 
 /// The line a probe resolves to for the stroke-settings target: a shape
 /// answers with its own width and pattern as they are — even a zero-width,
-/// solid line; a bond, another object, or bare canvas answers with the
-/// document's default line, as a color sample falls back to the document's
-/// own colors.
+/// solid line; a caption with a painted background answers with its
+/// background's line, and an arrow with its own; a bond, another object, or
+/// bare canvas answers with the document's default line, as a color sample
+/// falls back to the document's own colors.
 fn sampled_line(doc: &Document, probe: Probe) -> (f32, LinePattern) {
+    let default = || (doc.drawing_style.line_width_pt, LinePattern::Solid);
     match probe {
         Probe::Graphic(id) => doc
             .graphics
             .iter()
             .find(|graphic| graphic.id == id)
-            .map_or((0., LinePattern::Solid), |graphic| {
+            .map_or_else(default, |graphic| {
                 (graphic.style.width_pt, graphic.style.pattern)
             }),
-        Probe::Bond(..) | Probe::Object | Probe::Canvas => {
-            (doc.drawing_style.line_width_pt, LinePattern::Solid)
+        Probe::Caption(id) => doc
+            .annotations
+            .iter()
+            .find(|annotation| annotation.id == id)
+            .and_then(|annotation| annotation.background.clone())
+            .filter(|background| !background.is_plain())
+            .map_or_else(default, |background| {
+                (background.style.width_pt, background.style.pattern)
+            }),
+        Probe::Arrow(id) => {
+            doc.arrows
+                .iter()
+                .find(|arrow| arrow.id == id)
+                .map_or_else(default, |arrow| {
+                    let style = arrow.appearance();
+                    (style.width_pt, style.pattern)
+                })
         }
+        Probe::Bond(..) | Probe::Object | Probe::Canvas => default(),
     }
 }
 

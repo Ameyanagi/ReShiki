@@ -113,7 +113,12 @@ pub(crate) enum Probe {
     Graphic(u64),
     /// A bond between two atoms; the bond's ink answers.
     Bond(u64, u64),
-    /// An atom, caption, model or spectrum — ink text without an area fill.
+    /// A caption (text annotation); its text color, or the stroke or fill of
+    /// a background it paints, answers.
+    Caption(u64),
+    /// An arrow; its style's color answers.
+    Arrow(u64),
+    /// An atom, model or spectrum — ink text without an area fill.
     Object,
     /// Bare canvas: the document background answers.
     Canvas,
@@ -129,6 +134,12 @@ pub(crate) fn probe_at(doc: &Document, at: World, radius: f32) -> Probe {
         Some(SelectionTarget::Bond(a, b)) => Probe::Bond(a, b),
         Some(SelectionTarget::Item(id)) if doc.graphics.iter().any(|g| g.id == id) => {
             Probe::Graphic(id)
+        }
+        Some(SelectionTarget::Item(id)) if doc.annotations.iter().any(|a| a.id == id) => {
+            Probe::Caption(id)
+        }
+        Some(SelectionTarget::Item(id)) if doc.arrows.iter().any(|a| a.id == id) => {
+            Probe::Arrow(id)
         }
         _ if hit.ids.is_empty() => Probe::Canvas,
         _ => Probe::Object,
