@@ -675,8 +675,7 @@ pub(super) enum Pressure {
 /// Complete immutable snapshot of one optimization step (coordinates + cell + forces + scalars).
 #[derive(Debug, Clone, Default)]
 pub(super) struct TrajectoryFrame {
-    /// Physical energy (eV), when reported by the engine or input file.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Energy from the engine or input file in eV. Local Preview reports strain.
     pub energy_ev: Option<f64>,
     /// Change in energy (eV) when this step and step zero both report energy.
     pub delta_e_ev: Option<f64>,
@@ -775,6 +774,31 @@ pub(super) fn stationary_for_thermochemistry(fmax_ev_a: Option<f64>) -> bool {
 impl ComputeResult {
     pub(super) fn is_local_preview(&self) -> bool {
         self.executed_backend.contains("Local Preview")
+    }
+
+    /// Use the completed task and backend, independent of the next run's controls.
+    /// A single point has no energy change to display, even if its energy is missing.
+    pub(super) fn single_point_energy(&self) -> Option<String> {
+        if self.task != ComputeTask::SinglePoint {
+            return None;
+        }
+        let energy = self.current_frame().and_then(|f| f.energy_ev);
+        let Some(ev) = energy.filter(|v| v.is_finite()) else {
+            return Some("—".into());
+        };
+        if ev == 0. {
+            return Some("0 eV".into());
+        }
+        let places = if self.is_local_preview() { 3 } else { 6 };
+        let value = if (0.001..1e9).contains(&ev.abs()) {
+            format!("{ev:.places$}")
+        } else {
+            // Keep small residuals and their sign instead of rounding to zero.
+            format!("{ev:.places$e}")
+        };
+        let (number, exponent) = value.split_at(value.find('e').unwrap_or(value.len()));
+        let number = number.trim_end_matches('0').trim_end_matches('.');
+        Some(format!("{number}{exponent} eV"))
     }
 
     pub(super) fn current_frame(&self) -> Option<&TrajectoryFrame> {

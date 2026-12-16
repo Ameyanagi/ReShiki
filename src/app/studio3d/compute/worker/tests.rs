@@ -30,6 +30,31 @@ fn external_worker_rejects_isotope_md_before_launch() {
 }
 
 #[test]
+fn single_point_displays_the_worker_energy_even_when_the_delta_is_zero() {
+    let mut structure = Structure::empty();
+    structure.add_atom("He", [0.; 3], None);
+    let cfg = ComputeConfig {
+        task: ComputeTask::SinglePoint,
+        mlip_model: MlipModel::CustomStdio,
+        ..ComputeConfig::default()
+    };
+    for (ev, expected) in [
+        (-123.4567893, "-123.456789 eV"),
+        (1.25, "1.25 eV"),
+        (-1.25e-8, "-1.25e-8 eV"),
+        (0., "0 eV"),
+    ] {
+        let output = serde_json::json!({"energy_ev":ev, "forces_ev_per_angstrom":[[0.,0.,0.]]});
+        let mut result = parse_worker_output(&structure, &cfg, &output.to_string()).unwrap();
+        assert_eq!(result.frames[0].delta_e_ev, Some(0.));
+        assert_eq!(result.frames[0].energy_ev, Some(ev));
+        assert_eq!(result.single_point_energy().as_deref(), Some(expected));
+        result.frames[0].energy_ev = None;
+        assert_eq!(result.single_point_energy().as_deref(), Some("—"));
+    }
+}
+
+#[test]
 fn mlip_worker_protocol_validates_frames_and_excludes_frozen_forces() {
     let mut s = Structure::preset(Preset::Pt111Slab);
     s.atoms.truncate(2);

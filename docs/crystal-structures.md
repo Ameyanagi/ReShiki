@@ -417,8 +417,14 @@ fourfold, fivefold and sixfold molecular axes, **Symmetrize** averages the match
 sites around the axis. It leaves frozen atoms in place, so the resulting
 geometry may retain less symmetry than the initial estimate.
 
+For a **Single** calculation, the toolbar and **Calculation Results** show
+the engine's energy in eV. **Local Preview** reports a strain energy from its
+simple force model. Compare energies only within the same calculation method
+and settings. A dash means the engine supplied no energy.
+
 Trajectory energies and forces must be finite when supplied. Studio shows
-ΔE only when both the first frame and the selected frame include an energy.
+ΔE for a trajectory only when both the first frame and the selected frame
+include an energy.
 Gaps in the plot indicate missing measurements. For molecules, RMSD compares
 the selected frame with the first after fitting rotation and translation.
 For crystals, **RMS shift (PBC)** measures each atom’s shortest displacement
