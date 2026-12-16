@@ -68,6 +68,10 @@ pub struct StyleControls<'a> {
     /// The line patterns the pane's shapes may pick; `None` shows no
     /// pattern picker.
     pub patterns: Option<&'static [LinePattern]>,
+    /// The pattern the picker shows: the graphic pane pairs it with the
+    /// shape that chose the available patterns (the first selected
+    /// non-MO/non-energy shape), the text pane with its background's style.
+    pub pattern: LinePattern,
     /// The fill row's label; a graphic panel calls a panel's fill custom
     /// and drops its swatches.
     pub fill_label: &'static str,
@@ -109,7 +113,7 @@ impl<'a> StyleControls<'a> {
         .align_y(Alignment::Center);
         if let Some(patterns) = self.patterns {
             line = line.push(
-                crate::appearance::pick_list(patterns, Some(self.style.pattern), move |p| {
+                crate::appearance::pick_list(patterns, Some(self.pattern), move |p| {
                     to_message(Control::Style(GraphicChange::Pattern(p)))
                 })
                 .text_size(12)

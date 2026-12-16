@@ -152,6 +152,7 @@ impl App {
             // A textbox starts borderless: 0 removes its line.
             width_placeholder: "0",
             patterns: Some(reshiki::graphics::LinePattern::ALL.as_slice()),
+            pattern: background.style.pattern,
             fill_label: "Fill color",
             fill_swatches: true,
             shadow: true,

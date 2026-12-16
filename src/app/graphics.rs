@@ -3,7 +3,7 @@ use super::*;
 use crate::canvas::layered::canvas;
 use iced::widget::{checkbox, column, container, row, text, text_input, tooltip};
 use iced::{Alignment, Length, Theme};
-use reshiki::graphics::GraphicKind;
+use reshiki::graphics::{GraphicKind, LinePattern};
 use reshiki::palette::{Color as Paint, Palette, Row};
 mod heads;
 pub(super) mod path;
@@ -242,6 +242,38 @@ pub(super) fn parse_color(s: &str) -> Option<[u8; 3]> {
         u8::from_str_radix(s.get(4..6)?, 16).ok()?,
     ])
 }
+/// The graphic panel's pattern picker, paired: the line patterns the
+/// selection may pick and the pattern the picker shows. The first selected
+/// non-MO/non-energy shape chooses the list and answers with its own
+/// pattern; a placed MO diagram or energy profile draws no line of its own,
+/// so a mixed selection led by one still shows the editable shape's
+/// pattern. An empty selection falls back to the panel's default kind and
+/// the synced style's pattern.
+pub(super) fn pattern_picker(
+    selected: &[&reshiki::graphics::Graphic],
+    default_kind: GraphicKind,
+    default_pattern: LinePattern,
+) -> (Option<&'static [LinePattern]>, LinePattern) {
+    let source = selected
+        .iter()
+        .find(|g| !matches!(g.kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile));
+    let kind = source
+        .map(|g| g.kind)
+        .or_else(|| selected.is_empty().then_some(default_kind));
+    let patterns = kind.map(|kind| {
+        // Symbols and orbitals draw no waves.
+        if matches!(
+            kind,
+            GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
+        ) {
+            LinePattern::PLAIN.as_slice()
+        } else {
+            LinePattern::ALL.as_slice()
+        }
+    });
+    let pattern = source.map(|g| g.style.pattern).unwrap_or(default_pattern);
+    (patterns, pattern)
+}
 impl App {
     pub(super) fn selected_styled_graphics(
         &self,
@@ -351,7 +383,7 @@ impl App {
         .into()
     }
     pub(super) fn graphic_panel(&self) -> Element<'_, Message> {
-        use reshiki::graphics::{BracketSides, GraphicKind, LinePattern};
+        use reshiki::graphics::{BracketSides, GraphicKind};
         let selected: Vec<_> = self.selected_styled_graphics().collect();
         // A cycle's style colors its arrows.
         let cycle = selected.iter().any(|g| g.cycle.is_some());
@@ -367,22 +399,7 @@ impl App {
         let hues = reshiki::palette::Hues::of(&self.tab.doc);
         let style = &self.tab.graphic_style;
         // A placed MO diagram or energy profile draws no line of its own.
-        let picker = selected
-            .iter()
-            .find(|g| !matches!(g.kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile))
-            .map(|g| g.kind)
-            .or_else(|| selected.is_empty().then_some(kind));
-        let patterns = picker.map(|kind| {
-            // Symbols and orbitals draw no waves.
-            if matches!(
-                kind,
-                GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
-            ) {
-                LinePattern::PLAIN.as_slice()
-            } else {
-                LinePattern::ALL.as_slice()
-            }
-        });
+        let (patterns, pattern) = pattern_picker(&selected, kind, style.pattern);
         // A panel's fill swatches and shadow are in its Panel card.
         let panels = selected.iter().any(|g| g.panel.is_some());
         let controls = style_controls::StyleControls {
@@ -408,6 +425,7 @@ impl App {
             width_name: "Graphic line width (pt)",
             width_placeholder: "0.6",
             patterns,
+            pattern,
             fill_label: if panels {
                 "Custom fill color"
             } else {
