@@ -1,6 +1,8 @@
 //! Build inspector for fragments, selections, internal coordinates and atom editing.
+mod geometries;
 mod templates;
 
+use super::super::polymer::{MonomerKind, PolymerArchitecture, PolymerTacticity};
 use super::super::structure::{CoordMoveMode, ElementGeometry, FragmentCategory, SmartSelectKind};
 use super::super::viewport::Tool;
 use super::super::{Action, BuildPalette, Studio};
@@ -9,7 +11,7 @@ use super::run_scan_button;
 use super::{
     blue_pill_surface, destructive_button, full_button, labeled_input, neutral_pill_surface,
     notice_surface, section_card, section_card_lazy, segmented_pair, segmented_pair_fill, semibold,
-    stepper_capsule, studio_hint, toggle_button,
+    stepper_capsule, studio_hint, tab_row, toggle_button,
 };
 use crate::app::workspace::{control, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
@@ -136,19 +138,21 @@ pub(super) fn build_page<'a>(
     match studio.build_palette {
         BuildPalette::Element => {
             let geom_options = ElementGeometry::options_for(&studio.active_element);
-            let geom_track = container(
-                row(geom_options.iter().copied().map(|g| {
-                    let active = studio.active_geometry == g;
-                    let btn = full_button(g.short_label(), 11.0, [4, 4])
-                        .style(segment(active))
-                        .on_press(Action::SetElementGeometry(g));
-                    studio_hint(btn, g.full_label(), tooltip::Position::Top)
-                }))
-                .spacing(2),
-            )
-            .width(Length::Fill)
-            .padding(2)
-            .style(segment_track);
+            const QUICK_METALS: [&str; 10] =
+                ["Fe", "Co", "Ni", "Cu", "Ru", "Rh", "Pd", "Ir", "Pt", "Au"];
+            let mut metal_rows = column![].spacing(3);
+            for chunk in QUICK_METALS.chunks(5) {
+                let mut r = row![].spacing(3);
+                for &sym in chunk {
+                    let active = studio.active_element == sym;
+                    r = r.push(
+                        full_button(sym, 11.0, [3, 4])
+                            .style(control(active))
+                            .on_press(Action::SetActiveElement(sym.to_owned())),
+                    );
+                }
+                metal_rows = metal_rows.push(r);
+            }
             let free_preview = studio
                 .active_geometry
                 .fragment_preview(&studio.active_element, false);
@@ -172,7 +176,28 @@ pub(super) fn build_page<'a>(
                     ]
                     .align_y(Alignment::Center),
                 )
-                .push(geom_track)
+                .push(
+                    text(studio.active_geometry.full_label())
+                        .size(10.5)
+                        .style(muted_text),
+                )
+                .push(geometries::picker(
+                    &studio.active_element,
+                    studio.active_geometry,
+                    geom_options,
+                ))
+                .push(
+                    row![
+                        text("Metals & coordination").size(10.5).style(muted_text),
+                        Space::new().width(Length::Fill),
+                        button(text("Periodic table…").size(10.5))
+                            .padding([2, 6])
+                            .style(control(studio.periodic_picker_open))
+                            .on_press(Action::TogglePeriodicPicker),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .push(metal_rows)
                 .push(
                     text("Click H to substitute, click atom to attach (Alt+click replaces), or click empty space.")
                         .size(10.5)
@@ -203,6 +228,7 @@ pub(super) fn build_page<'a>(
             build_card = build_card.push(cat_track).push(templates::picker(
                 studio.fragment_category,
                 studio.active_fragment,
+                studio.fragment_attach_site,
             ));
             if let &[idx] = studio.selection.as_slice()
                 && let Some(atom) = studio.structure.atoms.get(idx)
@@ -212,10 +238,11 @@ pub(super) fn build_page<'a>(
                 let action_label = if let Some(reason) = error {
                     reason.to_string()
                 } else {
-                    studio.active_fragment.target_label(
+                    studio.active_fragment.target_label_at(
                         idx,
                         &atom.element,
                         atom.element == "H" || analysis.replaces_methyl,
+                        studio.fragment_attach_site,
                     )
                 };
                 build_card = build_card.push(
@@ -234,10 +261,17 @@ pub(super) fn build_page<'a>(
                     ),
                 );
             }
+            if let Some(site_card) =
+                templates::attach_site_picker(studio.active_fragment, studio.fragment_attach_site)
+            {
+                build_card = build_card.push(site_card);
+            }
             build_card = build_card.push(
                 text(format!(
                     "{} Alt-click to place freely. Alt + scroll adjusts depth.",
-                    studio.active_fragment.placement_hint()
+                    studio
+                        .active_fragment
+                        .placement_hint_at(studio.fragment_attach_site)
                 ))
                 .size(10.5)
                 .style(muted_text),
@@ -956,12 +990,98 @@ pub(super) fn build_page<'a>(
         column![row1, row2].spacing(5).into(),
     ));
 
+    col = col.push(section_card(
+        studio,
+        "Polymer Builder",
+        polymer_builder_card(studio),
+    ));
     if has_atoms {
         col = col.push(section_card_lazy(studio, "Atoms Table", || {
             atom_table(studio)
         }));
     }
     col.into()
+}
+
+fn polymer_builder_card(studio: &Studio) -> Element<'_, Action> {
+    let arch_track = tab_row(
+        PolymerArchitecture::ALL.map(|a| {
+            (
+                a.label(),
+                studio.polymer_arch == a,
+                Action::SetPolymerArch(a),
+            )
+        }),
+        11.0,
+        [4, 4],
+    )
+    .padding(2);
+
+    let tac_track = tab_row(
+        PolymerTacticity::ALL.map(|t| {
+            (
+                t.label(),
+                studio.polymer_tacticity == t,
+                Action::SetPolymerTacticity(t),
+            )
+        }),
+        11.0,
+        [4, 4],
+    )
+    .padding(2);
+
+    let mut card = column![
+        text("Architecture").size(10.5).style(muted_text),
+        arch_track,
+        row![
+            column![
+                text("Monomer A").size(10.5).style(muted_text),
+                crate::appearance::pick_list(
+                    MonomerKind::ALL.as_slice(),
+                    Some(studio.polymer_monomer_a),
+                    Action::SetPolymerMonomerA,
+                )
+                .width(Length::Fill)
+                .text_size(11.5),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            container(labeled_input(
+                "Units (n)",
+                &studio.polymer_degree_input,
+                Action::SetPolymerDegree
+            ))
+            .width(68),
+        ]
+        .spacing(6)
+        .align_y(Alignment::End),
+    ]
+    .spacing(6);
+
+    if studio.polymer_arch != PolymerArchitecture::Homo {
+        card = card.push(
+            column![
+                text("Monomer B").size(10.5).style(muted_text),
+                crate::appearance::pick_list(
+                    MonomerKind::ALL.as_slice(),
+                    Some(studio.polymer_monomer_b),
+                    Action::SetPolymerMonomerB,
+                )
+                .width(Length::Fill)
+                .text_size(11.5),
+            ]
+            .spacing(2),
+        );
+    }
+
+    card =
+        card.push(column![text("Tacticity").size(10.5).style(muted_text), tac_track,].spacing(2));
+    card = card.push(
+        full_button("Build polymer chain", 12.0, [6, 10])
+            .style(primary)
+            .on_press(Action::BuildPolymerChain),
+    );
+    card.into()
 }
 
 fn atom_table(studio: &Studio) -> Element<'_, Action> {

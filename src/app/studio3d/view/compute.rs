@@ -3,6 +3,7 @@ use super::super::compute::{
     BackendFamily, ComputeResult, ComputeTask, ConvergenceChart, Device, ForceFieldKind, MlipModel,
     Pressure, XtbMethod, has_frozen_internal, mlip_protocol_preview,
 };
+use super::super::ensemble::{ConformerEnsemble, NebPathSummary};
 use super::super::{Action, Studio};
 #[cfg(not(target_arch = "wasm32"))]
 use super::run_scan_button;
@@ -136,6 +137,18 @@ pub(super) fn compute_page<'a>(
         )
         .padding(2)
         .style(segment_track),
+        segmented_pair_fill(
+            (
+                "Conformers",
+                cfg.task == ComputeTask::Conformers,
+                Action::SetComputeTask(ComputeTask::Conformers),
+            ),
+            (
+                "NEB / TS",
+                cfg.task == ComputeTask::Neb,
+                Action::SetComputeTask(ComputeTask::Neb),
+            ),
+        ),
     ]
     .spacing(3);
 
@@ -194,6 +207,106 @@ pub(super) fn compute_page<'a>(
                 .spacing(6)
             };
             engine_card = engine_card.push(params_row);
+        }
+        ComputeTask::Conformers => {
+            engine_card = engine_card.push(
+                row![
+                    labeled_input(
+                        "Starts",
+                        &studio.conformer_starts_input,
+                        Action::SetConformerStarts
+                    ),
+                    labeled_input(
+                        "Window (kcal)",
+                        &studio.conformer_window_input,
+                        Action::SetConformerWindow
+                    ),
+                    labeled_input("T (K)", &cfg.temp_k_input, Action::SetTempInput),
+                ]
+                .spacing(6),
+            );
+        }
+        ComputeTask::Neb => {
+            let r_label = match &studio.neb_reactant {
+                Some(r) => format!("Reactant: {} atoms", r.atoms.len()),
+                None => "Reactant: not set".into(),
+            };
+            let p_label = match &studio.neb_product {
+                Some(p) => format!("Product: {} atoms", p.atoms.len()),
+                None => "Product: not set".into(),
+            };
+            let ready = studio.has_neb_endpoints();
+            let neb_box = container(
+                column![
+                    row![
+                        text(r_label)
+                            .size(10.5)
+                            .style(muted_text)
+                            .width(Length::Fill),
+                        button(text("Set R").size(10.5))
+                            .padding([3, 8])
+                            .style(secondary)
+                            .on_press_maybe(
+                                (studio.structure.atoms.len() >= 2)
+                                    .then_some(Action::SetNebReactant)
+                            ),
+                        button(text("From 2D TS").size(10.5))
+                            .padding([3, 8])
+                            .style(secondary)
+                            .on_press(Action::Import2dTsResult),
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(6),
+                    row![
+                        text(p_label)
+                            .size(10.5)
+                            .style(muted_text)
+                            .width(Length::Fill),
+                        button(text("Set P").size(10.5))
+                            .padding([3, 8])
+                            .style(secondary)
+                            .on_press_maybe(
+                                (studio.structure.atoms.len() >= 2)
+                                    .then_some(Action::SetNebProduct)
+                            ),
+                        button(text("Load P…").size(10.5))
+                            .padding([3, 8])
+                            .style(secondary)
+                            .on_press(Action::ImportNebProduct),
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(5),
+                    row![
+                        container(labeled_input(
+                            "Images",
+                            &studio.neb_images_input,
+                            Action::SetNebImages
+                        ))
+                        .width(68),
+                        full_button("IDPP preview", 11.0, [5, 8])
+                            .style(secondary)
+                            .on_press_maybe(ready.then_some(Action::PreviewNebIdpp)),
+                        button(text("Swap").size(10.5))
+                            .padding([5, 7])
+                            .style(secondary)
+                            .on_press_maybe(ready.then_some(Action::SwapNebEndpoints)),
+                        button(text("Clear").size(10.5))
+                            .padding([5, 7])
+                            .style(secondary)
+                            .on_press_maybe(
+                                (studio.neb_reactant.is_some() || studio.neb_product.is_some())
+                                    .then_some(Action::ClearNebEndpoints)
+                            ),
+                    ]
+                    .align_y(Alignment::End)
+                    .spacing(5),
+                ]
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding([7, 9])
+            .style(notice_surface);
+            engine_card = engine_card.push(neb_box);
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -449,6 +562,29 @@ pub(super) fn compute_page<'a>(
                         res.executed_backend.clone(),
                     )
                 }
+                ComputeTask::Conformers => {
+                    let count = res.frames.len();
+                    (
+                        format!("Conformer ensemble · {count} unique"),
+                        res.executed_backend.clone(),
+                    )
+                }
+                ComputeTask::Neb => {
+                    let count = res.frames.len();
+                    let label = if let Some(n) = &studio.neb_summary {
+                        if n.is_idpp_only {
+                            format!("IDPP path preview · {count} images")
+                        } else {
+                            format!(
+                                "CI-NEB · ΔE‡ {:.1} kcal/mol (TS #{})",
+                                n.forward_barrier_kcal, n.ts_image
+                            )
+                        }
+                    } else {
+                        format!("NEB reaction path · {count} images")
+                    };
+                    (label, res.executed_backend.clone())
+                }
                 ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
                     let fmax_part = match final_criterion {
                         Some(fm) => {
@@ -613,7 +749,15 @@ pub(super) fn compute_page<'a>(
             ]);
         }
 
-        if (res.task != ComputeTask::Frequencies || max_frame > 0)
+        if let Some(neb) = &studio.neb_summary {
+            res_col = res_col.push(neb_results_block(
+                neb,
+                res.active_frame,
+                studio.has_neb_endpoints(),
+            ));
+        } else if let Some(ens) = &studio.conformer_ensemble {
+            res_col = res_col.push(conformer_ensemble_block(ens, res.active_frame));
+        } else if (res.task != ComputeTask::Frequencies || max_frame > 0)
             && res.frames.iter().any(|f| {
                 f.delta_e_ev.is_some()
                     || res.frame_criterion(f).is_some()
@@ -871,4 +1015,305 @@ fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<
         }
     }
     content.into()
+}
+
+fn conformer_ensemble_block<'a>(
+    ens: &'a ConformerEnsemble,
+    active_frame: usize,
+) -> Element<'a, Action> {
+    let header = row![
+        text("#").width(26).size(10.0).style(muted_text),
+        text("ΔE (kcal/mol)")
+            .width(Length::Fill)
+            .size(10.0)
+            .style(muted_text),
+        text("Pop (%)").width(52).size(10.0).style(muted_text),
+        text("RMSD").width(46).size(10.0).style(muted_text),
+    ]
+    .padding([0, 7]);
+
+    let mut rows = column![].spacing(2);
+    for entry in &ens.entries {
+        let active = entry.frame_index == active_frame;
+        let line = row![
+            text(format!("#{}", entry.rank))
+                .width(26)
+                .size(11.0)
+                .font(semibold()),
+            text(format!("{:+.2}", entry.rel_kcal))
+                .width(Length::Fill)
+                .size(11.0)
+                .font(Font::MONOSPACE),
+            text(format!("{:>4.1}%", entry.boltzmann_pct))
+                .width(52)
+                .size(11.0)
+                .font(Font::MONOSPACE),
+            text(format!("{:.2} Å", entry.rmsd_to_best_ang))
+                .width(46)
+                .size(10.5)
+                .style(muted_text),
+        ]
+        .align_y(Alignment::Center);
+        rows = rows.push(
+            button(line)
+                .padding([4, 7])
+                .width(Length::Fill)
+                .style(control(active))
+                .on_press(Action::ScrubTrajectory(entry.frame_index)),
+        );
+    }
+
+    column![
+        text(format!(
+            "{} rotatable bonds · {} starts · T = {:.1} K",
+            ens.rotatable_bonds, ens.generated_starts, ens.temperature_k
+        ))
+        .size(10.5)
+        .style(muted_text),
+        header,
+        scrollable(rows)
+            .height((ens.entries.len() as f32 * 27.0).clamp(56.0, 154.0))
+            .style(slim_scrollbar),
+        row![
+            full_button("Compare vs #1", 11.0, [5, 8])
+                .style(secondary)
+                .on_press(Action::CompareConformerToBest),
+            full_button("Export multi-XYZ…", 11.0, [5, 8])
+                .style(secondary)
+                .on_press(Action::ExportConformersXyz),
+        ]
+        .spacing(6),
+    ]
+    .spacing(6)
+    .into()
+}
+
+fn neb_results_block(
+    neb: &NebPathSummary,
+    active_frame: usize,
+    has_endpoints: bool,
+) -> Element<'_, Action> {
+    let mut col = column![].spacing(6);
+    if !neb.is_idpp_only {
+        col = col.push(
+            canvas(NebBarrierChart {
+                summary: neb.clone(),
+                active_frame,
+            })
+            .width(Length::Fill)
+            .height(126),
+        );
+        col = col.push(
+            container(
+                row![
+                    column![
+                        text("ΔE‡ fwd").size(10.0).style(muted_text),
+                        text(format!("{:.2} kcal", neb.forward_barrier_kcal))
+                            .size(11.5)
+                            .font(semibold()),
+                    ]
+                    .width(Length::Fill),
+                    column![
+                        text("ΔE‡ rev").size(10.0).style(muted_text),
+                        text(format!("{:.2} kcal", neb.reverse_barrier_kcal))
+                            .size(11.5)
+                            .font(semibold()),
+                    ]
+                    .width(Length::Fill),
+                    column![
+                        text("ΔE rxn").size(10.0).style(muted_text),
+                        text(format!("{:+.2} kcal", neb.reaction_energy_kcal))
+                            .size(11.5)
+                            .font(semibold()),
+                    ]
+                    .width(Length::Fill),
+                ]
+                .spacing(6),
+            )
+            .width(Length::Fill)
+            .padding([6, 8])
+            .style(notice_surface),
+        );
+    }
+    col = col.push(
+        row![
+            full_button(
+                if neb.is_idpp_only {
+                    "Midpoint"
+                } else {
+                    "Jump to TS"
+                },
+                11.0,
+                [5, 8]
+            )
+            .style(secondary)
+            .on_press(Action::JumpToNebTs),
+            full_button("QST2 / NEB Input", 11.0, [5, 8])
+                .style(secondary)
+                .on_press_maybe(has_endpoints.then_some(Action::OpenNebInInput)),
+        ]
+        .spacing(6),
+    );
+    col.into()
+}
+
+struct NebBarrierChart {
+    summary: NebPathSummary,
+    active_frame: usize,
+}
+
+impl<Message> iced::widget::canvas::Program<Message> for NebBarrierChart {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        theme: &iced::Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path, Stroke, Text};
+        use iced::{Color, Point};
+
+        let mut frame = Frame::new(renderer, bounds.size());
+        let dark = crate::appearance::is_dark(theme);
+        let palette = theme.palette();
+        let bg = if dark {
+            Color::from_rgb8(17, 20, 25)
+        } else {
+            Color::from_rgb8(245, 247, 250)
+        };
+        let grid = if dark {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+        } else {
+            Color::from_rgba(0.10, 0.14, 0.20, 0.09)
+        };
+        let teal = palette.primary;
+        let amber = palette.warning;
+        let muted = crate::appearance::muted(theme);
+
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
+        let pad_l = 44.0_f32;
+        let pad_r = 12.0_f32;
+        let pad_t = 22.0_f32;
+        let pad_b = 18.0_f32;
+        let pw = (bounds.width - pad_l - pad_r).max(20.0);
+        let ph = (bounds.height - pad_t - pad_b).max(20.0);
+
+        frame.fill_text(Text {
+            content: "● NEB Barrier (kcal/mol)".into(),
+            position: Point::new(8.0, 4.0),
+            color: teal,
+            size: iced::Pixels(10.0),
+            ..Text::default()
+        });
+        frame.fill_text(Text {
+            content: format!("• TS #{}", self.summary.ts_image),
+            position: Point::new(bounds.width - 8.0, 4.0),
+            color: amber,
+            size: iced::Pixels(10.0),
+            align_x: iced::widget::text::Alignment::Right,
+            ..Text::default()
+        });
+
+        for g in 0..=2 {
+            let y = pad_t + ph * (g as f32 / 2.0);
+            frame.stroke(
+                &Path::line(Point::new(pad_l, y), Point::new(pad_l + pw, y)),
+                Stroke::default().with_width(1.0).with_color(grid),
+            );
+        }
+
+        let ys = &self.summary.energies_kcal;
+        let xs = &self.summary.arc_lengths_a;
+        if ys.is_empty() {
+            return vec![frame.into_geometry()];
+        }
+        let x_max = xs.last().copied().unwrap_or(1.0).max(1e-4);
+        let lo = ys.iter().copied().fold(0.0_f64, f64::min);
+        let hi = ys.iter().copied().fold(0.0_f64, f64::max);
+        let span = (hi - lo).max(0.5);
+        let y_top = hi + span * 0.10;
+        let y_bot = lo - span * 0.08;
+        let y_span = (y_top - y_bot).max(0.1);
+
+        frame.fill_text(Text {
+            content: format!("{y_top:+.1}"),
+            position: Point::new(pad_l - 4.0, pad_t - 4.0),
+            color: muted,
+            size: iced::Pixels(9.0),
+            align_x: iced::widget::text::Alignment::Right,
+            ..Text::default()
+        });
+        frame.fill_text(Text {
+            content: format!("{y_bot:+.1}"),
+            position: Point::new(pad_l - 4.0, pad_t + ph - 6.0),
+            color: muted,
+            size: iced::Pixels(9.0),
+            align_x: iced::widget::text::Alignment::Right,
+            ..Text::default()
+        });
+        frame.fill_text(Text {
+            content: format!("Reaction path (0..{x_max:.1} Å)"),
+            position: Point::new(pad_l + pw, bounds.height - 13.0),
+            color: muted,
+            size: iced::Pixels(9.0),
+            align_x: iced::widget::text::Alignment::Right,
+            ..Text::default()
+        });
+
+        let pt = |i: usize| -> Point {
+            let x_val = xs.get(i).copied().unwrap_or(i as f64);
+            let y_val = ys.get(i).copied().unwrap_or(0.0);
+            let tx = (x_val / x_max).clamp(0.0, 1.0) as f32;
+            let ty = ((y_val - y_bot) / y_span).clamp(0.0, 1.0) as f32;
+            Point::new(pad_l + pw * tx, pad_t + ph * (1.0 - ty))
+        };
+
+        let curve = Path::new(|b| {
+            for i in 0..ys.len() {
+                let p = pt(i);
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+        });
+        frame.stroke(&curve, Stroke::default().with_width(2.0).with_color(teal));
+
+        for i in 0..ys.len() {
+            let p = pt(i);
+            if i == self.summary.ts_image {
+                let r = 4.6_f32;
+                let diamond = Path::new(|b| {
+                    b.move_to(Point::new(p.x, p.y - r));
+                    b.line_to(Point::new(p.x + r, p.y));
+                    b.line_to(Point::new(p.x, p.y + r));
+                    b.line_to(Point::new(p.x - r, p.y));
+                    b.close();
+                });
+                frame.fill(&diamond, amber);
+            } else {
+                frame.fill(&Path::circle(p, 2.6), teal);
+            }
+        }
+
+        if self.active_frame < ys.len() {
+            let p = pt(self.active_frame);
+            frame.stroke(
+                &Path::line(Point::new(p.x, pad_t), Point::new(p.x, pad_t + ph)),
+                Stroke::default()
+                    .with_width(1.1)
+                    .with_color(Color { a: 0.45, ..amber }),
+            );
+            frame.stroke(
+                &Path::circle(p, 5.5),
+                Stroke::default().with_width(1.5).with_color(amber),
+            );
+        }
+
+        vec![frame.into_geometry()]
+    }
 }

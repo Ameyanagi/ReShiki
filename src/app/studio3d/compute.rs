@@ -7,7 +7,8 @@ mod worker;
 pub(super) use chart::ConvergenceChart;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use constrained::{
-    run_constrained_opt_cancellable, run_relax_after_edit, run_relaxed_scan_cancellable,
+    run_conformer_search_cancellable, run_constrained_opt_cancellable, run_neb_cancellable,
+    run_relax_after_edit, run_relaxed_scan_cancellable,
 };
 #[cfg(test)]
 pub(super) use local::run_local_calculation;
@@ -195,6 +196,8 @@ pub enum ComputeTask {
     CellOpt,
     MolecularDynamics,
     Frequencies,
+    Conformers,
+    Neb,
 }
 
 impl ComputeTask {
@@ -205,6 +208,8 @@ impl ComputeTask {
             Self::CellOpt => "Cell + ions",
             Self::MolecularDynamics => "MD (NVT)",
             Self::Frequencies => "Freq / IR",
+            Self::Conformers => "Conformers",
+            Self::Neb => "NEB / TS",
         }
     }
 
@@ -215,6 +220,8 @@ impl ComputeTask {
             Self::CellOpt => "cell_opt",
             Self::MolecularDynamics => "md_nvt",
             Self::Frequencies => "frequencies",
+            Self::Conformers => "conformers",
+            Self::Neb => "neb",
         }
     }
 }
@@ -576,6 +583,9 @@ impl ComputeConfig {
         }
         if self.task == ComputeTask::CellOpt && !is_periodic {
             return Some("Cell + ion relaxation requires an active periodic unit cell.");
+        }
+        if self.task == ComputeTask::Conformers && is_periodic {
+            return Some("Conformer search is for isolated molecules — switch off Periodic mode.");
         }
         if is_periodic && self.family == BackendFamily::ForceField {
             return Some(

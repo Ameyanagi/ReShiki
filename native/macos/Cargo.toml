@@ -38,9 +38,12 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
   "NSAccessibility",
   "NSButton",
   "NSControl",
+  "NSEvent",
   "NSRunningApplication",
   "objc2-core-foundation",
   "NSGraphicsContext",
+  "NSMenu",
+  "NSMenuItem",
   "NSPanel",
   "NSPasteboard",
   "NSPasteboardItem",
@@ -94,4 +97,9 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 [[test]]
 name = "native_print"
 path = "tests/native_print.rs"
+harness = false
+
+[[test]]
+name = "native_menu"
+path = "tests/native_menu.rs"
 harness = false

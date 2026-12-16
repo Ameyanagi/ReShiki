@@ -3,8 +3,7 @@
 use super::Action;
 use super::{
     App, Camera3d, ComputeResult, ComputeTask, InspectorPage, Message, Structure, Studio,
-    StudioDocument, TabId, compute::TrajectoryFrame, input::generate_files, is_studio3d_path,
-    plural,
+    StudioDocument, TabId, compute::TrajectoryFrame, is_studio3d_path, plural,
 };
 use iced::Task;
 use std::path::{Path, PathBuf};
@@ -246,8 +245,11 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn pick_studio3d_import(&self) -> Task<Message> {
+    pub(super) fn pick_studio3d_import(&mut self) -> Task<Message> {
         let tab_id = self.tab.id;
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.pending_imports = studio.pending_imports.saturating_add(1);
+        }
         Task::perform(
             async move {
                 let mut files = crate::app::files::pick(
@@ -297,6 +299,7 @@ impl App {
             let Some(studio) = &mut app.tab.studio3d else {
                 return;
             };
+            studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let ImportedCoordinates { structure, frames } = match result {
                 Ok(Some(StudioImport::Cif(file))) => {
                     let _ = app.choose_cif(file, None);
@@ -383,7 +386,7 @@ impl App {
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
-        match generate_files(&studio.structure, &studio.input, &studio.compute) {
+        match studio.generated_input_files() {
             Ok(files) => {
                 let idx = studio.input.active_file.min(files.len().saturating_sub(1));
                 if let Some(file) = files.get(idx) {
@@ -404,7 +407,7 @@ impl App {
             return Task::none();
         };
         let tab_id = self.tab.id;
-        let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
+        let Ok(files) = studio.generated_input_files() else {
             return Task::none();
         };
         let idx = studio.input.active_file.min(files.len().saturating_sub(1));
@@ -445,7 +448,7 @@ impl App {
             return Task::none();
         };
         let tab_id = self.tab.id;
-        let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
+        let Ok(files) = studio.generated_input_files() else {
             return Task::none();
         };
         Task::perform(
@@ -598,5 +601,597 @@ impl App {
         });
         let res = crate::app::files::write(&path, json.as_bytes()).map(|()| Some(path));
         self.finish_studio3d_save(tab_id, saved_state_id, res)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pick_reference_overlay_import(&mut self) -> Task<Message> {
+        let tab_id = self.tab.id;
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.pending_imports = studio.pending_imports.saturating_add(1);
+        }
+        Task::perform(
+            async move {
+                let mut files = crate::app::files::pick(
+                    "Open Reference Structure for Overlay",
+                    Some((
+                        "3D Structures",
+                        &[
+                            "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
+                            "pdb", "ent",
+                        ],
+                    )),
+                    false,
+                    import_limit,
+                )
+                .await?;
+                let Some(file) = files.pop() else {
+                    return Ok(None);
+                };
+                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(Some)
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ImportedReferenceOverlay(
+                        tab_id, res,
+                    ))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn pick_reference_overlay_import(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Reference file import is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    pub(super) fn handle_reference_overlay_import(
+        &mut self,
+        tab_id: TabId,
+        result: Result<Option<StudioImport>, String>,
+    ) {
+        self.in_tab(tab_id, |app| {
+            let Some(studio) = &mut app.tab.studio3d else {
+                return;
+            };
+            studio.pending_imports = studio.pending_imports.saturating_sub(1);
+            let imported = match result {
+                Ok(Some(StudioImport::Native(path, text))) => {
+                    let label = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("reference.rsk3d")
+                        .to_owned();
+                    serde_json::from_str::<StudioDocument>(&text)
+                        .map(|doc| (label, doc.structure))
+                        .map_err(|e| format!("Invalid .rsk3d document: {e}"))
+                }
+                Ok(Some(StudioImport::Coordinates(coords))) => {
+                    Ok((coords.structure.name.clone(), coords.structure))
+                }
+                Ok(Some(StudioImport::Cif(_))) => {
+                    Err("Load a Cartesian structure (.xyz, .pdb, .vasp, .rsk3d) for overlay comparison.".into())
+                }
+                Ok(None) => return,
+                Err(err) => Err(err),
+            };
+            match imported {
+                Ok((label, structure)) => {
+                    studio.set_reference_overlay(Some(super::analyze::ReferenceOverlay {
+                        label: label.clone(),
+                        structure,
+                    }));
+                    studio.show_reference_overlay = true;
+                    studio.status = format!("Loaded reference overlay: {label}");
+                }
+                Err(err) => {
+                    studio.status = format!("Reference overlay load failed: {err}");
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn export_studio3d_animation_gif(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let stem = sanitize_stem(&studio.structure.name);
+        let spec = match super::analyze::AnimationExportSpec::from_studio(
+            &studio.structure,
+            studio.compute_result.as_ref(),
+            studio.active_mode_for_export(),
+            studio.camera,
+            studio.render_style,
+            studio.look,
+            studio.show_bond_orders,
+            studio.show_hydrogens,
+            studio.show_cell,
+            studio.repeat,
+            studio.copy_opacity,
+            self.tab.doc.canvas_theme,
+            self.tab.doc.color_theme,
+        ) {
+            Ok(spec) => spec,
+            Err(err) => {
+                if let Some(st) = &mut self.tab.studio3d {
+                    st.status = err;
+                }
+                return Task::none();
+            }
+        };
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Export Studio Animation (GIF)")
+                    .set_file_name(format!("{stem}.gif"))
+                    .add_filter("Animated GIF", &["gif"])
+                    .save_file()
+                    .await;
+                let Some(file) = handle else {
+                    return Ok(None);
+                };
+                let path = file.path().to_path_buf();
+                let frames = spec.frame_coords.len();
+                let bytes = reshiki::task::spawn_blocking(move || {
+                    super::analyze::encode_animation_gif(&spec)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                reshiki::storage::write_saved(&path, &bytes)?;
+                Ok(Some(format!(
+                    "Exported {frames}-frame GIF to {}",
+                    path.display()
+                )))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn export_studio3d_animation_gif(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "GIF export is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn export_studio3d_animation_pngs(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let stem = sanitize_stem(&studio.structure.name);
+        let spec = match super::analyze::AnimationExportSpec::from_studio(
+            &studio.structure,
+            studio.compute_result.as_ref(),
+            studio.active_mode_for_export(),
+            studio.camera,
+            studio.render_style,
+            studio.look,
+            studio.show_bond_orders,
+            studio.show_hydrogens,
+            studio.show_cell,
+            studio.repeat,
+            studio.copy_opacity,
+            self.tab.doc.canvas_theme,
+            self.tab.doc.color_theme,
+        ) {
+            Ok(spec) => spec,
+            Err(err) => {
+                if let Some(st) = &mut self.tab.studio3d {
+                    st.status = err;
+                }
+                return Task::none();
+            }
+        };
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Choose Folder for PNG Frame Sequence")
+                    .pick_folder()
+                    .await;
+                let Some(dir) = handle else {
+                    return Ok(None);
+                };
+                let folder = dir.path().to_path_buf();
+                let folder_clone = folder.clone();
+                let (count, out_dir) = reshiki::task::spawn_blocking(move || {
+                    super::analyze::write_animation_png_sequence(&spec, &folder_clone, &stem)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                Ok(Some(format!(
+                    "Exported {count} PNG frames to {}",
+                    out_dir.display()
+                )))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn export_studio3d_animation_pngs(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "PNG sequence export is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pick_neb_product_import(&mut self) -> Task<Message> {
+        let tab_id = self.tab.id;
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.pending_imports = studio.pending_imports.saturating_add(1);
+        }
+        Task::perform(
+            async move {
+                let mut files = crate::app::files::pick(
+                    "Open Product Structure for NEB / TS Path",
+                    Some((
+                        "3D Structures",
+                        &[
+                            "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
+                            "pdb", "ent",
+                        ],
+                    )),
+                    false,
+                    import_limit,
+                )
+                .await?;
+                let Some(file) = files.pop() else {
+                    return Ok(None);
+                };
+                reshiki::task::spawn_blocking(move || prepare_import(file.path, file.contents))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(Some)
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ImportedNebProduct(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn pick_neb_product_import(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Product file import is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    pub(super) fn handle_neb_product_import(
+        &mut self,
+        tab_id: TabId,
+        result: Result<Option<StudioImport>, String>,
+    ) {
+        self.in_tab(tab_id, |app| {
+            let Some(studio) = &mut app.tab.studio3d else {
+                return;
+            };
+            studio.pending_imports = studio.pending_imports.saturating_sub(1);
+            let imported = match result {
+                Ok(Some(StudioImport::Native(_path, text))) => {
+                    serde_json::from_str::<StudioDocument>(&text)
+                        .map(|doc| doc.structure)
+                        .map_err(|e| format!("Invalid .rsk3d document: {e}"))
+                }
+                Ok(Some(StudioImport::Coordinates(coords))) => Ok(coords.structure),
+                Ok(Some(StudioImport::Cif(_))) => Err(
+                    "Load a Cartesian structure (.xyz, .pdb, .vasp, .rsk3d) as NEB product.".into(),
+                ),
+                Ok(None) => return,
+                Err(err) => Err(err),
+            };
+            match imported {
+                Ok(structure) => {
+                    let n = structure.atoms.len();
+                    studio.neb_product = Some(structure);
+                    studio.invalidate_neb_path();
+                    studio.status = format!("Loaded NEB product ({n} atoms)");
+                }
+                Err(err) => {
+                    studio.status = format!("NEB product load failed: {err}");
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn export_conformers_multixyz(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let (Some(res), Some(ens)) = (
+            studio.compute_result.as_ref(),
+            studio.conformer_ensemble.as_ref(),
+        ) else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let stem = sanitize_stem(&studio.structure.name);
+        let text = super::ensemble::format_conformer_multixyz(&studio.structure, res, ens);
+        let count = ens.entries.len();
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Export Conformer Ensemble (Multi-XYZ)")
+                    .set_file_name(format!("{stem}_conformers.xyz"))
+                    .add_filter("XYZ Trajectory", &["xyz"])
+                    .save_file()
+                    .await;
+                let Some(file) = handle else {
+                    return Ok(None);
+                };
+                let path = file.path().to_path_buf();
+                reshiki::storage::write_saved(&path, text.as_bytes())?;
+                Ok(Some(format!(
+                    "Exported {count} conformers to {}",
+                    path.display()
+                )))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn export_conformers_multixyz(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Multi-XYZ export is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn export_studio3d_batch_project(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let entries = studio.batch_queue.clone();
+        let input = studio.input.clone();
+        let compute = studio.compute.clone();
+        let hpc = studio.hpc.clone();
+        if entries.is_empty() {
+            if let Some(st) = &mut self.tab.studio3d {
+                st.status = "Add at least one structure to the batch queue first.".into();
+            }
+            return Task::none();
+        }
+        Task::perform(
+            async move {
+                let handle = rfd::AsyncFileDialog::new()
+                    .set_title("Choose Folder for Batch Project")
+                    .pick_folder()
+                    .await;
+                let Some(dir) = handle else {
+                    return Ok(None);
+                };
+                let folder = dir.path().to_path_buf();
+                let folder_clone = folder.clone();
+                let count = reshiki::task::spawn_blocking(move || {
+                    super::hpc::export_batch_project(
+                        &folder_clone,
+                        &entries,
+                        &input,
+                        &compute,
+                        &hpc,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                Ok(Some(format!(
+                    "Exported {count}-job project + submit_batch.sh to {}",
+                    folder.display()
+                )))
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ExportedAnimation(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn export_studio3d_batch_project(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Batch project export is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn submit_studio3d_hpc_remote(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let hpc = studio.hpc.clone();
+        let input = studio.input.clone();
+        let compute = studio.compute.clone();
+        if matches!(
+            input.format,
+            super::input::InputFormat::Vasp | super::input::InputFormat::QuantumEspresso
+        ) {
+            if let Some(st) = &mut self.tab.studio3d {
+                st.status = "VASP/QE need POTCAR/UPF files — use Export project…".into();
+            }
+            return Task::none();
+        }
+        if studio.batch_queue.is_empty()
+            && studio.neb_input_mode
+            && !matches!(
+                input.format,
+                super::input::InputFormat::Gaussian | super::input::InputFormat::Orca
+            )
+        {
+            if let Some(st) = &mut self.tab.studio3d {
+                st.status = "TS / NEB SSH submit supports Gaussian or ORCA only.".into();
+            }
+            return Task::none();
+        }
+        let single_files = if studio.batch_queue.is_empty() {
+            match studio.generated_input_files() {
+                Ok(files) if !files.is_empty() => Some(files),
+                Ok(_) => {
+                    if let Some(st) = &mut self.tab.studio3d {
+                        st.status = "No input files to submit".into();
+                    }
+                    return Task::none();
+                }
+                Err(err) => {
+                    if let Some(st) = &mut self.tab.studio3d {
+                        st.status = format!("Input error: {err}");
+                    }
+                    return Task::none();
+                }
+            }
+        } else {
+            None
+        };
+        let entries = if single_files.is_some() {
+            Vec::new()
+        } else {
+            studio.batch_queue.clone()
+        };
+        let job_count = if single_files.is_some() {
+            1
+        } else {
+            entries.len()
+        };
+        if let Some(st) = &mut self.tab.studio3d {
+            st.status = format!(
+                "Submitting {} to {}…",
+                super::plural(job_count, "job", "jobs"),
+                hpc.ssh_host
+            );
+        }
+        Task::perform(
+            async move {
+                reshiki::task::spawn_blocking(move || {
+                    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis());
+                    let unique_name =
+                        format!("reshiki_job_{stamp}_{:04x}", std::process::id() & 0xffff);
+                    let job_dir = tmp.path().join(unique_name);
+                    if let Some(files) = single_files {
+                        std::fs::create_dir_all(&job_dir)
+                            .map_err(|e| format!("Failed to create staging dir: {e}"))?;
+                        for file in &files {
+                            std::fs::write(job_dir.join(&file.name), &file.text)
+                                .map_err(|e| format!("Failed to write {}: {e}", file.name))?;
+                        }
+                        let primary_file = files
+                            .first()
+                            .map(|f| f.name.clone())
+                            .ok_or_else(|| "No input files to submit".to_owned())?;
+                        let target = super::hpc::HpcJobTarget {
+                            dir: None,
+                            primary_file,
+                        };
+                        let script =
+                            super::hpc::generate_hpc_script(&hpc, &input, "reshiki_job", &[target]);
+                        std::fs::write(job_dir.join("submit_batch.sh"), script)
+                            .map_err(|e| format!("Failed to write submit script: {e}"))?;
+                    } else {
+                        super::hpc::export_batch_project(
+                            &job_dir, &entries, &input, &compute, &hpc,
+                        )?;
+                    }
+                    super::hpc::ssh_submit_directory(&job_dir, &hpc, "submit_batch.sh")
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::HpcCommandFinished(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn submit_studio3d_hpc_remote(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Remote SSH submission is desktop-only".into();
+        }
+        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn poll_studio3d_hpc_queue(&mut self) -> Task<Message> {
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let hpc = studio.hpc.clone();
+        Task::perform(
+            async move {
+                reshiki::task::spawn_blocking(move || super::hpc::ssh_poll_queue(&hpc))
+                    .await
+                    .map_err(|e| e.to_string())?
+            },
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::HpcCommandFinished(tab_id, res))),
+                )
+            },
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn poll_studio3d_hpc_queue(&mut self) -> Task<Message> {
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.status = "Remote HPC polling is desktop-only".into();
+        }
+        Task::none()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sanitize_stem(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let trimmed = clean.trim_matches('_');
+    if trimmed.is_empty() {
+        "studio_frame".into()
+    } else {
+        trimmed.chars().take(48).collect()
     }
 }

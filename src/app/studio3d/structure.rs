@@ -10,7 +10,7 @@ mod presets;
 mod selection;
 
 pub(super) use copied_group::{CopiedGroup, CopiedGroupPlan};
-pub(super) use fragments::FragmentPlan;
+pub(super) use fragments::{ElementPreview, FragmentAttachOption, FragmentPlan};
 use reshiki::document::{Bond, Document, Point as World};
 use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed};
 use reshiki::qcdata::Frame;
@@ -68,6 +68,37 @@ fn drawing_source(doc: &Document) -> impl Fn(u64) -> GroupSource + use<> {
     }
 }
 
+/// QM/MM or ONIOM layer tag for multi-scale Gaussian (`ONIOM`) and ORCA (`QMMM`) jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum OniomLayer {
+    #[default]
+    None,
+    High,
+    Medium,
+    Low,
+}
+
+impl OniomLayer {
+    pub(super) const ALL: [Self; 4] = [Self::None, Self::High, Self::Medium, Self::Low];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::None => "Off",
+            Self::High => "High (QM)",
+            Self::Medium => "Med",
+            Self::Low => "Low (MM)",
+        }
+    }
+
+    pub(super) fn gaussian_tag(self) -> &'static str {
+        match self {
+            Self::High => "H",
+            Self::Medium => "M",
+            Self::Low | Self::None => "L",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Atom3 {
     pub element: String,
@@ -97,6 +128,9 @@ pub(super) struct Atom3 {
     /// Optional explicit mass number (e.g. `2` for Deuterium, `13` for 13C).
     #[serde(default)]
     pub isotope: Option<u16>,
+    /// Multi-scale ONIOM / QM-MM layer assignment (`High`, `Medium`, `Low`).
+    #[serde(default)]
+    pub layer: OniomLayer,
 }
 
 fn display_symbol(symbol: &str, isotope: Option<u16>) -> String {
@@ -408,8 +442,12 @@ pub enum ElementGeometry {
     TrigonalPyramidal,
     Tetrahedral,
     SquarePlanar,
+    SeeSaw,
     TrigonalBipyramidal,
+    SquarePyramidal,
     Octahedral,
+    PentagonalBipyramidal,
+    SquareAntiprismatic,
 }
 
 impl ElementGeometry {
@@ -436,22 +474,46 @@ impl ElementGeometry {
                 Self::Bare,
             ],
             "O" => &[Self::Bent, Self::Terminal, Self::Bare],
-            "S" | "Se" => &[Self::Bent, Self::Tetrahedral, Self::Octahedral, Self::Bare],
-            "P" | "As" => &[
+            "S" | "Se" | "Te" => &[
+                Self::Bent,
+                Self::Tetrahedral,
+                Self::SeeSaw,
+                Self::Octahedral,
+                Self::Bare,
+            ],
+            "P" | "As" | "Sb" => &[
                 Self::TrigonalPyramidal,
                 Self::Tetrahedral,
                 Self::TrigonalBipyramidal,
+                Self::Octahedral,
                 Self::Bare,
             ],
             "B" | "Al" => &[Self::TrigonalPlanar, Self::Tetrahedral, Self::Bare],
-            "Si" | "Ge" => &[Self::Tetrahedral, Self::Bare],
-            "Be" | "Mg" => &[Self::Linear, Self::Tetrahedral, Self::Bare],
+            "Si" | "Ge" => &[Self::Tetrahedral, Self::Octahedral, Self::Bare],
+            "Be" | "Mg" => &[
+                Self::Linear,
+                Self::Tetrahedral,
+                Self::Octahedral,
+                Self::Bare,
+            ],
             "H" | "F" | "Cl" | "Br" | "I" => &[Self::Terminal, Self::Bare],
+            "Xe" | "Kr" => &[
+                Self::Bare,
+                Self::Linear,
+                Self::SquarePlanar,
+                Self::Octahedral,
+            ],
             _ => &[
                 Self::Bare,
-                Self::Octahedral,
-                Self::SquarePlanar,
+                Self::Linear,
+                Self::TrigonalPlanar,
                 Self::Tetrahedral,
+                Self::SquarePlanar,
+                Self::TrigonalBipyramidal,
+                Self::SquarePyramidal,
+                Self::Octahedral,
+                Self::PentagonalBipyramidal,
+                Self::SquareAntiprismatic,
             ],
         }
     }
@@ -466,8 +528,12 @@ impl ElementGeometry {
             Self::TrigonalPyramidal => "Pyr",
             Self::Tetrahedral => "Tet",
             Self::SquarePlanar => "SqPl",
+            Self::SeeSaw => "Seesaw",
             Self::TrigonalBipyramidal => "TBP",
+            Self::SquarePyramidal => "SqPyr",
             Self::Octahedral => "Oct",
+            Self::PentagonalBipyramidal => "PBP",
+            Self::SquareAntiprismatic => "SqAP",
         }
     }
 
@@ -475,14 +541,18 @@ impl ElementGeometry {
         match self {
             Self::Bare => "Bare atom (no auto-H)",
             Self::Terminal => "Terminal (1 bond / =O)",
-            Self::Linear => "Linear (sp, 180°)",
+            Self::Linear => "Linear (CN 2, 180°)",
             Self::Bent => "Bent (sp³, 104.5°)",
-            Self::TrigonalPlanar => "Trigonal planar (sp², 120°)",
+            Self::TrigonalPlanar => "Trigonal planar (CN 3, 120°)",
             Self::TrigonalPyramidal => "Trigonal pyramidal (sp³, 107°)",
-            Self::Tetrahedral => "Tetrahedral (sp³, 109.5°)",
-            Self::SquarePlanar => "Square planar (90°)",
-            Self::TrigonalBipyramidal => "Trigonal bipyramidal",
-            Self::Octahedral => "Octahedral (90°)",
+            Self::Tetrahedral => "Tetrahedral (CN 4, 109.5°)",
+            Self::SquarePlanar => "Square planar (CN 4, 90°)",
+            Self::SeeSaw => "Seesaw (CN 4, disphenoidal)",
+            Self::TrigonalBipyramidal => "Trigonal bipyramidal (CN 5)",
+            Self::SquarePyramidal => "Square pyramidal (CN 5)",
+            Self::Octahedral => "Octahedral (CN 6, 90°)",
+            Self::PentagonalBipyramidal => "Pentagonal bipyramidal (CN 7)",
+            Self::SquareAntiprismatic => "Square antiprismatic (CN 8)",
         }
     }
 
@@ -492,9 +562,11 @@ impl ElementGeometry {
             Self::Terminal => 1,
             Self::Linear | Self::Bent => 2,
             Self::TrigonalPlanar | Self::TrigonalPyramidal => 3,
-            Self::Tetrahedral | Self::SquarePlanar => 4,
-            Self::TrigonalBipyramidal => 5,
+            Self::Tetrahedral | Self::SquarePlanar | Self::SeeSaw => 4,
+            Self::TrigonalBipyramidal | Self::SquarePyramidal => 5,
             Self::Octahedral => 6,
+            Self::PentagonalBipyramidal => 7,
+            Self::SquareAntiprismatic => 8,
         }
     }
 
@@ -620,6 +692,17 @@ impl ElementGeometry {
                 out.push([0.0, -1.0, 0.0]);
                 out
             }
+            Self::SeeSaw => {
+                // Two axial ligands along ±X (180°), two equatorial at 120° in the YZ plane.
+                let mut out = Vec::with_capacity(4);
+                if !attached {
+                    out.push([-1.0, 0.0, 0.0]);
+                }
+                out.push([1.0, 0.0, 0.0]);
+                out.push([0.0, 0.5, 3.0_f64.sqrt() * 0.5]);
+                out.push([0.0, 0.5, -3.0_f64.sqrt() * 0.5]);
+                out
+            }
             Self::TrigonalBipyramidal => {
                 let mut out = Vec::with_capacity(5);
                 if !attached {
@@ -629,6 +712,21 @@ impl ElementGeometry {
                 out.push([0.0, 1.0, 0.0]);
                 out.push([0.0, -0.5, 3.0_f64.sqrt() * 0.5]);
                 out.push([0.0, -0.5, -3.0_f64.sqrt() * 0.5]);
+                out
+            }
+            Self::SquarePyramidal => {
+                // Apical site along -X; four basal ligands at 100° from apical around the X axis.
+                let angle = (100.0_f64).to_radians();
+                let x = -angle.cos();
+                let r = angle.sin();
+                let mut out = Vec::with_capacity(5);
+                if !attached {
+                    out.push([-1.0, 0.0, 0.0]);
+                }
+                out.push(norm([x, r, 0.0]));
+                out.push(norm([x, -r, 0.0]));
+                out.push(norm([x, 0.0, r]));
+                out.push(norm([x, 0.0, -r]));
                 out
             }
             Self::Octahedral => {
@@ -642,6 +740,51 @@ impl ElementGeometry {
                 out.push([0.0, 0.0, 1.0]);
                 out.push([0.0, 0.0, -1.0]);
                 out
+            }
+            Self::PentagonalBipyramidal => {
+                // Two axial ligands along ±X plus five equatorial ligands at 72° in the YZ plane.
+                let mut out = Vec::with_capacity(7);
+                if !attached {
+                    out.push([-1.0, 0.0, 0.0]);
+                }
+                out.push([1.0, 0.0, 0.0]);
+                for k in 0..5 {
+                    let phi = f64::from(k) * std::f64::consts::TAU / 5.0;
+                    out.push(norm([0.0, phi.cos(), phi.sin()]));
+                }
+                out
+            }
+            Self::SquareAntiprismatic => {
+                // Ideal D4d square antiprism (equal edge lengths: polar angle cos θ = 1/√(1 + 2√2) ≈ 0.5112).
+                let c = (1.0_f64 / (1.0 + 2.0 * 2.0_f64.sqrt())).sqrt();
+                let s = (1.0 - c * c).sqrt();
+                let mut raw = Vec::with_capacity(8);
+                for k in 0..4 {
+                    let phi = f64::from(k) * std::f64::consts::FRAC_PI_2;
+                    raw.push(norm([c, s * phi.cos(), s * phi.sin()]));
+                }
+                for k in 0..4 {
+                    let phi =
+                        f64::from(k) * std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_4;
+                    raw.push(norm([-c, s * phi.cos(), s * phi.sin()]));
+                }
+                // Rotate so vertex 0 aligns with [-1, 0, 0] when attached (preserving exact D4d symmetry).
+                if let Some(&v0) = raw.first() {
+                    let ex = scale3(v0, -1.0);
+                    let ref_v = if ex[2].abs() < 0.9 {
+                        [0.0, 0.0, 1.0]
+                    } else {
+                        [0.0, 1.0, 0.0]
+                    };
+                    let ey = norm(cross3(ref_v, ex));
+                    let ez = cross3(ex, ey);
+                    raw.into_iter()
+                        .skip(usize::from(attached))
+                        .map(|v| norm([dot3(v, ex), dot3(v, ey), dot3(v, ez)]))
+                        .collect()
+                } else {
+                    raw
+                }
             }
         }
     }
@@ -665,6 +808,7 @@ pub(super) struct RenderSceneOptions<'a> {
     pub copy_opacity: f32,
     pub show_cell: bool,
     pub show_hydrogens: bool,
+    pub show_bond_orders: bool,
     pub style: models3d::Style,
     pub look: models3d::Look,
     pub labels: models3d::Labels,
@@ -692,7 +836,7 @@ impl FragmentCategory {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FragmentKind {
     // Functional groups
     Methyl,
@@ -727,14 +871,18 @@ pub enum FragmentKind {
 }
 
 impl FragmentKind {
-    fn requires_metal(self) -> bool {
-        matches!(self, Self::Cp | Self::Bipy)
+    pub(super) fn requires_metal_at(self, site: Option<usize>) -> bool {
+        match self {
+            Self::Cp => site.is_none(),
+            Self::Bipy => site.is_none() || matches!(site, Some(0 | 6)),
+            _ => false,
+        }
     }
 
-    pub(super) fn placement_hint(self) -> &'static str {
-        if self.requires_metal() {
+    pub(super) fn placement_hint_at(self, site: Option<usize>) -> &'static str {
+        if self.requires_metal_at(site) {
             "Click a metal to attach the ligand or empty space to place it separately."
-        } else if self.replaces_methyl() {
+        } else if self.replaces_methyl_at(site) {
             "Click H or a terminal CH₃ to replace it, or an open site to attach."
         } else {
             "Click a terminal H to replace it, an open site to attach, or empty space to place."
@@ -1311,6 +1459,7 @@ impl Structure {
                 frozen: false,
                 magmom: 0.0,
                 isotope: source.and_then(|id| doc.atom(id)).and_then(drawing_isotope),
+                layer: OniomLayer::None,
             });
         }
 
@@ -1451,6 +1600,7 @@ impl Structure {
                 frozen: false,
                 magmom: 0.0,
                 isotope: drawing_isotope(atom),
+                layer: OniomLayer::None,
             });
         }
         let bonds = bonds_from_drawing(doc, &id_to_idx);
@@ -2098,6 +2248,7 @@ impl Structure {
         } else {
             models3d::Hydrogens::None
         };
+        model.show_bond_orders = opts.show_bond_orders;
         model.perspective = opts.perspective.clamp(0.0, 0.45);
         model.copy_opacity = opts.copy_opacity.clamp(0.0, 1.0);
         model.size = 240.0;
@@ -2445,6 +2596,26 @@ pub(super) fn len3(a: [f64; 3]) -> f64 {
     dot3(a, a).sqrt()
 }
 
+impl Structure {
+    pub(super) fn has_oniom_layers(&self) -> bool {
+        self.atoms.iter().any(|a| a.layer != OniomLayer::None)
+    }
+
+    pub(super) fn layer_counts(&self) -> (usize, usize, usize) {
+        let mut h = 0;
+        let mut m = 0;
+        let mut l = 0;
+        for a in &self.atoms {
+            match a.layer {
+                OniomLayer::High => h += 1,
+                OniomLayer::Medium => m += 1,
+                OniomLayer::Low | OniomLayer::None => l += 1,
+            }
+        }
+        (h, m, l)
+    }
+}
+
 fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
     Atom3 {
         element: element.into(),
@@ -2459,6 +2630,7 @@ fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
         frozen: false,
         magmom: 0.0,
         isotope: None,
+        layer: OniomLayer::None,
     }
 }
 

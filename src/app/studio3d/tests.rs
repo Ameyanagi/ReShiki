@@ -805,6 +805,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         false,
         &mlip,
         None,
+        &[],
     );
 }
 
@@ -1114,6 +1115,7 @@ fn native_models3d_scene_renders_molecules_and_periodic_crystals_with_crossings(
             copy_opacity: 0.34,
             show_cell: true,
             show_hydrogens: true,
+            show_bond_orders: true,
             style: reshiki::models3d::Style::BallStick,
             look: reshiki::models3d::Look::Flat,
             labels: reshiki::models3d::Labels::Heteroatoms,
@@ -1678,7 +1680,7 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
         .expect("route line");
     assert_eq!(
         route_line,
-        "#p B3LYP/6-311+G(d,p) Opt=(ModRedundant,Tight) SCF=Tight"
+        "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=(ModRedundant,Tight) SCF=Tight"
     );
     assert!(gjf[0].text.contains("H(Iso=2)"));
     assert!(gjf[0].text.contains("B 1 2 S 8 0.0500"));
@@ -1702,7 +1704,7 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
         .expect("freeze route");
     assert_eq!(
         freeze_route,
-        "#p B3LYP/6-311+G(d,p) Opt=(ModRedundant,Tight) SCF=Tight"
+        "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=(ModRedundant,Tight) SCF=Tight"
     );
 
     // Ring-bond dihedral on Caffeine (O#10–C#2–N#3–C#13) rotates the whole –CH3 methyl intact.
@@ -2902,4 +2904,290 @@ fn closing_studio_cancels_clean_and_compute_workers() {
     assert!(clean.flag.load(Ordering::Relaxed));
     #[cfg(not(target_arch = "wasm32"))]
     assert!(compute.xtb.is_cancelled() && clean.xtb.is_cancelled());
+}
+
+#[test]
+fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
+    use crate::app::{Message, tabs};
+    use reshiki::document::Point;
+
+    let (mut app, _) = crate::app::App::new();
+    let first_tab = app.tab.id;
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.strip().count(), 1);
+
+    // Blank 2D page -> clicking 3D replaces it in-place with 3D Studio.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 1);
+
+    // Blank 3D page -> clicking 3D replaces it in-place back to 2D.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 1);
+
+    // Tab strip `+` button adds a new blank tab even when the current tab is blank.
+    let _ = app.update(Message::Tabs(tabs::Action::New));
+    assert_eq!(app.strip().count(), 2);
+    let second_tab = app.tab.id;
+    assert_ne!(second_tab, first_tab);
+    assert!(!app.active_is_studio3d());
+
+    // Clicking 3D on the new blank tab converts it in-place to 3D Studio.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.strip().count(), 2);
+
+    // Populate both tabs so neither is blank: toggling switches between them without duplicates.
+    app.tab
+        .studio3d
+        .as_mut()
+        .unwrap()
+        .structure
+        .add_atom("C", [0.0; 3], None);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 2);
+
+    app.tab.doc.add_atom("N", Point::new(0., 0.));
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.strip().count(), 2);
+}
+
+#[test]
+fn send_to_2d_preserves_3d_depth_for_2d_tilting() {
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    let mut s = Structure::empty();
+    s.name = "OctahedralRu".into();
+    let ru = s.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let _px = s.add_atom("Cl", [2.3, 0.0, 0.0], Some(ru));
+    let _nx = s.add_atom("Cl", [-2.3, 0.0, 0.0], Some(ru));
+    let _py = s.add_atom("N", [0.0, 2.1, 0.0], Some(ru));
+    let _ny = s.add_atom("N", [0.0, -2.1, 0.0], Some(ru));
+    let _pz = s.add_atom("O", [0.0, 0.0, 2.2], Some(ru));
+    let _nz = s.add_atom("O", [0.0, 0.0, -2.2], Some(ru));
+    app.tab.studio3d.as_mut().unwrap().structure = s;
+
+    let _ = app.studio3d_action(super::Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.doc.atoms.len(), 7);
+
+    // Non-planar 3D structure must retain real out-of-plane depth rather than being flattened.
+    let depths: Vec<f32> = app.tab.doc.atoms.iter().map(|a| a.depth).collect();
+    let max_depth = depths.iter().map(|z| z.abs()).fold(0.0_f32, f32::max);
+    assert!(
+        max_depth > 10.0,
+        "Expected retained 3D depth on embedded 2D atoms, got {depths:?}"
+    );
+
+    // Every Ru-ligand 3D distance in (position.x, position.y, depth) must stay rigid under 2D 3D-tilt.
+    let ids = app.tab.doc.all_ids();
+    let dists_before: Vec<f32> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .skip(1)
+        .map(|a| {
+            let ru_a = &app.tab.doc.atoms[0];
+            let dx = a.position.x - ru_a.position.x;
+            let dy = a.position.y - ru_a.position.y;
+            let dz = a.depth - ru_a.depth;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .collect();
+    let y_before: Vec<f32> = app.tab.doc.atoms.iter().map(|a| a.position.y).collect();
+
+    reshiki::projection::tilt(&mut app.tab.doc, &ids, 45.0, true);
+    let dists_after: Vec<f32> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .skip(1)
+        .map(|a| {
+            let ru_a = &app.tab.doc.atoms[0];
+            let dx = a.position.x - ru_a.position.x;
+            let dy = a.position.y - ru_a.position.y;
+            let dz = a.depth - ru_a.depth;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .collect();
+    for (b, a) in dists_before.iter().zip(&dists_after) {
+        assert!(
+            (b - a).abs() < 1e-2,
+            "3D bond length must remain invariant under 2D tilt: before={b}, after={a}"
+        );
+    }
+    let y_changed = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .zip(&y_before)
+        .any(|(a, &yb)| (a.position.y - yb).abs() > 5.0);
+    assert!(
+        y_changed,
+        "2D tilt must visibly rotate out-of-plane atoms in screen space"
+    );
+
+    // Planar XY molecules still arrive cleanly with depth == 0.0.
+    let (mut planar_app, _) = crate::app::App::new();
+    let _ = planar_app.studio3d_action(super::Action::ToggleStudio);
+    let mut flat = Structure::empty();
+    let c0 = flat.add_atom("C", [0.0, 0.0, 0.0], None);
+    flat.add_atom("O", [1.2, 0.0, 0.0], Some(c0));
+    planar_app.tab.studio3d.as_mut().unwrap().structure = flat;
+    let _ = planar_app.studio3d_action(super::Action::SendTo2d);
+    assert!(
+        planar_app.tab.doc.atoms.iter().all(|a| a.depth == 0.0),
+        "Planar XY molecules should keep exact zero depth"
+    );
+}
+
+#[test]
+fn gaussview_bond_orders_emit_parallel_3d_cylinders_and_dashed_aromatic_rails() {
+    use reshiki::scene::Primitive;
+
+    let mut s = Structure::empty();
+    let c0 = s.add_atom("C", [0.0, 0.0, 0.0], None);
+    let c1 = s.add_atom("C", [1.34, 0.0, 0.0], None);
+    s.set_bond_order(c0, c1, 2);
+
+    let count_quads = |structure: &Structure, show_bond_orders: bool| -> (usize, usize) {
+        let doc = structure.to_reshiki_document(super::structure::RenderSceneOptions {
+            coords_override: None,
+            cell_override: None,
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            repeat: [1, 1, 1],
+            copy_opacity: 0.34,
+            show_cell: false,
+            show_hydrogens: true,
+            show_bond_orders,
+            style: reshiki::models3d::Style::BallStick,
+            look: reshiki::models3d::Look::Flat,
+            labels: reshiki::models3d::Labels::None,
+            perspective: 0.0,
+            canvas_theme: reshiki::canvas_theme::CanvasTheme::Light,
+            color_theme: reshiki::canvas_theme::ColorTheme::default(),
+        });
+        let prims = reshiki::models3d::primitives(&doc);
+        let quads = prims
+            .iter()
+            .filter(|p| matches!(p, Primitive::ShadedQuad { .. }))
+            .count();
+        let dashed = prims
+            .iter()
+            .filter(|p| matches!(p, Primitive::Wire { dash, .. } if *dash > 0.0))
+            .count();
+        (quads, dashed)
+    };
+
+    // Double bond: 2 parallel rails × 2 half-bonds = 4 quads; single mode = 2 quads.
+    assert_eq!(count_quads(&s, true), (4, 0));
+    assert_eq!(count_quads(&s, false), (2, 0));
+
+    // Triple bond: 3 parallel 3D rails × 2 half-bonds = 6 quads.
+    s.set_bond_order(c0, c1, 3);
+    assert_eq!(count_quads(&s, true), (6, 0));
+    assert_eq!(count_quads(&s, false), (2, 0));
+
+    // Aromatic bond: 1 solid rail (2 half-bond quads) + 1 dashed rail (2 dashed wires).
+    s.bonds[0].order = 4;
+    assert_eq!(count_quads(&s, true), (2, 2));
+    assert_eq!(count_quads(&s, false), (2, 0));
+}
+
+#[test]
+fn organometallic_coordination_geometries_cover_cn2_through_cn8() {
+    use super::structure::{ElementGeometry, ElementPlacement};
+
+    let opts = ElementGeometry::options_for("Fe");
+    for required in [
+        ElementGeometry::Bare,
+        ElementGeometry::Linear,
+        ElementGeometry::TrigonalPlanar,
+        ElementGeometry::Tetrahedral,
+        ElementGeometry::SquarePlanar,
+        ElementGeometry::TrigonalBipyramidal,
+        ElementGeometry::SquarePyramidal,
+        ElementGeometry::Octahedral,
+        ElementGeometry::PentagonalBipyramidal,
+        ElementGeometry::SquareAntiprismatic,
+    ] {
+        assert!(opts.contains(&required), "Fe should offer {required:?}");
+    }
+
+    for (geom, expected_cn) in [
+        (ElementGeometry::Linear, 2),
+        (ElementGeometry::TrigonalPlanar, 3),
+        (ElementGeometry::Tetrahedral, 4),
+        (ElementGeometry::SquarePlanar, 4),
+        (ElementGeometry::SeeSaw, 4),
+        (ElementGeometry::TrigonalBipyramidal, 5),
+        (ElementGeometry::SquarePyramidal, 5),
+        (ElementGeometry::Octahedral, 6),
+        (ElementGeometry::PentagonalBipyramidal, 7),
+        (ElementGeometry::SquareAntiprismatic, 8),
+    ] {
+        let mut s = Structure::empty();
+        let metal = s
+            .place_element_fragment("Pt", geom, ElementPlacement::EmptySpace([0.; 3]))
+            .expect("place organometallic center");
+        assert_eq!(s.atoms[metal].element, "Pt");
+        assert_eq!(
+            s.atoms.len(),
+            1 + expected_cn,
+            "{geom:?} should place Pt + {expected_cn} ligands"
+        );
+        // No two ligands should clash or overlap.
+        for i in 1..s.atoms.len() {
+            for j in (i + 1)..s.atoms.len() {
+                let d = s.measure_distance(i, j).unwrap();
+                assert!(
+                    d > 1.2,
+                    "{geom:?} ligands #{i} and #{j} too close ({d:.3} Å)"
+                );
+            }
+        }
+        // Ghost preview must match committed placement atom count and positions.
+        let empty = Structure::empty();
+        let preview = empty
+            .element_fragment_preview("Pt", geom, ElementPlacement::EmptySpace([0.; 3]))
+            .expect("ghost preview");
+        assert_eq!(preview.atoms.len(), s.atoms.len());
+        assert_eq!(preview.bonds.len(), expected_cn);
+        for (p, a) in preview.atoms.iter().zip(&s.atoms) {
+            assert_eq!(p.0, a.element);
+            assert!(
+                (p.1[0] - a.xyz[0]).abs() < 1e-9
+                    && (p.1[1] - a.xyz[1]).abs() < 1e-9
+                    && (p.1[2] - a.xyz[2]).abs() < 1e-9
+            );
+        }
+    }
+}
+
+#[test]
+fn studio_is_not_blank_with_typed_zmatrix_or_in_flight_import() {
+    let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+    assert!(studio.is_blank());
+
+    studio.zmatrix_input = "O; H 1 0.96".into();
+    assert!(!studio.is_blank());
+    studio.zmatrix_input.clear();
+    assert!(studio.is_blank());
+
+    studio.pending_imports = 1;
+    assert!(!studio.is_blank());
+    studio.pending_imports = 0;
+    assert!(studio.is_blank());
 }

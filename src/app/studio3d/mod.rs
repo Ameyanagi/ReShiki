@@ -1,30 +1,39 @@
 //! Studio tabs, undo history and action dispatch for molecular and crystal editing.
+mod analyze;
 pub(super) mod cif;
 mod compute;
 mod editing;
+mod ensemble;
+mod hpc;
 pub(crate) mod icons;
 mod input;
 mod jobs;
 mod persistence;
+mod polymer;
 mod structure;
 mod surface;
 mod transfer;
 mod view;
 mod viewport;
+mod zmatrix;
 
 use super::document_tab::TabId;
 use super::{App, Message};
+pub use analyze::TrajectoryPlotMode;
 use compute::{
     BackendFamily, CleanOutcome, ComputeConfig, ComputeResult, ComputeTask, Device, ForceFieldKind,
     InternalConstraint, MlipModel, XtbMethod,
 };
+pub use hpc::HpcScheduler;
 use iced::{Element, Size, Subscription, Task, time::Instant};
 use input::{InputConfig, InputFormat};
+pub use polymer::{MonomerKind, PolymerArchitecture, PolymerTacticity};
 use reshiki::models3d::{InteractionFrame, Look};
 use reshiki::qc_input::Job as QcJob;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+pub use structure::OniomLayer;
 use structure::{
     AdsorbateKind, AdsorbateSite, CoordMoveMode, ElementGeometry, ElementPlacement,
     FragmentCategory, Lattice, SmartSelectKind, SolventKind, Structure, add3,
@@ -52,17 +61,25 @@ pub enum InspectorPage {
     Build,
     Cell,
     Compute,
+    Analyze,
     Input,
 }
 
 impl InspectorPage {
-    pub(super) const ALL: [Self; 4] = [Self::Build, Self::Cell, Self::Compute, Self::Input];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Build,
+        Self::Cell,
+        Self::Compute,
+        Self::Analyze,
+        Self::Input,
+    ];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Build => "Build",
             Self::Cell => "Cell",
             Self::Compute => "Compute",
+            Self::Analyze => "Analyze",
             Self::Input => "Input",
         }
     }
@@ -82,6 +99,7 @@ pub enum CellField {
 pub enum InputField {
     Method,
     Basis,
+    Extra,
     Charge,
     Multiplicity,
     Encut,
@@ -105,7 +123,10 @@ pub enum ViewDirection {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    /// Switch between 3D Studio and the 2D drawing tab; opens a 3D Studio tab if none exists.
+    ToggleStudio,
     /// Open a brand-new standalone 3D tab (independent of any 2D drawing).
+    #[cfg_attr(not(test), allow(dead_code))]
     OpenNewTab,
     /// Open the active 2D tab's selected molecule/3D model in a linked 3D tab.
     OpenLinkedFromSelection,
@@ -125,6 +146,7 @@ pub enum Action {
     SetBuildPalette(BuildPalette),
     SelectFragmentCategory(FragmentCategory),
     SelectFragmentKind(FragmentKind),
+    SetFragmentAttachSite(Option<usize>),
     AttachActiveFragmentToSelected,
     CopyGroup,
     ClearCopiedGroup,
@@ -157,6 +179,7 @@ pub enum Action {
     SetRenderStyle(RenderStyle),
     CycleLabelMode,
     ToggleHydrogens,
+    ToggleBondOrders,
     TogglePolyhedra,
     ToggleLook,
     ToggleShowCell,
@@ -276,6 +299,7 @@ pub enum Action {
     CancelCompute,
     ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
     SetInputFormat(InputFormat),
+    ApplyQcTemplate(reshiki::qc_input::Template),
     SetQcJob(QcJob),
     InputField(InputField, String),
     SetDirectCoords(bool),
@@ -287,6 +311,103 @@ pub enum Action {
     SavedInput(TabId, Result<Option<PathBuf>, String>),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SavedStudioDoc(TabId, u64, Result<Option<PathBuf>, String>),
+    // Analyze tab: Sterimol, Buried Volume, Structure Overlay & Trajectory Analysis
+    SetSterimolFromSelection,
+    SwapSterimolAxis,
+    ToggleSterimolAxes,
+    SetBuriedCenterAtom(usize),
+    SetBuriedRadius(f64),
+    ToggleBuriedIncludeH,
+    SnapshotReferenceOverlay,
+    ImportReferenceOverlay,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ImportedReferenceOverlay(TabId, Result<Option<persistence::StudioImport>, String>),
+    SetReferenceFromFrame0,
+    ClearReferenceOverlay,
+    ToggleShowReferenceOverlay,
+    ToggleOverlayHeavyOnly,
+    ApplyOverlayAlignment,
+    SetTrajectoryPlotMode(TrajectoryPlotMode),
+    SetRdfPair(String),
+    ExportAnimationGif,
+    ExportAnimationPngs,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ExportedAnimation(TabId, Result<Option<String>, String>),
+    // Conformer Search & NEB / Transition-State Reaction Paths
+    SetConformerStarts(String),
+    SetConformerWindow(String),
+    CompareConformerToBest,
+    ExportConformersXyz,
+    SetNebReactant,
+    SetNebProduct,
+    ImportNebProduct,
+    Import2dTsResult,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    ImportedNebProduct(TabId, Result<Option<persistence::StudioImport>, String>),
+    SwapNebEndpoints,
+    ClearNebEndpoints,
+    SetNebImages(String),
+    PreviewNebIdpp,
+    JumpToNebTs,
+    OpenNebInInput,
+    SetNebInputMode(bool),
+    EnsembleFinished(
+        TabId,
+        u64,
+        u64,
+        Result<
+            (
+                ComputeResult,
+                Option<ensemble::ConformerEnsemble>,
+                Option<ensemble::NebPathSummary>,
+            ),
+            String,
+        >,
+    ),
+    // Tier 2 #6: Crystal Cell Utilities & Spherical Solvent-Shell Extraction
+    ConvertToPrimitiveCell,
+    ConvertToConventionalCell,
+    HexagonalToOrthorhombic,
+    SetStrainField(usize, String),
+    ApplyCellStrain,
+    SetDedupeTol(String),
+    RemoveDuplicateAtoms,
+    SetShellRadius(String),
+    ToggleShellWholeMolecules,
+    ExtractSphericalShell,
+    // Tier 2 #7: Polymer Builder
+    SetPolymerMonomerA(MonomerKind),
+    SetPolymerMonomerB(MonomerKind),
+    SetPolymerArch(PolymerArchitecture),
+    SetPolymerTacticity(PolymerTacticity),
+    SetPolymerDegree(String),
+    BuildPolymerChain,
+    // Tier 2 #8: QM/MM & ONIOM layers, per-atom initial spin, XYZ <-> Z-Matrix
+    SetSelectedLayer(OniomLayer),
+    ClearAllLayers,
+    SetSpinInput(String),
+    ApplySelectedSpin,
+    SyncZMatrixFromStructure,
+    SetZMatrixInput(String),
+    ApplyZMatrix,
+    CopyZMatrix,
+    // Tier 2 #9: Batch Screening (Project Mode) & Remote SSH/HPC Runner
+    BatchAddCurrent,
+    BatchAddTrajectory,
+    BatchLoadEntry(usize),
+    BatchRemoveEntry(usize),
+    BatchClear,
+    ExportBatchProject,
+    SetHpcScheduler(HpcScheduler),
+    SetHpcHost(String),
+    SetHpcRemoteDir(String),
+    SetHpcPartition(String),
+    SetHpcWalltime(String),
+    CopyHpcScript,
+    SubmitHpcRemote,
+    PollHpcQueue,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    HpcCommandFinished(TabId, Result<String, String>),
 }
 
 /// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
@@ -355,6 +476,8 @@ struct StudioSnapshot {
     show_cell: bool,
     show_polyhedra: bool,
     selection: Vec<usize>,
+    sterimol_axis: Option<(usize, usize)>,
+    buried_center_atom: Option<usize>,
     state_id: u64,
     geometry_state_id: u64,
 }
@@ -425,6 +548,7 @@ pub(super) struct Studio {
     active_element: String,
     active_geometry: ElementGeometry,
     active_fragment: FragmentKind,
+    fragment_attach_site: Option<usize>,
     fragment_category: FragmentCategory,
     build_palette: BuildPalette,
     periodic_picker_open: bool,
@@ -442,6 +566,7 @@ pub(super) struct Studio {
     look: Look,
     label_mode: LabelMode,
     show_hydrogens: bool,
+    show_bond_orders: bool,
     show_polyhedra: bool,
     show_cell: bool,
     image_owner: u64,
@@ -491,6 +616,7 @@ pub(super) struct Studio {
     compute_result: Option<ComputeResult>,
     compute_result_rev: u64,
     compute_job: jobs::Job,
+    compute_running_task: Option<ComputeTask>,
     clean_job: jobs::Job,
     compute_is_scan: bool,
     active_mode: usize,
@@ -502,7 +628,40 @@ pub(super) struct Studio {
     compute_source_state_id: Option<u64>,
     pre_apply_structure: Option<Structure>,
     saved_path: Option<PathBuf>,
+    pending_imports: usize,
     input: InputConfig,
+    sterimol_axis: Option<(usize, usize)>,
+    show_sterimol_axes: bool,
+    buried_center_atom: Option<usize>,
+    buried_radius_a: f64,
+    buried_include_h: bool,
+    reference_overlay: Option<analyze::ReferenceOverlay>,
+    reference_overlay_rev: u64,
+    show_reference_overlay: bool,
+    overlay_heavy_only: bool,
+    trajectory_plot_mode: analyze::TrajectoryPlotMode,
+    rdf_pair: String,
+    conformer_starts_input: String,
+    conformer_window_input: String,
+    conformer_ensemble: Option<ensemble::ConformerEnsemble>,
+    neb_reactant: Option<Structure>,
+    neb_product: Option<Structure>,
+    neb_images_input: String,
+    neb_summary: Option<ensemble::NebPathSummary>,
+    neb_input_mode: bool,
+    strain_inputs: [String; 4],
+    dedupe_tol_input: String,
+    shell_radius_input: String,
+    shell_whole_molecules: bool,
+    polymer_monomer_a: MonomerKind,
+    polymer_monomer_b: MonomerKind,
+    polymer_arch: PolymerArchitecture,
+    polymer_tacticity: PolymerTacticity,
+    polymer_degree_input: String,
+    spin_input: String,
+    zmatrix_input: String,
+    batch_queue: Vec<hpc::BatchEntry>,
+    hpc: hpc::HpcConfig,
     status: String,
 }
 
@@ -530,8 +689,98 @@ impl Studio {
         self.state_id != self.saved_state_id
     }
 
+    pub(super) fn is_blank(&self) -> bool {
+        self.structure.atoms.is_empty()
+            && self.origin.is_none()
+            && self.saved_path.is_none()
+            && !self.is_dirty()
+            && self.undo_stack.is_empty()
+            && self.redo_stack.is_empty()
+            && !self.compute_job.running()
+            && !self.clean_job.running()
+            && self.pending_imports == 0
+            && self.zmatrix_input.trim().is_empty()
+            && self.batch_queue.is_empty()
+            && self.neb_reactant.is_none()
+            && self.neb_product.is_none()
+            && self.reference_overlay.is_none()
+    }
+
     pub(super) fn mark_saved(&mut self) {
         self.saved_state_id = self.state_id;
+    }
+
+    pub(super) fn effective_sterimol_pair(&self) -> Option<(usize, usize)> {
+        let n = self.structure.atoms.len();
+        if let Some((a, b)) = self.sterimol_axis
+            && a < n
+            && b < n
+            && a != b
+        {
+            return Some((a, b));
+        }
+        if let (Some(&a), Some(&b)) = (self.selection.first(), self.selection.get(1))
+            && a < n
+            && b < n
+            && a != b
+        {
+            return Some((a, b));
+        }
+        None
+    }
+
+    fn set_reference_overlay(&mut self, overlay: Option<analyze::ReferenceOverlay>) {
+        self.reference_overlay = overlay;
+        self.reference_overlay_rev = self.reference_overlay_rev.wrapping_add(1);
+    }
+
+    fn active_sterimol_overlay(&self) -> Option<analyze::SterimolResult> {
+        if !self.show_sterimol_axes {
+            return None;
+        }
+        let (a, b) = self.effective_sterimol_pair()?;
+        self.sterimol_result(a, b).map(|r| (*r).clone())
+    }
+
+    fn active_reference_overlay(&self) -> Option<analyze::OverlayAlignment> {
+        if !self.show_reference_overlay {
+            return None;
+        }
+        self.overlay_alignment_result()?.ok().map(|r| (*r).clone())
+    }
+
+    pub(super) fn active_mode_for_export(&self) -> Option<usize> {
+        let res = self.compute_result.as_ref()?;
+        (!res.modes.is_empty()).then_some(self.active_mode)
+    }
+
+    pub(super) fn has_neb_endpoints(&self) -> bool {
+        self.neb_reactant.is_some() && self.neb_product.is_some()
+    }
+
+    fn generated_input_files(&self) -> Result<Vec<input::GeneratedFile>, String> {
+        if self.neb_input_mode
+            && let (Some(r), Some(p)) = (self.neb_reactant.as_ref(), self.neb_product.as_ref())
+        {
+            let ts_guess = self
+                .neb_summary
+                .as_ref()
+                .filter(|s| !s.is_idpp_only)
+                .and_then(|s| {
+                    self.compute_result
+                        .as_ref()
+                        .and_then(|res| res.frames.get(s.ts_image))
+                        .map(|f| f.coords.as_slice())
+                });
+            let n_images = self
+                .neb_images_input
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(9)
+                .clamp(5, 19);
+            return input::generate_neb_files(r, p, ts_guess, &self.input, n_images);
+        }
+        input::generate_files(&self.structure, &self.input, &self.compute)
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -591,6 +840,7 @@ impl Studio {
             active_element: "C".into(),
             active_geometry: ElementGeometry::default_for("C"),
             active_fragment: FragmentKind::Methyl,
+            fragment_attach_site: None,
             fragment_category: FragmentCategory::Groups,
             build_palette: BuildPalette::Element,
             periodic_picker_open: false,
@@ -608,6 +858,7 @@ impl Studio {
             look: Look::Flat,
             label_mode: LabelMode::None,
             show_hydrogens: true,
+            show_bond_orders: true,
             show_polyhedra: has_poly,
             show_cell: true,
             image_owner: NEXT_STUDIO_IMAGE_OWNER.fetch_add(1, Ordering::Relaxed),
@@ -656,6 +907,7 @@ impl Studio {
             compute_result: None,
             compute_result_rev: 0,
             compute_job: jobs::Job::default(),
+            compute_running_task: None,
             clean_job: jobs::Job::default(),
             compute_is_scan: false,
             active_mode: 0,
@@ -667,7 +919,40 @@ impl Studio {
             compute_source_state_id: None,
             pre_apply_structure: None,
             saved_path: None,
+            pending_imports: 0,
             input,
+            sterimol_axis: None,
+            show_sterimol_axes: false,
+            buried_center_atom: None,
+            buried_radius_a: 3.5,
+            buried_include_h: true,
+            reference_overlay: None,
+            reference_overlay_rev: 0,
+            show_reference_overlay: true,
+            overlay_heavy_only: true,
+            trajectory_plot_mode: analyze::TrajectoryPlotMode::Geometry,
+            rdf_pair: "All–All".into(),
+            conformer_starts_input: "12".into(),
+            conformer_window_input: "10.0".into(),
+            conformer_ensemble: None,
+            neb_reactant: None,
+            neb_product: None,
+            neb_images_input: "9".into(),
+            neb_summary: None,
+            neb_input_mode: false,
+            strain_inputs: ["0".into(), "0".into(), "0".into(), "0".into()],
+            dedupe_tol_input: "0.25".into(),
+            shell_radius_input: "5.0".into(),
+            shell_whole_molecules: true,
+            polymer_monomer_a: MonomerKind::Polypropylene,
+            polymer_monomer_b: MonomerKind::Polystyrene,
+            polymer_arch: PolymerArchitecture::Homo,
+            polymer_tacticity: PolymerTacticity::Syndiotactic,
+            polymer_degree_input: "6".into(),
+            spin_input: "2.0".into(),
+            zmatrix_input: String::new(),
+            batch_queue: Vec::new(),
+            hpc: hpc::HpcConfig::default(),
             status,
         }
     }
@@ -685,6 +970,8 @@ impl Studio {
             show_cell: self.show_cell,
             show_polyhedra: self.show_polyhedra,
             selection: self.selection.clone(),
+            sterimol_axis: self.sterimol_axis,
+            buried_center_atom: self.buried_center_atom,
             state_id: self.state_id,
             geometry_state_id: self.geometry_state_id,
         }
@@ -714,6 +1001,8 @@ impl Studio {
         self.show_polyhedra = snap.show_polyhedra;
         // The snapshot owns both the indices and their original atom order.
         self.selection = snap.selection;
+        self.sterimol_axis = snap.sterimol_axis;
+        self.buried_center_atom = snap.buried_center_atom;
         self.hover = None;
         self.sync_selection_inputs();
         self.state_id = snap.state_id;
@@ -740,10 +1029,30 @@ impl Studio {
     fn cancel_compute_if_running(&mut self, reason: &str) {
         if self.compute_job.cancel() {
             self.compute_is_scan = false;
+            self.compute_running_task = None;
             if self.compute_is_worker {
                 self.compute.worker_status = reason.into();
             }
             self.compute_is_worker = false;
+        }
+    }
+
+    pub(super) fn invalidate_neb_path(&mut self) {
+        self.neb_summary = None;
+        if !self.has_neb_endpoints() {
+            self.neb_input_mode = false;
+        }
+        if self
+            .compute_result
+            .as_ref()
+            .is_some_and(|r| r.task == ComputeTask::Neb)
+        {
+            self.compute_result = None;
+            self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
+            self.pre_apply_structure = None;
+        }
+        if self.compute_running_task == Some(ComputeTask::Neb) {
+            self.cancel_compute_if_running("NEB endpoints changed");
         }
     }
 
@@ -783,6 +1092,17 @@ impl Studio {
         structure_changed: bool,
         invalidate_compute: bool,
     ) {
+        let atom_identities_changed = before.structure.atoms.len() != self.structure.atoms.len()
+            || before
+                .structure
+                .atoms
+                .iter()
+                .zip(&self.structure.atoms)
+                .any(|(a, b)| a.element != b.element);
+        if atom_identities_changed {
+            self.sterimol_axis = None;
+            self.buried_center_atom = None;
+        }
         self.undo_stack.push(before);
         if self.undo_stack.len() > 64 {
             self.undo_stack.remove(0);
@@ -1024,6 +1344,7 @@ impl App {
                     .is_some_and(|origin| self.studio_drawing_index(origin).is_some()),
                 &self.settings.mlip,
                 self.studio_group.as_ref(),
+                &self.appearance.input_templates,
             )
             .map(Message::Studio3d),
         )
@@ -1194,6 +1515,69 @@ impl App {
             self.end_studio_gesture();
         }
         match action {
+            Action::ToggleStudio => {
+                let want_studio = !self.active_is_studio3d();
+                if want_studio && self.tab.reusable() {
+                    self.tab.studio3d = Some(Box::new(Studio::new(
+                        None,
+                        Structure::empty(),
+                        None,
+                        None,
+                        [1; 3],
+                    )));
+                    self.tabs.last_3d_tab = Some(self.tab.id);
+                    if self.tabs.last_2d_tab == Some(self.tab.id) {
+                        self.tabs.last_2d_tab = None;
+                    }
+                    return Task::none();
+                }
+                if !want_studio && self.tab.reusable_studio3d() {
+                    self.tab.studio3d = None;
+                    self.tool = super::Tool::Select;
+                    self.sync_typography();
+                    self.error = false;
+                    self.tabs.last_2d_tab = Some(self.tab.id);
+                    if self.tabs.last_3d_tab == Some(self.tab.id) {
+                        self.tabs.last_3d_tab = None;
+                    }
+                    return Task::none();
+                }
+                let preferred = if want_studio {
+                    self.tabs.last_3d_tab
+                } else {
+                    self.tabs.last_2d_tab
+                };
+                let target = preferred
+                    .and_then(|id| {
+                        self.strip()
+                            .enumerate()
+                            .find(|(_, tab)| tab.id == id && tab.studio3d.is_some() == want_studio)
+                            .map(|(i, _)| i)
+                    })
+                    .or_else(|| {
+                        let active = self.tabs.active;
+                        self.strip()
+                            .enumerate()
+                            .filter(|(_, tab)| tab.studio3d.is_some() == want_studio)
+                            .min_by_key(|(i, _)| i.abs_diff(active))
+                            .map(|(i, _)| i)
+                    });
+                if let Some(index) = target {
+                    self.select_tab(index);
+                } else if want_studio {
+                    self.add_tab();
+                    self.tab.studio3d = Some(Box::new(Studio::new(
+                        None,
+                        Structure::empty(),
+                        None,
+                        None,
+                        [1; 3],
+                    )));
+                } else {
+                    self.add_tab();
+                }
+                Task::none()
+            }
             Action::OpenNewTab => {
                 self.add_tab();
                 self.tab.studio3d = Some(Box::new(Studio::new(
@@ -1246,7 +1630,83 @@ impl App {
                 self.handle_studio3d_import(tab_id, result);
                 Task::none()
             }
+            Action::ImportReferenceOverlay => self.pick_reference_overlay_import(),
+            Action::ImportedReferenceOverlay(tab_id, result) => {
+                self.handle_reference_overlay_import(tab_id, result);
+                Task::none()
+            }
+            Action::ExportAnimationGif => self.export_studio3d_animation_gif(),
+            Action::ExportAnimationPngs => self.export_studio3d_animation_pngs(),
+            Action::ExportConformersXyz => self.export_conformers_multixyz(),
+            Action::ImportNebProduct => self.pick_neb_product_import(),
+            Action::Import2dTsResult => {
+                self.import_2d_ts_result_into_studio();
+                Task::none()
+            }
+            Action::ImportedNebProduct(tab_id, result) => {
+                self.handle_neb_product_import(tab_id, result);
+                Task::none()
+            }
+            Action::EnsembleFinished(tab_id, job_id, source_geom_id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
+                    && studio.compute_job.finish(job_id)
+                {
+                    studio.compute_running_task = None;
+                    match result {
+                        Ok((comp, ensemble, neb)) => {
+                            if studio.geometry_state_id == source_geom_id {
+                                let status_msg = if let Some(ens) = &ensemble {
+                                    format!(
+                                        "Found {} conformers ({} starts, {})",
+                                        ens.entries.len(),
+                                        ens.generated_starts,
+                                        ens.backend_label
+                                    )
+                                } else if let Some(n) = &neb {
+                                    format!(
+                                        "CI-NEB finished: ΔE‡ fwd {:.1} kcal/mol, ΔE rxn {:+.1} kcal/mol (TS image #{})",
+                                        n.forward_barrier_kcal, n.reaction_energy_kcal, n.ts_image
+                                    )
+                                } else {
+                                    "Calculation finished".into()
+                                };
+                                studio.conformer_ensemble = ensemble;
+                                studio.neb_summary = neb;
+                                studio.compute_result = Some(comp);
+                                studio.compute_result_rev =
+                                    studio.compute_result_rev.wrapping_add(1);
+                                studio.pre_apply_structure = None;
+                                studio.status = status_msg;
+                            }
+                        }
+                        Err(err) => {
+                            studio.status = err;
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Action::ExportedAnimation(tab_id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    match result {
+                        Ok(Some(msg)) => studio.status = msg,
+                        Ok(None) => {}
+                        Err(err) => studio.status = format!("Animation export failed: {err}"),
+                    }
+                }
+                Task::none()
+            }
             Action::CopyActiveInput => self.copy_studio3d_input(),
+            Action::SetInputFormat(fmt) => {
+                if let Some(studio) = &mut self.tab.studio3d
+                    && let Err(err) = studio
+                        .input
+                        .set_format(fmt, &self.appearance.input_templates)
+                {
+                    studio.status = err;
+                }
+                Task::none()
+            }
             Action::FitCamera => {
                 let width = self.studio_inspector_width();
                 if let Some(studio) = &mut self.tab.studio3d {
@@ -1326,6 +1786,82 @@ impl App {
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.status = "Copied worker command to clipboard".into();
                     return iced::clipboard::write(studio.compute.worker_cmd.clone());
+                }
+                Task::none()
+            }
+            Action::CopyZMatrix => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    let zm = if studio.zmatrix_input.trim().is_empty() {
+                        zmatrix::format_zmatrix(&zmatrix::structure_to_zmatrix(&studio.structure))
+                    } else {
+                        studio.zmatrix_input.clone()
+                    };
+                    studio.status = "Copied Z-Matrix to clipboard".into();
+                    return iced::clipboard::write(zm);
+                }
+                Task::none()
+            }
+            Action::CopyHpcScript => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    let targets: Vec<hpc::HpcJobTarget> = if studio.batch_queue.is_empty() {
+                        let primary = studio
+                            .generated_input_files()
+                            .ok()
+                            .and_then(|f| f.first().map(|x| x.name.clone()))
+                            .unwrap_or_else(|| "job.inp".into());
+                        vec![hpc::HpcJobTarget {
+                            dir: None,
+                            primary_file: primary,
+                        }]
+                    } else {
+                        studio
+                            .batch_queue
+                            .iter()
+                            .enumerate()
+                            .map(|(i, e)| {
+                                let primary_file = input::generate_files(
+                                    &e.structure,
+                                    &studio.input,
+                                    &studio.compute,
+                                )
+                                .ok()
+                                .and_then(|f| f.first().map(|x| x.name.clone()))
+                                .unwrap_or_else(|| "input.gjf".into());
+                                hpc::HpcJobTarget {
+                                    dir: Some(hpc::safe_dir_name(i, &e.name)),
+                                    primary_file,
+                                }
+                            })
+                            .collect()
+                    };
+                    let script = hpc::generate_hpc_script(
+                        &studio.hpc,
+                        &studio.input,
+                        "reshiki_job",
+                        &targets,
+                    );
+                    studio.status =
+                        format!("Copied {} submit script", studio.hpc.scheduler.label());
+                    return iced::clipboard::write(script);
+                }
+                Task::none()
+            }
+            Action::ExportBatchProject => self.export_studio3d_batch_project(),
+            Action::SubmitHpcRemote => self.submit_studio3d_hpc_remote(),
+            Action::PollHpcQueue => self.poll_studio3d_hpc_queue(),
+            Action::HpcCommandFinished(tab_id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    match result {
+                        Ok(out) => {
+                            studio.hpc.last_output = out.clone();
+                            let first_line = out.lines().next().unwrap_or("Done").trim();
+                            studio.status = format!("HPC: {first_line}");
+                        }
+                        Err(err) => {
+                            studio.hpc.last_output = err.clone();
+                            studio.status = format!("HPC error: {err}");
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -1427,6 +1963,7 @@ impl App {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.compute_job.finish(job_id)
                 {
+                    studio.compute_running_task = None;
                     studio.finish_compute(source_geom_id, is_worker, result);
                 }
                 Task::none()
@@ -1554,6 +2091,96 @@ impl App {
                 .and_then(|t| t.studio3d.as_deref_mut())
         }
     }
+
+    fn import_2d_ts_result_into_studio(&mut self) {
+        fn latest_ts(doc: &reshiki::document::Document) -> Option<&reshiki::qcdata::CalcResult> {
+            doc.science
+                .results
+                .iter()
+                .rev()
+                .find(|stored| stored.result.task == reshiki::qcdata::Task::TransitionState)
+                .map(|stored| stored.result.as_ref())
+        }
+
+        let origin_tab = self
+            .tab
+            .studio3d
+            .as_ref()
+            .and_then(|s| s.origin.as_ref())
+            .map(|o| o.tab);
+
+        // Prefer the linked 2D drawing tab, otherwise check any open 2D tab.
+        let found = origin_tab
+            .and_then(|tab_id| self.tabs.background.iter().find(|t| t.id == tab_id))
+            .and_then(|t| latest_ts(&t.doc).map(|calc| (&t.doc, calc)))
+            .or_else(|| {
+                self.tabs
+                    .background
+                    .iter()
+                    .filter(|t| t.studio3d.is_none())
+                    .find_map(|t| latest_ts(&t.doc).map(|calc| (&t.doc, calc)))
+            });
+
+        let Some((doc, calc)) = found else {
+            if let Some(studio) = self.tab.studio3d.as_deref_mut() {
+                studio.status = "No 2D transition-state search result found in open tabs".into();
+            }
+            return;
+        };
+
+        let imported = ensemble::import_from_2d_ts_result(doc, calc);
+        let Some(studio) = self.tab.studio3d.as_deref_mut() else {
+            return;
+        };
+        match imported {
+            Ok((reactant, product, comp, summary)) => {
+                let ts_coords = comp
+                    .frames
+                    .get(summary.ts_image)
+                    .map(|f| f.coords.clone())
+                    .unwrap_or_else(|| reactant.atoms.iter().map(|a| a.xyz).collect());
+                let mut saddle = reactant.clone();
+                saddle.name = "2D Transition State".into();
+                for (atom, &xyz) in saddle.atoms.iter_mut().zip(&ts_coords) {
+                    atom.xyz = xyz;
+                }
+                saddle.detect_bonds();
+                let frames = comp.frames.len();
+                let fwd = summary.forward_barrier_kcal;
+                studio.invalidate_neb_path();
+                studio.push_undo();
+                studio.structure = saddle;
+                studio.active_preset = None;
+                studio.selection.clear();
+                studio.bond_anchor = None;
+                studio.repeat = [1, 1, 1];
+                studio.show_polyhedra = studio.structure.has_polyhedra();
+                studio.atom_table_fractional = false;
+                studio.sync_cell_inputs();
+                studio.sync_selection_inputs();
+                studio.input.sync_from_structure(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
+                studio.neb_reactant = Some(reactant);
+                studio.neb_product = Some(product);
+                studio.conformer_ensemble = None;
+                studio.neb_summary = Some(summary);
+                studio.compute.task = ComputeTask::Neb;
+                studio.compute_result = Some(comp);
+                studio.compute_result_rev = studio.compute_result_rev.wrapping_add(1);
+                studio.compute_source_state_id = Some(studio.geometry_state_id);
+                studio.pre_apply_structure = None;
+                studio.active_mode = 0;
+                studio.mode_animating = false;
+                studio.camera = Camera3d::for_structure(&studio.structure);
+                studio.fit_camera();
+                studio.status =
+                    format!("Loaded 2D TS path ({frames} frames, ΔE‡ {fwd:.1} kcal/mol)");
+            }
+            Err(err) => {
+                studio.status = err;
+            }
+        }
+    }
 }
 
 fn handle_studio_local_action(studio: &mut Studio, action: Action) {
@@ -1591,6 +2218,18 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             .as_ref()
             .or(studio.undo_stack.last())
     {
+        let atom_identities_changed = previous.structure.atoms.len()
+            != studio.structure.atoms.len()
+            || previous
+                .structure
+                .atoms
+                .iter()
+                .zip(&studio.structure.atoms)
+                .any(|(a, b)| a.element != b.element);
+        if atom_identities_changed {
+            studio.sterimol_axis = None;
+            studio.buried_center_atom = None;
+        }
         studio
             .structure
             .retire_changed_symmetry(&previous.structure);
@@ -1663,13 +2302,26 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 && let Some(&first) = FragmentKind::for_category(cat).first()
             {
                 studio.active_fragment = first;
+                studio.fragment_attach_site = None;
             }
             studio.activate_palette(BuildPalette::FunctionalGroup);
         }
         Action::SelectFragmentKind(kind) => {
+            if studio.active_fragment != kind {
+                studio.fragment_attach_site = None;
+            }
             studio.active_fragment = kind;
             studio.fragment_category = kind.category();
             studio.activate_palette(BuildPalette::FunctionalGroup);
+        }
+        Action::SetFragmentAttachSite(site) => {
+            studio.fragment_attach_site = site;
+            studio.activate_palette(BuildPalette::FunctionalGroup);
+            studio.status = format!(
+                "{}: join at {}",
+                studio.active_fragment.full_label(),
+                studio.active_fragment.active_site_label(site)
+            );
         }
         Action::AttachCopiedGroup {
             owner,
@@ -1912,6 +2564,14 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::ToggleHydrogens => {
             studio.show_hydrogens = !studio.show_hydrogens;
         }
+        Action::ToggleBondOrders => {
+            studio.show_bond_orders = !studio.show_bond_orders;
+            studio.status = if studio.show_bond_orders {
+                "Bonds: Bond types (GaussView style)".into()
+            } else {
+                "Bonds: Uniform single cylinders".into()
+            };
+        }
         Action::TogglePolyhedra => {
             studio.push_undo_view_setting();
             studio.show_polyhedra = !studio.show_polyhedra;
@@ -2052,6 +2712,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::ClearSelection => {
             studio.selection.clear();
+            studio.sterimol_axis = None;
+            studio.buried_center_atom = None;
             studio.bond_anchor = None;
             studio.periodic_picker_open = false;
         }
@@ -2239,6 +2901,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.structure = Structure::preset(preset);
             studio.active_preset = Some(preset);
             studio.selection.clear();
+            studio.sterimol_axis = None;
+            studio.buried_center_atom = None;
             studio.bond_anchor = None;
             studio.repeat = if preset.is_periodic() {
                 [2, 2, 1]
@@ -2783,13 +3447,32 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::CancelCompute
         | Action::ComputeFinished(..) => {}
         Action::SetInputFormat(fmt) => {
-            studio.input.format = fmt;
-            studio.input.active_file = 0;
+            if let Err(err) = studio.input.set_format(fmt, &[]) {
+                studio.status = err;
+            }
         }
-        Action::SetQcJob(job) => studio.input.qc_job = job,
+        Action::ApplyQcTemplate(tpl) => {
+            let name = tpl.name.clone();
+            studio.input.apply_template(&tpl);
+            studio.status = format!("Applied preset: {name}");
+        }
+        Action::SetQcJob(job) => {
+            studio.input.qc_job = job;
+            studio.input.preset_name = None;
+        }
         Action::InputField(field, value) => match field {
-            InputField::Method => studio.input.method = value,
-            InputField::Basis => studio.input.basis = value,
+            InputField::Method => {
+                studio.input.method = value;
+                studio.input.preset_name = None;
+            }
+            InputField::Basis => {
+                studio.input.basis = value;
+                studio.input.preset_name = None;
+            }
+            InputField::Extra => {
+                studio.input.extra = value;
+                studio.input.preset_name = None;
+            }
             InputField::Charge => studio.input.charge = value,
             InputField::Multiplicity => studio.input.multiplicity = value,
             InputField::Encut => studio.input.encut_ev = value,
@@ -2797,7 +3480,650 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         },
         Action::SetDirectCoords(direct) => studio.input.direct_coords = direct,
         Action::SelectInputFile(idx) => studio.input.active_file = idx,
-        Action::OpenNewTab
+        Action::SetSterimolFromSelection => {
+            if let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+                && a != b
+            {
+                studio.sterimol_axis = Some((a, b));
+                studio.show_sterimol_axes = true;
+                studio.status = format!("Pinned Sterimol axis: #{} → #{}", a + 1, b + 1);
+            }
+        }
+        Action::SwapSterimolAxis => {
+            if let Some((a, b)) = studio.effective_sterimol_pair() {
+                studio.sterimol_axis = Some((b, a));
+                studio.status = format!("Swapped Sterimol axis: #{} → #{}", b + 1, a + 1);
+            }
+        }
+        Action::ToggleSterimolAxes => {
+            studio.show_sterimol_axes = !studio.show_sterimol_axes;
+        }
+        Action::SetBuriedCenterAtom(idx) => {
+            if idx < studio.structure.atoms.len() {
+                studio.buried_center_atom = Some(idx);
+                studio.status = format!("Set %Vbur center to atom #{}", idx + 1);
+            }
+        }
+        Action::SetBuriedRadius(r) => {
+            studio.buried_radius_a = r.clamp(2.0, 6.0);
+        }
+        Action::ToggleBuriedIncludeH => {
+            studio.buried_include_h = !studio.buried_include_h;
+        }
+        Action::SnapshotReferenceOverlay => {
+            if !studio.structure.atoms.is_empty() {
+                let label = format!("Snapshot ({})", studio.structure.name);
+                studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
+                    label,
+                    structure: studio.structure.clone(),
+                }));
+                studio.show_reference_overlay = true;
+                studio.status = "Captured current structure as overlay reference".into();
+            }
+        }
+        Action::SetReferenceFromFrame0 => {
+            if let Some(frame0) = studio
+                .compute_result
+                .as_ref()
+                .and_then(|r| r.frames.first())
+                .cloned()
+            {
+                let mut ref_struct = studio.structure.clone();
+                for (a, &xyz) in ref_struct.atoms.iter_mut().zip(&frame0.coords) {
+                    a.xyz = xyz;
+                }
+                if let Some(cell) = frame0.cell {
+                    ref_struct.cell = Some(cell);
+                }
+                studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
+                    label: "Frame #0".into(),
+                    structure: ref_struct,
+                }));
+                studio.show_reference_overlay = true;
+                studio.status = "Set Frame #0 as overlay reference".into();
+            }
+        }
+        Action::ClearReferenceOverlay => {
+            studio.set_reference_overlay(None);
+            studio.status = "Cleared overlay reference".into();
+        }
+        Action::ToggleShowReferenceOverlay => {
+            studio.show_reference_overlay = !studio.show_reference_overlay;
+        }
+        Action::ToggleOverlayHeavyOnly => {
+            studio.overlay_heavy_only = !studio.overlay_heavy_only;
+        }
+        Action::ApplyOverlayAlignment => {
+            if studio.structure.cell.is_some() {
+                studio.status = "Rigid overlay alignment is disabled for periodic cells".into();
+            } else if let Some(ref_ov) = studio.reference_overlay.as_ref()
+                && let Ok(aligned) = analyze::compute_overlay_alignment(
+                    &studio.structure,
+                    &ref_ov.structure,
+                    studio.overlay_heavy_only,
+                )
+            {
+                let label = ref_ov.label.clone();
+                let rmsd = aligned.all_rmsd_ang;
+                let coords = aligned.current_in_reference_frame;
+                if studio
+                    .try_edit(|s| {
+                        for (atom, &xyz) in s.atoms.iter_mut().zip(&coords) {
+                            atom.xyz = xyz;
+                        }
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    studio.sync_selection_inputs();
+                    studio.status = format!("Aligned structure to {label} (RMSD {rmsd:.3} Å)");
+                }
+            }
+        }
+        Action::SetTrajectoryPlotMode(mode) => {
+            studio.trajectory_plot_mode = mode;
+        }
+        Action::SetRdfPair(pair) => {
+            studio.rdf_pair = pair;
+        }
+        Action::SetConformerStarts(v) => studio.conformer_starts_input = v,
+        Action::SetConformerWindow(v) => studio.conformer_window_input = v,
+        Action::CompareConformerToBest => {
+            if let Some(frame0) = studio
+                .compute_result
+                .as_ref()
+                .and_then(|r| r.frames.first())
+                .cloned()
+            {
+                let mut best = studio.structure.clone();
+                for (a, &xyz) in best.atoms.iter_mut().zip(&frame0.coords) {
+                    a.xyz = xyz;
+                }
+                studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
+                    label: "Conformer #1 (Global min)".into(),
+                    structure: best,
+                }));
+                studio.show_reference_overlay = true;
+                studio.status = "Set Conformer #1 as overlay reference".into();
+            }
+        }
+        Action::SetNebReactant => {
+            if studio.structure.atoms.len() >= 2 {
+                let n = studio.structure.atoms.len();
+                studio.neb_reactant = Some(studio.structure.clone());
+                studio.invalidate_neb_path();
+                studio.status = format!("Captured current structure as NEB Reactant ({n} atoms)");
+            }
+        }
+        Action::SetNebProduct => {
+            if studio.structure.atoms.len() >= 2 {
+                let n = studio.structure.atoms.len();
+                studio.neb_product = Some(studio.structure.clone());
+                studio.invalidate_neb_path();
+                studio.status = format!("Captured current structure as NEB Product ({n} atoms)");
+            }
+        }
+        Action::SwapNebEndpoints => {
+            std::mem::swap(&mut studio.neb_reactant, &mut studio.neb_product);
+            studio.invalidate_neb_path();
+            studio.status = "Swapped NEB Reactant ↔ Product".into();
+        }
+        Action::ClearNebEndpoints => {
+            studio.neb_reactant = None;
+            studio.neb_product = None;
+            studio.invalidate_neb_path();
+            studio.status = "Cleared NEB endpoints".into();
+        }
+        Action::SetNebImages(v) => studio.neb_images_input = v,
+        Action::PreviewNebIdpp => {
+            if let (Some(r), Some(p)) = (studio.neb_reactant.as_ref(), studio.neb_product.as_ref())
+            {
+                if let Err(err) = ensemble::validate_endpoints_match_working(&studio.structure, r) {
+                    studio.status = err;
+                    return;
+                }
+                let n_img = studio
+                    .neb_images_input
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap_or(9)
+                    .clamp(5, 19);
+                match ensemble::build_idpp_preview(r, p, n_img) {
+                    Ok((res, summary)) => {
+                        let count = res.frames.len();
+                        studio.conformer_ensemble = None;
+                        studio.neb_summary = Some(summary);
+                        studio.compute_result = Some(res);
+                        studio.compute_result_rev = studio.compute_result_rev.wrapping_add(1);
+                        studio.compute_source_state_id = Some(studio.geometry_state_id);
+                        studio.pre_apply_structure = None;
+                        studio.status =
+                            format!("Generated {count}-image IDPP reaction path preview");
+                    }
+                    Err(err) => studio.status = err,
+                }
+            } else {
+                studio.status = "Set both Reactant and Product first.".into();
+            }
+        }
+        Action::JumpToNebTs => {
+            if let (Some(summary), Some(res)) =
+                (studio.neb_summary.as_ref(), studio.compute_result.as_mut())
+            {
+                res.active_frame = summary.ts_image.min(res.frames.len().saturating_sub(1));
+                studio.status = format!("Inspecting NEB TS image #{}", res.active_frame);
+            }
+        }
+        Action::OpenNebInInput => {
+            if studio.has_neb_endpoints() {
+                studio.neb_input_mode = true;
+                studio.input.active_file = 0;
+                studio.page = InspectorPage::Input;
+                studio.status = "Switched to Input tab in TS / NEB mode".into();
+            }
+        }
+        Action::SetNebInputMode(enabled) => {
+            studio.neb_input_mode = enabled && studio.has_neb_endpoints();
+            studio.input.active_file = 0;
+        }
+        Action::ConvertToPrimitiveCell => {
+            let mut msg = None;
+            if studio
+                .try_edit(|s| {
+                    let label = s.convert_to_primitive_cell()?;
+                    msg = Some(format!("Converted cell: {label} ({} atoms)", s.atoms.len()));
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.sync_cell_inputs();
+                studio.selection.clear();
+                studio.fit_camera();
+                if let Some(m) = msg {
+                    studio.status = m;
+                }
+            }
+        }
+        Action::ConvertToConventionalCell => {
+            let mut msg = None;
+            if studio
+                .try_edit(|s| {
+                    let label = s.convert_to_conventional_cell()?;
+                    msg = Some(format!("Converted cell: {label} ({} atoms)", s.atoms.len()));
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.sync_cell_inputs();
+                studio.selection.clear();
+                studio.fit_camera();
+                if let Some(m) = msg {
+                    studio.status = m;
+                }
+            }
+        }
+        Action::HexagonalToOrthorhombic => {
+            let mut msg = None;
+            if studio
+                .try_edit(|s| {
+                    let count = s.hexagonal_to_orthorhombic()?;
+                    msg = Some(format!(
+                        "Converted hexagonal cell to orthorhombic ({count} atoms)"
+                    ));
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.sync_cell_inputs();
+                studio.selection.clear();
+                studio.fit_camera();
+                if let Some(m) = msg {
+                    studio.status = m;
+                }
+            }
+        }
+        Action::SetStrainField(idx, value) => {
+            if let Some(slot) = studio.strain_inputs.get_mut(idx) {
+                *slot = value;
+            }
+        }
+        Action::ApplyCellStrain => {
+            let parse_strain = |s: &str| -> Result<f64, &'static str> {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Ok(0.0);
+                }
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or("Enter finite numeric strain values.")
+            };
+            let parsed = (|| -> Result<[f64; 4], &'static str> {
+                Ok([
+                    parse_strain(&studio.strain_inputs[0])?,
+                    parse_strain(&studio.strain_inputs[1])?,
+                    parse_strain(&studio.strain_inputs[2])?,
+                    parse_strain(&studio.strain_inputs[3])?,
+                ])
+            })();
+            let Ok([ea, eb, ec, sh]) = parsed else {
+                studio.status = "Enter finite numeric strain values.".into();
+                return;
+            };
+            if studio
+                .try_edit(|s| s.apply_cell_strain(ea, eb, ec, sh))
+                .is_some()
+            {
+                studio.sync_cell_inputs();
+                studio.sync_selection_inputs();
+                studio.status = format!(
+                    "Applied strain (εa={ea:+.1}%, εb={eb:+.1}%, εc={ec:+.1}%, γab={sh:+.1}%)"
+                );
+            }
+        }
+        Action::SetDedupeTol(v) => studio.dedupe_tol_input = v,
+        Action::RemoveDuplicateAtoms => {
+            let tol = studio
+                .dedupe_tol_input
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.25);
+            let mut removed = 0_usize;
+            if studio
+                .try_edit(|s| {
+                    removed = s.remove_duplicate_atoms(tol);
+                    if removed == 0 {
+                        Err(format!("No duplicate atoms found within {tol:.2} Å."))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .is_some()
+            {
+                studio.selection.clear();
+                studio.status = format!(
+                    "Removed {} within {tol:.2} Å",
+                    plural(removed, "duplicate atom", "duplicate atoms")
+                );
+            }
+        }
+        Action::SetShellRadius(v) => studio.shell_radius_input = v,
+        Action::ToggleShellWholeMolecules => {
+            studio.shell_whole_molecules = !studio.shell_whole_molecules;
+        }
+        Action::ExtractSphericalShell => {
+            let radius = studio
+                .shell_radius_input
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 1.5)
+                .unwrap_or(5.0);
+            let whole = studio.shell_whole_molecules;
+            let center = studio
+                .selection
+                .first()
+                .and_then(|&i| studio.structure.atoms.get(i))
+                .map(|a| a.xyz)
+                .or_else(|| studio.structure.cell.map(|c| c.cartesian([0.5, 0.5, 0.5])))
+                .unwrap_or([0.0, 0.0, 0.0]);
+            let mut count = 0_usize;
+            if studio
+                .try_edit(|s| {
+                    count = s.extract_spherical_shell(center, radius, whole)?;
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.selection.clear();
+                studio.repeat = [1, 1, 1];
+                studio.atom_table_fractional = false;
+                studio.sync_cell_inputs();
+                studio.input.sync_format(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
+                studio.fit_camera();
+                studio.status =
+                    format!("Extracted spherical QM cluster (R={radius:.1} Å, {count} atoms)");
+            }
+        }
+        Action::SetPolymerMonomerA(m) => studio.polymer_monomer_a = m,
+        Action::SetPolymerMonomerB(m) => studio.polymer_monomer_b = m,
+        Action::SetPolymerArch(arch) => studio.polymer_arch = arch,
+        Action::SetPolymerTacticity(tac) => studio.polymer_tacticity = tac,
+        Action::SetPolymerDegree(deg) => studio.polymer_degree_input = deg,
+        Action::BuildPolymerChain => {
+            let degree = studio
+                .polymer_degree_input
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(6)
+                .clamp(2, 30);
+            let spec = polymer::PolymerSpec {
+                monomer_a: studio.polymer_monomer_a,
+                monomer_b: studio.polymer_monomer_b,
+                architecture: studio.polymer_arch,
+                tacticity: studio.polymer_tacticity,
+                degree,
+                seed: 42,
+            };
+            let chain = polymer::build_polymer_chain(&spec);
+            let name = chain.name.clone();
+            let atoms = chain.atoms.len();
+            if studio
+                .try_edit(|s| {
+                    *s = chain;
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.active_preset = None;
+                studio.selection.clear();
+                studio.repeat = [1, 1, 1];
+                studio.atom_table_fractional = false;
+                studio.sync_cell_inputs();
+                studio.input.sync_format(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
+                studio.fit_camera();
+                studio.status = format!("Built polymer chain: {name} ({atoms} atoms)");
+            }
+        }
+        Action::SetSelectedLayer(layer) => {
+            if studio.selection.is_empty() {
+                studio.status = "Select atoms first to assign an ONIOM / QM-MM layer.".into();
+            } else {
+                let sel = studio.selection.clone();
+                let count = sel.len();
+                if studio
+                    .try_edit(|s| {
+                        for &idx in &sel {
+                            if let Some(atom) = s.atoms.get_mut(idx) {
+                                atom.layer = layer;
+                            }
+                        }
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    studio.status = format!(
+                        "Assigned {} to {} layer",
+                        plural(count, "atom", "atoms"),
+                        layer.label()
+                    );
+                }
+            }
+        }
+        Action::ClearAllLayers => {
+            if studio.structure.has_oniom_layers()
+                && studio
+                    .try_edit(|s| {
+                        for atom in &mut s.atoms {
+                            atom.layer = OniomLayer::None;
+                        }
+                        Ok(())
+                    })
+                    .is_some()
+            {
+                studio.status = "Cleared all ONIOM / QM-MM layer tags".into();
+            }
+        }
+        Action::SetSpinInput(v) => studio.spin_input = v,
+        Action::ApplySelectedSpin => {
+            if studio.selection.is_empty() {
+                studio.status = "Select atoms first to set initial spin.".into();
+            } else if let Ok(spin) = studio.spin_input.trim().parse::<f32>()
+                && spin.is_finite()
+                && spin.abs() <= 20.0
+            {
+                let sel = studio.selection.clone();
+                let count = sel.len();
+                if studio
+                    .try_edit(|s| {
+                        for &idx in &sel {
+                            if let Some(atom) = s.atoms.get_mut(idx) {
+                                atom.magmom = spin;
+                            }
+                        }
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    studio.status = format!(
+                        "Set initial spin {spin:+.1} μB on {}",
+                        plural(count, "atom", "atoms")
+                    );
+                }
+            } else {
+                studio.status = "Enter a valid spin moment in [-20, 20] μB.".into();
+            }
+        }
+        Action::SyncZMatrixFromStructure => {
+            let rows = zmatrix::structure_to_zmatrix(&studio.structure);
+            studio.zmatrix_input = zmatrix::format_zmatrix(&rows);
+            studio.status = format!("Synced Z-Matrix ({} internal coordinate rows)", rows.len());
+        }
+        Action::SetZMatrixInput(v) => studio.zmatrix_input = v,
+        Action::ApplyZMatrix => {
+            let text = studio.zmatrix_input.clone();
+            match zmatrix::parse_zmatrix(&text) {
+                Ok(mut parsed) => {
+                    if !studio.structure.name.trim().is_empty() {
+                        parsed.name = studio.structure.name.clone();
+                    }
+                    let count = parsed.atoms.len();
+                    let same_topology = parsed.atoms.len() == studio.structure.atoms.len()
+                        && studio
+                            .structure
+                            .atoms
+                            .iter()
+                            .zip(&parsed.atoms)
+                            .all(|(a, b)| a.element == b.element);
+                    if studio
+                        .try_edit(|s| {
+                            if same_topology {
+                                for (atom, new_atom) in s.atoms.iter_mut().zip(&parsed.atoms) {
+                                    atom.xyz = new_atom.xyz;
+                                }
+                                s.detect_bonds();
+                            } else {
+                                *s = parsed;
+                            }
+                            Ok(())
+                        })
+                        .is_some()
+                    {
+                        if same_topology {
+                            studio.sync_selection_inputs();
+                            studio.status = format!(
+                                "Updated coordinates from Z-Matrix ({})",
+                                plural(count, "atom", "atoms")
+                            );
+                        } else {
+                            studio.selection.clear();
+                            studio.repeat = [1, 1, 1];
+                            studio.atom_table_fractional = false;
+                            studio.sync_cell_inputs();
+                            studio.input.sync_format(&studio.structure);
+                            studio.compute.sync_for_structure(&studio.structure);
+                            studio.fit_camera();
+                            studio.status = format!(
+                                "Rebuilt 3D geometry from Z-Matrix ({})",
+                                plural(count, "atom", "atoms")
+                            );
+                        }
+                    }
+                }
+                Err(err) => {
+                    studio.status = format!("Z-Matrix error: {err}");
+                }
+            }
+        }
+        Action::BatchAddCurrent => {
+            if !studio.structure.atoms.is_empty() {
+                let name = if studio.structure.name.trim().is_empty() {
+                    format!("Structure_{}", studio.batch_queue.len() + 1)
+                } else {
+                    studio.structure.name.clone()
+                };
+                // Only attach an energy when the active result actually describes this geometry.
+                let energy_ev = (studio.compute_source_state_id == Some(studio.geometry_state_id))
+                    .then_some(studio.compute_result.as_ref())
+                    .flatten()
+                    .and_then(|r| {
+                        let matches_working = r.applied_frame == Some(r.active_frame)
+                            || (r.frames.len() == 1 && r.active_frame == 0);
+                        matches_working
+                            .then(|| r.frames.get(r.active_frame).and_then(|f| f.energy_ev))
+                            .flatten()
+                    });
+                studio.batch_queue.push(hpc::BatchEntry {
+                    name: name.clone(),
+                    structure: studio.structure.clone(),
+                    energy_ev,
+                    rel_kcal: None,
+                    status: "Queued".into(),
+                });
+                studio.status = format!("Queued '{name}' ({} in batch)", studio.batch_queue.len());
+            }
+        }
+        Action::BatchAddTrajectory => {
+            if let Some(res) = &studio.compute_result
+                && res.frames.len() >= 2
+            {
+                let base_structure = studio
+                    .pre_apply_structure
+                    .as_ref()
+                    .unwrap_or(&studio.structure);
+                let base_name = base_structure.name.clone();
+                let mut min_e = f64::INFINITY;
+                for frame in &res.frames {
+                    if let Some(e) = frame.energy_ev {
+                        min_e = min_e.min(e);
+                    }
+                }
+                let mut added = 0_usize;
+                for (i, frame) in res.frames.iter().enumerate() {
+                    if frame.coords.len() != base_structure.atoms.len() {
+                        continue;
+                    }
+                    let mut st = base_structure.clone();
+                    st.apply_frame(&frame.coords, frame.cell);
+                    st.name = format!("{base_name}_frame_{:02}", i + 1);
+                    let rel_kcal = frame
+                        .energy_ev
+                        .filter(|_| min_e.is_finite())
+                        .map(|e| (e - min_e) * 23.060548);
+                    studio.batch_queue.push(hpc::BatchEntry {
+                        name: st.name.clone(),
+                        structure: st,
+                        energy_ev: frame.energy_ev,
+                        rel_kcal,
+                        status: "Queued".into(),
+                    });
+                    added += 1;
+                }
+                studio.status = format!(
+                    "Queued {added} frames ({} total in batch)",
+                    studio.batch_queue.len()
+                );
+            }
+        }
+        Action::BatchLoadEntry(idx) => {
+            if let Some(entry) = studio.batch_queue.get(idx).cloned() {
+                let name = entry.name.clone();
+                if studio
+                    .try_edit(|s| {
+                        *s = entry.structure;
+                        Ok(())
+                    })
+                    .is_some()
+                {
+                    studio.selection.clear();
+                    studio.sync_cell_inputs();
+                    studio.fit_camera();
+                    studio.status = format!("Loaded batch entry '{name}'");
+                }
+            }
+        }
+        Action::BatchRemoveEntry(idx) => {
+            if idx < studio.batch_queue.len() {
+                let removed = studio.batch_queue.remove(idx);
+                studio.status = format!("Removed '{}' from batch queue", removed.name);
+            }
+        }
+        Action::BatchClear => {
+            studio.batch_queue.clear();
+            studio.status = "Cleared batch queue".into();
+        }
+        Action::SetHpcScheduler(sched) => studio.hpc.scheduler = sched,
+        Action::SetHpcHost(host) => studio.hpc.ssh_host = host,
+        Action::SetHpcRemoteDir(dir) => studio.hpc.remote_dir = dir,
+        Action::SetHpcPartition(part) => studio.hpc.partition = part,
+        Action::SetHpcWalltime(wall) => studio.hpc.walltime = wall,
+        Action::ToggleStudio
+        | Action::OpenNewTab
         | Action::OpenLinkedFromSelection
         | Action::OpenLinkedModel(_)
         | Action::SendTo2d
@@ -2808,11 +4134,27 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ViewportSize(..)
         | Action::ImportFile
         | Action::ImportedFile(..)
+        | Action::ImportReferenceOverlay
+        | Action::ImportedReferenceOverlay(..)
+        | Action::ExportAnimationGif
+        | Action::ExportAnimationPngs
+        | Action::ExportedAnimation(..)
+        | Action::ExportConformersXyz
+        | Action::ImportNebProduct
+        | Action::Import2dTsResult
+        | Action::ImportedNebProduct(..)
+        | Action::EnsembleFinished(..)
         | Action::CopyActiveInput
         | Action::CopySelectedXyz
         | Action::CopyGroup
         | Action::ClearCopiedGroup
         | Action::CopyWorkerCmd
+        | Action::CopyZMatrix
+        | Action::CopyHpcScript
+        | Action::ExportBatchProject
+        | Action::SubmitHpcRemote
+        | Action::PollHpcQueue
+        | Action::HpcCommandFinished(..)
         | Action::SaveActiveInput
         | Action::SaveInputBundle
         | Action::SavedInput(..)

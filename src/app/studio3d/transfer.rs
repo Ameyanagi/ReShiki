@@ -905,16 +905,22 @@ impl App {
             if parent.is_some() {
                 continue;
             }
-            let p2d = if let Some(site) = detached.and_then(|sites| sites.get(&atom.source?)) {
-                insert_origin.offset(site.offset.x * length, site.offset.y * length)
-            } else {
-                let [x, y, _] = projection.rotate_vec(sub3(atom.xyz, center));
-                insert_origin.offset(x as f32 * scale_2d, -y as f32 * scale_2d)
-            };
-            let id = atom
-                .source
-                .filter(|id| existing.contains(id))
-                .unwrap_or_else(|| self.tab.doc.add_atom(&atom.element, p2d));
+            let (p2d, depth) =
+                if let Some(site) = detached.and_then(|sites| sites.get(&atom.source?)) {
+                    (
+                        insert_origin.offset(site.offset.x * length, site.offset.y * length),
+                        site.depth * length,
+                    )
+                } else {
+                    let [x, y, z] = projection.rotate_vec(sub3(atom.xyz, center));
+                    let z_world = z as f32 * scale_2d;
+                    (
+                        insert_origin.offset(x as f32 * scale_2d, -y as f32 * scale_2d),
+                        if z_world.abs() < 1e-4 { 0.0 } else { z_world },
+                    )
+                };
+            let existing_id = atom.source.filter(|id| existing.contains(id));
+            let id = existing_id.unwrap_or_else(|| self.tab.doc.add_atom(&atom.element, p2d));
             if before.atom(id).is_some_and(|a| {
                 a.element != atom.element
                     || a.charge != i32::from(atom.charge)
@@ -923,6 +929,9 @@ impl App {
                 self.tab.doc.invalidate_chemistry(&[id]);
             }
             if let Some(a) = self.tab.doc.atom_mut(id) {
+                if existing_id.is_none() {
+                    a.depth = depth;
+                }
                 if a.element != atom.element {
                     // Fixed H counts and radical states belong to the old element.
                     if a.no_implicit || a.explicit_h > 0 {
@@ -997,6 +1006,7 @@ impl App {
             for atom in &mut self.tab.doc.atoms {
                 if let Some(&position) = positions.get(&atom.id) {
                     atom.position = position;
+                    atom.depth = 0.0;
                 }
             }
         }

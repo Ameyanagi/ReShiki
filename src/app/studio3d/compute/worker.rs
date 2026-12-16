@@ -444,9 +444,11 @@ fn parse_worker_output(
         // Only the worker can confirm stress convergence for a variable cell.
         ComputeTask::CellOpt => last_converged == Some(true) && final_fmax <= fmax_target,
         ComputeTask::GeometryOpt => last_converged.unwrap_or(true) && final_fmax <= fmax_target,
-        ComputeTask::SinglePoint | ComputeTask::MolecularDynamics | ComputeTask::Frequencies => {
-            last_converged.unwrap_or(true)
-        }
+        ComputeTask::SinglePoint
+        | ComputeTask::MolecularDynamics
+        | ComputeTask::Frequencies
+        | ComputeTask::Conformers
+        | ComputeTask::Neb => last_converged.unwrap_or(true),
     };
     let active_frame = frames.len().saturating_sub(1);
     let target_engine = config.target_engine_label(original);

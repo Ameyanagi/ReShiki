@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Site {
     pub offset: Point,
+    pub depth: f32,
     pub xyz: [f32; 3],
 }
 
@@ -24,27 +25,42 @@ pub(super) fn drawing_sites(
     let mut drawing = HashMap::with_capacity(positions.len());
     let mut lo = Point::new(f32::MAX, f32::MAX);
     let mut hi = Point::new(f32::MIN, f32::MIN);
-    let mut capture = |id, p: Point| {
+    let mut z_sum = 0.0_f32;
+    let mut capture = |id, p: Point, depth: f32| {
         if let Some(&xyz) = positions.get(&id) {
             lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
             hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
-            drawing.insert(id, Site { offset: p, xyz });
+            z_sum += depth;
+            drawing.insert(
+                id,
+                Site {
+                    offset: p,
+                    depth,
+                    xyz,
+                },
+            );
         }
     };
     if let Some(drawing) = saved {
-        for &(id, p, ..) in &drawing.atoms {
-            capture(id, p);
+        for &(id, p, depth, ..) in &drawing.atoms {
+            capture(id, p, depth);
         }
     } else {
         for a in &doc.atoms {
-            capture(a.id, a.position);
+            capture(a.id, a.position, a.depth);
         }
     }
     let length = doc.drawing_style.bond_length_world;
+    let z_center = if drawing.is_empty() {
+        0.0
+    } else {
+        z_sum / drawing.len() as f32
+    };
     for site in drawing.values_mut() {
         let center = lo.lerp(hi, 0.5);
         let p = site.offset;
         site.offset = Point::new((p.x - center.x) / length, (p.y - center.y) / length);
+        site.depth = (site.depth - z_center) / length;
     }
     drawing
 }

@@ -11,8 +11,8 @@ mod navigation_tests;
 
 use super::icons::StudioIcon;
 use super::structure::{
-    Atom3, ElementGeometry, FragmentKind, FragmentPlan, Lattice, RenderSceneOptions, Structure,
-    add3, cross3, dot3, len3, scale3, sub3,
+    Atom3, ElementGeometry, ElementPlacement, FragmentKind, FragmentPlan, Lattice,
+    RenderSceneOptions, Structure, add3, cross3, dot3, len3, scale3, sub3,
 };
 pub(super) use draw::group_thumbnail;
 use iced::mouse;
@@ -621,6 +621,7 @@ pub(super) struct Viewport<'a> {
     pub active_element: &'a str,
     pub active_geometry: ElementGeometry,
     pub active_fragment: FragmentKind,
+    pub fragment_attach_site: Option<usize>,
     pub render_style: RenderStyle,
     pub look: models3d::Look,
     pub label_mode: LabelMode,
@@ -628,6 +629,7 @@ pub(super) struct Viewport<'a> {
     pub copy_opacity: f32,
     pub show_cell: bool,
     pub show_hydrogens: bool,
+    pub show_bond_orders: bool,
     pub polyhedra: Arc<[super::structure::Polyhedron]>,
     pub clashes: Arc<[(usize, usize, f64)]>,
     pub adsorption_sites: Arc<[reshiki::materials3d::SurfaceSite]>,
@@ -636,12 +638,14 @@ pub(super) struct Viewport<'a> {
     pub copied_group: Option<GroupPreview>,
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
+    pub reference_overlay: Option<super::analyze::OverlayAlignment>,
+    pub sterimol_overlay: Option<super::analyze::SterimolResult>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
 }
 
 struct CachedFragment {
-    key: (u64, u64, FragmentKind, Option<usize>),
+    key: (u64, u64, FragmentKind, Option<usize>, Option<usize>),
     plan: Result<Arc<FragmentPlan>, &'static str>,
 }
 
@@ -709,6 +713,7 @@ impl Viewport<'_> {
         self.copy_opacity.to_bits().hash(&mut h);
         self.show_cell.hash(&mut h);
         self.show_hydrogens.hash(&mut h);
+        self.show_bond_orders.hash(&mut h);
         self.canvas_theme.is_dark().hash(&mut h);
         (self.color_theme as u8).hash(&mut h);
 
@@ -744,6 +749,7 @@ impl Viewport<'_> {
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
             show_hydrogens: self.effective_show_hydrogens(),
+            show_bond_orders: self.show_bond_orders,
             style: self.render_style.to_model3d_style(),
             look: self.look,
             labels: models3d::Labels::None,
@@ -1018,6 +1024,7 @@ impl Viewport<'_> {
             self.image_owner,
             self.state_id,
             self.active_fragment,
+            self.fragment_attach_site,
             anchor,
         );
         if let Some(cached) = cache.as_ref()
@@ -1026,13 +1033,18 @@ impl Viewport<'_> {
             return cached.plan.clone();
         }
         let plan = match anchor.and_then(|i| {
-            self.structure
-                .fragment_attachment_error(i, self.active_fragment)
+            self.structure.fragment_attachment_error_at(
+                i,
+                self.active_fragment,
+                self.fragment_attach_site,
+            )
         }) {
             Some(reason) => Err(reason),
-            None => Ok(Arc::new(
-                self.structure.fragment_plan(anchor, self.active_fragment),
-            )),
+            None => Ok(Arc::new(self.structure.fragment_plan_with_site(
+                anchor,
+                self.active_fragment,
+                self.fragment_attach_site,
+            ))),
         };
         *cache = Some(CachedFragment {
             key,
@@ -2000,6 +2012,7 @@ mod tests {
             copy_opacity: 0.34,
             show_cell: false,
             show_hydrogens: true,
+            show_bond_orders: true,
             style: models3d::Style::BallStick,
             look: models3d::Look::Flat,
             labels: models3d::Labels::None,

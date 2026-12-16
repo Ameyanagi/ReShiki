@@ -888,13 +888,25 @@ impl App {
                     tooltip::Position::Bottom,
                 )
             } else {
+                let in_3d = self.active_is_studio3d();
+                let has_3d = self.strip().any(|tab| tab.studio3d.is_some());
+                let (label, tip) = if in_3d {
+                    ("Return to 2D drawing", "Return to 2D drawing")
+                } else if has_3d {
+                    ("Switch to 3D Studio", "Switch to 3D Studio")
+                } else {
+                    (
+                        "Open 3D Studio",
+                        "Open 3D Studio (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
+                    )
+                };
                 hover_hint(
                     reshiki::accessibility::button(
                         "header-studio-3d",
-                        "New 3D Studio tab",
+                        label,
                         canvas(super::studio3d::icons::StudioGlyph {
                             icon: super::studio3d::icons::StudioIcon::Cube3d,
-                            active: self.active_is_studio3d(),
+                            active: in_3d,
                         })
                         .width(22)
                         .height(22),
@@ -902,9 +914,9 @@ impl App {
                     .width(36)
                     .height(36)
                     .padding(7)
-                    .style(control(self.active_is_studio3d()))
-                    .on_press(Message::Studio3d(super::studio3d::Action::OpenNewTab)),
-                    "New 3D Studio tab (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
+                    .style(control(in_3d))
+                    .on_press(Message::Studio3d(super::studio3d::Action::ToggleStudio)),
+                    tip,
                     tooltip::Position::Bottom,
                 )
             },
