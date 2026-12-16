@@ -241,7 +241,7 @@ fn escape_and_right_click_cancel_the_pick_without_touching_the_drawing() {
         let _ = app.update(cancel);
         assert_eq!(app.tab.color_pick, None);
         assert_eq!(app.tab.doc, before);
-        assert_eq!(app.status, "Color picking cancelled");
+        assert_eq!(app.status, "Color picking canceled");
         // A stale sample after cancelling changes nothing.
         let revision = app.tab.revision;
         app.arm_color_pick(Pane::Graphic, Field::Fill);
