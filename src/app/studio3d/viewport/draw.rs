@@ -201,6 +201,14 @@ impl Viewport<'_> {
                 draw_force_vectors(&mut frame, self, forces, &projection, dark);
             }
 
+            if let Some(overlay) = &self.reference_overlay {
+                draw_reference_overlay(&mut frame, self, overlay, &projection, dark);
+            }
+
+            if let Some(sterimol) = &self.sterimol_overlay {
+                draw_sterimol_overlay(&mut frame, sterimol, &projection, accent, dark);
+            }
+
             // The target is selected. Keep the plan in view when orbiting or panning.
             if !self.suppress_placement_ghost
                 && let Some((copy, plan)) = &self.copied_group
@@ -1460,4 +1468,148 @@ fn draw_adsorption_sites(frame: &mut Frame, vp: &Viewport<'_>, projection: &Proj
         frame.fill(&path, fill);
         frame.stroke(&path, Stroke::default().with_color(stroke).with_width(1.5));
     }
+}
+
+fn draw_reference_overlay(
+    frame: &mut Frame,
+    vp: &Viewport<'_>,
+    overlay: &super::super::analyze::OverlayAlignment,
+    projection: &Projection,
+    dark: bool,
+) {
+    let bond_color = if dark {
+        Color::from_rgba8(244, 114, 182, 0.72)
+    } else {
+        Color::from_rgba8(190, 24, 93, 0.68)
+    };
+    let node_fill = if dark {
+        Color::from_rgba8(244, 114, 182, 0.28)
+    } else {
+        Color::from_rgba8(190, 24, 93, 0.22)
+    };
+    let dev_color = if dark {
+        Color::from_rgba8(251, 191, 36, 0.75)
+    } else {
+        Color::from_rgba8(217, 119, 6, 0.75)
+    };
+
+    let pts: Vec<Point> = overlay
+        .reference_in_current_frame
+        .iter()
+        .map(|&xyz| projection.project_world(xyz).0)
+        .collect();
+
+    for b in &overlay.reference_bonds {
+        if let (Some(&pa), Some(&pb)) = (pts.get(b.a), pts.get(b.b)) {
+            frame.stroke(
+                &Path::line(pa, pb),
+                Stroke::default()
+                    .with_color(bond_color)
+                    .with_width(2.2)
+                    .with_line_cap(LineCap::Round),
+            );
+        }
+    }
+
+    for (i, &p) in pts.iter().enumerate() {
+        let is_h = overlay.reference_elements.get(i).is_some_and(|e| e == "H");
+        if is_h && !vp.effective_show_hydrogens() {
+            continue;
+        }
+        let r = if is_h { 3.2 } else { 5.0 };
+        frame.fill(&Path::circle(p, r), node_fill);
+        frame.stroke(
+            &Path::circle(p, r),
+            Stroke::default().with_color(bond_color).with_width(1.4),
+        );
+        // Subtle dashed deviation connector when an atom shifted > 0.25 Å.
+        if let (Some(&ref_xyz), Some(cur_xyz)) =
+            (overlay.reference_in_current_frame.get(i), vp.atom_xyz(i))
+            && len3(sub3(cur_xyz, ref_xyz)) > 0.25
+            && let Some((cur_p, _, _)) = projection.atom_screen(i)
+        {
+            frame.stroke(
+                &Path::line(cur_p, p),
+                dashed_stroke(dev_color, 1.3, &[3.0, 2.5]),
+            );
+        }
+    }
+}
+
+fn draw_sterimol_overlay(
+    frame: &mut Frame,
+    sterimol: &super::super::analyze::SterimolResult,
+    projection: &Projection,
+    accent: Color,
+    dark: bool,
+) {
+    let draw_vec = |frame: &mut Frame, from: [f64; 3], to: [f64; 3], color: Color, label: &str| {
+        let (p0, _) = projection.project_world(from);
+        let (p1, _) = projection.project_world(to);
+        let dx = p1.x - p0.x;
+        let dy = p1.y - p0.y;
+        let d = (dx * dx + dy * dy).sqrt();
+        if d < 2.0 {
+            return;
+        }
+        frame.stroke(
+            &Path::line(p0, p1),
+            Stroke::default()
+                .with_color(color)
+                .with_width(2.4)
+                .with_line_cap(LineCap::Round),
+        );
+        let ux = dx / d;
+        let uy = dy / d;
+        let head = 8.0_f32;
+        let side = 4.0_f32;
+        let arrow = Path::new(|b| {
+            b.move_to(p1);
+            b.line_to(Point::new(
+                p1.x - ux * head - uy * side,
+                p1.y - uy * head + ux * side,
+            ));
+            b.line_to(Point::new(
+                p1.x - ux * head + uy * side,
+                p1.y - uy * head - ux * side,
+            ));
+            b.close();
+        });
+        frame.fill(&arrow, color);
+        let label_pos = Point::new(p1.x + ux * 12.0, p1.y + uy * 12.0);
+        draw_halo_label(frame, label_pos, label, 11.0, dark);
+    };
+
+    let b5_color = if dark {
+        Color::from_rgb8(251, 191, 36)
+    } else {
+        Color::from_rgb8(217, 119, 6)
+    };
+    let b1_color = if dark {
+        Color::from_rgb8(52, 211, 153)
+    } else {
+        Color::from_rgb8(5, 150, 105)
+    };
+
+    draw_vec(
+        frame,
+        sterimol.origin_xyz,
+        sterimol.l_tip_xyz,
+        accent,
+        &format!("L {:.2} Å", sterimol.l_ang),
+    );
+    draw_vec(
+        frame,
+        sterimol.b5_base_xyz,
+        sterimol.b5_tip_xyz,
+        b5_color,
+        &format!("B5 {:.2} Å", sterimol.b5_ang),
+    );
+    draw_vec(
+        frame,
+        sterimol.b1_base_xyz,
+        sterimol.b1_tip_xyz,
+        b1_color,
+        &format!("B1 {:.2} Å", sterimol.b1_ang),
+    );
 }

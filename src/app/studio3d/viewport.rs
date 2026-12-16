@@ -638,6 +638,8 @@ pub(super) struct Viewport<'a> {
     pub copied_group: Option<GroupPreview>,
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
+    pub reference_overlay: Option<super::analyze::OverlayAlignment>,
+    pub sterimol_overlay: Option<super::analyze::SterimolResult>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
 }

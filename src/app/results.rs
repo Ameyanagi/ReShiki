@@ -521,6 +521,8 @@ fn completion(message: &Message) -> Option<Completion> {
             use super::studio3d::Action;
             match action {
                 Action::ImportedFile(..)
+                | Action::ImportedReferenceOverlay(..)
+                | Action::ExportedAnimation(..)
                 | Action::CleanFinished(..)
                 | Action::ComputeFinished(..)
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
@@ -691,7 +693,24 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SelectInputFile(..)
                 | Action::CopyActiveInput
                 | Action::SaveActiveInput
-                | Action::SaveInputBundle => None,
+                | Action::SaveInputBundle
+                | Action::SetSterimolFromSelection
+                | Action::SwapSterimolAxis
+                | Action::ToggleSterimolAxes
+                | Action::SetBuriedCenterAtom(..)
+                | Action::SetBuriedRadius(..)
+                | Action::ToggleBuriedIncludeH
+                | Action::SnapshotReferenceOverlay
+                | Action::ImportReferenceOverlay
+                | Action::SetReferenceFromFrame0
+                | Action::ClearReferenceOverlay
+                | Action::ToggleShowReferenceOverlay
+                | Action::ToggleOverlayHeavyOnly
+                | Action::ApplyOverlayAlignment
+                | Action::SetTrajectoryPlotMode(..)
+                | Action::SetRdfPair(..)
+                | Action::ExportAnimationGif
+                | Action::ExportAnimationPngs => None,
             }
         }
         Message::Optimization(action) => {
