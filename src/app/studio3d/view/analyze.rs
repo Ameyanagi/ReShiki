@@ -3,9 +3,7 @@
 //! trajectory/MD analysis plots (Geometry, RDF/CN, MSD, H-Bonds), and animated export.
 
 use super::super::analyze::{
-    GeometrySeries, HBondSeries, MsdSeries, RdfSeries, TrajectoryPlotMode, compute_buried_volume,
-    compute_geometry_series, compute_hbonds, compute_molecular_descriptors, compute_msd,
-    compute_overlay_alignment, compute_rdf, compute_sterimol, default_buried_center,
+    GeometrySeries, HBondSeries, MsdSeries, RdfSeries, TrajectoryPlotMode, default_buried_center,
     rdf_pair_options,
 };
 use super::super::{Action, Studio};
@@ -60,7 +58,7 @@ fn stat_cell(label: &'static str, value: String) -> Element<'static, Action> {
 }
 
 fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
-    let Some(desc) = compute_molecular_descriptors(&studio.structure) else {
+    let Some(desc) = studio.molecular_descriptors() else {
         return text("Add or load a structure to inspect descriptors.")
             .size(11.5)
             .style(muted_text)
@@ -70,7 +68,7 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
     let shape_strip = container(
         column![
             row![
-                stat_cell("Formula", desc.formula),
+                stat_cell("Formula", desc.formula.clone()),
                 stat_cell("Mass", format!("{:.2} u", desc.molecular_mass_amu)),
                 stat_cell("Ovality", format!("{:.3}", desc.ovality)),
             ]
@@ -96,7 +94,7 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
 
     // --- Sterimol L, B1, B5 ---
     let active_pair = studio.effective_sterimol_pair();
-    let sterimol_res = active_pair.and_then(|(a, b)| compute_sterimol(&studio.structure, a, b));
+    let sterimol_res = active_pair.and_then(|(a, b)| studio.sterimol_result(a, b));
     let can_pick_sel = studio.selection.len() >= 2;
 
     let mut sterimol_col = column![
@@ -173,15 +171,7 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
         .buried_center_atom
         .filter(|&i| i < studio.structure.atoms.len())
         .or_else(|| default_buried_center(&studio.structure, &studio.selection));
-    let vbur_res = center_idx.and_then(|c| {
-        compute_buried_volume(
-            &studio.structure,
-            c,
-            studio.buried_radius_a,
-            1.17,
-            studio.buried_include_h,
-        )
-    });
+    let vbur_res = center_idx.and_then(|c| studio.buried_volume_result(c));
 
     let mut vbur_col = column![
         row![
@@ -226,7 +216,7 @@ fn descriptors_card(studio: &Studio) -> Element<'_, Action> {
             container(
                 column![
                     row![
-                        stat_cell("Center", vb.center_label),
+                        stat_cell("Center", vb.center_label.clone()),
                         stat_cell("%Vbur", format!("{:.1}%", vb.percent_buried)),
                         stat_cell("%Vfree", format!("{:.1}%", vb.percent_free)),
                     ]
@@ -313,55 +303,64 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
         .spacing(6),
     );
 
-    match compute_overlay_alignment(
-        &studio.structure,
-        &ref_ov.structure,
-        studio.overlay_heavy_only,
-    ) {
-        Ok(aligned) => {
-            let heavy_str = aligned
-                .heavy_rmsd_ang
-                .map_or_else(|| "—".into(), |v| format!("{v:.3} Å"));
-            let max_str = match &aligned.max_dev_atom {
-                Some((_, label)) => format!("{:.3} Å ({label})", aligned.max_dev_ang),
-                None => format!("{:.3} Å", aligned.max_dev_ang),
-            };
-            col = col.push(
-                container(
-                    column![
-                        row![
-                            stat_cell("Heavy RMSD", heavy_str),
-                            stat_cell("All-atom", format!("{:.3} Å", aligned.all_rmsd_ang)),
+    if let Some(aligned_res) = studio.overlay_alignment_result() {
+        match aligned_res {
+            Ok(aligned) => {
+                let heavy_str = aligned
+                    .heavy_rmsd_ang
+                    .map_or_else(|| "—".into(), |v| format!("{v:.3} Å"));
+                let max_str = match &aligned.max_dev_atom {
+                    Some((_, label)) => format!("{:.3} Å ({label})", aligned.max_dev_ang),
+                    None => format!("{:.3} Å", aligned.max_dev_ang),
+                };
+                col = col.push(
+                    container(
+                        column![
+                            row![
+                                stat_cell("Heavy RMSD", heavy_str),
+                                stat_cell("All-atom", format!("{:.3} Å", aligned.all_rmsd_ang)),
+                            ]
+                            .spacing(8),
+                            row![
+                                stat_cell("Max dev", max_str),
+                                stat_cell(
+                                    "Aligned",
+                                    format!(
+                                        "{}/{} atoms",
+                                        aligned.fit_atoms, aligned.matched_atoms
+                                    )
+                                ),
+                            ]
+                            .spacing(8),
                         ]
-                        .spacing(8),
-                        row![
-                            stat_cell("Max dev", max_str),
-                            stat_cell(
-                                "Aligned",
-                                format!("{}/{} atoms", aligned.fit_atoms, aligned.matched_atoms)
-                            ),
-                        ]
-                        .spacing(8),
-                    ]
-                    .spacing(5),
-                )
-                .width(Length::Fill)
-                .padding([7, 9])
-                .style(notice_surface),
-            );
-            col = col.push(
-                full_button("Apply aligned pose", 12.0, [6, 10])
-                    .style(primary)
-                    .on_press(Action::ApplyOverlayAlignment),
-            );
-        }
-        Err(msg) => {
-            col = col.push(
-                container(text(msg).size(11.0).style(error_text))
+                        .spacing(5),
+                    )
                     .width(Length::Fill)
                     .padding([7, 9])
-                    .style(amber_notice_surface),
-            );
+                    .style(notice_surface),
+                );
+                let is_periodic = studio.structure.cell.is_some();
+                col = col.push(
+                    full_button("Apply aligned pose", 12.0, [6, 10])
+                        .style(primary)
+                        .on_press_maybe((!is_periodic).then_some(Action::ApplyOverlayAlignment)),
+                );
+                if is_periodic {
+                    col = col.push(
+                        text("Applying rigid alignment is disabled for periodic crystal cells.")
+                            .size(10.5)
+                            .style(muted_text),
+                    );
+                }
+            }
+            Err(msg) => {
+                col = col.push(
+                    container(text(msg).size(11.0).style(error_text))
+                        .width(Length::Fill)
+                        .padding([7, 9])
+                        .style(amber_notice_surface),
+                );
+            }
         }
     }
 
@@ -393,12 +392,10 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
 
     match studio.trajectory_plot_mode {
         TrajectoryPlotMode::Geometry => {
-            if let Some(series) =
-                compute_geometry_series(&studio.structure, frames, &studio.selection)
-            {
+            if let Some(series) = studio.geometry_series() {
                 col = col.push(
                     canvas_widget(GeometryChart {
-                        series: series.clone(),
+                        series: (*series).clone(),
                         active_frame,
                     })
                     .width(Length::Fill)
@@ -456,10 +453,10 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 .align_y(Alignment::Center)
                 .spacing(8),
             );
-            if let Some(rdf) = compute_rdf(&studio.structure, frames, &selected_pair, 8.0, 80) {
+            if let Some(rdf) = studio.rdf_series(&selected_pair) {
                 col = col.push(
                     canvas_widget(RdfChart {
-                        series: rdf.clone(),
+                        series: (*rdf).clone(),
                     })
                     .width(Length::Fill)
                     .height(142),
@@ -489,10 +486,10 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
             }
         }
         TrajectoryPlotMode::Msd => {
-            if let Some(msd) = compute_msd(&studio.structure, frames, None) {
+            if let Some(msd) = studio.msd_series() {
                 col = col.push(
                     canvas_widget(MsdChart {
-                        series: msd.clone(),
+                        series: (*msd).clone(),
                         active_frame,
                     })
                     .width(Length::Fill)
@@ -523,11 +520,11 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
             }
         }
         TrajectoryPlotMode::HBonds => {
-            if let Some(hb) = compute_hbonds(&studio.structure, frames, active_frame, 3.5, 120.0) {
+            if let Some(hb) = studio.hbond_series() {
                 if hb.counts.len() >= 2 {
                     col = col.push(
                         canvas_widget(HBondChart {
-                            series: hb.clone(),
+                            series: (*hb).clone(),
                             active_frame,
                         })
                         .width(Length::Fill)
@@ -549,7 +546,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 );
                 if hb.active_pairs.is_empty() {
                     col = col.push(
-                        text("No D–H···A hydrogen bonds detected (D, A ∈ {N, O, F}, d(D···A) ≤ 3.5 Å, ∠ ≥ 120°).")
+                        text("No D–H···A hydrogen bonds detected (D, A in {N, O, F}, d(D···A) ≤ 3.5 Å, angle ≥ 120°).")
                             .size(10.5)
                             .style(muted_text),
                     );

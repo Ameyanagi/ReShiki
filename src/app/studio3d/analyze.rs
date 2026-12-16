@@ -3,17 +3,24 @@
 //! (geometry time series, RDF/coordination number, MSD/diffusion, H-bonds), and
 //! animated GIF / PNG sequence export.
 
-use super::compute::{ComputeResult, TrajectoryFrame, VibrationalMode};
+use super::compute::TrajectoryFrame;
+#[cfg(not(target_arch = "wasm32"))]
+use super::compute::{ComputeResult, VibrationalMode};
 use super::structure::{
-    Atom3, Bond3, Lattice, RenderSceneOptions, Structure, add3, cross3, dot3, element_mass,
-    is_metal_element, len3, scale3, sub3,
+    Atom3, Bond3, Structure, add3, cross3, dot3, element_mass, is_metal_element, len3, scale3, sub3,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::structure::{Lattice, RenderSceneOptions};
+#[cfg(not(target_arch = "wasm32"))]
 use super::viewport::{Camera3d, RenderStyle};
+#[cfg(not(target_arch = "wasm32"))]
 use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
+#[cfg(not(target_arch = "wasm32"))]
 use reshiki::models3d::{self, Look};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::PI;
-use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
 // Bondi van der Waals radii (Å) — standard values used by Sterimol & SambVca
@@ -912,15 +919,27 @@ pub(super) struct GeometrySeries {
     pub std_dev: f64,
 }
 
-fn dihedral_deg(a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]) -> f64 {
-    let b1 = sub3(b, a);
-    let b2 = sub3(c, b);
-    let b3 = sub3(d, c);
-    let n1 = cross3(b1, b2);
-    let n2 = cross3(b2, b3);
-    let m1 = cross3(n1, norm3(b2));
-    let x = dot3(n1, n2);
-    let y = dot3(m1, n2);
+/// Signed dihedral angle `a-b-c-d` in degrees using the same sign convention as
+/// `Structure::measure_dihedral_deg`, applying `mic` to every bond vector.
+fn dihedral_deg_mic(
+    a: [f64; 3],
+    b: [f64; 3],
+    c: [f64; 3],
+    d: [f64; 3],
+    mic: &impl Fn([f64; 3]) -> [f64; 3],
+) -> f64 {
+    let b0 = mic(sub3(a, b));
+    let b1 = mic(sub3(c, b));
+    let b2 = mic(sub3(d, c));
+    let b1_len = len3(b1);
+    if b1_len < 1e-8 {
+        return 0.0;
+    }
+    let b1_u = scale3(b1, 1.0 / b1_len);
+    let v = sub3(b0, scale3(b1_u, dot3(b0, b1_u)));
+    let w = sub3(b2, scale3(b1_u, dot3(b2, b1_u)));
+    let x = dot3(v, w);
+    let y = dot3(cross3(b1_u, v), w);
     y.atan2(x).to_degrees()
 }
 
@@ -941,7 +960,7 @@ pub(super) fn compute_geometry_series(
     let (title, unit) = match *selection {
         [a, b] => (format!("d({}–{})", label_at(a), label_at(b)), "Å"),
         [a, b, c] => (
-            format!("∠({}–{}–{})", label_at(a), label_at(b), label_at(c)),
+            format!("Angle({}–{}–{})", label_at(a), label_at(b), label_at(c)),
             "°",
         ),
         [a, b, c, d] => (
@@ -959,20 +978,20 @@ pub(super) fn compute_geometry_series(
 
     let mut values = Vec::with_capacity(frames.len());
     for frame in frames {
+        let cell = frame.cell.or(structure.cell).map(|c| c.vectors);
+        let mic = reshiki::materials3d::minimum_image_search(cell);
         let val = match *selection {
             [a, b] => {
                 let pa = *frame.coords.get(a)?;
                 let pb = *frame.coords.get(b)?;
-                let cell = frame.cell.or(structure.cell).map(|c| c.vectors);
-                let mic = reshiki::materials3d::minimum_image_search(cell);
                 len3(mic(sub3(pb, pa)))
             }
             [a, b, c] => {
                 let pa = *frame.coords.get(a)?;
                 let pb = *frame.coords.get(b)?;
                 let pc = *frame.coords.get(c)?;
-                let v1 = norm3(sub3(pa, pb));
-                let v2 = norm3(sub3(pc, pb));
+                let v1 = norm3(mic(sub3(pa, pb)));
+                let v2 = norm3(mic(sub3(pc, pb)));
                 dot3(v1, v2).clamp(-1.0, 1.0).acos().to_degrees()
             }
             [a, b, c, d] => {
@@ -980,7 +999,7 @@ pub(super) fn compute_geometry_series(
                 let pb = *frame.coords.get(b)?;
                 let pc = *frame.coords.get(c)?;
                 let pd = *frame.coords.get(d)?;
-                dihedral_deg(pa, pb, pc, pd)
+                dihedral_deg_mic(pa, pb, pc, pd, &mic)
             }
             _ => return None,
         };
@@ -1430,6 +1449,7 @@ pub(super) fn compute_hbonds(
 // Animated GIF & PNG Sequence Export for Trajectories / Vibrational Modes
 // ---------------------------------------------------------------------------
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub(super) struct AnimationExportSpec {
     pub base_structure: Structure,
@@ -1449,6 +1469,7 @@ pub(super) struct AnimationExportSpec {
     pub delay_cs: u16,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl AnimationExportSpec {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn from_studio(
@@ -1538,6 +1559,7 @@ impl AnimationExportSpec {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn displaced_coords(base: &[[f64; 3]], mode: &VibrationalMode, amp: f64) -> Vec<[f64; 3]> {
     base.iter()
         .enumerate()
@@ -1549,6 +1571,7 @@ fn displaced_coords(base: &[[f64; 3]], mode: &VibrationalMode, amp: f64) -> Vec<
 }
 
 /// Renders one animation frame to straight-alpha RGBA bytes (`side × side × 4`).
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn render_animation_frame_rgba(
     spec: &AnimationExportSpec,
     frame_idx: usize,
@@ -1608,6 +1631,7 @@ pub(super) fn render_animation_frame_rgba(
     Ok(reshiki_io::export::straight_alpha(pixmap))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
         a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
@@ -1617,6 +1641,7 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>, String> {
     if spec.frame_coords.is_empty() {
         return Err("No frames available to export.".into());
@@ -1642,20 +1667,46 @@ pub(super) fn encode_animation_gif(spec: &AnimationExportSpec) -> Result<Vec<u8>
     Ok(out)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_non_colliding_png_dir(dir: &Path, stem: &str, frame_count: usize) -> PathBuf {
+    let collides = |target: &Path| {
+        (0..frame_count).any(|idx| target.join(format!("{stem}_{:04}.png", idx + 1)).exists())
+    };
+    if !collides(dir) {
+        return dir.to_path_buf();
+    }
+    let first = dir.join(format!("{stem}_frames"));
+    if !first.exists() {
+        return first;
+    }
+    for suffix in 2_u32.. {
+        let candidate = dir.join(format!("{stem}_frames_{suffix}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem}_frames"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn write_animation_png_sequence(
     spec: &AnimationExportSpec,
     dir: &Path,
     stem: &str,
-) -> Result<usize, String> {
+) -> Result<(usize, PathBuf), String> {
     if spec.frame_coords.is_empty() {
         return Err("No frames available to export.".into());
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create folder: {e}"))?;
+    let out_dir = pick_non_colliding_png_dir(dir, stem, spec.frame_coords.len());
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("Could not create folder: {e}"))?;
     let side = u32::from(spec.side_px);
     for idx in 0..spec.frame_coords.len() {
         let rgba = render_animation_frame_rgba(spec, idx)?;
-        let path = dir.join(format!("{stem}_{:04}.png", idx + 1));
-        let file = std::fs::File::create(&path)
+        let path = out_dir.join(format!("{stem}_{:04}.png", idx + 1));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
             .map_err(|e| format!("Could not create {}: {e}", path.display()))?;
         let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), side, side);
         encoder.set_color(png::ColorType::Rgba);
@@ -1667,7 +1718,7 @@ pub(super) fn write_animation_png_sequence(
             .write_image_data(&rgba)
             .map_err(|e| format!("PNG write failed: {e}"))?;
     }
-    Ok(spec.frame_coords.len())
+    Ok((spec.frame_coords.len(), out_dir))
 }
 
 #[cfg(test)]
@@ -1867,9 +1918,58 @@ mod tests {
         assert_eq!(decoded_frames, 3);
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let count = write_animation_png_sequence(&spec, dir.path(), "ethanol").expect("write pngs");
+        let (count, out_dir) =
+            write_animation_png_sequence(&spec, dir.path(), "ethanol").expect("write pngs");
         assert_eq!(count, 3);
+        assert_eq!(out_dir, dir.path());
         let first_png = std::fs::read(dir.path().join("ethanol_0001.png")).expect("read png 1");
         assert!(first_png.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]));
+
+        // A second export to the same directory writes to a fresh subfolder instead of overwriting.
+        let (count2, out_dir2) =
+            write_animation_png_sequence(&spec, dir.path(), "ethanol").expect("write pngs 2");
+        assert_eq!(count2, 3);
+        assert_eq!(out_dir2, dir.path().join("ethanol_frames"));
+        assert!(out_dir2.join("ethanol_0001.png").exists());
+    }
+
+    #[test]
+    fn dihedral_and_periodic_angles_match_structure_measurements() {
+        let mut s = Structure::empty();
+        s.add_atom("C", [0.0, 0.0, 0.0], None);
+        s.add_atom("C", [1.0, 0.0, 0.0], None);
+        s.add_atom("C", [1.0, 1.0, 0.0], None);
+        s.add_atom("C", [1.0, 1.0, 1.0], None);
+        let expected = s.measure_dihedral_deg(0, 1, 2, 3).expect("dihedral");
+        let frames = vec![TrajectoryFrame {
+            coords: s.atoms.iter().map(|a| a.xyz).collect(),
+            ..TrajectoryFrame::default()
+        }];
+        let series = compute_geometry_series(&s, &frames, &[0, 1, 2, 3]).expect("dihedral series");
+        assert!(
+            (series.values[0] - expected).abs() < 1e-6,
+            "got {}, expected {}",
+            series.values[0],
+            expected
+        );
+
+        // Periodic angle across a 10 Å cubic cell boundary: [9,0,0] -> [0,0,0] -> [1,1,0] is 135°.
+        let mut periodic = Structure::empty();
+        periodic.add_atom("C", [9.0, 0.0, 0.0], None);
+        periodic.add_atom("C", [0.0, 0.0, 0.0], None);
+        periodic.add_atom("C", [1.0, 1.0, 0.0], None);
+        periodic.cell = Lattice::from_parameters(10.0, 10.0, 10.0, 90.0, 90.0, 90.0);
+        let p_frames = vec![TrajectoryFrame {
+            coords: periodic.atoms.iter().map(|a| a.xyz).collect(),
+            cell: periodic.cell,
+            ..TrajectoryFrame::default()
+        }];
+        let angle_series =
+            compute_geometry_series(&periodic, &p_frames, &[0, 1, 2]).expect("periodic angle");
+        assert!(
+            (angle_series.values[0] - 135.0).abs() < 1e-6,
+            "got {}, expected 135.0",
+            angle_series.values[0]
+        );
     }
 }

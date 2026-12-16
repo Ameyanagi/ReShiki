@@ -676,10 +676,10 @@ impl App {
             };
             match imported {
                 Ok((label, structure)) => {
-                    studio.reference_overlay = Some(super::analyze::ReferenceOverlay {
+                    studio.set_reference_overlay(Some(super::analyze::ReferenceOverlay {
                         label: label.clone(),
                         structure,
-                    });
+                    }));
                     studio.show_reference_overlay = true;
                     studio.status = format!("Loaded reference overlay: {label}");
                 }
@@ -802,14 +802,14 @@ impl App {
                 };
                 let folder = dir.path().to_path_buf();
                 let folder_clone = folder.clone();
-                let count = reshiki::task::spawn_blocking(move || {
+                let (count, out_dir) = reshiki::task::spawn_blocking(move || {
                     super::analyze::write_animation_png_sequence(&spec, &folder_clone, &stem)
                 })
                 .await
                 .map_err(|e| e.to_string())??;
                 Ok(Some(format!(
                     "Exported {count} PNG frames to {}",
-                    folder.display()
+                    out_dir.display()
                 )))
             },
             move |res| {
@@ -830,6 +830,7 @@ impl App {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sanitize_stem(name: &str) -> String {
     let clean: String = name
         .chars()

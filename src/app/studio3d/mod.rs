@@ -550,6 +550,7 @@ pub(super) struct Studio {
     buried_radius_a: f64,
     buried_include_h: bool,
     reference_overlay: Option<analyze::ReferenceOverlay>,
+    reference_overlay_rev: u64,
     show_reference_overlay: bool,
     overlay_heavy_only: bool,
     trajectory_plot_mode: analyze::TrajectoryPlotMode,
@@ -604,25 +605,24 @@ impl Studio {
         None
     }
 
+    fn set_reference_overlay(&mut self, overlay: Option<analyze::ReferenceOverlay>) {
+        self.reference_overlay = overlay;
+        self.reference_overlay_rev = self.reference_overlay_rev.wrapping_add(1);
+    }
+
     fn active_sterimol_overlay(&self) -> Option<analyze::SterimolResult> {
         if !self.show_sterimol_axes {
             return None;
         }
         let (a, b) = self.effective_sterimol_pair()?;
-        analyze::compute_sterimol(&self.structure, a, b)
+        self.sterimol_result(a, b).map(|r| (*r).clone())
     }
 
     fn active_reference_overlay(&self) -> Option<analyze::OverlayAlignment> {
         if !self.show_reference_overlay {
             return None;
         }
-        let reference = self.reference_overlay.as_ref()?;
-        analyze::compute_overlay_alignment(
-            &self.structure,
-            &reference.structure,
-            self.overlay_heavy_only,
-        )
-        .ok()
+        self.overlay_alignment_result()?.ok().map(|r| (*r).clone())
     }
 
     pub(super) fn active_mode_for_export(&self) -> Option<usize> {
@@ -772,6 +772,7 @@ impl Studio {
             buried_radius_a: 3.5,
             buried_include_h: true,
             reference_overlay: None,
+            reference_overlay_rev: 0,
             show_reference_overlay: true,
             overlay_heavy_only: true,
             trajectory_plot_mode: analyze::TrajectoryPlotMode::Geometry,
@@ -3044,10 +3045,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SnapshotReferenceOverlay => {
             if !studio.structure.atoms.is_empty() {
                 let label = format!("Snapshot ({})", studio.structure.name);
-                studio.reference_overlay = Some(analyze::ReferenceOverlay {
+                studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
                     label,
                     structure: studio.structure.clone(),
-                });
+                }));
                 studio.show_reference_overlay = true;
                 studio.status = "Captured current structure as overlay reference".into();
             }
@@ -3066,16 +3067,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if let Some(cell) = frame0.cell {
                     ref_struct.cell = Some(cell);
                 }
-                studio.reference_overlay = Some(analyze::ReferenceOverlay {
+                studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
                     label: "Frame #0".into(),
                     structure: ref_struct,
-                });
+                }));
                 studio.show_reference_overlay = true;
                 studio.status = "Set Frame #0 as overlay reference".into();
             }
         }
         Action::ClearReferenceOverlay => {
-            studio.reference_overlay = None;
+            studio.set_reference_overlay(None);
             studio.status = "Cleared overlay reference".into();
         }
         Action::ToggleShowReferenceOverlay => {
@@ -3085,7 +3086,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.overlay_heavy_only = !studio.overlay_heavy_only;
         }
         Action::ApplyOverlayAlignment => {
-            if let Some(ref_ov) = studio.reference_overlay.as_ref()
+            if studio.structure.cell.is_some() {
+                studio.status = "Rigid overlay alignment is disabled for periodic cells".into();
+            } else if let Some(ref_ov) = studio.reference_overlay.as_ref()
                 && let Ok(aligned) = analyze::compute_overlay_alignment(
                     &studio.structure,
                     &ref_ov.structure,

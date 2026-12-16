@@ -215,6 +215,7 @@ explains how the crates and modules fit together.
 - `src/app/startup.rs`
 - `src/app/status_style.rs`: Journal dimensions and color theme share one status-bar chooser.
 - `src/app/stereo.rs`: Advisory drawing checks and explicit, undoable stereobond fixes.
+- `src/app/studio3d/analyze.rs`: Molecular & steric descriptors (vdW area/volume, ovality, Rg, Sterimol L/B1/B5, Cavallo buried volume %V_bur), Kabsch structure overlay, trajectory/MD analysis (geometry time series, RDF/coordination number, MSD/diffusion, H-bonds), and animated GIF / PNG sequence export.
 - `src/app/studio3d/cif.rs`: Choose a CIF block before expanding its symmetry or extracting a molecule.
 - `src/app/studio3d/compute.rs`: Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
 - `src/app/studio3d/compute/chart.rs`: Energy and force charts for Studio calculation trajectories.
@@ -242,6 +243,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/transfer/handedness.rs`: Check the copied double bonds and draw new tetrahedral centers without changing user marks.
 - `src/app/studio3d/transfer/layout.rs`: Position new branches without moving any retained drawing atom.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
+- `src/app/studio3d/view/analyze.rs`: Analyze inspector page
 - `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.
 - `src/app/studio3d/view/build/geometries.rs`: Visual 3D coordination-geometry tiles for Element & organometallic building.
 - `src/app/studio3d/view/build/templates.rs`: ReShiki-cleaned 2D chemical drawings and interactive attachment-position picker for Studio fragments.
