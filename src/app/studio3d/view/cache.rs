@@ -16,6 +16,7 @@ type AtomCacheKey = (u64, usize, Option<(FragmentKind, Option<usize>)>);
 #[derive(Default)]
 pub(in super::super) struct ViewCache {
     analysis: Cached<u64, Arc<Analysis>>,
+    engine_input: Cached<u64, super::super::compute::EngineInput>,
     group: Cached<(u64, [usize; 2]), Result<Arc<CopiedGroup>, String>>,
     atom: Cached<AtomCacheKey, Arc<AtomAnalysis>>,
     frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
@@ -107,6 +108,11 @@ impl Studio {
             Some(start) => (start.geometry_state_id, &start.structure),
             None => (self.geometry_state_id, &self.structure),
         }
+    }
+
+    pub(super) fn engine_input(&self) -> super::super::compute::EngineInput {
+        let (id, s) = self.analysis_source();
+        cached(&self.view_cache.engine_input, id, || s.engine_input())
     }
 
     pub(super) fn atom_analysis(&self, index: usize) -> Arc<AtomAnalysis> {

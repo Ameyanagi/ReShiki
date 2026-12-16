@@ -579,10 +579,16 @@ separate choices for molecules and periodic cells in each tab.
   accepts cells. These models run in the desktop app with locally
   installed weights. Choose **Get** beside a missing set of weights to
   download it. Choose **Auto**, **Prefer GPU** or **CPU** for native ML
-  calculations.
+  calculations. OMat needs a neutral structure. The native Orb models
+  accept atomic numbers through 117. Element coverage alone does not
+  establish accuracy for a particular material.
+- **GFN2-xTB** accepts elements through Rn (86). **GFN-FF** accepts
+  elements through Lr (103) and requires a singlet. Studio uses the
+  electron count of the current structure to check this requirement.
 - **UMA-S-1p1**, **MACE-MP-0b3** and **SevenNet-MF** need a separate
   worker that supports the `reshiki.mlip.v1` protocol and the selected
-  model. If the worker is missing, choose **Set up**. Enter the command
+  model. If the worker is missing, choose **Set up**. This puts the
+  cursor in the command field. Enter the command
   with its arguments, quoting the executable path if it contains
   spaces. **Check path** checks whether Studio can find an executable.
   The worker loads the model when you run a calculation. Each worker

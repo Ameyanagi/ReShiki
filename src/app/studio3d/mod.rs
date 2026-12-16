@@ -47,6 +47,7 @@ const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
 static NEXT_STUDIO_IMAGE_OWNER: AtomicU64 = AtomicU64::new(0x5354_3344_0000_0001);
 
 pub(super) const INSPECTOR_SCROLL_ID: &str = "studio3d-inspector-scroll";
+const WORKER_COMMAND_ID: &str = "studio3d-worker-command";
 
 fn plural(n: usize, singular: &str, plural: &str) -> String {
     if n == 1 {
@@ -271,6 +272,7 @@ pub enum Action {
     SetBackendFamily(BackendFamily),
     ToggleMlipModels,
     SetMlipModel(MlipModel),
+    SetupMlipWorker(MlipModel),
     SetForceField(ForceFieldKind),
     SetXtbMethod(XtbMethod),
     SetComputeTask(ComputeTask),
@@ -1030,6 +1032,14 @@ impl Studio {
         self.state_id
     }
 
+    fn clear_worker_status(&mut self) {
+        // A later, unrelated status still belongs in the bottom bar.
+        if self.status == self.compute.worker_status {
+            self.status.clear();
+        }
+        self.compute.worker_status.clear();
+    }
+
     fn cancel_compute_if_running(&mut self, reason: &str) {
         if self.compute_job.cancel() {
             self.compute_is_scan = false;
@@ -1394,16 +1404,19 @@ impl App {
             Message::SaveAs => Some(self.save_studio3d_document(true)),
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
+                    if studio.mlip_models_open
+                        && !studio.periodic_picker_open
+                        && studio.dragging_snapshot.is_none()
+                    {
+                        studio.mlip_models_open = false;
+                        return Some(Task::none());
+                    }
                     if let Some(start) = studio.dragging_snapshot.take() {
                         let changed = studio.state_id != start.state_id;
                         studio.cancel_move(start);
                         studio.status = "Move canceled".into();
                         self.finish_studio_change(changed);
                         self.end_studio_gesture();
-                        return Some(Task::none());
-                    }
-                    if studio.mlip_models_open {
-                        studio.mlip_models_open = false;
                         return Some(Task::none());
                     }
                     let had_overlay_or_sel = studio.context_menu.is_some()
@@ -1789,6 +1802,18 @@ impl App {
                     return iced::clipboard::write(xyz);
                 }
                 Task::none()
+            }
+            Action::SetupMlipWorker(_) => {
+                let Some(studio) = &mut self.tab.studio3d else {
+                    return Task::none();
+                };
+                handle_studio_local_action(studio, action);
+                // The picker button is gone. Reveal and focus the replacement
+                // field so Select All and Delete stay inside the command.
+                iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                    WORKER_COMMAND_ID,
+                ))
+                .discard()
             }
             Action::CopyWorkerCmd => {
                 if let Some(studio) = &mut self.tab.studio3d {
@@ -3322,11 +3347,17 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::SetBackendFamily(fam) => {
             studio.mlip_models_open = false;
+            if studio.compute.family != fam {
+                studio.clear_worker_status();
+            }
             studio.compute.family = fam;
         }
         Action::ToggleMlipModels => studio.mlip_models_open = !studio.mlip_models_open,
-        Action::SetMlipModel(model) => {
+        Action::SetMlipModel(model) | Action::SetupMlipWorker(model) => {
             studio.mlip_models_open = false;
+            if studio.compute.mlip_model != model || matches!(action, Action::SetupMlipWorker(_)) {
+                studio.clear_worker_status();
+            }
             let is_periodic = studio.structure.cell.is_some();
             studio.compute.set_mlip_model_for(model, is_periodic);
         }
@@ -3341,7 +3372,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetTempInput(v) => studio.compute.temp_k_input = v,
         Action::SetWorkerCmd(v) => {
             studio.compute.worker_cmd = v;
-            studio.compute.worker_status.clear();
+            studio.clear_worker_status();
         }
         Action::TestMlipWorker => {
             #[cfg(not(target_arch = "wasm32"))]

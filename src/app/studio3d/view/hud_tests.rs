@@ -8,19 +8,6 @@ use iced::advanced::{
 use iced::{Event, Rectangle, Size};
 use iced_runtime::{UserInterface, user_interface::Cache};
 
-#[derive(Default)]
-struct HudText(Vec<(String, Rectangle)>);
-
-impl Operation for HudText {
-    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
-        visit(self);
-    }
-
-    fn text(&mut self, _: Option<&Id>, bounds: Rectangle, label: &str) {
-        self.0.push((label.to_owned(), bounds));
-    }
-}
-
 #[tokio::test]
 async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_reachable() {
     use crate::app::studio3d::compute::MlipModel;
@@ -34,6 +21,8 @@ async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_r
     let mlip = MlipState::default();
     for preset in [Preset::Ethanol, Preset::Pt111Slab] {
         let mut studio = Studio::new(None, Structure::preset(preset), None, None, [1; 3]);
+        // A net charge rules out OMat even when the checkpoint is installed.
+        studio.structure.atoms[0].charge = 1;
         // Even on machines with a worker installed, a missing custom command is unavailable.
         studio
             .compute
@@ -71,16 +60,31 @@ async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_r
             );
             actions
         };
+        assert!(click("Neutral only").is_empty());
+        assert!(click("Orb-v3 OMat").is_empty());
         assert!(click("UMA-S-1p1").is_empty());
         assert!(click("Custom JSONL worker").is_empty());
         assert!(matches!(
             &*click("Set up"),
-            [Action::SetMlipModel(MlipModel::CustomStdio)]
+            [Action::SetupMlipWorker(MlipModel::CustomStdio)]
         ));
         assert!(matches!(
             &*click("Local Preview"),
             [Action::SetMlipModel(MlipModel::LocalDemo)]
         ));
+    }
+}
+
+#[derive(Default)]
+struct HudText(Vec<(String, Rectangle)>);
+
+impl Operation for HudText {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        visit(self);
+    }
+
+    fn text(&mut self, _: Option<&Id>, bounds: Rectangle, label: &str) {
+        self.0.push((label.to_owned(), bounds));
     }
 }
 

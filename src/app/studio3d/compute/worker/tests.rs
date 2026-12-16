@@ -247,6 +247,111 @@ fn model_defaults_use_installed_weights_or_local_preview() {
 }
 
 #[test]
+fn omat_checks_charge_for_run_scan_and_cleanup() {
+    let mut s = Structure::empty();
+    for i in 0..13 {
+        s.add_atom("Au", [i as f64, 0., 0.], None);
+    }
+    let mut cfg = ComputeConfig::default();
+    cfg.set_mlip_model_for(MlipModel::OrbV3Omat, false);
+    assert_eq!(s.recommended_multiplicity(), 2);
+    assert_eq!(
+        MlipModel::OrbV3Omat.input_unavailability(s.engine_input()),
+        None
+    );
+    s.atoms[0].charge = 1;
+    assert_eq!(s.recommended_multiplicity(), 1);
+    let reason = cfg.unavailability_for_structure(&s, false).unwrap();
+    assert!(reason.contains("OrbMol-v2"));
+    assert_eq!(cfg.scan_unavailability(s.engine_input()), Some(reason));
+    assert_eq!(cfg.unavailability_for_structure(&s, true), None);
+    assert_eq!(
+        MlipModel::OrbMolV2Fp16.input_unavailability(s.engine_input()),
+        None
+    );
+    assert!(
+        cfg.native_clean_engines(&s)
+            .iter()
+            .all(|engine| engine.family != super::super::BackendFamily::Mlip
+                || engine.mlip_model != MlipModel::OrbV3Omat)
+    );
+
+    s.cell = Structure::preset(Preset::NaCl).cell;
+    let periodic = cfg.unavailability_for_structure(&s, false).unwrap();
+    assert!(periodic.contains("periodic worker") && !periodic.contains("OrbMol"));
+    assert_eq!(cfg.scan_unavailability(s.engine_input()), Some(periodic));
+    assert!(cfg.native_clean_engines(&s).is_empty());
+
+    s.cell = None;
+    s.atoms[0].charge = 0;
+    for atom in &mut s.atoms {
+        atom.element = "Pt".into();
+    }
+    assert_eq!(s.recommended_multiplicity(), 1);
+    assert_eq!(
+        cfg.unavailability_for_structure(&s, false),
+        cfg.unavailability_reason(false, false)
+    );
+}
+
+#[test]
+fn og_is_outside_native_orb_input_range_only() {
+    let mut s = Structure::empty();
+    s.add_atom("Ts", [0.; 3], None);
+    s.add_atom("Ts", [3., 0., 0.], None);
+    for model in MlipModel::MOLECULAR {
+        assert_eq!(model.input_unavailability(s.engine_input()), None);
+    }
+    s.add_atom("Og", [6., 0., 0.], None);
+    assert!(s.validate_elements().is_ok());
+    for model in MlipModel::MOLECULAR {
+        assert_eq!(
+            model.input_unavailability(s.engine_input()),
+            model.is_native_mlip().then_some(MlipModel::UNSUPPORTED_OG)
+        );
+    }
+}
+
+#[test]
+fn xtb_methods_respect_element_limits_for_run_scan_and_cleanup() {
+    use super::super::{BackendFamily, XtbMethod};
+
+    let mut s = Structure::empty();
+    s.add_atom("H", [0.; 3], None);
+    s.add_atom("Rn", [2., 0., 0.], None);
+    let mut cfg = ComputeConfig {
+        family: BackendFamily::Xtb,
+        task: ComputeTask::SinglePoint,
+        ..ComputeConfig::default()
+    };
+    for (symbol, allowed) in [
+        ("Rn", [true, false]),
+        ("Fr", [false, true]),
+        ("Lr", [false, true]),
+        ("Rf", [false, false]),
+        ("Og", [false, false]),
+    ] {
+        s.atoms[1].element = symbol.into();
+        let engines = cfg.native_clean_engines(&s);
+        for (method, supported) in XtbMethod::ALL.into_iter().zip(allowed) {
+            cfg.xtb_method = method;
+            let reason = method.input_unavailability(s.engine_input());
+            assert_eq!(reason.is_none(), supported);
+            let expected = reason.or_else(|| BackendFamily::Xtb.unavailability(false));
+            assert_eq!(cfg.unavailability_for_structure(&s, false), expected);
+            assert_eq!(cfg.scan_unavailability(s.engine_input()), expected);
+            assert_eq!(cfg.unavailability_for_structure(&s, true), None);
+            assert_eq!(
+                engines
+                    .iter()
+                    .any(|e| e.family == BackendFamily::Xtb && e.xtb_method == method),
+                supported && reshiki_xtb_worker::INCLUDED
+            );
+        }
+    }
+}
+
+#[test]
 fn custom_and_preset_commands_have_independent_readiness() {
     let mut cfg = ComputeConfig::default();
     let custom = format!(
@@ -349,6 +454,13 @@ fn worker_resolution_checks_executability_and_keeps_quoted_arguments() {
     assert!(resolve_worker_exe(&command).is_none());
     #[cfg(windows)]
     {
+        for program in ["worker.com", "worker.v1.exe", "worker.v2.com"] {
+            let file = dir.path().join(program);
+            std::fs::write(&file, b"resolution only").unwrap();
+            let (found, _) =
+                resolve_worker_exe(&format!("\"{}\"", file.with_extension("").display())).unwrap();
+            assert_eq!(std::path::Path::new(&found), file);
+        }
         let extensionless = exe.with_extension("");
         assert!(resolve_worker_exe(&format!("\"{}\"", extensionless.display())).is_some());
     }

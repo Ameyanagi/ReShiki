@@ -366,10 +366,11 @@ fn key(named: Named, modifiers: Modifiers, repeat: bool) -> Event {
     let code = match named {
         Named::Tab => Code::Tab,
         Named::Enter => Code::Enter,
+        Named::Delete => Code::Delete,
         Named::Escape => Code::Escape,
         Named::F1 => Code::F1,
         Named::F6 => Code::F6,
-        _ => unreachable!("test only dispatches Tab, Enter, Escape, F1 and F6"),
+        _ => unreachable!("unsupported test key"),
     };
     Event::Keyboard(keyboard::Event::KeyPressed {
         key: Key::Named(named),
@@ -1470,6 +1471,77 @@ async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_key
     let mixed = ui.snapshot(&app);
     assert!(mixed.nodes.iter().any(|n| n.id == "structure-show-2D"));
     assert!(!mixed.nodes.iter().any(|n| n.id == edit));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in Studio worker command focus and keyboard regression"]
+async fn studio_worker_setup_reveals_command_and_keeps_edit_keys_in_the_field() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+        Action::ToggleMlipModels,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let setup = "studio3d-worker-setup-uma-s-1p1";
+    let field = "studio3d-worker-command";
+    let before = app.tab.studio3d.as_ref().unwrap().accessibility_context();
+    // A developer machine may already have the preset executable on PATH.
+    if !ui.snapshot(&app).nodes.iter().any(|n| n.id == setup) {
+        ui.focus(&app, "studio3d-model-uma-s-1p1");
+        let _ = app.update(ui.activate_focused(&app));
+        let _ = app.studio3d_action(Action::SetWorkerCmd("missing-worker-for-test".into()));
+        let _ = app.studio3d_action(Action::ToggleMlipModels);
+    }
+
+    for keyboard in [false, true] {
+        let message = if keyboard {
+            let _ = app.studio3d_action(Action::SetWorkerCmd("missing-worker-for-test".into()));
+            let _ = app.studio3d_action(Action::ToggleMlipModels);
+            ui.focus(&app, setup);
+            ui.activate_focused(&app)
+        } else {
+            ui.click(&app, setup).pop().unwrap()
+        };
+        let task = app.update(message);
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, field);
+        let (status, messages) = ui.command(&app, "a", Code::KeyA);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(messages.is_empty());
+        let (status, messages) = ui.event(&app, key(Named::Delete, Modifiers::empty(), false));
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Studio3d(Action::SetWorkerCmd(cmd))] if cmd.is_empty()
+        ));
+        for message in messages {
+            let _ = app.update(message);
+        }
+        ui.assert_focused(&app, field);
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().accessibility_context(),
+            before
+        );
+        let (status, messages) = ui.event(&app, key(Named::Enter, Modifiers::empty(), false));
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Studio3d(Action::TestMlipWorker)]
+        ));
+        let _ = ui.event(
+            &app,
+            release(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
+        );
+    }
 }
 
 #[tokio::test]

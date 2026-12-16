@@ -163,12 +163,6 @@ pub(in super::super) fn resolve_worker_exe(cmd: &str) -> Option<(String, Vec<Str
 
     let mut parts = split_command_args(cmd).into_iter();
     let program = PathBuf::from(parts.next()?);
-    #[cfg(windows)]
-    let program = match program.extension() {
-        None => program.with_extension("exe"),
-        Some(ext) if ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com") => program,
-        _ => return None,
-    };
 
     let runnable = |path: &Path| {
         let Ok(metadata) = path.metadata() else {
@@ -183,12 +177,25 @@ pub(in super::super) fn resolve_worker_exe(cmd: &str) -> Option<(String, Vec<Str
         }
         metadata.is_file()
     };
+    let resolve = |path: PathBuf| {
+        #[cfg(windows)]
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
+        {
+            // Append, so a dotted basename such as worker.v2 stays intact.
+            return ["exe", "com"]
+                .into_iter()
+                .map(|ext| path.with_added_extension(ext))
+                .find(|candidate| runnable(candidate));
+        }
+        runnable(&path).then_some(path)
+    };
     let path = if program.components().count() > 1 {
-        runnable(&program).then_some(program)?
+        resolve(program)?
     } else {
         std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|dir| dir.join(&program))
-            .find(|candidate| runnable(candidate))?
+            .find_map(|dir| resolve(dir.join(&program)))?
     };
     // Launch the checked file instead of repeating the platform's command search.
     let exe = std::path::absolute(path)

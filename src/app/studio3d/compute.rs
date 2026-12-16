@@ -21,6 +21,35 @@ pub(super) use worker::mlip_protocol_preview;
 pub(super) use worker::{resolve_worker_exe, split_command_args, try_run_stdio_worker_cancellable};
 
 use super::structure::{Lattice, Structure, element_info, len3, scale3, sub3};
+/// Molecular inputs used by the native engine pickers and launch guards.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EngineInput {
+    max_z: u8,
+    charge: i32,
+    odd: bool,
+    periodic: bool,
+}
+
+impl Structure {
+    pub(super) fn engine_input(&self) -> EngineInput {
+        let mut max_z = 0;
+        let mut charge = 0;
+        let mut odd = false;
+        for atom in &self.atoms {
+            let z = super::structure::lookup_atomic_number(&atom.element).unwrap_or(0);
+            max_z = max_z.max(z);
+            charge += i32::from(atom.charge);
+            odd ^= !z.is_multiple_of(2);
+        }
+        EngineInput {
+            max_z,
+            charge,
+            odd: odd ^ (charge % 2 != 0),
+            periodic: self.cell.is_some(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendFamily {
     Mlip,
@@ -126,6 +155,28 @@ impl MlipModel {
 
     pub(super) const WEIGHTS_REQUIRED: &str =
         "Model weights required. Open the model list to download them.";
+
+    pub(super) const UNSUPPORTED_OG: &str =
+        "Native Orb models support atomic numbers 1–117. Og (118) is unsupported.";
+
+    /// Match the inputs sent to the native worker, independent of installed weights.
+    pub(super) fn input_unavailability(self, input: EngineInput) -> Option<&'static str> {
+        if !self.is_native_mlip() || cfg!(target_arch = "wasm32") {
+            return None;
+        }
+        // Studio validates symbols against the 118-element table. Orb stops at 117.
+        if input.max_z > 117 {
+            return Some(Self::UNSUPPORTED_OG);
+        }
+        if self == Self::OrbV3Omat && input.charge != 0 {
+            return Some(if input.periodic {
+                "OMat requires a neutral cell. Choose a charge-aware periodic worker."
+            } else {
+                "OMat requires a neutral structure. Choose a charge-aware model such as OrbMol-v2."
+            });
+        }
+        None
+    }
 
     fn unavailability(self, periodic: bool, worker_ready: bool) -> Option<&'static str> {
         if self == Self::LocalDemo {
@@ -242,6 +293,22 @@ pub enum XtbMethod {
 }
 
 impl XtbMethod {
+    pub(super) const ALL: [Self; 2] = [Self::Gfn2Xtb, Self::GfnFf];
+
+    // Match axtb's gfn2::MAX_ELEM and gfnff::param::MAX_ELEM.
+    pub(super) fn input_unavailability(self, input: EngineInput) -> Option<&'static str> {
+        match self {
+            Self::Gfn2Xtb if input.max_z > 86 => {
+                Some("GFN2-xTB supports elements only up to Rn (86).")
+            }
+            Self::GfnFf if input.max_z > 103 => {
+                Some("GFN-FF supports elements only up to Lr (103).")
+            }
+            Self::GfnFf if input.odd => Some("GFN-FF requires an even electron count."),
+            _ => None,
+        }
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Gfn2Xtb => "GFN2-xTB",
@@ -424,17 +491,21 @@ impl ComputeConfig {
 
     /// Native engines in cleanup order for both free and constrained relaxation.
     #[cfg(not(target_arch = "wasm32"))]
-    fn native_clean_engines(&self, periodic: bool) -> Vec<Self> {
+    fn native_clean_engines(&self, structure: &Structure) -> Vec<Self> {
+        let periodic = structure.cell.is_some();
         let preferred = if periodic {
             self.periodic_mlip_model
         } else {
             self.molecular_mlip_model
         };
-        let model = (reshiki_xtb_worker::MLIP_INCLUDED
-            && (!periodic || preferred.supports_periodic())
-            && preferred.installed_checkpoint().is_some())
-        .then_some(preferred)
-        .or_else(|| MlipModel::preferred_installed_native_for(periodic));
+        let input = structure.engine_input();
+        let model = std::iter::once(preferred)
+            .chain(MlipModel::options_for(periodic).iter().copied())
+            .find(|model| {
+                model.is_native_mlip()
+                    && model.input_unavailability(input).is_none()
+                    && model.unavailability(periodic, false).is_none()
+            });
         let mut engines = Vec::new();
         if let Some(mlip_model) = model {
             engines.push(ComputeConfig {
@@ -445,14 +516,17 @@ impl ComputeConfig {
             });
         }
         if !periodic && reshiki_xtb_worker::INCLUDED {
-            engines.extend([XtbMethod::Gfn2Xtb, XtbMethod::GfnFf].map(|xtb_method| {
-                ComputeConfig {
-                    family: BackendFamily::Xtb,
-                    xtb_method,
-                    task: ComputeTask::GeometryOpt,
-                    ..self.clone()
-                }
-            }));
+            engines.extend(
+                XtbMethod::ALL
+                    .into_iter()
+                    .filter(|method| method.input_unavailability(input).is_none())
+                    .map(|xtb_method| ComputeConfig {
+                        family: BackendFamily::Xtb,
+                        xtb_method,
+                        task: ComputeTask::GeometryOpt,
+                        ..self.clone()
+                    }),
+            );
         }
         engines
     }
@@ -549,12 +623,21 @@ impl ComputeConfig {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn scan_unavailability(&self, periodic: bool) -> Option<&'static str> {
+    pub(super) fn scan_unavailability(&self, input: EngineInput) -> Option<&'static str> {
         if self.family == BackendFamily::Mlip && self.mlip_model.is_external_worker() {
             return Some("Relaxed scans need a built-in engine or Local Preview.");
         }
         // A scan is a series of constrained optimizations, independent of the task picker.
-        self.engine_unavailability(periodic)
+        self.input_unavailability(input)
+            .or_else(|| self.engine_unavailability(input.periodic))
+    }
+
+    fn input_unavailability(&self, input: EngineInput) -> Option<&'static str> {
+        match self.family {
+            BackendFamily::Mlip => self.mlip_model.input_unavailability(input),
+            BackendFamily::Xtb => self.xtb_method.input_unavailability(input),
+            _ => None,
+        }
     }
 
     pub(super) fn worker_is_available(&self) -> bool {
@@ -597,6 +680,15 @@ impl ComputeConfig {
         structure: &Structure,
         force_local: bool,
     ) -> Option<&'static str> {
+        self.unavailability_for_input(structure, force_local, structure.engine_input())
+    }
+
+    pub(super) fn unavailability_for_input(
+        &self,
+        structure: &Structure,
+        force_local: bool,
+        input: EngineInput,
+    ) -> Option<&'static str> {
         if structure.atoms.is_empty() {
             return Some("Add atoms or load a structure to run a calculation.");
         }
@@ -604,10 +696,10 @@ impl ComputeConfig {
         if let Some(reason) = self.browser_unavailability(structure, force_local) {
             return Some(reason);
         }
-        let periodic = structure.cell.is_some();
         let external = !force_local
             && self.family == BackendFamily::Mlip
             && self.mlip_model.is_external_worker();
+        let periodic = structure.cell.is_some();
         if has_frozen_internal(structure) && self.task != ComputeTask::SinglePoint {
             if self.task != ComputeTask::GeometryOpt {
                 return Some(CONSTRAINT_TASK_ERROR);
@@ -618,6 +710,9 @@ impl ComputeConfig {
         }
         if external && self.is_isotope_md(structure) {
             return Some(WORKER_ISOTOPE_MD_ERROR);
+        }
+        if !force_local && let Some(reason) = self.input_unavailability(input) {
+            return Some(reason);
         }
         self.unavailability_reason(periodic, force_local)
     }
@@ -1236,7 +1331,7 @@ pub(super) fn run_clean_cascade(
         }
     };
 
-    for mut engine in config.native_clean_engines(periodic) {
+    for mut engine in config.native_clean_engines(structure) {
         check_cancelled()?;
         engine.native_tight = false;
         engine.steps_input = max_steps.to_string();

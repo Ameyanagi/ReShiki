@@ -2912,7 +2912,7 @@ fn native_cell_opt_and_md_availability_gate_correctly() {
     let expected = if !reshiki_xtb_worker::MLIP_INCLUDED {
         Some("Native MLIP engine requires a desktop build with --features xtb.")
     } else if cfg.mlip_model.installed_checkpoint().is_none() {
-        Some("Model weights required.")
+        Some(super::compute::MlipModel::WEIGHTS_REQUIRED)
     } else {
         None
     };
@@ -3493,6 +3493,35 @@ fn studio_is_not_blank_with_typed_zmatrix_or_in_flight_import() {
     assert!(!studio.is_blank());
     studio.pending_imports = 0;
     assert!(studio.is_blank());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn changing_a_checked_worker_command_retires_only_its_own_status() {
+    use super::{Action, MlipModel, handle_studio_local_action};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = studio.structure.clone();
+    let command = format!("\"{}\"", std::env::current_exe().unwrap().display());
+    handle_studio_local_action(&mut studio, Action::SetupMlipWorker(MlipModel::UmaS1p1));
+    handle_studio_local_action(&mut studio, Action::SetWorkerCmd(command.clone()));
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    assert!(studio.status.starts_with("Found "));
+    handle_studio_local_action(
+        &mut studio,
+        Action::SetWorkerCmd("missing-worker-for-test".into()),
+    );
+    assert!(studio.status.is_empty() && studio.compute.worker_status.is_empty());
+    assert!(!studio.compute.worker_is_available());
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    studio.status = "Selected 9 atoms".into();
+    handle_studio_local_action(&mut studio, Action::SetWorkerCmd(command));
+    assert_eq!(studio.status, "Selected 9 atoms");
+    assert!(studio.compute.worker_status.is_empty());
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    handle_studio_local_action(&mut studio, Action::SetMlipModel(MlipModel::LocalDemo));
+    assert!(studio.status.is_empty() && studio.compute.worker_status.is_empty());
+    assert_eq!(studio.structure, original);
+    assert!(!studio.can_undo());
 }
 
 #[test]

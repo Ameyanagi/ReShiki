@@ -9,8 +9,8 @@ use super::super::{Action, Studio};
 use super::run_scan_button;
 use super::{
     amber_notice_surface, code_surface, destructive_button, full_button, labeled_input,
-    notice_surface, section_card, segmented_pair_fill, semibold, slim_scrollbar, studio_hint,
-    toggle_button,
+    notice_surface, section_card, segmented_pair_fill, segmented_pair_with_reasons, semibold,
+    slim_scrollbar, studio_hint, toggle_button,
 };
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
@@ -120,9 +120,19 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
     }
     if expanded {
         let mut needs_worker = false;
+        let mut input_warning = None;
         for (model, reason) in cfg.mlip_model_options(periodic) {
             let setup = model.is_external_worker() && !cfg!(target_arch = "wasm32");
+            let input = model.input_unavailability(studio.engine_input());
             let detail = match reason {
+                _ if input.is_some() => {
+                    input_warning = input;
+                    if input == Some(MlipModel::UNSUPPORTED_OG) {
+                        "No Og (118)"
+                    } else {
+                        "Neutral only"
+                    }
+                }
                 Some(_) if cfg!(target_arch = "wasm32") => "Desktop only",
                 Some(_) if model == MlipModel::CustomStdio => "Needs setup",
                 Some(_) if model.is_external_worker() => {
@@ -137,7 +147,7 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
             };
             let choice = reshiki::accessibility::button(
                 format!("studio3d-model-{}", model.short_id()),
-                format!("{} · {detail}", label(model)),
+                format!("{} · {}", label(model), input.unwrap_or(detail)),
                 row![
                     text(label(model)).size(11.5).width(Length::Fill),
                     text(detail).size(10.5)
@@ -149,7 +159,9 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
             .padding([5, 8])
             .checked(cfg.mlip_model == model)
             .style(control(cfg.mlip_model == model))
-            .on_press_maybe(reason.is_none().then_some(Action::SetMlipModel(model)));
+            .on_press_maybe(
+                (reason.is_none() && input.is_none()).then_some(Action::SetMlipModel(model)),
+            );
             let mut options = row![choice].spacing(5).align_y(Alignment::Center);
             if setup && reason.is_some() {
                 options = options.push(
@@ -160,7 +172,7 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                     )
                     .padding([5, 8])
                     .style(secondary)
-                    .on_press(Action::SetMlipModel(model)),
+                    .on_press(Action::SetupMlipWorker(model)),
                 );
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -183,6 +195,9 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                 );
             }
             picker = picker.push(options);
+        }
+        if let Some(warning) = input_warning {
+            picker = picker.push(text(warning).size(10.5).style(muted_text));
         }
         if needs_worker {
             picker = picker.push(text("External models need reshiki-mlip-worker. Choose Set up to enter the command or its full path.").size(10.5).style(muted_text));
@@ -215,12 +230,13 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                 .style(muted_text),
             row![
                 reshiki::accessibility::text_input(
-                    "studio3d-worker-command",
+                    super::super::WORKER_COMMAND_ID,
                     "Worker command",
                     "worker command",
                     &cfg.worker_cmd
                 )
                 .on_input(Action::SetWorkerCmd)
+                .on_submit(Action::TestMlipWorker)
                 .style(crate::appearance::input_style)
                 .size(11)
                 .padding(5)
@@ -298,14 +314,21 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
 pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
     let cfg = &studio.compute;
     let is_periodic = studio.structure.cell.is_some();
-    let unavailable = cfg.unavailability_for_structure(&studio.structure, false);
+    let input = studio.engine_input();
+    let unavailable = cfg.unavailability_for_input(&studio.structure, false, input);
 
     let mut col = column![].spacing(10);
 
     let family_track = container(
         row(BackendFamily::ALL.map(|fam| {
             let selected = cfg.family == fam;
-            let reason = fam.unavailability(is_periodic);
+            let reason = fam.unavailability(is_periodic).or_else(|| {
+                (fam == BackendFamily::Xtb
+                    && XtbMethod::ALL
+                        .iter()
+                        .all(|method| method.input_unavailability(input).is_some()))
+                .then_some("No built-in xTB method supports these elements and electron count.")
+            });
             let tab = reshiki::accessibility::button(
                 format!("studio3d-engine-{fam:?}"),
                 fam.label(),
@@ -343,17 +366,16 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 Action::SetForceField(ForceFieldKind::Uff),
             ),
         ),
-        BackendFamily::Xtb => segmented_pair_fill(
-            (
-                XtbMethod::Gfn2Xtb.label(),
-                cfg.xtb_method == XtbMethod::Gfn2Xtb,
-                Action::SetXtbMethod(XtbMethod::Gfn2Xtb),
-            ),
-            (
-                XtbMethod::GfnFf.label(),
-                cfg.xtb_method == XtbMethod::GfnFf,
-                Action::SetXtbMethod(XtbMethod::GfnFf),
-            ),
+        BackendFamily::Xtb => segmented_pair_with_reasons(
+            XtbMethod::ALL.map(|method| {
+                (
+                    method.label(),
+                    cfg.xtb_method == method,
+                    Action::SetXtbMethod(method),
+                    method.input_unavailability(input),
+                )
+            }),
+            Length::Fill,
         ),
     };
 

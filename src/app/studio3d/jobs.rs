@@ -97,7 +97,7 @@ impl App {
             };
             if let Some(reason) = studio
                 .compute
-                .scan_unavailability(studio.structure.cell.is_some())
+                .scan_unavailability(studio.structure.engine_input())
             {
                 studio.status = reason.into();
                 return Task::none();

@@ -666,6 +666,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetBackendFamily(..)
                 | Action::ToggleMlipModels
                 | Action::SetMlipModel(..)
+                | Action::SetupMlipWorker(..)
                 | Action::SetForceField(..)
                 | Action::SetXtbMethod(..)
                 | Action::SetComputeTask(..)
