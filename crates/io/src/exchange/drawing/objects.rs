@@ -1126,16 +1126,21 @@ impl Writer<'_> {
         }
         Ok(Some(parent))
     }
-    /// Every annotation background as a rectangle directly beneath its text,
-    /// one stacking layer below the text at `middle`. CDXML import keeps no
-    /// link between the two: the box returns as its own rectangle.
+    /// Every annotation background as a rectangle directly beneath its own
+    /// caption, as the scene paints it: the scene draws each annotation's
+    /// box and then its glyphs, in document order, over the whole middle
+    /// layer. Each box therefore ranks above `middle` (atoms, bonds and
+    /// arrows) at `middle + 1 + 2 * index`, directly beneath the caption
+    /// `write_impl` lifts to `middle + 2 + 2 * index`, so overlapping
+    /// captions keep their box-then-text order. CDXML import keeps no link
+    /// between the two: the box returns as its own rectangle.
     pub(super) fn textbox_backgrounds(&mut self, middle: usize) -> Result<()> {
         let doc = self.doc;
-        let z = middle - 1;
-        for a in &doc.annotations {
+        for (index, a) in doc.annotations.iter().enumerate() {
             let Some(background) = a.background.as_ref() else {
                 continue;
             };
+            let z = middle + 1 + 2 * index;
             if background.is_plain() {
                 // A transparent box with plain effects and no line of its
                 // own paints nothing, as the scene draws it.

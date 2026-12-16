@@ -523,3 +523,116 @@ fn a_borderless_background_writes_exactly_what_no_background_writes() {
         "{xml}"
     );
 }
+
+/// A node's Z, parsed.
+fn stacking_z(node: &roxmltree::Node<'_, '_>) -> usize {
+    node.attribute("Z").unwrap().parse().unwrap()
+}
+
+/// Every distinct stacking ordinal in the export, ascending.
+fn stacked_layers(xml: &str) -> Vec<usize> {
+    let mut layers: Vec<usize> = tree(xml)
+        .descendants()
+        .filter_map(|n| n.attribute("Z"))
+        .map(|z| z.parse().unwrap())
+        .collect();
+    layers.sort_unstable();
+    layers.dedup();
+    layers
+}
+
+#[test]
+fn a_background_ranks_above_the_bond_it_covers_and_directly_beneath_its_caption() {
+    // On the canvas a painted background box covers the bond beneath it, so
+    // the box must rank above the bond, and directly beneath its own text.
+    let mut document = Document::default();
+    let first = document.add_atom("C", Point::new(0., 20.));
+    let second = document.add_atom("C", Point::new(60., 20.));
+    document.add_bond(first, second, 1, "plain");
+    document.annotations.push(caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    ));
+    let xml = write(&document, Options::default()).unwrap();
+    let table = tree(&xml);
+    let bond = table
+        .descendants()
+        .find(|n| n.has_tag_name("b"))
+        .expect("the bond under the box");
+    let fill = table
+        .descendants()
+        .filter(|n| n.has_tag_name("curve"))
+        .find(|n| n.attribute("FillType") == Some("Solid"))
+        .expect("the box's fill curve");
+    let text = table
+        .descendants()
+        .find(|n| {
+            n.has_tag_name("t")
+                && n.descendants()
+                    .any(|d| d.has_tag_name("s") && d.text() == Some("nuevo label"))
+        })
+        .expect("the caption");
+    assert!(
+        stacking_z(&fill) > stacking_z(&bond),
+        "{} against {}",
+        stacking_z(&fill),
+        stacking_z(&bond)
+    );
+    // Directly beneath the caption: no other object stacks between them.
+    let layers = stacked_layers(&xml);
+    let box_rank = layers
+        .iter()
+        .position(|&z| z == stacking_z(&fill))
+        .expect("the box's layer");
+    let text_rank = layers
+        .iter()
+        .position(|&z| z == stacking_z(&text))
+        .expect("the caption's layer");
+    assert_eq!(text_rank, box_rank + 1, "{layers:?}");
+}
+
+#[test]
+fn two_overlapping_captions_keep_the_scene_box_then_text_order() {
+    // The canvas draws annotation 0's box, then its glyphs, then annotation
+    // 1's box, then its glyphs. The export must stack in that order.
+    let mut document = Document::default();
+    let style = || GraphicStyle {
+        fill: Some(FILL),
+        width_pt: 0.,
+        ..Default::default()
+    };
+    document
+        .annotations
+        .push(caption(7, 0., Some(background(style(), 5.))));
+    document
+        .annotations
+        .push(caption(8, 0., Some(background(style(), 5.))));
+    let xml = write(&document, Options::default()).unwrap();
+    let table = tree(&xml);
+    // Both boxes and both captions sit at the same place, so document order
+    // is the only order the two annotations keep apart.
+    let boxes: Vec<usize> = table
+        .descendants()
+        .filter(|n| n.has_tag_name("curve") && n.attribute("FillType") == Some("Solid"))
+        .map(|n| stacking_z(&n))
+        .collect();
+    let texts: Vec<usize> = table
+        .descendants()
+        .filter(|n| n.has_tag_name("t"))
+        .map(|n| stacking_z(&n))
+        .collect();
+    assert_eq!(boxes.len(), 2, "{xml}");
+    assert_eq!(texts.len(), 2, "{xml}");
+    assert!(
+        boxes[0] < texts[0] && texts[0] < boxes[1] && boxes[1] < texts[1],
+        "{boxes:?} against {texts:?}"
+    );
+}
