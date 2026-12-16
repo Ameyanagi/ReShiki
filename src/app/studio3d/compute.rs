@@ -119,7 +119,7 @@ impl MlipModel {
         match self {
             Self::OrbMolV2Fp16 => "OrbMol-v2 (FP16 · molecules)",
             Self::OrbMolV2Fp32 => "OrbMol-v2 (FP32 · molecules)",
-            Self::OrbV3Omat => "Orb-v3 OMat (native · PBC & crystals)",
+            Self::OrbV3Omat => "Orb-v3 OMat · clusters & PBC",
             Self::UmaS1p1 => "UMA-S-1p1 (external worker)",
             Self::MaceMp0b3 => "MACE-MP-0b3 (external worker)",
             Self::SevenNetOmpa => "SevenNet-MF (external worker)",
@@ -546,6 +546,17 @@ impl ComputeConfig {
             return Some(reason);
         }
         let periodic = structure.cell.is_some();
+        if !force_local
+            && self.family == BackendFamily::Mlip
+            && self.mlip_model == MlipModel::OrbV3Omat
+            && structure.total_charge() != 0
+        {
+            return Some(if periodic {
+                "OMat requires a neutral cell. Choose a charge-aware periodic worker."
+            } else {
+                "OMat requires a neutral structure. Choose a charge-aware model such as OrbMol-v2."
+            });
+        }
         if has_frozen_internal(structure) && self.task != ComputeTask::SinglePoint {
             if self.task != ComputeTask::GeometryOpt {
                 return Some(CONSTRAINT_TASK_ERROR);

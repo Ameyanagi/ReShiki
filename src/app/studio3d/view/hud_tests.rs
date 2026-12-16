@@ -22,6 +22,49 @@ impl Operation for HudText {
 }
 
 #[tokio::test]
+async fn omat_shows_the_actual_electron_count_and_tells_doublets_apart_from_ions() {
+    use crate::app::studio3d::compute::{BackendFamily, ComputeTask, MlipModel};
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let settings = MlipState::default();
+    let mut gold = Structure::empty();
+    for i in 0..13 {
+        gold.add_atom("Au", [i as f64 * 2.88, 0., 0.], None);
+    }
+    for (charge, model, state, show_notice) in [
+        (0, MlipModel::OrbV3Omat, "1027 e⁻ · Doublet (2)", true),
+        (1, MlipModel::OrbV3Omat, "1026 e⁻ · Singlet (1)", false),
+        (0, MlipModel::OrbMolV2Fp32, "1027 e⁻ · Doublet (2)", false),
+    ] {
+        gold.atoms[0].charge = charge;
+        let mut studio = Studio::new(None, gold.clone(), None, None, [1; 3]);
+        studio.compute.family = BackendFamily::Mlip;
+        studio.compute.task = ComputeTask::SinglePoint;
+        studio.compute.mlip_model = model;
+        let mut ui = UserInterface::build(
+            compute_page(&studio, &settings),
+            Size::new(320., 900.),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let contains = |s: &str| labels.0.iter().any(|(text, _)| text.contains(s));
+        assert!(contains(&format!("Charge {charge} · {state}")));
+        assert_eq!(contains("spin-independent"), show_notice);
+        if charge != 0 {
+            assert!(contains("OMat requires a neutral structure"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn studio_hud_controls_fit_and_respond_after_resizing_the_inspector() {
     let mut renderer = <iced::Renderer as Headless>::new(
         Font::with_name(reshiki::style::ui_font_family()),
