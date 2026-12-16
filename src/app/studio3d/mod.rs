@@ -47,6 +47,11 @@ const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
 static NEXT_STUDIO_IMAGE_OWNER: AtomicU64 = AtomicU64::new(0x5354_3344_0000_0001);
 
 pub(super) const INSPECTOR_SCROLL_ID: &str = "studio3d-inspector-scroll";
+pub(super) const WORKER_COMMAND_ID: &str = "studio3d-worker-command";
+
+fn periodic_element_id(symbol: &str) -> String {
+    format!("studio3d-element-{symbol}")
+}
 
 fn plural(n: usize, singular: &str, plural: &str) -> String {
     if n == 1 {
@@ -141,7 +146,7 @@ pub enum Action {
     SetTool(Tool),
     SetActiveElement(String),
     SetElementGeometry(ElementGeometry),
-    TogglePeriodicPicker,
+    SetPeriodicPicker(Option<&'static str>),
     PickPeriodicElement(String),
     SetBuildPalette(BuildPalette),
     SelectFragmentCategory(FragmentCategory),
@@ -269,11 +274,15 @@ pub enum Action {
     AddVacuumSlab,
     WrapToCell,
     SetBackendFamily(BackendFamily),
+    MlipInput((u64, u64), MlipModel, Box<Action>),
+    ToggleMlipModels,
     SetMlipModel(MlipModel),
+    SetupMlipWorker(MlipModel),
     SetForceField(ForceFieldKind),
     SetXtbMethod(XtbMethod),
     SetComputeTask(ComputeTask),
     SetDevice(Device),
+    SetNativeDevice(crate::appearance::MlipDevicePref),
     SetNativeTight(bool),
     SetFmaxInput(String),
     SetStepsInput(String),
@@ -551,7 +560,7 @@ pub(super) struct Studio {
     fragment_attach_site: Option<usize>,
     fragment_category: FragmentCategory,
     build_palette: BuildPalette,
-    periodic_picker_open: bool,
+    periodic_picker_opener: Option<&'static str>,
     selection: Vec<usize>,
     hover: Option<usize>,
     bond_anchor: Option<usize>,
@@ -613,6 +622,8 @@ pub(super) struct Studio {
     atom_table_fractional: bool,
     show_all_atoms: bool,
     compute: ComputeConfig,
+    mlip_models_open: bool,
+    worker_focused: std::cell::Cell<bool>,
     compute_result: Option<ComputeResult>,
     compute_result_rev: u64,
     compute_job: jobs::Job,
@@ -843,7 +854,7 @@ impl Studio {
             fragment_attach_site: None,
             fragment_category: FragmentCategory::Groups,
             build_palette: BuildPalette::Element,
-            periodic_picker_open: false,
+            periodic_picker_opener: None,
             selection: Vec::new(),
             hover: None,
             bond_anchor: None,
@@ -907,6 +918,8 @@ impl Studio {
             compute_result: None,
             compute_result_rev: 0,
             compute_job: jobs::Job::default(),
+            mlip_models_open: false,
+            worker_focused: Default::default(),
             compute_running_task: None,
             clean_job: jobs::Job::default(),
             compute_is_scan: false,
@@ -1024,6 +1037,14 @@ impl Studio {
             }
         }
         self.state_id
+    }
+
+    fn clear_worker_status(&mut self) {
+        // A later, unrelated status still belongs in the bottom bar.
+        if self.status == self.compute.worker_status {
+            self.status.clear();
+        }
+        self.compute.worker_status.clear();
     }
 
     fn cancel_compute_if_running(&mut self, reason: &str) {
@@ -1330,6 +1351,22 @@ impl App {
             .is_some_and(|studio| studio.dragging_snapshot.is_some())
     }
 
+    pub(super) fn restore_studio_worker_focus(&self) -> Task<Message> {
+        if self
+            .tab
+            .studio3d
+            .as_ref()
+            .is_some_and(|studio| studio.worker_focused.get())
+        {
+            iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                WORKER_COMMAND_ID,
+            ))
+            .discard()
+        } else {
+            Task::none()
+        }
+    }
+
     pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
         let studio = self.tab.studio3d.as_ref()?;
         Some(
@@ -1390,6 +1427,15 @@ impl App {
             Message::SaveAs => Some(self.save_studio3d_document(true)),
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
+                    if studio.mlip_models_open && studio.dragging_snapshot.is_none() {
+                        studio.mlip_models_open = false;
+                        return Some(
+                            iced::advanced::widget::operate(
+                                reshiki::accessibility::FocusControl::new("studio3d-model-picker"),
+                            )
+                            .discard(),
+                        );
+                    }
                     if let Some(start) = studio.dragging_snapshot.take() {
                         let changed = studio.state_id != start.state_id;
                         studio.cancel_move(start);
@@ -1398,13 +1444,14 @@ impl App {
                         self.end_studio_gesture();
                         return Some(Task::none());
                     }
+                    if studio.periodic_picker_opener.is_some() {
+                        return Some(self.studio3d_action(Action::SetPeriodicPicker(None)));
+                    }
                     let had_overlay_or_sel = studio.context_menu.is_some()
-                        || studio.periodic_picker_open
                         || studio.bond_anchor.is_some()
                         || !studio.selection.is_empty();
                     studio.selection.clear();
                     studio.bond_anchor = None;
-                    studio.periodic_picker_open = false;
                     studio.context_menu = None;
                     if had_overlay_or_sel {
                         studio.status = "Selection cleared".into();
@@ -1503,6 +1550,19 @@ impl App {
     }
 
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
+        // A tab shortcut can precede an edit from the old picker in one
+        // widget batch. Never apply its full command to the new model.
+        let action = match action {
+            Action::MlipInput(scope, model, input) => {
+                if !self.tab.studio3d.as_ref().is_some_and(|studio| {
+                    studio.viewport_scope() == scope && studio.compute.mlip_model == model
+                }) {
+                    return Task::none();
+                }
+                *input
+            }
+            action => action,
+        };
         if matches!(
             action,
             Action::Undo
@@ -1782,6 +1842,18 @@ impl App {
                 }
                 Task::none()
             }
+            Action::SetupMlipWorker(_) => {
+                let Some(studio) = &mut self.tab.studio3d else {
+                    return Task::none();
+                };
+                handle_studio_local_action(studio, action);
+                // The picker button is gone. Reveal and focus the replacement
+                // field so Select All and Delete stay inside the command.
+                iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                    WORKER_COMMAND_ID,
+                ))
+                .discard()
+            }
             Action::CopyWorkerCmd => {
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.status = "Copied worker command to clipboard".into();
@@ -1948,10 +2020,10 @@ impl App {
                         "Relaxed scan canceled"
                     } else if was_worker {
                         "Worker run canceled"
-                    } else if studio.compute.task == ComputeTask::Frequencies {
+                    } else if studio.compute_running_task == Some(ComputeTask::Frequencies) {
                         "Frequency calculation canceled"
                     } else {
-                        "Local preview canceled"
+                        "Calculation canceled"
                     };
                     studio.cancel_compute_if_running(label);
                     studio.compute_source_state_id = None;
@@ -2058,14 +2130,31 @@ impl App {
                     }
                     _ => None,
                 };
+                let opener = studio.periodic_picker_opener;
                 handle_studio_local_action(studio, other);
+                let focus = match (opener, studio.periodic_picker_opener) {
+                    (None, Some(_)) => {
+                        let symbol = studio.active_element.trim();
+                        let symbol = if structure::lookup_atomic_number(symbol).is_some() {
+                            symbol
+                        } else {
+                            "H"
+                        };
+                        Some(periodic_element_id(symbol))
+                    }
+                    (Some(id), None) => Some(id.to_owned()),
+                    _ => None,
+                };
                 let changed = studio.state_id != before;
                 let relax = studio.relax_after_edit && (released || changed);
                 self.finish_studio_change(changed);
                 if relax && let Some(constraint) = constraint {
                     return self.run_studio3d_clean(Some(constraint), true);
                 }
-                Task::none()
+                focus.map_or_else(Task::none, |id| {
+                    iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(id))
+                        .discard()
+                })
             }
         }
     }
@@ -2239,6 +2328,11 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
 fn apply_local_action(studio: &mut Studio, action: Action) {
     if !matches!(action, Action::Viewport(_)) {
         studio.context_menu = None;
+        // Keep the inline list open across hover redraws. Other commands,
+        // including opening the element picker, dismiss it first.
+        if !matches!(action, Action::ToggleMlipModels) {
+            studio.mlip_models_open = false;
+        }
     }
     if !matches!(
         action,
@@ -2290,9 +2384,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.active_geometry = geom;
             studio.activate_palette(BuildPalette::Element);
         }
-        Action::TogglePeriodicPicker => studio.periodic_picker_open = !studio.periodic_picker_open,
+        Action::SetPeriodicPicker(opener) => studio.periodic_picker_opener = opener,
         Action::PickPeriodicElement(el) => {
-            studio.periodic_picker_open = false;
+            studio.periodic_picker_opener = None;
             studio.activate_element(el);
         }
         Action::SetBuildPalette(palette) => studio.activate_palette(palette),
@@ -2715,7 +2809,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.sterimol_axis = None;
             studio.buried_center_atom = None;
             studio.bond_anchor = None;
-            studio.periodic_picker_open = false;
+            studio.periodic_picker_opener = None;
         }
         Action::SelectAllAtoms => {
             studio.selection = (0..studio.structure.atoms.len()).collect();
@@ -2814,6 +2908,41 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::EndSliderDrag => {
             studio.active_slider = None;
             studio.pending_slider_constraint = None;
+        }
+        Action::SetSelectedBond(reshiki::bonds::DATIVE) => {
+            if let Some((index, mut bond)) = studio.selected_dative_bond()
+                && bond.order == 1
+            {
+                bond.order = reshiki::bonds::DATIVE;
+                let before = studio.snapshot();
+                if let Some(selected) = studio.structure.bonds.get_mut(index) {
+                    *selected = bond;
+                    let excess_h = studio.structure.excess_phosphine_h(bond);
+                    if let Some(h) = excess_h {
+                        let named_by_formula = studio.named_by_formula();
+                        studio.structure.delete_atoms(&[h]);
+                        if named_by_formula {
+                            studio.structure.name = studio.structure.formula_unicode();
+                        }
+                        for i in studio
+                            .selection
+                            .iter_mut()
+                            .chain([&mut bond.a, &mut bond.b])
+                        {
+                            if *i > h {
+                                *i -= 1;
+                            }
+                        }
+                        studio.hover = None;
+                        studio.sync_selection_inputs();
+                    }
+                    studio.record_undo(before, true, true);
+                    studio.status = format!("Dative bond #{} → #{}", bond.a + 1, bond.b + 1);
+                    if excess_h.is_some() {
+                        studio.status.push_str(" · removed inferred P–H");
+                    }
+                }
+            }
         }
         Action::SetSelectedBond(order) => {
             if let [a, b] = studio.selection[..]
@@ -3311,8 +3440,17 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Wrapped atoms into primary unit cell [0, 1)³".into();
             }
         }
-        Action::SetBackendFamily(fam) => studio.compute.family = fam,
-        Action::SetMlipModel(model) => {
+        Action::SetBackendFamily(fam) => {
+            if studio.compute.family != fam {
+                studio.clear_worker_status();
+            }
+            studio.compute.family = fam;
+        }
+        Action::ToggleMlipModels => studio.mlip_models_open = !studio.mlip_models_open,
+        Action::SetMlipModel(model) | Action::SetupMlipWorker(model) => {
+            if studio.compute.mlip_model != model || matches!(action, Action::SetupMlipWorker(_)) {
+                studio.clear_worker_status();
+            }
             let is_periodic = studio.structure.cell.is_some();
             studio.compute.set_mlip_model_for(model, is_periodic);
         }
@@ -3320,11 +3458,15 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetXtbMethod(m) => studio.compute.xtb_method = m,
         Action::SetComputeTask(task) => studio.compute.task = task,
         Action::SetDevice(dev) => studio.compute.device = dev,
+        Action::SetNativeDevice(dev) => studio.compute.native_device = dev,
         Action::SetNativeTight(tight) => studio.compute.native_tight = tight,
         Action::SetFmaxInput(v) => studio.compute.fmax_input = v,
         Action::SetStepsInput(v) => studio.compute.steps_input = v,
         Action::SetTempInput(v) => studio.compute.temp_k_input = v,
-        Action::SetWorkerCmd(v) => studio.compute.worker_cmd = v,
+        Action::SetWorkerCmd(v) => {
+            studio.compute.worker_cmd = v;
+            studio.clear_worker_status();
+        }
         Action::TestMlipWorker => {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -3333,10 +3475,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if exe.is_empty() {
                     studio.compute.worker_status = "Empty worker command".into();
                 } else if compute::resolve_worker_exe(&studio.compute.worker_cmd).is_some() {
-                    studio.compute.worker_status = format!("Ready · `{exe}` available");
+                    studio.compute.worker_status = format!("Found `{exe}`");
                 } else {
-                    studio.compute.worker_status =
-                        format!("`{exe}` not found · Local Preview active");
+                    studio.compute.worker_status = format!("`{exe}` not found or not executable");
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -4129,6 +4270,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::SendTo2d
         | Action::OpenHelp
         | Action::ViewportInput(..)
+        | Action::MlipInput(..)
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
         | Action::ViewportSize(..)

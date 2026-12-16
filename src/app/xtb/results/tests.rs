@@ -312,6 +312,30 @@ fn methods_text_credits_the_recorded_axtb_version_and_counts_held_atoms() {
 }
 
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn omat_provenance_identifies_spin_independent_energy_by_digest() {
+    let entry = reshiki_mlip::find_catalog("orb-v3-conservative-20-omat").unwrap();
+    let mut result = optimized(false);
+    for digest in [None, Some(entry.sha256)] {
+        let Settings::Xtb(settings) = &mut result.settings else {
+            unreachable!()
+        };
+        settings.method = qcdata::XtbMethod::Mlip;
+        settings.mlip = Some(Box::new(qcdata::MlipSettings {
+            model_id: entry.id.into(),
+            model_name: entry.short_label.into(),
+            weights_sha256: digest.map(str::to_owned),
+            backend: None,
+            electronic_properties: None,
+        }));
+        let Caveat::Provenance(note) = limitations(&result) else {
+            panic!("missing ML provenance")
+        };
+        assert_eq!(note.contains("spin-independent"), digest.is_some());
+    }
+}
+
+#[test]
 fn methods_text_credits_the_model_and_only_completed_xtb_properties() {
     let mut result = optimized(false);
     result.provenance.program = "Orb".into();

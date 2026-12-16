@@ -470,7 +470,10 @@ mod tests {
     #[test]
     fn utf16_document_relationships_and_custom_parts_stay_byte_identical() {
         let input = fixture(|parts| {
-            parts.insert("customXml/item1.xml", "<entry>合成 😄</entry>".into());
+            parts.insert(
+                "customXml/item1.xml",
+                "<entry>\u{5408}\u{6210} \u{1f604}</entry>".into(),
+            );
         });
         let (mut archive, _) = scan(&input).unwrap();
         let mut changed = HashMap::new();

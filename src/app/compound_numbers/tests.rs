@@ -209,8 +209,7 @@ fn shared_labels_match_across_tabs_without_copying_the_yield_or_editing_the_pare
     act(&mut app, A::Open(vec![]));
     assert!(app.compound_labels.open());
     act(&mut app, A::Label("3a".to_owned()));
-    act(&mut app, A::Parentheses(true));
-    act(&mut app, A::Yield("82%".to_owned()));
+    act(&mut app, A::Caption("({number}), 82%".into()));
     act(&mut app, A::Apply);
     assert!(!app.compound_labels.open(), "{}", app.status);
     assert_eq!(
@@ -306,8 +305,7 @@ fn an_occurrence_only_caption_cannot_take_another_compounds_label() {
     let query = app.tab.doc.add_atom("*", Point::new(400., 0.));
     act(&mut app, A::Open(carbon.clone()));
     act(&mut app, A::Label("3a".into()));
-    act(&mut app, A::Parentheses(true));
-    act(&mut app, A::Yield("82%".into()));
+    act(&mut app, A::Caption("({number}), 82%".into()));
     act(&mut app, A::Apply);
     let before = app.tab.doc.clone();
     let revision = app.tab.revision;
@@ -378,8 +376,7 @@ fn a_yield_edit_after_reopening_keeps_the_inherited_automatic_suffix() {
     let saved = Document::from_native_file(&source.tab.doc.file_json().unwrap()).unwrap();
     reopened.tab.doc = saved.clone();
     act(&mut reopened, A::Open(vec![a]));
-    act(&mut reopened, A::Parentheses(true));
-    act(&mut reopened, A::Yield("93%".into()));
+    act(&mut reopened, A::Caption("({number}), 93%".into()));
     act(&mut reopened, A::Apply);
     let changed = compound_numbers::label(&reopened.tab.doc, &[a]).unwrap();
     assert_eq!(changed.text, "(3a), 93%");
@@ -448,5 +445,98 @@ async fn the_source_picker_exposes_the_current_series_and_accepts_the_named_pare
             .unwrap()
             .text,
         "3a"
+    );
+}
+
+#[test]
+fn changing_the_number_updates_only_the_reference_inside_each_custom_caption() {
+    use super::dialog::Action as A;
+    let (mut app, a, oxygen) = app();
+    let copies = [
+        a[0],
+        app.tab.doc.add_atom("C", Point::new(400., 0.)),
+        app.tab.doc.add_atom("C", Point::new(600., 0.)),
+        app.tab.doc.add_atom("C", Point::new(800., 0.)),
+        app.tab.doc.add_atom("C", Point::new(1000., 0.)),
+    ];
+    let templates = [
+        "{number} (81%)",
+        "{number}",
+        "({number})",
+        "{number} (R=Me)",
+        "Product {number} from 3a (≥81%, R=Me)",
+    ];
+    act(&mut app, A::Open(a.clone()));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Apply);
+    for (id, template) in copies.into_iter().zip(templates) {
+        // An annotation selection opens just its own reference.
+        let annotation = compound_numbers::label(&app.tab.doc, &[id])
+            .unwrap()
+            .annotation;
+        app.set_selection(vec![annotation]);
+        act(&mut app, A::Open(Vec::new()));
+        act(&mut app, A::Caption(template.into()));
+        act(&mut app, A::Apply);
+        assert!(!app.compound_labels.open(), "{}", app.status);
+        let link = compound_numbers::label(&app.tab.doc, &[id]).unwrap();
+        assert_eq!(link.text, template.replace("{number}", "3a"));
+        assert_eq!(link.is_automatic(), id != a[0]);
+        assert_eq!(link.annotation, annotation);
+    }
+    assert!(compound_numbers::label(&app.tab.doc, &oxygen).is_none());
+    let restored = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(restored.compound_numbers, app.tab.doc.compound_numbers);
+    let (mut reopened, _, _) = self::app();
+    reopened.tab.doc = restored.clone();
+    // Rename from a linked copy, not from the original assignment.
+    act(&mut reopened, A::Open(vec![copies[3]]));
+    act(&mut reopened, A::Label("107b".into()));
+    act(&mut reopened, A::Apply);
+    assert!(!reopened.compound_labels.open(), "{}", reopened.status);
+    for (id, template) in copies.into_iter().zip(templates) {
+        let link = compound_numbers::label(&reopened.tab.doc, &[id]).unwrap();
+        assert_eq!(link.text, template.replace("{number}", "107b"));
+    }
+    let applied = reopened.tab.doc.clone();
+    let _ = reopened.update(Message::Undo);
+    assert_eq!(reopened.tab.doc, restored);
+    let _ = reopened.update(Message::Redo);
+    assert_eq!(reopened.tab.doc, applied);
+}
+
+#[test]
+fn invalid_caption_keeps_the_dialog_open_until_one_number_is_inserted() {
+    use super::dialog::Action as A;
+    use iced::widget::text_input;
+    let (mut app, a, _) = app();
+    let original = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    act(&mut app, A::Open(a.clone()));
+    act(&mut app, A::Label("3a".into()));
+    for text in ["{number} and {number}", "Product: ", ""] {
+        act(&mut app, A::Caption(text.into()));
+        act(&mut app, A::Apply);
+        assert!(app.compound_labels.open());
+        assert_eq!(app.tab.doc, original);
+        assert_eq!(app.tab.revision, revision);
+    }
+    let mut state = text_input::State::<
+        <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+    >::default();
+    act(&mut app, A::Caption("α-e\u{301} OLD (81%)".into()));
+    state.select_range(7, 4);
+    act(&mut app, A::Cursor(state.cursor()));
+    act(&mut app, A::InsertNumber);
+    act(&mut app, A::Apply);
+    assert!(!app.compound_labels.open(), "{}", app.status);
+    let link = compound_numbers::label(&app.tab.doc, &a).unwrap();
+    assert_eq!(link.text, "α-e\u{301} 3a (81%)");
+    act(&mut app, A::Open(a.clone()));
+    act(&mut app, A::Preset("({number})"));
+    act(&mut app, A::Apply);
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &a).unwrap().text,
+        "(3a)"
     );
 }

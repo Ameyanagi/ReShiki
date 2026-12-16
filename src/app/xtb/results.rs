@@ -39,13 +39,25 @@ pub(crate) fn limitations(result: &CalcResult) -> Caveat {
     if let Settings::Xtb(settings) = &result.settings
         && settings.method == qcdata::XtbMethod::Mlip
     {
-        return Caveat::Provenance(match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
+        let note = match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
             Some(ep) => format!(
                 "ML potential: energy, gradients, frequencies and IR are from the ML weights. Orbitals, Mulliken charges, dipole and bond orders are from single-point {} (ML energy kept).",
                 ep.label()
             ),
             None => "ML potential: energy, gradients, frequencies and IR are from the ML weights (enable hybrid xTB in Settings for orbitals, Mulliken charges and bond orders).".into(),
-        });
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if settings
+            .mlip
+            .as_ref()
+            .and_then(|m| m.weights_sha256.as_deref())
+            .is_some_and(reshiki_mlip::catalog::is_omat_checkpoint)
+        {
+            return Caveat::Provenance(format!(
+                "{note} Orb-v3 OMat energy is spin-independent. The reported multiplicity describes the input."
+            ));
+        }
+        return Caveat::Provenance(note);
     }
     Caveat::Standing(LIMITATIONS)
 }

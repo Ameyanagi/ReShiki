@@ -65,9 +65,7 @@ pub fn write(source: &Document) -> Result<(String, Vec<String>)> {
     if opacity {
         notices.push(crate::rear_opacity::EXPORT_NOTICE.into());
     }
-    if source.bonds.iter().any(|bond| bond.is_projected_dative()) {
-        notices.push(crate::engine::export_notices::DATIVE_CDX_NOTICE.into());
-    }
+    crate::engine::export_notices::coordination_notices(source, "cdx", &mut notices);
     if charges != 0 {
         notices.push(format!("Editable CDX copy shows {charges} hidden charge label(s); chemical charges are unchanged"));
     }

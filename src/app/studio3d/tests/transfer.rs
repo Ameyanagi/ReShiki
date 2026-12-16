@@ -1832,6 +1832,359 @@ fn linked_group_keeps_its_new_drawing_id_through_studio_undo_and_redo() {
     }
 }
 
+// Generated geometry uses local parent IDs. Resolve each to the drawing
+// atom before checking the methyls and the unprotonated coordination sites.
+fn assert_only_methyl_hydrogens(doc: &Document) {
+    let model = &doc.models[0];
+    let sources = model.geometry_sources();
+    for (atom, source) in model.atoms.iter().zip(sources) {
+        let drawn = doc.atom(source.unwrap()).unwrap();
+        let count = model
+            .hydrogens
+            .iter()
+            .filter(|h| h.parent == atom.id)
+            .count();
+        let expected = if drawn.element == "C" { 3 } else { 0 };
+        assert_eq!(
+            count, expected,
+            "wrong H count on {} #{}",
+            drawn.element, drawn.id
+        );
+    }
+}
+
+#[test]
+fn linked_phosphine_preserves_dative_paint_charge_and_typed_hydrogens_on_rebuild() {
+    use reshiki::bonds::DATIVE;
+
+    for display in ["solid", "plain", "dashed"] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let lu = doc.add_atom("Lu", Point::new(-40., 0.));
+        let p = doc.add_atom("P", Point::default());
+        doc.atom_mut(lu).unwrap().charge = 3;
+        doc.add_bond(p, lu, DATIVE, display);
+        let methyls = [(30., 0.), (0., 30.), (0., -30.)].map(|(x, y)| {
+            let c = doc.add_atom("C", Point::new(x, y));
+            doc.add_bond(p, c, 1, "plain");
+            let atom = doc.atom_mut(c).unwrap();
+            atom.no_implicit = true;
+            atom.explicit_h = 3;
+            atom.label_h = 3;
+            c
+        });
+        app.set_selection(vec![p]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let tab = app.tab.studio3d.as_mut().unwrap();
+        tab.selection = vec![0, 1];
+        let (_, bond) = tab.selected_dative_bond().unwrap();
+        assert_eq!((bond.a, bond.b, bond.order), (1, 0, DATIVE));
+        assert_eq!(tab.structure.atoms.len(), 14);
+        assert_eq!(tab.structure.add_hydrogens(), 0);
+        let _ = app.studio3d_action(Action::NudgeSelected([0., 0., 0.1]));
+        // A flat source has no frame yet, so this send must rebuild it.
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1);
+        let b = doc.bond_between(lu, p).unwrap().1;
+        assert_eq!(
+            (b.a, b.b, b.order, b.display.as_str()),
+            (p, lu, DATIVE, display)
+        );
+        assert!(!b.projection);
+        assert_eq!(doc.atom(lu).unwrap().charge, 3);
+        assert_eq!(doc.models[0].hydrogens.len(), 9);
+        assert_only_methyl_hydrogens(doc);
+        for id in methyls {
+            let c = doc.atom(id).unwrap();
+            assert_eq!((c.explicit_h, c.label_h, c.no_implicit), (3, 3, true));
+        }
+        let reopened = Structure::from_document_model(doc, 0).unwrap();
+        assert_eq!(reopened.bond_order_sum(1), 3);
+        assert_eq!(reopened.total_charge(), 3);
+        doc.validate().unwrap();
+    }
+}
+
+fn single_bonded_phosphine() -> (Document, u64, u64) {
+    let mut doc = Document::default();
+    let lu = doc.add_atom("Lu", Point::default());
+    let p = doc.add_atom("P", Point::new(40., 0.));
+    doc.add_bond(lu, p, 1, "plain");
+    for (x, y) in [(30., 0.), (0., 30.), (0., -30.)] {
+        let c = doc.add_atom("C", Point::new(40. + x, y));
+        doc.add_bond(p, c, 1, "plain");
+        let o = doc.add_atom("O", Point::new(-x, y));
+        let methyl = doc.add_atom("C", Point::new(-2. * x, 2. * y));
+        doc.add_bond(lu, o, 1, "plain");
+        doc.add_bond(o, methyl, 1, "plain");
+    }
+    (doc, lu, p)
+}
+
+#[test]
+fn linked_dative_trims_inferred_phosphine_h_across_send_undo_redo_and_reopen() {
+    use reshiki::bonds::DATIVE;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let (mut drawing, lu, p) = single_bonded_phosphine();
+    // A drawn single bond refreshes the visible PH before the Studio lift.
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut drawing);
+    let phosphorus = drawing.atom(p).unwrap();
+    assert_eq!((phosphorus.label_h, phosphorus.explicit_h), (1, 0));
+    let ids = drawing.all_ids();
+    app.tab.doc = drawing;
+    app.set_selection(vec![p]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.id;
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.selection = vec![0, 1];
+    assert_eq!(studio.structure.atoms.len(), 11 + 19);
+    assert_eq!(studio.structure.bond_order_sum(1), 5);
+
+    for (action, order, count) in [
+        (Action::SetSelectedBond(DATIVE), DATIVE, 18),
+        (Action::Undo, 1, 19),
+        (Action::Redo, DATIVE, 18),
+    ] {
+        let _ = app.studio3d_action(action);
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        assert_eq!(studio.selection, [0, 1]);
+        let s = &mut studio.structure;
+        assert_eq!(s.name, s.formula_unicode());
+        assert_eq!(s.atoms.len(), 11 + count);
+        assert_eq!(s.bond_order_sum(1), if order == DATIVE { 3 } else { 5 });
+        assert_eq!(
+            s.recommended_multiplicity(),
+            if order == DATIVE { 1 } else { 2 }
+        );
+        assert_eq!(s.add_hydrogens(), 0);
+
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+        assert_eq!(doc.all_ids(), ids);
+        assert_eq!(doc.models.len(), 1);
+        assert_eq!(doc.models[0].hydrogens.len(), count);
+        let bond = doc.bond_between(lu, p).unwrap().1;
+        assert_eq!(bond.order, order);
+        if order == DATIVE {
+            assert_eq!((bond.a, bond.b, bond.display.as_str()), (p, lu, "solid"));
+            assert_only_methyl_hydrogens(&doc);
+            let reopened = Structure::from_document_model(&doc, 0).unwrap();
+            assert_eq!(reopened.bond_order_sum(1), 3);
+        }
+        app.select_tab(app.tab_index(tab).unwrap());
+    }
+
+    // Unchecking is a bond edit. Only Undo should restore the original P–H.
+    for order in [1, DATIVE, DATIVE] {
+        let _ = app.studio3d_action(Action::SetSelectedBond(order));
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.selected_dative_bond().unwrap().1.order, order);
+        assert_eq!(studio.structure.atoms.len(), 11 + 18);
+    }
+}
+
+#[test]
+fn dative_keeps_explicit_imported_and_protected_phosphine_h() {
+    use super::super::{Studio, handle_studio_local_action, structure::InternalConstraint};
+    use reshiki::bonds::DATIVE;
+    use reshiki::models3d::{ForceField, Hydrogen, Model3d, Placed};
+
+    let (mut doc, _, p) = single_bonded_phosphine();
+    let lift = |doc: &Document| Structure::from_document_2d(doc, &doc.all_ids()).unwrap();
+    let check = |s: Structure| {
+        let mut studio = Studio::new(None, s.clone(), None, None, [1; 3]);
+        studio.selection = vec![1, 0];
+        handle_studio_local_action(&mut studio, Action::SetSelectedBond(DATIVE));
+        assert_eq!(studio.selected_dative_bond().unwrap().1.order, DATIVE);
+        assert_eq!(studio.structure.atoms, s.atoms);
+        assert_eq!(studio.structure.constraints, s.constraints);
+    };
+    let flat = lift(&doc);
+    let h = flat.atoms.iter().position(|a| a.element == "H").unwrap();
+    assert!(flat.bonds.iter().any(|b| b.connects(1, h)));
+    let studio = Studio::new(None, flat.clone(), None, None, [1; 3]);
+    let json = StudioDocument::from_studio(&studio)
+        .to_json_pretty()
+        .unwrap();
+    check(StudioDocument::from_json(&json).unwrap().structure);
+    // XYZ imports can fold a real H into a model slot with no drawing ID.
+    let placed = flat
+        .atoms
+        .iter()
+        .filter_map(|a| {
+            Some(Placed {
+                id: a.source?,
+                xyz: a.xyz.map(|v| v as f32),
+            })
+        })
+        .collect();
+    let hydrogens = vec![Hydrogen {
+        parent: p,
+        xyz: flat.atoms[h].xyz.map(|v| v as f32),
+    }];
+    let mut model = Model3d::unfitted(placed, hydrogens, ForceField::Mmff94s);
+    model.file_geometry = true;
+    let mut imported = doc.clone();
+    imported.models.push(model);
+    check(Structure::from_document_model(&imported, 0).unwrap());
+    let mut manual = flat.clone();
+    manual.delete_atoms(&[h]);
+    manual.add_atom("H", flat.atoms[h].xyz, Some(1));
+    check(manual);
+    let mut constrained = flat.clone();
+    constrained.constraints.push(InternalConstraint {
+        atoms: vec![1, h],
+        scan: None,
+    });
+    check(constrained);
+    let mut frozen = flat.clone();
+    frozen.atoms[h].frozen = true;
+    check(frozen);
+    let mut heavy = flat.clone();
+    heavy.atoms[h].isotope = Some(2);
+    check(heavy);
+    let mut charged = flat.clone();
+    charged.atoms[1].charge = 1;
+    check(charged);
+    let mut unsaturated = flat;
+    unsaturated.remove_bond(1, 2);
+    check(unsaturated);
+
+    let mut typed = doc.clone();
+    let atom = typed.atom_mut(p).unwrap();
+    atom.no_implicit = true;
+    atom.explicit_h = 1;
+    atom.label_h = 1;
+    check(lift(&typed));
+    let drawn = doc.add_atom("H", Point::new(60., 20.));
+    doc.add_bond(p, drawn, 1, "plain");
+    check(lift(&doc));
+}
+
+#[test]
+fn dative_remaps_later_selection_and_constraints_with_the_trim() {
+    use super::super::{Studio, handle_studio_local_action, structure::InternalConstraint};
+    use reshiki::bonds::DATIVE;
+
+    let (doc, _, _) = single_bonded_phosphine();
+    let mut s = Structure::from_document_2d(&doc, &doc.all_ids()).unwrap();
+    s.remove_bond(0, 1);
+    let lu = s.add_atom("Lu", [4., 0., 0.], Some(1));
+    s.constraints.push(InternalConstraint {
+        atoms: vec![1, lu],
+        scan: None,
+    });
+    let mut studio = Studio::new(None, s, None, None, [1; 3]);
+    studio.selection = vec![lu, 1];
+    handle_studio_local_action(&mut studio, Action::SetSelectedBond(DATIVE));
+    assert_eq!(studio.selection, [lu - 1, 1]);
+    assert_eq!(studio.structure.constraints[0].atoms, [1, lu - 1]);
+    let (_, bond) = studio.selected_dative_bond().unwrap();
+    assert_eq!((bond.a, bond.b, bond.order), (1, lu - 1, DATIVE));
+}
+
+#[test]
+fn linked_projected_dative_is_not_a_checkbox_target() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let lu = doc.add_atom("Lu", Point::default());
+    let n = doc.add_atom("N", Point::new(32., 0.));
+    doc.add_bond(n, lu, reshiki::bonds::DATIVE, "wedge");
+    doc.bonds[0].projection = true;
+    app.set_selection(vec![n]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    tab.selection = vec![0, 1];
+    assert!(tab.selected_dative_bond().is_none());
+}
+
+#[test]
+fn studio_dative_checkbox_sends_a_solid_line_and_leaves_the_alkoxo_single() {
+    use reshiki::bonds::DATIVE;
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    let s = &mut tab.structure;
+    let lu = s.add_atom("Lu", [0.; 3], None);
+    let p = s
+        .attach_fragment_at(None, [2.8, 0., 0.], super::FragmentKind::PMe3)
+        .0;
+    s.set_bond_order(lu, p, 1);
+    let o = s.add_atom("O", [-2., 0., 0.], Some(lu));
+    s.add_atom("C", [-3.2, 0.8, 0.], Some(o));
+    tab.selection = vec![lu, p];
+    let _ = app.studio3d_action(Action::SetSelectedBond(DATIVE));
+    let _ = app.studio3d_action(Action::AddHydrogens);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = &app.tab.doc;
+    let id = |element| doc.atoms.iter().find(|a| a.element == element).unwrap().id;
+    let (lu, p, o) = (id("Lu"), id("P"), id("O"));
+    let contact = doc.bond_between(lu, p).unwrap().1;
+    assert_eq!((contact.a, contact.b, contact.order), (p, lu, DATIVE));
+    assert_eq!(contact.display, "solid");
+    assert!(!contact.projection);
+    assert_eq!(doc.bond_between(lu, o).unwrap().1.order, 1);
+    assert_eq!(doc.models[0].hydrogens.len(), 12);
+    assert_only_methyl_hydrogens(doc);
+    doc.validate().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "Opt-in real renderer check for the compact Studio inspector"]
+async fn studio_dative_toggle_stays_under_the_pointer() {
+    use crate::app::{Message, drawing_polish_qa::Ui};
+    use iced::{Event, mouse};
+
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size, false).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.inspector_open = true;
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    let s = &mut tab.structure;
+    let lu = s.add_atom("Lu", [0.; 3], None);
+    let p = s
+        .attach_fragment_at(None, [2.8, 0., 0.], super::FragmentKind::PMe3)
+        .0;
+    s.set_bond_order(lu, p, 1);
+    tab.selection = vec![lu, p];
+    tab.sync_selection_inputs();
+    let toggle = |ui: &mut Ui, app: &App| {
+        ui.semantics(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == "studio3d-dative")
+            .unwrap()
+    };
+    let at = toggle(&mut ui, &app).visible_bounds.unwrap().center();
+    ui.move_pointer(&mut app, at);
+    for checked in [true, false] {
+        for e in [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ] {
+            ui.event(
+                &mut app,
+                Event::Mouse(e),
+                &mut iced::advanced::clipboard::Null,
+            );
+        }
+        let n = toggle(&mut ui, &app);
+        assert_eq!(n.checked, Some(checked));
+        assert!(n.visible_bounds.unwrap().contains(at));
+    }
+}
+
 #[test]
 fn linked_methyl_to_cf3_updates_only_the_replaced_fixed_hydrogens() {
     for with_model in [false, true] {

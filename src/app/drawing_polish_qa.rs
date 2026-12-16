@@ -64,7 +64,7 @@ impl Ui {
             app.view()
         }
     }
-    fn event(&mut self, app: &mut App, event: Event, clipboard: &mut dyn Clipboard) {
+    pub(super) fn event(&mut self, app: &mut App, event: Event, clipboard: &mut dyn Clipboard) {
         if let Event::Keyboard(iced::keyboard::Event::KeyPressed { modifiers, .. }) = &event {
             self.event(
                 app,

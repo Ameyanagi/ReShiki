@@ -2,6 +2,7 @@
 use super::{
     App, InspectorTab, Message,
     icons::{Glyph, Icon},
+    palettes::PERIODIC_TABLE,
 };
 use crate::canvas::{DrawingThumbnail, layered::canvas};
 use iced::widget::{Space, button, column, container, row, scrollable, slider, text, tooltip};
@@ -15,17 +16,6 @@ use reshiki::{
     theme_generator::{Recipe, Reference, Tone},
 };
 
-const ROWS: [&str; 9] = [
-    "H . . . . . . . . . . . . . . . . He",
-    "Li Be . . . . . . . . . . B C N O F Ne",
-    "Na Mg . . . . . . . . . . Al Si P S Cl Ar",
-    "K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr",
-    "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe",
-    "Cs Ba La Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn",
-    "Fr Ra Ac Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og",
-    ". . Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu . .",
-    ". . Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr . .",
-];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preview {
     Labels,
@@ -865,7 +855,7 @@ impl App {
             .align_y(Alignment::Center)
         ]
         .spacing(5);
-        for symbols in ROWS {
+        for symbols in PERIODIC_TABLE {
             let mut cells = row![].spacing(4);
             for symbol in symbols.split_whitespace() {
                 if symbol == "." {

@@ -552,7 +552,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetTool(..)
                 | Action::SetActiveElement(..)
                 | Action::SetElementGeometry(..)
-                | Action::TogglePeriodicPicker
+                | Action::SetPeriodicPicker(..)
                 | Action::PickPeriodicElement(..)
                 | Action::SetBuildPalette(..)
                 | Action::SelectFragmentCategory(..)
@@ -672,11 +672,15 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::AddVacuumSlab
                 | Action::WrapToCell
                 | Action::SetBackendFamily(..)
+                | Action::MlipInput(..)
+                | Action::ToggleMlipModels
                 | Action::SetMlipModel(..)
+                | Action::SetupMlipWorker(..)
                 | Action::SetForceField(..)
                 | Action::SetXtbMethod(..)
                 | Action::SetComputeTask(..)
                 | Action::SetDevice(..)
+                | Action::SetNativeDevice(..)
                 | Action::SetNativeTight(..)
                 | Action::SetFmaxInput(..)
                 | Action::SetStepsInput(..)
@@ -1281,6 +1285,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ChainAtoms(..)
         | Message::ChainAngle(..)
         | Message::ApplyBondPreset(..)
+        | Message::SetBondDative(_)
         | Message::BondPosition(..)
         | Message::BondColor(..)
         | Message::ApplyBondColor
