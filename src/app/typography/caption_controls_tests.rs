@@ -263,9 +263,20 @@ mod rendered {
     #[derive(Default)]
     struct Fields {
         spacing_label: Option<Rectangle>,
+        width_label: Option<Rectangle>,
         width: Option<Rectangle>,
         has_width_units: bool,
         select_width: bool,
+    }
+    impl Fields {
+        /// The wrap width input sits on the same row as its label; the
+        /// background section's padding, line, stroke and fill inputs are on
+        /// lower rows and must not be mistaken for it.
+        fn shares_label_row(&self, bounds: Rectangle) -> bool {
+            self.width_label.is_some_and(|label| {
+                bounds.y < label.y + label.height && label.y < bounds.y + bounds.height
+            })
+        }
     }
     impl Operation for Fields {
         fn traverse(&mut self, children: &mut dyn FnMut(&mut dyn Operation)) {
@@ -277,6 +288,7 @@ mod rendered {
             }
             if text == "Wrap width (pt)" {
                 self.has_width_units = true;
+                self.width_label = Some(bounds);
             }
         }
         fn text_input(
@@ -285,9 +297,12 @@ mod rendered {
             bounds: Rectangle,
             state: &mut dyn operation::TextInput,
         ) {
+            if !self.shares_label_row(bounds) {
+                return;
+            }
             assert!(
                 self.width.replace(bounds).is_none(),
-                "the caption panel has one width input"
+                "the wrap width row has one input"
             );
             if self.select_width {
                 state.select_all();
