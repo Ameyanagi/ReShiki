@@ -1398,13 +1398,15 @@ impl App {
                         self.end_studio_gesture();
                         return Some(Task::none());
                     }
+                    if studio.periodic_picker_open {
+                        studio.periodic_picker_open = false;
+                        return Some(Task::none());
+                    }
                     let had_overlay_or_sel = studio.context_menu.is_some()
-                        || studio.periodic_picker_open
                         || studio.bond_anchor.is_some()
                         || !studio.selection.is_empty();
                     studio.selection.clear();
                     studio.bond_anchor = None;
-                    studio.periodic_picker_open = false;
                     studio.context_menu = None;
                     if had_overlay_or_sel {
                         studio.status = "Selection cleared".into();

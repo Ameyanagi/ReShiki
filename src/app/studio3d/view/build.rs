@@ -188,9 +188,14 @@ pub(super) fn build_page<'a>(
                 ))
                 .push(
                     row![
-                        text("Metals & coordination").size(10.5).style(muted_text),
+                        text("Common metals").size(10.5).style(muted_text),
                         Space::new().width(Length::Fill),
-                        button(text("Periodic table…").size(10.5))
+                        reshiki::accessibility::button(
+                            "studio3d-build-table",
+                            "Periodic table, all 118 elements",
+                            text("Periodic table…").size(10.5),
+                        )
+                            .expanded(studio.periodic_picker_open)
                             .padding([2, 6])
                             .style(control(studio.periodic_picker_open))
                             .on_press(Action::TogglePeriodicPicker),

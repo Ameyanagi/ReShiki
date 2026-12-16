@@ -205,6 +205,12 @@ keeps your current tab in front. Importing coordinates or loading a preset
 from a saved or linked Studio tab opens a new tab and leaves the original
 document and its Undo history intact.
 
+To place an element, open **Table** on the left or **Build → Element →
+Periodic table…**. Choose a symbol, then click empty space to place it.
+Click a hydrogen to substitute it, or hold Alt (Option on Mac) while clicking
+another atom to replace it. All 118 elements are available for building.
+Each calculation engine supports its own set of elements.
+
 Choose **Update 2D model** to apply edits to the drawing. You can add,
 remove or replace atoms and fragments in an ordinary linked molecule.
 Existing atoms keep their drawing positions. The first update of a flat

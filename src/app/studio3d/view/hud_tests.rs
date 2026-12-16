@@ -130,3 +130,105 @@ async fn studio_hud_controls_fit_and_respond_after_resizing_the_inspector() {
         }
     }
 }
+
+#[tokio::test]
+async fn periodic_table_reaches_every_element_with_the_inspector_open() {
+    use crate::app::studio3d::{StudioDocument, ViewportEvent, handle_studio_local_action};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+
+    let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+    handle_studio_local_action(&mut studio, Action::TogglePeriodicPicker);
+    let mut ui = UserInterface::build(
+        viewport_area(&studio, None, CanvasTheme::Light, ColorTheme::Publication),
+        studio.viewport_size,
+        Cache::new(),
+        &mut renderer,
+    );
+    for size in [
+        Size::new(596., 480.),
+        Size::new(522., 480.),
+        Size::new(950., 680.),
+    ] {
+        ui = ui.relayout(size, &mut renderer);
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let mut click = |pos| {
+            let mut actions = Vec::new();
+            let _ = ui.update(
+                &[
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ],
+                mouse::Cursor::Available(pos),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut actions,
+            );
+            assert_eq!(actions.len(), 1, "{pos:?} {actions:?}");
+            actions.pop().unwrap()
+        };
+        for (z, el) in reshiki::chemistry::ELEMENTS.iter().enumerate().skip(1) {
+            // H also labels the independent hydrogen visibility control.
+            let pair = labels
+                .0
+                .windows(2)
+                .find(|pair| pair[1].0 == el.symbol && pair[0].0 == z.to_string())
+                .unwrap_or_else(|| panic!("missing {} at {size:?}", el.symbol));
+            for (_, bounds) in pair {
+                assert!(bounds.width > 0. && bounds.is_within(&Rectangle::with_size(size)));
+            }
+            let bounds = pair[1].1;
+            let action = click(bounds.center());
+            assert!(
+                matches!(&action, Action::PickPeriodicElement(symbol) if symbol==el.symbol),
+                "{action:?}"
+            );
+            if size.width == 596. {
+                let mut target = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+                handle_studio_local_action(&mut target, Action::TogglePeriodicPicker);
+                handle_studio_local_action(&mut target, action);
+                assert!(!target.periodic_picker_open);
+                assert_eq!(target.tool, Tool::Atom);
+                handle_studio_local_action(
+                    &mut target,
+                    Action::Viewport(ViewportEvent::ClickEmpty {
+                        world: [0.; 3],
+                        snap_anchor: None,
+                        additive: false,
+                    }),
+                );
+                let saved = StudioDocument::from_studio(&target)
+                    .to_json_pretty()
+                    .unwrap();
+                let reopened = StudioDocument::from_json(&saved).unwrap();
+                assert_eq!(reopened.structure.atoms[0].element, el.symbol);
+                handle_studio_local_action(&mut target, Action::Undo);
+                assert!(target.structure.atoms.is_empty());
+            }
+        }
+        assert!(matches!(
+            click(iced::Point::new(4., 4.)),
+            Action::TogglePeriodicPicker
+        ));
+    }
+}
+
+#[test]
+fn escape_dismisses_the_table_without_losing_the_selected_site() {
+    use crate::app::{App, Message};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ferrocene));
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    let _ = app.studio3d_action(Action::TogglePeriodicPicker);
+    let _ = app.update(Message::Escape);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.periodic_picker_open);
+    assert_eq!(studio.selection, [0]);
+}
