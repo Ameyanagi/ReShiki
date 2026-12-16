@@ -179,12 +179,22 @@ fn a_border_write_goes_through_one_undo_step() {
     );
     one_undo(&mut app, &before);
 
-    // A zero width removes the line, and a plain, unpadded box then stores
-    // as no background at all.
+    // A zero width removes the line, but the border color chosen earlier
+    // stays in the draft until a visible box replaces it.
     let before = app.tab.doc.clone();
     let _ = app.update(Message::TextBackground(Action::Width("0".into())));
     let _ = app.update(Message::TextBackground(Action::ApplyWidth));
-    assert_eq!(app.tab.doc.annotations[0].background, None);
+    assert_eq!(
+        app.tab.doc.annotations[0].background,
+        Some(TextboxBackground {
+            style: GraphicStyle {
+                stroke,
+                width_pt: 0.,
+                ..TextboxBackground::default().style
+            },
+            ..Default::default()
+        })
+    );
     one_undo(&mut app, &before);
 
     // An out-of-range width reports and keeps the draft and the undo.
@@ -464,4 +474,124 @@ fn the_armed_eyedropper_renders_in_the_background_section() {
     );
     // The section shows the primary-styled eyedropper and its "Picking…" label.
     let _ = app.text_background_section();
+}
+
+#[test]
+fn a_stroke_color_chosen_before_a_fill_survives_the_fill() {
+    let mut app = selected_caption();
+    let stroke = Paint::Custom([17, 126, 108]);
+    let before = app.tab.doc.clone();
+    // The borderless box keeps zero width and stores the chosen color even
+    // though nothing paints yet.
+    let _ = app.update(Message::TextBackground(Action::Style(
+        GraphicChange::Stroke(stroke),
+    )));
+    assert_eq!(
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .map(|b| (b.style.stroke, b.style.width_pt)),
+        Some((stroke, 0.))
+    );
+    one_undo(&mut app, &before);
+
+    // The later fill keeps the earlier stroke color.
+    let fill = Paint::Custom([220, 239, 233]);
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Style(GraphicChange::Fill(
+        Some(fill),
+    ))));
+    assert_eq!(
+        app.tab.doc.annotations[0].background,
+        Some(TextboxBackground {
+            style: GraphicStyle {
+                stroke,
+                fill: Some(fill),
+                ..TextboxBackground::default().style
+            },
+            ..Default::default()
+        })
+    );
+    one_undo(&mut app, &before);
+}
+
+#[test]
+fn a_pattern_chosen_before_a_fill_survives_the_fill() {
+    let mut app = selected_caption();
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Style(
+        GraphicChange::Pattern(reshiki::graphics::LinePattern::Dashed),
+    )));
+    assert_eq!(
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .map(|b| b.style.pattern),
+        Some(reshiki::graphics::LinePattern::Dashed)
+    );
+    one_undo(&mut app, &before);
+
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Style(GraphicChange::Fill(
+        Some(Paint::Custom([220, 239, 233])),
+    ))));
+    assert_eq!(
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .map(|b| b.style.pattern),
+        Some(reshiki::graphics::LinePattern::Dashed)
+    );
+    one_undo(&mut app, &before);
+}
+
+#[test]
+fn a_corner_chosen_before_a_fill_survives_the_fill() {
+    let mut app = selected_caption();
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Style(
+        GraphicChange::Corner(Some(6.)),
+    )));
+    assert_eq!(
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .map(|b| b.style.corner_pt),
+        Some(Some(6.))
+    );
+    one_undo(&mut app, &before);
+
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Style(GraphicChange::Fill(
+        Some(Paint::Custom([220, 239, 233])),
+    ))));
+    assert_eq!(
+        app.tab.doc.annotations[0]
+            .background
+            .clone()
+            .map(|b| b.style.corner_pt),
+        Some(Some(6.))
+    );
+    one_undo(&mut app, &before);
+}
+
+#[test]
+fn a_fully_default_box_still_stores_no_background() {
+    let mut app = selected_caption();
+    // Every default choice normalizes away, so a plain transparent box with
+    // no padding stores as no background at all.
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Style(
+        GraphicChange::Stroke(Paint::Ink),
+    )));
+    assert_eq!(app.tab.doc.annotations[0].background, None);
+    let _ = app.update(Message::TextBackground(Action::Style(
+        GraphicChange::Pattern(reshiki::graphics::LinePattern::Solid),
+    )));
+    assert_eq!(app.tab.doc.annotations[0].background, None);
+    let _ = app.update(Message::TextBackground(Action::Style(
+        GraphicChange::Corner(None),
+    )));
+    assert_eq!(app.tab.doc.annotations[0].background, None);
+    assert_eq!(app.tab.doc, before, "default edits change nothing");
 }

@@ -75,11 +75,13 @@ fn background_control(control: Control) -> Message {
     Message::TextBackground(Action::from(control))
 }
 
-/// The background draws and saves only when it paints something or keeps
-/// padding to grow a later fill; a plain, transparent, unpadded box stores
-/// as no background at all.
+/// The background saves only while every choice is at its default: a plain,
+/// transparent, unpadded, default-styled box stores as no background at all.
+/// A non-default stroke, pattern, corner or effect survives ahead of a fill
+/// or width, so a border or corner picked before the box paints anything
+/// stays in the draft instead of being normalized away.
 fn normalized(background: TextboxBackground) -> Option<TextboxBackground> {
-    if background.is_plain() && background.padding_pt == 0. {
+    if background == TextboxBackground::default() {
         None
     } else {
         Some(background)
@@ -279,9 +281,8 @@ impl App {
 
     /// Applies every change in `changes` to every selected caption's
     /// background as ONE undo step, each change under the same borderless
-    /// rule a single change gets. When the result is a plain transparent
-    /// box with zero padding it becomes `None`, so nothing draws and nothing
-    /// serializes.
+    /// rule a single change gets. When the result is still the default box
+    /// it becomes `None`, so nothing draws and nothing serializes.
     pub(in crate::app) fn apply_text_background_styles(&mut self, changes: &[GraphicChange]) {
         for change in changes {
             apply_background_change(change, &mut self.tab.text_background);
