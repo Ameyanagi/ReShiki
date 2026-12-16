@@ -3175,3 +3175,19 @@ fn organometallic_coordination_geometries_cover_cn2_through_cn8() {
         }
     }
 }
+
+#[test]
+fn studio_is_not_blank_with_typed_zmatrix_or_in_flight_import() {
+    let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+    assert!(studio.is_blank());
+
+    studio.zmatrix_input = "O; H 1 0.96".into();
+    assert!(!studio.is_blank());
+    studio.zmatrix_input.clear();
+    assert!(studio.is_blank());
+
+    studio.pending_imports = 1;
+    assert!(!studio.is_blank());
+    studio.pending_imports = 0;
+    assert!(studio.is_blank());
+}

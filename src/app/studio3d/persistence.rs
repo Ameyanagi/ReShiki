@@ -245,8 +245,11 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn pick_studio3d_import(&self) -> Task<Message> {
+    pub(super) fn pick_studio3d_import(&mut self) -> Task<Message> {
         let tab_id = self.tab.id;
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.pending_imports = studio.pending_imports.saturating_add(1);
+        }
         Task::perform(
             async move {
                 let mut files = crate::app::files::pick(
@@ -296,6 +299,7 @@ impl App {
             let Some(studio) = &mut app.tab.studio3d else {
                 return;
             };
+            studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let ImportedCoordinates { structure, frames } = match result {
                 Ok(Some(StudioImport::Cif(file))) => {
                     let _ = app.choose_cif(file, None);
@@ -600,8 +604,11 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn pick_reference_overlay_import(&self) -> Task<Message> {
+    pub(super) fn pick_reference_overlay_import(&mut self) -> Task<Message> {
         let tab_id = self.tab.id;
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.pending_imports = studio.pending_imports.saturating_add(1);
+        }
         Task::perform(
             async move {
                 let mut files = crate::app::files::pick(
@@ -653,6 +660,7 @@ impl App {
             let Some(studio) = &mut app.tab.studio3d else {
                 return;
             };
+            studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
                 Ok(Some(StudioImport::Native(path, text))) => {
                     let label = path
@@ -829,8 +837,11 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn pick_neb_product_import(&self) -> Task<Message> {
+    pub(super) fn pick_neb_product_import(&mut self) -> Task<Message> {
         let tab_id = self.tab.id;
+        if let Some(studio) = &mut self.tab.studio3d {
+            studio.pending_imports = studio.pending_imports.saturating_add(1);
+        }
         Task::perform(
             async move {
                 let mut files = crate::app::files::pick(
@@ -880,6 +891,7 @@ impl App {
             let Some(studio) = &mut app.tab.studio3d else {
                 return;
             };
+            studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
                 Ok(Some(StudioImport::Native(_path, text))) => {
                     serde_json::from_str::<StudioDocument>(&text)

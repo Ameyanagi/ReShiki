@@ -1,6 +1,6 @@
 ---
-audience: user
-category: fixed
+section: Fixes
+issues: []
 ---
 
 - Retained out-of-plane 3D projection depth (`atom.depth`) when embedding a 3D Studio structure into a 2D drawing (including across detached sends), so embedded 3D molecules can be tilted in full 3D with the 2D **3D tilt** tool and automatic front-over-back bond crossings instead of being flattened to a plane.

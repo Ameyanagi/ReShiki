@@ -628,6 +628,7 @@ pub(super) struct Studio {
     compute_source_state_id: Option<u64>,
     pre_apply_structure: Option<Structure>,
     saved_path: Option<PathBuf>,
+    pending_imports: usize,
     input: InputConfig,
     sterimol_axis: Option<(usize, usize)>,
     show_sterimol_axes: bool,
@@ -697,6 +698,8 @@ impl Studio {
             && self.redo_stack.is_empty()
             && !self.compute_job.running()
             && !self.clean_job.running()
+            && self.pending_imports == 0
+            && self.zmatrix_input.trim().is_empty()
             && self.batch_queue.is_empty()
             && self.neb_reactant.is_none()
             && self.neb_product.is_none()
@@ -916,6 +919,7 @@ impl Studio {
             compute_source_state_id: None,
             pre_apply_structure: None,
             saved_path: None,
+            pending_imports: 0,
             input,
             sterimol_axis: None,
             show_sterimol_axes: false,
