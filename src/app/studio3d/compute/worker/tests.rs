@@ -254,12 +254,14 @@ fn omat_checks_charge_for_run_scan_and_cleanup() {
     }
     let mut cfg = ComputeConfig::default();
     cfg.set_mlip_model_for(MlipModel::OrbV3Omat, false);
+    assert_eq!(s.engine_input().electrons, 1027);
     assert_eq!(s.recommended_multiplicity(), 2);
     assert_eq!(
         MlipModel::OrbV3Omat.input_unavailability(s.engine_input()),
         None
     );
     s.atoms[0].charge = 1;
+    assert_eq!(s.engine_input().electrons, 1026);
     assert_eq!(s.recommended_multiplicity(), 1);
     let reason = cfg.unavailability_for_structure(&s, false).unwrap();
     assert!(reason.contains("OrbMol-v2"));

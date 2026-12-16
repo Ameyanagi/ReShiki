@@ -444,9 +444,9 @@ impl App {
         } else if let Some(c) = constraint {
             format!("Relaxing around edited {}…", c.label())
         } else if studio.structure.cell.is_some() {
-            "Cleaning periodic structure (MLIP)…".into()
+            "Cleaning periodic structure…".into()
         } else {
-            "Cleaning geometry (MLIP)…".into()
+            "Cleaning geometry…".into()
         };
 
         let structure = studio.structure.clone();

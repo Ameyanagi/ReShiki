@@ -25,8 +25,8 @@ use super::structure::{Lattice, Structure, element_info, len3, scale3, sub3};
 #[derive(Debug, Clone, Copy)]
 pub(super) struct EngineInput {
     max_z: u8,
-    charge: i32,
-    odd: bool,
+    pub(super) charge: i32,
+    pub(super) electrons: i64,
     periodic: bool,
 }
 
@@ -34,17 +34,17 @@ impl Structure {
     pub(super) fn engine_input(&self) -> EngineInput {
         let mut max_z = 0;
         let mut charge = 0;
-        let mut odd = false;
+        let mut nuclear_charge = 0_i64;
         for atom in &self.atoms {
             let z = super::structure::lookup_atomic_number(&atom.element).unwrap_or(0);
             max_z = max_z.max(z);
             charge += i32::from(atom.charge);
-            odd ^= !z.is_multiple_of(2);
+            nuclear_charge += i64::from(z);
         }
         EngineInput {
             max_z,
             charge,
-            odd: odd ^ (charge % 2 != 0),
+            electrons: nuclear_charge - i64::from(charge),
             periodic: self.cell.is_some(),
         }
     }
@@ -304,7 +304,9 @@ impl XtbMethod {
             Self::GfnFf if input.max_z > 103 => {
                 Some("GFN-FF supports elements only up to Lr (103).")
             }
-            Self::GfnFf if input.odd => Some("GFN-FF requires an even electron count."),
+            Self::GfnFf if input.electrons % 2 != 0 => {
+                Some("GFN-FF requires an even electron count.")
+            }
             _ => None,
         }
     }

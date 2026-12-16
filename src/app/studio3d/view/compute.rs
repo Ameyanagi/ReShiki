@@ -172,7 +172,8 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                     )
                     .padding([5, 8])
                     .style(secondary)
-                    .on_press(Action::SetupMlipWorker(model)),
+                    .on_press(Action::SetupMlipWorker(model))
+                    .opens_editor(),
                 );
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -235,6 +236,7 @@ pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Elemen
                     "worker command",
                     &cfg.worker_cmd
                 )
+                .track_focus(studio.image_owner, &studio.worker_focused)
                 .on_input(Action::SetWorkerCmd)
                 .on_submit(Action::TestMlipWorker)
                 .style(crate::appearance::input_style)
@@ -353,7 +355,12 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
     .style(segment_track);
 
     let engine_picker: Element<'_, Action> = match cfg.family {
-        BackendFamily::Mlip => mlip_picker(studio, mlip),
+        BackendFamily::Mlip => {
+            let scope = studio.viewport_scope();
+            let model = cfg.mlip_model;
+            mlip_picker(studio, mlip)
+                .map(move |input| Action::MlipInput(scope, model, Box::new(input)))
+        }
         BackendFamily::ForceField => segmented_pair_fill(
             (
                 ForceFieldKind::Mmff94s.label(),
@@ -437,9 +444,8 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         && cfg.mlip_model.is_native_mlip()
         && !studio.structure.atoms.is_empty()
     {
-        let state = studio.analysis();
-        let charge = state.charge;
-        let electrons = state.electrons;
+        let charge = input.charge;
+        let electrons = input.electrons;
         let odd = electrons % 2 != 0;
         let spin = if odd { "Doublet (2)" } else { "Singlet (1)" };
         if electrons >= 0 {
@@ -465,7 +471,10 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 && reshiki_xtb_worker::MLIP_INCLUDED
                 && let Some(model) = [MlipModel::OrbMolV2Fp32, MlipModel::OrbMolV2Fp16]
                     .into_iter()
-                    .find(|model| model.installed_checkpoint().is_some())
+                    .find(|model| {
+                        model.input_unavailability(input).is_none()
+                            && model.installed_checkpoint().is_some()
+                    })
             {
                 let precision = if model == MlipModel::OrbMolV2Fp32 {
                     "FP32"

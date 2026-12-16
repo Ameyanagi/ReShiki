@@ -270,6 +270,7 @@ pub enum Action {
     AddVacuumSlab,
     WrapToCell,
     SetBackendFamily(BackendFamily),
+    MlipInput((u64, u64), MlipModel, Box<Action>),
     ToggleMlipModels,
     SetMlipModel(MlipModel),
     SetupMlipWorker(MlipModel),
@@ -618,6 +619,7 @@ pub(super) struct Studio {
     show_all_atoms: bool,
     compute: ComputeConfig,
     mlip_models_open: bool,
+    worker_focused: std::cell::Cell<bool>,
     compute_result: Option<ComputeResult>,
     compute_result_rev: u64,
     compute_job: jobs::Job,
@@ -913,6 +915,7 @@ impl Studio {
             compute_result_rev: 0,
             compute_job: jobs::Job::default(),
             mlip_models_open: false,
+            worker_focused: Default::default(),
             compute_running_task: None,
             clean_job: jobs::Job::default(),
             compute_is_scan: false,
@@ -1344,6 +1347,22 @@ impl App {
             .is_some_and(|studio| studio.dragging_snapshot.is_some())
     }
 
+    pub(super) fn restore_studio_worker_focus(&self) -> Task<Message> {
+        if self
+            .tab
+            .studio3d
+            .as_ref()
+            .is_some_and(|studio| studio.worker_focused.get())
+        {
+            iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                WORKER_COMMAND_ID,
+            ))
+            .discard()
+        } else {
+            Task::none()
+        }
+    }
+
     pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
         let studio = self.tab.studio3d.as_ref()?;
         Some(
@@ -1406,7 +1425,12 @@ impl App {
                 if let Some(studio) = &mut self.tab.studio3d {
                     if studio.mlip_models_open && studio.dragging_snapshot.is_none() {
                         studio.mlip_models_open = false;
-                        return Some(Task::none());
+                        return Some(
+                            iced::advanced::widget::operate(
+                                reshiki::accessibility::FocusControl::new("studio3d-model-picker"),
+                            )
+                            .discard(),
+                        );
                     }
                     if let Some(start) = studio.dragging_snapshot.take() {
                         let changed = studio.state_id != start.state_id;
@@ -1521,6 +1545,19 @@ impl App {
     }
 
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
+        // A tab shortcut can precede an edit from the old picker in one
+        // widget batch. Never apply its full command to the new model.
+        let action = match action {
+            Action::MlipInput(scope, model, input) => {
+                if !self.tab.studio3d.as_ref().is_some_and(|studio| {
+                    studio.viewport_scope() == scope && studio.compute.mlip_model == model
+                }) {
+                    return Task::none();
+                }
+                *input
+            }
+            action => action,
+        };
         if matches!(
             action,
             Action::Undo
@@ -4176,6 +4213,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::SendTo2d
         | Action::OpenHelp
         | Action::ViewportInput(..)
+        | Action::MlipInput(..)
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
         | Action::ViewportSize(..)
