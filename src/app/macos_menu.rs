@@ -1012,20 +1012,19 @@ fn route_focused_editor_command(app: &mut App, command: Command) -> Option<Task<
                 .and_then(|s| s.editor.selection())
                 .map(iced::clipboard::write)
                 .unwrap_or_else(Task::none),
-            Command::Cut => {
-                let copy = app
-                    .tab
-                    .atom_text
-                    .as_ref()
-                    .and_then(|s| s.editor.selection())
-                    .map(iced::clipboard::write)
-                    .unwrap_or_else(Task::none);
-                copy.chain(Task::done(Message::AtomText(
-                    super::atom_text::Action::Editor(text_editor::Action::Edit(
-                        text_editor::Edit::Delete,
-                    )),
-                )))
-            }
+            Command::Cut => match app
+                .tab
+                .atom_text
+                .as_ref()
+                .and_then(|s| s.editor.selection())
+            {
+                Some(selected) if !selected.is_empty() => iced::clipboard::write(selected).chain(
+                    Task::done(Message::AtomText(super::atom_text::Action::Editor(
+                        text_editor::Action::Edit(text_editor::Edit::Delete),
+                    ))),
+                ),
+                _ => Task::none(),
+            },
             Command::Paste => iced::clipboard::read().then(|text| match text {
                 Some(text) if !text.is_empty() => {
                     Task::done(Message::AtomText(super::atom_text::Action::Editor(
@@ -1053,17 +1052,14 @@ fn route_focused_editor_command(app: &mut App, command: Command) -> Option<Task<
                 .selection()
                 .map(iced::clipboard::write)
                 .unwrap_or_else(Task::none),
-            Command::Cut => {
-                let copy = app
-                    .tab
-                    .caption_editor
-                    .selection()
-                    .map(iced::clipboard::write)
-                    .unwrap_or_else(Task::none);
-                copy.chain(Task::done(Message::CaptionAction(
-                    text_editor::Action::Edit(text_editor::Edit::Delete),
-                )))
-            }
+            Command::Cut => match app.tab.caption_editor.selection() {
+                Some(selected) if !selected.is_empty() => {
+                    iced::clipboard::write(selected).chain(Task::done(Message::CaptionAction(
+                        text_editor::Action::Edit(text_editor::Edit::Delete),
+                    )))
+                }
+                _ => Task::none(),
+            },
             Command::Paste => iced::clipboard::read().then(|text| match text {
                 Some(text) if !text.is_empty() => Task::done(Message::CaptionAction(
                     text_editor::Action::Edit(text_editor::Edit::Paste(text.into())),
