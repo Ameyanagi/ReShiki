@@ -1971,6 +1971,7 @@ impl App {
                 studio.compute.task = ComputeTask::Neb;
                 studio.compute_result = Some(comp);
                 studio.compute_result_rev = studio.compute_result_rev.wrapping_add(1);
+                studio.compute_source_state_id = Some(studio.geometry_state_id);
                 studio.pre_apply_structure = None;
                 studio.active_mode = 0;
                 studio.mode_animating = false;
@@ -3441,6 +3442,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::PreviewNebIdpp => {
             if let (Some(r), Some(p)) = (studio.neb_reactant.as_ref(), studio.neb_product.as_ref())
             {
+                if let Err(err) = ensemble::validate_endpoints_match_working(&studio.structure, r) {
+                    studio.status = err;
+                    return;
+                }
                 let n_img = studio
                     .neb_images_input
                     .trim()
@@ -3454,6 +3459,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                         studio.neb_summary = Some(summary);
                         studio.compute_result = Some(res);
                         studio.compute_result_rev = studio.compute_result_rev.wrapping_add(1);
+                        studio.compute_source_state_id = Some(studio.geometry_state_id);
                         studio.pre_apply_structure = None;
                         studio.status =
                             format!("Generated {count}-image IDPP reaction path preview");

@@ -536,14 +536,64 @@ pub(super) fn generate_neb_files(
             ])
         }
         InputFormat::QuantumEspresso => {
-            let ecutwfc = (f64::from(input.parsed_encut()) / 13.6057).round() as u32;
-            let mut text = format!(
-                "BEGIN\nBEGIN_PATH_INPUT\n&PATH\n  string_method = 'neb'\n  nstep_path = 100\n  num_of_images = {n_images}\n  opt_scheme = 'broyden'\n  CI_scheme = 'auto'\n  path_thr = 0.05\n/\nEND_PATH_INPUT\nBEGIN_ENGINE_INPUT\n&CONTROL\n  prefix = '{stem}_neb'\n/\n&SYSTEM\n  ibrav = 0\n  nat = {}\n  ecutwfc = {ecutwfc}\n/\n&ELECTRONS\n  conv_thr = 1.0d-6\n/\nBEGIN_POSITIONS\nFIRST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}LAST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}END_POSITIONS\nEND_ENGINE_INPUT\nEND\n",
-                reactant.atoms.len(),
+            let ecutwfc_ry = (f64::from(input.parsed_encut()) / 13.6057).round() as u32;
+            let cell = effective_cell(reactant);
+            let mut species: Vec<String> =
+                reactant.atoms.iter().map(|a| a.element.clone()).collect();
+            species.sort();
+            species.dedup();
+            let kmesh = if reactant.cell.is_some() {
+                kmesh_from_kspacing(&cell, input.parsed_kspacing())
+            } else {
+                [1, 1, 1]
+            };
+            let mut engine = String::new();
+            let _ = writeln!(engine, "&CONTROL");
+            let _ = writeln!(engine, "  prefix = '{stem}_neb',");
+            let _ = writeln!(engine, "  pseudo_dir = './pseudo',");
+            let _ = writeln!(engine, "/");
+            let _ = writeln!(engine, "&SYSTEM");
+            let _ = writeln!(engine, "  ibrav = 0,");
+            let charge = reactant.total_charge();
+            if charge != 0 {
+                let _ = writeln!(engine, "  tot_charge = {charge},");
+            }
+            let _ = writeln!(engine, "  nat = {},", reactant.atoms.len());
+            let _ = writeln!(engine, "  ntyp = {},", species.len());
+            let _ = writeln!(engine, "  ecutwfc = {ecutwfc_ry}.0,");
+            let _ = writeln!(engine, "  ecutrho = {}.0,", ecutwfc_ry * 8);
+            let _ = writeln!(engine, "  occupations = 'smearing',");
+            let _ = writeln!(engine, "  degauss = 0.01,");
+            let _ = writeln!(engine, "/");
+            let _ = writeln!(engine, "&ELECTRONS");
+            let _ = writeln!(engine, "  conv_thr = 1.0d-8,");
+            let _ = writeln!(engine, "/");
+            let _ = writeln!(engine, "ATOMIC_SPECIES");
+            for sym in &species {
+                let _ = writeln!(
+                    engine,
+                    "  {sym:<3} {:8.4}  {sym}.UPF",
+                    element_mass(sym, None)
+                );
+            }
+            let _ = writeln!(engine, "CELL_PARAMETERS angstrom");
+            for v in cell.vectors {
+                let _ = writeln!(engine, " {:14.10} {:14.10} {:14.10}", v[0], v[1], v[2]);
+            }
+            let _ = writeln!(engine, "K_POINTS automatic");
+            let _ = writeln!(engine, "  {} {} {} 0 0 0", kmesh[0], kmesh[1], kmesh[2]);
+            let mid_block = match ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                Some(ts) => format!(
+                    "INTERMEDIATE_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}",
+                    write_block(ts)
+                ),
+                None => String::new(),
+            };
+            let text = format!(
+                "BEGIN\nBEGIN_PATH_INPUT\n&PATH\n  string_method = 'neb'\n  nstep_path = 100\n  num_of_images = {n_images}\n  opt_scheme = 'broyden'\n  CI_scheme = 'auto'\n  path_thr = 0.05\n/\nEND_PATH_INPUT\nBEGIN_ENGINE_INPUT\n{engine}BEGIN_POSITIONS\nFIRST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}{mid_block}LAST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}END_POSITIONS\nEND_ENGINE_INPUT\nEND\n",
                 write_block(&r_coords),
                 write_block(&p_coords),
             );
-            text.push('\n');
             Ok(vec![GeneratedFile::new(format!("{stem}_neb.in"), text)])
         }
         InputFormat::Gamess | InputFormat::Xyz | InputFormat::AseMlip | InputFormat::ExtXyz => {

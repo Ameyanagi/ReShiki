@@ -254,7 +254,11 @@ impl App {
                 studio.status = "Set both Reactant and Product before running CI-NEB.".into();
                 return Task::none();
             };
-            if let Err(err) = super::ensemble::validate_and_align_endpoints(&reactant, &product) {
+            if let Err(err) = super::ensemble::validate_and_align_endpoints(&reactant, &product)
+                .and_then(|_| {
+                    super::ensemble::validate_endpoints_match_working(&studio.structure, &reactant)
+                })
+            {
                 studio.status = err;
                 return Task::none();
             }

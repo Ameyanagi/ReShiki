@@ -639,6 +639,20 @@ pub(super) fn validate_and_align_endpoints(
             ));
         }
     }
+    if reactant.cell.is_some() != product.cell.is_some() {
+        return Err(
+            "Reactant and Product must both be periodic or both be non-periodic for NEB.".into(),
+        );
+    }
+    if let (Some(rc), Some(pc)) = (reactant.cell, product.cell) {
+        for (rv, pv) in rc.vectors.iter().zip(&pc.vectors) {
+            if len3(sub3(*rv, *pv)) > 1e-3 {
+                return Err(
+                    "Reactant and Product must share the same unit cell for fixed-cell NEB.".into(),
+                );
+            }
+        }
+    }
     let r_coords: Vec<[f64; 3]> = reactant.atoms.iter().map(|a| a.xyz).collect();
     let p_raw: Vec<[f64; 3]> = product.atoms.iter().map(|a| a.xyz).collect();
     let p_aligned = if reactant.cell.is_none() && product.cell.is_none() {
@@ -647,6 +661,37 @@ pub(super) fn validate_and_align_endpoints(
         p_raw
     };
     Ok((r_coords, p_aligned))
+}
+
+/// Ensures saved NEB endpoints match the current working structure's atom ordering and periodicity.
+pub(super) fn validate_endpoints_match_working(
+    working: &Structure,
+    reactant: &Structure,
+) -> Result<(), String> {
+    if working.atoms.len() != reactant.atoms.len() {
+        return Err(format!(
+            "Working structure ({} atoms) no longer matches NEB Reactant ({} atoms). Re-capture R/P.",
+            working.atoms.len(),
+            reactant.atoms.len()
+        ));
+    }
+    for (i, (wa, ra)) in working.atoms.iter().zip(&reactant.atoms).enumerate() {
+        if wa.element != ra.element {
+            return Err(format!(
+                "Working atom #{} ({}) no longer matches NEB Reactant ({}). Re-capture R/P.",
+                i + 1,
+                wa.element,
+                ra.element
+            ));
+        }
+    }
+    if working.cell.is_some() != reactant.cell.is_some() {
+        return Err(
+            "Working structure periodicity changed since NEB endpoints were captured. Re-capture R/P."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Image-Dependent Pair Potential (IDPP) geodesic interpolation (Smidstrup et al., JCP 2014).
@@ -1471,12 +1516,17 @@ mod tests {
 
         inp.format = InputFormat::QuantumEspresso;
         let qe = generate_neb_files(&reactant, &product, None, &inp, 7).expect("QE NEB");
-        assert!(
-            qe.first()
-                .expect("qe neb")
-                .text
-                .contains("BEGIN_PATH_INPUT")
-        );
+        let qe_text = &qe.first().expect("qe neb").text;
+        assert!(qe_text.contains("BEGIN_PATH_INPUT"));
+        assert!(qe_text.contains("ntyp ="));
+        assert!(qe_text.contains("ATOMIC_SPECIES"));
+        assert!(qe_text.contains("CELL_PARAMETERS angstrom"));
+        assert!(qe_text.contains("K_POINTS automatic"));
+
+        // Mismatched periodic cells must be rejected by endpoint validation.
+        let mut p_periodic = product.clone();
+        p_periodic.enable_default_cell();
+        assert!(validate_and_align_endpoints(&reactant, &p_periodic).is_err());
     }
 
     #[test]
