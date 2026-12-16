@@ -185,6 +185,21 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
         send_btn.style(control(false))
     };
 
+    // Share the badge's horizontal space so both actions still fit on
+    // a compact window while a calculation result is visible.
+    let (notices, send_btn) = if let Some(reminder) = studio.structure.transfer_reminder() {
+        let notice = container(text(reminder).size(11))
+            .padding([4, 8])
+            .style(amber_notice_surface);
+        let notices: Element<'_, Action> = column![energy_badge, notice]
+            .spacing(2)
+            .align_x(Alignment::End)
+            .into();
+        (notices, send_btn.value(reminder))
+    } else {
+        (energy_badge, send_btn)
+    };
+
     let export_btn: Element<'_, Action> = button(
         text("Export input…")
             .size(12)
@@ -204,7 +219,7 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
             .style(control(false))
             .on_press(Action::ImportFile),
         Space::new().width(Length::Fill),
-        energy_badge,
+        notices,
         send_btn,
         export_btn,
     ]

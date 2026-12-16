@@ -244,6 +244,27 @@ fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
     min_squared.sqrt() as f32
 }
 
+impl Structure {
+    // A drawing keeps the geometry, while freeze flags and internal
+    // coordinates for optimization or scans stay in the Studio document.
+    pub(super) fn transfer_reminder(&self) -> Option<&'static str> {
+        let frozen = self.atoms.iter().any(|atom| atom.frozen);
+        match (frozen, !self.constraints.is_empty()) {
+            (true, true) => Some("Save a Studio file to keep frozen atoms and constraints."),
+            (true, false) => Some("Save a Studio file to keep atoms frozen."),
+            (false, true) => Some("Save a Studio file to keep constraints."),
+            (false, false) => None,
+        }
+    }
+
+    fn append_transfer_reminder(&self, status: &mut String) {
+        if let Some(reminder) = self.transfer_reminder() {
+            status.push_str(" · ");
+            status.push_str(reminder);
+        }
+    }
+}
+
 impl App {
     /// The drawing can recycle a deleted atom ID immediately. Invalidate the
     /// old link when its sites disappear, even if an identical molecule is
@@ -826,6 +847,7 @@ impl App {
                     "Updated linked 3D model ({})",
                     plural(structure.atoms.len(), "atom", "atoms")
                 );
+                structure.append_transfer_reminder(&mut self.status);
             }
             return;
         }
@@ -1321,6 +1343,7 @@ impl App {
                 plural(structure.atoms.len(), "atom", "atoms")
             )
         };
+        structure.append_transfer_reminder(&mut self.status);
         self.error = false;
     }
 }

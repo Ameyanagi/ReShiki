@@ -217,6 +217,14 @@ Existing atoms keep their drawing positions. The first update of a flat
 molecule adds a 3D view beside it, linked to the same atoms. Undo in the
 drawing reverses the update in one step.
 
+If you froze atoms or set a distance, angle or dihedral constraint, save
+the **Studio file** as well. **Send to 2D** and **Update 2D model** keep
+the coordinates in the drawing. Reopen the Studio file to continue with
+the same frozen atoms and constraints. Studio shows a reminder next to
+the transfer button and again in the drawing after a successful transfer.
+
+![Save reminder beside Update 2D model](images/studio-transfer-reminder/both-update.png)
+
 Studio inserts a separate model if the source chemistry, hydrogen
 attachments, coordinates or cell have changed in the drawing. It also
 preserves the original when the atom mapping is ambiguous, an isotope
