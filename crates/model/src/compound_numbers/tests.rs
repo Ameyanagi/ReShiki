@@ -525,8 +525,16 @@ fn sharing_a_numbered_single_atom_keeps_incoming_fixed_label_offset() {
 fn reference(label: &str, parentheses: bool, yield_text: &str) -> CompoundReference {
     CompoundReference {
         label: label.into(),
-        parentheses,
-        yield_text: yield_text.into(),
+        before: if parentheses { "(" } else { "" }.into(),
+        after: format!(
+            "{}{}",
+            if parentheses { ")" } else { "" },
+            if yield_text.is_empty() {
+                String::new()
+            } else {
+                format!(", {yield_text}")
+            }
+        ),
         automatic: true,
         local: false,
     }
@@ -689,4 +697,120 @@ fn reference_requires_a_complete_component_and_matching_metadata() {
     assert_eq!(caption(&doc, &atoms).text, "(3a)");
     doc.compound_numbers[0].reference.as_mut().unwrap().label = "4".into();
     assert!(doc.validate().is_err());
+}
+
+#[test]
+fn saved_parentheses_and_yield_become_literal_text_around_the_reference() {
+    let saved = serde_json::json!({
+        "label": "3a", "parentheses": true, "yield_text": "82%", "automatic": true
+    });
+    let mut reference: CompoundReference = serde_json::from_value(saved).unwrap();
+    assert_eq!(reference.text(), "(3a), 82%");
+    assert_eq!(reference.before, "(");
+    assert_eq!(reference.after, "), 82%");
+    reference.label = "12c".into();
+    assert_eq!(reference.text(), "(12c), 82%");
+    let saved = serde_json::to_value(&reference).unwrap();
+    assert!(saved.get("parentheses").is_none() && saved.get("yield_text").is_none());
+    assert_eq!(
+        serde_json::from_value::<CompoundReference>(saved).unwrap(),
+        reference
+    );
+}
+
+#[test]
+fn explicitly_typed_number_with_a_parenthetical_note_reserves_only_the_number() {
+    for text in ["3a (81%)", "3a (R=Me)", "3a (R=CH(CH3)2)"] {
+        let mut doc = Document::default();
+        let a = molecule(&mut doc, 0., 0.);
+        add(&mut doc, &a);
+        typed(&mut doc, &a, text);
+        pin_edits(&mut doc);
+        let link = label(&doc, &a).unwrap();
+        assert_eq!(link.text, text);
+        assert_eq!(link.label_text(), "3a");
+        assert!(!link.is_automatic());
+        doc.validate().unwrap();
+    }
+}
+
+#[test]
+fn crowded_custom_caption_wraps_below_its_molecule_but_respects_a_manual_offset() {
+    let mut doc = Document::default();
+    let left = molecule(&mut doc, 0., 0.);
+    let right = molecule(&mut doc, 110., 0.);
+    add(&mut doc, &left);
+    add(&mut doc, &right);
+    let mut manual = doc.clone();
+    let at = caption(&doc, &left).centre();
+    let top = caption(&doc, &left).position.y;
+    let other = caption(&doc, &right).clone();
+    let reference = CompoundReference {
+        before: "Product ".into(),
+        after: " (81%, R=Me)".into(),
+        ..reference("3a", false, "")
+    };
+    set_reference(&mut doc, &left, TextFormat::default(), reference.clone()).unwrap();
+    let fitted = caption(&doc, &left);
+    assert!(fitted.format.width_pt.is_some());
+    assert!(fitted.bounds().1.x < other.position.x);
+    assert!((fitted.position.y - top).abs() < 0.001);
+    assert!((fitted.centre().x - at.x).abs() < 0.001);
+    assert_eq!(caption(&doc, &right), &other);
+    assert_eq!(fitted.text, "Product 3a (81%, R=Me)");
+    let id = caption(&manual, &left).id;
+    manual.translate(&[id], 5., 2.);
+    set_reference(&mut manual, &left, TextFormat::default(), reference).unwrap();
+    let moved = caption(&manual, &left);
+    assert!(moved.format.width_pt.is_none());
+    assert!(moved.centre().distance(at.offset(5., 2.)) < 0.001);
+}
+
+#[test]
+fn automatic_atom_number_moves_out_of_the_way_of_an_earlier_caption() {
+    let mut doc = Document::default();
+    let a = molecule(&mut doc, 0., 0.);
+    let b = molecule(&mut doc, 46., 32.);
+    doc.atom_mut(b[0]).unwrap().display.number = Some(crate::atom_labels::Number {
+        text: "7".into(),
+        offset: None,
+        style: crate::atom_labels::number_style(),
+    });
+
+    // Placing the first caption moves the 7 on the second molecule.
+    let mut batch = doc.clone();
+    CompoundSeries::new(1)
+        .unwrap()
+        .apply(&mut batch, SeriesScope::All, TextFormat::default())
+        .unwrap();
+    let mut sequential = doc.clone();
+    for ids in [&a, &b] {
+        let reference = label(&batch, ids).unwrap().reference.clone().unwrap();
+        set_reference(&mut sequential, ids, TextFormat::default(), reference).unwrap();
+    }
+    assert_eq!(
+        caption(&batch, &b).position,
+        caption(&sequential, &b).position
+    );
+
+    // Moving the first caption into the same space gives the same displacement
+    // during a drag and in the committed drawing.
+    doc.translate(&a, -200., 0.);
+    add(&mut doc, &a);
+    add(&mut doc, &b);
+    let mut moved = doc.clone();
+    moved.translate(&a, 200., 0.);
+    let mut first = moved.clone();
+    first.translate(&[caption(&doc, &a).id], 200., 0.);
+    let old = anchor(&doc, &b).unwrap();
+    let new = anchor(&first, &b).unwrap();
+    let expected = caption(&doc, &b)
+        .position
+        .offset(new.x - old.x, new.y - old.y);
+    let mut preview = moved.clone();
+    preview_layout(&mut preview, &doc);
+    reconcile(&mut moved, &doc);
+    for result in [&preview, &moved] {
+        assert!(caption(result, &b).position.distance(expected) < 0.001);
+    }
 }

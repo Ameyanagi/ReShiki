@@ -23,6 +23,8 @@ use std::{collections::HashMap, sync::LazyLock};
 /// arrow. ReShiki's own data: ChemDraw ignores it and CDX has no place for it.
 pub(crate) const MAP_ORIGIN: &str = "ReShikiMapOrigin";
 pub(crate) const PURPOSE: &str = "ReShikiPurpose";
+/// Empty bond object tag. Unlike custom CDXML attributes, its name survives CDX.
+pub(crate) const SOLID_DATIVE_TAG: &str = "ReShikiSolidDative";
 /// A panel as JSON, on the group of shapes and text ChemDraw gets for it.
 pub(crate) const PANEL: &str = "ReShikiPanel";
 /// Import-only: the binary decoder skipped TLC data, so its drawing reader

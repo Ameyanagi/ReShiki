@@ -8,8 +8,150 @@ use iced::advanced::{
 use iced::{Event, Rectangle, Size};
 use iced_runtime::{UserInterface, user_interface::Cache};
 
+#[tokio::test]
+async fn unavailable_ml_models_ignore_clicks_but_worker_setup_and_preview_stay_reachable() {
+    use crate::app::studio3d::compute::MlipModel;
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let mlip = MlipState::default();
+    for preset in [Preset::Ethanol, Preset::Pt111Slab] {
+        let mut studio = Studio::new(None, Structure::preset(preset), None, None, [1; 3]);
+        // A net charge rules out OMat even when the checkpoint is installed.
+        studio.structure.atoms[0].charge = 1;
+        // Even on machines with a worker installed, a missing custom command is unavailable.
+        studio
+            .compute
+            .set_mlip_model_for(MlipModel::UmaS1p1, studio.structure.cell.is_some());
+        studio.compute.worker_cmd.clear();
+        studio.mlip_models_open = true;
+        let size = Size::new(306., 1100.);
+        let mut ui = UserInterface::build(
+            compute::mlip_picker(&studio, &mlip),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let mut click = |label: &str| {
+            let bounds = labels
+                .0
+                .iter()
+                .rev()
+                .find(|(name, _)| name == label)
+                .unwrap_or_else(|| panic!("missing model option {label}"))
+                .1;
+            assert!(bounds.width > 0. && bounds.is_within(&Rectangle::with_size(size)));
+            let mut actions = Vec::new();
+            let _ = ui.update(
+                &[
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ],
+                mouse::Cursor::Available(bounds.center()),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut actions,
+            );
+            actions
+        };
+        assert!(click("Neutral only").is_empty());
+        assert!(click("Orb-v3 OMat").is_empty());
+        assert!(click("UMA-S-1p1").is_empty());
+        assert!(click("Custom JSONL worker").is_empty());
+        assert!(matches!(
+            &*click("Set up"),
+            [Action::SetupMlipWorker(MlipModel::CustomStdio)]
+        ));
+        assert!(matches!(
+            &*click("Local Preview"),
+            [Action::SetMlipModel(MlipModel::LocalDemo)]
+        ));
+    }
+}
+
 #[derive(Default)]
 struct HudText(Vec<(String, Rectangle)>);
+
+#[tokio::test]
+async fn single_point_energy_matches_the_completed_backend_in_the_badge_and_card() {
+    use super::super::compute::{ComputeConfig, ComputeTask, run_local_calculation};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let mlip = MlipState::default();
+    let mut result = run_local_calculation(
+        &studio.structure,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..ComputeConfig::default()
+        },
+    );
+    // Editing the next task must not switch this result back to relative energy.
+    studio.compute.task = ComputeTask::GeometryOpt;
+    for (backend, ev, row, value, badge) in [
+        (
+            "OrbMol-v2 · CPU",
+            -427.123456,
+            "Energy",
+            "-427.123456 eV",
+            "OrbMol-v2 · E -427.123456 eV",
+        ),
+        (
+            "Local Preview (Harmonic+LJ)",
+            0.123456,
+            "Preview strain energy",
+            "0.123 eV",
+            "Preview strain · 0.123 eV",
+        ),
+    ] {
+        result.executed_backend = backend.into();
+        result.frames[0].energy_ev = Some(ev);
+        assert!(!compute::show_convergence_chart(&result));
+        studio.compute_result = Some(result.clone());
+        let mut ui = UserInterface::build(
+            iced::widget::column![
+                context_bar(&studio, false),
+                container(compute_page(&studio, &mlip)).width(360)
+            ],
+            Size::new(1280., 1400.),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        for expected in [row, value, badge, "Max force", "Force vectors"] {
+            assert!(
+                labels.0.iter().any(|(label, _)| label == expected),
+                "missing {expected}: {:?}",
+                labels.0
+            );
+        }
+        assert!(labels.0.iter().all(|(label, _)| !label.contains("ΔE")));
+    }
+    result.task = ComputeTask::Frequencies;
+    assert!(!compute::show_convergence_chart(&result));
+    result.frames.push(result.frames[0].clone());
+    for task in [
+        ComputeTask::GeometryOpt,
+        ComputeTask::Frequencies,
+        ComputeTask::MolecularDynamics,
+    ] {
+        result.task = task;
+        assert!(result.single_point_energy().is_none());
+        assert!(compute::show_convergence_chart(&result));
+    }
+}
 
 impl Operation for HudText {
     fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
@@ -18,6 +160,49 @@ impl Operation for HudText {
 
     fn text(&mut self, _: Option<&Id>, bounds: Rectangle, label: &str) {
         self.0.push((label.to_owned(), bounds));
+    }
+}
+
+#[tokio::test]
+async fn omat_shows_the_actual_electron_count_and_tells_doublets_apart_from_ions() {
+    use crate::app::studio3d::compute::{BackendFamily, ComputeTask, MlipModel};
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let settings = MlipState::default();
+    let mut gold = Structure::empty();
+    for i in 0..13 {
+        gold.add_atom("Au", [i as f64 * 2.88, 0., 0.], None);
+    }
+    for (charge, model, state, show_notice) in [
+        (0, MlipModel::OrbV3Omat, "1027 e⁻ · Doublet (2)", true),
+        (1, MlipModel::OrbV3Omat, "1026 e⁻ · Singlet (1)", false),
+        (0, MlipModel::OrbMolV2Fp32, "1027 e⁻ · Doublet (2)", false),
+    ] {
+        gold.atoms[0].charge = charge;
+        let mut studio = Studio::new(None, gold.clone(), None, None, [1; 3]);
+        studio.compute.family = BackendFamily::Mlip;
+        studio.compute.task = ComputeTask::SinglePoint;
+        studio.compute.mlip_model = model;
+        let mut ui = UserInterface::build(
+            compute_page(&studio, &settings),
+            Size::new(320., 900.),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let contains = |s: &str| labels.0.iter().any(|(text, _)| text.contains(s));
+        assert!(contains(&format!("Charge {charge} · {state}")));
+        assert_eq!(contains("spin-independent"), show_notice);
+        if charge != 0 {
+            assert!(contains("OMat requires a neutral structure"));
+        }
     }
 }
 
@@ -129,4 +314,113 @@ async fn studio_hud_controls_fit_and_respond_after_resizing_the_inspector() {
             assert!(matches!(click("Fit"), Action::FitCamera));
         }
     }
+}
+
+#[tokio::test]
+async fn periodic_table_reaches_every_element_with_the_inspector_open() {
+    use crate::app::studio3d::{StudioDocument, ViewportEvent, handle_studio_local_action};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+
+    let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+    handle_studio_local_action(
+        &mut studio,
+        Action::SetPeriodicPicker(Some("studio3d-periodic-table")),
+    );
+    let mut ui = UserInterface::build(
+        viewport_area(&studio, None, CanvasTheme::Light, ColorTheme::Publication),
+        studio.viewport_size,
+        Cache::new(),
+        &mut renderer,
+    );
+    for size in [
+        Size::new(596., 480.),
+        Size::new(522., 480.),
+        Size::new(950., 680.),
+    ] {
+        ui = ui.relayout(size, &mut renderer);
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        let mut click = |pos| {
+            let mut actions = Vec::new();
+            let _ = ui.update(
+                &[
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ],
+                mouse::Cursor::Available(pos),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut actions,
+            );
+            assert_eq!(actions.len(), 1, "{pos:?} {actions:?}");
+            actions.pop().unwrap()
+        };
+        for (z, el) in reshiki::chemistry::ELEMENTS.iter().enumerate().skip(1) {
+            assert_ne!(element_name(el.symbol), el.symbol);
+            // H also labels the independent hydrogen visibility control.
+            let pair = labels
+                .0
+                .windows(2)
+                .find(|pair| pair[1].0 == el.symbol && pair[0].0 == z.to_string())
+                .unwrap_or_else(|| panic!("missing {} at {size:?}", el.symbol));
+            for (_, bounds) in pair {
+                assert!(bounds.width > 0. && bounds.is_within(&Rectangle::with_size(size)));
+            }
+            let bounds = pair[1].1;
+            let action = click(bounds.center());
+            assert!(
+                matches!(&action, Action::PickPeriodicElement(symbol) if symbol==el.symbol),
+                "{action:?}"
+            );
+            if size.width == 596. {
+                let mut target = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+                handle_studio_local_action(
+                    &mut target,
+                    Action::SetPeriodicPicker(Some("studio3d-periodic-table")),
+                );
+                handle_studio_local_action(&mut target, action);
+                assert!(target.periodic_picker_opener.is_none());
+                assert_eq!(target.tool, Tool::Atom);
+                handle_studio_local_action(
+                    &mut target,
+                    Action::Viewport(ViewportEvent::ClickEmpty {
+                        world: [0.; 3],
+                        snap_anchor: None,
+                        additive: false,
+                    }),
+                );
+                let saved = StudioDocument::from_studio(&target)
+                    .to_json_pretty()
+                    .unwrap();
+                let reopened = StudioDocument::from_json(&saved).unwrap();
+                assert_eq!(reopened.structure.atoms[0].element, el.symbol);
+                handle_studio_local_action(&mut target, Action::Undo);
+                assert!(target.structure.atoms.is_empty());
+            }
+        }
+        assert!(matches!(
+            click(iced::Point::new(4., 4.)),
+            Action::SetPeriodicPicker(None)
+        ));
+    }
+}
+
+#[test]
+fn escape_dismisses_the_table_without_losing_the_selected_site() {
+    use crate::app::{App, Message};
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ferrocene));
+    let _ = app.studio3d_action(Action::SelectAtomFromList(0));
+    let _ = app.studio3d_action(Action::SetPeriodicPicker(Some("studio3d-periodic-table")));
+    let _ = app.update(Message::Escape);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(studio.periodic_picker_opener.is_none());
+    assert_eq!(studio.selection, [0]);
 }

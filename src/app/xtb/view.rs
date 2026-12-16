@@ -272,8 +272,10 @@ impl App {
             Some(reason.into())
         } else if settings.method == XtbMethod::Mlip && mlip.is_none() {
             Some("Choose an installed ML potential".into())
-        } else if let Some(model) = mlip.filter(|m| !m.charge_spin_aware && state != (0, 0)) {
-            Some(format!("{} handles neutral closed shells only", model.name))
+        } else if let Some(reason) =
+            mlip.and_then(|m| m.state_error(state, settings.mlip_model.is_some()))
+        {
+            Some(reason)
         } else if settings.task == CalcTask::Conformers {
             self.xtb.conformers.config().err()
         } else {
@@ -395,16 +397,9 @@ impl App {
         let solvent = settings.solvent.is_some()
             && reshiki_xtb_jobs::method::supports_solvent(settings.method);
         let purpose: Option<String> = match (settings.method, setup.mlip) {
-            (XtbMethod::Mlip, Some(m)) => Some(format!(
-                "{}{} · {}",
-                m.name,
-                star(&m.id),
-                if m.charge_spin_aware {
-                    "charge & spin aware"
-                } else {
-                    "neutral closed-shell only"
-                }
-            )),
+            (XtbMethod::Mlip, Some(m)) => {
+                Some(format!("{}{} · {}", m.name, star(&m.id), m.domain_label()))
+            }
             (XtbMethod::Mlip, None) if ready.is_empty() => None,
             (XtbMethod::Mlip, None) => Some("Selected model removed · pick another below".into()),
             (method, _) => Some(
@@ -433,8 +428,14 @@ impl App {
         if settings.method != XtbMethod::Mlip || ready.is_empty() {
             return section.into();
         }
-        if ready.len() >= 2 || setup.mlip.is_none() {
-            let active = setup.mlip.map(|m| m.id.as_str());
+        // Even a single installed model needs an explicit choice for an OMat doublet.
+        let confirm_omat = setup.state == (0, 1) && setup.mlip.is_some_and(MlipLocalModel::is_omat);
+        if ready.len() >= 2 || setup.mlip.is_none() || confirm_omat {
+            let active = if confirm_omat {
+                settings.mlip_model.as_deref()
+            } else {
+                setup.mlip.map(|m| m.id.as_str())
+            };
             section = section.push(
                 row(ready.iter().map(|m| {
                     let chosen = active == Some(m.id.as_str());
@@ -456,9 +457,10 @@ impl App {
             );
         }
         // A charged or open-shell molecule needs a model that handles it.
-        if setup.mlip.is_some_and(|m| !m.charge_spin_aware)
-            && setup.state != (0, 0)
-            && !ready.iter().any(|m| m.charge_spin_aware)
+        if setup.mlip.is_some()
+            && !ready
+                .iter()
+                .any(|m| m.state_error(setup.state, true).is_none())
         {
             section = section.push(super::level::mlip_settings_button(MLIP_SETTINGS));
         }

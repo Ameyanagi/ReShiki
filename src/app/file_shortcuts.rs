@@ -541,7 +541,13 @@ impl Operation for Fields {
         if state.is_focused() && !self.button {
             self.focused = true;
             // Add resolves asynchronously; its successful insertion releases focus.
-            if self.leave && self.single_line && id != Some(&Id::new(super::add_panel::INPUT)) {
+            // Checking a worker path is a validation step. Keep the field
+            // ready for corrections, including Select All and Delete.
+            if self.leave
+                && self.single_line
+                && id != Some(&Id::new(super::add_panel::INPUT))
+                && id != Some(&Id::new(super::studio3d::WORKER_COMMAND_ID))
+            {
                 state.unfocus();
             }
         }

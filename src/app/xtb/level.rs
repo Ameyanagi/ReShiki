@@ -72,11 +72,7 @@ impl App {
     pub(crate) fn mlip_level_summary(&self) -> String {
         match self.appearance.mlip.active_model(None) {
             Some(m) => {
-                let dom = if m.charge_spin_aware {
-                    "charge & spin aware"
-                } else {
-                    "neutral closed-shell only"
-                };
+                let dom = m.domain_label();
                 #[cfg(not(target_arch = "wasm32"))]
                 let ep =
                     if self.appearance.mlip.electronic_properties && reshiki_xtb_worker::INCLUDED {

@@ -21,9 +21,9 @@ pub fn narrowed_display(display: &str) -> String {
     format!("{display}_end")
 }
 
-/// Dative appearance projects unless it is plain or dashed.
+/// Only wedge and emphasis styles project a dative contact.
 pub fn dative_projects(display: &str) -> bool {
-    !matches!(display, "plain" | "dashed")
+    !matches!(display, "plain" | "solid" | "dashed")
 }
 
 /// Whether an appearance can mark chemical stereochemistry.
@@ -133,10 +133,11 @@ pub enum BondPreset {
     BoldDouble,
     CrossedDouble,
     Dative,
+    SolidDative,
     Quadruple,
 }
 impl BondPreset {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Single,
         Self::Double,
         Self::Triple,
@@ -146,6 +147,7 @@ impl BondPreset {
         Self::Wavy,
         Self::Bold,
         Self::Dashed,
+        Self::SolidDative,
         Self::Dotted,
         Self::Hashed,
         Self::DashedDouble,
@@ -172,7 +174,8 @@ impl BondPreset {
             Self::DoubleDashed => (7, "dashed", None),
             Self::BoldDouble => (2, "bold", Some("plain")),
             Self::CrossedDouble => (2, "wavy", None),
-            Self::Dative => (5, "plain", None),
+            Self::Dative => (DATIVE, "plain", None),
+            Self::SolidDative => (DATIVE, "solid", None),
             Self::Quadruple => (6, "plain", None),
         }
     }
@@ -207,6 +210,7 @@ impl BondPreset {
                     | Self::Bold
                     | Self::Hashed
                     | Self::Dative
+                    | Self::SolidDative
                     | Self::Dashed
             )
     }
@@ -267,6 +271,16 @@ impl BondPreset {
             self.apply_from(bond, a);
             return;
         }
+        let (a, b) = if self == Self::SolidDative {
+            // Repainting an existing contact returned above. For a single
+            // between two nonmetals, keep the authored order even on a reverse drag.
+            let (a, b) = doc
+                .bond_between(a, b)
+                .map_or((a, b), |(_, edge)| (edge.a, edge.b));
+            doc.donor_first(a, b)
+        } else {
+            (a, b)
+        };
         let (order, display, _) = self.parts();
         doc.add_bond(a, b, order, display);
         if let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.a == a && bond.b == b) {
@@ -327,6 +341,7 @@ impl BondPreset {
             Self::BoldDouble => "Bold double",
             Self::CrossedDouble => "Crossed double",
             Self::Dative => "Dative",
+            Self::SolidDative => "Coordination (solid)",
             Self::Quadruple => "Quadruple",
         }
     }
@@ -493,6 +508,61 @@ impl std::fmt::Display for BondPreset {
     }
 }
 
+impl Document {
+    /// A unique metal is the acceptor. Otherwise the drawing supplies the direction.
+    pub fn donor_first(&self, a: u64, b: u64) -> (u64, u64) {
+        let metal = |id| {
+            self.atom(id)
+                .is_some_and(crate::joining::coordination_metal)
+        };
+        if metal(a) && !metal(b) {
+            (b, a)
+        } else {
+            (a, b)
+        }
+    }
+
+    /// Change only an existing single or coordination contact. The checkbox
+    /// does not reverse an existing dative or infer bonding from valence.
+    pub fn set_dative(&mut self, a: u64, b: u64, enabled: bool) -> bool {
+        let Some((index, old)) = self.bond_between(a, b) else {
+            return false;
+        };
+        if !old.can_set_dative() || old.is_dative() == enabled {
+            return false;
+        }
+        // Keep a projected wedge's narrow endpoint independently of which
+        // atom donates. Never turn projection paint into a stereocentre.
+        let (a, b) = if enabled {
+            self.donor_first(old.a, old.b)
+        } else if old.narrowed_at_acceptor() {
+            (old.b, old.a)
+        } else {
+            (old.a, old.b)
+        };
+        let projection = dative_projects(old.base_display());
+        let display = if projection {
+            if enabled
+                && old.a == b
+                && matches!(old.display.as_str(), "wedge" | "hash" | "hollow_wedge")
+            {
+                narrowed_display(&old.display)
+            } else {
+                old.base_display().to_owned()
+            }
+        } else if enabled {
+            "solid".into()
+        } else {
+            "plain".into()
+        };
+        self.add_bond(a, b, if enabled { DATIVE } else { 1 }, &display);
+        if let Some(bond) = self.bonds.get_mut(index) {
+            bond.projection = projection;
+        }
+        true
+    }
+}
+
 impl Bond {
     /// A bond with default appearance and no stereochemistry. Pure: it never
     /// touches a document (`Document::add_bond` builds on it).
@@ -519,6 +589,11 @@ impl Bond {
             color: Default::default(),
         }
     }
+    /// Only single or dative edges with a corresponding appearance can be toggled.
+    pub fn can_set_dative(&self) -> bool {
+        matches!(self.order, 1 | DATIVE) && self.display != "wavy"
+    }
+
     /// Whether this bond has the directed coordination order.
     pub fn is_dative(&self) -> bool {
         self.order == DATIVE
@@ -587,7 +662,7 @@ impl Bond {
                 "hollow_wedge_end",
             ]
             .as_slice(),
-            DATIVE => ["plain", "dashed"].as_slice(),
+            DATIVE => ["plain", "solid", "dashed"].as_slice(),
             7 => ["plain", "dashed"].as_slice(),
             _ => ["plain"].as_slice(),
         };

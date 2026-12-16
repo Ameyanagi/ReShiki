@@ -119,7 +119,7 @@ fn every_allowed_dative_display_round_trips() {
     ];
     for (projection, displays) in [
         (true, projected_displays.as_slice()),
-        (false, ["plain", "dashed"].as_slice()),
+        (false, ["plain", "solid", "dashed"].as_slice()),
     ] {
         for display in displays {
             let mut bond = Bond::plain(1, 2, DATIVE, display);
@@ -136,7 +136,7 @@ fn every_allowed_dative_display_round_trips() {
                 assert_eq!(bond.base_display(), *display);
             }
             // CDXML derives this flag even when plain/dashed is saved as projected.
-            let imported_projection = !matches!(*display, "plain" | "dashed");
+            let imported_projection = !matches!(*display, "plain" | "solid" | "dashed");
             assert_eq!(dative_projects(bond.base_display()), imported_projection);
             let original = bond.clone();
             bond.reverse_projection();
@@ -468,4 +468,159 @@ fn first_wedge_ignores_drawn_hydrogens_when_counting_substituents() {
     doc.add_bond(left, h, 1, "plain");
     BondPreset::Wedge.place(&mut doc, left, center);
     assert_eq!((doc.bonds[0].a, doc.bonds[0].b), (center, left));
+}
+
+fn phosphorus_lutetium(carbons: usize) -> (Document, u64, u64) {
+    let mut doc = Document::default();
+    let lu = doc.add_atom("Lu", Point::new(84., 0.));
+    let p = doc.add_atom("P", Point::default());
+    for y in [-42., 0., 42.].into_iter().take(carbons) {
+        let carbon = doc.add_atom("C", Point::new(-42., y));
+        BondPreset::Single.place(&mut doc, carbon, p);
+    }
+    (doc, p, lu)
+}
+
+#[test]
+fn solid_dative_phosphine_survives_both_gestures_reconstruction_and_native_save() {
+    use crate::{
+        atom_labels::refresh, chemistry::document as chemistry, models3d::generated_fingerprint,
+    };
+    let (before, p, lu) = phosphorus_lutetium(3);
+    let ids: Vec<_> = before.atoms.iter().map(|a| a.id).collect();
+    for (a, b) in [(lu, p), (p, lu)] {
+        let mut doc = before.clone();
+        BondPreset::SolidDative.place(&mut doc, a, b);
+        refresh::refresh_edited(&before, &mut doc);
+        assert_eq!(refresh::label_hydrogens(&doc, p), Some(0));
+        assert_eq!(refresh::label_hydrogens(&doc, lu), Some(0));
+        assert_eq!(crate::templates::valence(&doc, p), 6);
+        assert_eq!(doc.file_version(), crate::document::SOLID_DATIVE);
+        let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+        let mut molecule = chemistry::prepare(&reopened).unwrap();
+        // Exercise the same drawing reconstruction that cleanup uses after layout.
+        for point in &mut molecule.positions {
+            point.y += 1.;
+        }
+        let drawing = chemistry::for_drawing(&molecule, &reopened).unwrap();
+        let labels = drawing.labels().unwrap();
+        let result = drawing.finish(labels).unwrap();
+        let fp = generated_fingerprint(&doc, &ids);
+        for checked in [&doc, &reopened, &result] {
+            let edge = checked.bonds.iter().find(|b| b.connects(lu, p)).unwrap();
+            assert_eq!((edge.a, edge.b, edge.order), (p, lu, DATIVE));
+            assert_eq!(BondPreset::of(edge), Some(BondPreset::SolidDative));
+            assert!(!edge.projection);
+            assert_eq!(generated_fingerprint(checked, &ids), fp);
+        }
+        assert_eq!(result.atom(p).unwrap().label_h, 0);
+        assert_eq!(result.atom(lu).unwrap().label_h, 0);
+        BondPreset::Dative.place(&mut doc, lu, p);
+        assert_eq!(generated_fingerprint(&doc, &ids), fp);
+        assert!(doc.file_version() < crate::document::SOLID_DATIVE);
+    }
+}
+
+#[test]
+fn solid_dative_checkbox_changes_donor_valence_only_when_requested() {
+    use crate::atom_labels::refresh::{label_hydrogens, refresh_edited};
+    let (mut doc, p, lu) = phosphorus_lutetium(3);
+    BondPreset::Single.place(&mut doc, lu, p);
+    let edge = doc.bonds.last_mut().unwrap();
+    edge.color = Color::Custom([1, 2, 3]);
+    assert_eq!(edge.order, 1);
+    assert_eq!(label_hydrogens(&doc, p), Some(1));
+    let before = doc.clone();
+    assert!(doc.set_dative(lu, p, true));
+    assert!(!doc.set_dative(p, lu, true));
+    refresh_edited(&before, &mut doc);
+    let edge = doc.bonds.last().unwrap();
+    assert_eq!((edge.a, edge.b, edge.display.as_str()), (p, lu, "solid"));
+    assert_eq!(edge.color, Color::Custom([1, 2, 3]));
+    assert_eq!(label_hydrogens(&doc, p), Some(0));
+    let coordinated = doc.clone();
+    assert!(doc.set_dative(lu, p, false));
+    refresh_edited(&coordinated, &mut doc);
+    assert_eq!(doc.bonds.last().unwrap().order, 1);
+    assert_eq!(doc.atom(p).unwrap().label_h, 1);
+    assert_eq!(doc.atom(lu).unwrap().label_h, 0);
+    // Neither an unsaturated P nor an alkoxide changes chemistry on a Single drag.
+    for (element, h) in [("P", 1), ("O", 0)] {
+        let (mut doc, donor, lu) = phosphorus_lutetium(1);
+        doc.atom_mut(donor).unwrap().element = element.into();
+        BondPreset::Single.place(&mut doc, lu, donor);
+        assert_eq!(doc.bonds.last().unwrap().order, 1);
+        assert_eq!(label_hydrogens(&doc, donor), Some(h));
+        assert_eq!(label_hydrogens(&doc, lu), Some(0));
+    }
+}
+
+#[test]
+fn solid_dative_preserves_fixed_hydrogen_and_charge_and_coordinate_in_place_accepts_lu() {
+    use crate::{atom_labels::refresh::label_hydrogens, joining};
+    let (mut doc, p, lu) = phosphorus_lutetium(2);
+    let donor = doc.atom_mut(p).unwrap();
+    donor.no_implicit = true;
+    donor.explicit_h = 1;
+    let metal = doc.atom_mut(lu).unwrap();
+    metal.charge = 3;
+    metal.no_implicit = true;
+    let plan = joining::coordination_plan(&doc, &[lu, p]).unwrap();
+    assert_eq!(plan.pairs, [(p, lu)]);
+    let connected = joining::coordinate_atoms(&doc, p, lu)
+        .unwrap()
+        .into_document(&doc);
+    assert_eq!(connected.atoms, doc.atoms);
+    BondPreset::SolidDative.place(&mut doc, lu, p);
+    assert_eq!(label_hydrogens(&doc, p), Some(1));
+    assert_eq!(label_hydrogens(&doc, lu), Some(0));
+    assert_eq!(doc.atom(lu).unwrap().charge, 3);
+    assert_eq!(doc.atom(p).unwrap().explicit_h, 1);
+    // Explicit dative direction wins over the default metal convention.
+    doc.bonds.last_mut().unwrap().reverse_drawn();
+    BondPreset::SolidDative.place(&mut doc, p, lu);
+    assert_eq!(doc.bonds.last().unwrap().a, lu);
+}
+
+#[test]
+fn solid_dative_preserves_a_nonmetal_pair_and_projected_tip() {
+    for (order, display) in [(1, "wavy"), (2, "plain"), (4, "plain"), (0, "dotted")] {
+        assert!(!Bond::plain(1, 2, order, display).can_set_dative());
+    }
+    let mut doc = Document::default();
+    let n = doc.add_atom("N", Point::default());
+    let b = doc.add_atom("B", Point::new(42., 0.));
+    doc.add_bond(n, b, 1, "plain");
+    BondPreset::SolidDative.place(&mut doc, b, n);
+    assert_eq!(doc.bonds[0], Bond::plain(n, b, DATIVE, "solid"));
+    BondPreset::Wedge.place(&mut doc, b, n);
+    assert_eq!(doc.bonds[0].display, "wedge_end");
+    assert!(doc.set_dative(n, b, false));
+    assert_eq!((doc.bonds[0].a, doc.bonds[0].b), (b, n));
+    assert_eq!(doc.bonds[0].display, "wedge");
+    assert!(doc.bonds[0].projection);
+    assert!(!doc.bonds[0].specifies_stereo());
+    doc.validate().unwrap();
+}
+
+#[test]
+fn solid_dative_draws_and_picks_a_single_line_without_an_arrowhead() {
+    use crate::scene::{self, Primitive};
+    let (mut doc, p, lu) = phosphorus_lutetium(0);
+    BondPreset::SolidDative.place(&mut doc, lu, p);
+    let solid = scene::primitives(&doc);
+    assert!(
+        solid
+            .iter()
+            .any(|shape| matches!(shape,Primitive::Line(a,b,_) if a.x < 42. && b.x > 42.))
+    );
+    assert_eq!(
+        crate::editing::nearest_bond(&doc, Point::new(42., 0.), 1.),
+        Some(0)
+    );
+    let arrowhead =
+        |shape: &Primitive| matches!(shape, Primitive::Polygon(points) if points.len()==3);
+    assert!(!solid.iter().any(arrowhead));
+    BondPreset::Dative.place(&mut doc, lu, p);
+    assert!(scene::primitives(&doc).iter().any(arrowhead));
 }

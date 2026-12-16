@@ -4,7 +4,7 @@ mod handedness;
 mod layout;
 
 use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
-use reshiki::bonds::BondPreset;
+use reshiki::bonds::{BondPreset, DATIVE};
 use reshiki::document::Document;
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 use reshiki::science::stereo_changes_strict;
@@ -28,9 +28,21 @@ pub(super) struct LinkedModel {
     positions: Vec<[f32; 3]>,
     drawing: HashMap<u64, layout::Site>,
     cell: Option<models3d::Cell>,
+    // Studio stores order and direction, not drawing stereochemistry or projection paint.
+    styled_bonds: HashSet<(u64, u64)>,
 }
 
 impl LinkedModel {
+    fn styled_bonds(doc: &Document) -> HashSet<(u64, u64)> {
+        doc.bonds
+            .iter()
+            .filter(|b| {
+                b.projection || b.order == 1 && (b.display != "plain" || b.specifies_stereo())
+            })
+            .map(|b| (b.a.min(b.b), b.a.max(b.b)))
+            .collect()
+    }
+
     fn capture(doc: &Document, index: usize) -> Option<Self> {
         let model = doc.models.get(index)?;
         let sources = model.frame_sources();
@@ -55,6 +67,7 @@ impl LinkedModel {
             chemistry: model.source_chemistry(doc),
             positions,
             cell: model.cell.clone(),
+            styled_bonds: Self::styled_bonds(doc),
         })
     }
 
@@ -79,16 +92,64 @@ impl LinkedModel {
     }
 }
 
+impl Studio {
+    /// Direct single/dative bond in donor-first order for the Dative checkbox.
+    pub(super) fn selected_dative_bond(&self) -> Option<(usize, super::structure::Bond3)> {
+        let [a, b] = self.selection[..] else {
+            return None;
+        };
+        let s = &self.structure;
+        let (left, right) = (s.atoms.get(a)?, s.atoms.get(b)?);
+        let (index, &bond) = s
+            .bonds
+            .iter()
+            .enumerate()
+            .find(|(_, edge)| edge.connects(a, b))?;
+        if !matches!(bond.order, 1 | DATIVE) {
+            return None;
+        }
+        // A crossing has no directional order in the drawing. Avoid ambiguous image pairs.
+        if s.cell.is_some()
+            && s.crossings
+                .as_ref()?
+                .iter()
+                .any(|edge| (edge.a == a && edge.b == b) || (edge.a == b && edge.b == a))
+        {
+            return None;
+        }
+        if let (Some(i), Some(j), Some(link)) = (
+            left.source,
+            right.source,
+            self.origin.as_ref().and_then(|o| o.model.as_ref()),
+        ) && link.styled_bonds.contains(&(i.min(j), i.max(j)))
+        {
+            return None;
+        }
+        if bond.order == DATIVE {
+            return Some((index, bond));
+        }
+        // The metal accepts regardless of click order. Otherwise the first pick donates.
+        let (a, b) = if super::structure::is_metal_element(&left.element)
+            && !super::structure::is_metal_element(&right.element)
+        {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        Some((index, super::structure::Bond3 { a, b, order: 1 }))
+    }
+}
+
 /// Studio stores chemical order only. Give new partial bonds the drawing's
 /// solid/dashed appearance. Unchanged linked bonds retain their own styling.
 fn write_drawing_bond(doc: &mut Document, a: u64, b: u64, order: u8) {
     if doc
         .bond_between(a, b)
-        .is_some_and(|(_, old)| old.order == order && (order != 5 || old.a == a))
+        .is_some_and(|(_, old)| old.order == order && (order != DATIVE || old.a == a))
     {
         return;
     }
-    doc.add_bond(a, b, order, "plain");
+    doc.add_bond(a, b, order, if order == DATIVE { "solid" } else { "plain" });
     if order == 7
         && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
     {
@@ -247,6 +308,7 @@ impl App {
             && let Some(structure) = Structure::from_document_2d(doc, &ids)
         {
             let link = LinkedModel {
+                styled_bonds: LinkedModel::styled_bonds(doc),
                 index: None,
                 sources: ids.iter().copied().map(Some).collect(),
                 drawing: layout::drawing_sites(

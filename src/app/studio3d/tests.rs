@@ -1022,7 +1022,7 @@ fn local_preview_runs_in_background_and_respects_cancellation() {
         let studio = app.tab.studio3d.as_ref().unwrap();
         assert!(!studio.compute_job.running());
         assert_eq!(studio.compute.worker_status, initial_worker_status);
-        assert_eq!(studio.status, "Local preview canceled");
+        assert_eq!(studio.status, "Calculation canceled");
     }
     let cancel = std::sync::atomic::AtomicBool::new(true);
     let s = Structure::preset(Preset::Caffeine);
@@ -1994,11 +1994,11 @@ fn native_frequencies_withhold_thermochemistry_until_frozen_atoms_can_relax() {
 #[test]
 #[ignore = "needs RESHIKI_XTB_EXECUTABLE and installed OrbMol-v2 fp16 weights"]
 fn orbmol_frequencies_check_stationarity_on_the_full_molecule() {
-    use super::compute::{BackendFamily, Device, MlipModel};
+    use super::compute::{BackendFamily, MlipModel};
     check_water_frequencies(ComputeConfig {
         family: BackendFamily::Mlip,
         mlip_model: MlipModel::OrbMolV2Fp16,
-        device: Device::Cpu,
+        native_device: crate::appearance::MlipDevicePref::Cpu,
         ..ComputeConfig::default()
     });
 }
@@ -2912,7 +2912,7 @@ fn native_cell_opt_and_md_availability_gate_correctly() {
     let expected = if !reshiki_xtb_worker::MLIP_INCLUDED {
         Some("Native MLIP engine requires a desktop build with --features xtb.")
     } else if cfg.mlip_model.installed_checkpoint().is_none() {
-        Some("Model weights required.")
+        Some(super::compute::MlipModel::WEIGHTS_REQUIRED)
     } else {
         None
     };
@@ -3493,4 +3493,75 @@ fn studio_is_not_blank_with_typed_zmatrix_or_in_flight_import() {
     assert!(!studio.is_blank());
     studio.pending_imports = 0;
     assert!(studio.is_blank());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn changing_a_checked_worker_command_retires_only_its_own_status() {
+    use super::{Action, MlipModel, handle_studio_local_action};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = studio.structure.clone();
+    let command = format!("\"{}\"", std::env::current_exe().unwrap().display());
+    handle_studio_local_action(&mut studio, Action::SetupMlipWorker(MlipModel::UmaS1p1));
+    handle_studio_local_action(&mut studio, Action::SetWorkerCmd(command.clone()));
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    assert!(studio.status.starts_with("Found "));
+    handle_studio_local_action(
+        &mut studio,
+        Action::SetWorkerCmd("missing-worker-for-test".into()),
+    );
+    assert!(studio.status.is_empty() && studio.compute.worker_status.is_empty());
+    assert!(!studio.compute.worker_is_available());
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    studio.status = "Selected 9 atoms".into();
+    handle_studio_local_action(&mut studio, Action::SetWorkerCmd(command));
+    assert_eq!(studio.status, "Selected 9 atoms");
+    assert!(studio.compute.worker_status.is_empty());
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    handle_studio_local_action(&mut studio, Action::SetMlipModel(MlipModel::LocalDemo));
+    assert!(studio.status.is_empty() && studio.compute.worker_status.is_empty());
+    assert_eq!(studio.structure, original);
+    assert!(!studio.can_undo());
+}
+
+#[test]
+fn missing_worker_cannot_launch_a_local_job_or_erase_the_trajectory() {
+    use super::{Action, InspectorPage, MlipModel};
+    use crate::app::{App, Message};
+    let (mut app, _) = App::new();
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+        Action::SetMlipModel(MlipModel::UmaS1p1),
+        Action::SetWorkerCmd(String::new()),
+        Action::TestMlipWorker,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert!(!studio.compute.worker_status.contains("Local Preview"));
+    studio.compute_result = Some(run_local_calculation(&studio.structure, &studio.compute));
+    let original = studio.compute_result.as_ref().unwrap().frames.len();
+    let history = studio.undo_stack.len();
+    let _ = app.studio3d_action(Action::RunCompute);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.compute_job.running());
+    assert!(studio.status.contains("executable"));
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().frames.len(),
+        original
+    );
+    assert_eq!(studio.undo_stack.len(), history);
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    assert!(app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::SetTool(super::Tool::Atom));
+    assert!(!app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    let _ = app.update(Message::Escape);
+    assert!(!app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::SetMlipModel(MlipModel::LocalDemo));
+    let _ = app.studio3d_action(Action::RunCompute);
+    assert!(app.tab.studio3d.as_ref().unwrap().compute_job.running());
+    let _ = app.studio3d_action(Action::CancelCompute);
 }

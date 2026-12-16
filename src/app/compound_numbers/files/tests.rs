@@ -18,8 +18,8 @@ fn drawing(element: &str, label: Option<&str>) -> Document {
             TextFormat::default(),
             CompoundReference {
                 label: text.into(),
-                parentheses: true,
-                yield_text: "93%".into(),
+                before: "(".into(),
+                after: "), 93%".into(),
                 automatic: false,
                 local: false,
             },
@@ -221,4 +221,52 @@ fn skips_unsupported_malformed_and_oversized_files_without_following_links() {
     assert_eq!(plan.summary.skipped, if cfg!(unix) { 5 } else { 3 });
     assert_eq!(plan.summary.changed_files, 2);
     assert_eq!(plan.summary.drawings, 2);
+}
+
+#[test]
+fn one_number_replaces_only_the_reference_inside_each_figure() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("parent.rsk");
+    let product = root.path().join("product.rsk");
+    let yield_figure = root.path().join("yield.rsk");
+    save(&parent, &drawing("O", Some("3a")));
+    for (file, before, after) in [
+        (&product, "Product ", " (R=Me)"),
+        (&yield_figure, "", " (81%)"),
+    ] {
+        let mut doc = drawing("O", None);
+        let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
+        compound_numbers::set_reference(
+            &mut doc,
+            &ids,
+            TextFormat::default(),
+            CompoundReference {
+                label: "1".into(),
+                before: before.into(),
+                after: after.into(),
+                automatic: true,
+                local: false,
+            },
+        )
+        .unwrap();
+        save(file, &doc);
+    }
+    let plan = batch(
+        vec![product.clone(), yield_figure.clone(), parent.clone()],
+        SeriesScope::Existing,
+    );
+    assert_eq!(plan.summary.updated, 2);
+    let output = publish(&plan, root.path(), &AtomicBool::new(false)).unwrap();
+    for (name, expected) in [
+        ("product.rsk", "Product 3a (R=Me)"),
+        ("yield.rsk", "3a (81%)"),
+    ] {
+        let updated = load(&output.join(name));
+        assert_eq!(updated.compound_numbers[0].label_text(), "3a");
+        assert_eq!(updated.annotations[0].text, expected);
+    }
+    assert_eq!(load(&product).annotations[0].text, "Product 1 (R=Me)");
+    assert_eq!(load(&yield_figure).annotations[0].text, "1 (81%)");
+    assert_eq!(load(&parent).annotations[0].text, "(3a), 93%");
+    assert!(!output.join("parent.rsk").exists());
 }

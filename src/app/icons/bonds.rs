@@ -17,6 +17,12 @@ pub(super) fn bond(f: &mut Frame<'_>, ink: Color, order: u8) {
 pub(super) fn styled_bond(f: &mut Frame<'_>, ink: Color, preset: reshiki::bonds::BondPreset) {
     use reshiki::bonds::BondPreset as P;
     match preset {
+        P::SolidDative => {
+            line(f, ink, &[(7., 17.), (20., 6.)]);
+            for (x, y) in [(3., 17.), (6., 21.)] {
+                f.fill(&Path::circle(Point::new(x, y), 1.15), ink);
+            }
+        }
         P::Dative => {
             line(f, ink, &[(3., 19.), (20., 5.), (13., 6.)]);
             line(f, ink, &[(20., 5.), (18., 12.)]);
