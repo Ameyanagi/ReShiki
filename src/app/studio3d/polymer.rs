@@ -219,8 +219,8 @@ fn add_phenyl(s: &mut Structure, parent: usize, origin: [f64; 3], dir: [f64; 3])
         .sqrt()
         .max(1e-6);
     let u = [dir[0] / dlen, dir[1] / dlen, dir[2] / dlen];
-    // Put the benzene plane roughly perpendicular to the polymer backbone (along u and X-cross-u).
-    let ref_v = [0.0, 1.0, 0.0];
+    // Put the benzene plane perpendicular to the polymer X backbone (along u and X-cross-u).
+    let ref_v = [1.0, 0.0, 0.0];
     let e_raw = [
         u[1] * ref_v[2] - u[2] * ref_v[1],
         u[2] * ref_v[0] - u[0] * ref_v[2],
@@ -647,6 +647,39 @@ mod tests {
         assert!(
             !si.bonds.is_empty(),
             "conventional Si must retain Si-Si bonds"
+        );
+    }
+
+    #[test]
+    fn isotactic_polystyrene_rings_do_not_overlap() {
+        let ps = build_polymer_chain(&PolymerSpec {
+            monomer_a: MonomerKind::Polystyrene,
+            architecture: PolymerArchitecture::Homo,
+            tacticity: PolymerTacticity::Isotactic,
+            degree: 4,
+            ..PolymerSpec::default()
+        });
+        let bonded: std::collections::HashSet<(usize, usize)> = ps
+            .bonds
+            .iter()
+            .map(|b| (b.a.min(b.b), b.a.max(b.b)))
+            .collect();
+        let mut min_nonbonded = f64::INFINITY;
+        for i in 0..ps.atoms.len() {
+            for j in (i + 1)..ps.atoms.len() {
+                if bonded.contains(&(i, j)) {
+                    continue;
+                }
+                let a = ps.atoms[i].xyz;
+                let b = ps.atoms[j].xyz;
+                let d =
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                min_nonbonded = min_nonbonded.min(d);
+            }
+        }
+        assert!(
+            min_nonbonded > 1.5,
+            "isotactic PS non-bonded atoms should not overlap, got min distance {min_nonbonded:.3} Å"
         );
     }
 }

@@ -3618,6 +3618,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 .is_some()
             {
                 studio.sync_cell_inputs();
+                studio.sync_selection_inputs();
                 studio.status = format!(
                     "Applied strain (εa={ea:+.1}%, εb={eb:+.1}%, εc={ec:+.1}%, γab={sh:+.1}%)"
                 );
