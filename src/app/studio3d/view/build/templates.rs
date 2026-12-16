@@ -79,52 +79,58 @@ pub(super) fn picker(
         tray = tray.push(tiles);
     }
 
-    let options = active.attach_options();
-    if options.len() > 1 {
-        let active_label = active.active_site_label(active_site);
-        let site_card = container(
-            column![
-                row![
-                    text("Join position").size(10.5).style(muted_text),
-                    Space::new().width(Length::Fill),
-                    text(active_label)
-                        .size(11)
-                        .font(semibold())
-                        .style(|theme: &Theme| text::Style {
-                            color: Some(appearance::panel_colors(theme).selection_text),
-                        }),
-                ]
-                .align_y(Alignment::Center),
-                canvas::Canvas::new(AttachPicker {
-                    kind: active,
-                    site: active_site,
-                })
-                .width(Length::Fill)
-                .height(PICKER_HEIGHT),
-                text("Click a highlighted position on the 2D structure to choose where it joins.")
-                    .size(10)
-                    .style(muted_text),
-            ]
-            .spacing(4),
-        )
-        .width(Length::Fill)
-        .padding([6, 8])
-        .style(|theme: &Theme| {
-            let colors = appearance::panel_colors(theme);
-            container::Style {
-                background: Some(colors.raised.into()),
-                border: Border {
-                    color: colors.border,
-                    width: 1.,
-                    radius: 8.0.into(),
-                },
-                ..container::Style::default()
-            }
-        });
-        tray = tray.push(site_card);
-    }
-
     tray.into()
+}
+
+pub(super) fn attach_site_picker(
+    active: FragmentKind,
+    active_site: Option<usize>,
+) -> Option<Element<'static, Action>> {
+    let options = active.attach_options();
+    if options.len() <= 1 {
+        return None;
+    }
+    let active_label = active.active_site_label(active_site);
+    let site_card = container(
+        column![
+            row![
+                text("Join position").size(10.5).style(muted_text),
+                Space::new().width(Length::Fill),
+                text(active_label)
+                    .size(11)
+                    .font(semibold())
+                    .style(|theme: &Theme| text::Style {
+                        color: Some(appearance::panel_colors(theme).selection_text),
+                    }),
+            ]
+            .align_y(Alignment::Center),
+            canvas::Canvas::new(AttachPicker {
+                kind: active,
+                site: active_site,
+            })
+            .width(Length::Fill)
+            .height(PICKER_HEIGHT),
+            text("Click a highlighted position on the 2D structure to choose where it joins.")
+                .size(10)
+                .style(muted_text),
+        ]
+        .spacing(4),
+    )
+    .width(Length::Fill)
+    .padding([6, 8])
+    .style(|theme: &Theme| {
+        let colors = appearance::panel_colors(theme);
+        container::Style {
+            background: Some(colors.raised.into()),
+            border: Border {
+                color: colors.border,
+                width: 1.,
+                radius: 8.0.into(),
+            },
+            ..container::Style::default()
+        }
+    });
+    Some(site_card.into())
 }
 
 struct CleanedFragment {

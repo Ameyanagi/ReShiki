@@ -182,11 +182,15 @@ impl InputConfig {
         }
     }
 
-    pub(super) fn set_format(&mut self, fmt: InputFormat, saved: &[QcTemplate]) {
-        self.format = fmt;
-        self.active_file = 0;
+    pub(super) fn set_format(
+        &mut self,
+        fmt: InputFormat,
+        saved: &[QcTemplate],
+    ) -> Result<(), String> {
         let Some(program) = fmt.qc_program() else {
-            return;
+            self.format = fmt;
+            self.active_file = 0;
+            return Ok(());
         };
         if let Some(name) = self.preset_name.clone() {
             let list = templates_for(fmt, saved);
@@ -195,24 +199,42 @@ impl InputConfig {
                 .find(|t| t.0.name == name)
                 .or_else(|| list.first())
             {
+                self.format = fmt;
                 self.apply_template(&found.0);
-                return;
+                return Ok(());
             }
         }
+        let switched = qc_input::switch_method(self.method_program, program, &self.method)
+            .map_err(|e| e.to_string())?;
+        self.format = fmt;
+        self.active_file = 0;
         if program == QcProgram::Gamess
             && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
         {
             self.basis = substitute.into();
         }
-        if let Ok(switched) = qc_input::switch_method(self.method_program, program, &self.method) {
-            self.method = switched;
-        }
+        self.method = switched;
         self.method_program = program;
+        Ok(())
+    }
+
+    pub(super) fn moves_atoms_qc_job(job: QcJob) -> bool {
+        matches!(
+            job,
+            QcJob::Optimize
+                | QcJob::OptFreq
+                | QcJob::TransitionState
+                | QcJob::Qst2
+                | QcJob::Qst3
+                | QcJob::Irc
+                | QcJob::NebTs
+                | QcJob::TwoLevel
+        )
     }
 
     pub(super) fn includes_frozen_atoms(&self) -> bool {
         match self.format {
-            InputFormat::Orca => matches!(self.qc_job, QcJob::Optimize | QcJob::OptFreq),
+            InputFormat::Orca => Self::moves_atoms_qc_job(self.qc_job),
             InputFormat::Gaussian | InputFormat::Vasp | InputFormat::QuantumEspresso => true,
             _ => false,
         }
@@ -422,7 +444,7 @@ fn generate_qc_input(
         .filter_map(|(i, a)| a.frozen.then_some(i))
         .collect();
     let constrained = !frozen_indices.is_empty() || !structure.constraints.is_empty();
-    let optimize = matches!(input.qc_job, QcJob::Optimize | QcJob::OptFreq);
+    let optimize = InputConfig::moves_atoms_qc_job(input.qc_job);
     if program == QcProgram::Gamess && optimize && constrained {
         return Err(
             "Studio cannot export frozen atoms, internal freezes or scans for GAMESS optimization. Choose Gaussian or ORCA to keep them.".into(),
@@ -1253,7 +1275,7 @@ mod tests {
         let mut s = Structure::preset(Preset::Ethanol);
         let export = |s: &Structure, qc_job| {
             let mut cfg = InputConfig::default();
-            cfg.set_format(InputFormat::Gamess, &[]);
+            cfg.set_format(InputFormat::Gamess, &[]).unwrap();
             cfg.qc_job = qc_job;
             generate_files(s, &cfg, &ComputeConfig::default())
         };
@@ -1598,7 +1620,7 @@ mod tests {
         let compute = ComputeConfig::default();
         let export = |format| {
             let mut input = InputConfig::default();
-            input.set_format(format, &[]);
+            input.set_format(format, &[]).unwrap();
             input.qc_job = QcJob::SinglePoint;
             generate_files(&structure, &input, &compute)
                 .unwrap()
@@ -1639,7 +1661,7 @@ mod tests {
         assert_eq!(cfg.method, "B3LYP-D3BJ");
         assert_eq!(cfg.basis, "def2-SVP");
 
-        cfg.set_format(InputFormat::Orca, &[]);
+        cfg.set_format(InputFormat::Orca, &[]).unwrap();
         assert_eq!(cfg.preset_name.as_deref(), Some("Optimize + check minimum"));
         assert_eq!(cfg.method, "r2SCAN-3c");
         let orca_opt = generate_files(&s, &cfg, &compute).expect("orca preset");
@@ -1655,7 +1677,7 @@ mod tests {
         assert!(orca_sp[0].text.contains("wB97M-V"));
         assert!(orca_sp[0].text.contains("RIJCOSX"));
 
-        cfg.set_format(InputFormat::Gamess, &[]);
+        cfg.set_format(InputFormat::Gamess, &[]).unwrap();
         assert_eq!(cfg.basis, "cc-pVTZ");
         let gamess = generate_files(&s, &cfg, &compute).expect("gamess preset");
         assert!(gamess[0].text.contains("$CONTRL"));
@@ -1667,5 +1689,22 @@ mod tests {
         assert!(orca_list.iter().any(|t| t.0.name == "My Custom ORCA"));
         let gauss_list = templates_for(InputFormat::Gaussian, &[custom]);
         assert!(!gauss_list.iter().any(|t| t.0.name == "My Custom ORCA"));
+
+        // Switching ORCA B3LYP -> Gaussian must fail without mutating format.
+        let mut b3lyp_cfg = InputConfig::default();
+        b3lyp_cfg.set_format(InputFormat::Orca, &[]).unwrap();
+        b3lyp_cfg.preset_name = None;
+        b3lyp_cfg.method = "B3LYP".into();
+        let err = b3lyp_cfg.set_format(InputFormat::Gaussian, &[]);
+        assert!(err.is_err());
+        assert_eq!(b3lyp_cfg.format, InputFormat::Orca);
+
+        // GAMESS TransitionState must also reject frozen atoms.
+        let mut frozen = Structure::preset(Preset::Ethanol);
+        frozen.atoms[0].frozen = true;
+        let mut gamess_ts = InputConfig::default();
+        gamess_ts.set_format(InputFormat::Gamess, &[]).unwrap();
+        gamess_ts.qc_job = QcJob::TransitionState;
+        assert!(generate_files(&frozen, &gamess_ts, &compute).is_err());
     }
 }

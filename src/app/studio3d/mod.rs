@@ -1298,10 +1298,12 @@ impl App {
             }
             Action::CopyActiveInput => self.copy_studio3d_input(),
             Action::SetInputFormat(fmt) => {
-                if let Some(studio) = &mut self.tab.studio3d {
-                    studio
+                if let Some(studio) = &mut self.tab.studio3d
+                    && let Err(err) = studio
                         .input
-                        .set_format(fmt, &self.appearance.input_templates);
+                        .set_format(fmt, &self.appearance.input_templates)
+                {
+                    studio.status = err;
                 }
                 Task::none()
             }
@@ -2862,7 +2864,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::CancelCompute
         | Action::ComputeFinished(..) => {}
         Action::SetInputFormat(fmt) => {
-            studio.input.set_format(fmt, &[]);
+            if let Err(err) = studio.input.set_format(fmt, &[]) {
+                studio.status = err;
+            }
         }
         Action::ApplyQcTemplate(tpl) => {
             let name = tpl.name.clone();

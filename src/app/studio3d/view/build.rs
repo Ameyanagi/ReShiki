@@ -260,6 +260,11 @@ pub(super) fn build_page<'a>(
                     ),
                 );
             }
+            if let Some(site_card) =
+                templates::attach_site_picker(studio.active_fragment, studio.fragment_attach_site)
+            {
+                build_card = build_card.push(site_card);
+            }
             build_card = build_card.push(
                 text(format!(
                     "{} Alt-click to place freely. Alt + scroll adjusts depth.",

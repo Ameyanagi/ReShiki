@@ -193,8 +193,8 @@ fn canonical_diagram(geom: ElementGeometry) -> GeometryDiagram {
             ligands: vec![
                 [0., 1., 0.],
                 [0., -1., 0.],
-                norm([0.86, 0., 0.50]),
-                norm([0.86, 0., -0.50]),
+                norm([0.50, 0., 0.866_025_4]),
+                norm([0.50, 0., -0.866_025_4]),
             ],
             planes: vec![],
         },

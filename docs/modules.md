@@ -243,7 +243,8 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/transfer/layout.rs`: Position new branches without moving any retained drawing atom.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
 - `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.
-- `src/app/studio3d/view/build/templates.rs`: Attached fragment previews.
+- `src/app/studio3d/view/build/geometries.rs`: Visual 3D coordination-geometry tiles for Element & organometallic building.
+- `src/app/studio3d/view/build/templates.rs`: ReShiki-cleaned 2D chemical drawings and interactive attachment-position picker for Studio fragments.
 - `src/app/studio3d/view/cache.rs`: World-space analysis shared by the viewport, its badges and the inspector.
 - `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.

@@ -5172,7 +5172,9 @@ fn paint_model(
                     }
                     if rail.dashed {
                         let (dx, dy) = (e.x - a.x, e.y - a.y);
-                        if dx.hypot(dy) < line * 0.5 && style != Style::Stick {
+                        if dx.hypot(dy) < line * 0.5
+                            && (style != Style::Stick || rail.multi || joint.is_none())
+                        {
                             continue;
                         }
                         let width = (half * 1.75).max(line * 1.2);
@@ -5191,7 +5193,8 @@ fn paint_model(
                     let (dx, dy) = (e.x - a.x, e.y - a.y);
                     let len = dx.hypot(dy);
                     // Joints already omit their halves seen nearly end-on.
-                    if len < line * 0.5 && style != Style::Stick {
+                    if len < line * 0.5 && (style != Style::Stick || rail.multi || joint.is_none())
+                    {
                         continue;
                     }
                     // The lit side faces up and left like the balls' highlight,

@@ -225,7 +225,7 @@ pub(super) fn input_page<'a>(
             ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::MolecularDynamics
         )
     } else {
-        matches!(inp.qc_job, QcJob::Optimize | QcJob::OptFreq)
+        super::super::input::InputConfig::moves_atoms_qc_job(inp.qc_job)
     };
     if frozen_n > 0 && moves_atoms && inp.includes_frozen_atoms() {
         cfg_col = cfg_col.push(
