@@ -619,6 +619,8 @@ fn write_impl(
 mod looks_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod textbox_background_tests;
 
 impl<'a> Writer<'a> {
     fn spend(&mut self, n: usize) -> Result<()> {

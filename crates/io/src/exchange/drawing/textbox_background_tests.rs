@@ -1,0 +1,525 @@
+//! Annotation textbox backgrounds travel as a rectangle directly beneath
+//! their text, one stacking layer below it.
+use super::*;
+use crate::{
+    document::{Annotation, TextboxBackground},
+    engine::TextMetrics,
+    graphics::{Effects, Graphic, GraphicKind, GraphicStyle, LinePattern},
+    palette::Color,
+    typography::TextFormat,
+};
+
+const FILL: Color = Color::Custom([220, 230, 240]);
+const STROKE: Color = Color::Custom([128, 0, 128]);
+
+fn caption(id: u64, angle: f32, background: Option<TextboxBackground>) -> Annotation {
+    Annotation {
+        id,
+        position: Point::new(10., 20.),
+        text: "nuevo label".into(),
+        format: TextFormat::default(),
+        angle,
+        background,
+    }
+}
+
+fn background(style: GraphicStyle, padding_pt: f32) -> TextboxBackground {
+    TextboxBackground { style, padding_pt }
+}
+
+/// The application's measured layout: the same typography layout the scene
+/// grows the box from, in points like the engine's metrics.
+fn metrics(document: &Document) -> HashMap<u64, TextMetrics> {
+    let points_per_world = crate::style::DEFAULT.points_per_world();
+    document
+        .annotations
+        .iter()
+        .map(|a| {
+            let layout = crate::typography::layout(&a.text, &a.format);
+            (
+                a.id,
+                TextMetrics {
+                    width: layout.width * points_per_world,
+                    height: layout.height * points_per_world,
+                    baseline: crate::style::text_ascent(&a.format.style) * points_per_world,
+                },
+            )
+        })
+        .collect()
+}
+
+fn exported(annotation: Annotation) -> String {
+    let mut document = Document::default();
+    document.annotations.push(annotation);
+    let metrics = metrics(&document);
+    write(
+        &document,
+        Options {
+            text_layout: Some(&metrics),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn tree(xml: &str) -> roxmltree::Document<'_> {
+    roxmltree::Document::parse(xml).unwrap()
+}
+
+/// Each node's attribute, parsed as the floats it stores.
+fn floats(xml: &str, tag: &str, key: &str) -> Vec<Vec<f64>> {
+    tree(xml)
+        .descendants()
+        .filter(|n| n.has_tag_name(tag))
+        .filter_map(|n| n.attribute(key))
+        .map(|value| {
+            value
+                .split_whitespace()
+                .map(|part| part.parse().unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+/// The colortable id of a stored color: ids follow the table's order from 2.
+fn color_id(xml: &str, rgb: [u8; 3]) -> String {
+    for (index, node) in tree(xml)
+        .descendants()
+        .filter(|n| n.has_tag_name("color"))
+        .enumerate()
+    {
+        let channels = ["r", "g", "b"].map(|key| {
+            node.attribute(key)
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                .mul_add(255., 0.5) as u8
+        });
+        if channels == rgb {
+            return (index + 2).to_string();
+        }
+    }
+    panic!("no color {rgb:?} in the colortable");
+}
+
+/// The unique anchor points of a closed curve, in order: each anchor stores
+/// one incoming/anchor/outgoing triple.
+fn curve_corners(xml: &str) -> Vec<(f64, f64)> {
+    let points = floats(xml, "curve", "CurvePoints").remove(0);
+    let anchors: Vec<(f64, f64)> = points
+        .chunks(2)
+        .step_by(3)
+        .map(|pair| (pair[0], pair[1]))
+        .collect();
+    let mut corners = vec![];
+    for anchor in anchors {
+        if !corners.contains(&anchor) {
+            corners.push(anchor);
+        }
+    }
+    corners
+}
+
+/// The export's translation from world units to the page, derived from the
+/// text node's own bounding box against the model's box around the text.
+fn shift(xml: &str, a: &Annotation) -> (f64, f64) {
+    let scale = 14.4 / 42.;
+    let text = floats(xml, "t", "BoundingBox").remove(0);
+    let (lo, _) = a.bounds();
+    (
+        text[0] - f64::from(lo.x) * scale,
+        text[1] - f64::from(lo.y) * scale,
+    )
+}
+
+#[test]
+fn a_solid_fill_background_exports_a_box_strictly_below_its_text() {
+    let a = caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    let xml = exported(a);
+    // One closed fill curve, filled with the background's color.
+    let curves = floats(&xml, "curve", "CurvePoints");
+    assert_eq!(curves.len(), 1, "{xml}");
+    let table = tree(&xml);
+    let fill_curve = table
+        .descendants()
+        .filter(|n| n.has_tag_name("curve"))
+        .find(|n| n.attribute("FillType") == Some("Solid"))
+        .expect("a filled curve");
+    assert_eq!(
+        fill_curve.attribute("color"),
+        Some(color_id(&xml, [220, 230, 240]).as_str()),
+        "{xml}"
+    );
+    // The box is the text's minimal bounding box grown by the padding on
+    // every side: five stored points per side survive the world conversion.
+    let text = floats(&xml, "t", "BoundingBox").remove(0);
+    let box_points = floats(&xml, "curve", "CurvePoints").remove(0);
+    let mut mins = [f64::MAX; 2];
+    let mut maxs = [f64::MIN; 2];
+    for pair in box_points.chunks(2) {
+        for axis in 0..2 {
+            mins[axis] = mins[axis].min(pair[axis]);
+            maxs[axis] = maxs[axis].max(pair[axis]);
+        }
+    }
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+    near(mins[0], text[0] - 5.);
+    near(mins[1], text[1] - 5.);
+    near(maxs[0], text[2] + 5.);
+    near(maxs[1], text[3] + 5.);
+    // Strictly beneath the text.
+    let text_z: usize = tree(&xml)
+        .descendants()
+        .filter(|n| n.has_tag_name("t"))
+        .map(|n| n.attribute("Z").unwrap().parse().unwrap())
+        .next()
+        .unwrap();
+    let box_z: usize = fill_curve.attribute("Z").unwrap().parse().unwrap();
+    assert!(box_z < text_z, "{box_z} against {text_z}");
+}
+
+#[test]
+fn a_stroked_background_exports_its_width_pattern_and_colors() {
+    let a = caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                stroke: STROKE,
+                fill: Some(FILL),
+                width_pt: 1.0,
+                pattern: LinePattern::Dashed,
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    let xml = exported(a);
+    // A fill curve and an outline curve share one group beneath the text.
+    let table = tree(&xml);
+    let group = table
+        .descendants()
+        .find(|n| n.has_tag_name("group"))
+        .expect("a group of fill and outline");
+    let curves: Vec<_> = group
+        .descendants()
+        .filter(|n| n.has_tag_name("curve"))
+        .collect();
+    assert_eq!(curves.len(), 2, "{xml}");
+    let fill = curves
+        .iter()
+        .find(|n| n.attribute("FillType") == Some("Solid"))
+        .unwrap();
+    assert_eq!(
+        fill.attribute("color"),
+        Some(color_id(&xml, [220, 230, 240]).as_str())
+    );
+    let outline = curves
+        .iter()
+        .find(|n| n.attribute("FillType") == Some("None"))
+        .unwrap();
+    assert_eq!(
+        outline.attribute("color"),
+        Some(color_id(&xml, [128, 0, 128]).as_str())
+    );
+    assert_eq!(outline.attribute("LineWidth"), Some("1.0"));
+    assert_eq!(outline.attribute("LineType"), Some("Dashed"));
+    let text_z: usize = tree(&xml)
+        .descendants()
+        .filter(|n| n.has_tag_name("t"))
+        .map(|n| n.attribute("Z").unwrap().parse().unwrap())
+        .next()
+        .unwrap();
+    let group_z: usize = group.attribute("Z").unwrap().parse().unwrap();
+    assert!(group_z < text_z);
+}
+
+#[test]
+fn a_shadowed_background_exports_its_shadow_and_a_rounded_corner() {
+    let a = caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                effects: Effects {
+                    shadow_pt: Some(4.),
+                    ..Default::default()
+                },
+                corner_pt: Some(3.),
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    let xml = exported(a);
+    // ChemDraw keeps the effects-bearing box as its own shape.
+    let table = tree(&xml);
+    let graphic = table
+        .descendants()
+        .filter(|n| n.has_tag_name("graphic"))
+        .find(|n| n.attribute("GraphicType") == Some("Rectangle"))
+        .expect("a native rectangle");
+    assert_eq!(
+        graphic.attribute("color"),
+        Some(color_id(&xml, [220, 230, 240]).as_str())
+    );
+    let types: Vec<_> = graphic
+        .attribute("RectangleType")
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert!(types.contains(&"Shadow"), "{types:?}");
+    assert!(types.contains(&"RoundEdge"), "{types:?}");
+    assert_eq!(graphic.attribute("ShadowSize"), Some("400"));
+    // Three stored points at the drawing's scale, in hundredths of a point.
+    assert_eq!(graphic.attribute("CornerRadius"), Some("300"));
+    let text_z: usize = tree(&xml)
+        .descendants()
+        .filter(|n| n.has_tag_name("t"))
+        .map(|n| n.attribute("Z").unwrap().parse().unwrap())
+        .next()
+        .unwrap();
+    let graphic_z: usize = graphic.attribute("Z").unwrap().parse().unwrap();
+    assert!(graphic_z < text_z);
+}
+
+#[test]
+fn a_rotated_annotation_exports_the_scene_turned_box_beneath_its_text() {
+    let a = caption(
+        7,
+        30.,
+        Some(background(
+            GraphicStyle {
+                fill: Some(FILL),
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    );
+    let xml = exported(a.clone());
+    // The turn keeps curves: a rotated rectangle is not ChemDraw's shape.
+    assert!(
+        !tree(&xml)
+            .descendants()
+            .any(|n| n.has_tag_name("graphic") && n.attribute("GraphicType").is_some()),
+        "{xml}"
+    );
+    let corners = curve_corners(&xml);
+    assert_eq!(corners.len(), 4, "{corners:?}");
+    // The same four corners the scene grows and turns, on this page.
+    let layout = crate::typography::layout(&a.text, &a.format);
+    let pad = crate::style::DEFAULT.world(5.);
+    let (w, h) = (layout.width + 2. * pad, layout.height + 2. * pad);
+    let pivot = a.position.offset(layout.width / 2., layout.height / 2.);
+    let origin = a.position.offset(-pad, -pad).turned(pivot, a.angle);
+    let axis_x = Point::new(w, 0.).turned(Point::default(), a.angle);
+    let axis_y = Point::new(0., h).turned(Point::default(), a.angle);
+    let grown = [
+        origin,
+        origin.offset(axis_x.x, axis_x.y),
+        origin.offset(axis_x.x + axis_y.x, axis_x.y + axis_y.y),
+        origin.offset(axis_y.x, axis_y.y),
+    ];
+    let (shift_x, shift_y) = shift(&xml, &a);
+    let scale = 14.4 / 42.;
+    let mut expected: Vec<(f64, f64)> = grown
+        .iter()
+        .map(|p| {
+            (
+                f64::from(p.x) * scale + shift_x,
+                f64::from(p.y) * scale + shift_y,
+            )
+        })
+        .collect();
+    expected.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut got = corners;
+    got.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    for (got, expected) in got.iter().zip(&expected) {
+        assert!(
+            (got.0 - expected.0).abs() < 1e-4 && (got.1 - expected.1).abs() < 1e-4,
+            "{got:?} against {expected:?}"
+        );
+    }
+    let text_z: usize = tree(&xml)
+        .descendants()
+        .filter(|n| n.has_tag_name("t"))
+        .map(|n| n.attribute("Z").unwrap().parse().unwrap())
+        .next()
+        .unwrap();
+    let box_z: usize = tree(&xml)
+        .descendants()
+        .filter(|n| n.has_tag_name("curve"))
+        .map(|n| n.attribute("Z").unwrap().parse().unwrap())
+        .next()
+        .unwrap();
+    assert!(box_z < text_z);
+}
+
+#[tokio::test]
+async fn a_round_trip_keeps_the_box_a_separate_object_beneath_the_text() {
+    let xml = exported(caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                stroke: STROKE,
+                fill: Some(FILL),
+                width_pt: 1.0,
+                ..Default::default()
+            },
+            5.,
+        )),
+    ));
+    // Import stays separate: the box returns as its own filled rectangle
+    // object — the same closed curves a drawn rectangle of this style
+    // import as — and the caption as its own annotation.
+    let imported = crate::formats::read(xml.into(), "cdxml").await.unwrap();
+    assert_eq!(imported.graphics.len(), 1);
+    assert_eq!(imported.annotations.len(), 1);
+    assert_eq!(imported.graphics[0].style.fill, Some(FILL));
+    assert!(
+        imported.graphics[0].layer < 0,
+        "{}",
+        imported.graphics[0].layer
+    );
+    // A re-export keeps the rectangle beneath the text.
+    let paths: HashMap<u64, Vec<PathCommand>> = imported
+        .graphics
+        .iter()
+        .map(|g| (g.id, g.commands()))
+        .collect();
+    let again = write(
+        &imported,
+        Options {
+            graphic_paths: Some(&paths),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let text_z: usize = tree(&again)
+        .descendants()
+        .filter(|n| n.has_tag_name("t"))
+        .map(|n| n.attribute("Z").unwrap().parse().unwrap())
+        .next()
+        .unwrap();
+    let box_z: usize = tree(&again)
+        .descendants()
+        .filter(|n| n.has_tag_name("curve") || n.has_tag_name("graphic"))
+        .map(|n| n.attribute("Z").unwrap().parse().unwrap())
+        .max()
+        .unwrap();
+    assert!(box_z < text_z, "{box_z} against {text_z}");
+}
+
+#[test]
+fn a_shadow_below_a_fill_keeps_its_layer_order() {
+    // Regression pin: a shadowed rectangle on layer -10 stays strictly
+    // below a filled rectangle on layer -7.
+    let style = |fill: Color, shadow_pt| GraphicStyle {
+        fill: Some(fill),
+        effects: Effects {
+            shadow_pt,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut shadowed = Graphic::dragged(
+        1,
+        GraphicKind::Rectangle,
+        Point::new(0., 0.),
+        Point::new(30., 20.),
+        style(Color::Custom([0, 0, 255]), Some(2.)),
+        Default::default(),
+        false,
+    );
+    shadowed.layer = -10;
+    let mut filled = Graphic::dragged(
+        2,
+        GraphicKind::Rectangle,
+        Point::new(0., 50.),
+        Point::new(30., 70.),
+        style(Color::Custom([255, 0, 0]), None),
+        Default::default(),
+        false,
+    );
+    filled.layer = -7;
+    let mut document = Document::default();
+    document.graphics.push(shadowed);
+    document.graphics.push(filled);
+    let paths: HashMap<u64, Vec<PathCommand>> = document
+        .graphics
+        .iter()
+        .map(|g| (g.id, g.commands()))
+        .collect();
+    let xml = write(
+        &document,
+        Options {
+            graphic_paths: Some(&paths),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let table = tree(&xml);
+    let red = color_id(&xml, [255, 0, 0]);
+    let shadow_z = table
+        .descendants()
+        .filter(|n| n.has_tag_name("graphic"))
+        .find_map(|n| {
+            n.attribute("ShadowSize")
+                .map(|_| n.attribute("Z").unwrap().parse::<usize>().unwrap())
+        })
+        .expect("the shadowed rectangle exports as a native shape");
+    let fill_z = table
+        .descendants()
+        .filter(|n| n.has_tag_name("curve"))
+        .find(|n| n.attribute("color") == Some(red.as_str()))
+        .and_then(|n| n.attribute("Z"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(shadow_z < fill_z, "{shadow_z} against {fill_z}");
+}
+
+#[test]
+fn a_borderless_background_writes_exactly_what_no_background_writes() {
+    let mut plain = Document::default();
+    plain.annotations.push(caption(7, 0., None));
+    let mut borderless = Document::default();
+    borderless.annotations.push(caption(
+        7,
+        0.,
+        Some(background(
+            GraphicStyle {
+                width_pt: 0.,
+                ..Default::default()
+            },
+            5.,
+        )),
+    ));
+    assert_eq!(
+        write(&plain, Options::default()).unwrap(),
+        write(&borderless, Options::default()).unwrap()
+    );
+    let xml = write(&plain, Options::default()).unwrap();
+    // No box primitives at all: only the caption's text.
+    assert!(
+        !tree(&xml)
+            .descendants()
+            .any(|n| n.has_tag_name("curve") || n.has_tag_name("graphic")),
+        "{xml}"
+    );
+}

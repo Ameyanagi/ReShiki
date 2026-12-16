@@ -594,7 +594,11 @@ impl Writer<'_> {
                 self.objects.push((g.id, n));
                 continue;
             }
-            let outline = self.options.graphic_paths.and_then(|p| p.get(&g.id)).cloned();
+            let outline = self
+                .options
+                .graphic_paths
+                .and_then(|p| p.get(&g.id))
+                .cloned();
             if let Some(n) = self.native_shape(g, z, outline)? {
                 self.objects.push((g.id, n));
                 continue;
@@ -1192,14 +1196,13 @@ impl Writer<'_> {
                 table: None,
                 text: None,
             };
-            let outline = vec![
-                PathCommand::Move(origin),
-                PathCommand::Line(origin.offset(axis_x.x, axis_x.y)),
-                PathCommand::Line(origin.offset(axis_x.x + axis_y.x, axis_x.y + axis_y.y)),
-                PathCommand::Line(origin.offset(axis_y.x, axis_y.y)),
-                PathCommand::Close,
-            ];
-            if self.native_shape(&shape, z, Some(outline))?.is_some() {
+            // The box's own closed outline: its stored commands, rounded
+            // like a drawn rounded rectangle's.
+            let outline = shape.commands();
+            if self
+                .native_shape(&shape, z, Some(outline.clone()))?
+                .is_some()
+            {
                 continue;
             }
             // A rotated, dotted-free or plain box travels as curves, like a
@@ -1208,54 +1211,48 @@ impl Writer<'_> {
             if paint.pattern == LinePattern::Dotted {
                 return Err(invalid("Dotted graphics require native or image export"));
             }
-            let (o, x, y) = (P::from(origin), P::from(axis_x), P::from(axis_y));
-            let corners = [
-                o,
-                o.add(x.x, x.y),
-                o.add(x.x + y.x, x.y + y.y),
-                o.add(y.x, y.y),
-            ];
-            // A closed CDX curve stores one incoming/anchor/outgoing triple
-            // per anchor.
-            let points: Vec<P> = corners.iter().flat_map(|c| [*c; 3]).collect();
+            let paths = curve_points(&outline)?;
             // As the scene draws it: a closed shape fades its fill. The
             // chemdraw style keeps opacity only on a filled, stroked box in
             // its own color, which one curve draws.
-            if let Some(alpha) = paint.effects.opacity {
-                let n = self.curve(
-                    self.page,
-                    &points,
-                    true,
-                    paint.stroke,
-                    false,
-                    real(paint.width_pt),
-                    false,
-                    z,
-                )?;
-                self.tree.set(n, "FadePercent", fade_percent(alpha))?;
-                continue;
-            }
-            let parent = if paint.fill.is_some() && paint.width_pt > 0. {
+            let fade = paint.effects.opacity;
+            let parent = if fade.is_none() && paint.fill.is_some() && paint.width_pt > 0. {
                 let id = self.id()?;
                 self.tree
                     .add(Some(self.page), "group", [("id", id), ("Z", z.to_string())])?
             } else {
                 self.page
             };
-            if let Some(fill) = paint.fill {
-                self.curve(parent, &points, true, fill, true, 0., false, z)?;
-            }
-            if paint.width_pt > 0. {
-                self.curve(
-                    parent,
-                    &points,
-                    true,
-                    paint.stroke,
-                    false,
-                    real(paint.width_pt),
-                    paint.pattern == LinePattern::Dashed,
-                    z,
-                )?;
+            for (points, closed) in &paths {
+                if let Some(alpha) = fade {
+                    let n = self.curve(
+                        parent,
+                        points,
+                        *closed,
+                        paint.stroke,
+                        false,
+                        real(paint.width_pt),
+                        false,
+                        z,
+                    )?;
+                    self.tree.set(n, "FadePercent", fade_percent(alpha))?;
+                    continue;
+                }
+                if let Some(fill) = paint.fill {
+                    self.curve(parent, points, *closed, fill, true, 0., false, z)?;
+                }
+                if paint.width_pt > 0. {
+                    self.curve(
+                        parent,
+                        points,
+                        *closed,
+                        paint.stroke,
+                        false,
+                        real(paint.width_pt),
+                        paint.pattern == LinePattern::Dashed,
+                        z,
+                    )?;
+                }
             }
         }
         Ok(())
