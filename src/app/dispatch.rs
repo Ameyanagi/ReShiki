@@ -337,6 +337,8 @@ impl App {
             Message::Prompt(_) => {}
             #[cfg(target_os = "macos")]
             Message::MacFiles(_) => {}
+            #[cfg(any(target_os = "macos", test))]
+            Message::MacMenu(_) => {}
             Message::Opened(file) => return Some(files::open_contents(file)),
             Message::Save => {
                 // The tab a close question named comes to the front first.

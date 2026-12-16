@@ -67,7 +67,7 @@ pub struct State {
     id: u64,
     epoch: u64,
     input: String,
-    editor: text_editor::Content,
+    pub(super) editor: text_editor::Content,
     format: TextFormat,
     mode: Mode,
     label_edited: bool,

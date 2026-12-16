@@ -114,13 +114,14 @@ fn idle_windows_stop_polling_and_pending_work_restarts_timers() -> Result<(), St
     app.tab.busy = false;
     let idle = subscriptions(&app);
     // Window close and keyboard/mouse events are always subscribed.
-    // macOS adds Finder events; macOS/Windows add the native accessibility
-    // action receiver and window/input events; Linux adds window-open
-    // events for clipboard initialization. Windows/Linux add desktop launch
-    // requests. Agent attach requests arrive on one app-lifetime receiver,
-    // which waits without polling. These streams do not poll.
+    // macOS adds Finder events and menu bar actions; macOS/Windows add the
+    // native accessibility action receiver and window/input events; Linux adds
+    // window-open events for clipboard initialization. Windows/Linux add
+    // desktop launch requests. Agent attach requests arrive on one
+    // app-lifetime receiver, which waits without polling. These streams do not
+    // poll.
     let event_streams = 3
-        + usize::from(cfg!(target_os = "macos"))
+        + 2 * usize::from(cfg!(target_os = "macos"))
         + 2 * usize::from(cfg!(any(target_os = "macos", windows)))
         + usize::from(cfg!(target_os = "linux"))
         + usize::from(cfg!(any(windows, target_os = "linux")));
