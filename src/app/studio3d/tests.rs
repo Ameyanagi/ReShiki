@@ -2709,6 +2709,15 @@ fn smart_select_includes_hydrogens_for_naphthyl_and_all_fragments() {
         vec![hydride],
         "Metal hydride M-H must remain selectable as a 1-atom hydride group"
     );
+    // An isolated two-atom metal hydride M-H must also select only H (not the metal).
+    let mut mh = Structure::empty();
+    let mh_ru = mh.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let mh_h = mh.add_atom("H", [0.0, 0.0, 1.6], Some(mh_ru));
+    assert_eq!(
+        mh.smart_select(&[mh_h], SmartSelectKind::Group).unwrap().0,
+        vec![mh_h],
+        "Isolated two-atom M-H hydride must select only H, not the metal"
+    );
     assert_eq!(
         metal
             .smart_select(&[co[0]], SmartSelectKind::Group)

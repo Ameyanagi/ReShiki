@@ -373,7 +373,13 @@ impl Structure {
         if comp.len() <= 1 {
             return Some((HashSet::from([anchor]), "Selected single atom"));
         }
-        if comp.len() == 2 {
+        if comp.len() == 2
+            && !comp.iter().any(|&u| {
+                self.atoms
+                    .get(u)
+                    .is_some_and(|a| is_metal_element(&a.element))
+            })
+        {
             return Some((comp, "Selected group"));
         }
         let bridges = tarjan_bridges(adj, &comp);
