@@ -20,18 +20,36 @@ The canvas, selection bounds, SVG, PDF and PNG share the rich-text layout. Chemi
 
 ## Compound labels
 
-To refer to the same compound in several figures, give it a label separate from its name. Right-click the molecule and choose **Compound labels…**, or find **Compound labels** in the command palette.
+To refer to the same compound in several figures, give it a label separate from its name. Right-click a molecule or its linked caption and choose **Compound labels…**, or find **Compound labels** in the command palette.
 
 1. Choose **All molecules** to start a sheet, **Selection** to work on selected molecules or **Existing labels** to leave unlabeled molecules alone.
 2. For a new series, set **Start at** to the first number. Apply labels in reading order. Repeated structures share a label. If phenol, aniline and phenol appear in that order and numbering starts at 3, the captions read **3**, **4**, **3**.
-3. Select one molecule to give it a label such as **3a**. Check **Parentheses** and enter **82%** in **Yield** to display **(3a), 82%**. Other automatic copies of that molecule share **3a** and keep their own punctuation and yield. Drag the caption to move it.
+3. Select one molecule and enter **3a** as the compound number. In **Custom caption**, place `{number}` wherever the shared value belongs. Use one of the three presets or select part of your own text and choose **Insert number**. Check **Preview**, then choose **Apply labels**. The shortcut is **⌘Return** on macOS and **Ctrl+Enter** on Windows and Linux. Drag the caption to place it.
 4. For another figure, keep the numbered drawing open. In the new drawing choose the source tab under **Use labels from**, then set the starting number for new compounds. **Last series** continues the most recent series in this session. The source stays unchanged.
 
 ![The first and third structures share the label 3a. Only the first carries a yield.](images/compound-labels/parent-wide.png)
 
+### One number, different captions
+
+Each occurrence can have its own wording. In this scheme, all four drawings of phenol refer to the same compound.
+
+| Custom caption                 | With 3a                | After changing the shared number to 7b |
+| ------------------------------ | ---------------------- | -------------------------------------- |
+| `{number} (81%)`               | 3a (81%)               | 7b (81%)                               |
+| `{number}`                     | 3a                     | 7b                                     |
+| `({number})`                   | (3a)                   | (7b)                                   |
+| `{number} (R=Me)`              | 3a (R=Me)              | 7b (R=Me)                              |
+| `Product {number} (81%, R=Me)` | Product 3a (81%, R=Me) | Product 7b (81%, R=Me)                 |
+
+![Four occurrences of phenol share 3a with different surrounding text.](images/compound-labels/examples-wide.png)
+
+Right-click any shared caption, choose **Compound labels…**, and change the compound number to **7b**. All four references in this drawing update. Yields, R groups and literal text stay with their own occurrence. To carry the new number into another drawing, apply the updated series there.
+
+![The four phenol references now show 7b.](images/compound-labels/renumbered-wide.png)
+
 Matching uses a whole connected molecule and takes account of charge, isotope, bond order, donor direction and assigned stereochemistry. Names, reaction mapping and page positions do not identify a compound. Reference molecules take part. Illustrations are skipped. If two coordination isomers differ only in their arrangement on the page, or a structure cannot be matched, use **This occurrence only** and give it a manual label. That caption reserves its number without providing a rule for other drawings.
 
-Reapply the series after structural edits to check the new identities. Each application is one undoable edit. A conflict leaves the drawing unchanged. Saved ReShiki drawings keep the label, parentheses and yield together. Typing over a caption fixes its visible text. For a numeric label such as **(3a), 82%**, the number still transfers separately. If a caption includes other text, open **Compound labels** to separate it before sharing. The original **Number compound** and **Renumber** actions still number individual occurrences.
+Reapply the series after structural edits to check the new identities. Each application is one undoable edit. A conflict leaves the drawing unchanged. Saved ReShiki drawings keep the number and the text on each side of it. Use the dialog for shared edits. Typing over a caption directly fixes its visible text. For a numeric label such as **(3a), 82%**, the number still transfers separately. If a caption includes other text, open **Compound labels** to separate it before sharing. The original **Number compound** and **Renumber** actions still number individual occurrences.
 
 ### Number compounds in files
 
@@ -39,7 +57,7 @@ On desktop, open the drawing with your reference labels. Choose **Number compoun
 
 1. Under **Use labels from**, choose the reference drawing or **Last series**. To start fresh, choose **New series** and enter a starting number.
 2. Drop drawings, Office files or folders into the dialog. **Add files…** and **Add folders…** open the system picker. The list includes subfolders and processes files in path order. Save edits to your input drawings first. Only the reference comes from an open tab.
-3. By default, only molecules with existing labels participate. Turn on **Also label molecules without a number** to include new structures. Manual labels stay fixed. A label reserved in a later file is already taken when numbering the first one.
+3. By default, only molecules with existing labels participate. Turn on **Also label molecules without a number** to include new structures. Custom captions keep the text around the number. For example, **Product 1 (81%)** and **1 (R=Me)** become **Product 3a (81%)** and **3a (R=Me)** when the reference drawing assigns **3a**. Manual labels stay fixed. A label reserved in a later file is already taken when numbering the first one.
 4. Choose **Preview changes**. Review the changes and skipped files. A conflict blocks saving. Choose **Back to files** to remove a conflicting input, or correct its labels in the editor and preview again.
 5. Choose **Choose folder…**, then **Save copies**. **Open folder** shows the new numbered copies. The originals and your open tabs stay unchanged. Only changed files are copied. After a successful save, **Last series** includes the new assignments.
 
@@ -55,7 +73,7 @@ Use **Number compounds in files… → Add Office files…** on Mac, Windows or 
 
 ReShiki reads the saved file directly. It looks for editable ReShiki objects, such as those made by copying from Windows ReShiki and pasting into Word. You can number those on a Mac without installing Word or activating an object. It also recognizes a PNG or SVG that still carries its original ReShiki drawing. [Keep the drawing editable when exporting](figure-export.md#keep-the-drawing-editable-inside-a-picture) and check the saved Office file with **Preview changes**. Even **Picture from File** in Word for Mac can remove drawing data from PNG and SVG files. The preview lists pictures left unchanged when it cannot verify the drawing. Keep the original ReShiki file. Text in paragraphs, slide titles and cells stays unchanged.
 
-Choose **Preview changes**. ReShiki visits the Word body before headers, footers, footnotes and endnotes. It follows slide and worksheet order. Within a part, the file's object order determines which drawing comes first. A reused object or picture counts once. If several slides share the same editable picture, all of its placements get the same edit. A number described as **linked** has kept its visible text and joined the shared series.
+Choose **Preview changes**. ReShiki visits the Word body before headers, footers, footnotes and endnotes. It follows slide and worksheet order. Within a part, the file's object order determines which drawing comes first. A reused object or picture counts once. If several slides share the same editable picture, all of its placements get the same edit. A number described as **linked** has kept its visible text and joined the shared series. If ethanol is **3a** in the reference drawing, an ethanol caption such as **Product 2 (81%)** becomes **Product 3a (81%)**. The yield stays local to that figure.
 
 ![Word document with two editable drawings](images/compound-office-numbering/preview-wide.png)
 

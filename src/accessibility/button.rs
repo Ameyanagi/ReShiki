@@ -12,6 +12,7 @@ use iced::{
     Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector,
     keyboard, touch, window,
 };
+use std::{cell::Cell, rc::Rc};
 
 /// An ordinary Iced button with semantics and actual keyboard focus.
 /// The same `on_press` value drives mouse, keyboard and native activation.
@@ -25,6 +26,7 @@ pub struct Button<'a, Message> {
     expanded: Option<bool>,
     value: Option<String>,
     tab_stop: bool,
+    focus_transfer: Option<Rc<Cell<bool>>>,
 }
 
 pub fn button<'a, Message: Clone + 'static>(
@@ -42,6 +44,7 @@ pub fn button<'a, Message: Clone + 'static>(
         expanded: None,
         value: None,
         tab_stop: true,
+        focus_transfer: None,
     }
 }
 
@@ -77,6 +80,19 @@ impl<'a, Message: Clone + 'static> Button<'a, Message> {
         self.inner = self.inner.on_press_maybe(message.clone());
         self.action = message;
         self
+    }
+
+    /// This button is replaced by a focused editor after activation. Iced
+    /// can still dispatch keys to the old view before applying the messages.
+    /// Arm only on an actual activation, and keep the flag off the retained
+    /// tree so a rebuilt view always starts with normal shortcuts.
+    pub fn opens_editor(mut self) -> Element<'a, Message> {
+        let pending = Rc::new(Cell::new(false));
+        self.focus_transfer = Some(pending.clone());
+        Element::new(self).map(move |message| {
+            pending.set(true);
+            message
+        })
     }
 
     /// Override the accessible state while keeping the press action, so an
@@ -237,6 +253,16 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Button<'_, M
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
+        if state.focused
+            && self
+                .focus_transfer
+                .as_ref()
+                .is_some_and(|pending| pending.get())
+            && matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
+        {
+            shell.capture_event();
+            return;
+        }
         let was_focused = state.focused;
         if self.action.is_none() {
             state.unfocus();

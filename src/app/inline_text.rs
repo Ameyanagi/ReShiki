@@ -1063,6 +1063,7 @@ pub(super) fn commits_draft(message: &Message) -> bool {
             | Message::RemoveMark(..)
             | Message::RotateMark(..)
             | Message::ApplyBondPreset(_)
+            | Message::SetBondDative(_)
             | Message::BondPosition(_)
             | Message::ReverseBonds
             | Message::Purpose(_)

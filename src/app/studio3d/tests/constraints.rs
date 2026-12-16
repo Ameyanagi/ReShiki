@@ -245,7 +245,7 @@ fn worker_rejects_frozen_optimization_before_launch_but_allows_single_points() {
     let mut structure = constrained_ethanol();
     let mut config = ComputeConfig {
         mlip_model: MlipModel::CustomStdio,
-        worker_cmd: format!("\"{}/Cargo.toml\"", env!("CARGO_MANIFEST_DIR")),
+        worker_cmd: format!("\"{}\" --help", std::env::current_exe().unwrap().display()),
         ..ComputeConfig::default()
     };
     let reason = config

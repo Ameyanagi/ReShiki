@@ -1,12 +1,12 @@
 //! Compound labels are ordinary bold annotations attached to atom instances.
 //! A structured reference keeps the compound label separate from this
-//! occurrence's punctuation and yield. Ordinary text edits pin the visible text.
+//! occurrence's surrounding text. Ordinary text edits pin the visible text.
 use crate::{
     document::{Annotation, Document, Point},
     typography::{Script, TextAlign, TextFormat},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 mod identity;
 mod series;
@@ -29,59 +29,108 @@ pub struct CompoundNumber {
 /// One occurrence of a shared compound label. The structure is read from
 /// the linked atoms when applying labels, never cached in the annotation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SavedReference")]
 pub struct CompoundReference {
     pub label: String,
-    pub parentheses: bool,
-    pub yield_text: String,
+    /// Literal text on either side of the single live number. Neither
+    /// participates in chemical matching or reserves another number.
+    pub before: String,
+    pub after: String,
     pub automatic: bool,
     /// This occurrence can reserve its number without identifying a compound.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub local: bool,
 }
 
+// The first label files could only wrap the number and append a yield.
+#[derive(Deserialize)]
+struct SavedReference {
+    label: String,
+    #[serde(default)]
+    before: String,
+    #[serde(default)]
+    after: String,
+    #[serde(default)]
+    parentheses: bool,
+    #[serde(default)]
+    yield_text: String,
+    automatic: bool,
+    #[serde(default)]
+    local: bool,
+}
+
+impl From<SavedReference> for CompoundReference {
+    fn from(saved: SavedReference) -> Self {
+        let SavedReference {
+            label,
+            mut before,
+            mut after,
+            parentheses,
+            yield_text,
+            automatic,
+            local,
+        } = saved;
+        if parentheses {
+            before.push('(');
+            after.insert(0, ')');
+        }
+        if !yield_text.is_empty() {
+            after.push_str(", ");
+            after.push_str(&yield_text);
+        }
+        Self {
+            label,
+            before,
+            after,
+            automatic,
+            local,
+        }
+    }
+}
+
+fn percent(text: &str) -> bool {
+    text.strip_suffix('%')
+        .and_then(|n| n.parse::<f64>().ok())
+        .is_some_and(f64::is_finite)
+}
+
 impl CompoundReference {
-    /// Recognize only the numeric captions we render, e.g. "(3a), 82%".
-    /// Never guess where the compound name ends in arbitrary prose.
+    /// Recognize explicit numeric caption forms, never a number buried in prose.
     fn formatted(text: &str) -> Option<Self> {
-        let (wrapped, yield_text) = match text.split_once(", ") {
-            Some((n, y)) => {
-                let percent = y.strip_suffix('%')?.parse::<f64>().ok()?;
-                if !percent.is_finite() {
-                    return None;
-                }
-                (n, y)
+        let label = if let Some(inner) = text.strip_prefix('(') {
+            let (label, rest) = inner.split_once(')')?;
+            if !rest.is_empty() && !rest.strip_prefix(", ").is_some_and(percent) {
+                return None;
             }
-            None => (text, ""),
+            label
+        } else if let Some((label, note)) = text.split_once(" (") {
+            if !note.ends_with(')') {
+                return None;
+            }
+            label
+        } else {
+            let (label, note) = text.split_once(", ")?;
+            if !percent(note) {
+                return None;
+            }
+            label
         };
-        let inner = wrapped.strip_prefix('(').and_then(|n| n.strip_suffix(')'));
-        let label = inner.unwrap_or(wrapped);
-        if (inner.is_none() && yield_text.is_empty())
-            || family(label).is_none()
-            || !label.chars().all(|c| c.is_ascii_alphanumeric())
-        {
+        if family(label).is_none() || !label.chars().all(|c| c.is_ascii_alphanumeric()) {
             return None;
         }
+        let (before, after) = text.split_once(label)?;
         Some(Self {
             label: label.to_owned(),
-            parentheses: inner.is_some(),
-            yield_text: yield_text.to_owned(),
+            before: before.to_owned(),
+            after: after.to_owned(),
             automatic: false,
             local: false,
         })
     }
 
-    /// The exact text displayed on the page, including any yield suffix.
+    /// Only the middle value changes when a series is reapplied.
     pub fn text(&self) -> String {
-        let mut text = if self.parentheses {
-            format!("({})", self.label)
-        } else {
-            self.label.clone()
-        };
-        if !self.yield_text.is_empty() {
-            text.push_str(", ");
-            text.push_str(&self.yield_text);
-        }
-        text
+        format!("{}{}{}", self.before, self.label, self.after)
     }
 
     fn checked_text(&self) -> Result<String, String> {
@@ -92,10 +141,11 @@ impl CompoundReference {
             || self
                 .label
                 .chars()
-                .chain(self.yield_text.chars())
+                .chain(self.before.chars())
+                .chain(self.after.chars())
                 .any(char::is_control)
         {
-            return Err("Enter a compound label and keep the label and yield on one line.".into());
+            return Err("Enter a compound label and keep the caption on one line.".into());
         }
         let text = self.text();
         Annotation::validate_text(&text)?;
@@ -107,7 +157,7 @@ impl CompoundNumber {
     pub(crate) fn reference_bytes(&self) -> usize {
         self.reference
             .as_ref()
-            .map_or(0, |r| r.label.len() + r.yield_text.len())
+            .map_or(0, |r| r.label.len() + r.before.len() + r.after.len())
     }
 
     pub fn label_text(&self) -> &str {
@@ -125,7 +175,7 @@ impl CompoundNumber {
         }
         if displayed.contains('%') || displayed.starts_with('(') {
             return Err(format!(
-                "Open Compound labels for “{displayed}” and separate the label, parentheses and yield before sharing it."
+                "Open Compound labels for “{displayed}” and separate the label from its surrounding text before sharing it."
             ));
         }
         Ok(displayed.into())
@@ -159,11 +209,24 @@ pub fn label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a CompoundNumber>
     doc.compound_numbers.iter().find(|n| n.matches(atoms))
 }
 
-/// Below the molecule and its linked chemical name/property caption. Manual
-/// offsets remain offsets from this anchor, including when another caption grows.
-fn anchor(doc: &Document, atoms: &[u64]) -> Option<Point> {
-    let (lo, hi) = crate::scene::selection_bounds(doc, atoms)?;
-    let mut bottom = hi.y;
+#[derive(Clone, Copy)]
+struct Placement {
+    lo: Point,
+    hi: Point,
+    at: Point,
+}
+
+// Measure disjoint molecules and their linked captions in one pass. Reading
+// order uses the molecule bounds. Placement also clears its names/properties.
+fn placements<'a>(
+    doc: &Document,
+    groups: impl Iterator<Item = &'a [u64]>,
+) -> Vec<Option<Placement>> {
+    let mut selections: Vec<_> = groups.map(<[u64]>::to_vec).collect();
+    let count = selections.len();
+    if count == 0 {
+        return Vec::new();
+    }
     let captions = doc
         .molecule_names
         .iter()
@@ -173,16 +236,78 @@ fn anchor(doc: &Document, atoms: &[u64]) -> Option<Point> {
                 .iter()
                 .filter_map(|n| Some((n.annotation?, &n.atoms))),
         );
-    for (id, members) in captions {
-        if members.iter().any(|id| atoms.contains(id))
-            && let Some((a, b)) = crate::scene::selection_bounds(doc, &[id])
-            && a.x <= hi.x
-            && b.x >= lo.x
-        {
-            bottom = bottom.max(b.y);
+    let mut linked = Vec::new();
+    let mut shared_frame = false;
+    if !doc.molecule_names.is_empty() || !doc.property_captions.is_empty() || !doc.models.is_empty()
+    {
+        let owner: HashMap<_, _> = selections
+            .iter()
+            .enumerate()
+            .flat_map(|(i, ids)| ids.iter().map(move |&id| (id, i)))
+            .collect();
+        shared_frame = count > 1
+            && doc.models.iter().any(|model| {
+                if model.display == crate::models3d::Display::TwoD {
+                    return false;
+                }
+                let mut groups = model
+                    .linked_ids(doc)
+                    .into_iter()
+                    .filter_map(|id| owner.get(&id));
+                groups
+                    .next()
+                    .is_some_and(|first| groups.any(|group| group != first))
+            });
+        for (id, members) in captions {
+            let targets: HashSet<_> = members
+                .iter()
+                .filter_map(|id| owner.get(id).copied())
+                .collect();
+            if !targets.is_empty() {
+                selections.push(vec![id]);
+                linked.push(targets);
+            }
         }
     }
-    Some(Point::new((lo.x + hi.x) / 2., bottom))
+    let bounds = if !shared_frame {
+        crate::scene::selections_bounds(doc, &selections)
+    } else {
+        // A single model frame can belong to more than one component.
+        selections
+            .iter()
+            .map(|ids| crate::scene::selection_bounds(doc, ids))
+            .collect()
+    };
+    let mut entries: Vec<_> = bounds
+        .iter()
+        .take(count)
+        .map(|b| {
+            b.map(|(lo, hi)| Placement {
+                lo,
+                hi,
+                at: Point::new((lo.x + hi.x) / 2., hi.y),
+            })
+        })
+        .collect();
+    for (targets, extra) in linked.into_iter().zip(bounds.into_iter().skip(count)) {
+        let Some((left, right)) = extra else { continue };
+        for i in targets {
+            if let Some(Some(p)) = entries.get_mut(i)
+                && left.x <= p.hi.x
+                && right.x >= p.lo.x
+            {
+                p.at.y = p.at.y.max(right.y);
+            }
+        }
+    }
+    entries
+}
+
+fn anchor(doc: &Document, atoms: &[u64]) -> Option<Point> {
+    placements(doc, std::iter::once(atoms))
+        .pop()
+        .flatten()
+        .map(|p| p.at)
 }
 
 /// Add a number to one whole connected component. Existing numbers are not
@@ -192,7 +317,7 @@ pub fn number(doc: &mut Document, atoms: &[u64], format: TextFormat) -> Result<(
 }
 
 /// Create or replace just this occurrence. Supply the complete reference,
-/// including its local punctuation and yield. Existing typography wins.
+/// including the text around the number. Existing typography wins.
 pub fn set_reference(
     doc: &mut Document,
     atoms: &[u64],
@@ -202,14 +327,14 @@ pub fn set_reference(
     // Occurrence-only labels reserve their number even when there is no
     // usable graph identity. Only compare structures if a number collides.
     if reference.local {
+        let mut matcher = None;
+        let captions: HashMap<_, _> = doc.annotations.iter().map(|a| (a.id, a)).collect();
         for link in &doc.compound_numbers {
             if link.matches(atoms) || identity::illustration(doc, &link.atoms) {
                 continue;
             }
-            let caption = doc
-                .annotations
-                .iter()
-                .find(|a| a.id == link.annotation)
+            let caption = captions
+                .get(&link.annotation)
                 .ok_or("A compound label has lost its annotation.")?;
             let wanted = reference.label.trim();
             let label = match link.reservation(&caption.text) {
@@ -226,7 +351,8 @@ pub fn set_reference(
                 }
             };
             if label.trim() == wanted {
-                match (identity(doc, atoms), identity(doc, &link.atoms)) {
+                let matcher = matcher.get_or_insert_with(|| identity::Matcher::new(doc));
+                match (matcher.key(atoms), matcher.key(&link.atoms)) {
                     (Ok(a), Ok(b)) if a == b => (),
                     _ => {
                         return Err(format!(
@@ -237,13 +363,80 @@ pub fn set_reference(
             }
         }
     }
-    place(doc, atoms, format, Some(reference))
+    place(doc, atoms, format, Some(reference))?;
+    fit_caption(doc, atoms);
+    Ok(())
+}
+
+// A custom caption can run into a neighbouring number on a crowded scheme.
+// Only wrap the occurrence being edited, and only at its default position.
+// Leave moved, resized and rotated text boxes entirely under manual control.
+fn fit_caption(doc: &mut Document, atoms: &[u64]) {
+    let Some(link) = label(doc, atoms) else {
+        return;
+    };
+    let Some(caption) = doc.annotations.iter().find(|a| a.id == link.annotation) else {
+        return;
+    };
+    if !caption.text.contains(' ')
+        || caption.angle != 0.
+        || caption.format.width_pt.is_some()
+        || caption.format.alignment != TextAlign::Center
+    {
+        return;
+    }
+    let Some(at) = anchor(doc, atoms) else { return };
+    let (lo, hi) = caption.bounds();
+    let centre = (lo.x + hi.x) / 2.;
+    if (centre - at.x).abs() > 0.001
+        || (lo.y - at.y - doc.drawing_style.font_size().max(12.) * 0.5).abs() > 0.001
+    {
+        return;
+    }
+    let gap = doc.drawing_style.font_size() * 0.25;
+    let mut room = (hi.x - lo.x) / 2.;
+    for other in &doc.annotations {
+        if other.id == caption.id {
+            continue;
+        }
+        let (a, b) = other.bounds();
+        if a.y < hi.y && b.y > lo.y {
+            room = room.min((a.x - centre).max(centre - b.x) - gap);
+        }
+    }
+    let width = 2. * room * crate::style::DEFAULT.points_per_world();
+    if 2. * room >= hi.x - lo.x || !(10.0..=2000.0).contains(&width) {
+        return;
+    }
+    // Keep a parenthesized note together on the second line when it fits.
+    let mut wrapped = caption.clone();
+    let mut target = width;
+    if let Some(reference) = &link.reference
+        && reference.after.starts_with(" (")
+        && reference.after.ends_with(')')
+        && caption.format.spans.is_empty()
+    {
+        let split = caption.text.len() - reference.after.len() + 1;
+        let (prefix, note) = caption.text.split_at(split);
+        let measure = |part: &str| crate::typography::layout(part, &caption.format).width;
+        let needed = measure(prefix).max(measure(note)) * crate::style::DEFAULT.points_per_world();
+        target = width.min(needed.ceil().max(10.));
+    }
+    wrapped.format.width_pt = Some(target);
+    let (w, h) = wrapped.size();
+    if w > 2. * room + 0.001 || h <= hi.y - lo.y + 0.001 {
+        return;
+    }
+    wrapped.position.x = centre - w / 2.;
+    if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == wrapped.id) {
+        *a = wrapped;
+    }
 }
 
 fn place(
     doc: &mut Document,
     atoms: &[u64],
-    mut format: TextFormat,
+    format: TextFormat,
     reference: Option<CompoundReference>,
 ) -> Result<(), String> {
     let whole = atoms
@@ -253,6 +446,17 @@ fn place(
     if whole.is_empty() || whole.len() != atoms.len() || !whole.iter().all(|id| ids.contains(id)) {
         return Err("Select one whole molecule to number it".into());
     }
+    place_whole(doc, whole, format, reference, None)
+}
+
+// The series matcher has already verified membership and measured each target.
+fn place_whole(
+    doc: &mut Document,
+    whole: Vec<u64>,
+    mut format: TextFormat,
+    reference: Option<CompoundReference>,
+    at: Option<Point>,
+) -> Result<(), String> {
     let text = match &reference {
         Some(r) => r.checked_text()?,
         None => "1".into(),
@@ -271,7 +475,9 @@ fn place(
         return Ok(());
     }
     crate::graphics::table::require_same_cell(doc, &whole)?;
-    let at = anchor(doc, &whole).ok_or("The molecule has no bounds")?;
+    let at = at
+        .or_else(|| anchor(doc, &whole))
+        .ok_or("The molecule has no bounds")?;
     format.spans.clear();
     format.style.bold = true;
     format.style.formula = false;
@@ -297,7 +503,7 @@ fn place(
     let sequential = reference.is_none();
     doc.compound_numbers.push(CompoundNumber {
         annotation: caption.id,
-        atoms: whole,
+        atoms: whole.clone(),
         text: caption.text.clone(),
         fixed: !sequential,
         reference,
@@ -305,7 +511,7 @@ fn place(
     doc.annotations.push(caption);
     if let Some(before) = before
         && let Err(error) =
-            crate::graphics::table::inherit_attachment(&before, doc, &[annotation], atoms)
+            crate::graphics::table::inherit_attachment(&before, doc, &[annotation], &whole)
     {
         *doc = before;
         return Err(error);
@@ -330,8 +536,8 @@ pub fn pin_edits(doc: &mut Document) {
                 link.reference
                     .get_or_insert_with(|| CompoundReference {
                         label: a.text.clone(),
-                        parentheses: false,
-                        yield_text: String::new(),
+                        before: String::new(),
+                        after: String::new(),
                         automatic: false,
                         local: true,
                     })
@@ -372,13 +578,19 @@ fn next_free(used: &HashSet<u64>) -> u64 {
 
 /// Stable reading rows: top to bottom, then left to right. A row has a common
 /// vertical band, so a tall molecule cannot chain two otherwise separate rows.
-fn reading_order<'a>(doc: &Document, components: impl Iterator<Item = &'a [u64]>) -> Vec<usize> {
+fn reading_order<'a>(
+    doc: &Document,
+    components: impl Iterator<Item = &'a [u64]>,
+) -> Vec<(usize, Point)> {
     let tolerance = doc.drawing_style.bond_length_world * 0.25;
-    let mut items: Vec<_> = components
+    let groups: Vec<_> = components.collect();
+    let mut items: Vec<_> = placements(doc, groups.iter().copied())
+        .into_iter()
+        .zip(groups)
         .enumerate()
-        .filter_map(|(i, atoms)| {
-            let (lo, hi) = crate::scene::selection_bounds(doc, atoms)?;
-            Some((i, lo, hi, atoms.iter().copied().min().unwrap_or(0)))
+        .filter_map(|(i, (placement, atoms))| {
+            let Placement { lo, hi, at } = placement?;
+            Some((i, lo, hi, atoms.iter().copied().min().unwrap_or(0), at))
         })
         .collect();
     items.sort_by(|a, b| {
@@ -407,7 +619,7 @@ fn reading_order<'a>(doc: &Document, components: impl Iterator<Item = &'a [u64]>
                     .then(a.1.y.total_cmp(&b.1.y))
                     .then(a.3.cmp(&b.3))
             });
-            row.into_iter().map(|item| item.0)
+            row.into_iter().map(|item| (item.0, item.4))
         })
         .collect()
 }
@@ -423,7 +635,7 @@ pub fn renumber(doc: &mut Document) {
         .filter_map(|n| family(n.label_text()))
         .collect();
     let components = doc.compound_numbers.iter().map(|n| n.atoms.as_slice());
-    for index in reading_order(doc, components) {
+    for (index, _) in reading_order(doc, components) {
         if doc.compound_numbers.get(index).is_some_and(|n| !n.fixed) {
             let value = next_free(&used);
             used.insert(value);
@@ -451,28 +663,59 @@ pub fn preview_layout(doc: &mut Document, before: &Document) {
         crate::molecule_names::preview_layout(doc, &moved);
     }
     crate::linked_properties::preview_layout(doc, before);
-    for link in &doc.compound_numbers {
-        let Some(old) = before
-            .compound_numbers
-            .iter()
-            .find(|n| n.annotation == link.annotation)
-        else {
-            continue;
+    follow_captions(doc, before, false);
+}
+
+fn follow_captions(doc: &mut Document, before: &Document, edited: bool) {
+    if before.compound_numbers.is_empty() || doc.compound_numbers.is_empty() {
+        return;
+    }
+    let links: HashMap<_, _> = before
+        .compound_numbers
+        .iter()
+        .map(|n| (n.annotation, n))
+        .collect();
+    let old: HashMap<_, _> = before.annotations.iter().map(|a| (a.id, a)).collect();
+    let captions: HashMap<_, _> = doc
+        .annotations
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.id, i))
+        .collect();
+    let pairs: Vec<_> = doc
+        .compound_numbers
+        .iter()
+        .filter_map(|link| {
+            let id = link.annotation;
+            let previous = links.get(&id)?;
+            let first = old.get(&id)?;
+            let &i = captions.get(&id)?;
+            let now = doc.annotations.get(i)?;
+            // Moving both the molecule and its annotation has already placed it.
+            // Reflowing a managed number preserves its centre, not its top left.
+            (first.position == now.position
+                || edited
+                    && (!link.fixed || link.reference.is_some())
+                    && first.text != now.text
+                    && first.centre().distance(now.centre()) < 0.001)
+                .then_some((i, previous.atoms.as_slice(), link.atoms.as_slice()))
+        })
+        .collect();
+    let from = placements(before, pairs.iter().map(|&(_, ids, _)| ids));
+    let to = placements(doc, pairs.iter().map(|&(_, _, ids)| ids));
+    let indicators: HashSet<_> = crate::atom_labels::indicator_atoms(doc).collect();
+    let mut moved = false;
+    for ((i, _, ids), (previous, current)) in pairs.into_iter().zip(from.into_iter().zip(to)) {
+        // Indicator positions depend on preceding captions, even when the
+        // underlying molecule itself hasn't moved.
+        let at = if moved && ids.iter().any(|id| indicators.contains(id)) {
+            anchor(doc, ids)
+        } else {
+            current.map(|p| p.at)
         };
-        let Some(caption) = doc.annotations.iter().find(|a| a.id == link.annotation) else {
-            continue;
-        };
-        if !before
-            .annotations
-            .iter()
-            .any(|a| a.id == caption.id && a.position == caption.position)
-        {
-            continue;
-        }
-        if let Some((from, to)) = anchor(before, &old.atoms).zip(anchor(doc, &link.atoms))
-            && let Some(a) = doc.annotations.iter_mut().find(|a| a.id == link.annotation)
-        {
-            a.position = a.position.offset(to.x - from.x, to.y - from.y);
+        if let (Some(a), Some(b), Some(caption)) = (previous, at, doc.annotations.get_mut(i)) {
+            moved |= b != a.at;
+            caption.position = caption.position.offset(b.x - a.at.x, b.y - a.at.y);
         }
     }
 }
@@ -537,55 +780,41 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
     pin_edits(doc);
     let mut links = std::mem::take(&mut doc.compound_numbers);
     links.sort_by_key(|n| (!n.fixed, n.annotation));
-    let mut claimed = HashSet::new();
-    for mut link in links {
-        let Some(caption) = doc.annotations.iter().find(|a| a.id == link.annotation) else {
-            continue;
-        };
-        let mut seen = HashSet::new();
-        let mut pieces = vec![];
-        for id in &link.atoms {
-            if seen.insert(*id) {
-                let piece = crate::molecule_names::component(doc, *id);
-                seen.extend(piece.iter().copied());
-                if !piece.is_empty() {
-                    pieces.push(piece);
-                }
-            }
-        }
-        pieces.sort_by_key(|piece| (std::cmp::Reverse(piece.len()), piece.iter().copied().min()));
-        let Some(whole) = pieces
-            .into_iter()
-            .next()
-            .filter(|p| p.iter().all(|id| !claimed.contains(id)))
-        else {
-            doc.delete(&[link.annotation]);
-            continue;
-        };
-        let shift = before
-            .compound_numbers
-            .iter()
-            .find(|old| old.annotation == link.annotation)
-            .filter(|_| {
-                before.annotations.iter().any(|a| {
-                    a.id == caption.id
-                        && (a.position == caption.position
-                            || (!link.fixed || link.reference.is_some())
-                                && a.text != caption.text
-                                && a.centre().distance(caption.centre()) < 0.001)
-                })
-            })
-            .and_then(|old| anchor(before, &old.atoms))
-            .zip(anchor(doc, &whole));
-        if let Some((from, to)) = shift
-            && let Some(a) = doc.annotations.iter_mut().find(|a| a.id == link.annotation)
-        {
-            a.position = a.position.offset(to.x - from.x, to.y - from.y);
-        }
-        claimed.extend(whole.iter().copied());
-        link.atoms = whole;
-        doc.compound_numbers.push(link);
+    let pieces = crate::molecule_names::components(
+        doc,
+        links.iter().flat_map(|link| link.atoms.iter().copied()),
+    );
+    let mut owner = HashMap::new();
+    for (i, piece) in pieces.iter().enumerate() {
+        let preference = (
+            std::cmp::Reverse(piece.len()),
+            piece.iter().copied().min(),
+            i,
+        );
+        owner.extend(piece.iter().map(|&id| (id, preference)));
     }
+    let captions: HashSet<_> = doc.annotations.iter().map(|a| a.id).collect();
+    let mut claimed = HashSet::new();
+    let mut discarded = Vec::new();
+    for mut link in links {
+        if !captions.contains(&link.annotation) {
+            continue;
+        }
+        let piece = link.atoms.iter().filter_map(|id| owner.get(id)).min();
+        if let Some(&(_, _, index)) = piece
+            && claimed.insert(index)
+            && let Some(whole) = pieces.get(index)
+        {
+            link.atoms.clone_from(whole);
+            doc.compound_numbers.push(link);
+        } else {
+            discarded.push(link.annotation);
+        }
+    }
+    if !discarded.is_empty() {
+        doc.delete(&discarded);
+    }
+    follow_captions(doc, before, true);
     unique(doc, before);
 }
 

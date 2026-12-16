@@ -18,8 +18,8 @@ fn drawing(element: &str, label: Option<&str>) -> Document {
             TextFormat::default(),
             CompoundReference {
                 label: text.into(),
-                parentheses: true,
-                yield_text: "93%".into(),
+                before: "(".into(),
+                after: "), 93%".into(),
                 automatic: false,
                 local: false,
             },
@@ -345,4 +345,137 @@ async fn word_document_numbers_related_drawings_without_overwriting_the_source()
     .unwrap();
     assert_eq!(again.summary.changed_files, 0);
     assert_eq!(again.summary.drawings, 2);
+}
+
+#[test]
+fn one_number_replaces_only_the_reference_inside_each_figure() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("parent.rsk");
+    let product = root.path().join("product.rsk");
+    let yield_figure = root.path().join("yield.rsk");
+    save(&parent, &drawing("O", Some("3a")));
+    for (file, before, after) in [
+        (&product, "Product ", " (R=Me)"),
+        (&yield_figure, "", " (81%)"),
+    ] {
+        let mut doc = drawing("O", None);
+        let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
+        compound_numbers::set_reference(
+            &mut doc,
+            &ids,
+            TextFormat::default(),
+            CompoundReference {
+                label: "1".into(),
+                before: before.into(),
+                after: after.into(),
+                automatic: true,
+                local: false,
+            },
+        )
+        .unwrap();
+        save(file, &doc);
+    }
+    let plan = batch(
+        vec![product.clone(), yield_figure.clone(), parent.clone()],
+        SeriesScope::Existing,
+    );
+    assert_eq!(plan.summary.updated, 2);
+    let output = publish(&plan, root.path(), &AtomicBool::new(false)).unwrap();
+    for (name, expected) in [
+        ("product.rsk", "Product 3a (R=Me)"),
+        ("yield.rsk", "3a (81%)"),
+    ] {
+        let updated = load(&output.join(name));
+        assert_eq!(updated.compound_numbers[0].label_text(), "3a");
+        assert_eq!(updated.annotations[0].text, expected);
+    }
+    assert_eq!(load(&product).annotations[0].text, "Product 1 (R=Me)");
+    assert_eq!(load(&yield_figure).annotations[0].text, "1 (81%)");
+    assert_eq!(load(&parent).annotations[0].text, "(3a), 93%");
+    assert!(!output.join("parent.rsk").exists());
+}
+
+#[test]
+fn a_shared_number_inside_a_custom_word_caption_updates_only_the_reference() {
+    use super::super::office_package;
+    let mut package = office_package::read(WORD).unwrap();
+    for (index, doc) in package.documents_mut().iter_mut().enumerate() {
+        // Both Word objects contain ethanol. The first fixes its number and
+        // the second uses it between two pieces of figure-specific text.
+        let atoms = doc
+            .compound_numbers
+            .iter()
+            .find(|link| {
+                link.atoms
+                    .iter()
+                    .any(|&id| doc.atom(id).unwrap().element == "O")
+            })
+            .unwrap()
+            .atoms
+            .clone();
+        let (label, before, after) = if index == 0 {
+            ("3a", "(", ")")
+        } else {
+            ("2", "Product ", " (81%)")
+        };
+        compound_numbers::set_reference(
+            doc,
+            &atoms,
+            TextFormat::default(),
+            CompoundReference {
+                label: label.into(),
+                before: before.into(),
+                after: after.into(),
+                automatic: index != 0,
+                local: false,
+            },
+        )
+        .unwrap();
+    }
+    let input = package
+        .write(&crate::appearance::Settings::default())
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Products.docx");
+    fs::write(&path, &input).unwrap();
+    let plan = batch(vec![path.clone()], SeriesScope::Existing);
+    assert!(plan.can_write(), "{:?}", plan.details);
+    assert_eq!(plan.summary.drawings, 2);
+    let output = publish(&plan, root.path(), &AtomicBool::new(false)).unwrap();
+    let copy = output.join("Products.docx");
+    let bytes = fs::read(&copy).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), input);
+    let mut updated = office_package::read(&bytes).unwrap();
+    let mut original = office_package::read(&input).unwrap();
+    for (i, (old, new)) in original
+        .documents_mut()
+        .iter()
+        .zip(updated.documents_mut())
+        .enumerate()
+    {
+        assert_eq!(old.atoms, new.atoms);
+        assert_eq!(old.bonds, new.bonds);
+        let link = new
+            .compound_numbers
+            .iter()
+            .find(|n| n.label_text() == "3a")
+            .unwrap();
+        let expected = if i == 0 { "(3a)" } else { "Product 3a (81%)" };
+        assert_eq!(link.text, expected);
+        assert_eq!(
+            new.annotations
+                .iter()
+                .find(|a| a.id == link.annotation)
+                .unwrap()
+                .text,
+            expected
+        );
+        assert_eq!(link.is_automatic(), i != 0);
+    }
+    assert_eq!(
+        batch(vec![copy], SeriesScope::Existing)
+            .summary
+            .changed_files,
+        0
+    );
 }

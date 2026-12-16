@@ -4472,6 +4472,15 @@ pub(super) fn element_control<'a>(
     doc: &'a reshiki::document::Document,
     symbol: &'a str,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + 'a {
+    element_swatch_control(active, move |mode| {
+        reshiki::canvas_theme::element_swatch(doc, symbol, mode)
+    })
+}
+
+pub(super) fn element_swatch_control(
+    active: bool,
+    swatch: impl Fn(reshiki::canvas_theme::CanvasTheme) -> Option<[u8; 3]>,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         use reshiki::canvas_theme::CanvasTheme;
         let mut style = control(active)(theme, status);
@@ -4483,9 +4492,7 @@ pub(super) fn element_control<'a>(
         } else {
             CanvasTheme::Light
         };
-        if let Some(rgb) = reshiki::canvas_theme::element_swatch(doc, symbol, mode)
-            .filter(|_| status != button::Status::Disabled)
-        {
+        if let Some(rgb) = swatch(mode).filter(|_| status != button::Status::Disabled) {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let background = crate::appearance::from_rgb(reshiki::color_contrast::tile(
                 rgb,

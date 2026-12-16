@@ -81,6 +81,11 @@ drawing, mark the donor with **[**, move to the metal, then choose
 Each contact you add, or each Join, is one Undo step, and adding a contact that
 already exists does nothing. Donor hydrogens and the metal's charge stay as you drew them.
 
+For a solid P–Lu contact, draw a single bond and check **Dative** in the
+bond properties, or choose **Coordination (solid)** from the bond palette.
+Keep an alkoxide Lu–O bond covalent by leaving the box unchecked.
+See [solid coordination](bond-tools.md#show-a-coordination-bond-as-a-solid-line).
+
 To show the contact as a wedge or hash, choose a style such as **Solid wedge**
 or **Hashed wedge** in the bond **Style** control. **Reverse projection tip** in
 **Crossings & direction** narrows the wedge at the other end. Clicking a plain
@@ -100,7 +105,7 @@ dative bond again with the **Dative** tool swaps donor and metal, the same as
 - Join shares only two atoms of the same element and charge. It does not yet
   let you choose which of two different atoms survives.
 - Coordinate in place works for neutral or −1 N, O, S and P donors and the
-  transition metals Sc–Zn, Y–Cd and Hf–Hg, with up to 12 contacts per metal.
+  metals Sc–Zn, Y–Cd, La–Lu and Hf–Hg, with up to 12 contacts per metal.
   It does not predict stability, geometry, oxidation state or Δ/Λ stereo.
 - Wedge and hash styles on a contact only show the projection. They do not
   assign stereochemistry.

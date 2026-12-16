@@ -2088,6 +2088,64 @@ fn show_formula_and_masses_below_adds_the_missing_lines_in_one_step() -> Result<
 }
 
 #[test]
+fn compound_caption_menu_edits_its_molecule_even_in_a_larger_selection() -> Result<(), String> {
+    use crate::app::compound_numbers::Action as Labels;
+    use reshiki::compound_numbers::label;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Default::default();
+    let other = app.tab.doc.add_atom("C", World::default());
+    let oxygen = app.tab.doc.add_atom("O", World::new(200., 0.));
+    let _ = app.update(Message::NumberCompound(vec![oxygen]));
+    let caption = label(&app.tab.doc, &[oxygen]).unwrap().annotation;
+    let before = app.tab.doc.clone();
+    for selected in [vec![caption], vec![other, caption]] {
+        app.edit(Edit::ContextMenu {
+            at: app.tab.doc.annotations[0].position,
+            position: Point::new(30., 40.),
+            selected,
+            hit: vec![caption],
+        });
+        assert_eq!(enabled(&app, Page::Main, "Number compound"), None);
+        app.tab.busy = true;
+        assert_eq!(enabled(&app, Page::Main, "Compound labels…"), Some(false));
+        app.tab.busy = false;
+        run_item(&mut app, Page::Main, "Compound labels…")?;
+        assert!(app.compound_labels.open());
+        let _ = app.update(Message::CompoundLabels(Labels::Label("3a".into())));
+        let _ = app.update(Message::CompoundLabels(Labels::Apply));
+        let link = label(&app.tab.doc, &[oxygen]).unwrap();
+        assert_eq!(link.annotation, caption);
+        assert_eq!(link.text, "3a");
+        assert!(label(&app.tab.doc, &[other]).is_none());
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_text_that_looks_like_a_compound_label_keeps_its_text_menu() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = Default::default();
+    app.tab.doc.add_atom("C", World::default());
+    let text = add_caption(&mut app.tab.doc, "3a (81%)");
+    app.edit(Edit::ContextMenu {
+        at: app.tab.doc.annotations[0].position,
+        position: Point::new(30., 40.),
+        selected: vec![text],
+        hit: vec![text],
+    });
+    assert_eq!(enabled(&app, Page::Main, "Compound labels…"), None);
+    assert_eq!(
+        enabled(&app, Page::Main, "Format as chemical name"),
+        Some(true)
+    );
+}
+
+#[test]
 fn number_compound_context_action_targets_clicked_molecule_once() -> Result<(), String> {
     let (mut app, _) = App::new();
     app.tab.busy = false;

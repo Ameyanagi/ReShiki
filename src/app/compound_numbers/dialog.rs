@@ -10,16 +10,21 @@ use crate::app::{
 use iced::{
     Alignment, Element, Length, Task,
     keyboard::{Key, Modifiers},
-    widget::{Space, column, operation, row, text},
+    widget::{
+        Space, column, operation, row, text,
+        text_input::{Cursor, Value, cursor},
+    },
 };
 use reshiki::{
     accessibility::text_input,
     compound_numbers::{self, CompoundReference, CompoundSeries, SeriesChanges, SeriesScope},
     molecule_names::components,
 };
-use std::fmt;
+use std::{collections::HashMap, fmt};
 
 const LABEL: &str = "compound-label-text";
+const CAPTION: &str = "compound-label-caption";
+const NUMBER: &str = "{number}";
 const START: &str = "compound-label-start";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +62,10 @@ pub enum Action {
     Scope(Scope),
     Start(String),
     Label(String),
-    Parentheses(bool),
-    Yield(String),
+    Caption(String),
+    Cursor(Cursor),
+    InsertNumber,
+    Preset(&'static str),
     Local(bool),
     Apply,
 }
@@ -91,8 +98,8 @@ struct Dialog {
     // A parent may have assigned “3a” to an automatic occurrence. Keep it
     // when editing just the punctuation or yield, even after reopening.
     current_auto: Option<String>,
-    parentheses: bool,
-    yield_text: String,
+    caption: String,
+    cursor: Option<Cursor>,
     local: bool,
     error: String,
 }
@@ -105,14 +112,26 @@ impl Dialog {
         }
     }
 
-    fn reference(&self) -> CompoundReference {
-        CompoundReference {
+    fn parts(&self) -> Result<(&str, &str), &'static str> {
+        let (before, after) = self
+            .caption
+            .split_once(NUMBER)
+            .ok_or("Place the cursor in the caption and choose Insert number.")?;
+        if after.contains(NUMBER) {
+            return Err("Keep one {number} in the caption.");
+        }
+        Ok((before, after))
+    }
+
+    fn reference(&self) -> Result<CompoundReference, String> {
+        let (before, after) = self.parts()?;
+        Ok(CompoundReference {
             label: self.label.trim().to_owned(),
             automatic: self.label.trim().is_empty(),
             local: self.local,
-            parentheses: self.parentheses,
-            yield_text: self.yield_text.trim().to_owned(),
-        }
+            before: before.to_owned(),
+            after: after.to_owned(),
+        })
     }
 }
 
@@ -162,6 +181,21 @@ impl App {
             if seeds.is_empty() {
                 seeds.clone_from(&tab.selected);
             }
+            // Selecting a caption should open its own reference rather than
+            // starting a new series for the entire drawing.
+            if !seeds.is_empty() && !tab.doc.compound_numbers.is_empty() {
+                let links: HashMap<_, _> = tab
+                    .doc
+                    .compound_numbers
+                    .iter()
+                    .filter_map(|n| Some((n.annotation, *n.atoms.first()?)))
+                    .collect();
+                for id in &mut seeds {
+                    if let Some(&atom) = links.get(id) {
+                        *id = atom;
+                    }
+                }
+            }
             let targets = components(&tab.doc, seeds);
             let old = match targets.as_slice() {
                 [atoms] => compound_numbers::label(&tab.doc, atoms),
@@ -190,8 +224,11 @@ impl App {
                 label: old
                     .filter(|link| !link.is_automatic())
                     .map_or_else(String::new, |link| link.label_text().to_owned()),
-                parentheses: reference.is_some_and(|r| r.parentheses),
-                yield_text: reference.map_or_else(String::new, |r| r.yield_text.clone()),
+                caption: reference.map_or_else(
+                    || NUMBER.into(),
+                    |r| format!("{}{NUMBER}{}", r.before, r.after),
+                ),
+                cursor: None,
                 error: String::new(),
                 local: reference.is_some_and(|r| r.local),
             });
@@ -212,6 +249,7 @@ impl App {
         let Some(mut dialog) = self.compound_labels.dialog.take() else {
             return Task::none();
         };
+        let mut task = Task::none();
         dialog.error.clear();
         if matches!(
             action,
@@ -227,8 +265,32 @@ impl App {
             Action::Scope(scope) => dialog.scope = scope,
             Action::Start(start) => dialog.start = start,
             Action::Label(label) => dialog.label = label,
-            Action::Parentheses(yes) => dialog.parentheses = yes,
-            Action::Yield(yield_text) => dialog.yield_text = yield_text,
+            Action::Caption(value) => dialog.caption = value,
+            Action::Cursor(cursor) => dialog.cursor = Some(cursor),
+            Action::InsertNumber => {
+                // Iced counts graphemes. A byte offset would split captions
+                // with e.g. a Greek letter or combining mark before the caret.
+                let value = Value::new(&dialog.caption);
+                let (start, end) = match dialog.cursor.map(|cursor| cursor.state(&value)) {
+                    Some(cursor::State::Index(i)) => (i, i),
+                    Some(cursor::State::Selection { start, end }) => {
+                        (start.min(end), start.max(end))
+                    }
+                    None => (value.len(), value.len()),
+                };
+                let before = value.until(start).to_string();
+                let after = value.select(end, value.len()).to_string();
+                dialog.caption = format!("{before}{NUMBER}{after}");
+                task = operation::focus(CAPTION)
+                    .chain(operation::move_cursor_to(CAPTION, start + NUMBER.len()));
+            }
+            Action::Preset(pattern) => {
+                dialog.caption = pattern.into();
+                dialog.cursor = None;
+                // Place the caret inside the empty note, ready for typing.
+                let caret = pattern.find("()").map_or(pattern.len(), |i| i + 1);
+                task = operation::focus(CAPTION).chain(operation::move_cursor_to(CAPTION, caret));
+            }
             Action::Local(yes) => dialog.local = yes,
             Action::Apply => match self.apply_compound_labels(&dialog) {
                 Ok(()) => return Task::none(),
@@ -236,7 +298,7 @@ impl App {
             },
         }
         self.compound_labels.dialog = Some(dialog);
-        Task::none()
+        task
     }
 
     fn apply_compound_labels(&mut self, dialog: &Dialog) -> Result<(), String> {
@@ -252,7 +314,7 @@ impl App {
         if let Some(atoms) = dialog.single()
             && (dialog.local || dialog.current_auto.is_some())
         {
-            let mut reference = dialog.reference();
+            let mut reference = dialog.reference()?;
             if dialog.local && reference.automatic {
                 return Err("Enter a label for this occurrence.".into());
             }
@@ -276,7 +338,7 @@ impl App {
         let mut changes = SeriesChanges::default();
         if !self.edit_captions(|doc, format, _| {
             changes = if let Some(atoms) = dialog.single() {
-                series.edit(doc, atoms, format, dialog.reference())?
+                series.edit(doc, atoms, format, dialog.reference()?)?
             } else {
                 let seeds: Vec<_> = dialog
                     .targets
@@ -402,7 +464,7 @@ impl App {
                     .on_press_maybe(enabled.then_some(send(Action::Scope(scope)))),
             );
         }
-        let mut form = column![scopes].spacing(14);
+        let mut form = column![scopes].spacing(11);
         let input = |id: &'static str,
                      title: &'static str,
                      placeholder: &str,
@@ -427,20 +489,66 @@ impl App {
                 |v| Message::CompoundLabels(Action::Start(v)),
             ));
         }
+        let parts = d.parts();
         if d.single().is_some() {
-            let toggle = |id, title, value, action| {
-                accessible_checkbox(id, title, value, Some(send(action)))
+            let number = if d.label.trim().is_empty() {
+                d.current_auto.as_deref().unwrap_or("#")
+            } else {
+                d.label.trim()
             };
-            let mut sample = d.reference();
-            if sample.automatic {
-                sample.label = d.current_auto.clone().unwrap_or_else(|| "#".into());
+            let example = if number.chars().count() <= 6 {
+                number
+            } else {
+                "#"
+            };
+            let mut presets = row![].spacing(5).align_y(Alignment::Center);
+            for (id, title, pattern, caption) in [
+                ("plain", "Number only", NUMBER, example.to_owned()),
+                (
+                    "wrapped",
+                    "Number in parentheses",
+                    "({number})",
+                    format!("({example})"),
+                ),
+                (
+                    "note",
+                    "Number followed by a note",
+                    "{number} ()",
+                    format!("{example} (…)"),
+                ),
+            ] {
+                presets = presets.push(
+                    accessible_command(format!("compound-label-{id}"), title, caption)
+                        .on_press(send(Action::Preset(pattern))),
+                );
             }
+            let insert = accessible_command(
+                "compound-label-insert",
+                "Insert number at cursor",
+                "Insert number",
+            )
+            .on_press_maybe((!d.caption.contains(NUMBER)).then_some(send(Action::InsertNumber)));
+            let caption = text_input(
+                CAPTION,
+                "Custom caption",
+                "Product {number} (81%)",
+                &d.caption,
+            )
+            .style(crate::appearance::input_style)
+            .size(13)
+            .padding([7, 9])
+            .on_input(move |v| send(Action::Caption(v)))
+            .on_cursor_change(|c| Message::CompoundLabels(Action::Cursor(c)));
+            let preview = match parts {
+                Ok((before, after)) => text(format!("{before}{number}{after}")).size(16),
+                Err(error) => text(error).size(12).style(error_text),
+            };
             form = form
                 .push(
                     row![
                         input(
                             LABEL,
-                            "Label",
+                            "Compound number",
                             if d.local {
                                 "3a"
                             } else {
@@ -449,41 +557,38 @@ impl App {
                             &d.label,
                             Action::Label
                         ),
-                        input(
-                            "compound-label-yield",
-                            "Yield (optional)",
-                            "82%",
-                            &d.yield_text,
-                            Action::Yield
-                        ),
-                    ]
-                    .spacing(12),
-                )
-                .push(
-                    row![
-                        toggle(
-                            "compound-label-parens",
-                            "Parentheses",
-                            d.parentheses,
-                            Action::Parentheses(!d.parentheses)
-                        ),
-                        toggle(
+                        accessible_checkbox(
                             "compound-label-local",
                             "This occurrence only",
                             d.local,
-                            Action::Local(!d.local)
-                        ),
-                        Space::new().width(Length::Fill),
-                        text(sample.text()).size(16),
+                            Some(send(Action::Local(!d.local)))
+                        )
                     ]
-                    .spacing(7)
+                    .spacing(15)
                     .align_y(Alignment::Center),
+                )
+                .push(
+                    column![
+                        row![
+                            text("Custom caption").size(12).style(muted_text),
+                            Space::new().width(Length::Fill),
+                            presets
+                        ]
+                        .align_y(Alignment::Center),
+                        row![caption, insert].spacing(7).align_y(Alignment::Center)
+                    ]
+                    .spacing(5),
+                )
+                .push(
+                    row![text("Preview").size(12).style(muted_text), preview]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
                 );
         }
         let hint = if d.single().is_some() && d.local {
-            "Only this caption changes. It reserves the number without sharing the label with other structures."
+            "Place {number} anywhere in this caption. This number is reserved for this occurrence only."
         } else if d.single().is_some() {
-            "Matching structures on this sheet share the label. Parentheses and yield apply here only. Drag the caption to reposition it."
+            "Place {number} anywhere in the caption. Matching structures share the number and keep their own surrounding text."
         } else {
             "Identical structures share a label. New numbers follow reading order and skip reserved labels. Open another labeled drawing to reuse its series."
         };
@@ -511,7 +616,7 @@ impl App {
                 "Apply labels",
             )
             .style(crate::appearance::primary)
-            .on_press(send(Action::Apply)),
+            .on_press_maybe((d.single().is_none() || parts.is_ok()).then_some(send(Action::Apply))),
         );
         let content = column![
             text("Compound labels").size(21),
