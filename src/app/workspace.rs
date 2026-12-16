@@ -449,7 +449,7 @@ impl App {
             } else {
                 None
             },
-            keyboard_marker: show_keyboard_target && self.tab.keyboard_drawing.shown(),
+            keyboard_marker: show_keyboard_target && self.keyboard_marker_visible(),
             morph: self.model_morph(),
             model_generation: self.model_generation(),
             result_label: self.xtb_label(),

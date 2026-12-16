@@ -366,6 +366,8 @@ two endpoints provide a visible target; otherwise the nearest visible atom or
 bond to the view centre is used, with the marker and target text hidden. A blank
 drawing initially targets the view centre, also hidden. The first actual pointer
 motion over the canvas, canvas click, or arrow or drawing key reveals the hotspot.
+When you select a caption, the crosshair stays hidden over its text. The
+point stays active, and the crosshair returns as you move away.
 A drawing key uses the initial target immediately, so keyboard-only startup
 keeps the same placement.
 
