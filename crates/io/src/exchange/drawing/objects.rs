@@ -594,7 +594,8 @@ impl Writer<'_> {
                 self.objects.push((g.id, n));
                 continue;
             }
-            if let Some(n) = self.native_shape(g, z)? {
+            let outline = self.options.graphic_paths.and_then(|p| p.get(&g.id)).cloned();
+            if let Some(n) = self.native_shape(g, z, outline)? {
                 self.objects.push((g.id, n));
                 continue;
             }
@@ -967,8 +968,15 @@ impl Writer<'_> {
     /// outline in another color follows as a curve in the same group. Rotated
     /// rectangles and wavy or dotted outlines stay curves; a line without
     /// heads becomes ChemDraw's line, which reads back as a line and is the
-    /// one shape ChemDraw draws wavy.
-    fn native_shape(&mut self, g: &crate::graphics::Graphic, z: usize) -> Result<Option<Key>> {
+    /// one shape ChemDraw draws wavy. `outline` carries the shape's own
+    /// curves: a drawn graphic's stored path, or the synthetic rectangle a
+    /// textbox background builds; `None` reads the graphic's stored path.
+    fn native_shape(
+        &mut self,
+        g: &crate::graphics::Graphic,
+        z: usize,
+        curves: Option<Vec<PathCommand>>,
+    ) -> Result<Option<Key>> {
         let style = &self.chemdraw_style(&g.style, g.kind != GraphicKind::Line);
         let (o, x, y) = (P::from(g.origin), P::from(g.axis_x), P::from(g.axis_y));
         let ellipse = g.kind == GraphicKind::Ellipse;
@@ -1099,12 +1107,7 @@ impl Writer<'_> {
         if !outline {
             return Ok(Some(shape));
         }
-        let commands = self
-            .options
-            .graphic_paths
-            .and_then(|p| p.get(&g.id))
-            .ok_or_else(|| invalid("Graphic export requires vector geometry"))?
-            .clone();
+        let commands = curves.ok_or_else(|| invalid("Graphic export requires vector geometry"))?;
         for (points, closed) in curve_points(&commands)? {
             self.curve(
                 parent,
@@ -1118,6 +1121,144 @@ impl Writer<'_> {
             )?;
         }
         Ok(Some(parent))
+    }
+    /// Every annotation background as a rectangle directly beneath its text,
+    /// one stacking layer below the text at `middle`. CDXML import keeps no
+    /// link between the two: the box returns as its own rectangle.
+    pub(super) fn textbox_backgrounds(&mut self, middle: usize) -> Result<()> {
+        let doc = self.doc;
+        let z = middle - 1;
+        for a in &doc.annotations {
+            let Some(background) = a.background.as_ref() else {
+                continue;
+            };
+            if background.is_plain() {
+                // A transparent box with plain effects and no line of its
+                // own paints nothing, as the scene draws it.
+                continue;
+            }
+            // The box is the text's minimal bounding box grown by the
+            // padding on every side, turned about the centre the runs turn
+            // about, exactly as the scene draws it.
+            let layout = crate::typography::layout(&a.text, &a.format);
+            let pad = crate::style::DEFAULT.world(background.padding_pt);
+            let (w, h) = (layout.width + 2. * pad, layout.height + 2. * pad);
+            if !(w.is_finite() && h.is_finite()) || w <= 0. || h <= 0. {
+                continue;
+            }
+            let pivot = a.position.offset(layout.width / 2., layout.height / 2.);
+            let origin = a.position.offset(-pad, -pad).turned(pivot, a.angle);
+            let axis_x = Point::new(w, 0.).turned(Point::default(), a.angle);
+            let axis_y = Point::new(0., h).turned(Point::default(), a.angle);
+            // ChemDraw can keep an effects-bearing or rounded box as its own
+            // shape; the box's own closed outline is synthetic, not a stored
+            // graphic path.
+            let shape = crate::graphics::Graphic {
+                depth: [0.; 3],
+                arc: None,
+                picture: None,
+                piece: None,
+                icon: None,
+                tlc: None,
+                mo: None,
+                energy_profile: None,
+                ir: None,
+                uv: None,
+                orbital_path: None,
+                path_animation: None,
+                id: a.id,
+                // A stored corner radius rounds the box like a rounded
+                // rectangle; a plain rectangle keeps its square corners.
+                kind: if background.style.corner_pt.is_some() {
+                    GraphicKind::RoundedRectangle
+                } else {
+                    GraphicKind::Rectangle
+                },
+                origin,
+                axis_x,
+                axis_y,
+                style: background.style.clone(),
+                sides: Default::default(),
+                superscript: None,
+                phase: Default::default(),
+                phase_flipped: false,
+                layer: -1,
+                path: vec![],
+                node_types: vec![],
+                heads: None,
+                panel: None,
+                leader: None,
+                cycle: None,
+                table: None,
+                text: None,
+            };
+            let outline = vec![
+                PathCommand::Move(origin),
+                PathCommand::Line(origin.offset(axis_x.x, axis_x.y)),
+                PathCommand::Line(origin.offset(axis_x.x + axis_y.x, axis_x.y + axis_y.y)),
+                PathCommand::Line(origin.offset(axis_y.x, axis_y.y)),
+                PathCommand::Close,
+            ];
+            if self.native_shape(&shape, z, Some(outline))?.is_some() {
+                continue;
+            }
+            // A rotated, dotted-free or plain box travels as curves, like a
+            // drawn rectangle of the same style.
+            let paint = self.chemdraw_style(&background.style, true);
+            if paint.pattern == LinePattern::Dotted {
+                return Err(invalid("Dotted graphics require native or image export"));
+            }
+            let (o, x, y) = (P::from(origin), P::from(axis_x), P::from(axis_y));
+            let corners = [
+                o,
+                o.add(x.x, x.y),
+                o.add(x.x + y.x, x.y + y.y),
+                o.add(y.x, y.y),
+            ];
+            // A closed CDX curve stores one incoming/anchor/outgoing triple
+            // per anchor.
+            let points: Vec<P> = corners.iter().flat_map(|c| [*c; 3]).collect();
+            // As the scene draws it: a closed shape fades its fill. The
+            // chemdraw style keeps opacity only on a filled, stroked box in
+            // its own color, which one curve draws.
+            if let Some(alpha) = paint.effects.opacity {
+                let n = self.curve(
+                    self.page,
+                    &points,
+                    true,
+                    paint.stroke,
+                    false,
+                    real(paint.width_pt),
+                    false,
+                    z,
+                )?;
+                self.tree.set(n, "FadePercent", fade_percent(alpha))?;
+                continue;
+            }
+            let parent = if paint.fill.is_some() && paint.width_pt > 0. {
+                let id = self.id()?;
+                self.tree
+                    .add(Some(self.page), "group", [("id", id), ("Z", z.to_string())])?
+            } else {
+                self.page
+            };
+            if let Some(fill) = paint.fill {
+                self.curve(parent, &points, true, fill, true, 0., false, z)?;
+            }
+            if paint.width_pt > 0. {
+                self.curve(
+                    parent,
+                    &points,
+                    true,
+                    paint.stroke,
+                    false,
+                    real(paint.width_pt),
+                    paint.pattern == LinePattern::Dashed,
+                    z,
+                )?;
+            }
+        }
+        Ok(())
     }
     /// The nearest style ChemDraw draws, which has neither gradients nor
     /// see-through color: a gradient becomes the flat color halfway along it,

@@ -520,6 +520,7 @@ fn write_impl(
         .flat_map(|r| r.plusses.iter().copied())
         .collect();
     let middle = w.graphics(&plusses)?;
+    w.textbox_backgrounds(middle)?;
     w.generic_units()?;
     let arrow_nodes: std::collections::HashSet<_> = document
         .arrows
@@ -564,9 +565,16 @@ fn write_impl(
         };
         w.tree.set(node, crate::exchange::MAP_ORIGIN, origin)?;
     }
-    if !document.ring_fills.is_empty() {
+    if !document.ring_fills.is_empty()
+        || document
+            .annotations
+            .iter()
+            .any(|a| a.background.as_ref().is_some_and(|b| !b.is_plain()))
+    {
         // Editable readers need a distinct stacking ordinal for every object.
         // Equal Z values on atoms/bonds can make an opaque fill cover them.
+        // A textbox background sits one layer below its text, so every Z
+        // must stay distinct and deterministic to keep it beneath.
         let mut layers = Vec::new();
         for key in w.tree.descendants(w.page)? {
             if let Some(z) = w.tree.get(key, "Z")? {
