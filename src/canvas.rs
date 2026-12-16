@@ -103,6 +103,7 @@ pub use previews::{
     ScientificPreview, TemplateAnchorPreview, TemplateThumbnail,
 };
 pub(crate) use previews::{HydrogenChip, HydrogenTone, MapChip, Picks, PinPicker};
+pub(crate) use render::draw_document_with_minimum_stroke;
 use reshiki::{
     arrow_anchors::Pick,
     arrows::{ArrowStyle, Preset},

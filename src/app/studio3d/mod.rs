@@ -82,6 +82,7 @@ pub enum CellField {
 pub enum InputField {
     Method,
     Basis,
+    Extra,
     Charge,
     Multiplicity,
     Encut,
@@ -105,7 +106,10 @@ pub enum ViewDirection {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    /// Switch between 3D Studio and the 2D drawing tab; opens a 3D Studio tab if none exists.
+    ToggleStudio,
     /// Open a brand-new standalone 3D tab (independent of any 2D drawing).
+    #[cfg_attr(not(test), allow(dead_code))]
     OpenNewTab,
     /// Open the active 2D tab's selected molecule/3D model in a linked 3D tab.
     OpenLinkedFromSelection,
@@ -125,6 +129,7 @@ pub enum Action {
     SetBuildPalette(BuildPalette),
     SelectFragmentCategory(FragmentCategory),
     SelectFragmentKind(FragmentKind),
+    SetFragmentAttachSite(Option<usize>),
     AttachActiveFragmentToSelected,
     CopyGroup,
     ClearCopiedGroup,
@@ -157,6 +162,7 @@ pub enum Action {
     SetRenderStyle(RenderStyle),
     CycleLabelMode,
     ToggleHydrogens,
+    ToggleBondOrders,
     TogglePolyhedra,
     ToggleLook,
     ToggleShowCell,
@@ -276,6 +282,7 @@ pub enum Action {
     CancelCompute,
     ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
     SetInputFormat(InputFormat),
+    ApplyQcTemplate(reshiki::qc_input::Template),
     SetQcJob(QcJob),
     InputField(InputField, String),
     SetDirectCoords(bool),
@@ -425,6 +432,7 @@ pub(super) struct Studio {
     active_element: String,
     active_geometry: ElementGeometry,
     active_fragment: FragmentKind,
+    fragment_attach_site: Option<usize>,
     fragment_category: FragmentCategory,
     build_palette: BuildPalette,
     periodic_picker_open: bool,
@@ -442,6 +450,7 @@ pub(super) struct Studio {
     look: Look,
     label_mode: LabelMode,
     show_hydrogens: bool,
+    show_bond_orders: bool,
     show_polyhedra: bool,
     show_cell: bool,
     image_owner: u64,
@@ -591,6 +600,7 @@ impl Studio {
             active_element: "C".into(),
             active_geometry: ElementGeometry::default_for("C"),
             active_fragment: FragmentKind::Methyl,
+            fragment_attach_site: None,
             fragment_category: FragmentCategory::Groups,
             build_palette: BuildPalette::Element,
             periodic_picker_open: false,
@@ -608,6 +618,7 @@ impl Studio {
             look: Look::Flat,
             label_mode: LabelMode::None,
             show_hydrogens: true,
+            show_bond_orders: true,
             show_polyhedra: has_poly,
             show_cell: true,
             image_owner: NEXT_STUDIO_IMAGE_OWNER.fetch_add(1, Ordering::Relaxed),
@@ -1024,6 +1035,7 @@ impl App {
                     .is_some_and(|origin| self.studio_drawing_index(origin).is_some()),
                 &self.settings.mlip,
                 self.studio_group.as_ref(),
+                &self.appearance.input_templates,
             )
             .map(Message::Studio3d),
         )
@@ -1194,6 +1206,44 @@ impl App {
             self.end_studio_gesture();
         }
         match action {
+            Action::ToggleStudio => {
+                let want_studio = !self.active_is_studio3d();
+                let preferred = if want_studio {
+                    self.tabs.last_3d_tab
+                } else {
+                    self.tabs.last_2d_tab
+                };
+                let target = preferred
+                    .and_then(|id| {
+                        self.strip()
+                            .enumerate()
+                            .find(|(_, tab)| tab.id == id && tab.studio3d.is_some() == want_studio)
+                            .map(|(i, _)| i)
+                    })
+                    .or_else(|| {
+                        let active = self.tabs.active;
+                        self.strip()
+                            .enumerate()
+                            .filter(|(_, tab)| tab.studio3d.is_some() == want_studio)
+                            .min_by_key(|(i, _)| i.abs_diff(active))
+                            .map(|(i, _)| i)
+                    });
+                if let Some(index) = target {
+                    self.select_tab(index);
+                } else if want_studio {
+                    self.add_tab();
+                    self.tab.studio3d = Some(Box::new(Studio::new(
+                        None,
+                        Structure::empty(),
+                        None,
+                        None,
+                        [1; 3],
+                    )));
+                } else {
+                    self.add_tab();
+                }
+                Task::none()
+            }
             Action::OpenNewTab => {
                 self.add_tab();
                 self.tab.studio3d = Some(Box::new(Studio::new(
@@ -1247,6 +1297,16 @@ impl App {
                 Task::none()
             }
             Action::CopyActiveInput => self.copy_studio3d_input(),
+            Action::SetInputFormat(fmt) => {
+                if let Some(studio) = &mut self.tab.studio3d
+                    && let Err(err) = studio
+                        .input
+                        .set_format(fmt, &self.appearance.input_templates)
+                {
+                    studio.status = err;
+                }
+                Task::none()
+            }
             Action::FitCamera => {
                 let width = self.studio_inspector_width();
                 if let Some(studio) = &mut self.tab.studio3d {
@@ -1663,13 +1723,26 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 && let Some(&first) = FragmentKind::for_category(cat).first()
             {
                 studio.active_fragment = first;
+                studio.fragment_attach_site = None;
             }
             studio.activate_palette(BuildPalette::FunctionalGroup);
         }
         Action::SelectFragmentKind(kind) => {
+            if studio.active_fragment != kind {
+                studio.fragment_attach_site = None;
+            }
             studio.active_fragment = kind;
             studio.fragment_category = kind.category();
             studio.activate_palette(BuildPalette::FunctionalGroup);
+        }
+        Action::SetFragmentAttachSite(site) => {
+            studio.fragment_attach_site = site;
+            studio.activate_palette(BuildPalette::FunctionalGroup);
+            studio.status = format!(
+                "{}: join at {}",
+                studio.active_fragment.full_label(),
+                studio.active_fragment.active_site_label(site)
+            );
         }
         Action::AttachCopiedGroup {
             owner,
@@ -1911,6 +1984,14 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::ToggleHydrogens => {
             studio.show_hydrogens = !studio.show_hydrogens;
+        }
+        Action::ToggleBondOrders => {
+            studio.show_bond_orders = !studio.show_bond_orders;
+            studio.status = if studio.show_bond_orders {
+                "Bonds: Bond types (GaussView style)".into()
+            } else {
+                "Bonds: Uniform single cylinders".into()
+            };
         }
         Action::TogglePolyhedra => {
             studio.push_undo_view_setting();
@@ -2783,13 +2864,32 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::CancelCompute
         | Action::ComputeFinished(..) => {}
         Action::SetInputFormat(fmt) => {
-            studio.input.format = fmt;
-            studio.input.active_file = 0;
+            if let Err(err) = studio.input.set_format(fmt, &[]) {
+                studio.status = err;
+            }
         }
-        Action::SetQcJob(job) => studio.input.qc_job = job,
+        Action::ApplyQcTemplate(tpl) => {
+            let name = tpl.name.clone();
+            studio.input.apply_template(&tpl);
+            studio.status = format!("Applied preset: {name}");
+        }
+        Action::SetQcJob(job) => {
+            studio.input.qc_job = job;
+            studio.input.preset_name = None;
+        }
         Action::InputField(field, value) => match field {
-            InputField::Method => studio.input.method = value,
-            InputField::Basis => studio.input.basis = value,
+            InputField::Method => {
+                studio.input.method = value;
+                studio.input.preset_name = None;
+            }
+            InputField::Basis => {
+                studio.input.basis = value;
+                studio.input.preset_name = None;
+            }
+            InputField::Extra => {
+                studio.input.extra = value;
+                studio.input.preset_name = None;
+            }
             InputField::Charge => studio.input.charge = value,
             InputField::Multiplicity => studio.input.multiplicity = value,
             InputField::Encut => studio.input.encut_ev = value,
@@ -2797,7 +2897,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         },
         Action::SetDirectCoords(direct) => studio.input.direct_coords = direct,
         Action::SelectInputFile(idx) => studio.input.active_file = idx,
-        Action::OpenNewTab
+        Action::ToggleStudio
+        | Action::OpenNewTab
         | Action::OpenLinkedFromSelection
         | Action::OpenLinkedModel(_)
         | Action::SendTo2d

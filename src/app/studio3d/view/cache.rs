@@ -7,12 +7,13 @@ use reshiki::materials3d::InterfaceMatchPreview;
 use std::{cell::RefCell, sync::Arc};
 
 type Cached<K, V> = RefCell<Option<(K, V)>>;
+type AtomCacheKey = (u64, usize, Option<(FragmentKind, Option<usize>)>);
 
 #[derive(Default)]
 pub(in super::super) struct ViewCache {
     analysis: Cached<u64, Arc<Analysis>>,
     group: Cached<(u64, [usize; 2]), Result<Arc<CopiedGroup>, String>>,
-    atom: Cached<(u64, usize, Option<FragmentKind>), Arc<AtomAnalysis>>,
+    atom: Cached<AtomCacheKey, Arc<AtomAnalysis>>,
     frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
 }
@@ -97,14 +98,16 @@ impl Studio {
 
     pub(super) fn atom_analysis(&self, index: usize) -> Arc<AtomAnalysis> {
         let (id, s) = self.analysis_source();
-        let kind =
-            (self.build_palette == BuildPalette::FunctionalGroup).then_some(self.active_fragment);
+        let kind = (self.build_palette == BuildPalette::FunctionalGroup)
+            .then_some((self.active_fragment, self.fragment_attach_site));
         cached(&self.view_cache.atom, (id, index, kind), || {
             Arc::new(AtomAnalysis {
                 coordination: s.atom_coordination_summary(index),
                 stereocenter: s.is_tetrahedral_stereocenter(index),
-                attachment_error: kind.and_then(|k| s.fragment_attachment_error(index, k)),
-                replaces_methyl: kind.is_some_and(|k| s.methyl_replacement(index, k).is_some()),
+                attachment_error: kind
+                    .and_then(|(k, site)| s.fragment_attachment_error_at(index, k, site)),
+                replaces_methyl: kind
+                    .is_some_and(|(k, site)| s.methyl_replacement_at(index, k, site)),
             })
         })
     }

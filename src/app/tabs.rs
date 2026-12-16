@@ -58,6 +58,9 @@ pub(super) struct State {
     pub(super) temporary_depth: usize,
     /// Tabs added to hold a file that is still opening, with their file epoch.
     pub(super) opening: Vec<(TabId, u64)>,
+    /// Last active 2D drawing tab and 3D Studio tab for toggling via the header button.
+    pub(super) last_2d_tab: Option<TabId>,
+    pub(super) last_3d_tab: Option<TabId>,
     /// The budget of a [`App::trim_histories`] asked for during that routing.
     pending_trim: Option<usize>,
 }
@@ -343,6 +346,13 @@ impl App {
         let active = self.tabs.active;
         if index == active || index > self.tabs.background.len() {
             return;
+        }
+        if self.tabs.temporary_depth == 0 {
+            if self.tab.studio3d.is_some() {
+                self.tabs.last_3d_tab = Some(self.tab.id);
+            } else {
+                self.tabs.last_2d_tab = Some(self.tab.id);
+            }
         }
         self.sync_drawing_panel_context();
         self.leave_tab();

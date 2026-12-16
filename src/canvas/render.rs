@@ -22,7 +22,7 @@ pub(super) fn draw_document(
     draw_document_with_minimum_stroke(frame, doc, camera, bounds, 0.);
 }
 
-pub(super) fn draw_document_with_minimum_stroke(
+pub(crate) fn draw_document_with_minimum_stroke(
     frame: &mut layered::Frame<'_>,
     doc: &Document,
     camera: Camera,

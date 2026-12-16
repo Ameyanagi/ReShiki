@@ -6,7 +6,8 @@
 use super::compute::{ComputeConfig, ComputeTask};
 use super::structure::{Structure, element_mass, len3};
 use reshiki::qc_input::{
-    self, Geometry, Job as QcJob, Program as QcProgram, Settings as QcSettings,
+    self, ExcitedStateSettings, Geometry, Job as QcJob, Program as QcProgram, Refinement,
+    Settings as QcSettings, Solvation, Template as QcTemplate,
 };
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -53,6 +54,40 @@ impl InputFormat {
     pub(super) fn is_molecular_qc(self) -> bool {
         matches!(self, Self::Gaussian | Self::Orca | Self::Gamess)
     }
+
+    pub(super) fn qc_program(self) -> Option<QcProgram> {
+        match self {
+            Self::Gaussian => Some(QcProgram::Gaussian),
+            Self::Orca => Some(QcProgram::Orca),
+            Self::Gamess => Some(QcProgram::Gamess),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TemplateChoice(pub(super) QcTemplate);
+
+impl std::fmt::Display for TemplateChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.name)
+    }
+}
+
+pub(super) fn templates_for(format: InputFormat, saved: &[QcTemplate]) -> Vec<TemplateChoice> {
+    let Some(program) = format.qc_program() else {
+        return Vec::new();
+    };
+    qc_input::recommended_templates(program)
+        .into_iter()
+        .chain(
+            saved
+                .iter()
+                .filter(|t| t.only.is_none_or(|p| p == program))
+                .cloned(),
+        )
+        .map(TemplateChoice)
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -75,9 +110,18 @@ impl GeneratedFile {
 #[derive(Debug, Clone)]
 pub(super) struct InputConfig {
     pub format: InputFormat,
+    pub preset_name: Option<String>,
     pub qc_job: QcJob,
     pub method: String,
     pub basis: String,
+    pub metal_basis: String,
+    pub excited_states: ExcitedStateSettings,
+    pub refinement: Option<Refinement>,
+    pub cores: u32,
+    pub memory_gb: u32,
+    pub extra: String,
+    pub solvation: Solvation,
+    pub(super) method_program: QcProgram,
     pub charge: String,
     pub multiplicity: String,
     pub kspacing: String,
@@ -88,25 +132,109 @@ pub(super) struct InputConfig {
 
 impl Default for InputConfig {
     fn default() -> Self {
-        Self {
+        let mut config = Self {
             format: InputFormat::Gaussian,
+            preset_name: None,
             qc_job: QcJob::OptFreq,
-            method: "B3LYP".into(),
-            basis: "6-311+G(d,p)".into(),
+            method: "B3LYP-D3BJ".into(),
+            basis: "def2-SVP".into(),
+            metal_basis: String::new(),
+            excited_states: ExcitedStateSettings::default(),
+            refinement: None,
+            cores: 8,
+            memory_gb: 16,
+            extra: String::new(),
+            solvation: Solvation::GasPhase,
+            method_program: QcProgram::Gaussian,
             charge: String::new(),
             multiplicity: String::new(),
             kspacing: "0.25".into(),
             encut_ev: "520".into(),
             direct_coords: true,
             active_file: 0,
+        };
+        if let Some(first) = qc_input::recommended_templates(QcProgram::Gaussian)
+            .into_iter()
+            .next()
+        {
+            config.apply_template(&first);
         }
+        config
     }
 }
 
 impl InputConfig {
+    pub(super) fn apply_template(&mut self, template: &QcTemplate) {
+        self.preset_name = Some(template.name.clone());
+        self.qc_job = template.job;
+        self.method = template.method.clone();
+        self.basis = template.basis.clone();
+        self.metal_basis = template.metal_basis.clone();
+        self.excited_states = template.excited_states.clone();
+        self.refinement = template.refinement.clone();
+        self.cores = template.cores;
+        self.memory_gb = template.memory_gb;
+        self.extra = template.extra.clone();
+        self.solvation = template.solvation;
+        self.active_file = 0;
+        if let Some(program) = self.format.qc_program() {
+            self.method_program = program;
+        }
+    }
+
+    pub(super) fn set_format(
+        &mut self,
+        fmt: InputFormat,
+        saved: &[QcTemplate],
+    ) -> Result<(), String> {
+        let Some(program) = fmt.qc_program() else {
+            self.format = fmt;
+            self.active_file = 0;
+            return Ok(());
+        };
+        if let Some(name) = self.preset_name.clone() {
+            let list = templates_for(fmt, saved);
+            if let Some(found) = list
+                .iter()
+                .find(|t| t.0.name == name)
+                .or_else(|| list.first())
+            {
+                self.format = fmt;
+                self.apply_template(&found.0);
+                return Ok(());
+            }
+        }
+        let switched = qc_input::switch_method(self.method_program, program, &self.method)
+            .map_err(|e| e.to_string())?;
+        self.format = fmt;
+        self.active_file = 0;
+        if program == QcProgram::Gamess
+            && let Some(substitute) = qc_input::nearest_gamess_basis(&self.basis)
+        {
+            self.basis = substitute.into();
+        }
+        self.method = switched;
+        self.method_program = program;
+        Ok(())
+    }
+
+    pub(super) fn moves_atoms_qc_job(job: QcJob) -> bool {
+        matches!(
+            job,
+            QcJob::Optimize
+                | QcJob::OptFreq
+                | QcJob::TransitionState
+                | QcJob::Qst2
+                | QcJob::Qst3
+                | QcJob::Irc
+                | QcJob::NebTs
+                | QcJob::TwoLevel
+        )
+    }
+
     pub(super) fn includes_frozen_atoms(&self) -> bool {
         match self.format {
-            InputFormat::Orca => matches!(self.qc_job, QcJob::Optimize | QcJob::OptFreq),
+            InputFormat::Orca => Self::moves_atoms_qc_job(self.qc_job),
             InputFormat::Gaussian | InputFormat::Vasp | InputFormat::QuantumEspresso => true,
             _ => false,
         }
@@ -308,7 +436,7 @@ fn generate_qc_input(
     };
 
     // Build frozen-atom & internal-coordinate constraints/scans for ORCA.
-    let mut extra = String::new();
+    let mut extra = input.extra.trim().to_owned();
     let frozen_indices: Vec<usize> = structure
         .atoms
         .iter()
@@ -316,7 +444,7 @@ fn generate_qc_input(
         .filter_map(|(i, a)| a.frozen.then_some(i))
         .collect();
     let constrained = !frozen_indices.is_empty() || !structure.constraints.is_empty();
-    let optimize = matches!(input.qc_job, QcJob::Optimize | QcJob::OptFreq);
+    let optimize = InputConfig::moves_atoms_qc_job(input.qc_job);
     if program == QcProgram::Gamess && optimize && constrained {
         return Err(
             "Studio cannot export frozen atoms, internal freezes or scans for GAMESS optimization. Choose Gaussian or ORCA to keep them.".into(),
@@ -329,6 +457,9 @@ fn generate_qc_input(
     }
     let orca_constraints = program == QcProgram::Orca && constrained;
     if orca_constraints && input.includes_frozen_atoms() {
+        if !extra.is_empty() {
+            extra.push('\n');
+        }
         extra.push_str("%geom\n");
         let frozen_internals: Vec<&super::structure::InternalConstraint> = structure
             .constraints
@@ -397,18 +528,23 @@ fn generate_qc_input(
         } else {
             input.qc_job
         },
-        excited_states: Default::default(),
-        refinement: Default::default(),
+        excited_states: input.excited_states.clone(),
+        refinement: (input.qc_job == QcJob::TwoLevel).then(|| {
+            input
+                .refinement
+                .clone()
+                .unwrap_or_else(|| Refinement::for_program(program))
+        }),
         method: input.method.clone(),
         basis: input.basis.clone(),
-        metal_basis: String::new(),
+        metal_basis: input.metal_basis.clone(),
         charge,
         multiplicity,
-        cores: 8,
-        memory_gb: 16,
+        cores: input.cores,
+        memory_gb: input.memory_gb,
         title: format!("{} - ReShiki 3D Studio", structure.name),
         extra,
-        solvation: Default::default(),
+        solvation: input.solvation,
         irc_points: 30,
         neb_images: 12,
         neb_use_guess: true,
@@ -502,24 +638,66 @@ fn format_gaussian_coords(
     optimize: bool,
 ) -> String {
     let has_modred = optimize && !structure.constraints.is_empty();
-    let mut out = String::with_capacity(gjf.len() + structure.atoms.len() * 8 + 64);
+    let mut modred_lines = String::new();
+    if has_modred {
+        for c in &structure.constraints {
+            let tag = match c.atoms.len() {
+                2 => "B",
+                3 => "A",
+                4 => "D",
+                _ => continue,
+            };
+            let ids: Vec<String> = c.atoms.iter().map(|i| (i + 1).to_string()).collect();
+            if let Some((steps, step_size)) = c.scan {
+                let _ = writeln!(
+                    modred_lines,
+                    "{tag} {} S {steps} {step_size:.4}",
+                    ids.join(" ")
+                );
+            } else {
+                let _ = writeln!(modred_lines, "{tag} {} F", ids.join(" "));
+            }
+        }
+    }
+
+    let mut out =
+        String::with_capacity(gjf.len() + structure.atoms.len() * 8 + modred_lines.len() + 64);
     let mut atom_idx = 0usize;
     let mut in_coords = false;
+    let mut in_first_job = true;
+    let mut modred_written = false;
     for line in gjf.lines() {
+        if line.trim().eq_ignore_ascii_case("--Link1--") {
+            if has_modred && !modred_written {
+                if !out.ends_with("\n\n") {
+                    out.push('\n');
+                }
+                out.push_str(&modred_lines);
+                out.push('\n');
+                modred_written = true;
+            }
+            in_first_job = false;
+            in_coords = false;
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
         if !in_coords {
-            if has_modred && line.trim_start().starts_with('#') {
+            if in_first_job && has_modred && line.trim_start().starts_with('#') {
                 out.push_str(&merge_gaussian_modredundant_route(line));
                 out.push('\n');
                 continue;
             }
             out.push_str(line);
             out.push('\n');
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() == 2
-                && parts.first().is_some_and(|p| p.parse::<i32>().is_ok())
-                && parts.get(1).is_some_and(|p| p.parse::<u32>().is_ok())
-            {
-                in_coords = true;
+            if in_first_job {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() == 2
+                    && parts.first().is_some_and(|p| p.parse::<i32>().is_ok())
+                    && parts.get(1).is_some_and(|p| p.parse::<u32>().is_ok())
+                {
+                    in_coords = true;
+                }
             }
             continue;
         }
@@ -550,24 +728,11 @@ fn format_gaussian_coords(
             out.push('\n');
         }
     }
-    if has_modred {
+    if has_modred && !modred_written {
         if !out.ends_with("\n\n") {
             out.push('\n');
         }
-        for c in &structure.constraints {
-            let tag = match c.atoms.len() {
-                2 => "B",
-                3 => "A",
-                4 => "D",
-                _ => continue,
-            };
-            let ids: Vec<String> = c.atoms.iter().map(|i| (i + 1).to_string()).collect();
-            if let Some((steps, step_size)) = c.scan {
-                let _ = writeln!(out, "{tag} {} S {steps} {step_size:.4}", ids.join(" "));
-            } else {
-                let _ = writeln!(out, "{tag} {} F", ids.join(" "));
-            }
-        }
+        out.push_str(&modred_lines);
         out.push('\n');
     }
     out
@@ -1138,15 +1303,10 @@ mod tests {
     fn gamess_refuses_optimizations_that_would_drop_constraints() {
         let mut s = Structure::preset(Preset::Ethanol);
         let export = |s: &Structure, qc_job| {
-            generate_files(
-                s,
-                &InputConfig {
-                    format: InputFormat::Gamess,
-                    qc_job,
-                    ..Default::default()
-                },
-                &ComputeConfig::default(),
-            )
+            let mut cfg = InputConfig::default();
+            cfg.set_format(InputFormat::Gamess, &[]).unwrap();
+            cfg.qc_job = qc_job;
+            generate_files(s, &cfg, &ComputeConfig::default())
         };
         export(&s, QcJob::Optimize).unwrap();
         s.atoms[0].frozen = true;
@@ -1488,11 +1648,9 @@ mod tests {
         structure.atoms[3].isotope = Some(2);
         let compute = ComputeConfig::default();
         let export = |format| {
-            let input = InputConfig {
-                format,
-                qc_job: QcJob::SinglePoint,
-                ..InputConfig::default()
-            };
+            let mut input = InputConfig::default();
+            input.set_format(format, &[]).unwrap();
+            input.qc_job = QcJob::SinglePoint;
             generate_files(&structure, &input, &compute)
                 .unwrap()
                 .remove(0)
@@ -1521,5 +1679,86 @@ mod tests {
                 "{format:?}"
             );
         }
+    }
+
+    #[test]
+    fn qc_presets_switch_cleanly_across_gaussian_orca_and_gamess() {
+        let s = Structure::preset(Preset::Ethanol);
+        let compute = ComputeConfig::default();
+        let mut cfg = InputConfig::default();
+        assert_eq!(cfg.preset_name.as_deref(), Some("Optimize + check minimum"));
+        assert_eq!(cfg.method, "B3LYP-D3BJ");
+        assert_eq!(cfg.basis, "def2-SVP");
+
+        cfg.set_format(InputFormat::Orca, &[]).unwrap();
+        assert_eq!(cfg.preset_name.as_deref(), Some("Optimize + check minimum"));
+        assert_eq!(cfg.method, "r2SCAN-3c");
+        let orca_opt = generate_files(&s, &cfg, &compute).expect("orca preset");
+        assert!(orca_opt[0].text.contains("r2SCAN-3c"));
+
+        let orca_refine = templates_for(InputFormat::Orca, &[])
+            .into_iter()
+            .find(|t| t.0.name == "Refine electronic energy")
+            .expect("orca refine preset");
+        cfg.apply_template(&orca_refine.0);
+        assert!(cfg.extra.contains("RIJCOSX"));
+        let orca_sp = generate_files(&s, &cfg, &compute).expect("orca refine");
+        assert!(orca_sp[0].text.contains("wB97M-V"));
+        assert!(orca_sp[0].text.contains("RIJCOSX"));
+
+        cfg.set_format(InputFormat::Gamess, &[]).unwrap();
+        assert_eq!(cfg.basis, "cc-pVTZ");
+        let gamess = generate_files(&s, &cfg, &compute).expect("gamess preset");
+        assert!(gamess[0].text.contains("$CONTRL"));
+
+        let mut custom = orca_refine.0.clone();
+        custom.name = "My Custom ORCA".into();
+        custom.only = Some(QcProgram::Orca);
+        let orca_list = templates_for(InputFormat::Orca, std::slice::from_ref(&custom));
+        assert!(orca_list.iter().any(|t| t.0.name == "My Custom ORCA"));
+        let gauss_list = templates_for(InputFormat::Gaussian, &[custom]);
+        assert!(!gauss_list.iter().any(|t| t.0.name == "My Custom ORCA"));
+
+        // Switching ORCA B3LYP -> Gaussian must fail without mutating format.
+        let mut b3lyp_cfg = InputConfig::default();
+        b3lyp_cfg.set_format(InputFormat::Orca, &[]).unwrap();
+        b3lyp_cfg.preset_name = None;
+        b3lyp_cfg.method = "B3LYP".into();
+        let err = b3lyp_cfg.set_format(InputFormat::Gaussian, &[]);
+        assert!(err.is_err());
+        assert_eq!(b3lyp_cfg.format, InputFormat::Orca);
+
+        // GAMESS TransitionState must also reject frozen atoms.
+        let mut frozen = Structure::preset(Preset::Ethanol);
+        frozen.atoms[0].frozen = true;
+        let mut gamess_ts = InputConfig::default();
+        gamess_ts.set_format(InputFormat::Gamess, &[]).unwrap();
+        gamess_ts.qc_job = QcJob::TransitionState;
+        assert!(generate_files(&frozen, &gamess_ts, &compute).is_err());
+
+        // Gaussian TwoLevel with internal freeze places ModRedundant constraints before --Link1--.
+        let mut constrained = Structure::preset(Preset::Ethanol);
+        assert!(constrained.toggle_internal_freeze(&[0, 1]));
+        let two_level = InputConfig {
+            qc_job: QcJob::TwoLevel,
+            refinement: Some(Refinement {
+                method: "wB97X-D".into(),
+                basis: "def2-TZVP".into(),
+                extra: String::new(),
+            }),
+            ..InputConfig::default()
+        };
+        let files = generate_files(&constrained, &two_level, &compute).expect("gaussian two-level");
+        let text = &files[0].text;
+        let link1_pos = text.find("--Link1--").expect("Link1 separator");
+        let constraint_pos = text.find("B 1 2 F").expect("ModRedundant freeze line");
+        assert!(
+            constraint_pos < link1_pos,
+            "ModRedundant lines must appear before --Link1--:\n{text}"
+        );
+        assert!(
+            !text[link1_pos..].contains("ModRedundant"),
+            "Refinement job after --Link1-- must not receive ModRedundant:\n{text}"
+        );
     }
 }

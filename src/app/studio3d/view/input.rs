@@ -1,6 +1,6 @@
 //! Input inspector for file formats, calculation parameters and generated file previews.
 use super::super::compute::ComputeTask;
-use super::super::input::{InputFormat, generate_files, vasp_potcar_order};
+use super::super::input::{InputFormat, generate_files, templates_for, vasp_potcar_order};
 use super::super::{Action, InputField, Studio};
 use super::{
     code_surface, full_button, labeled_input, labeled_input_with_hint, notice_surface,
@@ -10,9 +10,12 @@ use crate::app::workspace::{error_text, muted_text};
 use crate::appearance::{primary, secondary};
 use iced::widget::{button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Font, Length};
-use reshiki::qc_input::Job as QcJob;
+use reshiki::qc_input::{self, Job as QcJob, Template as QcTemplate};
 
-pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
+pub(super) fn input_page<'a>(
+    studio: &'a Studio,
+    saved_templates: &'a [QcTemplate],
+) -> Element<'a, Action> {
     let inp = &studio.input;
     let is_periodic = studio.structure.cell.is_some();
     let mut col = column![].spacing(10);
@@ -100,12 +103,39 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
 
     match inp.format {
         InputFormat::Gaussian | InputFormat::Orca | InputFormat::Gamess => {
+            let templates = templates_for(inp.format, saved_templates);
+            let selected_template = inp
+                .preset_name
+                .as_deref()
+                .and_then(|name| templates.iter().find(|t| t.0.name == name).cloned());
+            cfg_col = cfg_col.push(
+                column![
+                    text("Preset").size(10.5).style(muted_text),
+                    crate::appearance::pick_list(templates, selected_template, |choice| {
+                        Action::ApplyQcTemplate(choice.0)
+                    })
+                    .placeholder("Custom settings…")
+                    .width(Length::Fill)
+                    .text_size(11.5),
+                ]
+                .spacing(2),
+            );
             cfg_col = cfg_col.push(tab_row(
                 [QcJob::SinglePoint, QcJob::Optimize, QcJob::OptFreq]
                     .map(|job| (job.label(), inp.qc_job == job, Action::SetQcJob(job))),
                 10.5,
                 [4, 2],
             ));
+            if !matches!(
+                inp.qc_job,
+                QcJob::SinglePoint | QcJob::Optimize | QcJob::OptFreq
+            ) {
+                cfg_col = cfg_col.push(
+                    text(format!("Active job: {}", inp.qc_job.label()))
+                        .size(10.5)
+                        .style(muted_text),
+                );
+            }
             cfg_col = cfg_col.push(
                 row![
                     labeled_input("Method", &inp.method, |v| {
@@ -117,6 +147,12 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
                 ]
                 .spacing(6),
             );
+            cfg_col = cfg_col.push(labeled_input_with_hint(
+                "Keywords",
+                "Optional extra keywords…",
+                &inp.extra,
+                |v| Action::InputField(InputField::Extra, v),
+            ));
             let mult_hint = inp
                 .electronic_state(&studio.structure)
                 .map_or_else(|_| "Auto".to_owned(), |(_, mult)| format!("Auto ({mult})"));
@@ -133,6 +169,11 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
                     }),
                 ]
                 .spacing(6),
+            );
+            cfg_col = cfg_col.push(
+                text(qc_input::output_check(inp.qc_job, &inp.method))
+                    .size(10.5)
+                    .style(muted_text),
             );
             if let Some(warn) = inp.parity_warning(&studio.structure) {
                 cfg_col = cfg_col.push(text(warn).size(10.5).style(error_text));
@@ -184,7 +225,7 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
             ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::MolecularDynamics
         )
     } else {
-        matches!(inp.qc_job, QcJob::Optimize | QcJob::OptFreq)
+        super::super::input::InputConfig::moves_atoms_qc_job(inp.qc_job)
     };
     if frozen_n > 0 && moves_atoms && inp.includes_frozen_atoms() {
         cfg_col = cfg_col.push(

@@ -1,4 +1,5 @@
 //! Build inspector for fragments, selections, internal coordinates and atom editing.
+mod geometries;
 mod templates;
 
 use super::super::structure::{CoordMoveMode, ElementGeometry, FragmentCategory, SmartSelectKind};
@@ -136,19 +137,21 @@ pub(super) fn build_page<'a>(
     match studio.build_palette {
         BuildPalette::Element => {
             let geom_options = ElementGeometry::options_for(&studio.active_element);
-            let geom_track = container(
-                row(geom_options.iter().copied().map(|g| {
-                    let active = studio.active_geometry == g;
-                    let btn = full_button(g.short_label(), 11.0, [4, 4])
-                        .style(segment(active))
-                        .on_press(Action::SetElementGeometry(g));
-                    studio_hint(btn, g.full_label(), tooltip::Position::Top)
-                }))
-                .spacing(2),
-            )
-            .width(Length::Fill)
-            .padding(2)
-            .style(segment_track);
+            const QUICK_METALS: [&str; 10] =
+                ["Fe", "Co", "Ni", "Cu", "Ru", "Rh", "Pd", "Ir", "Pt", "Au"];
+            let mut metal_rows = column![].spacing(3);
+            for chunk in QUICK_METALS.chunks(5) {
+                let mut r = row![].spacing(3);
+                for &sym in chunk {
+                    let active = studio.active_element == sym;
+                    r = r.push(
+                        full_button(sym, 11.0, [3, 4])
+                            .style(control(active))
+                            .on_press(Action::SetActiveElement(sym.to_owned())),
+                    );
+                }
+                metal_rows = metal_rows.push(r);
+            }
             let free_preview = studio
                 .active_geometry
                 .fragment_preview(&studio.active_element, false);
@@ -172,7 +175,28 @@ pub(super) fn build_page<'a>(
                     ]
                     .align_y(Alignment::Center),
                 )
-                .push(geom_track)
+                .push(
+                    text(studio.active_geometry.full_label())
+                        .size(10.5)
+                        .style(muted_text),
+                )
+                .push(geometries::picker(
+                    &studio.active_element,
+                    studio.active_geometry,
+                    geom_options,
+                ))
+                .push(
+                    row![
+                        text("Metals & coordination").size(10.5).style(muted_text),
+                        Space::new().width(Length::Fill),
+                        button(text("Periodic table…").size(10.5))
+                            .padding([2, 6])
+                            .style(control(studio.periodic_picker_open))
+                            .on_press(Action::TogglePeriodicPicker),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .push(metal_rows)
                 .push(
                     text("Click H to substitute, click atom to attach (Alt+click replaces), or click empty space.")
                         .size(10.5)
@@ -203,6 +227,7 @@ pub(super) fn build_page<'a>(
             build_card = build_card.push(cat_track).push(templates::picker(
                 studio.fragment_category,
                 studio.active_fragment,
+                studio.fragment_attach_site,
             ));
             if let &[idx] = studio.selection.as_slice()
                 && let Some(atom) = studio.structure.atoms.get(idx)
@@ -212,10 +237,11 @@ pub(super) fn build_page<'a>(
                 let action_label = if let Some(reason) = error {
                     reason.to_string()
                 } else {
-                    studio.active_fragment.target_label(
+                    studio.active_fragment.target_label_at(
                         idx,
                         &atom.element,
                         atom.element == "H" || analysis.replaces_methyl,
+                        studio.fragment_attach_site,
                     )
                 };
                 build_card = build_card.push(
@@ -234,10 +260,17 @@ pub(super) fn build_page<'a>(
                     ),
                 );
             }
+            if let Some(site_card) =
+                templates::attach_site_picker(studio.active_fragment, studio.fragment_attach_site)
+            {
+                build_card = build_card.push(site_card);
+            }
             build_card = build_card.push(
                 text(format!(
                     "{} Alt-click to place freely. Alt + scroll adjusts depth.",
-                    studio.active_fragment.placement_hint()
+                    studio
+                        .active_fragment
+                        .placement_hint_at(studio.fragment_attach_site)
                 ))
                 .size(10.5)
                 .style(muted_text),
