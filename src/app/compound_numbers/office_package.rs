@@ -1,6 +1,6 @@
-//! Native Office packages stay in memory. Read only declared ReShiki OLE
-//! placements and replace their payloads without changing relationship XML.
-use super::{office_objects, office_storage};
+//! Edit only declared ReShiki objects and verified, independently placed
+//! pictures. Leave XML, relationships and all other ZIP entries untouched.
+use super::{office_objects, office_picture, office_storage};
 use reshiki::document::{Document, View};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -31,9 +31,21 @@ struct Target {
     previews: Vec<(String, Image)>,
 }
 
+#[derive(Debug)]
+enum Candidate {
+    Ole(Target),
+    Protected(String),
+    Picture {
+        image: String,
+        mime: &'static str,
+        fallback: Option<String>,
+        shared: bool,
+    },
+}
+
 // One drawing can occur in several stories or slides. Visit its first
 // placement once and keep every associated fallback image up to date.
-fn targets(xml: &office_objects::Xml, parts: &HashSet<String>) -> Result<Vec<Target>, String> {
+fn targets(xml: &office_objects::Xml, parts: &HashSet<String>) -> Result<Vec<Candidate>, String> {
     let manifest = office_objects::parse(xml, TYPES)?;
     let root = manifest.root_element();
     if !root.has_tag_name((CONTENT_TYPES, "Types")) {
@@ -77,10 +89,45 @@ fn targets(xml: &office_objects::Xml, parts: &HashSet<String>) -> Result<Vec<Tar
             .map(String::as_str)
     };
 
-    let mut result: Vec<Target> = Vec::new();
+    let mut result: Vec<Candidate> = Vec::new();
     let mut positions = HashMap::new();
     let mut owners = HashMap::new();
-    for object in office_objects::objects(xml, parts)? {
+    for placement in office_objects::placements(xml, parts)? {
+        let object = match placement {
+            office_objects::Placement::Ole(object) => object,
+            office_objects::Placement::Protected(path) => {
+                if matches!(mime(&path), Some(office_picture::PNG | office_picture::SVG)) {
+                    result.push(Candidate::Protected(path));
+                }
+                continue;
+            }
+            office_objects::Placement::Picture {
+                image,
+                fallback,
+                shared,
+            } => {
+                // Do not open arbitrary media or treat an unrecognized
+                // metafile as a ReShiki drawing.
+                let kind = match mime(&image) {
+                    Some(office_picture::PNG) if fallback.is_none() => office_picture::PNG,
+                    Some(office_picture::SVG)
+                        if fallback
+                            .as_deref()
+                            .is_none_or(|p| mime(p) == Some(office_picture::PNG)) =>
+                    {
+                        office_picture::SVG
+                    }
+                    _ => continue,
+                };
+                result.push(Candidate::Picture {
+                    image,
+                    mime: kind,
+                    fallback,
+                    shared,
+                });
+                continue;
+            }
+        };
         if mime(&object.storage) != Some("application/vnd.openxmlformats-officedocument.oleobject")
         {
             return Err(format!(
@@ -107,13 +154,13 @@ fn targets(xml: &office_objects::Xml, parts: &HashSet<String>) -> Result<Vec<Tar
                 None => unique.push((path, kind)),
             }
         }
-        if let Some(existing) = result.get_mut(index) {
+        if let Some(Candidate::Ole(existing)) = result.get_mut(index) {
             existing.previews.extend(unique);
         } else {
-            result.push(Target {
+            result.push(Candidate::Ole(Target {
                 storage: object.storage,
                 previews: unique,
-            });
+            }));
         }
     }
     Ok(result)
@@ -170,7 +217,7 @@ fn decode_xml(bytes: Vec<u8>, name: &str) -> Result<String, String> {
     Ok(text)
 }
 
-fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Target>), String> {
+fn scan(bytes: &[u8]) -> Result<(Archive<'_>, Vec<Candidate>), String> {
     if bytes.len() > MAX_PACKAGE || !bytes.starts_with(b"PK\x03\x04") {
         return Err("Choose an unencrypted DOCX, PPTX or XLSX no larger than 128 MB".into());
     }
@@ -277,10 +324,21 @@ fn rewrite(
     Ok(bytes)
 }
 
+enum Source {
+    Ole {
+        target: Target,
+        frame_pt: [f32; 2],
+    },
+    Picture {
+        image: String,
+        fallback: Option<String>,
+        picture: office_picture::Picture,
+    },
+}
+
 struct Original {
-    target: Target,
+    source: Source,
     view: Option<View>,
-    frame_pt: [f32; 2],
     digest: [u8; 32],
 }
 
@@ -288,6 +346,7 @@ pub(super) struct Package<'a> {
     archive: Archive<'a>,
     originals: Vec<Original>,
     documents: Vec<Document>,
+    pub(super) unverified_pictures: usize,
 }
 
 fn storage(archive: &mut Archive<'_>, path: &str) -> Result<Vec<u8>, String> {
@@ -299,25 +358,104 @@ fn storage(archive: &mut Archive<'_>, path: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+// A skipped shared drawing could retain a label assigned to a different
+// structure later in this file. Report that file at preview, without
+// rejecting routine shared bitmaps that carry no ReShiki snapshot.
+fn check_shared(path: &str, bytes: &[u8]) -> Result<(), String> {
+    if let Some(Ok(_)) = reshiki::payload::read(bytes) {
+        return Err(format!(
+            "Cannot safely update shared ReShiki picture {path}. Check for hidden, cropped or conflicting copies."
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
     let (mut archive, targets) = scan(bytes)?;
     let mut documents = Vec::with_capacity(targets.len());
     let mut originals = Vec::with_capacity(targets.len());
-    for target in targets {
-        let original = storage(&mut archive, &target.storage)?;
-        let (native, frame) = office_storage::unpack(&original)
-            .map_err(|error| format!("Cannot read {}: {error}", target.storage))?;
-        let mut document = Document::from_json(&native)?;
-        let view = View::read(&native);
-        let frame_pt = frame.unwrap_or_else(|| reshiki::export::office_frame_points(&document));
-        // Compare like serializations so migration or JSON formatting cannot
-        // dirty an untouched object. Keep its entire original OLE stream.
+    let mut unverified_pictures = 0;
+    for candidate in targets {
+        let (mut document, view, source) = match candidate {
+            Candidate::Ole(target) => {
+                let original = storage(&mut archive, &target.storage)?;
+                let (native, frame) = office_storage::unpack(&original)
+                    .map_err(|error| format!("Cannot read {}: {error}", target.storage))?;
+                let document = Document::from_json(&native)?;
+                let frame_pt =
+                    frame.unwrap_or_else(|| reshiki::export::office_frame_points(&document));
+                (
+                    document,
+                    View::read(&native),
+                    Source::Ole { target, frame_pt },
+                )
+            }
+            Candidate::Protected(path) => {
+                check_shared(&path, &storage(&mut archive, &path)?)?;
+                continue;
+            }
+            Candidate::Picture {
+                image,
+                mime,
+                fallback,
+                shared,
+            } => {
+                let bytes = storage(&mut archive, &image)?;
+                // Editable ReShiki SVGs start with a short root tag and
+                // immediately carry the snapshot. Avoid inflating a separate
+                // compatibility PNG just to reject a foreign SVG.
+                if mime == office_picture::SVG {
+                    let marker = b"<metadata><reshiki:drawing ";
+                    let head = bytes.get(..1024).unwrap_or(&bytes);
+                    if !head.windows(marker.len()).any(|window| window == marker) {
+                        unverified_pictures += 1;
+                        if shared {
+                            check_shared(&image, &bytes)?;
+                            if let Some(path) = &fallback {
+                                check_shared(path, &storage(&mut archive, path)?)?;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let png = fallback
+                    .as_deref()
+                    .map(|name| storage(&mut archive, name))
+                    .transpose()?;
+                // Foreign pictures and stale or ambiguous snapshots have no
+                // authority to change this file or consume a series number.
+                let Ok(Some((document, picture))) = office_picture::read(
+                    mime,
+                    &bytes,
+                    png.as_deref().map(|data| (office_picture::PNG, data)),
+                ) else {
+                    unverified_pictures += 1;
+                    if shared {
+                        check_shared(&image, &bytes)?;
+                        if let (Some(path), Some(bytes)) = (&fallback, &png) {
+                            check_shared(path, bytes)?;
+                        }
+                    }
+                    continue;
+                };
+                (
+                    document,
+                    None,
+                    Source::Picture {
+                        image,
+                        fallback,
+                        picture,
+                    },
+                )
+            }
+        };
+        // Compare like serializations so migrations or JSON formatting alone
+        // never dirty an untouched placement.
         let digest = Sha256::digest(super::files::native_bytes(&mut document, view)?).into();
         documents.push(document);
         originals.push(Original {
-            target,
+            source,
             view,
-            frame_pt,
             digest,
         });
     }
@@ -325,10 +463,17 @@ pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
         archive,
         originals,
         documents,
+        unverified_pictures,
     })
 }
 
 impl Package<'_> {
+    pub(super) fn has_objects(&self) -> bool {
+        self.originals
+            .iter()
+            .any(|o| matches!(o.source, Source::Ole { .. }))
+    }
+
     pub(super) fn documents_mut(&mut self) -> &mut [Document] {
         &mut self.documents
     }
@@ -353,27 +498,42 @@ impl Package<'_> {
             if digest == original.digest {
                 continue;
             }
-            let preview = reshiki::export::office_file_preview(
-                &doc,
-                settings.copy_paper(),
-                settings.copy_dpi.get(),
-                original.frame_pt,
-            )?;
-            let embedded = office_storage::repack(
-                &storage(&mut self.archive, &original.target.storage)?,
-                &native,
-                &preview.png,
-                &preview.metafile,
-                &preview.wmf,
-            )?;
-            replace(original.target.storage, &embedded)?;
-            for (name, kind) in original.target.previews {
-                let image = match kind {
-                    Image::Emf => &preview.metafile,
-                    Image::Png => &preview.png,
-                    Image::Wmf => &preview.wmf,
-                };
-                replace(name, image)?;
+            match original.source {
+                Source::Picture {
+                    image,
+                    fallback,
+                    picture,
+                } => {
+                    let (main, png) = picture.write(&doc)?;
+                    replace(image, &main)?;
+                    if let Some(name) = fallback {
+                        replace(name, &png.ok_or("Missing Office PNG fallback")?)?;
+                    }
+                }
+                Source::Ole { target, frame_pt } => {
+                    let preview = reshiki::export::office_file_preview(
+                        &doc,
+                        settings.copy_paper(),
+                        settings.copy_dpi.get(),
+                        frame_pt,
+                    )?;
+                    let embedded = office_storage::repack(
+                        &storage(&mut self.archive, &target.storage)?,
+                        &native,
+                        &preview.png,
+                        &preview.metafile,
+                        &preview.wmf,
+                    )?;
+                    replace(target.storage, &embedded)?;
+                    for (name, kind) in target.previews {
+                        let image = match kind {
+                            Image::Emf => &preview.metafile,
+                            Image::Png => &preview.png,
+                            Image::Wmf => &preview.wmf,
+                        };
+                        replace(name, image)?;
+                    }
+                }
             }
         }
         rewrite(self.archive, edits)
@@ -500,7 +660,7 @@ mod tests {
         let input = rewrite(archive, changed.clone()).unwrap();
         let (archive, targets) = scan(&input).unwrap();
         assert_eq!(targets.len(), 2);
-        assert_eq!(targets[0].storage, B);
+        assert!(matches!(&targets[0], Candidate::Ole(first) if first.storage == B));
         let output = rewrite(
             archive,
             HashMap::from([(B.to_owned(), b"replacement".to_vec())]),
@@ -532,17 +692,19 @@ mod tests {
     fn unique_storages_in_published_order_and_raw_copy_of_all_other_parts() {
         let bytes = fixture(|_| {});
         let (mut original, objects) = scan(&bytes).unwrap();
-        assert_eq!(objects.len(), 2);
-        assert_eq!(objects[0].storage, B);
-        assert_eq!(objects[1].storage, A);
+        let [Candidate::Ole(first), Candidate::Ole(second)] = objects.as_slice() else {
+            panic!("Expected two unique OLE drawings");
+        };
+        assert_eq!(first.storage, B);
+        assert_eq!(second.storage, A);
         assert_eq!(
-            objects[0].previews,
+            first.previews,
             [
                 (PIC.to_owned(), Image::Wmf),
                 ("word/media/third.png".into(), Image::Png)
             ]
         );
-        assert_eq!(objects[1].previews[0].1, Image::Emf);
+        assert_eq!(second.previews[0].1, Image::Emf);
         assert_eq!(rewrite(original.clone(), HashMap::new()).unwrap(), bytes);
         let edits = HashMap::from([
             (B.into(), b"updated drawing".to_vec()),
@@ -577,15 +739,21 @@ mod tests {
         "/tests/fixtures/office-numbering/two-figures.docx"
     ));
 
+    fn ole(original: &Original) -> (&Target, [f32; 2]) {
+        let Source::Ole { target, frame_pt } = &original.source else {
+            panic!("Expected a Windows OLE drawing");
+        };
+        (target, *frame_pt)
+    }
+
     #[test]
     fn windows_object_keeps_its_frame_and_refreshes_all_caches_offline() {
         let settings = crate::appearance::Settings::default();
         let mut package = read(WORD).unwrap();
         assert_eq!(package.documents.len(), 2);
-        let placed = &package.originals[1];
-        let frame = placed.frame_pt;
-        let embedded = placed.target.storage.clone();
-        let media = placed.target.previews[0].0.clone();
+        let (target, frame) = ole(&package.originals[1]);
+        let embedded = target.storage.clone();
+        let media = target.previews[0].0.clone();
         let mut series = reshiki::compound_numbers::CompoundSeries::new(11).unwrap();
         let moved = series
             .apply(
@@ -653,13 +821,13 @@ mod tests {
         let native = doc.file_json_with_view(view).unwrap();
         let settings = crate::appearance::Settings::default();
         let mut base = read(WORD).unwrap();
-        let original = &base.originals[0];
-        let raw = storage(&mut base.archive, &original.target.storage).unwrap();
+        let (target, frame) = ole(&base.originals[0]);
+        let raw = storage(&mut base.archive, &target.storage).unwrap();
         let preview = reshiki::export::office_file_preview(
             &doc,
             settings.copy_paper(),
             settings.copy_dpi.get(),
-            original.frame_pt,
+            frame,
         )
         .unwrap();
         let storage =
@@ -675,7 +843,7 @@ mod tests {
         assert_eq!(read(&input).unwrap().write(&settings).unwrap(), input);
         let mut package = read(&input).unwrap();
         assert_eq!(package.documents_mut().len(), 2);
-        let frame = package.originals[0].frame_pt;
+        let frame = ole(&package.originals[0]).1;
         reshiki::compound_numbers::number(
             &mut package.documents_mut()[0],
             &[a, b],
@@ -693,7 +861,7 @@ mod tests {
         assert_eq!(part("word/media/second.emf"), b"emf");
         let (updated, saved_frame) = office_storage::unpack(&part(B)).unwrap();
         assert_eq!(saved_frame, Some(frame));
-        assert_eq!(read(&output).unwrap().originals[0].frame_pt, frame);
+        assert_eq!(ole(&read(&output).unwrap().originals[0]).1, frame);
         assert_eq!(View::read(&updated), view);
         let numbered = Document::from_json(&updated).unwrap();
         assert_eq!(numbered.compound_numbers.len(), 1);
@@ -708,6 +876,290 @@ mod tests {
         assert_eq!(&wmf[12..14], &preview.metafile[36..38]);
         let px = |i: usize| u32::from_be_bytes(png[i..i + 4].try_into().unwrap()) as f32;
         assert!((px(16) * frame[1] - px(20) * frame[0]).abs() <= frame[0].max(frame[1]));
+    }
+
+    // Start with both real Windows objects. Insert a PNG before the first,
+    // an SVG with an untagged fallback between them and a standalone SVG last.
+    fn mixed_word() -> Vec<u8> {
+        word_with_repeats(false)
+    }
+
+    fn word_with_repeats(repeat: bool) -> Vec<u8> {
+        use reshiki::{
+            document::Point,
+            export::{self, Background},
+            payload,
+        };
+        let (mut archive, _) = scan(WORD).unwrap();
+        let drawing = |element| {
+            let mut doc = Document::default();
+            let a = doc.add_atom("C", Point::default());
+            let b = doc.add_atom(element, Point::new(42., 0.));
+            doc.add_bond(a, b, 1, "plain");
+            reshiki::compound_numbers::number(&mut doc, &[a, b], Default::default()).unwrap();
+            doc
+        };
+        let first = drawing("F");
+        let other = drawing("Br");
+        let picture = |doc: &Document, format: &str, editable: bool| {
+            let data = payload::encode(doc).unwrap();
+            export::clipboard_figure_with_drawing(
+                doc,
+                format,
+                Background::Transparent,
+                144,
+                editable.then_some(data.as_slice()),
+            )
+            .unwrap()
+            .bytes
+        };
+        let media = [
+            ("last.svg", picture(&first, "svg", true)),
+            ("pair.png", picture(&other, "png", false)),
+            ("pair.svg", picture(&other, "svg-office", true)),
+            ("ordinary.png", picture(&first, "png", false)),
+            ("first.png", picture(&first, "png", true)),
+            // A plain picture using an EMF with no associated OLE placement.
+            (
+                "ordinary.emf",
+                storage(&mut archive, "word/media/image1.emf").unwrap(),
+            ),
+        ];
+        let mut text = |name| String::from_utf8(storage(&mut archive, name).unwrap()).unwrap();
+        let mut body = text(DOC);
+        let mut rels = text(RELS);
+        let types=text(TYPES).replace("</Types>",r#"<Default Extension="png" ContentType="image/png"/><Default Extension="svg" ContentType="image/svg+xml"/></Types>"#);
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        for (name, _) in &media {
+            rels=rels.replace("</Relationships>",&format!(r#"<Relationship Id="{name}" Type="{rel}/image" Target="media/{name}"/></Relationships>"#));
+        }
+        let inline = |id, name: &str| {
+            let svg = if name == "pair.png" {
+                r#"<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="pair.svg"/></a:ext></a:extLst>"#
+            } else {
+                ""
+            };
+            format!(
+                r#"<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">
+                <wp:extent cx="958000" cy="850000"/><wp:docPr id="{id}" name="Picture {id}"/>
+                <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                <pic:nvPicPr><pic:cNvPr id="{id}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr>
+                <pic:blipFill><a:blip r:embed="{name}">{svg}</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="958000" cy="850000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
+                </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+            )
+        };
+        body = body
+            .replacen(
+                "</w:p>",
+                &format!(
+                    "</w:p>{}{}",
+                    inline(22, "pair.png"),
+                    inline(23, "ordinary.emf")
+                ),
+                1,
+            )
+            .replace(
+                "<w:body>",
+                &format!(
+                    "<w:body>{}{}",
+                    inline(20, "first.png"),
+                    inline(21, "ordinary.png")
+                ),
+            )
+            .replace("</w:body>", &format!("{}</w:body>", inline(24, "last.svg")));
+        if repeat {
+            body = body.replace(
+                "</w:body>",
+                &format!(
+                    "{}{}{}</w:body>",
+                    inline(25, "first.png"),
+                    inline(26, "pair.png"),
+                    inline(27, "ordinary.png")
+                ),
+            );
+        }
+        let edited = rewrite(
+            archive,
+            HashMap::from([
+                (DOC.into(), body.into_bytes()),
+                (RELS.into(), rels.into_bytes()),
+                (TYPES.into(), types.into_bytes()),
+            ]),
+        )
+        .unwrap();
+        let mut writer = ZipWriter::new_append(Cursor::new(edited)).unwrap();
+        for (name, bytes) in media {
+            writer
+                .start_file(format!("word/media/{name}"), SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn mixed_word_pictures_and_ole_keep_placement_order_and_frames() {
+        // Repeat both a standalone picture and an exact SVG/PNG pair at
+        // the end. Their first occurrences must still set series order.
+        let input = word_with_repeats(true);
+        let settings = crate::appearance::Settings::default();
+        assert_eq!(read(&input).unwrap().write(&settings).unwrap(), input);
+        let mut package = read(&input).unwrap();
+        let mut series = reshiki::compound_numbers::CompoundSeries::new(7).unwrap();
+        assert_eq!(package.documents_mut().len(), 5);
+        assert_eq!(package.unverified_pictures, 1, "ordinary PNG");
+        for doc in package.documents_mut() {
+            series
+                .apply(doc, Default::default(), Default::default())
+                .unwrap();
+        }
+        let output = package.write(&settings).unwrap();
+        let mut reopened = read(&output).unwrap();
+        let labels: Vec<_> = reopened
+            .documents_mut()
+            .iter()
+            .map(|d| {
+                let mut labels: Vec<_> =
+                    d.compound_numbers.iter().map(|c| c.text.as_str()).collect();
+                labels.sort_unstable();
+                labels
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [vec!["7"], vec!["8"], vec!["9"], vec!["10", "8"], vec!["7"]]
+        );
+        let (mut before, _) = scan(&input).unwrap();
+        let (mut after, _) = scan(&output).unwrap();
+        for name in [
+            DOC,
+            RELS,
+            TYPES,
+            "word/media/ordinary.emf",
+            "word/media/ordinary.png",
+        ] {
+            assert_eq!(
+                compressed(&mut before, name),
+                compressed(&mut after, name),
+                "{name}"
+            );
+        }
+        for name in ["first.png", "pair.svg", "pair.png", "last.svg"] {
+            let path = format!("word/media/{name}");
+            let new = storage(&mut after, &path).unwrap();
+            assert_ne!(storage(&mut before, &path).unwrap(), new);
+            let drawing = reshiki::payload::read(&new).unwrap().unwrap();
+            assert_eq!(
+                drawing.compound_numbers[0].text,
+                if name.starts_with("pair") { "9" } else { "7" }
+            );
+        }
+        assert_eq!(reopened.write(&settings).unwrap(), output);
+    }
+
+    #[test]
+    fn protected_use_of_shared_native_picture_warns_before_numbering() {
+        let input = word_with_repeats(true);
+        for (id, part) in [(25, "first.png"), (26, "pair.svg"), (27, "ordinary.png")] {
+            let (mut archive, _) = scan(&input).unwrap();
+            let body = String::from_utf8(storage(&mut archive, DOC).unwrap()).unwrap();
+            let body = body.replace(
+                &format!(r#"<wp:docPr id="{id}""#),
+                &format!(r#"<wp:docPr hidden="1" id="{id}""#),
+            );
+            let changed =
+                rewrite(archive, HashMap::from([(DOC.into(), body.into_bytes())])).unwrap();
+            if id == 27 {
+                assert_eq!(read(&changed).unwrap().documents.len(), 5);
+            } else {
+                let warning = read(&changed).err().unwrap();
+                assert!(
+                    warning.contains("shared ReShiki picture") && warning.contains(part),
+                    "{warning}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn mixed_file_preview_distinguishes_unchanged_pictures_from_skipped_files() {
+        use reshiki::compound_numbers::{CompoundSeries, SeriesScope};
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Mixed.docx");
+        let bytes = word_with_repeats(true);
+        std::fs::write(&file, &bytes).unwrap();
+        let plan = super::super::files::preview(
+            vec![file.clone()],
+            CompoundSeries::new(7).unwrap(),
+            SeriesScope::Existing,
+            Default::default(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.summary.drawings, 5);
+        assert_eq!(plan.summary.skipped, 0);
+        assert_eq!(plan.summary.changed_files, 1);
+        assert!(
+            plan.details
+                .iter()
+                .any(|line| line.contains("Mixed.docx · 1 picture left unchanged"))
+        );
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_stale_untagged_fallback_excludes_the_pair_without_losing_ole() {
+        let input = mixed_word();
+        let (mut archive, _) = scan(&input).unwrap();
+        let png = "word/media/pair.png";
+        let svg = "word/media/pair.svg";
+        let source = storage(&mut archive, png).unwrap();
+        let mut reader = png::Decoder::new(source.as_slice()).read_info().unwrap();
+        let mut data = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut data).unwrap();
+        // Same size, DPI and background, but one independently edited pixel.
+        let offset = (data.len() / 8) * 4;
+        data[offset..offset + 4].copy_from_slice(&[240, 0, 211, 255]);
+        let mut changed = Vec::new();
+        let mut encoder = png::Encoder::new(&mut changed, info.width, info.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_pixel_dims(reader.info().pixel_dims);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&data)
+            .unwrap();
+        let stale = rewrite(archive, HashMap::from([(png.into(), changed)])).unwrap();
+        let mut package = read(&stale).unwrap();
+        assert_eq!(package.documents_mut().len(), 4);
+        assert_eq!(
+            package.unverified_pictures, 2,
+            "ordinary PNG and stale SVG pair"
+        );
+        let mut series = reshiki::compound_numbers::CompoundSeries::new(7).unwrap();
+        series
+            .apply(
+                &mut package.documents_mut()[1],
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap();
+        let output = package
+            .write(&crate::appearance::Settings::default())
+            .unwrap();
+        let (mut before, _) = scan(&stale).unwrap();
+        let (mut after, _) = scan(&output).unwrap();
+        assert_ne!(stale, output);
+        for name in [svg, png] {
+            assert_eq!(compressed(&mut before, name), compressed(&mut after, name));
+        }
     }
 
     #[test]
@@ -728,7 +1180,7 @@ mod tests {
             assert_eq!(package.documents.len(), 2);
             assert_eq!(package.documents[0].compound_numbers.len(), 1);
             assert_eq!(package.documents[1].compound_numbers.len(), 2);
-            let target = &package.originals[1].target;
+            let (target, frame) = ole(&package.originals[1]);
             assert_eq!(
                 target.storage,
                 format!("{prefix}/embeddings/oleObject2.bin")
@@ -739,7 +1191,7 @@ mod tests {
             }
             assert_eq!(target.previews, media);
             let embedded = target.storage.clone();
-            let frame = package.originals[1].frame_pt;
+
             let mut series = reshiki::compound_numbers::CompoundSeries::new(11).unwrap();
             for (doc, count) in package.documents_mut().iter_mut().zip([1, 2]) {
                 let edits = series

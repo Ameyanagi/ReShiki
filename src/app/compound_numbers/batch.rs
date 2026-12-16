@@ -453,7 +453,7 @@ impl App {
                         "{} added · {} updated · {} skipped · {}",
                         count_label(summary.added, "label"),
                         summary.updated,
-                        summary.skipped,
+                        count_label(summary.skipped, "file"),
                         count_label(summary.conflicts, "conflict")
                     ))
                     .size(12)
@@ -461,9 +461,11 @@ impl App {
                 );
             if let Some(background) = summary.office_background {
                 header = header.push(
-                    text(format!("Office previews use {background}. Legacy previews may have a white background."))
-                        .size(12)
-                        .style(muted_text),
+                    text(format!(
+                        "Object previews use {background}. Older objects may use white instead."
+                    ))
+                    .size(12)
+                    .style(muted_text),
                 );
             }
             if summary.conflicts > 0 {
@@ -542,7 +544,7 @@ impl App {
                 .on_press_maybe(idle.then(|| send(Action::Add(Picker::Files)))),
                 accessible_command(
                     "compound-batch-office",
-                    "Choose Word, PowerPoint or Excel files with embedded ReShiki drawings",
+                    "Choose Word, PowerPoint or Excel files with ReShiki objects or editable pictures",
                     "Add Office files…"
                 )
                 .on_press_maybe(idle.then(|| send(Action::Add(Picker::Office)))),
@@ -565,7 +567,7 @@ impl App {
             .align_y(Alignment::Center);
             header = header.push(actions).push(scope);
             if count == 0 {
-                let formats = "ReShiki drawings and embedded objects in DOCX, PPTX and XLSX files";
+                let formats = "ReShiki files, objects and editable pictures in DOCX, PPTX and XLSX";
                 entries = entries.push(
                     container(
                         column![

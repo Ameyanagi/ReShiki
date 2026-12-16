@@ -1,9 +1,9 @@
-//! Resolve existing OLE placements without following external links or modifying XML.
+//! Resolve existing OLE and picture placements without following external links or modifying XML.
 //! Both a relationship and every use of its owner-local ID must belong to a
 //! supported placement before the caller can replace a storage or preview.
 use roxmltree::{Document, Node};
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const PKG: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -11,6 +11,10 @@ const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const X: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
+const SVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const V: &str = "urn:schemas-microsoft-com:vml";
 const O: &str = "urn:schemas-microsoft-com:office:office";
@@ -21,6 +25,21 @@ pub(super) struct EmbeddedDrawing {
     pub(super) owner: String,
     pub(super) storage: String,
     pub(super) previews: Vec<String>,
+}
+
+/// Picture paths are candidates only. The caller must verify the embedded
+/// drawing and regenerate both representations of an SVG picture together.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Placement {
+    Ole(EmbeddedDrawing),
+    // Another use prevents replacing this part. Only a native drawing
+    // warrants a warning; the package reader checks the bytes.
+    Protected(String),
+    Picture {
+        image: String,
+        fallback: Option<String>,
+        shared: bool,
+    },
 }
 
 struct Rel {
@@ -170,7 +189,11 @@ fn resolve<'a>(
 
 // Use published slide and sheet order. For Word, visit each story only once,
 // even when multiple sections point to the same header or footer.
-fn order<'a>(xml: &Xml, links: &'a Links) -> Result<Vec<&'a str>, String> {
+fn order<'a>(
+    xml: &Xml,
+    links: &'a Links,
+    hidden: &mut HashSet<&'a str>,
+) -> Result<Vec<&'a str>, String> {
     let main = one(links
         .get("")
         .into_iter()
@@ -220,7 +243,11 @@ fn order<'a>(xml: &Xml, links: &'a Links) -> Result<Vec<&'a str>, String> {
         {
             continue;
         }
-        owners.push(resolve(links, main, id, kind)?);
+        let owner = resolve(links, main, id, kind)?;
+        if item.0 == X && matches!(node.attribute("state"), Some("hidden" | "veryHidden")) {
+            hidden.insert(owner);
+        }
+        owners.push(owner);
     }
     Ok(owners)
 }
@@ -393,15 +420,129 @@ fn placement(
     Ok(out)
 }
 
-pub(super) fn objects(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<EmbeddedDrawing>, String> {
+// Looking at foreign pictures must never mark a reference as accepted for OLE.
+fn internal<'a>(links: &'a Links, owner: &str, id: Option<&str>, kind: &str) -> Option<&'a str> {
+    let rel = links.get(owner)?.get(id?)?;
+    if rel.kind == kind {
+        rel.target.as_deref()
+    } else {
+        None
+    }
+}
+
+fn picture<'a>(
+    links: &'a Links,
+    owner: &str,
+    node: Node<'_, '_>,
+) -> Option<(&'a str, Option<&'a str>)> {
+    let ns = node.tag_name().namespace()?;
+    let parent = node.parent_element()?;
+    let plain = match ns {
+        PIC => {
+            parent.has_tag_name((A, "graphicData"))
+                && node.ancestors().any(|n| n.has_tag_name((W, "drawing")))
+        }
+        P => parent.has_tag_name((P, "spTree")),
+        XDR => {
+            parent.tag_name().namespace() == Some(XDR)
+                && matches!(
+                    parent.tag_name().name(),
+                    "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor"
+                )
+        }
+        _ => false,
+    };
+    let hidden = |n: Node<'_, '_>| matches!(n.attribute("hidden"), Some("1" | "true" | "on"));
+    // Skip Word content controls (including the add-in), historical versions,
+    // and alternate branches whose other rendering could otherwise go stale.
+    if !plain
+        || node.ancestors().any(|n| {
+            n.has_tag_name((MC, "AlternateContent"))
+                || (n.has_tag_name((W, "r"))
+                    && n.first_element_child().is_some_and(|props| {
+                        props.has_tag_name((W, "rPr"))
+                            && props.children().any(|prop| {
+                                (prop.has_tag_name((W, "vanish"))
+                                    || prop.has_tag_name((W, "webHidden")))
+                                    && !matches!(
+                                        prop.attribute((W, "val")),
+                                        Some("0" | "false" | "off")
+                                    )
+                            })
+                    }))
+                || (matches!(n.tag_name().name(), "inline" | "anchor")
+                    && n.children()
+                        .any(|c| c.tag_name().name() == "docPr" && hidden(c)))
+                || (n.tag_name().namespace() == Some(W)
+                    && matches!(n.tag_name().name(), "del" | "moveFrom" | "sdt" | "object"))
+        })
+        || node.descendants().any(|n| {
+            n.has_tag_name((MC, "AlternateContent"))
+                || n.has_tag_name((P, "custDataLst"))
+                || n.has_attribute((R, "link"))
+                || (n.tag_name().name() == "cNvPr"
+                    && (hidden(n)
+                        || n.attribute("name")
+                            .is_some_and(|s| s.starts_with("ReShiki_"))
+                        || n.attribute("descr")
+                            .is_some_and(|s| s.contains("[ReShiki data:"))))
+                || n.has_tag_name((A, "tile"))
+                || n.has_tag_name((A, "custGeom"))
+                || (n.has_tag_name((A, "prstGeom")) && n.attribute("prst") != Some("rect"))
+                || ((n.has_tag_name((A, "srcRect")) || n.has_tag_name((A, "fillRect")))
+                    && n.attributes().any(|a| a.value() != "0"))
+        })
+    {
+        return None;
+    }
+
+    let fill = one(node.children().filter(|n| n.has_tag_name((ns, "blipFill"))))?;
+    let blip = one(node.descendants().filter(|n| n.has_tag_name((A, "blip"))))?;
+    if blip.parent_element() != Some(fill) {
+        return None;
+    }
+    let base = internal(links, owner, blip.attribute((R, "embed")), "image")?;
+    let mut svg = None;
+    for extra in blip.descendants().skip(1).filter(Node::is_element) {
+        // Accept the standard SVG plus PNG fallback and Office's DPI flag,
+        // never an unknown embedded rendition or layered editing data.
+        if extra.has_tag_name((SVG, "svgBlip"))
+            && svg.is_none()
+            && extra.parent_element()?.has_tag_name((A, "ext"))
+        {
+            svg = Some(internal(
+                links,
+                owner,
+                extra.attribute((R, "embed")),
+                "image",
+            )?);
+        } else if extra.has_attribute((R, "embed"))
+            || !(extra.has_tag_name((A, "ext"))
+                || extra.has_tag_name((A, "extLst"))
+                || extra.has_tag_name((A14, "useLocalDpi")))
+        {
+            return None;
+        }
+    }
+    Some(match svg {
+        Some(path) => (path, Some(base)),
+        None => (base, None),
+    })
+}
+
+pub(super) fn placements(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Placement>, String> {
     let links = relationships(xml, parts)?;
-    let order = order(xml, &links)?;
+    let mut hidden = HashSet::new();
+    let order = order(xml, &links, &mut hidden)?;
     let ranks: HashMap<_, _> = order
         .iter()
         .enumerate()
         .map(|(i, &name)| (name, i))
         .collect();
-    let mut out = Vec::new();
+    let mut ordered = Vec::new();
+    let mut pictures = Vec::new();
+    let mut drawings = HashMap::new();
+    let mut sheet_objects = HashSet::new();
     let mut legacy_parts = HashSet::new();
     for name in xml
         .keys()
@@ -410,6 +551,27 @@ pub(super) fn objects(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Embedded
         let doc = parse(xml, name)?;
         let root = doc.root_element();
         let rels = links.get(name);
+        let rank = ranks.get(name.as_str()).copied();
+        let picture_ns = match root.tag_name().namespace() {
+            Some(W) if rank.is_some() => Some(PIC),
+            Some(P)
+                if rank.is_some()
+                    && root.has_tag_name((P, "sld"))
+                    && !matches!(root.attribute("show"), Some("0" | "false" | "off")) =>
+            {
+                Some(P)
+            }
+            Some(XDR) if root.has_tag_name((XDR, "wsDr")) => Some(XDR),
+            _ => None,
+        };
+        if let Some(rank) = rank
+            && !hidden.contains(name.as_str())
+            && root.has_tag_name((X, "worksheet"))
+            && let Some(n) = one(root.children().filter(|n| n.has_tag_name((X, "drawing"))))
+            && let Some(target) = internal(&links, name, n.attribute((R, "id")), "drawing")
+        {
+            drawings.insert(target, (rank, n.range().start));
+        }
         let mut candidates = Vec::new();
         let mut foreign_shapes = HashSet::new();
         for n in root.descendants().filter(Node::is_element) {
@@ -420,6 +582,21 @@ pub(super) fn objects(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Embedded
                 {
                     rel.references.set(rel.references.get() + 1);
                 }
+            }
+            if picture_ns.is_some_and(|ns| n.has_tag_name((ns, "pic")))
+                && let Some((image, fallback)) = picture(&links, name, n)
+            {
+                let shape = n
+                    .descendants()
+                    .find(|d| d.has_tag_name((XDR, "cNvPr")))
+                    .and_then(|d| d.attribute("id")?.parse::<u32>().ok());
+                pictures.push((name.as_str(), n.range().start, image, fallback, shape));
+            } else if let Some(rank) = rank
+                && n.has_tag_name((X, "oleObject"))
+                && let Some(id) = n.attribute("shapeId").and_then(|s| s.parse::<u32>().ok())
+            {
+                // Includes foreign OLE shapes with their own DrawingML preview.
+                sheet_objects.insert((rank, id));
             }
             if reshiki(n) {
                 // Keep counting all references above. Word retains the old
@@ -445,9 +622,9 @@ pub(super) fn objects(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Embedded
         if candidates.is_empty() {
             continue;
         }
-        if !ranks.contains_key(name.as_str()) {
+        let Some(rank) = rank else {
             return Err(format!("Unsupported ReShiki object location in {name}"));
-        }
+        };
         let vml_name = if root.has_tag_name((X, "worksheet")) {
             unique(
                 root.children()
@@ -492,17 +669,25 @@ pub(super) fn objects(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Embedded
             {
                 continue;
             }
-            out.push(placement(&links, name, node, vml, &foreign_shapes)?);
+            let object = placement(&links, name, node, vml, &foreign_shapes)?;
+            ordered.push(((rank, node.range().start, 0), Placement::Ole(object)));
         }
     }
-    let targets: HashSet<_> = out
-        .iter()
-        .flat_map(|obj| std::iter::once(&obj.storage).chain(&obj.previews))
-        .collect();
+    let mut targets = HashSet::new();
+    for (_, entry) in &ordered {
+        if let Placement::Ole(object) = entry {
+            targets.insert(&object.storage);
+            targets.extend(&object.previews);
+        }
+    }
+    let mut references = HashMap::new();
     for rel in links.values().flat_map(|m| m.values()) {
         let Some(target) = &rel.target else {
             continue;
         };
+        // Include every reference, even from hidden or unsupported content.
+        // An unused relationship to the same part is also an unexplained use.
+        *references.entry(target.as_str()).or_insert(0usize) += rel.references.get().max(1);
         if (targets.contains(target)
             && (!matches!(rel.kind.as_str(), "image" | "oleObject")
                 || rel.accepted.get() == 0
@@ -513,8 +698,58 @@ pub(super) fn objects(xml: &Xml, parts: &HashSet<String>) -> Result<Vec<Embedded
             return Err(format!("Cannot replace shared Office content at {target}"));
         }
     }
-    out.sort_by_key(|obj| ranks.get(obj.owner.as_str()).copied());
-    Ok(out)
+    // A repeated ordinary picture is one drawing only when every use of
+    // each part belongs to the very same (primary, optional fallback) pair.
+    let mut groups = HashMap::new();
+    let mut protected = BTreeSet::new();
+    for (owner, pos, image, fallback, shape) in pictures {
+        let key = if let Some(&rank) = ranks.get(owner) {
+            (rank, pos, 0)
+        } else if let Some(&(rank, anchor)) = drawings.get(owner)
+            && !shape.is_some_and(|id| sheet_objects.contains(&(rank, id)))
+        {
+            if references.get(owner) != Some(&1) {
+                // Sharing a worksheet's drawing part also shares all its
+                // shape IDs, so individual picture ownership is ambiguous.
+                protected.insert(image);
+                protected.extend(fallback);
+                continue;
+            }
+            (rank, anchor, pos)
+        } else {
+            continue;
+        };
+        let (first, count) = groups.entry((image, fallback)).or_insert((key, 0usize));
+        *first = key.min(*first);
+        *count += 1;
+    }
+    for ((image, fallback), (first, count)) in groups {
+        if references.get(image) != Some(&count)
+            || fallback.is_some_and(|path| references.get(path) != Some(&count))
+        {
+            protected.insert(image);
+            protected.extend(fallback);
+            continue;
+        }
+        ordered.push((
+            first,
+            Placement::Picture {
+                image: image.into(),
+                fallback: fallback.map(str::to_owned),
+                shared: count > 1,
+            },
+        ));
+    }
+    ordered.sort_by_key(|(key, _)| *key);
+    Ok(ordered
+        .into_iter()
+        .map(|(_, placement)| placement)
+        .chain(
+            protected
+                .into_iter()
+                .map(|path| Placement::Protected(path.into())),
+        )
+        .collect())
 }
 
 #[cfg(test)]
@@ -533,17 +768,27 @@ mod tests {
 
     fn part(root: &str, content: &str) -> String {
         format!(
-            r#"<{root} xmlns:w="{W}" xmlns:o="{O}" xmlns:v="{V}" xmlns:r="{R}" xmlns:x="{X}" xmlns:p="{P}" xmlns:a="{A}" xmlns:mc="{MC}">{content}</{root}>"#
+            r#"<{root} xmlns:w="{W}" xmlns:o="{O}" xmlns:v="{V}" xmlns:r="{R}" xmlns:x="{X}" xmlns:p="{P}" xmlns:a="{A}" xmlns:mc="{MC}" xmlns:pic="{PIC}" xmlns:xdr="{XDR}" xmlns:asvg="{SVG}">{content}</{root}>"#
         )
     }
 
-    fn read(xml: &Xml, files: &[&str]) -> Result<Vec<EmbeddedDrawing>, String> {
+    fn all(xml: &Xml, files: &[&str]) -> Result<Vec<Placement>, String> {
         let parts = xml
             .keys()
             .cloned()
             .chain(files.iter().map(|s| s.to_string()))
             .collect();
-        objects(xml, &parts)
+        placements(xml, &parts)
+    }
+
+    fn read(xml: &Xml, files: &[&str]) -> Result<Vec<EmbeddedDrawing>, String> {
+        Ok(all(xml, files)?
+            .into_iter()
+            .filter_map(|p| match p {
+                Placement::Ole(obj) => Some(obj),
+                Placement::Picture { .. } | Placement::Protected(_) => None,
+            })
+            .collect())
     }
 
     const WORD: &str = r#"<w:object><v:shape id="_x0000_i1025"><v:imagedata r:id="pic"/></v:shape><o:OLEObject Type="Embed" ProgID="ReShiki.EmbeddedDrawing.1" ShapeID="_x0000_i1025" DrawAspect="Content" r:id="ole"/></w:object>"#;
@@ -861,5 +1106,348 @@ mod tests {
             ),
         );
         assert!(read(&xml, &files).is_err());
+    }
+
+    fn plain(image: &str, fallback: Option<&str>) -> Placement {
+        Placement::Picture {
+            image: image.into(),
+            fallback: fallback.map(str::to_owned),
+            shared: false,
+        }
+    }
+
+    const INLINE: &str = r#"<w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="base"><a:extLst><a:ext><a14:useLocalDpi xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" val="0"/></a:ext></a:extLst></a:blip></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#;
+
+    #[test]
+    fn word_mixes_plain_images_ole_and_svg_pairs_in_story_order() {
+        let svg = INLINE.replace("base", "png").replace(
+            "</a:extLst>",
+            r#"<a:ext><asvg:svgBlip r:embed="svg"/></a:ext></a:extLst>"#,
+        );
+        let mut xml = word(&format!(
+            "<w:ins>{INLINE}</w:ins>{WORD}<w:moveTo>{svg}</w:moveTo>"
+        ));
+        xml.insert(
+            "word/_rels/document.xml.rels".into(),
+            rels(&[
+                ("svg", "image", "media/chem.svg"),
+                ("png", "image", "media/chem.png"),
+                ("ole", "oleObject", "embeddings/a.bin"),
+                ("pic", "image", "media/a.emf"),
+                ("base", "image", "media/plain.emf"),
+                ("header", "header", "header.xml"),
+            ]),
+        );
+        xml.insert("word/header.xml".into(), part("w:hdr", INLINE));
+        xml.insert(
+            "word/_rels/header.xml.rels".into(),
+            rels(&[("base", "image", "media/header.png")]),
+        );
+        let files = [
+            FILES[0],
+            FILES[1],
+            "word/media/plain.emf",
+            "word/media/chem.svg",
+            "word/media/chem.png",
+            "word/media/header.png",
+        ];
+        let result = all(&xml, &files).unwrap();
+        assert_eq!(result.len(), 4);
+        assert_eq!(result[0], plain(files[2], None));
+        assert!(matches!(&result[1],Placement::Ole(obj) if obj.previews == [FILES[0]]));
+        assert_eq!(result[2], plain(files[3], Some(files[4])));
+        assert_eq!(result[3], plain(files[5], None));
+
+        // Sharing just the PNG is enough to disqualify the entire pair.
+        xml.insert(
+            "word/_rels/header.xml.rels".into(),
+            rels(&[
+                ("base", "image", "media/header.png"),
+                ("alias", "image", "media/CHEM.PNG"),
+            ]),
+        );
+        let safe = all(&xml, &files).unwrap();
+        assert_eq!(
+            safe[..3].iter().collect::<Vec<_>>(),
+            [&result[0], &result[1], &result[3]]
+        );
+        assert_eq!(
+            safe[3..],
+            [
+                Placement::Protected(files[4].into()),
+                Placement::Protected(files[3].into())
+            ]
+        );
+    }
+
+    #[test]
+    fn only_whole_current_pictures_can_share_one_image() {
+        for extra in [
+            format!("<w:del>{INLINE}</w:del>"),
+            format!("<w:moveFrom>{INLINE}</w:moveFrom>"),
+            format!("<w:r><w:rPr><w:vanish/></w:rPr>{INLINE}</w:r>"),
+            format!("<w:sdt><w:sdtContent>{INLINE}</w:sdtContent></w:sdt>"),
+            INLINE.replace("</pic:blipFill>", r#"<a:srcRect l="500"/></pic:blipFill>"#),
+            r#"<a:blip r:embed="base"/>"#.into(),
+        ] {
+            let mut xml = word(&format!("{INLINE}{extra}"));
+            xml.insert(
+                "word/_rels/document.xml.rels".into(),
+                rels(&[("base", "image", "media/plain.png")]),
+            );
+            let path = "word/media/plain.png";
+            assert_eq!(
+                all(&xml, &[path]).unwrap(),
+                [Placement::Protected(path.into())],
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn skipped_picture_references_cannot_authorize_a_shared_ole_preview() {
+        let shadow = INLINE.replace("base", "pic");
+        assert!(
+            all(&word(&format!("{WORD}{shadow}")), FILES)
+                .unwrap_err()
+                .contains("shared")
+        );
+    }
+
+    #[test]
+    fn foreign_and_unreplaceable_pictures_leave_independent_ole_available() {
+        for body in [
+            format!("<w:del>{INLINE}</w:del>"),
+            format!("<w:moveFrom>{INLINE}</w:moveFrom>"),
+            format!(
+                r#"<w:sdt><w:sdtPr><w:tag w:val="reshiki:23a276c1-0c12-4c2b-a7a8-f81510c05cb8"/></w:sdtPr><w:sdtContent>{INLINE}</w:sdtContent></w:sdt>"#
+            ),
+            format!(
+                "<mc:AlternateContent><mc:Choice>{INLINE}</mc:Choice><mc:Fallback/></mc:AlternateContent>"
+            ),
+            INLINE.replace("base", "external"),
+            INLINE.replace("base", "missing"),
+            INLINE.replace("r:embed=", r#"r:link="external" r:embed="#),
+            INLINE.replace(
+                "</a:extLst>",
+                r#"<a:ext><asvg:svgBlip r:embed="external"/></a:ext></a:extLst>"#,
+            ),
+            INLINE.replace("</pic:blipFill>", r#"<a:srcRect l="500"/></pic:blipFill>"#),
+        ] {
+            let mut xml = word(&format!("{WORD}{body}"));
+            xml.insert(
+                "word/_rels/document.xml.rels".into(),
+                rels(&[
+                    ("ole", "oleObject", "embeddings/a.bin"),
+                    ("pic", "image", "media/a.emf"),
+                    ("base", "image", "media/chart.png"),
+                    (
+                        "external",
+                        "image",
+                        r#"https://example.org/remote.png" TargetMode="External"#,
+                    ),
+                ]),
+            );
+            let p = all(&xml, &[FILES[0], FILES[1], "word/media/chart.png"]).unwrap();
+            assert!(matches!(p.as_slice(), [Placement::Ole(_)]), "{body}");
+        }
+    }
+
+    #[test]
+    fn sheet_drawing_images_use_published_order_and_skip_add_in_shapes() {
+        let mut xml = Xml::from([
+            (
+                "_rels/.rels".into(),
+                rels(&[("main", "officeDocument", "xl/workbook.xml")]),
+            ),
+            (
+                "xl/workbook.xml".into(),
+                part(
+                    "x:workbook",
+                    r#"<x:sheets><x:sheet r:id="s2"/><x:sheet r:id="s1"/></x:sheets>"#,
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels".into(),
+                rels(&[("s1", "worksheet", "s1.xml"), ("s2", "worksheet", "s2.xml")]),
+            ),
+        ]);
+        for i in 1..=2 {
+            xml.insert(
+                format!("xl/s{i}.xml"),
+                part("x:worksheet", r#"<x:drawing r:id="d"/>"#),
+            );
+            xml.insert(
+                format!("xl/_rels/s{i}.xml.rels"),
+                rels(&[("d", "drawing", &format!("drawings/d{i}.xml"))]),
+            );
+            xml.insert(format!("xl/drawings/d{i}.xml"),part("xdr:wsDr",r#"
+                <xdr:twoCellAnchor><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" descr="Label [ReShiki data:23a276c1-0c12-4c2b-a7a8-f81510c05cb8]"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="addin"/></xdr:blipFill></xdr:pic></xdr:twoCellAnchor>
+                <xdr:oneCellAnchor><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="3"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="img"/></xdr:blipFill></xdr:pic></xdr:oneCellAnchor>"#));
+            xml.insert(
+                format!("xl/drawings/_rels/d{i}.xml.rels"),
+                rels(&[
+                    ("img", "image", &format!("../media/p{i}.emf")),
+                    ("addin", "image", &format!("../media/a{i}.png")),
+                ]),
+            );
+        }
+        let files = [
+            "xl/media/p1.emf",
+            "xl/media/p2.emf",
+            "xl/media/a1.png",
+            "xl/media/a2.png",
+        ];
+        assert_eq!(
+            all(&xml, &files).unwrap(),
+            [plain(files[1], None), plain(files[0], None)]
+        );
+        xml.insert("xl/s2.xml".into(),part("x:worksheet",r#"<x:drawing r:id="d"/><x:oleObjects><x:oleObject progId="Foreign" shapeId="3"/></x:oleObjects>"#));
+        assert_eq!(all(&xml, &files).unwrap(), [plain(files[0], None)]);
+        xml.insert(
+            "xl/s2.xml".into(),
+            part("x:worksheet", r#"<x:drawing r:id="d"/>"#),
+        );
+        xml.insert(
+            "xl/_rels/s1.xml.rels".into(),
+            rels(&[("d", "drawing", "drawings/d2.xml")]),
+        );
+        assert_eq!(
+            all(&xml, &files).unwrap(),
+            [Placement::Protected(files[1].into())]
+        );
+    }
+
+    #[test]
+    fn repeated_media_across_sheets_and_slides_keeps_first_publication_order() {
+        for excel in [false, true] {
+            let mut xml = Xml::from([
+                (
+                    "_rels/.rels".into(),
+                    rels(&[("m", "officeDocument", "main.xml")]),
+                ),
+                (
+                    "_rels/main.xml.rels".into(),
+                    rels(&[
+                        ("p1", if excel { "worksheet" } else { "slide" }, "p1.xml"),
+                        ("p2", if excel { "worksheet" } else { "slide" }, "p2.xml"),
+                        ("p3", if excel { "worksheet" } else { "slide" }, "p3.xml"),
+                    ]),
+                ),
+            ]);
+            let main = if excel {
+                part(
+                    "x:workbook",
+                    r#"<x:sheets><x:sheet r:id="p3"/><x:sheet r:id="p2"/><x:sheet r:id="p1"/></x:sheets>"#,
+                )
+            } else {
+                part(
+                    "p:presentation",
+                    r#"<p:sldIdLst><p:sldId r:id="p3"/><p:sldId r:id="p2"/><p:sldId r:id="p1"/></p:sldIdLst>"#,
+                )
+            };
+            xml.insert("main.xml".into(), main);
+            for i in 1..=3 {
+                let image = if i == 1 { "b.png" } else { "a.png" };
+                if excel {
+                    xml.insert(
+                        format!("p{i}.xml"),
+                        part("x:worksheet", r#"<x:drawing r:id="d"/>"#),
+                    );
+                    xml.insert(
+                        format!("_rels/p{i}.xml.rels"),
+                        rels(&[("d", "drawing", &format!("d{i}.xml"))]),
+                    );
+                    xml.insert(format!("d{i}.xml"),part("xdr:wsDr",r#"<xdr:twoCellAnchor><xdr:pic><xdr:blipFill><a:blip r:embed="i"/></xdr:blipFill></xdr:pic></xdr:twoCellAnchor>"#));
+                    xml.insert(
+                        format!("_rels/d{i}.xml.rels"),
+                        rels(&[("i", "image", image)]),
+                    );
+                } else {
+                    xml.insert(format!("p{i}.xml"),part("p:sld",r#"<p:cSld><p:spTree><p:pic><p:blipFill><a:blip r:embed="i"/></p:blipFill></p:pic></p:spTree></p:cSld>"#));
+                    xml.insert(
+                        format!("_rels/p{i}.xml.rels"),
+                        rels(&[("i", "image", image)]),
+                    );
+                }
+            }
+            let files = ["a.png", "b.png"];
+            assert_eq!(
+                all(&xml, &files).unwrap(),
+                [
+                    Placement::Picture {
+                        image: files[0].into(),
+                        fallback: None,
+                        shared: true
+                    },
+                    plain(files[1], None)
+                ]
+            );
+            let (name, old, new) = if excel {
+                (
+                    "main.xml",
+                    r#"<x:sheet r:id="p2""#,
+                    r#"<x:sheet state="veryHidden" r:id="p2""#,
+                )
+            } else {
+                ("p2.xml", "<p:sld ", r#"<p:sld show="0" "#)
+            };
+            let content = xml.remove(name).unwrap();
+            xml.insert(name.into(), content.replace(old, new));
+            assert_eq!(
+                all(&xml, &files).unwrap(),
+                [plain(files[1], None), Placement::Protected(files[0].into())]
+            );
+        }
+    }
+
+    #[test]
+    fn slide_pictures_exclude_ole_previews_and_tagged_shapes() {
+        let pic = r#"<p:pic><p:blipFill><a:blip r:embed="img"/></p:blipFill></p:pic>"#;
+        let tagged = pic.replace("img", "tagged").replace(
+            "<p:pic>",
+            "<p:pic><p:nvPicPr><p:nvPr><p:custDataLst/></p:nvPr></p:nvPicPr>",
+        );
+        let ole = format!(
+            r#"<p:oleObj progId="{PROG_ID}" r:id="obj"><p:embed/>{}</p:oleObj>"#,
+            pic.replace("img", "ole")
+        );
+        let xml = Xml::from([
+            (
+                "_rels/.rels".into(),
+                rels(&[("main", "officeDocument", "ppt/presentation.xml")]),
+            ),
+            (
+                "ppt/presentation.xml".into(),
+                part(
+                    "p:presentation",
+                    r#"<p:sldIdLst><p:sldId r:id="s"/></p:sldIdLst>"#,
+                ),
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels".into(),
+                rels(&[("s", "slide", "slide.xml")]),
+            ),
+            (
+                "ppt/slide.xml".into(),
+                part(
+                    "p:sld",
+                    &format!("<p:cSld><p:spTree>{tagged}{ole}{pic}</p:spTree></p:cSld>"),
+                ),
+            ),
+            (
+                "ppt/_rels/slide.xml.rels".into(),
+                rels(&[
+                    ("obj", "oleObject", "o.bin"),
+                    ("img", "image", "a.emf"),
+                    ("tagged", "image", "b.png"),
+                    ("ole", "image", "o.emf"),
+                ]),
+            ),
+        ]);
+        let p = all(&xml, &["ppt/o.bin", "ppt/a.emf", "ppt/b.png", "ppt/o.emf"]).unwrap();
+        assert!(
+            matches!(&p[..],[Placement::Ole(obj),Placement::Picture{image,fallback:None,..}] if obj.previews==["ppt/o.emf"] && image=="ppt/a.emf")
+        );
     }
 }
