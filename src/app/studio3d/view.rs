@@ -1076,6 +1076,18 @@ fn context_menu_item(
         .into()
 }
 
+fn element_name(symbol: &str) -> &str {
+    // The naming library reads an XML dictionary. Resolve each element at most once.
+    static NAMES: [std::sync::OnceLock<String>; reshiki::chemistry::ELEMENTS.len()] =
+        [const { std::sync::OnceLock::new() }; reshiki::chemistry::ELEMENTS.len()];
+    let Some(slot) = super::structure::lookup_atomic_number(symbol)
+        .and_then(|number| NAMES.get(usize::from(number)))
+    else {
+        return symbol;
+    };
+    slot.get_or_init(|| reshiki::naming::element_name(symbol).unwrap_or_else(|| symbol.to_owned()))
+}
+
 fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
     let mut grid = column![
         row![
@@ -1113,26 +1125,29 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
             ]
             .align_x(Alignment::Center)
             .width(Length::Fill);
-            line = line.push(
-                accessible_button(
-                    format!("studio3d-element-{symbol}"),
-                    format!("{symbol}, atomic number {number}"),
-                    label,
-                )
-                .checked(selected)
-                .width(Length::Fill)
-                .height(31)
-                .padding([1, 0])
-                .style(move |theme, status| {
-                    let mut style = control(selected)(theme, status);
-                    if style.background.is_none() {
-                        style.background =
-                            Some(crate::appearance::panel_colors(theme).raised.into());
-                    }
-                    style
-                })
-                .on_press(Action::PickPeriodicElement(symbol.to_owned())),
-            );
+            let name = element_name(symbol);
+            let tile = accessible_button(
+                format!("studio3d-element-{symbol}"),
+                format!("{name}, {symbol}, atomic number {number}"),
+                label,
+            )
+            .checked(selected)
+            .width(Length::Fill)
+            .height(31)
+            .padding([1, 0])
+            .style(move |theme, status| {
+                let mut style = control(selected)(theme, status);
+                if style.background.is_none() {
+                    style.background = Some(crate::appearance::panel_colors(theme).raised.into());
+                }
+                style
+            })
+            .on_press(Action::PickPeriodicElement(symbol.to_owned()));
+            line = line.push(studio_hint(
+                tile,
+                format!("{name} · {number}"),
+                tooltip::Position::Top,
+            ));
         }
         grid = grid.push(line);
     }

@@ -153,19 +153,18 @@ pub(super) fn build_page<'a>(
                 }
                 metal_rows = metal_rows.push(r);
             }
-            let free_preview = studio
-                .active_geometry
-                .fragment_preview(&studio.active_element, false);
-            let attach_preview = studio
-                .active_geometry
-                .fragment_preview(&studio.active_element, true);
+            let element = &studio.active_element;
+            let formula = if studio.active_geometry == ElementGeometry::Bare {
+                format!("{element} · {}", super::element_name(element))
+            } else {
+                let free = studio.active_geometry.fragment_preview(element, false);
+                let attached = studio.active_geometry.fragment_preview(element, true);
+                format!("{element} · {free} / {attached}")
+            };
             build_card = build_card
                 .push(
                     row![
-                        text(format!(
-                            "{} · {free_preview} / {attach_preview}",
-                            studio.active_element
-                        ))
+                        text(formula)
                         .size(12.5)
                         .font(semibold()),
                         Space::new().width(Length::Fill),

@@ -174,6 +174,7 @@ async fn periodic_table_reaches_every_element_with_the_inspector_open() {
             actions.pop().unwrap()
         };
         for (z, el) in reshiki::chemistry::ELEMENTS.iter().enumerate().skip(1) {
+            assert_ne!(element_name(el.symbol), el.symbol);
             // H also labels the independent hydrogen visibility control.
             let pair = labels
                 .0
