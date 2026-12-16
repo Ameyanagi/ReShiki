@@ -1038,13 +1038,22 @@ impl App {
             studio.batch_queue.clone()
         };
         if let Some(st) = &mut self.tab.studio3d {
-            st.status = format!("Submitting {} job(s) to {}…", entries.len(), hpc.ssh_host);
+            st.status = format!(
+                "Submitting {} to {}…",
+                super::plural(entries.len(), "job", "jobs"),
+                hpc.ssh_host
+            );
         }
         Task::perform(
             async move {
                 reshiki::task::spawn_blocking(move || {
                     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-                    let job_dir = tmp.path().join("reshiki_remote_job");
+                    let stamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_millis());
+                    let unique_name =
+                        format!("reshiki_job_{stamp}_{:04x}", std::process::id() & 0xffff);
+                    let job_dir = tmp.path().join(unique_name);
                     super::hpc::export_batch_project(&job_dir, &entries, &input, &compute, &hpc)?;
                     super::hpc::ssh_submit_directory(&job_dir, &hpc, "submit_batch.sh")
                 })

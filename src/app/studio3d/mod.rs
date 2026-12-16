@@ -1759,32 +1759,42 @@ impl App {
             }
             Action::CopyHpcScript => {
                 if let Some(studio) = &mut self.tab.studio3d {
-                    let primary = studio
-                        .generated_input_files()
-                        .ok()
-                        .and_then(|f| f.first().map(|x| x.name.clone()))
-                        .unwrap_or_else(|| "job.inp".into());
-                    let batch_dirs: Vec<String> = studio
-                        .batch_queue
-                        .iter()
-                        .enumerate()
-                        .map(|(i, e)| {
-                            let clean: String = e
-                                .name
-                                .chars()
-                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                                .collect();
-                            let trimmed = clean.trim_matches('_');
-                            let stem = if trimmed.is_empty() { "job" } else { trimmed };
-                            format!("{:02}_{}", i + 1, stem.chars().take(32).collect::<String>())
-                        })
-                        .collect();
+                    let targets: Vec<hpc::HpcJobTarget> = if studio.batch_queue.is_empty() {
+                        let primary = studio
+                            .generated_input_files()
+                            .ok()
+                            .and_then(|f| f.first().map(|x| x.name.clone()))
+                            .unwrap_or_else(|| "job.inp".into());
+                        vec![hpc::HpcJobTarget {
+                            dir: None,
+                            primary_file: primary,
+                        }]
+                    } else {
+                        studio
+                            .batch_queue
+                            .iter()
+                            .enumerate()
+                            .map(|(i, e)| {
+                                let primary_file = input::generate_files(
+                                    &e.structure,
+                                    &studio.input,
+                                    &studio.compute,
+                                )
+                                .ok()
+                                .and_then(|f| f.first().map(|x| x.name.clone()))
+                                .unwrap_or_else(|| "input.gjf".into());
+                                hpc::HpcJobTarget {
+                                    dir: Some(hpc::safe_dir_name(i, &e.name)),
+                                    primary_file,
+                                }
+                            })
+                            .collect()
+                    };
                     let script = hpc::generate_hpc_script(
                         &studio.hpc,
-                        studio.input.format,
+                        &studio.input,
                         "reshiki_job",
-                        &primary,
-                        &batch_dirs,
+                        &targets,
                     );
                     studio.status =
                         format!("Copied {} submit script", studio.hpc.scheduler.label());

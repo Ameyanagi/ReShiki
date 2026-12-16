@@ -959,7 +959,7 @@ fn generate_qc_input(
         main_text =
             format_gaussian_coords(&main_text, structure, !frozen_indices.is_empty(), optimize);
         if has_oniom {
-            main_text = apply_gaussian_oniom(&main_text, structure, input);
+            main_text = apply_gaussian_oniom(&main_text, structure);
         }
     } else if program == QcProgram::Orca && has_oniom {
         main_text = apply_orca_qmmm_keyword(&main_text);
@@ -989,22 +989,14 @@ fn apply_orca_qmmm_keyword(raw: &str) -> String {
     out
 }
 
-fn apply_gaussian_oniom(raw: &str, structure: &Structure, input: &InputConfig) -> String {
+fn apply_gaussian_oniom(raw: &str, structure: &Structure) -> String {
     let (_h, med_count, _l) = structure.layer_counts();
-    let method = if input.method.trim().is_empty() {
-        "B3LYP"
-    } else {
-        input.method.trim()
-    };
-    let basis = if input.basis.trim().is_empty() {
-        "def2-SVP"
-    } else {
-        input.basis.trim()
-    };
-    let oniom_spec = if med_count > 0 {
-        format!("ONIOM({method}/{basis}:PM6:UFF)")
-    } else {
-        format!("ONIOM({method}/{basis}:UFF)")
+    let wrap_oniom = |high_level: &str| {
+        if med_count > 0 {
+            format!("ONIOM({high_level}:PM6:UFF)")
+        } else {
+            format!("ONIOM({high_level}:UFF)")
+        }
     };
 
     let mut out = Vec::new();
@@ -1019,21 +1011,26 @@ fn apply_gaussian_oniom(raw: &str, structure: &Structure, input: &InputConfig) -
             continue;
         }
         if blank_sections == 0 && line.trim_start().starts_with('#') {
-            // Replace `<method>/<basis>` token with `ONIOM(...)`.
-            let replaced: Vec<String> = line
-                .split_whitespace()
-                .map(|tok| {
-                    if tok.contains('/') && !tok.starts_with('#') {
-                        oniom_spec.clone()
-                    } else {
-                        tok.to_owned()
-                    }
-                })
-                .collect();
-            let joined = if replaced.iter().any(|t| t.starts_with("ONIOM(")) {
+            // Wrap the Gaussian writer's already-converted model-chemistry token
+            // (e.g. `B3LYP/def2SVP` or basis-free `PM6`) inside `ONIOM(...)`.
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let mut replaced = Vec::with_capacity(tokens.len());
+            let mut wrapped = false;
+            for (idx, &tok) in tokens.iter().enumerate() {
+                if !wrapped
+                    && ((idx == 1 && !tok.starts_with('#'))
+                        || (idx > 1 && tok.contains('/') && !tok.contains('=')))
+                {
+                    replaced.push(wrap_oniom(tok));
+                    wrapped = true;
+                } else {
+                    replaced.push(tok.to_owned());
+                }
+            }
+            let joined = if wrapped {
                 replaced.join(" ")
             } else {
-                format!("{line} {oniom_spec}")
+                format!("{line} {}", wrap_oniom("B3LYP/def2SVP"))
             };
             out.push(joined);
             continue;
@@ -2299,11 +2296,28 @@ mod tests {
 
         let mut cfg = InputConfig::default();
         let gauss = generate_files(&s, &cfg, &compute).expect("gaussian oniom");
-        assert!(gauss[0].text.contains("ONIOM("), "{}", gauss[0].text);
+        assert!(
+            gauss[0].text.contains("ONIOM(B3LYP/Def2SVP:UFF)"),
+            "{}",
+            gauss[0].text
+        );
+        assert!(!gauss[0].text.contains("B3LYP-D3BJ/"), "{}", gauss[0].text);
         assert!(gauss[0].text.contains(" H\n"), "{}", gauss[0].text);
         assert!(gauss[0].text.contains(" L\n"), "{}", gauss[0].text);
 
-        cfg.set_format(InputFormat::Orca, &[]);
+        // Basis-free semi-empirical PM6 must wrap PM6 cleanly without adding a basis or duplicating PM6.
+        let mut pm6_cfg = InputConfig::default();
+        pm6_cfg.method = "PM6".into();
+        let gauss_pm6 = generate_files(&s, &pm6_cfg, &compute).expect("gaussian pm6 oniom");
+        assert!(
+            gauss_pm6[0].text.contains("ONIOM(PM6:UFF)"),
+            "{}",
+            gauss_pm6[0].text
+        );
+        assert!(!gauss_pm6[0].text.contains("PM6/"), "{}", gauss_pm6[0].text);
+
+        cfg.set_format(InputFormat::Orca, &[])
+            .expect("switch to orca");
         let orca = generate_files(&s, &cfg, &compute).expect("orca qmmm");
         assert!(orca[0].text.contains("QMMM"), "{}", orca[0].text);
         assert!(orca[0].text.contains("%qmmm"), "{}", orca[0].text);

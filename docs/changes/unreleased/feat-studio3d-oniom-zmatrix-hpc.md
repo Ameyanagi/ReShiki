@@ -1,6 +1,6 @@
 ---
-audience: user
-category: added
+section: Changes
+issues: []
 ---
 
 - Added **QM/MM & ONIOM layer assignment** (`High` / `Medium` / `Low`) and **per-atom initial spin** ($\mu_B$) controls in the 3D Studio **Input** tab, with color-coded 3D viewport halos (Teal = High, Amber = Medium, Slate = Low), spin labels, Gaussian `ONIOM(...)` route/coordinate export, and ORCA `%qmmm QMAtoms` export.

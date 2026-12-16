@@ -224,6 +224,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/compute/worker.rs`: External MLIP worker requests, process lifetime and trajectory validation.
 - `src/app/studio3d/editing.rs`: Coordinate editing, placement tools and viewport gestures for the active Studio tab.
 - `src/app/studio3d/ensemble.rs`: Native 3D Studio Conformer Search (torsion sampling + native optimization + Kabsch RMSD deduplication + Boltzmann ensemble ranking) and Climbing-Image Nudged Elastic Band (IDPP interpolation + CI-NEB barrier paths).
+- `src/app/studio3d/hpc.rs`: Project Mode Batch Queue & Remote HPC Job Runner (Slurm / PBS / SGE / SSH).
 - `src/app/studio3d/icons.rs`: Minimalist monochrome vector glyphs for ReShiki 3D Studio, matching ReShiki's native `src/app/icons.rs` line weight and visual grammar.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
@@ -256,6 +257,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
 - `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.
+- `src/app/studio3d/zmatrix.rs`: Bidirectional Cartesian (XYZ) ↔ Internal Coordinates (Z-Matrix) conversion using bond-graph spanning trees and NeRF Cartesian reconstruction.
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.
 - `src/app/tables.rs`: Native table creation and explicit cell editing.
 - `src/app/tabs.rs`: Document tabs
