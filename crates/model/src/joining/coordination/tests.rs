@@ -168,6 +168,7 @@ fn dative_projection_styling_never_changes_order_direction_or_stereo() {
         BondPreset::Hashed,
         BondPreset::Single,
         BondPreset::Dashed,
+        BondPreset::SolidDative,
         BondPreset::Dative,
     ] {
         preset.place(&mut doc, co, donors[0]); // reverse drawing gesture
@@ -176,7 +177,7 @@ fn dative_projection_styling_never_changes_order_direction_or_stereo() {
         assert!(bond.stereo.is_none());
         assert_eq!(
             bond.projection,
-            !matches!(bond.display.as_str(), "plain" | "dashed")
+            !matches!(bond.display.as_str(), "plain" | "solid" | "dashed")
         );
         assert!(preset.preserves_chemistry(bond));
         assert_eq!(

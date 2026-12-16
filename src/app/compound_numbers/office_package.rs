@@ -499,13 +499,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
                 )
             }
             Candidate::Word { image, record } => {
-                if storage(&mut archive, &image)? != record.png {
-                    return Err(
-                        "The picture in Word differs from its ReShiki add-in preview".into(),
-                    );
-                }
-                let document = Document::from_json(&record.native)?;
-                let picture = office_picture::record_picture(&document, &record.png)?;
+                let (document, picture) =
+                    office_picture::record_picture(&record, &storage(&mut archive, &image)?)?;
                 (
                     document,
                     View::read(&record.native),
@@ -821,7 +816,10 @@ mod tests {
     #[test]
     fn utf16_document_relationships_and_custom_parts_stay_byte_identical() {
         let input = fixture(|parts| {
-            parts.insert("customXml/item1.xml", "<entry>合成 😄</entry>".into());
+            parts.insert(
+                "customXml/item1.xml",
+                "<entry>\u{5408}\u{6210} \u{1f604}</entry>".into(),
+            );
         });
         let (mut archive, _) = scan(&input).unwrap();
         let mut changed = HashMap::new();

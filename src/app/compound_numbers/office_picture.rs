@@ -1,5 +1,6 @@
-//! Editable, ordinary Office pictures. Read only the native snapshot.
+//! Editable Office pictures and Word add-in previews.
 //! Never load resources from an Office-supplied SVG or infer bonds from pixels.
+use super::office_record;
 use reshiki::{
     document::Document,
     export::{self, Background},
@@ -99,22 +100,31 @@ pub(super) fn read(
     Ok(Some((doc, picture)))
 }
 
-/// Word's add-in keeps the drawing in custom XML. The PNG may omit its
-/// snapshot, but its pixels must still reproduce that same drawing.
-pub(super) fn record_picture(doc: &Document, png: &[u8]) -> Result<Picture, String> {
-    let (raster, corner, digest) =
-        raster_info(png).ok_or("Invalid or unsupported Word add-in preview")?;
-    if let Some(mut snapshot) = payload::read(png).transpose()? {
+/// The add-in stores the PNG it inserted alongside the native drawing.
+/// Check the actual Word media against that record. Rendering the same
+/// document with another machine's fonts can change its pixels and size.
+pub(super) fn record_picture(
+    record: &office_record::Record,
+    media: &[u8],
+) -> Result<(Document, Picture), String> {
+    if media != record.png.as_slice() {
+        return Err("The picture in Word differs from its ReShiki add-in preview".into());
+    }
+    let doc = Document::from_json(&record.native)?;
+    let (raster, corner, _) =
+        raster_info(media).ok_or("Invalid or unsupported Word add-in preview")?;
+    if let Some(mut snapshot) = payload::read(media).transpose()? {
         // PNG exports omit private data and can predate the version stamp
         // applied when saving the native file. Compare the drawing itself.
-        let visible = payload::visible(doc);
+        let visible = payload::visible(&doc);
         snapshot.version = visible.version;
         if snapshot != visible {
             return Err("Word add-in preview contains a different ReShiki drawing".into());
         }
     }
-    original_png(doc, raster, corner, digest)
-        .ok_or_else(|| "Word add-in preview does not match its ReShiki drawing".into())
+    let (picture, _) = png_frame(&doc, raster, corner)
+        .ok_or("Invalid or unsupported Word add-in picture frame")?;
+    Ok((doc, picture))
 }
 
 fn frame_ok(frame: [f32; 2]) -> bool {
@@ -183,12 +193,7 @@ fn raster_info(bytes: &[u8]) -> Option<(Raster, [u8; 4], [u8; 32])> {
     Some((raster, corner, digest.finalize().into()))
 }
 
-fn original_png(
-    doc: &Document,
-    raster: Raster,
-    [r, g, b, a]: [u8; 4],
-    source: [u8; 32],
-) -> Option<Picture> {
+fn png_frame(doc: &Document, raster: Raster, [r, g, b, a]: [u8; 4]) -> Option<(Picture, f32)> {
     let resolution = raster.resolution?;
     if resolution.unit != png::Unit::Meter || resolution.xppu != resolution.yppu {
         return None;
@@ -208,6 +213,16 @@ fn original_png(
         frame_pt,
         background,
     };
+    Some((picture, dpi))
+}
+
+fn original_png(
+    doc: &Document,
+    raster: Raster,
+    corner: [u8; 4],
+    source: [u8; 32],
+) -> Option<Picture> {
+    let (picture, dpi) = png_frame(doc, raster, corner)?;
     // Original PNGs use the natural scene and round up to whole pixels.
     // A second pass after a renumbering uses the saved pixel frame instead.
     for fixed in [false, true] {
@@ -436,6 +451,59 @@ mod tests {
             .bytes
     }
 
+    fn word_record(doc: &Document, png: &[u8]) -> office_record::Record {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let native = doc.file_json().unwrap();
+        let xml = format!(
+            concat!(
+                r#"<reshiki-object xmlns="{}" object-id="8ab5d640-f3b1-4889-aea9-7e29898ad38e" "#,
+                r#"record-id="8aa4de70-1c92-40ef-a1b0-4e02ea051518" version="1" revision="{:x}" "#,
+                r#"width="2167" height="1913" owner="eyJob3N0IjoiV29yZCIsImNvbnRlbnRDb250cm9sSWQiOi0xMDc3ODA0MDJ9">"#,
+                "<native>{}</native><png>{}</png></reshiki-object>"
+            ),
+            office_record::NS,
+            Sha256::digest(&native),
+            STANDARD.encode(native),
+            STANDARD.encode(png),
+        );
+        let xml = roxmltree::Document::parse(&xml).unwrap();
+        office_record::decode(xml.root_element()).unwrap()
+    }
+
+    #[test]
+    fn word_record_accepts_other_font_rendering_only_for_the_paired_media() {
+        use resvg::usvg;
+        let doc = drawing(42.);
+        let local = export::clipboard_png(&doc).unwrap();
+        assert!(payload::read(&local).is_none());
+        let (raster, corner, _) = raster_info(&local).unwrap();
+        let (picture, _) = png_frame(&doc, raster, corner).unwrap();
+        // Model another machine's font substitution without changing the
+        // process font database. Outline its text before encoding the PNG.
+        let mut options = usvg::Options::default();
+        options.fontdb_mut().load_font_data(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/font-export-103/static-700.subset.ttf"
+            ))
+            .to_vec(),
+        );
+        assert_eq!(options.fontdb.faces().count(), 1);
+        options.font_resolver.select_font = Box::new(|_, db| db.faces().next().map(|f| f.id));
+        let tree = usvg::Tree::from_str(&picture.scene(&doc, true), &options).unwrap();
+        let foreign = raster
+            .encode(tree.to_string(&Default::default()), &picture, &doc, None)
+            .unwrap();
+        assert!(payload::read(&foreign).is_none());
+        let record = word_record(&doc, &foreign);
+        record_picture(&record, &foreign).unwrap();
+        assert!(record_picture(&record, &local).is_err());
+
+        // An ordinary editable PNG has no independent control record.
+        let editable = payload::embed("png", foreign, &payload::encode(&doc).unwrap()).unwrap();
+        assert!(read(PNG, &editable, None).unwrap().is_none());
+    }
+
     #[test]
     fn word_record_keeps_the_transparent_frame_across_label_edits() {
         use reshiki::compound_numbers::{self, CompoundReference};
@@ -457,22 +525,24 @@ mod tests {
             let mut doc = Document::from_json(&original.file_json().unwrap()).unwrap();
             let (frame, _, _) = raster_info(&png).unwrap();
             for label in ["3a", "12345b"] {
-                let picture = record_picture(&doc, &png).unwrap();
+                let (_, picture) = record_picture(&word_record(&doc, &png), &png).unwrap();
                 compound_numbers::set_reference(
                     &mut doc,
                     &atoms,
                     Default::default(),
                     CompoundReference {
                         label: label.into(),
-                        parentheses: true,
-                        yield_text: "82%".into(),
+                        before: "(".into(),
+                        after: "), 82%".into(),
                         automatic: false,
                         local: false,
                     },
                 )
                 .unwrap();
-                assert!(record_picture(&doc, &png).is_err());
-                png = picture.write_record_png(&doc).unwrap();
+                let updated = picture.write_record_png(&doc).unwrap();
+                let record = word_record(&doc, &updated);
+                assert!(record_picture(&record, &png).is_err());
+                png = updated;
                 assert!(payload::read(&png).is_none());
                 let (next, corner, _) = raster_info(&png).unwrap();
                 assert_eq!((next.width, next.height), (frame.width, frame.height));
@@ -481,9 +551,9 @@ mod tests {
                     frame.resolution.unwrap().xppu
                 );
                 assert_eq!(corner, [0; 4]);
-                doc = Document::from_json(&doc.file_json().unwrap()).unwrap();
-                let reopened = record_picture(&doc, &png).unwrap();
-                assert_eq!(reopened.write_record_png(&doc).unwrap(), png);
+                let (saved, reopened) = record_picture(&record, &png).unwrap();
+                assert_eq!(reopened.write_record_png(&saved).unwrap(), png);
+                doc = saved;
             }
         }
     }
@@ -493,22 +563,31 @@ mod tests {
         let doc = drawing(42.);
         let other = drawing(-42.);
         let png = export::clipboard_png(&doc).unwrap();
+        let record = word_record(&doc, &png);
         let stale = export::clipboard_png(&other).unwrap();
-        assert!(record_picture(&doc, &stale).is_err());
+        assert!(record_picture(&record, &stale).is_err());
         let stale = payload::embed("png", stale, &payload::encode(&doc).unwrap()).unwrap();
-        assert!(record_picture(&doc, &stale).is_err());
+        assert!(record_picture(&record, &stale).is_err());
         let mixed = payload::embed("png", png.clone(), &payload::encode(&other).unwrap()).unwrap();
-        assert!(record_picture(&doc, &mixed).is_err());
+        assert!(record_picture(&word_record(&doc, &mixed), &mixed).is_err());
         let corrupt = payload::embed("png", png.clone(), b"invalid").unwrap();
-        assert!(record_picture(&doc, &corrupt).is_err());
-        assert!(record_picture(&doc, &png[..png.len() / 2]).is_err());
+        assert!(record_picture(&word_record(&doc, &corrupt), &corrupt).is_err());
+        let truncated = &png[..png.len() / 2];
+        assert!(record_picture(&word_record(&doc, truncated), truncated).is_err());
+        let (mut frame, corner, _) = raster_info(&png).unwrap();
+        let (picture, _) = png_frame(&doc, frame, corner).unwrap();
+        frame.resolution = None;
+        let missing_dpi = frame
+            .encode(picture.scene(&doc, true), &picture, &doc, None)
+            .unwrap();
+        assert!(record_picture(&word_record(&doc, &missing_dpi), &missing_dpi).is_err());
         let mut damaged = png;
         let phys = damaged
             .windows(4)
             .position(|chunk| chunk == b"pHYs")
             .unwrap();
         damaged[phys + 4 + 9] ^= 1; // CRC after the nine-byte pHYs data.
-        assert!(record_picture(&doc, &damaged).is_err());
+        assert!(record_picture(&word_record(&doc, &damaged), &damaged).is_err());
     }
 
     #[test]

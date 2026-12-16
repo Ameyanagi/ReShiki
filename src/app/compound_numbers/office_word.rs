@@ -222,7 +222,7 @@ mod tests {
             (
                 DOC.into(),
                 format!(
-                    "\u{feff}<?xml version='1.0' encoding='UTF-16'?><x:document xmlns:x='{W}'><x:body><x:sdt><x:sdtPr><x:tag x:val = 'reshiki:{OLD}'/></x:sdtPr><x:sdtContent/></x:sdt><x:p><x:r><x:t>合成 😄 reshiki:{OLD}</x:t></x:r></x:p></x:body></x:document>"
+                    "\u{feff}<?xml version='1.0' encoding='UTF-16'?><x:document xmlns:x='{W}'><x:body><x:sdt><x:sdtPr><x:tag x:val = 'reshiki:{OLD}'/></x:sdtPr><x:sdtContent/></x:sdt><x:p><x:r><x:t>\u{5408}\u{6210} \u{1f604} reshiki:{OLD}</x:t></x:r></x:p></x:body></x:document>"
                 ),
             ),
             (

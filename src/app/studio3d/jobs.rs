@@ -95,6 +95,13 @@ impl App {
                 studio.status = "Select an active scan constraint.".into();
                 return Task::none();
             };
+            if let Some(reason) = studio
+                .compute
+                .scan_unavailability(studio.structure.engine_input())
+            {
+                studio.status = reason.into();
+                return Task::none();
+            }
             Some(scan.clone())
         } else {
             None
@@ -119,8 +126,6 @@ impl App {
             studio.status = reason.into();
             return Task::none();
         }
-        studio.pre_apply_structure = None;
-        studio.active_slider = None;
         let source_geom_id = studio.geometry_state_id;
 
         let is_periodic = studio.structure.cell.is_some();
@@ -132,6 +137,18 @@ impl App {
             && compute::has_frozen_internal(&studio.structure);
         let use_worker =
             !is_scan && !force_local && !use_native && studio.compute.worker_is_available();
+        if !is_scan
+            && !force_local
+            && !use_native
+            && !use_worker
+            && (studio.compute.family != super::BackendFamily::Mlip
+                || studio.compute.mlip_model != super::MlipModel::LocalDemo)
+        {
+            studio.status = "Engine unavailable. Choose another model.".into();
+            return Task::none();
+        }
+        studio.pre_apply_structure = None;
+        studio.active_slider = None;
         let tab_id = self.tab.id;
         studio.cancel_compute_if_running("Replaced by newer run");
         let cancel = studio.compute_job.start();
@@ -427,9 +444,9 @@ impl App {
         } else if let Some(c) = constraint {
             format!("Relaxing around edited {}…", c.label())
         } else if studio.structure.cell.is_some() {
-            "Cleaning periodic structure (MLIP)…".into()
+            "Cleaning periodic structure…".into()
         } else {
-            "Cleaning geometry (MLIP)…".into()
+            "Cleaning geometry…".into()
         };
 
         let structure = studio.structure.clone();

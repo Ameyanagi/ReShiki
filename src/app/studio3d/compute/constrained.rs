@@ -573,7 +573,7 @@ fn with_best_potential<T>(
     mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
 ) -> Result<(T, String, Option<String>), String> {
     let mut reasons = Vec::new();
-    for engine in config.native_clean_engines(structure.cell.is_some()) {
+    for engine in config.native_clean_engines(structure) {
         if cancel.is_cancelled() || is_canceled(Some(cancel_flag)) {
             return Err("Canceled".into());
         }

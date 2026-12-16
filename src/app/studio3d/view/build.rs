@@ -15,7 +15,9 @@ use super::{
 };
 use crate::app::workspace::{control, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
-use iced::widget::{Space, button, column, container, row, slider, text, text_input, tooltip};
+use iced::widget::{
+    Space, button, checkbox, column, container, row, slider, text, text_input, tooltip,
+};
 use iced::{Alignment, Element, Font, Length};
 
 pub(super) fn build_page<'a>(
@@ -137,6 +139,8 @@ pub(super) fn build_page<'a>(
     let mut build_card = column![palette_track].spacing(7);
     match studio.build_palette {
         BuildPalette::Element => {
+            let table_id = "studio3d-build-table";
+            let expanded = studio.periodic_picker_opener.is_some();
             let geom_options = ElementGeometry::options_for(&studio.active_element);
             const QUICK_METALS: [&str; 10] =
                 ["Fe", "Co", "Ni", "Cu", "Ru", "Rh", "Pd", "Ir", "Pt", "Au"];
@@ -153,19 +157,18 @@ pub(super) fn build_page<'a>(
                 }
                 metal_rows = metal_rows.push(r);
             }
-            let free_preview = studio
-                .active_geometry
-                .fragment_preview(&studio.active_element, false);
-            let attach_preview = studio
-                .active_geometry
-                .fragment_preview(&studio.active_element, true);
+            let element = &studio.active_element;
+            let formula = if studio.active_geometry == ElementGeometry::Bare {
+                format!("{element} · {}", super::element_name(element))
+            } else {
+                let free = studio.active_geometry.fragment_preview(element, false);
+                let attached = studio.active_geometry.fragment_preview(element, true);
+                format!("{element} · {free} / {attached}")
+            };
             build_card = build_card
                 .push(
                     row![
-                        text(format!(
-                            "{} · {free_preview} / {attach_preview}",
-                            studio.active_element
-                        ))
+                        text(formula)
                         .size(12.5)
                         .font(semibold()),
                         Space::new().width(Length::Fill),
@@ -188,12 +191,17 @@ pub(super) fn build_page<'a>(
                 ))
                 .push(
                     row![
-                        text("Metals & coordination").size(10.5).style(muted_text),
+                        text("Common metals").size(10.5).style(muted_text),
                         Space::new().width(Length::Fill),
-                        button(text("Periodic table…").size(10.5))
+                        reshiki::accessibility::button(
+                            table_id,
+                            "Periodic table, all 118 elements",
+                            text("Periodic table…").size(10.5),
+                        )
+                            .expanded(expanded)
                             .padding([2, 6])
-                            .style(control(studio.periodic_picker_open))
-                            .on_press(Action::TogglePeriodicPicker),
+                            .style(control(expanded))
+                            .on_press(Action::SetPeriodicPicker((!expanded).then_some(table_id))),
                     ]
                     .align_y(Alignment::Center),
                 )
@@ -294,6 +302,36 @@ pub(super) fn build_page<'a>(
             .map_or("?", |a| a.element.as_str())
     };
     let mut sel_col = column![].spacing(8);
+    if let Some((_, bond)) = studio.selected_dative_bond() {
+        let checked = bond.order == reshiki::bonds::DATIVE;
+        let label = format!(
+            "Dative · {} #{} → {} #{}",
+            element(bond.a),
+            bond.a + 1,
+            element(bond.b),
+            bond.b + 1
+        );
+        let toggle = Action::SetSelectedBond(if checked { 1 } else { reshiki::bonds::DATIVE });
+        let click = toggle.clone();
+        sel_col = sel_col.push(
+            reshiki::accessibility::button(
+                "studio3d-dative",
+                label.clone(),
+                checkbox(checked)
+                    .label(label)
+                    .size(14)
+                    .text_size(12)
+                    .on_toggle(move |_| click.clone()),
+            )
+            .checked(checked)
+            .on_press(toggle)
+            .padding(0)
+            .style(|theme: &iced::Theme, _| button::Style {
+                text_color: theme.palette().text,
+                ..Default::default()
+            }),
+        );
+    }
     if let &[a, b] = studio.selection.as_slice()
         && matches!(studio.tool, Tool::Select | Tool::Measure)
         && studio.structure.cell.is_none()
@@ -797,11 +835,7 @@ pub(super) fn build_page<'a>(
             .align_y(Alignment::Center);
             #[cfg(not(target_arch = "wasm32"))]
             let constraint_row = if c.scan.is_some() {
-                constraint_row.push(run_scan_button(
-                    ci,
-                    "Run scan".into(),
-                    studio.compute_job.running(),
-                ))
+                constraint_row.push(run_scan_button(ci, "Run scan".into(), studio))
             } else {
                 constraint_row
             };

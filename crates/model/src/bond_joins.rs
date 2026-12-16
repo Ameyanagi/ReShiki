@@ -14,6 +14,7 @@ pub(crate) fn construction_count() -> usize {
 
 fn eligible(faces: &FaceIndex<'_>, b: &Bond) -> bool {
     (b.order == 1
+        || b.is_dative() && b.display == "solid"
         || (b.order == 4 && b.projection || b.is_projected_dative())
         || matches!(b.order, 2 | 7)
             && match crate::scene::double_position(faces, b) {
@@ -23,7 +24,7 @@ fn eligible(faces: &FaceIndex<'_>, b: &Bond) -> bool {
             })
         && matches!(
             b.display.as_str(),
-            "plain" | "bold" | "wedge" | "hollow_wedge"
+            "plain" | "solid" | "bold" | "wedge" | "hollow_wedge"
         )
 }
 fn other(b: &Bond, id: u64) -> u64 {
@@ -102,7 +103,7 @@ impl<'a> Joins<'a> {
     }
     pub fn needed(&self, b: &Bond) -> bool {
         self.eligible.contains(&(b.a, b.b))
-            && (b.display != "plain"
+            && (!matches!(b.display.as_str(), "plain" | "solid")
                 || [b.a, b.b]
                     .iter()
                     .any(|id| self.neighbors(b, *id).next().is_some()))
@@ -310,7 +311,7 @@ impl Joins<'_> {
                     .then_some((adj, end, angle))
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))?;
-        if adj.display != "plain" {
+        if !matches!(adj.display.as_str(), "plain" | "solid") {
             return None;
         }
         let adjacent_length = origin.distance(end).max(0.001);

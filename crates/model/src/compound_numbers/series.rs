@@ -1,10 +1,10 @@
 //! Shared compound labels for one explicit numbering operation. The caller
 //! chooses the source and document order. No file-local IDs cross documents.
+use super::identity::Matcher;
 use super::{
     CompoundNumber, CompoundReference, Document, TextFormat, family, identity, label, pin_edits,
-    reading_order, set_reference,
+    place_whole, reading_order,
 };
-use crate::molecule_names::components;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -54,7 +54,7 @@ impl CompoundSeries {
     /// sequential numbers. Unlabeled molecules carry no assignment.
     pub fn from_source(source: &Document, start: u64) -> Result<Self, String> {
         let mut series = Self::new(start)?;
-        series.read_labels(source, |_, _| true)?;
+        series.read_labels(source, &mut Matcher::new(source), |_, _| true)?;
         if series.is_empty() {
             return Err("The source drawing has no shared compound labels.".into());
         }
@@ -75,7 +75,7 @@ impl CompoundSeries {
             return Ok(());
         }
         let mut series = self.clone();
-        series.read_labels(doc, |_, automatic| !automatic)?;
+        series.read_labels(doc, &mut Matcher::new(doc), |_, automatic| !automatic)?;
         *self = series;
         Ok(())
     }
@@ -83,16 +83,16 @@ impl CompoundSeries {
     fn read_labels(
         &mut self,
         doc: &Document,
+        matches: &mut Matcher<'_>,
         include: impl Fn(&CompoundNumber, bool) -> bool,
     ) -> Result<(), String> {
+        let captions: HashMap<_, _> = doc.annotations.iter().map(|a| (a.id, a)).collect();
         for link in &doc.compound_numbers {
             if identity::illustration(doc, &link.atoms) {
                 continue;
             }
-            let caption = doc
-                .annotations
-                .iter()
-                .find(|a| a.id == link.annotation)
+            let caption = captions
+                .get(&link.annotation)
                 .ok_or("A compound label has lost its annotation.")?;
             // An inline edit may still be pending pin_edits.
             let edited = caption.text != link.text;
@@ -102,10 +102,11 @@ impl CompoundSeries {
                 if link.reference.as_ref().is_some_and(|r| r.local) {
                     // Honor the number without exporting this exception as
                     // a rule for every visually identical structure.
-                    self.reserve_label(text, identity(doc, &link.atoms).ok().as_deref())?;
+                    self.reserve_label(text, matches.key(&link.atoms).ok().as_deref())?;
                     continue;
                 }
-                let key = identity(doc, &link.atoms)
+                let key = matches
+                    .key(&link.atoms)
                     .map_err(|e| format!("Cannot match compound “{text}”. {e}"))?;
                 self.bind(&key, text)?;
             }
@@ -198,14 +199,15 @@ impl CompoundSeries {
         let mut series = self.clone();
         let mut draft = doc.clone();
         pin_edits(&mut draft);
+        let mut matches = Matcher::new(doc);
         let mut requested = match scope {
             SeriesScope::Existing => draft
                 .compound_numbers
                 .iter()
                 .map(|n| n.atoms.clone())
                 .collect(),
-            SeriesScope::All => components(&draft, draft.atoms.iter().map(|a| a.id)),
-            SeriesScope::Selected(seeds) => components(&draft, seeds.iter().copied()),
+            SeriesScope::All => matches.components(draft.atoms.iter().map(|a| a.id)),
+            SeriesScope::Selected(seeds) => matches.components(seeds.iter().copied()),
         };
         requested.retain(|atoms| !identity::illustration(&draft, atoms));
         if matches!(scope, SeriesScope::Selected(_)) && requested.is_empty() {
@@ -213,8 +215,16 @@ impl CompoundSeries {
         }
         let editing = edit
             .as_ref()
-            .map(|(atoms, _)| identity(&draft, atoms))
+            .map(|(atoms, _)| matches.key(atoms))
             .transpose()?;
+        // A user can rename the shared number from any of its copies. Only
+        // explicitly changing an existing reference permits rewriting its
+        // original assignment. Batch numbering still respects fixed numbers.
+        let rename = edit.as_ref().and_then(|(atoms, next)| {
+            let old = label(&draft, atoms)?.reference.as_ref()?;
+            (!old.local && !next.local && !next.automatic && old.label != next.label)
+                .then_some((&old.label, &next.label))
+        });
         let mut writable = HashSet::new();
         let mut targets = Vec::new();
         for atoms in requested {
@@ -222,10 +232,17 @@ impl CompoundSeries {
             let local = edit
                 .as_ref()
                 .filter(|(chosen, _)| chosen.first().is_some_and(|id| atoms.contains(id)));
+            let mut reference = local
+                .map(|(_, r)| r.clone())
+                .or_else(|| old.and_then(|link| link.reference.clone()));
             if local.is_none() && old.is_some_and(|link| !link.is_automatic()) {
-                continue;
+                let Some((from, to)) = rename else { continue };
+                let Some(peer) = reference.as_mut().filter(|r| !r.local && r.label == *from) else {
+                    continue;
+                };
+                peer.label.clone_from(to);
             }
-            let key = match identity(&draft, &atoms) {
+            let key = match matches.key(&atoms) {
                 Ok(key) => key,
                 // An unrelated, unlabeled query must not block editing an
                 // ordinary molecule. A whole-sheet request still reports it.
@@ -243,16 +260,13 @@ impl CompoundSeries {
             if let Some(link) = old {
                 writable.insert(link.annotation);
             }
-            let reference = local
-                .map(|(_, r)| r.clone())
-                .or_else(|| old.and_then(|link| link.reference.clone()))
-                .unwrap_or_else(|| CompoundReference {
-                    label: String::new(),
-                    parentheses: false,
-                    yield_text: String::new(),
-                    automatic: true,
-                    local: false,
-                });
+            let reference = reference.unwrap_or_else(|| CompoundReference {
+                label: String::new(),
+                before: String::new(),
+                after: String::new(),
+                automatic: true,
+                local: false,
+            });
             if !reference.automatic {
                 series.bind(&key, &reference.label)?;
             }
@@ -260,13 +274,16 @@ impl CompoundSeries {
         }
         // Everything we will leave on the page is a reservation, including
         // automatic numbers belonging to unrelated, unselected molecules.
-        series.read_labels(&draft, |link, _| !writable.contains(&link.annotation))?;
+        series.read_labels(&draft, &mut matches, |link, _| {
+            !writable.contains(&link.annotation)
+        })?;
         let order = reading_order(&draft, targets.iter().map(|(atoms, _, _)| atoms.as_slice()));
         if order.len() != targets.len() {
             return Err("Cannot place a label on a molecule without bounds.".into());
         }
+        let indicators: HashSet<_> = crate::atom_labels::indicator_atoms(&draft).collect();
         let mut changes = SeriesChanges::default();
-        for index in order {
+        for (index, at) in order {
             let (atoms, key, reference) =
                 targets.get_mut(index).ok_or("Missing compound target.")?;
             reference.label = series.assignment(key)?;
@@ -275,9 +292,20 @@ impl CompoundSeries {
                 Some(old) if old.reference.as_ref() == Some(reference) => continue,
                 Some(_) => changes.updated += 1,
             }
-            set_reference(&mut draft, atoms, format.clone(), reference.clone())?;
+            // Earlier captions can move an automatic atom or stereo indicator.
+            let remeasure = changes.changed() > 1 && atoms.iter().any(|id| indicators.contains(id));
+            place_whole(
+                &mut draft,
+                std::mem::take(atoms),
+                format.clone(),
+                Some(reference.clone()),
+                (!remeasure).then_some(at),
+            )?;
         }
         if changes.changed() > 0 {
+            if let Some((atoms, _)) = edit {
+                super::fit_caption(&mut draft, atoms);
+            }
             draft.validate()?;
             *doc = draft;
         }
