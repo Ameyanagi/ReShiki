@@ -285,6 +285,10 @@ impl App {
             .as_deref()
             .and_then(|root| reshiki::recovery::Recovery::in_directory(root).ok());
         let mut tab = DocumentTab::new(recovery, self.appearance.canvas_theme);
+        let style = self.resolved_default_drawing_style();
+        let color = self.resolved_default_color_theme();
+        let custom = self.resolved_default_custom_theme();
+        tab.apply_defaults(style.as_ref(), color, custom);
         self.tabs.next += 1;
         tab.id = TabId(self.tabs.next);
         tab.file_epoch = self.next_epoch();
@@ -328,10 +332,14 @@ impl App {
         self.retire_assistant(self.tab.id);
         #[cfg(not(target_arch = "wasm32"))]
         self.agent_forget_tab(self.tab.id);
+        let style = self.resolved_default_drawing_style();
+        let color = self.resolved_default_color_theme();
+        let custom = self.resolved_default_custom_theme();
         let old = std::mem::replace(
             &mut self.tab,
             DocumentTab::new(None, self.appearance.canvas_theme),
         );
+        self.tab.apply_defaults(style.as_ref(), color, custom);
         self.tab.id = old.id;
         self.tab.recovery = old.recovery;
         self.tab.autosave = old.autosave;

@@ -348,6 +348,24 @@ impl DocumentTab {
         }
     }
 
+    /// Apply a default drawing style and color theme from settings to this
+    /// blank document. Called once when a new tab is created.
+    pub(super) fn apply_defaults(
+        &mut self,
+        drawing_style: Option<&reshiki::style::DrawingStyle>,
+        color_theme: Option<reshiki::canvas_theme::ColorTheme>,
+        custom_theme: Option<reshiki::theme_files::ThemeFile>,
+    ) {
+        if let Some(style) = drawing_style {
+            self.doc.drawing_style = style.clone();
+        }
+        if let Some(theme) = custom_theme {
+            let _ = theme.apply(&mut self.doc);
+        } else if let Some(theme) = color_theme {
+            theme.apply(&mut self.doc);
+        }
+    }
+
     /// The displayed file identity. A Studio tab owns its path separately
     /// from the drawing save machinery.
     pub(super) fn display_path(&self) -> Option<&std::path::Path> {
