@@ -256,3 +256,123 @@ fn compound_storage_retains_drawing_and_offline_presentation() {
         );
     }
 }
+
+const TEST_DRAWING: &[u8] = br#"{"version":15,"atoms":[],"bonds":[]}"#;
+const BANDS: [[u8; 4]; 4] = [
+    [255, 0, 0, 255],
+    [0, 255, 0, 255],
+    [0, 0, 255, 255],
+    [255, 255, 0, 255],
+];
+
+fn banded_png() -> Vec<u8> {
+    let pixels = image::RgbaImage::from_fn(160, 80, |x, _| image::Rgba(BANDS[(x / 40) as usize]));
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, 160, 80);
+    encoder.set_color(png::ColorType::Rgba);
+    // 160 dpi, so the complete image is 25.4 × 12.7 mm.
+    encoder.set_pixel_dims(Some(png::PixelDimensions {
+        xppu: 6299,
+        yppu: 6299,
+        unit: png::Unit::Meter,
+    }));
+    encoder
+        .write_header()
+        .unwrap()
+        .write_image_data(pixels.as_raw())
+        .unwrap();
+    bytes
+}
+
+#[test]
+fn png_fallback_fills_the_physical_frame_at_both_recording_awareness_levels() {
+    struct RestoreDpi(DPI_AWARENESS_CONTEXT);
+    impl Drop for RestoreDpi {
+        fn drop(&mut self) {
+            // SAFETY: Restore the previous context on this same test thread.
+            unsafe {
+                SetThreadDpiAwarenessContext(self.0);
+            }
+        }
+    }
+
+    let _apartment = Apartment::new().unwrap();
+    let png = banded_png();
+    for context in [
+        DPI_AWARENESS_CONTEXT_UNAWARE,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    ] {
+        let drawing = {
+            // SAFETY: This changes only the calling thread for the recording.
+            let previous = unsafe { SetThreadDpiAwarenessContext(context) };
+            assert!(!previous.0.is_null());
+            let _restore = RestoreDpi(previous);
+            Drawing::new(TEST_DRAWING.to_vec(), png.clone(), None).unwrap()
+        };
+        assert_eq!((drawing.extent.cx, drawing.extent.cy), (2540, 1270));
+        let medium = Medium(drawing.metafile().unwrap());
+        // SAFETY: Drawing::metafile returns TYMED_ENHMF. The medium owns
+        // the handle for every replay below.
+        let emf = unsafe { medium.0.u.hEnhMetaFile };
+        // For a one-inch frame the target width in pixels is the playback
+        // DPI. Exercise both 100% and 150% and the original source size,
+        // even on a machine with a single unscaled monitor.
+        for dpi in [96, 144, 160] {
+            let frame = RECT {
+                left: 0,
+                top: 0,
+                right: dpi,
+                bottom: dpi / 2,
+            };
+            let blank = image::RgbaImage::new(dpi as u32, (dpi / 2) as u32);
+            let target = PreviewBitmap::new(&blank).unwrap();
+            // SAFETY: The target owns the selected black 32-bit DIB and its DC.
+            assert!(unsafe { PlayEnhMetaFile(target.dc, emf, &frame) }.as_bool());
+            let mut unpainted = 0;
+            let mut correct = [0; 4];
+            for y in 0..frame.bottom {
+                for x in 0..frame.right {
+                    // SAFETY: These coordinates are inside the live memory DC.
+                    let color = unsafe { GetPixel(target.dc, x, y) }.0;
+                    assert_ne!(color, CLR_INVALID);
+                    unpainted += i32::from(color == 0);
+                    let band = (x * 4 / dpi) as usize;
+                    let [r, g, b, _] = BANDS[band];
+                    correct[band] += i32::from(color == u32::from_le_bytes([r, g, b, 0]));
+                }
+            }
+            // All four bands are opaque and nonblack. Allow color rounding
+            // at the three transitions, but no exposed background.
+            assert_eq!(
+                unpainted, 0,
+                "{context:?}, {dpi} dpi, band counts {correct:?}"
+            );
+            let area = frame.right * frame.bottom / 4;
+            assert!(
+                correct.iter().all(|n| n * 100 >= area * 90),
+                "{context:?}, {dpi} dpi: expected four equal bands, got {correct:?}"
+            );
+        }
+
+        // Also catch a display-dependent recording on a monitor where its
+        // rounding happens to fill the output. One device unit is 0.01 mm.
+        let int = |i: usize| u32::from_le_bytes(drawing.emf[i..i + 4].try_into().unwrap());
+        assert_eq!([int(24), int(28), int(32), int(36)], [0, 0, 2540, 1270]);
+        for axis in [0, 4] {
+            assert!(int(80 + axis) > 0);
+            assert_eq!(int(72 + axis), int(80 + axis) * 100);
+            if int(4) >= 108 {
+                assert_eq!(int(100 + axis), int(72 + axis) * 10);
+            }
+        }
+    }
+}
+
+#[test]
+fn supplied_office_vector_preview_keeps_its_original_bytes() {
+    // A real PowerPoint preview from a 150% display has its own device
+    // metrics. Normalizing a newly recorded fallback must not rewrite it.
+    let vector = include_bytes!("../../../../../tests/fixtures/office-preview-1123/pasted.emf");
+    let drawing = Drawing::new(TEST_DRAWING.to_vec(), banded_png(), Some(vector.to_vec())).unwrap();
+    assert_eq!(drawing.emf.as_slice(), vector.as_slice());
+}

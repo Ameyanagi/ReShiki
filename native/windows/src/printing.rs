@@ -626,12 +626,17 @@ fn record_metafile(data: &[u8]) -> Result<Vec<u8>> {
         if copied != size {
             return Err(anyhow::anyhow!("Incomplete Office metafile"));
         }
-        set_metafile_resolution(&mut bytes, snapshot.width_pt, snapshot.height_pt)?;
+        set_metafile_resolution(&mut bytes, Some((snapshot.width_pt, snapshot.height_pt)))?;
         Ok(bytes)
     }
 }
 
-fn set_metafile_resolution(bytes: &mut [u8], width_pt: f32, height_pt: f32) -> Result<()> {
+// Classic EMF from the bitmap recorder already has an exact physical frame.
+// EMF+ needs its logical resolution and frame to match the recording units too.
+pub(super) fn set_metafile_resolution(
+    bytes: &mut [u8],
+    emf_plus_frame_pt: Option<(f32, f32)>,
+) -> Result<()> {
     fn read(bytes: &[u8], offset: usize) -> Result<u32> {
         Ok(u32::from_le_bytes(
             bytes
@@ -648,23 +653,30 @@ fn set_metafile_resolution(bytes: &mut [u8], width_pt: f32, height_pt: f32) -> R
         Ok(())
     }
     let header_size = read(bytes, 4)? as usize;
-    if read(bytes, 0)? != 1 || header_size < 88 || read(bytes, 40)? != 0x464d4520 {
+    if read(bytes, 0)? != 1
+        || !(88..=bytes.len()).contains(&header_size)
+        || read(bytes, 40)? != 0x464d4520
+    {
         return Err(anyhow::anyhow!("Unexpected EMF header"));
     }
-    // The first EMF+ record is its header, inside an EMR_COMMENT immediately
-    // after EMR_HEADER (MS-EMFPLUS 2.3.3.3). Both resolutions must agree:
-    // Word/PowerPoint use the logical DPI to size an inserted EMF+ picture.
-    if read(bytes, header_size)? != 70
-        || read(bytes, header_size + 4)? < 44
-        || read(bytes, header_size + 12)? != 0x2b464d45
-        || read(bytes, header_size + 16)? & 0xffff != 0x4001
-    {
-        return Err(anyhow::anyhow!("Missing EMF+ resolution header"));
+    if let Some((width_pt, height_pt)) = emf_plus_frame_pt {
+        // The first EMF+ record is its header, inside an EMR_COMMENT immediately
+        // after EMR_HEADER (MS-EMFPLUS 2.3.3.3). Both resolutions must agree:
+        // Word/PowerPoint use the logical DPI to size an inserted EMF+ picture.
+        if read(bytes, header_size)? != 70
+            || read(bytes, header_size + 4)? < 44
+            || read(bytes, header_size + 12)? != 0x2b464d45
+            || read(bytes, header_size + 16)? & 0xffff != 0x4001
+        {
+            return Err(anyhow::anyhow!("Missing EMF+ resolution header"));
+        }
+        write(bytes, 24, 0)?;
+        write(bytes, 28, 0)?;
+        write(bytes, 32, (width_pt * 2540. / 72.).round() as u32)?;
+        write(bytes, 36, (height_pt * 2540. / 72.).round() as u32)?;
+        write(bytes, header_size + 36, METAFILE_DPI as u32)?;
+        write(bytes, header_size + 40, METAFILE_DPI as u32)?;
     }
-    write(bytes, 24, 0)?;
-    write(bytes, 28, 0)?;
-    write(bytes, 32, (width_pt * 2540. / 72.).round() as u32)?;
-    write(bytes, 36, (height_pt * 2540. / 72.).round() as u32)?;
     // A virtual 10-inch device at 2540 DPI: exact integer physical metrics.
     for offset in [72, 76] {
         write(bytes, offset, 25400)?;
@@ -677,8 +689,6 @@ fn set_metafile_resolution(bytes: &mut [u8], width_pt: f32, height_pt: f32) -> R
             write(bytes, offset, 254000)?;
         }
     }
-    write(bytes, header_size + 36, METAFILE_DPI as u32)?;
-    write(bytes, header_size + 40, METAFILE_DPI as u32)?;
     Ok(())
 }
 
