@@ -535,7 +535,7 @@ impl Structure {
     }
 
     /// Reduce the lattice once for all the pairs in this frame.
-    fn nearest_image_search(cell: Lattice) -> impl Fn([f64; 3], [f64; 3]) -> [i8; 3] {
+    pub(super) fn nearest_image_search(cell: Lattice) -> impl Fn([f64; 3], [f64; 3]) -> [i8; 3] {
         let minimum = reshiki::materials3d::minimum_image_search(Some(cell.vectors));
         move |a, b| {
             let direct = sub3(b, a);

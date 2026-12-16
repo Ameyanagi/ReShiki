@@ -231,6 +231,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
 - `src/app/studio3d/mod.rs`: Studio tabs, undo history and action dispatch for molecular and crystal editing.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
+- `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.

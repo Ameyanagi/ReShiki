@@ -727,7 +727,23 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::PreviewNebIdpp
                 | Action::JumpToNebTs
                 | Action::OpenNebInInput
-                | Action::SetNebInputMode(..) => None,
+                | Action::SetNebInputMode(..)
+                | Action::ConvertToPrimitiveCell
+                | Action::ConvertToConventionalCell
+                | Action::HexagonalToOrthorhombic
+                | Action::SetStrainField(..)
+                | Action::ApplyCellStrain
+                | Action::SetDedupeTol(..)
+                | Action::RemoveDuplicateAtoms
+                | Action::SetShellRadius(..)
+                | Action::ToggleShellWholeMolecules
+                | Action::ExtractSphericalShell
+                | Action::SetPolymerMonomerA(..)
+                | Action::SetPolymerMonomerB(..)
+                | Action::SetPolymerArch(..)
+                | Action::SetPolymerTacticity(..)
+                | Action::SetPolymerDegree(..)
+                | Action::BuildPolymerChain => None,
             }
         }
         Message::Optimization(action) => {

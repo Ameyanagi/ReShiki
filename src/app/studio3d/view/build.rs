@@ -2,6 +2,7 @@
 mod geometries;
 mod templates;
 
+use super::super::polymer::{MonomerKind, PolymerArchitecture, PolymerTacticity};
 use super::super::structure::{CoordMoveMode, ElementGeometry, FragmentCategory, SmartSelectKind};
 use super::super::viewport::Tool;
 use super::super::{Action, BuildPalette, Studio};
@@ -10,7 +11,7 @@ use super::run_scan_button;
 use super::{
     blue_pill_surface, destructive_button, full_button, labeled_input, neutral_pill_surface,
     notice_surface, section_card, section_card_lazy, segmented_pair, segmented_pair_fill, semibold,
-    stepper_capsule, studio_hint, toggle_button,
+    stepper_capsule, studio_hint, tab_row, toggle_button,
 };
 use crate::app::workspace::{control, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
@@ -989,12 +990,98 @@ pub(super) fn build_page<'a>(
         column![row1, row2].spacing(5).into(),
     ));
 
+    col = col.push(section_card(
+        studio,
+        "Polymer Builder",
+        polymer_builder_card(studio),
+    ));
     if has_atoms {
         col = col.push(section_card_lazy(studio, "Atoms Table", || {
             atom_table(studio)
         }));
     }
     col.into()
+}
+
+fn polymer_builder_card(studio: &Studio) -> Element<'_, Action> {
+    let arch_track = tab_row(
+        PolymerArchitecture::ALL.map(|a| {
+            (
+                a.label(),
+                studio.polymer_arch == a,
+                Action::SetPolymerArch(a),
+            )
+        }),
+        11.0,
+        [4, 4],
+    )
+    .padding(2);
+
+    let tac_track = tab_row(
+        PolymerTacticity::ALL.map(|t| {
+            (
+                t.label(),
+                studio.polymer_tacticity == t,
+                Action::SetPolymerTacticity(t),
+            )
+        }),
+        11.0,
+        [4, 4],
+    )
+    .padding(2);
+
+    let mut card = column![
+        text("Architecture").size(10.5).style(muted_text),
+        arch_track,
+        row![
+            column![
+                text("Monomer A").size(10.5).style(muted_text),
+                crate::appearance::pick_list(
+                    MonomerKind::ALL.as_slice(),
+                    Some(studio.polymer_monomer_a),
+                    Action::SetPolymerMonomerA,
+                )
+                .width(Length::Fill)
+                .text_size(11.5),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            container(labeled_input(
+                "Units (n)",
+                &studio.polymer_degree_input,
+                Action::SetPolymerDegree
+            ))
+            .width(68),
+        ]
+        .spacing(6)
+        .align_y(Alignment::End),
+    ]
+    .spacing(6);
+
+    if studio.polymer_arch != PolymerArchitecture::Homo {
+        card = card.push(
+            column![
+                text("Monomer B").size(10.5).style(muted_text),
+                crate::appearance::pick_list(
+                    MonomerKind::ALL.as_slice(),
+                    Some(studio.polymer_monomer_b),
+                    Action::SetPolymerMonomerB,
+                )
+                .width(Length::Fill)
+                .text_size(11.5),
+            ]
+            .spacing(2),
+        );
+    }
+
+    card =
+        card.push(column![text("Tacticity").size(10.5).style(muted_text), tac_track,].spacing(2));
+    card = card.push(
+        full_button("Build polymer chain", 12.0, [6, 10])
+            .style(primary)
+            .on_press(Action::BuildPolymerChain),
+    );
+    card.into()
 }
 
 fn atom_table(studio: &Studio) -> Element<'_, Action> {
