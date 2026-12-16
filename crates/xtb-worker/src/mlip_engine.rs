@@ -213,17 +213,9 @@ impl MlipSession {
             ));
         }
 
-        // Fail fast on domain mismatch (e.g., Orb-v3 OMat with charged/open-shell input,
-        // or a molecular-only Coulomb model like OrbMol-v2 with periodic boundary conditions).
-        if !model.weights.config.has_charge_spin_cond && (open.charge != 0 || uhf != 0) {
-            return Err(ResponseError::new(
-                ErrorKind::Unsupported,
-                format!(
-                    "{} only supports neutral closed-shell systems (charge 0, unpaired 0); switch to OrbMol-v2 for charged/open-shell molecules",
-                    mlip_cfg.model_name
-                ),
-            ));
-        }
+        model
+            .validate_electronic_state(&open.numbers, open.charge as f32, (uhf + 1) as f32)
+            .map_err(orb_error)?;
         let cell_ang = mlip_cfg.cell_ang;
         if cell_ang.is_some() && model.weights.energy_head.charge_conditioned {
             return Err(ResponseError::new(
@@ -726,19 +718,22 @@ impl MlipSession {
             }
         }
         if let Some(mlip) = result_settings.mlip.as_mut() {
-            mlip.backend = Some(
-                self.used_backends
-                    .iter()
-                    .map(|backend| {
-                        if backend.is_gpu() {
-                            self.numerics.as_str()
-                        } else {
-                            backend.display_label()
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" + "),
-            );
+            let mut backend = self
+                .used_backends
+                .iter()
+                .map(|backend| {
+                    if backend.is_gpu() {
+                        self.numerics.as_str()
+                    } else {
+                        backend.display_label()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" + ");
+            if self.uhf != 0 && !self.model.weights.config.has_charge_spin_cond {
+                backend.push_str(" · spin-independent");
+            }
+            mlip.backend = Some(backend);
         }
         if compute.cell_ang.is_none() {
             self.positions_ang = pos_ang;
@@ -780,6 +775,112 @@ impl MlipSession {
 mod tests {
     use super::*;
     use crate::protocol::{Conventions, MlipOpen};
+
+    #[test]
+    fn omat_preserves_au13_parity_for_isolated_and_periodic_energies() {
+        let entry = reshiki_mlip::find_catalog("orb-v3-conservative-20-omat").unwrap();
+        let Some(path) = entry.installed_path().filter(|path| path.is_file()) else {
+            eprintln!("skipping Au13 integration: install Orb-v3 OMat weights first");
+            return;
+        };
+        // FCC cuboctahedron, center plus twelve nearest neighbors.
+        let d = 2.884 / 2_f64.sqrt();
+        let mut positions = vec![[0.; 3]];
+        for i in 0..3 {
+            for a in [-d, d] {
+                for b in [-d, d] {
+                    let mut site = [0.; 3];
+                    site[(i + 1) % 3] = a;
+                    site[(i + 2) % 3] = b;
+                    positions.push(site);
+                }
+            }
+        }
+        let mut open = Open {
+            numbers: vec![79; 13],
+            positions,
+            units: Units::Angstrom,
+            charge: 0,
+            uhf: None,
+            method: Method::Mlip,
+            conventions: Conventions::Axtb,
+            solvent: None,
+            scf: Default::default(),
+            gfnff: None,
+            mlip: Some(MlipOpen {
+                weights_path: path.to_string_lossy().into_owned(),
+                model_id: entry.id.into(),
+                model_name: entry.short_label.into(),
+                weights_sha256: Some(entry.sha256.into()),
+                device: MlipDevice::Cpu,
+                low_memory: false,
+                electronic_properties: None,
+                cell_ang: None,
+            }),
+            threads: 2,
+            heap_bytes: 1 << 34,
+        };
+        let (mut session, opened) = MlipSession::open(open.clone(), 1 << 34, None).unwrap();
+        assert_eq!(opened.uhf, 1);
+        let isolated = session.compute(Compute::default()).unwrap();
+        assert_eq!((isolated.settings.charge, isolated.settings.uhf), (0, 1));
+        assert!(isolated.energy.is_finite());
+        assert!(isolated.backend_label().contains("spin-independent"));
+        assert!(isolated.stress_gpa.is_none());
+
+        open.uhf = Some(1);
+        open.mlip.as_mut().unwrap().cell_ang = Some([[20., 0., 0.], [0., 20., 0.], [0., 0., 20.]]);
+        let (mut session, opened) =
+            MlipSession::open(open.clone(), 1 << 34, Some(session)).unwrap();
+        assert_eq!(opened.uhf, 1);
+        let gradient = Compute {
+            gradient: true,
+            ..Compute::default()
+        };
+        let periodic = session.compute(gradient.clone()).unwrap();
+        assert!((periodic.energy - isolated.energy).abs() < 1e-5);
+        assert_eq!(periodic.settings.uhf, 1);
+        assert!(
+            periodic
+                .stress_gpa
+                .unwrap()
+                .iter()
+                .flatten()
+                .all(|s| s.is_finite())
+        );
+        assert_eq!(periodic.gradient.as_ref().unwrap().len(), 13);
+        assert!(
+            periodic
+                .gradient
+                .unwrap()
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite())
+        );
+
+        // Reusing the model must not carry over the odd-electron annotation.
+        let mut even = open.clone();
+        even.numbers.pop();
+        even.positions.pop();
+        even.uhf = Some(0);
+        let (mut session, opened) = MlipSession::open(even, 1 << 34, Some(session)).unwrap();
+        assert_eq!(opened.uhf, 0);
+        let result = session.compute(gradient).unwrap();
+        assert!(!result.backend_label().contains("spin-independent"));
+        for (charge, uhf, kind) in [
+            (0, 0, ErrorKind::Input),
+            (0, 3, ErrorKind::Unsupported),
+            (1, 0, ErrorKind::Unsupported),
+        ] {
+            let request = Open {
+                charge,
+                uhf: Some(uhf),
+                ..open.clone()
+            };
+            let err = MlipSession::open(request, 1 << 34, None).err().unwrap();
+            assert_eq!(err.kind, kind, "{}", err.message);
+        }
+    }
 
     /// One Orb-v3 OMat session evaluates a strained cell given per request,
     /// returning the same stress as the model, without reopening.

@@ -1147,6 +1147,45 @@ impl OrbModel {
         );
     }
 
+    /// Validate the state at session open and for direct or batched evaluations.
+    /// OMat has no spin input. Keep the actual electron parity for neutral
+    /// structures, without interpreting an energy as a spin-state splitting.
+    pub fn validate_electronic_state(
+        &self,
+        atomic_numbers: &[u8],
+        charge: f32,
+        multiplicity: f32,
+    ) -> Result<(), OrbError> {
+        if multiplicity < 1.0 {
+            return Err(OrbError::UnsupportedDomain(
+                "spin multiplicity must be at least 1".into(),
+            ));
+        }
+        if self.weights.config.has_charge_spin_cond {
+            return Ok(());
+        }
+        if crate::catalog::is_omat_checkpoint(&self.weights.sha256) {
+            if charge != 0. {
+                return Err(OrbError::UnsupportedDomain(
+                    "Orb-v3 OMat requires a neutral structure. Use a charge-aware model for ions."
+                        .into(),
+                ));
+            }
+            let odd = atomic_numbers.iter().fold(0, |parity, z| parity ^ (z & 1));
+            if multiplicity != 1. + f32::from(odd) {
+                return Err(OrbError::UnsupportedDomain(
+                    "Orb-v3 OMat is spin-independent. Use the lowest multiplicity consistent with the electron count, or choose a spin-aware model.".into(),
+                ));
+            }
+        } else if charge.abs() > 1e-4 || (multiplicity - 1.0).abs() > 1e-4 {
+            return Err(OrbError::UnsupportedDomain(format!(
+                "model `{}` supports only neutral closed-shell states (charge 0, multiplicity 1); got charge {charge}, multiplicity {multiplicity}",
+                self.weights.config.kind
+            )));
+        }
+        Ok(())
+    }
+
     /// Evaluate energy and forces (and optional latent charges) for a single non-periodic molecule.
     pub fn evaluate(
         &self,
@@ -1359,19 +1398,11 @@ impl OrbModel {
                 item.total_charge,
                 item.spin_multiplicity,
             )?;
-            if item.spin_multiplicity < 1.0 {
-                return Err(OrbError::UnsupportedDomain(
-                    "spin multiplicity must be at least 1".into(),
-                ));
-            }
-            if !self.weights.config.has_charge_spin_cond
-                && (item.total_charge.abs() > 1e-4 || (item.spin_multiplicity - 1.0).abs() > 1e-4)
-            {
-                return Err(OrbError::UnsupportedDomain(format!(
-                    "model `{}` supports only neutral closed-shell states (charge 0, multiplicity 1); got charge {}, multiplicity {}",
-                    self.weights.config.kind, item.total_charge, item.spin_multiplicity
-                )));
-            }
+            self.validate_electronic_state(
+                item.atomic_numbers,
+                item.total_charge,
+                item.spin_multiplicity,
+            )?;
             if item.cell_ang.is_some() && self.weights.energy_head.charge_conditioned {
                 return Err(OrbError::UnsupportedDomain(format!(
                     "model `{}` uses non-periodic direct Coulomb and does not support periodic boundary conditions; use Orb-v3 OMat for crystals and slabs",

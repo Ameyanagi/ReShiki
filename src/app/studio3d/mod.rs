@@ -1404,10 +1404,7 @@ impl App {
             Message::SaveAs => Some(self.save_studio3d_document(true)),
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
-                    if studio.mlip_models_open
-                        && !studio.periodic_picker_open
-                        && studio.dragging_snapshot.is_none()
-                    {
+                    if studio.mlip_models_open && studio.dragging_snapshot.is_none() {
                         studio.mlip_models_open = false;
                         return Some(Task::none());
                     }
@@ -2272,6 +2269,11 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
 fn apply_local_action(studio: &mut Studio, action: Action) {
     if !matches!(action, Action::Viewport(_)) {
         studio.context_menu = None;
+        // Keep the inline list open across hover redraws. Other commands,
+        // including opening the element picker, dismiss it first.
+        if !matches!(action, Action::ToggleMlipModels) {
+            studio.mlip_models_open = false;
+        }
     }
     if !matches!(
         action,
@@ -2302,7 +2304,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::SelectPage(page) => {
             if page != InspectorPage::Compute {
-                studio.mlip_models_open = false;
                 studio.mode_animating = false;
                 studio.mode_last_tick = None;
             }
@@ -3346,7 +3347,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SetBackendFamily(fam) => {
-            studio.mlip_models_open = false;
             if studio.compute.family != fam {
                 studio.clear_worker_status();
             }
@@ -3354,7 +3354,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         }
         Action::ToggleMlipModels => studio.mlip_models_open = !studio.mlip_models_open,
         Action::SetMlipModel(model) | Action::SetupMlipWorker(model) => {
-            studio.mlip_models_open = false;
             if studio.compute.mlip_model != model || matches!(action, Action::SetupMlipWorker(_)) {
                 studio.clear_worker_status();
             }

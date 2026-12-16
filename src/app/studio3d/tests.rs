@@ -3554,6 +3554,10 @@ fn missing_worker_cannot_launch_a_local_job_or_erase_the_trajectory() {
     );
     assert_eq!(studio.undo_stack.len(), history);
     let _ = app.studio3d_action(Action::ToggleMlipModels);
+    assert!(app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::SetTool(super::Tool::Atom));
+    assert!(!app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
     let _ = app.update(Message::Escape);
     assert!(!app.tab.studio3d.as_ref().unwrap().mlip_models_open);
     let _ = app.studio3d_action(Action::SetMlipModel(MlipModel::LocalDemo));

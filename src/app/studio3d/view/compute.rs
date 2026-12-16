@@ -432,7 +432,62 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         && (has_frozen_internal(&studio.structure)
             || (native_ready && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb)));
 
-    let mut engine_card = column![family_track, engine_picker, task_section].spacing(7);
+    let mut engine_card = column![family_track, engine_picker].spacing(7);
+    if cfg.family == BackendFamily::Mlip
+        && cfg.mlip_model.is_native_mlip()
+        && !studio.structure.atoms.is_empty()
+    {
+        let state = studio.analysis();
+        let charge = state.charge;
+        let electrons = state.electrons;
+        let odd = electrons % 2 != 0;
+        let spin = if odd { "Doublet (2)" } else { "Singlet (1)" };
+        if electrons >= 0 {
+            engine_card = engine_card.push(
+                text(format!(
+                    "Charge {charge} · {electrons} e⁻ · {spin} by parity"
+                ))
+                .size(11)
+                .style(muted_text),
+            );
+        }
+        if cfg.mlip_model == MlipModel::OrbV3Omat {
+            if charge == 0 {
+                engine_card = engine_card.push(
+                    text("OMat energy and forces are spin-independent.")
+                        .size(11)
+                        .style(muted_text),
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if (odd || charge != 0)
+                && !is_periodic
+                && reshiki_xtb_worker::MLIP_INCLUDED
+                && let Some(model) = [MlipModel::OrbMolV2Fp32, MlipModel::OrbMolV2Fp16]
+                    .into_iter()
+                    .find(|model| model.installed_checkpoint().is_some())
+            {
+                let precision = if model == MlipModel::OrbMolV2Fp32 {
+                    "FP32"
+                } else {
+                    "FP16"
+                };
+                let label = format!("Use spin-aware OrbMol-v2 · {precision}");
+                engine_card = engine_card.push(
+                    reshiki::accessibility::button(
+                        "studio3d-use-orbmol",
+                        label.clone(),
+                        text(label).size(11).width(Length::Fill).center(),
+                    )
+                    .padding([4, 7])
+                    .width(Length::Fill)
+                    .style(secondary)
+                    .on_press(Action::SetMlipModel(model)),
+                );
+            }
+        }
+    }
+    engine_card = engine_card.push(task_section);
     match cfg.task {
         ComputeTask::SinglePoint => {}
         ComputeTask::Frequencies => {

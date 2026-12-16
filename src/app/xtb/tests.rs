@@ -927,6 +927,52 @@ fn an_opened_odd_electron_model_runs_as_a_doublet_with_a_note() {
     assert_eq!(card_spin(&cation), ((1, 0), None, true));
 }
 
+#[test]
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+fn omat_doublet_needs_explicit_selection_and_catalog_digest() {
+    let entry = reshiki_mlip::find_catalog("orb-v3-conservative-20-omat").unwrap();
+    let weights = tempfile::NamedTempFile::new().unwrap();
+    let mut app = opened("3\nNO2\nN 0 0 0\nO 1.19 0 0\nO -0.47 1.09 0\n");
+    let mut model = crate::appearance::MlipLocalModel {
+        id: entry.id.into(),
+        name: entry.short_label.into(),
+        path: weights.path().to_string_lossy().into_owned(),
+        from_catalog: false,
+        sha256: None,
+        charge_spin_aware: false,
+        compact_fp16: false,
+        file_bytes: 0,
+    };
+    assert!(model.state_error((0, 1), true).is_some());
+    model.sha256 = Some("0".repeat(64));
+    assert!(model.state_error((0, 1), true).is_some());
+    model.sha256 = Some(entry.sha256.into());
+    assert!(model.domain_label().contains("spin-independent"));
+    assert_eq!(model.state_error((0, 0), false), None);
+    assert_eq!(model.state_error((0, 1), true), None);
+    assert!(model.state_error((0, 1), false).is_some());
+    for state in [(1, 0), (-1, 1), (0, 2), (0, 3)] {
+        assert!(model.state_error(state, true).is_some());
+    }
+
+    app.appearance.mlip.models = vec![model];
+    app.appearance.mlip.default_model = Some(entry.id.into());
+    send(&mut app, Action::Method(qcdata::XtbMethod::Mlip));
+    assert!(app.xtb_setup().blocked.unwrap().contains("explicitly"));
+    send(&mut app, Action::MlipModel(Some(entry.id.into())));
+    assert_eq!(app.xtb_setup().blocked, None);
+    send(&mut app, Action::Unpaired("3".into()));
+    assert!(app.xtb_setup().blocked.unwrap().contains("Orb-v3 OMat"));
+    send(&mut app, Action::Unpaired(String::new()));
+    send(&mut app, Action::Charge("1".into()));
+    assert!(app.xtb_setup().blocked.unwrap().contains("Orb-v3 OMat"));
+    send(&mut app, Action::Charge(String::new()));
+    send(&mut app, Action::Run);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    assert_eq!(run.config.mlip_model.as_deref(), Some(entry.id));
+    assert_eq!(run.launch.as_ref().unwrap().frame.multiplicity, 2);
+}
+
 /// An opened CeF₃ runs in one click as a doublet; GFN2-xTB's valence warning
 /// takes the place of the spin note on the result.
 #[test]
