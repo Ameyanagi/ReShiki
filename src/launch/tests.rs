@@ -111,3 +111,16 @@ fn a_non_utf8_heap_budget_is_refused() {
     use std::os::unix::ffi::OsStringExt;
     assert!(heap_budget(Some(OsString::from_vec(b"512\xff".to_vec()))).is_err());
 }
+
+#[test]
+fn gui_flag_ignores_values_after_end_of_options_and_desktop_private() {
+    assert!(!gui_flag(args(&["--", "--desktop-host"]), "--desktop-host"));
+    assert!(!gui_flag(
+        args(&["--desktop-private", "--desktop-host"]),
+        "--desktop-host"
+    ));
+    assert!(gui_flag(
+        args(&["drawing.rsk", "--desktop-host"]),
+        "--desktop-host"
+    ));
+}

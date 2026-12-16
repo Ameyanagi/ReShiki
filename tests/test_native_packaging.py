@@ -233,6 +233,26 @@ class NativeRuntimeTests(unittest.TestCase):
             ],
         )
 
+    def test_windows_file_associations_register_progid_and_open_with_command(self):
+        script = (build_release.ROOT / "packaging/windows/reshiki.iss").read_text()
+        self.assertIn(
+            'Subkey: "Software\\Classes\\ReShiki.Drawing\\shell\\open\\command"; '
+            'ValueType: string; ValueData: """{app}\\reshiki.exe"" --open ""%1"""; Tasks: fileassoc',
+            script,
+        )
+        self.assertIn(
+            'Subkey: "Software\\Classes\\Applications\\reshiki.exe\\shell\\open\\command"; '
+            'ValueType: string; ValueData: """{app}\\reshiki.exe"" --open ""%1"""; Tasks: fileassoc',
+            script,
+        )
+        for ext in (".rsk", ".reshiki", ".moruno", ".rsk3d"):
+            self.assertIn(
+                f'Subkey: "Software\\Classes\\{ext}\\OpenWithProgids"; '
+                'ValueType: string; ValueName: "ReShiki.Drawing"; ValueData: ""; '
+                "Flags: uninsdeletevalue; Tasks: fileassoc",
+                script,
+            )
+
     def test_windows_verifier_detects_retained_workers_and_changed_user_sentinels(self):
         import installers
 
