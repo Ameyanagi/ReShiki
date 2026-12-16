@@ -211,8 +211,21 @@ pub fn set_reference(
                 .iter()
                 .find(|a| a.id == link.annotation)
                 .ok_or("A compound label has lost its annotation.")?;
-            let label = link.reservation(&caption.text)?;
-            if label.trim() == reference.label.trim() {
+            let wanted = reference.label.trim();
+            let label = match link.reservation(&caption.text) {
+                Ok(label) => label,
+                Err(error) => {
+                    // A local edit need not interpret arbitrary prose. Only
+                    // ask to disambiguate this particular label if it appears
+                    // verbatim or in parentheses in the other caption.
+                    let displayed = caption.text.trim();
+                    if displayed == wanted || displayed.contains(&format!("({wanted})")) {
+                        return Err(error);
+                    }
+                    continue;
+                }
+            };
+            if label.trim() == wanted {
                 match (identity(doc, atoms), identity(doc, &link.atoms)) {
                     (Ok(a), Ok(b)) if a == b => (),
                     _ => {

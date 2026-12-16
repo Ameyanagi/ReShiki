@@ -165,6 +165,41 @@ fn act(app: &mut App, action: super::Action) {
 }
 
 #[test]
+fn selecting_a_compound_caption_keeps_the_keyboard_point_without_covering_the_text() {
+    use super::dialog::Action as A;
+    use crate::canvas::Edit as CanvasEdit;
+    use reshiki::keyboard_drawing::Target;
+    let (mut app, carbon, _) = app();
+    act(&mut app, A::Open(carbon.clone()));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Apply);
+    let id = compound_numbers::label(&app.tab.doc, &carbon)
+        .unwrap()
+        .annotation;
+    let caption = app.tab.doc.annotations.iter().find(|a| a.id == id).unwrap();
+    assert_eq!(caption.text, "3a");
+    let point = caption.centre();
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::Canvas(CanvasEdit::SelectAt(vec![id], point)));
+    assert_eq!(app.tab.selected, [id]);
+    assert!(app.keyboard_drawing_active());
+    assert_eq!(app.tab.keyboard_drawing.point(&app.tab.doc), Some(point));
+    assert!(!app.keyboard_marker_visible());
+
+    let away = point.offset(100., 100.);
+    let _ = app.update(Message::Canvas(CanvasEdit::Hover(Some(away))));
+    assert_eq!(app.tab.keyboard_drawing.target(), Target::Blank(away));
+    assert!(app.keyboard_marker_visible());
+    let _ = app.update(Message::Canvas(CanvasEdit::Hover(Some(point))));
+    assert!(!app.keyboard_marker_visible());
+    let atom = app.tab.doc.atom(carbon[0]).unwrap().position;
+    let _ = app.update(Message::Canvas(CanvasEdit::Hover(Some(atom))));
+    assert_eq!(app.tab.keyboard_drawing.target(), Target::Atom(carbon[0]));
+    assert!(app.keyboard_marker_visible());
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
 fn shared_labels_match_across_tabs_without_copying_the_yield_or_editing_the_parent() {
     use super::dialog::{Action as A, Source};
     let (mut app, carbon, _) = app();
