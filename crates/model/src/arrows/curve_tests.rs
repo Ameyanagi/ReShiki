@@ -659,3 +659,81 @@ fn issue_1756_half_heads_stay_rigid_and_never_balloon_or_twist_across_all_types(
         }
     }
 }
+
+#[test]
+fn hermite_cubic_and_offset_node_shafts_clamp_oversized_and_reversed_handles() {
+    use super::hermite_cubic;
+    use crate::document::ArrowNode;
+
+    // 1. Direct unit checks on `hermite_cubic`: gentle segment unchanged, oversized & reversed clamped.
+    let p0 = Point::new(0., 0.);
+    let p1 = Point::new(10., 0.);
+    let gentle = hermite_cubic(p0, p1, Point::new(10., 2.), Point::new(10., -2.), 1.0);
+    assert_eq!(
+        gentle,
+        PathCommand::Cubic(
+            Point::new(10. / 3., 2. / 3.),
+            Point::new(10. - 10. / 3., 2. / 3.),
+            p1,
+        )
+    );
+
+    // Oversized velocity (> 0.6 * chord) falls back to chord/3 along both forward and backward dt.
+    for (a, b, dt, v) in [
+        (p0, p1, 1.0, Point::new(100., 40.)),
+        (p1, p0, -1.0, Point::new(100., 40.)),
+        // Reversed velocity (opposing chord) also clamps to chord/3.
+        (p0, p1, 1.0, Point::new(-12., 0.)),
+        (p1, p0, -1.0, Point::new(-12., 0.)),
+    ] {
+        let chord = Point::new(b.x - a.x, b.y - a.y);
+        assert_eq!(
+            hermite_cubic(a, b, v, v, dt),
+            PathCommand::Cubic(
+                a.offset(chord.x / 3., chord.y / 3.),
+                b.offset(-chord.x / 3., -chord.y / 3.),
+                b,
+            )
+        );
+    }
+
+    // 2. Offset multi-node shafts in both drawing directions (from < to and from > to) keep bounded handles.
+    let mut arrow = Arrow::new(
+        1,
+        Point::new(0., 0.),
+        Point::new(120., 0.),
+        Preset::Equilibrium,
+        ArrowStyle::default(),
+    );
+    arrow.cubic = Some([Point::new(35., -55.), Point::new(85., -55.)]);
+    // Interior node with tight pinched handles that create a curvature cusp on the offset shaft.
+    arrow.nodes = vec![ArrowNode {
+        point: Point::new(60., -40.),
+        controls: [Point::new(68., -95.), Point::new(52., -95.)],
+        kind: crate::graphics::PathNodeType::Corner,
+    }];
+    for (from, to) in [(0.05_f32, 0.95_f32), (0.95_f32, 0.05_f32)] {
+        for offset in [4.0_f32, -4.0_f32] {
+            let cmds = arrow.node_shaft_body(from, to, offset);
+            let mut cur = Point::default();
+            let mut cubics = 0;
+            for cmd in cmds {
+                match cmd {
+                    PathCommand::Move(p) | PathCommand::Line(p) => cur = p,
+                    PathCommand::Cubic(c1, c2, end) => {
+                        cubics += 1;
+                        let chord = cur.distance(end).max(1e-3);
+                        assert!(
+                            cur.distance(c1) <= chord * 0.61 + 1e-3
+                                && end.distance(c2) <= chord * 0.61 + 1e-3,
+                            "offset={offset} dir=({from}->{to}): handle escaped clamp: cur={cur:?} c1={c1:?} c2={c2:?} end={end:?}"
+                        );
+                        cur = end;
+                    }
+                    PathCommand::Close => {}
+                }
+            }
+            assert!(cubics > 0);
+        }
+    }
+}
