@@ -117,15 +117,16 @@ impl<'a> StyleControls<'a> {
         panel.push(line)
     }
 
-    /// The eyedropper row above one of the two color labels: arming it lets
-    /// the next click on the drawing sample that color from the artwork;
-    /// pressing the armed control again disarms it.
-    fn push_picker<'panel>(
+    /// The square eyedropper icon button that sits beside one color's
+    /// `#RRGGBB` entry: arming it lets the next click on the drawing sample
+    /// that color from the artwork; pressing the armed control again
+    /// disarms it.
+    fn eyedropper(
         &self,
-        panel: Column<'panel, Message>,
         field: Field,
         name: &'static str,
-    ) -> Column<'panel, Message> {
+        what: &'static str,
+    ) -> tooltip::Tooltip<'static, Message> {
         let to_message = self.to_message;
         let armed = self.picking == Some(field);
         let base = if armed {
@@ -133,40 +134,41 @@ impl<'a> StyleControls<'a> {
         } else {
             crate::appearance::secondary
         };
-        panel.push(
-            row![
-                hover_hint(
-                    reshiki::accessibility::button(
-                        format!("{}-{}-eyedropper", self.prefix, name),
-                        if armed {
-                            "Stop picking a color from the drawing"
-                        } else {
-                            "Pick a color from the drawing"
-                        },
-                        text(if armed { "Picking…" } else { "Eyedropper" }).size(11),
-                    )
-                    .padding([3, 8])
-                    .style(base)
-                    .on_press(to_message(Control::Pick(field))),
-                    "Sample a color from the drawing · Esc or right-click cancels",
-                    tooltip::Position::Bottom,
-                ),
-                armed.then(|| {
-                    text("Click the artwork · Esc cancels")
-                        .size(11)
-                        .style(muted_text)
-                }),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+        hover_hint(
+            reshiki::accessibility::button(
+                format!("{}-{}-eyedropper", self.prefix, name),
+                if armed {
+                    "Stop picking a color from the drawing"
+                } else {
+                    "Pick a color from the drawing"
+                },
+                iced::widget::canvas(crate::app::icons::Glyph(
+                    crate::app::icons::Icon::Eyedropper,
+                    true,
+                ))
+                .width(16)
+                .height(16),
+            )
+            .padding([5, 5])
+            .style(base)
+            .on_press(to_message(Control::Pick(field))),
+            format!(
+                "Eyedropper color picker - click on an object in the canvas to copy its {what} color"
+            ),
+            tooltip::Position::Bottom,
         )
     }
 
-    /// The eyedropper, the "Stroke color" label, its swatch row, the
-    /// `#RRGGBB` entry and its error hint.
+    /// The armed "Picking…" feedback beside the entry the eyedropper armed;
+    /// a disarmed field shows nothing.
+    fn picking_label(&self, field: Field) -> Option<Element<'static, Message>> {
+        (self.picking == Some(field)).then(|| text("Picking…").size(11).style(muted_text).into())
+    }
+
+    /// The "Stroke color" label, its swatch row, the eyedropper inline with
+    /// the `#RRGGBB` entry, and the entry's error hint.
     pub fn push_stroke<'panel>(&self, panel: Column<'panel, Message>) -> Column<'panel, Message> {
         let to_message = self.to_message;
-        let panel = self.push_picker(panel, Field::Stroke, "stroke");
         panel
             .push(text("Stroke color").size(11).style(muted_text))
             .push(
@@ -193,12 +195,19 @@ impl<'a> StyleControls<'a> {
                 .padding([6, 6]),
             )
             .push(
-                crate::appearance::text_input("#RRGGBB", self.stroke_input)
-                    .style(color_entry_style(self.errors.stroke))
-                    .on_input(move |stroke| to_message(Control::Stroke(stroke)))
-                    .on_submit(self.message(Control::ApplyStroke))
-                    .size(12)
-                    .padding(6),
+                row![
+                    self.eyedropper(Field::Stroke, "stroke", "stroke"),
+                    crate::appearance::text_input("#RRGGBB", self.stroke_input)
+                        .style(color_entry_style(self.errors.stroke))
+                        .on_input(move |stroke| to_message(Control::Stroke(stroke)))
+                        .on_submit(self.message(Control::ApplyStroke))
+                        .size(12)
+                        .padding(6)
+                        .width(Length::Fill),
+                    self.picking_label(Field::Stroke),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             )
             .push(
                 self.errors
@@ -244,14 +253,13 @@ impl<'a> StyleControls<'a> {
         ))
     }
 
-    /// The fill row: its label and swatches, the `#RRGGBB` entry, the
-    /// Shaded and Shadow checkboxes, and the gradient picker with its From
-    /// and Angle entries.
+    /// The fill row: its label and swatches, the eyedropper inline with the
+    /// `#RRGGBB` entry, the Shaded and Shadow checkboxes, and the gradient
+    /// picker with its From and Angle entries.
     pub fn push_fill<'panel>(&self, panel: Column<'panel, Message>) -> Column<'panel, Message> {
         // The widget closures below must outlive the row, so they capture
         // the Copy fn pointer rather than `self`.
         let to_message = self.to_message;
-        let panel = self.push_picker(panel, Field::Fill, "fill");
         let mut panel = panel.push(text(self.fill_label).size(11).style(muted_text));
         if self.fill_swatches {
             panel = self.push_document_background(panel);
@@ -285,12 +293,19 @@ impl<'a> StyleControls<'a> {
         }
         let mut panel = panel
             .push(
-                crate::appearance::text_input("#RRGGBB", self.fill_input)
-                    .style(color_entry_style(self.errors.fill))
-                    .on_input(move |fill| to_message(Control::Fill(fill)))
-                    .on_submit(self.message(Control::ApplyFill))
-                    .size(12)
-                    .padding(6),
+                row![
+                    self.eyedropper(Field::Fill, "fill", "fill"),
+                    crate::appearance::text_input("#RRGGBB", self.fill_input)
+                        .style(color_entry_style(self.errors.fill))
+                        .on_input(move |fill| to_message(Control::Fill(fill)))
+                        .on_submit(self.message(Control::ApplyFill))
+                        .size(12)
+                        .padding(6)
+                        .width(Length::Fill),
+                    self.picking_label(Field::Fill),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             )
             .push(
                 self.errors

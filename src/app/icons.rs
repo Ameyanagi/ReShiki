@@ -33,6 +33,8 @@ pub(super) enum Icon {
     Cleanup,
     Trash,
     Copy,
+    /// A pipette: the style panes' eyedropper color sampler.
+    Eyedropper,
     Undo,
     Redo,
     Import,
@@ -124,6 +126,12 @@ impl Glyph {
             Icon::ColorTiles(soft) => chrome::color_tiles(f, ink, soft),
             Icon::Trash => commands::trash(f, ink),
             Icon::Copy => commands::copy(f, ink),
+            Icon::Eyedropper => {
+                if let Ok(icon) = reshiki::line_icons::Icon::parse("eyedropper", EYEDROPPER_GLYPH) {
+                    // The style panes draw it at 16, the toolbar icons at 24.
+                    super::icon_browser::paint(f, ink, &icon, f.width().min(f.height()) / 24.);
+                }
+            }
             Icon::Sun => chrome::sun(f, ink),
             Icon::Moon => chrome::moon(f, ink),
             Icon::Keyboard => chrome::keyboard(f, ink),
@@ -226,6 +234,11 @@ fn polygon(f: &mut crate::canvas::layered::Frame<'_>, ink: Color, points: &[(f32
     });
     f.fill(&path, ink);
 }
+
+/// Tabler's "color-picker" (the eyedropper), on the 24-unit icon grid: the
+/// style panes' color sampler button. See licenses/tabler-icons.
+const EYEDROPPER_GLYPH: &str =
+    "M11 7l6 6|M4 16l11.7 -11.7a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4l-11.7 11.7h-4v-4";
 
 #[cfg(test)]
 mod pixel_tests;

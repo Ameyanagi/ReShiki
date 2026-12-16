@@ -30,6 +30,7 @@ fn family(icon: Icon) -> &'static str {
         Icon::Cleanup => "cleanup",
         Icon::Trash => "trash",
         Icon::Copy => "copy",
+        Icon::Eyedropper => "eyedropper",
         Icon::Undo => "undo",
         Icon::Redo => "redo",
         Icon::Import => "import",
@@ -100,6 +101,7 @@ fn all_icons() -> Vec<(String, Icon)> {
         Icon::Cleanup,
         Icon::Trash,
         Icon::Copy,
+        Icon::Eyedropper,
         Icon::Undo,
         Icon::Redo,
         Icon::Import,
@@ -234,6 +236,7 @@ fn expected_counts() -> BTreeMap<&'static str, usize> {
         "cleanup",
         "trash",
         "copy",
+        "eyedropper",
         "undo",
         "redo",
         "import",
@@ -312,7 +315,7 @@ fn icon_fixtures_cover_every_variant() {
         *counts.entry(family(*icon)).or_insert(0) += 1;
     }
     assert_eq!(counts, expected_counts());
-    assert_eq!(icons.len(), 166);
+    assert_eq!(icons.len(), 167);
 }
 
 fn render(

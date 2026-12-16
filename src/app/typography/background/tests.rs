@@ -462,6 +462,6 @@ fn the_armed_eyedropper_renders_in_the_background_section() {
         app.tab.color_pick.map(|pick| pick.field),
         Some(crate::app::color_pick::Field::Fill)
     );
-    // The section shows the primary-styled "Picking…" control for this pane.
+    // The section shows the primary-styled eyedropper and its "Picking…" label.
     let _ = app.text_background_section();
 }
