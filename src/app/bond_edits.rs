@@ -78,7 +78,26 @@ impl App {
             self.error = true;
         }
     }
+    pub(super) fn set_bond_dative(&mut self, enabled: bool) {
+        let [a, b] = self.tab.selected.as_slice() else {
+            return;
+        };
+        let before = self.tab.doc.clone();
+        if self.tab.doc.set_dative(*a, *b, enabled) {
+            self.changed(before);
+        }
+    }
     pub(super) fn apply_bond_preset(&mut self, preset: reshiki::bonds::BondPreset) {
+        if preset == reshiki::bonds::BondPreset::SolidDative {
+            let before = self.tab.doc.clone();
+            for bond in &before.bonds {
+                if self.tab.selected.contains(&bond.a) && self.tab.selected.contains(&bond.b) {
+                    preset.place(&mut self.tab.doc, bond.a, bond.b);
+                }
+            }
+            self.changed(before);
+            return;
+        }
         if preset == reshiki::bonds::BondPreset::Dotted
             && self.tab.doc.bonds.iter().any(|b| {
                 self.tab.selected.contains(&b.a)

@@ -642,6 +642,7 @@ fn coordination_projection_cdxml_and_mol_keep_direction_charge_and_donor_hydroge
     let expected = identity(&source)?;
     for (preset, narrow_at_metal) in [
         (BondPreset::Dative, false),
+        (BondPreset::SolidDative, false),
         (BondPreset::Dashed, false),
         (BondPreset::Wedge, false),
         (BondPreset::Wedge, true),
@@ -662,8 +663,34 @@ fn coordination_projection_cdxml_and_mol_keep_direction_charge_and_donor_hydroge
         }
         let xml = drawing::write(&doc, Default::default())?;
         assert_eq!(xml.matches("Order=\"dative\"").count(), 6);
+        let solid = preset == BondPreset::SolidDative;
+        assert_eq!(
+            xml.matches("ReShikiSolidDative").count(),
+            if solid { 6 } else { 0 }
+        );
         let (clipboard_xml, clipboard_notices) = drawing::write_clipboard(&doc)?;
         assert_eq!(clipboard_xml.matches("Order=\"dative\"").count(), 6);
+        assert_eq!(
+            clipboard_notices
+                .iter()
+                .any(|n| n.contains("solid coordination lines")),
+            solid
+        );
+        if solid {
+            let reopened = Document::from_json(&doc.file_json()?)?;
+            assert_eq!(reopened.bonds, doc.bonds);
+            assert_eq!(identity(&reopened)?, expected);
+            use crate::engine::export_notices::{Route, notices};
+            let route = Route::Prepared {
+                source: &doc,
+                figure_only: false,
+            };
+            assert!(
+                notices(&doc, "mol", route)
+                    .iter()
+                    .any(|n| n.contains("solid coordination"))
+            );
+        }
         assert!(!clipboard_notices.iter().any(|n| n.contains("plain lines")));
         if doc.bonds.iter().any(|b| b.order == 5 && b.projection) {
             assert!(clipboard_notices.iter().any(|n| n.contains("ChemDraw 26")));
@@ -703,9 +730,20 @@ fn coordination_projection_cdxml_and_mol_keep_direction_charge_and_donor_hydroge
             );
             assert_eq!(
                 bond.projection,
-                !matches!(bond.display.as_str(), "plain" | "dashed")
+                !matches!(bond.display.as_str(), "plain" | "solid" | "dashed")
             );
             assert!(received.atom(bond.a).unwrap().stereo.is_none());
+            let index = imported
+                .molecule
+                .ids
+                .iter()
+                .position(|id| *id == bond.a)
+                .unwrap();
+            assert_eq!(
+                u32::from(imported.molecule.state.graph.atoms[index].explicit_hydrogens)
+                    + imported.molecule.state.valences[index].implicit_hydrogens,
+                2
+            );
         }
         assert_eq!(
             chemistry::smiles::write::write(&imported.molecule.state, Default::default())?.text,
@@ -776,6 +814,48 @@ fn coordination_projection_cdxml_and_mol_keep_direction_charge_and_donor_hydroge
             dir.join("co-en3-both-tips.svg"),
             crate::scene::svg(&projected),
         )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn only_an_empty_solid_dative_marker_on_its_own_bond_changes_an_arrow()
+-> Result<(), Box<dyn std::error::Error>> {
+    let input = "<CDXML BondLength='14.4'><page id='1'><fragment id='2'>
+        <n id='3' p='0 0' Element='7'/><n id='4' p='40 0' Element='27' Charge='3'/>
+        <b id='5' B='3' E='4' Order='dative' Display='Solid'></b>
+        </fragment></page></CDXML>";
+    let read = |xml: &str| -> Result<Document, Box<dyn std::error::Error>> {
+        Ok(assemble_cdxml(&prepare_cdxml(xml)?)?
+            .into_document()?
+            .document)
+    };
+    let tag = "<objecttag Name='ReShikiSolidDative'/>";
+    let marked = input.replace("</b>", &format!("{tag}</b>"));
+    for xml in [input.to_owned(), input.replace(" Display='Solid'", "")] {
+        let doc = read(&xml)?;
+        assert_eq!(doc.bonds[0].display, "plain");
+        assert!(doc.bonds[0].is_dative());
+    }
+    let binary = crate::exchange::to_cdx(&marked)?;
+    for xml in [&marked, &crate::exchange::from_cdx_tolerant(&binary)?] {
+        let doc = read(xml)?;
+        assert_eq!(doc.bonds[0].display, "solid");
+        assert!(!doc.bonds[0].projection);
+    }
+    for xml in [
+        marked.replace("Order='dative'", "Order='1'"),
+        marked.replace("Display='Solid'", "Display='Dash'"),
+        marked.replace("Display='Solid'", "Display='Solid' Display2='Dash'"),
+        marked.replace("ReShikiSolidDative", "UnknownLabel"),
+        marked.replace(tag, &tag.repeat(2)),
+        marked.replace(tag, &format!("{tag}<objecttag Name='Another'/>")),
+        marked.replace(tag, "<objecttag Name='ReShikiSolidDative' Visible='yes'/>"),
+        marked.replace(tag, "<objecttag Name='ReShikiSolidDative'>text</objecttag>"),
+        marked.replace(tag, "<objecttag Name='ReShikiSolidDative'><t/></objecttag>"),
+        input.replace("Element='7'/>", &format!("Element='7'>{tag}</n>")),
+    ] {
+        assert!(read(&xml).is_err(), "unexpectedly accepted {xml}");
     }
     Ok(())
 }

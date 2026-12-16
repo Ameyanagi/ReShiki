@@ -120,6 +120,7 @@ impl App {
             Message::ChainAtoms(value) => self.set_chain_atoms(value),
             Message::ChainAngle(value) => self.set_chain_angle(value),
             Message::ApplyBondPreset(preset) => self.apply_bond_preset(preset),
+            Message::SetBondDative(enabled) => self.set_bond_dative(enabled),
             Message::BondPosition(position) => self.set_double_position(position),
             Message::BondColor(value) => self.tab.bond_color_input = value,
             Message::ApplyBondColor => self.apply_bond_color(),

@@ -1248,6 +1248,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ChainAtoms(..)
         | Message::ChainAngle(..)
         | Message::ApplyBondPreset(..)
+        | Message::SetBondDative(_)
         | Message::BondPosition(..)
         | Message::BondColor(..)
         | Message::ApplyBondColor

@@ -2815,6 +2815,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.active_slider = None;
             studio.pending_slider_constraint = None;
         }
+        Action::SetSelectedBond(reshiki::bonds::DATIVE) => {
+            if let Some((index, mut bond)) = studio.selected_dative_bond()
+                && bond.order == 1
+            {
+                bond.order = reshiki::bonds::DATIVE;
+                studio.push_undo();
+                studio.structure.bonds[index] = bond;
+                studio.status = format!("Dative bond #{} → #{}", bond.a + 1, bond.b + 1);
+            }
+        }
         Action::SetSelectedBond(order) => {
             if let [a, b] = studio.selection[..]
                 && studio

@@ -1832,6 +1832,130 @@ fn linked_group_keeps_its_new_drawing_id_through_studio_undo_and_redo() {
     }
 }
 
+// Generated geometry uses local parent IDs. Resolve each to the drawing
+// atom before checking the methyls and the unprotonated coordination sites.
+fn assert_only_methyl_hydrogens(doc: &Document) {
+    let model = &doc.models[0];
+    let sources = model.geometry_sources();
+    for (atom, source) in model.atoms.iter().zip(sources) {
+        let drawn = doc.atom(source.unwrap()).unwrap();
+        let count = model
+            .hydrogens
+            .iter()
+            .filter(|h| h.parent == atom.id)
+            .count();
+        let expected = if drawn.element == "C" { 3 } else { 0 };
+        assert_eq!(
+            count, expected,
+            "wrong H count on {} #{}",
+            drawn.element, drawn.id
+        );
+    }
+}
+
+#[test]
+fn linked_phosphine_preserves_dative_paint_charge_and_typed_hydrogens_on_rebuild() {
+    use reshiki::bonds::DATIVE;
+
+    for display in ["solid", "plain", "dashed"] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let lu = doc.add_atom("Lu", Point::new(-40., 0.));
+        let p = doc.add_atom("P", Point::default());
+        doc.atom_mut(lu).unwrap().charge = 3;
+        doc.add_bond(p, lu, DATIVE, display);
+        let methyls = [(30., 0.), (0., 30.), (0., -30.)].map(|(x, y)| {
+            let c = doc.add_atom("C", Point::new(x, y));
+            doc.add_bond(p, c, 1, "plain");
+            let atom = doc.atom_mut(c).unwrap();
+            atom.no_implicit = true;
+            atom.explicit_h = 3;
+            atom.label_h = 3;
+            c
+        });
+        app.set_selection(vec![p]);
+        let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+        let tab = app.tab.studio3d.as_mut().unwrap();
+        tab.selection = vec![0, 1];
+        let (_, bond) = tab.selected_dative_bond().unwrap();
+        assert_eq!((bond.a, bond.b, bond.order), (1, 0, DATIVE));
+        assert_eq!(tab.structure.atoms.len(), 14);
+        assert_eq!(tab.structure.add_hydrogens(), 0);
+        let _ = app.studio3d_action(Action::NudgeSelected([0., 0., 0.1]));
+        // A flat source has no frame yet, so this send must rebuild it.
+        let _ = app.studio3d_action(Action::SendTo2d);
+        assert!(!app.error, "{}", app.status);
+        let doc = &app.tab.doc;
+        assert_eq!(doc.models.len(), 1);
+        let b = doc.bond_between(lu, p).unwrap().1;
+        assert_eq!(
+            (b.a, b.b, b.order, b.display.as_str()),
+            (p, lu, DATIVE, display)
+        );
+        assert!(!b.projection);
+        assert_eq!(doc.atom(lu).unwrap().charge, 3);
+        assert_eq!(doc.models[0].hydrogens.len(), 9);
+        assert_only_methyl_hydrogens(doc);
+        for id in methyls {
+            let c = doc.atom(id).unwrap();
+            assert_eq!((c.explicit_h, c.label_h, c.no_implicit), (3, 3, true));
+        }
+        let reopened = Structure::from_document_model(doc, 0).unwrap();
+        assert_eq!(reopened.bond_order_sum(1), 3);
+        assert_eq!(reopened.total_charge(), 3);
+        doc.validate().unwrap();
+    }
+}
+
+#[test]
+fn linked_projected_dative_is_not_a_checkbox_target() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let lu = doc.add_atom("Lu", Point::default());
+    let n = doc.add_atom("N", Point::new(32., 0.));
+    doc.add_bond(n, lu, reshiki::bonds::DATIVE, "wedge");
+    doc.bonds[0].projection = true;
+    app.set_selection(vec![n]);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    tab.selection = vec![0, 1];
+    assert!(tab.selected_dative_bond().is_none());
+}
+
+#[test]
+fn studio_dative_checkbox_sends_a_solid_line_and_leaves_the_alkoxo_single() {
+    use reshiki::bonds::DATIVE;
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    let s = &mut tab.structure;
+    let lu = s.add_atom("Lu", [0.; 3], None);
+    let p = s
+        .attach_fragment_at(None, [2.8, 0., 0.], super::FragmentKind::PMe3)
+        .0;
+    s.set_bond_order(lu, p, 1);
+    let o = s.add_atom("O", [-2., 0., 0.], Some(lu));
+    s.add_atom("C", [-3.2, 0.8, 0.], Some(o));
+    tab.selection = vec![lu, p];
+    let _ = app.studio3d_action(Action::SetSelectedBond(DATIVE));
+    let _ = app.studio3d_action(Action::AddHydrogens);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = &app.tab.doc;
+    let id = |element| doc.atoms.iter().find(|a| a.element == element).unwrap().id;
+    let (lu, p, o) = (id("Lu"), id("P"), id("O"));
+    let contact = doc.bond_between(lu, p).unwrap().1;
+    assert_eq!((contact.a, contact.b, contact.order), (p, lu, DATIVE));
+    assert_eq!(contact.display, "solid");
+    assert!(!contact.projection);
+    assert_eq!(doc.bond_between(lu, o).unwrap().1.order, 1);
+    assert_eq!(doc.models[0].hydrogens.len(), 12);
+    assert_only_methyl_hydrogens(doc);
+    doc.validate().unwrap();
+}
+
 #[test]
 fn linked_methyl_to_cf3_updates_only_the_replaced_fixed_hydrogens() {
     for with_model in [false, true] {
