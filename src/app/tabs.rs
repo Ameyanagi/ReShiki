@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    /// Open a new blank 2D tab in the strip.
+    New,
     Select(TabId),
     /// ⌃Tab or ⌃⇧Tab: the next or previous tab, wrapping around.
     Cycle(bool),
@@ -96,6 +98,8 @@ const BADGE: f32 = 16.;
 const SPACING: f32 = 6.;
 /// The width of the ▾ button.
 const BUTTON: f32 = 24.;
+/// The size of the + new-tab button.
+const NEW_BUTTON: f32 = 26.;
 
 /// Which tabs show when the strip is `room` wide, and the width limit for
 /// tabs of natural widths `widths`. Wide tabs shrink first. Below the minimum
@@ -512,6 +516,12 @@ impl App {
             Action::ColorMenu(tab) => self.tabs.color_menu = tab,
             // The save dialog is about the tab in front.
             _ if self.pending.is_some() => {}
+            Action::New => {
+                self.add_tab();
+                self.tool = super::Tool::Select;
+                self.sync_typography();
+                self.error = false;
+            }
             Action::Select(id) => {
                 if let Some(index) = self.tab_index(id) {
                     self.select_tab(index);
@@ -792,17 +802,38 @@ impl App {
                     .clamp(TAB_MIN, TAB_MAX)
             })
             .collect();
-        let (visible, limit) = fit(&widths, self.tabs.active, width);
+        let (visible, limit) = fit(
+            &widths,
+            self.tabs.active,
+            (width - NEW_BUTTON - SPACING).max(0.),
+        );
         let mut strip = row![].spacing(TAB_GAP).align_y(Alignment::Center);
         for (index, (tab, natural)) in tabs.iter().zip(&widths).enumerate() {
             if visible.contains(&index) {
                 strip = strip.push(self.tab_button(tab, natural.min(limit)));
             }
         }
+        let add_btn = hover_hint(
+            reshiki::accessibility::button(
+                "document-tabs-new",
+                "New tab",
+                text("+").size(16).center(),
+            )
+            .width(NEW_BUTTON)
+            .height(NEW_BUTTON)
+            .padding(0)
+            .style(control(false))
+            .on_press(Message::Tabs(Action::New)),
+            "New tab",
+            tooltip::Position::Bottom,
+        );
         if visible.len() == tabs.len() {
-            strip.into()
+            row![strip, add_btn]
+                .spacing(SPACING)
+                .align_y(Alignment::Center)
+                .into()
         } else {
-            row![strip, self.tab_list(&tabs)]
+            row![strip, add_btn, self.tab_list(&tabs)]
                 .spacing(SPACING)
                 .align_y(Alignment::Center)
                 .into()

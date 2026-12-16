@@ -628,6 +628,7 @@ pub(super) struct Studio {
     compute_source_state_id: Option<u64>,
     pre_apply_structure: Option<Structure>,
     saved_path: Option<PathBuf>,
+    pending_imports: usize,
     input: InputConfig,
     sterimol_axis: Option<(usize, usize)>,
     show_sterimol_axes: bool,
@@ -686,6 +687,23 @@ impl Studio {
 
     pub(super) fn is_dirty(&self) -> bool {
         self.state_id != self.saved_state_id
+    }
+
+    pub(super) fn is_blank(&self) -> bool {
+        self.structure.atoms.is_empty()
+            && self.origin.is_none()
+            && self.saved_path.is_none()
+            && !self.is_dirty()
+            && self.undo_stack.is_empty()
+            && self.redo_stack.is_empty()
+            && !self.compute_job.running()
+            && !self.clean_job.running()
+            && self.pending_imports == 0
+            && self.zmatrix_input.trim().is_empty()
+            && self.batch_queue.is_empty()
+            && self.neb_reactant.is_none()
+            && self.neb_product.is_none()
+            && self.reference_overlay.is_none()
     }
 
     pub(super) fn mark_saved(&mut self) {
@@ -901,6 +919,7 @@ impl Studio {
             compute_source_state_id: None,
             pre_apply_structure: None,
             saved_path: None,
+            pending_imports: 0,
             input,
             sterimol_axis: None,
             show_sterimol_axes: false,
@@ -1498,6 +1517,31 @@ impl App {
         match action {
             Action::ToggleStudio => {
                 let want_studio = !self.active_is_studio3d();
+                if want_studio && self.tab.reusable() {
+                    self.tab.studio3d = Some(Box::new(Studio::new(
+                        None,
+                        Structure::empty(),
+                        None,
+                        None,
+                        [1; 3],
+                    )));
+                    self.tabs.last_3d_tab = Some(self.tab.id);
+                    if self.tabs.last_2d_tab == Some(self.tab.id) {
+                        self.tabs.last_2d_tab = None;
+                    }
+                    return Task::none();
+                }
+                if !want_studio && self.tab.reusable_studio3d() {
+                    self.tab.studio3d = None;
+                    self.tool = super::Tool::Select;
+                    self.sync_typography();
+                    self.error = false;
+                    self.tabs.last_2d_tab = Some(self.tab.id);
+                    if self.tabs.last_3d_tab == Some(self.tab.id) {
+                        self.tabs.last_3d_tab = None;
+                    }
+                    return Task::none();
+                }
                 let preferred = if want_studio {
                     self.tabs.last_3d_tab
                 } else {
