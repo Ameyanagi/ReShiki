@@ -2394,18 +2394,33 @@ fn smart_select_covers_groups_rings_slab_layers_and_graph_ops() {
 
     let caf = Structure::preset(Preset::Caffeine);
     // Pick a methyl hydrogen (connected to a methyl carbon hanging off the xanthine ring)
+    let caf_adj = caf.adjacency();
     let h_idx = caf
         .atoms
         .iter()
-        .position(|a| a.element == "H")
-        .expect("caffeine has hydrogens");
+        .enumerate()
+        .find_map(|(i, a)| {
+            if a.element != "H" {
+                return None;
+            }
+            let parent = *caf_adj.get(i)?.first()?;
+            let h_count = caf_adj
+                .get(parent)?
+                .iter()
+                .filter(|&&nb| caf.atoms[nb].element == "H")
+                .count();
+            (caf.atoms[parent].element == "C" && h_count == 3).then_some(i)
+        })
+        .expect("caffeine has methyl hydrogens");
     let (group, _) = caf
         .smart_select(&[h_idx], SmartSelectKind::Group)
         .expect("methyl group");
-    assert!(
-        group.len() <= 5 && group.contains(&h_idx),
-        "methyl group should select methyl branch, got {group:?}"
+    assert_eq!(
+        group.len(),
+        4,
+        "methyl group should select all 4 atoms of -CH3, got {group:?}"
     );
+    assert!(group.contains(&h_idx));
     let (mol, _) = caf
         .smart_select(&[h_idx], SmartSelectKind::Molecule)
         .expect("whole caffeine molecule");
@@ -2441,6 +2456,285 @@ fn smart_select_covers_groups_rings_slab_layers_and_graph_ops() {
         8,
         "layer 2 + bottom layer 1 of 2x2 Pt slab should be 8 atoms, got {}",
         below.len()
+    );
+}
+
+#[test]
+fn smart_select_includes_hydrogens_for_naphthyl_and_all_fragments() {
+    use super::structure::FragmentKind;
+    use super::{SmartSelectKind, ViewportEvent};
+    use std::collections::HashSet;
+
+    let attach_range = |s: &mut Structure, anchor: Option<usize>, kind: FragmentKind| {
+        let start = s.attach_fragment(anchor, kind);
+        (start..s.atoms.len()).collect::<Vec<_>>()
+    };
+
+    // 1. User repro: Ph-Ph-Naphthyl (biphenyl-naphthyl).
+    let mut s = Structure::preset(Preset::Benzene);
+    let h_mid = s.atoms.iter().position(|a| a.element == "H").unwrap();
+    let mid_added = attach_range(&mut s, Some(h_mid), FragmentKind::Phenyl);
+    assert_eq!(mid_added.len(), 11);
+    let h_on_mid = mid_added
+        .iter()
+        .copied()
+        .find(|&i| s.atoms[i].element == "H")
+        .unwrap();
+    let naph_added = attach_range(&mut s, Some(h_on_mid), FragmentKind::Naphthyl);
+    assert_eq!(naph_added.len(), 17, "naphthyl substituent has 10 C + 7 H");
+    let naph_set: HashSet<usize> = naph_added.iter().copied().collect();
+    // Benzene originally had 12 atoms; replacing 1 H left 11 atoms (indices 0..11).
+    let outer_ph_set: HashSet<usize> = (0..11).collect();
+    // Middle phenyl had 11 atoms at 11..22; replacing 1 H left 10 atoms (indices 11..21).
+    let mid_ph_set: HashSet<usize> = (11..21).collect();
+    assert_eq!(naph_set, (21..38).collect::<HashSet<_>>());
+
+    // Picking ANY atom (C or H) on naphthyl must select all 17 atoms (10 C + 7 H).
+    for &idx in &naph_added {
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        let grp_set: HashSet<usize> = grp.into_iter().collect();
+        assert_eq!(
+            grp_set, naph_set,
+            "Group on naphthyl atom {idx} ({}) must include all 10 C + 7 H",
+            s.atoms[idx].element
+        );
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        let ring_set: HashSet<usize> = ring.into_iter().collect();
+        assert_eq!(
+            ring_set, naph_set,
+            "Ring on naphthyl atom {idx} ({}) must include all 10 C + 7 H",
+            s.atoms[idx].element
+        );
+    }
+    // 2-atom bonded ring selection on naphthyl must also include all 17 atoms.
+    let naph_bond = s
+        .bonds
+        .iter()
+        .find(|b| {
+            naph_set.contains(&b.a)
+                && naph_set.contains(&b.b)
+                && s.atoms[b.a].element == "C"
+                && s.atoms[b.b].element == "C"
+        })
+        .unwrap();
+    let (ring_grp, _) = s
+        .smart_select(&[naph_bond.a, naph_bond.b], SmartSelectKind::Group)
+        .unwrap();
+    assert_eq!(ring_grp.into_iter().collect::<HashSet<_>>(), naph_set);
+
+    // Outer phenyl: Group and Ring on any C or H selects just outer phenyl (11 atoms).
+    for &idx in &outer_ph_set {
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            outer_ph_set,
+            "Group on outer phenyl atom {idx} ({}) should pick outer phenyl",
+            s.atoms[idx].element
+        );
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), outer_ph_set);
+    }
+
+    // Middle phenyl: Ring on any C or H selects just middle phenyl (10 atoms),
+    // while Group selects the biphenyl substituent (21 atoms).
+    let biphenyl_set: HashSet<usize> = outer_ph_set.union(&mid_ph_set).copied().collect();
+    for &idx in &mid_ph_set {
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), mid_ph_set);
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(grp.into_iter().collect::<HashSet<_>>(), biphenyl_set);
+    }
+
+    // 2. Every Ring fragment attached to benzene: both rings select all heavy + H atoms.
+    for kind in FragmentKind::RINGS {
+        let mut mol = Structure::preset(Preset::Benzene);
+        let h = mol.atoms.iter().position(|a| a.element == "H").unwrap();
+        let added = attach_range(&mut mol, Some(h), kind);
+        let added_set: HashSet<usize> = added.iter().copied().collect();
+        let ph_set: HashSet<usize> = (0..mol.atoms.len())
+            .filter(|i| !added_set.contains(i))
+            .collect();
+        assert_eq!(ph_set.len(), 11);
+        for &idx in &added {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Group on atom {idx} ({}) must pick full ring + H",
+                mol.atoms[idx].element
+            );
+            let (ring, _) = mol.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+            assert_eq!(
+                ring.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Ring on atom {idx} ({}) must pick full ring + H",
+                mol.atoms[idx].element
+            );
+        }
+        for &idx in &ph_set {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                ph_set,
+                "{kind:?}: Group on host phenyl atom {idx} ({}) must pick full phenyl + H",
+                mol.atoms[idx].element
+            );
+        }
+    }
+
+    // 3. Every Functional Group fragment attached to benzene: picking any atom of the
+    // functional group selects the whole group, and picking any Ph atom selects all 11 Ph atoms.
+    for kind in FragmentKind::GROUPS {
+        let mut mol = Structure::preset(Preset::Benzene);
+        let h = mol.atoms.iter().position(|a| a.element == "H").unwrap();
+        let added = attach_range(&mut mol, Some(h), kind);
+        let added_set: HashSet<usize> = added.iter().copied().collect();
+        let ph_set: HashSet<usize> = (0..mol.atoms.len())
+            .filter(|i| !added_set.contains(i))
+            .collect();
+        assert_eq!(ph_set.len(), 11);
+        for &idx in &added {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Group on atom {idx} ({}) must pick full functional group",
+                mol.atoms[idx].element
+            );
+        }
+        for &idx in &ph_set {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                ph_set,
+                "{kind:?}: Group on host phenyl atom {idx} ({}) must pick full phenyl + H",
+                mol.atoms[idx].element
+            );
+        }
+    }
+
+    // 4. Substituent on a secondary ring (Naph-Ph-CF3): Group on CF3 picks just CF3 (4 atoms).
+    let mut npcf3 = Structure::preset(Preset::Benzene);
+    let h1 = npcf3.atoms.iter().position(|a| a.element == "H").unwrap();
+    let _naph = attach_range(&mut npcf3, Some(h1), FragmentKind::Naphthyl);
+    let h_ph = (0..11)
+        .find(|&i| npcf3.atoms.get(i).is_some_and(|a| a.element == "H"))
+        .unwrap();
+    let cf3 = attach_range(&mut npcf3, Some(h_ph), FragmentKind::Trifluoromethyl);
+    let cf3_set: HashSet<usize> = cf3.iter().copied().collect();
+    assert_eq!(cf3_set.len(), 4);
+    for &idx in &cf3 {
+        let (grp, _) = npcf3.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            cf3_set,
+            "Group on -CF3 atom {idx} in Naph-Ph-CF3 must pick only -CF3"
+        );
+    }
+
+    // 5. Standalone ligands: PMe3 (P is core, each CH3 is 4 atoms), H2O, NH3, CO.
+    let mut pme3 = Structure::empty();
+    let _ = attach_range(&mut pme3, None, FragmentKind::PMe3);
+    assert_eq!(pme3.atoms.len(), 13);
+    let p_idx = pme3.atoms.iter().position(|a| a.element == "P").unwrap();
+    assert_eq!(
+        pme3.smart_select(&[p_idx], SmartSelectKind::Group)
+            .unwrap()
+            .0
+            .len(),
+        13
+    );
+    for i in 0..pme3.atoms.len() {
+        if i != p_idx {
+            assert_eq!(
+                pme3.smart_select(&[i], SmartSelectKind::Group)
+                    .unwrap()
+                    .0
+                    .len(),
+                4,
+                "PMe3 methyl atom {i} ({}) must pick 4-atom CH3",
+                pme3.atoms[i].element
+            );
+        }
+    }
+    for (kind, expected) in [
+        (FragmentKind::Water, 3),
+        (FragmentKind::Ammonia, 4),
+        (FragmentKind::Carbonyl, 2),
+    ] {
+        let mut solo = Structure::empty();
+        let _ = attach_range(&mut solo, None, kind);
+        assert_eq!(solo.atoms.len(), expected);
+        for i in 0..solo.atoms.len() {
+            assert_eq!(
+                solo.smart_select(&[i], SmartSelectKind::Group)
+                    .unwrap()
+                    .0
+                    .len(),
+                expected,
+                "Standalone {kind:?} atom {i} must pick full {expected}-atom molecule"
+            );
+        }
+    }
+
+    // 6. Coordinated ligands on a metal (Ru + η5-Cp + CO + hydride H) + free benzene.
+    let mut metal = Structure::empty();
+    let ru = metal.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let cp = attach_range(&mut metal, Some(ru), FragmentKind::Cp);
+    let cp_set: HashSet<usize> = cp.iter().copied().collect();
+    assert_eq!(cp_set.len(), 10, "η5-Cp has 5 C + 5 H");
+    let co = attach_range(&mut metal, Some(ru), FragmentKind::Carbonyl);
+    let co_set: HashSet<usize> = co.iter().copied().collect();
+    assert_eq!(co_set.len(), 2);
+    // Add a terminal metal hydride Ru-H.
+    let hydride = metal.add_atom("H", [0.0, 0.0, -1.6], Some(ru));
+
+    for &idx in &cp {
+        let (lig, _) = metal.smart_select(&[idx], SmartSelectKind::Ligand).unwrap();
+        assert_eq!(lig.into_iter().collect::<HashSet<_>>(), cp_set);
+        let (ring, _) = metal.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), cp_set);
+        let (grp, _) = metal.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            cp_set,
+            "Group on η5-Cp atom {idx} must pick Cp (10 atoms), not Ru"
+        );
+    }
+    assert_eq!(
+        metal
+            .smart_select(&[hydride], SmartSelectKind::Group)
+            .unwrap()
+            .0,
+        vec![hydride],
+        "Metal hydride M-H must remain selectable as a 1-atom hydride group"
+    );
+    assert_eq!(
+        metal
+            .smart_select(&[co[0]], SmartSelectKind::Group)
+            .unwrap()
+            .0
+            .into_iter()
+            .collect::<HashSet<_>>(),
+        co_set
+    );
+
+    // Double-clicking a free uncoordinated molecule in a metal-containing structure
+    // must fall back from Ligand to Group instead of failing.
+    let (free_start, _) =
+        metal.attach_fragment_with_site(None, [8.0, 0.0, 0.0], FragmentKind::Phenyl, None);
+    let free_set: HashSet<usize> = (free_start..metal.atoms.len()).collect();
+    assert_eq!(free_set.len(), 12, "standalone benzene has 6 C + 6 H");
+    let mut studio = Studio::new(None, metal, None, None, [1, 1, 1]);
+    studio.handle_viewport_event(ViewportEvent::DoubleClickAtom {
+        index: free_start,
+        additive: false,
+        triple: false,
+    });
+    assert_eq!(
+        studio.selection.iter().copied().collect::<HashSet<_>>(),
+        free_set,
+        "Double-clicking free benzene next to a metal complex must select the ring via Group fallback"
     );
 }
 

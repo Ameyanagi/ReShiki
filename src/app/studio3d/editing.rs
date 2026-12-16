@@ -354,7 +354,7 @@ impl Studio {
                 triple,
             } => match self.tool {
                 Tool::Select | Tool::BoxSelect | Tool::Lasso | Tool::Move => {
-                    let kind = if triple {
+                    let mut kind = if triple {
                         SmartSelectKind::Molecule
                     } else if self.structure.has_metals()
                         && self
@@ -367,7 +367,14 @@ impl Studio {
                     } else {
                         SmartSelectKind::Group
                     };
-                    match self.structure.smart_select(&[index], kind) {
+                    let result = match self.structure.smart_select(&[index], kind) {
+                        Err(_) if kind == SmartSelectKind::Ligand => {
+                            kind = SmartSelectKind::Group;
+                            self.structure.smart_select(&[index], kind)
+                        }
+                        other => other,
+                    };
+                    match result {
                         Ok((picked, msg)) => {
                             if additive {
                                 self.extend_selection(picked);
