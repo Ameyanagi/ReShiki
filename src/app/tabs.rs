@@ -302,6 +302,7 @@ impl App {
         let tab = self.fresh_tab();
         self.tabs.background.push(tab);
         self.select_tab(self.tabs.background.len());
+        self.sync_drawing_defaults();
     }
 
     /// Opening a drawing takes over the front tab if it is an unchanged empty
@@ -340,6 +341,7 @@ impl App {
             DocumentTab::new(None, self.appearance.canvas_theme),
         );
         self.tab.apply_defaults(style.as_ref(), color, custom);
+        self.sync_drawing_defaults();
         self.tab.id = old.id;
         self.tab.recovery = old.recovery;
         self.tab.autosave = old.autosave;

@@ -129,12 +129,12 @@ pub enum Action {
     DefaultColorTheme(Option<crate::appearance::ColorThemeDefault>),
     /// Open a file picker to import a journal style.
     ImportJournalStyle,
-    /// A journal style file was imported.
-    JournalStyleLoaded(Result<reshiki::style::DrawingStyle, String>),
+    /// A journal style file was imported (None = user cancelled).
+    JournalStyleLoaded(Result<Option<reshiki::style::DrawingStyle>, String>),
     /// Open a file picker to import a color theme.
     ImportColorTheme,
-    /// A color theme file was imported.
-    ColorThemeLoaded(Result<reshiki::theme_files::ThemeFile, String>),
+    /// A color theme file was imported (None = user cancelled).
+    ColorThemeLoaded(Result<Option<reshiki::theme_files::ThemeFile>, String>),
 }
 
 /// A drawing at a revision: its tab, file epoch, revision and label
@@ -548,12 +548,22 @@ impl App {
             Action::ImportJournalStyle => {
                 return Task::perform(
                     async {
-                        let filter = ("Drawing style", &["json", "cds", "cdxml", "cdx"][..]);
+                        let filter = (
+                            "Drawing style",
+                            &[
+                                "reshiki-style",
+                                "moruno-style",
+                                "json",
+                                "cds",
+                                "cdxml",
+                                "cdx",
+                            ][..],
+                        );
                         let Some(file) = super::files::pick(
                             "Import drawing style",
                             Some(filter),
                             false,
-                            |_| 64 * 1024,
+                            |_| reshiki::exchange::LIMIT as u64,
                         )
                         .await?
                         .pop()
@@ -568,21 +578,29 @@ impl App {
                         .map(Some)
                     },
                     |result| {
-                        Message::Settings(Action::JournalStyleLoaded(
-                            result.and_then(|opt| opt.ok_or("No file selected".to_string())),
-                        ))
+                        Message::Settings(Action::JournalStyleLoaded(result))
                     },
                 );
             }
             Action::JournalStyleLoaded(result) => match result {
-                Ok(style) => {
+                Ok(Some(style)) => {
                     let name = style.name.clone();
+                    // Replace same-name entry instead of appending
+                    self.appearance
+                        .custom_journal_styles
+                        .retain(|s| s.name != name);
                     self.appearance.custom_journal_styles.push(style);
                     self.appearance.default_journal_preset =
                         Some(crate::appearance::JournalPresetDefault::Custom(name.clone()));
+                    // Only show success if save_preference succeeds
                     self.save_preference(Section::Appearance, "default journal preset");
-                    self.status = format!("{name} imported and set as default");
-                    self.error = false;
+                    if self.settings.save_error.is_none() {
+                        self.status = format!("{name} imported and set as default");
+                        self.error = false;
+                    }
+                }
+                Ok(None) => {
+                    // User cancelled, do nothing
                 }
                 Err(error) => {
                     self.status = error;
@@ -612,14 +630,12 @@ impl App {
                         .map(Some)
                     },
                     |result| {
-                        Message::Settings(Action::ColorThemeLoaded(
-                            result.and_then(|opt| opt.ok_or("No file selected".to_string())),
-                        ))
+                        Message::Settings(Action::ColorThemeLoaded(result))
                     },
                 );
             }
             Action::ColorThemeLoaded(result) => match result {
-                Ok(theme) => {
+                Ok(Some(theme)) => {
                     let id = theme.id.clone();
                     let name = theme.name.clone();
                     if let Err(error) = self.theme_library.persist(theme) {
@@ -631,10 +647,16 @@ impl App {
                                 id,
                                 name: name.clone(),
                             });
+                        // Only show success if save_preference succeeds
                         self.save_preference(Section::Appearance, "default color theme");
-                        self.status = format!("{name} imported and set as default");
-                        self.error = false;
+                        if self.settings.save_error.is_none() {
+                            self.status = format!("{name} imported and set as default");
+                            self.error = false;
+                        }
                     }
+                }
+                Ok(None) => {
+                    // User cancelled, do nothing
                 }
                 Err(error) => {
                     self.status = error;

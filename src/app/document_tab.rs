@@ -364,6 +364,8 @@ impl DocumentTab {
         } else if let Some(theme) = color_theme {
             theme.apply(&mut self.doc);
         }
+        // Update saved state so the tab doesn't appear as edited
+        self.saved = self.doc.clone();
     }
 
     /// The displayed file identity. A Studio tab owns its path separately
