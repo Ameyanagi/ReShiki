@@ -130,6 +130,8 @@ fn displayed_shortcuts_are_the_keys_that_run_their_commands() {
     let (command, alt) = (Modifiers::COMMAND, Modifiers::ALT);
     if cfg!(target_os = "macos") {
         assert_eq!(label(Message::Arrange(Arrange::AlignLeft)), "⌥⇧⌘L");
+        assert_eq!(label(Message::Arrange(Arrange::AlignHorizontal)), "⌥⇧⌘C");
+        assert_eq!(label(Message::Arrange(Arrange::AlignVertical)), "⌥⇧⌘M");
         assert_eq!(label(Message::Copy(true)), "⌘X");
         assert_eq!(label(Message::Delete), "⌫");
         assert_eq!(label(Message::ToggleSelectedRing), "⇧R");
@@ -144,6 +146,14 @@ fn displayed_shortcuts_are_the_keys_that_run_their_commands() {
         assert_eq!(
             label(Message::Arrange(Arrange::AlignLeft)),
             "Ctrl+Alt+Shift+L"
+        );
+        assert_eq!(
+            label(Message::Arrange(Arrange::AlignHorizontal)),
+            "Ctrl+Alt+Shift+C"
+        );
+        assert_eq!(
+            label(Message::Arrange(Arrange::AlignVertical)),
+            "Ctrl+Alt+Shift+M"
         );
         assert_eq!(label(Message::Copy(true)), "Ctrl+X");
         assert_eq!(label(Message::Delete), "Delete");

@@ -176,10 +176,10 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
             shift | Modifiers::ALT,
             match arrange {
                 Arrange::AlignLeft => "L",
-                Arrange::AlignVertical => "C",
+                Arrange::AlignHorizontal => "C",
                 Arrange::AlignRight => "R",
                 Arrange::AlignTop => "T",
-                Arrange::AlignHorizontal => "M",
+                Arrange::AlignVertical => "M",
                 Arrange::AlignBottom => "B",
                 Arrange::DistributeHorizontal => "H",
                 Arrange::DistributeVertical => "V",
@@ -256,10 +256,10 @@ pub(super) fn key_message(key: &Key, modified: &Key, mods: Modifiers) -> Option<
         if mods.alt() && mods.shift() {
             return Some(Message::Arrange(match c.as_str() {
                 "l" => Arrange::AlignLeft,
-                "c" => Arrange::AlignVertical,
+                "c" => Arrange::AlignHorizontal,
                 "r" => Arrange::AlignRight,
                 "t" => Arrange::AlignTop,
-                "m" => Arrange::AlignHorizontal,
+                "m" => Arrange::AlignVertical,
                 "b" => Arrange::AlignBottom,
                 "h" => Arrange::DistributeHorizontal,
                 "v" => Arrange::DistributeVertical,

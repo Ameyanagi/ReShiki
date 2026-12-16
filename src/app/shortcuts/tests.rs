@@ -361,6 +361,14 @@ fn shifted_and_option_characters_reach_their_shortcuts() {
         read("¬", Code::KeyL, option | Modifiers::SHIFT),
         Some(Message::Arrange(reshiki::editing::Arrange::AlignLeft))
     ));
+    assert!(matches!(
+        read("Ç", Code::KeyC, option | Modifiers::SHIFT),
+        Some(Message::Arrange(reshiki::editing::Arrange::AlignHorizontal))
+    ));
+    assert!(matches!(
+        read("Â", Code::KeyM, option | Modifiers::SHIFT),
+        Some(Message::Arrange(reshiki::editing::Arrange::AlignVertical))
+    ));
     // Help: Command+? arrives as "?" with Shift, also on a German keyboard.
     assert!(matches!(
         read("?", Code::Minus, Modifiers::COMMAND | Modifiers::SHIFT),
