@@ -58,6 +58,7 @@ explains how the crates and modules fit together.
 - `src/app/cleanup.rs`
 - `src/app/clipboard.rs`
 - `src/app/clipboard/latency_qa.rs`: Opt-in phase measurements; native recordings establish presented-frame timing.
+- `src/app/color_pick.rs`: The style panels' eyedropper
 - `src/app/color_popover.rs`: Style bar menus
 - `src/app/command_palette.rs`: The command palette
 - `src/app/command_palette/catalog.rs`: The palette's commands
@@ -121,6 +122,7 @@ explains how the crates and modules fit together.
 - `src/app/graphics/heads.rs`
 - `src/app/graphics/path.rs`: Contextual pen authoring and node edits.
 - `src/app/graphics/path_cleanup.rs`: Selection-wide path commands share one document transaction with curved arrows.
+- `src/app/graphics/style_controls.rs`: The graphic pane's style rows as one reusable widget set
 - `src/app/help.rs`: The Keys filter
 - `src/app/help/examples.rs`: Before/after drawings for Help, made by running the shortcut's own edit on a small fixture, so the preview cannot drift from the behavior.
 - `src/app/help/registry.rs`: The one list of shortcuts that Help searches and shows.
@@ -262,6 +264,7 @@ explains how the crates and modules fit together.
 - `src/app/tlc/view.rs`: TLC lanes and spots, with plate settings one click away.
 - `src/app/tool_button.rs`: Direct selection with a delayed flyout and an explicit corner target.
 - `src/app/typography.rs`
+- `src/app/typography/background.rs`: The text panel's background section
 - `src/app/updates.rs`
 - `src/app/view_settings.rs`: Window, camera and view-aid preferences.
 - `src/app/wayland_qa.rs`: Observation only
