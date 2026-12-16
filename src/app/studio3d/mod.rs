@@ -47,6 +47,7 @@ const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
 static NEXT_STUDIO_IMAGE_OWNER: AtomicU64 = AtomicU64::new(0x5354_3344_0000_0001);
 
 pub(super) const INSPECTOR_SCROLL_ID: &str = "studio3d-inspector-scroll";
+pub(super) const WORKER_COMMAND_ID: &str = "studio3d-worker-command";
 
 fn periodic_element_id(symbol: &str) -> String {
     format!("studio3d-element-{symbol}")
@@ -273,11 +274,15 @@ pub enum Action {
     AddVacuumSlab,
     WrapToCell,
     SetBackendFamily(BackendFamily),
+    MlipInput((u64, u64), MlipModel, Box<Action>),
+    ToggleMlipModels,
     SetMlipModel(MlipModel),
+    SetupMlipWorker(MlipModel),
     SetForceField(ForceFieldKind),
     SetXtbMethod(XtbMethod),
     SetComputeTask(ComputeTask),
     SetDevice(Device),
+    SetNativeDevice(crate::appearance::MlipDevicePref),
     SetNativeTight(bool),
     SetFmaxInput(String),
     SetStepsInput(String),
@@ -617,6 +622,8 @@ pub(super) struct Studio {
     atom_table_fractional: bool,
     show_all_atoms: bool,
     compute: ComputeConfig,
+    mlip_models_open: bool,
+    worker_focused: std::cell::Cell<bool>,
     compute_result: Option<ComputeResult>,
     compute_result_rev: u64,
     compute_job: jobs::Job,
@@ -911,6 +918,8 @@ impl Studio {
             compute_result: None,
             compute_result_rev: 0,
             compute_job: jobs::Job::default(),
+            mlip_models_open: false,
+            worker_focused: Default::default(),
             compute_running_task: None,
             clean_job: jobs::Job::default(),
             compute_is_scan: false,
@@ -1028,6 +1037,14 @@ impl Studio {
             }
         }
         self.state_id
+    }
+
+    fn clear_worker_status(&mut self) {
+        // A later, unrelated status still belongs in the bottom bar.
+        if self.status == self.compute.worker_status {
+            self.status.clear();
+        }
+        self.compute.worker_status.clear();
     }
 
     fn cancel_compute_if_running(&mut self, reason: &str) {
@@ -1334,6 +1351,22 @@ impl App {
             .is_some_and(|studio| studio.dragging_snapshot.is_some())
     }
 
+    pub(super) fn restore_studio_worker_focus(&self) -> Task<Message> {
+        if self
+            .tab
+            .studio3d
+            .as_ref()
+            .is_some_and(|studio| studio.worker_focused.get())
+        {
+            iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                WORKER_COMMAND_ID,
+            ))
+            .discard()
+        } else {
+            Task::none()
+        }
+    }
+
     pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
         let studio = self.tab.studio3d.as_ref()?;
         Some(
@@ -1394,6 +1427,15 @@ impl App {
             Message::SaveAs => Some(self.save_studio3d_document(true)),
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
+                    if studio.mlip_models_open && studio.dragging_snapshot.is_none() {
+                        studio.mlip_models_open = false;
+                        return Some(
+                            iced::advanced::widget::operate(
+                                reshiki::accessibility::FocusControl::new("studio3d-model-picker"),
+                            )
+                            .discard(),
+                        );
+                    }
                     if let Some(start) = studio.dragging_snapshot.take() {
                         let changed = studio.state_id != start.state_id;
                         studio.cancel_move(start);
@@ -1508,6 +1550,19 @@ impl App {
     }
 
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
+        // A tab shortcut can precede an edit from the old picker in one
+        // widget batch. Never apply its full command to the new model.
+        let action = match action {
+            Action::MlipInput(scope, model, input) => {
+                if !self.tab.studio3d.as_ref().is_some_and(|studio| {
+                    studio.viewport_scope() == scope && studio.compute.mlip_model == model
+                }) {
+                    return Task::none();
+                }
+                *input
+            }
+            action => action,
+        };
         if matches!(
             action,
             Action::Undo
@@ -1787,6 +1842,18 @@ impl App {
                 }
                 Task::none()
             }
+            Action::SetupMlipWorker(_) => {
+                let Some(studio) = &mut self.tab.studio3d else {
+                    return Task::none();
+                };
+                handle_studio_local_action(studio, action);
+                // The picker button is gone. Reveal and focus the replacement
+                // field so Select All and Delete stay inside the command.
+                iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                    WORKER_COMMAND_ID,
+                ))
+                .discard()
+            }
             Action::CopyWorkerCmd => {
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.status = "Copied worker command to clipboard".into();
@@ -1953,10 +2020,10 @@ impl App {
                         "Relaxed scan canceled"
                     } else if was_worker {
                         "Worker run canceled"
-                    } else if studio.compute.task == ComputeTask::Frequencies {
+                    } else if studio.compute_running_task == Some(ComputeTask::Frequencies) {
                         "Frequency calculation canceled"
                     } else {
-                        "Local preview canceled"
+                        "Calculation canceled"
                     };
                     studio.cancel_compute_if_running(label);
                     studio.compute_source_state_id = None;
@@ -2261,6 +2328,11 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
 fn apply_local_action(studio: &mut Studio, action: Action) {
     if !matches!(action, Action::Viewport(_)) {
         studio.context_menu = None;
+        // Keep the inline list open across hover redraws. Other commands,
+        // including opening the element picker, dismiss it first.
+        if !matches!(action, Action::ToggleMlipModels) {
+            studio.mlip_models_open = false;
+        }
     }
     if !matches!(
         action,
@@ -3368,8 +3440,17 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Wrapped atoms into primary unit cell [0, 1)³".into();
             }
         }
-        Action::SetBackendFamily(fam) => studio.compute.family = fam,
-        Action::SetMlipModel(model) => {
+        Action::SetBackendFamily(fam) => {
+            if studio.compute.family != fam {
+                studio.clear_worker_status();
+            }
+            studio.compute.family = fam;
+        }
+        Action::ToggleMlipModels => studio.mlip_models_open = !studio.mlip_models_open,
+        Action::SetMlipModel(model) | Action::SetupMlipWorker(model) => {
+            if studio.compute.mlip_model != model || matches!(action, Action::SetupMlipWorker(_)) {
+                studio.clear_worker_status();
+            }
             let is_periodic = studio.structure.cell.is_some();
             studio.compute.set_mlip_model_for(model, is_periodic);
         }
@@ -3377,11 +3458,15 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetXtbMethod(m) => studio.compute.xtb_method = m,
         Action::SetComputeTask(task) => studio.compute.task = task,
         Action::SetDevice(dev) => studio.compute.device = dev,
+        Action::SetNativeDevice(dev) => studio.compute.native_device = dev,
         Action::SetNativeTight(tight) => studio.compute.native_tight = tight,
         Action::SetFmaxInput(v) => studio.compute.fmax_input = v,
         Action::SetStepsInput(v) => studio.compute.steps_input = v,
         Action::SetTempInput(v) => studio.compute.temp_k_input = v,
-        Action::SetWorkerCmd(v) => studio.compute.worker_cmd = v,
+        Action::SetWorkerCmd(v) => {
+            studio.compute.worker_cmd = v;
+            studio.clear_worker_status();
+        }
         Action::TestMlipWorker => {
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -3390,10 +3475,9 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if exe.is_empty() {
                     studio.compute.worker_status = "Empty worker command".into();
                 } else if compute::resolve_worker_exe(&studio.compute.worker_cmd).is_some() {
-                    studio.compute.worker_status = format!("Ready · `{exe}` available");
+                    studio.compute.worker_status = format!("Found `{exe}`");
                 } else {
-                    studio.compute.worker_status =
-                        format!("`{exe}` not found · Local Preview active");
+                    studio.compute.worker_status = format!("`{exe}` not found or not executable");
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -4186,6 +4270,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::SendTo2d
         | Action::OpenHelp
         | Action::ViewportInput(..)
+        | Action::MlipInput(..)
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
         | Action::ViewportSize(..)

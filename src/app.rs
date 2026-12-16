@@ -1521,6 +1521,7 @@ impl App {
         if document_changed {
             task = Task::batch([
                 task,
+                self.restore_studio_worker_focus(),
                 iced::widget::operation::snap_to(
                     "inspector-content",
                     iced::widget::operation::RelativeOffset::START,

@@ -1294,12 +1294,19 @@ fn status_bar(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_scan_button(index: usize, label: String, running: bool) -> Element<'static, Action> {
-    button(text(label).size(11))
+fn run_scan_button(index: usize, label: String, studio: &Studio) -> Element<'static, Action> {
+    let unavailable = studio.compute.scan_unavailability(studio.engine_input());
+    let btn = button(text(label).size(11))
         .padding([4, 8])
         .style(secondary)
-        .on_press_maybe((!running).then_some(Action::RunScan(index)))
-        .into()
+        .on_press_maybe(
+            (!studio.compute_job.running() && unavailable.is_none())
+                .then_some(Action::RunScan(index)),
+        );
+    match unavailable {
+        Some(reason) => studio_hint(btn, reason, tooltip::Position::Top),
+        None => btn.into(),
+    }
 }
 
 fn studio_hint<'a>(
@@ -1382,9 +1389,19 @@ fn segmented_pair<'a>(
     right: (&'static str, bool, Action),
     width: impl Into<Length>,
 ) -> Element<'a, Action> {
+    segmented_pair_with_reasons(
+        [left, right].map(|(label, selected, action)| (label, selected, action, None)),
+        width,
+    )
+}
+
+fn segmented_pair_with_reasons<'a>(
+    options: [(&'static str, bool, Action, Option<&'static str>); 2],
+    width: impl Into<Length>,
+) -> Element<'a, Action> {
     container(
-        row([left, right].map(|(label, selected, action)| {
-            reshiki::accessibility::button(
+        row(options.map(|(label, selected, action, reason)| {
+            let button = reshiki::accessibility::button(
                 format!("studio3d-option-{action:?}"),
                 label,
                 text(label)
@@ -1397,8 +1414,11 @@ fn segmented_pair<'a>(
             .width(Length::Fill)
             .padding([4, 6])
             .style(segment(selected))
-            .on_press(action)
-            .into()
+            .on_press_maybe(reason.is_none().then_some(action));
+            match reason {
+                Some(reason) => studio_hint(button, reason, tooltip::Position::Top),
+                None => button.into(),
+            }
         }))
         .spacing(2),
     )

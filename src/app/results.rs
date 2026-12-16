@@ -664,11 +664,15 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::AddVacuumSlab
                 | Action::WrapToCell
                 | Action::SetBackendFamily(..)
+                | Action::MlipInput(..)
+                | Action::ToggleMlipModels
                 | Action::SetMlipModel(..)
+                | Action::SetupMlipWorker(..)
                 | Action::SetForceField(..)
                 | Action::SetXtbMethod(..)
                 | Action::SetComputeTask(..)
                 | Action::SetDevice(..)
+                | Action::SetNativeDevice(..)
                 | Action::SetNativeTight(..)
                 | Action::SetFmaxInput(..)
                 | Action::SetStepsInput(..)

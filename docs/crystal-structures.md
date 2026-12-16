@@ -581,6 +581,34 @@ drawing keeps saved bonds.
 Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
 
+### Choosing a model in 3D Studio
+
+In **Compute → ML Potential**, open the model list to check which
+engines are available for the current structure. Studio remembers
+separate choices for molecules and periodic cells in each tab.
+
+- **OrbMol-v2** works with isolated molecules. **Orb-v3 OMat** also
+  accepts cells. These models run in the desktop app with locally
+  installed weights. Choose **Get** beside a missing set of weights to
+  download it. Choose **Auto**, **Prefer GPU** or **CPU** for native ML
+  calculations. OMat needs a neutral structure. The native Orb models
+  accept atomic numbers through 117. Element coverage alone does not
+  establish accuracy for a particular material.
+- **GFN2-xTB** accepts elements through Rn (86). **GFN-FF** accepts
+  elements through Lr (103) and requires a singlet. Studio uses the
+  electron count of the current structure to check this requirement.
+- **UMA-S-1p1**, **MACE-MP-0b3** and **SevenNet-MF** need a separate
+  worker that supports the `reshiki.mlip.v1` protocol and the selected
+  model. If the worker is missing, choose **Set up**. This puts the
+  cursor in the command field. Enter the command
+  with its arguments, quoting the executable path if it contains
+  spaces. **Check path** checks whether Studio can find an executable.
+  The worker loads the model when you run a calculation. Each worker
+  keeps its own command until you close the tab.
+- **Local Preview** uses approximate springs and short-range interactions.
+  Choose it explicitly for a quick geometry preview. Studio starts with
+  this option when no compatible native model is installed.
+
 ### Exporting a calculation
 
 For Gaussian, ORCA and GAMESS, leave **Charge** and **Multiplicity**

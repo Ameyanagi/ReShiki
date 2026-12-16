@@ -9,79 +9,358 @@ use super::super::{Action, Studio};
 use super::run_scan_button;
 use super::{
     amber_notice_surface, code_surface, destructive_button, full_button, labeled_input,
-    notice_surface, section_card, segmented_pair_fill, semibold, slim_scrollbar, studio_hint,
-    tab_row, toggle_button,
+    notice_surface, section_card, segmented_pair_fill, segmented_pair_with_reasons, semibold,
+    slim_scrollbar, studio_hint, toggle_button,
 };
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{control, error_text, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
 use iced::widget::{
-    Space, button, canvas, column, container, row, scrollable, slider, text, text_input, tooltip,
+    Space, button, canvas, column, container, row, scrollable, slider, text, tooltip,
 };
 use iced::{Alignment, Element, Font, Length};
 
-pub(super) fn compute_page<'a>(
-    studio: &'a Studio,
-    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] mlip: &'a MlipState,
-) -> Element<'a, Action> {
+pub(super) fn mlip_picker<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
     let cfg = &studio.compute;
-    let is_periodic = studio.structure.cell.is_some();
-    let unavailable = cfg.unavailability_for_structure(&studio.structure, false);
-    let local_unavailable = cfg.unavailability_for_structure(&studio.structure, true);
-
-    let mut col = column![].spacing(10);
-
-    let family_track = tab_row(
-        BackendFamily::ALL.map(|fam| {
-            (
-                fam.label(),
-                cfg.family == fam,
-                Action::SetBackendFamily(fam),
+    let periodic = studio.structure.cell.is_some();
+    let expanded = studio.mlip_models_open;
+    let label = |model| match model {
+        MlipModel::OrbMolV2Fp16 => "OrbMol-v2 · FP16",
+        MlipModel::OrbMolV2Fp32 => "OrbMol-v2 · FP32",
+        MlipModel::OrbV3Omat => "Orb-v3 OMat",
+        MlipModel::UmaS1p1 => "UMA-S-1p1",
+        MlipModel::MaceMp0b3 => "MACE-MP-0b3",
+        MlipModel::SevenNetOmpa => "SevenNet-MF",
+        MlipModel::LocalDemo => "Local Preview",
+        MlipModel::CustomStdio => "Custom JSONL worker",
+    };
+    let mut selectors = row![
+        column![
+            text(if periodic {
+                "Periodic MLIP (PBC)"
+            } else {
+                "Molecular MLIP"
+            })
+            .size(10.5)
+            .style(muted_text),
+            reshiki::accessibility::button(
+                "studio3d-model-picker",
+                format!("Choose model · {}", label(cfg.mlip_model)),
+                row![
+                    text(label(cfg.mlip_model)).size(12).width(Length::Fill),
+                    text(if expanded { "▴" } else { "▾" }).size(12),
+                ]
+                .align_y(Alignment::Center),
             )
-        }),
-        11.5,
-        [5, 4],
-    )
-    .padding(3);
-
-    // Model and Device pickers on one row.
-    let engine_picker: Element<'_, Action> = match cfg.family {
-        BackendFamily::Mlip => column![
-            row![
-                text(if is_periodic {
-                    "Periodic MLIP (PBC)"
-                } else {
-                    "Molecular MLIP"
-                })
-                .size(10.5)
-                .style(muted_text)
-                .width(Length::FillPortion(3)),
-                text("Device")
-                    .size(10.5)
-                    .style(muted_text)
-                    .width(Length::FillPortion(1)),
-            ]
-            .spacing(6),
-            row![
-                crate::appearance::pick_list(
-                    MlipModel::options_for(is_periodic),
-                    Some(cfg.mlip_model),
-                    Action::SetMlipModel,
-                )
-                .width(Length::FillPortion(3))
-                .text_size(12),
+            .width(Length::Fill)
+            .padding([5, 9])
+            .expanded(expanded)
+            .style(secondary)
+            .on_press(Action::ToggleMlipModels),
+        ]
+        .spacing(3)
+        .width(Length::FillPortion(3))
+    ]
+    .spacing(6);
+    if cfg.mlip_model.is_external_worker() {
+        selectors = selectors.push(
+            column![
+                text("Device").size(10.5).style(muted_text),
                 crate::appearance::pick_list(
                     Device::ALL.as_slice(),
                     Some(cfg.device),
                     Action::SetDevice,
                 )
-                .width(Length::FillPortion(1))
+                .width(Length::Fill)
                 .text_size(12),
             ]
-            .spacing(6),
+            .spacing(3)
+            .width(Length::FillPortion(1)),
+        );
+    }
+
+    let mut picker = column![selectors].spacing(4);
+    if cfg.mlip_model.is_native_mlip() && !expanded {
+        use crate::appearance::MlipDevicePref;
+        let devices = row(MlipDevicePref::ALL.map(|device| {
+            let label = if device == MlipDevicePref::Gpu {
+                "Prefer GPU"
+            } else {
+                device.label()
+            };
+            let selected = device == cfg.native_device;
+            reshiki::accessibility::button(
+                format!("studio3d-native-device-{device:?}"),
+                format!("Device · {label}"),
+                text(label)
+                    .size(11)
+                    .width(Length::Fill)
+                    .center()
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .padding([4, 2])
+            .checked(selected)
+            .style(segment(selected))
+            .on_press(Action::SetNativeDevice(device))
+            .into()
+        }))
+        .spacing(2);
+        picker = picker.push(
+            row![
+                text("Device").size(10.5).style(muted_text),
+                container(devices)
+                    .width(Length::Fill)
+                    .padding(2)
+                    .style(segment_track),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(10),
+        );
+    }
+    if expanded {
+        let mut needs_worker = false;
+        let mut input_warning = None;
+        for (model, reason) in cfg.mlip_model_options(periodic) {
+            let setup = model.is_external_worker() && !cfg!(target_arch = "wasm32");
+            let input = model.input_unavailability(studio.engine_input());
+            let detail = match reason {
+                _ if input.is_some() => {
+                    input_warning = input;
+                    if input == Some(MlipModel::UNSUPPORTED_OG) {
+                        "No Og (118)"
+                    } else {
+                        "Neutral only"
+                    }
+                }
+                Some(_) if cfg!(target_arch = "wasm32") => "Desktop only",
+                Some(_) if model == MlipModel::CustomStdio => "Needs setup",
+                Some(_) if model.is_external_worker() => {
+                    needs_worker = true;
+                    "Worker missing"
+                }
+                Some(MlipModel::WEIGHTS_REQUIRED) => "No weights",
+                Some(_) => "Engine unavailable",
+                None if model == MlipModel::LocalDemo => "Harmonic + LJ",
+                None if model.is_external_worker() => "Worker found",
+                None => "Installed",
+            };
+            let choice = reshiki::accessibility::button(
+                format!("studio3d-model-{}", model.short_id()),
+                format!("{} · {}", label(model), input.unwrap_or(detail)),
+                row![
+                    text(label(model)).size(11.5).width(Length::Fill),
+                    text(detail).size(10.5)
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .checked(cfg.mlip_model == model)
+            .style(control(cfg.mlip_model == model))
+            .on_press_maybe(
+                (reason.is_none() && input.is_none()).then_some(Action::SetMlipModel(model)),
+            );
+            let mut options = row![choice].spacing(5).align_y(Alignment::Center);
+            if setup && reason.is_some() {
+                options = options.push(
+                    reshiki::accessibility::button(
+                        format!("studio3d-worker-setup-{}", model.short_id()),
+                        format!("Configure {}", label(model)),
+                        text("Set up").size(11.0),
+                    )
+                    .padding([5, 8])
+                    .style(secondary)
+                    .on_press(Action::SetupMlipWorker(model))
+                    .opens_editor(),
+                );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if reason == Some(MlipModel::WEIGHTS_REQUIRED)
+                && let Some(entry) = model.catalog_id().and_then(reshiki_mlip::find_catalog)
+            {
+                options = options.push(
+                    reshiki::accessibility::button(
+                        format!("studio3d-download-{}", entry.id),
+                        format!("Download {} ({} MB)", entry.short_label, entry.size_mb()),
+                        text(format!("Get · {} MB", entry.size_mb())).size(10.5),
+                    )
+                    .padding([5, 7])
+                    .style(secondary)
+                    .on_press_maybe(
+                        mlip.download
+                            .is_none()
+                            .then(|| Action::DownloadMlip(entry.id.into())),
+                    ),
+                );
+            }
+            picker = picker.push(options);
+        }
+        if let Some(warning) = input_warning {
+            picker = picker.push(text(warning).size(10.5).style(muted_text));
+        }
+        if needs_worker {
+            picker = picker.push(text("External models need reshiki-mlip-worker. Choose Set up to enter the command or its full path.").size(10.5).style(muted_text));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(error) = &mlip.error {
+            picker = picker.push(text(error).size(11).style(error_text));
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(download) = &mlip.download
+        && let Some(entry) = reshiki_mlip::find_catalog(&download.id)
+    {
+        let percent = (100.0 * download.received as f64 / download.total.max(1) as f64).min(100.0);
+        picker = picker.push(
+            text(format!("Downloading {} · {percent:.0}%", entry.short_label))
+                .size(11)
+                .style(muted_text),
+        );
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = mlip;
+    if cfg.mlip_model == MlipModel::LocalDemo {
+        picker = picker.push(text("Approximate preview using harmonic bonds and short-range repulsion. No ML model is used.").size(10.5).style(muted_text));
+    }
+    if cfg.mlip_model.is_external_worker() && !expanded {
+        let mut proto = column![
+            text("Worker command · reshiki.mlip.v1")
+                .size(10.5)
+                .style(muted_text),
+            row![
+                reshiki::accessibility::text_input(
+                    super::super::WORKER_COMMAND_ID,
+                    "Worker command",
+                    "worker command",
+                    &cfg.worker_cmd
+                )
+                .track_focus(studio.image_owner, &studio.worker_focused)
+                .on_input(Action::SetWorkerCmd)
+                .on_submit(Action::TestMlipWorker)
+                .style(crate::appearance::input_style)
+                .size(11)
+                .padding(5)
+                .width(Length::Fill),
+                reshiki::accessibility::button(
+                    "studio3d-worker-check",
+                    "Check worker path",
+                    text("Check path").size(11.5)
+                )
+                .padding([5, 9])
+                .style(secondary)
+                .on_press(Action::TestMlipWorker),
+                reshiki::accessibility::button(
+                    "studio3d-worker-copy",
+                    "Copy worker command",
+                    text("Copy").size(11.5)
+                )
+                .padding([5, 9])
+                .style(secondary)
+                .on_press(Action::CopyWorkerCmd),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+            reshiki::accessibility::button(
+                "studio3d-worker-protocol",
+                "Inspect JSONL request payload",
+                text(if cfg.show_protocol {
+                    "Hide JSONL request payload"
+                } else {
+                    "Inspect JSONL request payload"
+                })
+                .size(11.5)
+                .width(Length::Fill)
+                .center(),
+            )
+            .width(Length::Fill)
+            .padding([6, 10])
+            .expanded(cfg.show_protocol)
+            .style(secondary)
+            .on_press(Action::ToggleProtocolPreview),
         ]
-        .spacing(3)
-        .into(),
+        .spacing(6);
+        if !cfg.worker_status.is_empty() {
+            proto = proto.push(text(&cfg.worker_status).size(10.5).style(muted_text));
+        }
+        if cfg.show_protocol {
+            let payload = mlip_protocol_preview(&studio.structure, cfg);
+            proto = proto.push(
+                container(
+                    scrollable(
+                        text(payload)
+                            .size(9.8)
+                            .font(Font::MONOSPACE)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .direction(scrollable::Direction::Both {
+                        vertical: scrollable::Scrollbar::new().width(6).scroller_width(4),
+                        horizontal: scrollable::Scrollbar::new().width(6).scroller_width(4),
+                    })
+                    .style(slim_scrollbar)
+                    .width(Length::Fill)
+                    .height(144),
+                )
+                .width(Length::Fill)
+                .padding(7)
+                .style(code_surface),
+            );
+        }
+        picker = picker.push(proto);
+    }
+
+    picker.into()
+}
+
+pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
+    let cfg = &studio.compute;
+    let is_periodic = studio.structure.cell.is_some();
+    let input = studio.engine_input();
+    let unavailable = cfg.unavailability_for_input(&studio.structure, false, input);
+
+    let mut col = column![].spacing(10);
+
+    let family_track = container(
+        row(BackendFamily::ALL.map(|fam| {
+            let selected = cfg.family == fam;
+            let reason = fam.unavailability(is_periodic).or_else(|| {
+                (fam == BackendFamily::Xtb
+                    && XtbMethod::ALL
+                        .iter()
+                        .all(|method| method.input_unavailability(input).is_some()))
+                .then_some("No built-in xTB method supports these elements and electron count.")
+            });
+            let tab = reshiki::accessibility::button(
+                format!("studio3d-engine-{fam:?}"),
+                fam.label(),
+                text(fam.label())
+                    .size(11.5)
+                    .center()
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .checked(selected)
+            .padding([5, 4])
+            .style(segment(selected))
+            .on_press_maybe(reason.is_none().then_some(Action::SetBackendFamily(fam)));
+            match reason {
+                Some(reason) => studio_hint(tab, reason, tooltip::Position::Top),
+                None => tab.into(),
+            }
+        }))
+        .spacing(2),
+    )
+    .padding(3)
+    .style(segment_track);
+
+    let engine_picker: Element<'_, Action> = match cfg.family {
+        BackendFamily::Mlip => {
+            let scope = studio.viewport_scope();
+            let model = cfg.mlip_model;
+            mlip_picker(studio, mlip)
+                .map(move |input| Action::MlipInput(scope, model, Box::new(input)))
+        }
         BackendFamily::ForceField => segmented_pair_fill(
             (
                 ForceFieldKind::Mmff94s.label(),
@@ -94,17 +373,16 @@ pub(super) fn compute_page<'a>(
                 Action::SetForceField(ForceFieldKind::Uff),
             ),
         ),
-        BackendFamily::Xtb => segmented_pair_fill(
-            (
-                XtbMethod::Gfn2Xtb.label(),
-                cfg.xtb_method == XtbMethod::Gfn2Xtb,
-                Action::SetXtbMethod(XtbMethod::Gfn2Xtb),
-            ),
-            (
-                XtbMethod::GfnFf.label(),
-                cfg.xtb_method == XtbMethod::GfnFf,
-                Action::SetXtbMethod(XtbMethod::GfnFf),
-            ),
+        BackendFamily::Xtb => segmented_pair_with_reasons(
+            XtbMethod::ALL.map(|method| {
+                (
+                    method.label(),
+                    cfg.xtb_method == method,
+                    Action::SetXtbMethod(method),
+                    method.input_unavailability(input),
+                )
+            }),
+            Length::Fill,
         ),
     };
 
@@ -120,7 +398,9 @@ pub(super) fn compute_page<'a>(
             ]
             .into_iter()
             .map(|(t, short)| {
-                button(
+                reshiki::accessibility::button(
+                    format!("studio3d-task-{t:?}"),
+                    t.label(),
                     text(short)
                         .size(11.5)
                         .width(Length::Fill)
@@ -129,6 +409,7 @@ pub(super) fn compute_page<'a>(
                 )
                 .width(Length::Fill)
                 .padding([5, 4])
+                .checked(cfg.task == t)
                 .style(segment(cfg.task == t))
                 .on_press(Action::SetComputeTask(t))
                 .into()
@@ -163,9 +444,8 @@ pub(super) fn compute_page<'a>(
         && cfg.mlip_model.is_native_mlip()
         && !studio.structure.atoms.is_empty()
     {
-        let state = studio.analysis();
-        let charge = state.charge;
-        let electrons = state.electrons;
+        let charge = input.charge;
+        let electrons = input.electrons;
         let odd = electrons % 2 != 0;
         let spin = if odd { "Doublet (2)" } else { "Singlet (1)" };
         if electrons >= 0 {
@@ -191,7 +471,10 @@ pub(super) fn compute_page<'a>(
                 && reshiki_xtb_worker::MLIP_INCLUDED
                 && let Some(model) = [MlipModel::OrbMolV2Fp32, MlipModel::OrbMolV2Fp16]
                     .into_iter()
-                    .find(|model| model.installed_checkpoint().is_some())
+                    .find(|model| {
+                        model.input_unavailability(input).is_none()
+                            && model.installed_checkpoint().is_some()
+                    })
             {
                 let precision = if model == MlipModel::OrbMolV2Fp32 {
                     "FP32"
@@ -365,51 +648,8 @@ pub(super) fn compute_page<'a>(
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let missing_checkpoint = cfg.family == BackendFamily::Mlip
-        && cfg.mlip_model.is_native_mlip()
-        && cfg.mlip_model.installed_checkpoint().is_none();
-    #[cfg(target_arch = "wasm32")]
-    let missing_checkpoint = false;
-    #[cfg(not(target_arch = "wasm32"))]
-    if missing_checkpoint
-        && let Some(entry) = cfg
-            .mlip_model
-            .catalog_id()
-            .and_then(reshiki_mlip::find_catalog)
-    {
-        if let Some(download) = &mlip.download {
-            let description = if download.id == entry.id {
-                let total = download.total.max(1);
-                let percent = (100.0 * download.received as f64 / total as f64).min(100.0);
-                format!("Downloading {} · {percent:.0}%", entry.short_label)
-            } else {
-                "Another model download is in progress.".into()
-            };
-            engine_card = engine_card.push(text(description).size(11).style(muted_text));
-        } else {
-            engine_card = engine_card.push(
-                button(
-                    text(format!(
-                        "Download {} ({} MB)",
-                        entry.short_label,
-                        entry.size_mb()
-                    ))
-                    .size(12),
-                )
-                .width(Length::Fill)
-                .padding([7, 10])
-                .style(primary)
-                .on_press(Action::DownloadMlip(entry.id.into())),
-            );
-            if let Some(error) = &mlip.error {
-                engine_card = engine_card.push(text(error).size(11).style(error_text));
-            }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(note) = cfg.native_engine_status(is_periodic)
-        && unavailable.is_none()
+    if unavailable.is_none()
+        && let Some(note) = cfg.native_engine_status(is_periodic)
     {
         engine_card = engine_card.push(
             container(text(note).size(10.5).style(muted_text))
@@ -418,7 +658,7 @@ pub(super) fn compute_page<'a>(
                 .style(notice_surface),
         );
     }
-    if let Some(reason) = unavailable.filter(|reason| *reason != "Model weights required.") {
+    if let Some(reason) = unavailable {
         engine_card = engine_card.push(text(reason).size(11).style(error_text));
     }
     if cfg.task == ComputeTask::Frequencies
@@ -435,19 +675,17 @@ pub(super) fn compute_page<'a>(
         .compute_result
         .as_ref()
         .is_some_and(|r| r.frames.len() > 1 && r.applied_frame != Some(r.active_frame));
-    let worker_ready = cfg.worker_is_available();
+
     if studio.compute_job.running() {
         engine_card = engine_card.push(
             row![
                 full_button(
                     if studio.compute_is_scan {
                         "Running relaxed scan…"
-                    } else if native_ready {
-                        "Running native engine…"
                     } else if studio.compute_is_worker {
                         "Running worker…"
                     } else {
-                        "Running local preview…"
+                        "Running calculation…"
                     },
                     12.0,
                     [7, 10]
@@ -460,59 +698,31 @@ pub(super) fn compute_page<'a>(
             ]
             .spacing(6),
         );
-    } else if native_ready {
-        let engine_lbl = cfg.target_engine_label(&studio.structure);
-        engine_card = engine_card.push(
-            full_button(
-                format!("Run {engine_lbl} · {}", cfg.task.label()),
-                12.0,
-                [7, 10],
+    } else {
+        let preview = cfg.family == BackendFamily::Mlip && cfg.mlip_model == MlipModel::LocalDemo;
+        let (engine, action) = if preview {
+            ("Local Preview".to_owned(), Action::RunLocalPreview)
+        } else {
+            (
+                cfg.target_engine_label(&studio.structure),
+                Action::RunCompute,
             )
-            .style(primary)
-            .on_press_maybe(unavailable.is_none().then_some(Action::RunCompute)),
-        );
-    } else if worker_ready {
+        };
+        let label = format!("Run {engine} · {}", cfg.task.label());
         engine_card = engine_card.push(
-            row![
-                full_button(
-                    format!("Run {} · {}", cfg.mlip_model.label(), cfg.task.label()),
-                    12.0,
-                    [7, 10]
-                )
-                .style(if has_unapplied_traj {
-                    secondary
-                } else {
-                    primary
-                })
-                .on_press_maybe(unavailable.is_none().then_some(Action::RunCompute)),
-                button(text("Local preview").size(11.5))
-                    .padding([7, 9])
-                    .style(secondary)
-                    .on_press_maybe(
-                        local_unavailable
-                            .is_none()
-                            .then_some(Action::RunLocalPreview)
-                    ),
-            ]
-            .spacing(6),
-        );
-    } else if !missing_checkpoint && cfg.task != ComputeTask::Frequencies {
-        engine_card = engine_card.push(
-            full_button(
-                format!("Run local preview · {}", cfg.task.label()),
-                12.0,
-                [7, 10],
+            reshiki::accessibility::button(
+                "studio3d-run-compute",
+                label.clone(),
+                text(label).size(12).width(Length::Fill).center(),
             )
+            .width(Length::Fill)
+            .padding([7, 10])
             .style(if has_unapplied_traj {
                 secondary
             } else {
                 primary
             })
-            .on_press_maybe(
-                local_unavailable
-                    .is_none()
-                    .then_some(Action::RunLocalPreview),
-            ),
+            .on_press_maybe(unavailable.is_none().then_some(action)),
         );
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -542,7 +752,7 @@ pub(super) fn compute_page<'a>(
             engine_card = engine_card.push(run_scan_button(
                 i,
                 format!("Run scan · {kind} {atoms} · {steps} × {inc_str}"),
-                studio.compute_job.running(),
+                studio,
             ));
         }
     }
@@ -922,73 +1132,6 @@ pub(super) fn compute_page<'a>(
         }
 
         col = col.push(section_card(studio, "Calculation Results", res_col.into()));
-    }
-
-    if cfg.family == BackendFamily::Mlip && !cfg.mlip_model.is_native_mlip() {
-        let mut proto = column![
-            row![
-                text("Worker stdio (reshiki.mlip.v1)")
-                    .size(10.5)
-                    .style(muted_text),
-                Space::new().width(Length::Fill),
-                text(&cfg.worker_status).size(10).style(muted_text),
-            ]
-            .align_y(Alignment::Center),
-            row![
-                text_input("worker command", &cfg.worker_cmd)
-                    .on_input(Action::SetWorkerCmd)
-                    .style(crate::appearance::input_style)
-                    .size(11)
-                    .padding(5)
-                    .width(Length::Fill),
-                button(text("Test").size(11.5))
-                    .padding([5, 9])
-                    .style(secondary)
-                    .on_press(Action::TestMlipWorker),
-                button(text("Copy").size(11.5))
-                    .padding([5, 9])
-                    .style(secondary)
-                    .on_press(Action::CopyWorkerCmd),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
-            full_button(
-                if cfg.show_protocol {
-                    "Hide JSONL request payload"
-                } else {
-                    "Inspect JSONL request payload"
-                },
-                11.5,
-                [6, 10]
-            )
-            .style(secondary)
-            .on_press(Action::ToggleProtocolPreview),
-        ]
-        .spacing(6);
-        if cfg.show_protocol {
-            let payload = mlip_protocol_preview(&studio.structure, cfg);
-            proto = proto.push(
-                container(
-                    scrollable(
-                        text(payload)
-                            .size(9.8)
-                            .font(Font::MONOSPACE)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .direction(scrollable::Direction::Both {
-                        vertical: scrollable::Scrollbar::new().width(6).scroller_width(4),
-                        horizontal: scrollable::Scrollbar::new().width(6).scroller_width(4),
-                    })
-                    .style(slim_scrollbar)
-                    .width(Length::Fill)
-                    .height(144),
-                )
-                .width(Length::Fill)
-                .padding(7)
-                .style(code_surface),
-            );
-        }
-        col = col.push(section_card(studio, "MLIP Worker Protocol", proto.into()));
     }
 
     col.into()

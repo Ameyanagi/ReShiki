@@ -835,11 +835,7 @@ pub(super) fn build_page<'a>(
             .align_y(Alignment::Center);
             #[cfg(not(target_arch = "wasm32"))]
             let constraint_row = if c.scan.is_some() {
-                constraint_row.push(run_scan_button(
-                    ci,
-                    "Run scan".into(),
-                    studio.compute_job.running(),
-                ))
+                constraint_row.push(run_scan_button(ci, "Run scan".into(), studio))
             } else {
                 constraint_row
             };
