@@ -1026,6 +1026,15 @@ impl App {
         let hpc = studio.hpc.clone();
         let input = studio.input.clone();
         let compute = studio.compute.clone();
+        if matches!(
+            input.format,
+            super::input::InputFormat::Vasp | super::input::InputFormat::QuantumEspresso
+        ) {
+            if let Some(st) = &mut self.tab.studio3d {
+                st.status = "VASP/QE need POTCAR/UPF files — use Export project…".into();
+            }
+            return Task::none();
+        }
         let entries = if studio.batch_queue.is_empty() {
             vec![super::hpc::BatchEntry {
                 name: studio.structure.name.clone(),

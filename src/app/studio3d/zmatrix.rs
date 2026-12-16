@@ -193,30 +193,34 @@ pub(super) fn structure_to_zmatrix(structure: &Structure) -> Vec<ZMatrixRow> {
         }
 
         // Choose ref3 distinct from ref1 and ref2, preferring a non-collinear neighbor of ref2.
-        let ref3_orig = parent
-            .get(ref2_orig)
-            .copied()
-            .flatten()
-            .filter(|&p| {
-                p != ref1_orig && p != ref2_orig && pos_in_zm.get(p).copied().unwrap_or(n) < zm_idx
-            })
-            .or_else(|| {
-                order.iter().take(zm_idx).copied().find(|&cand| {
-                    if cand == ref1_orig || cand == ref2_orig {
-                        return false;
-                    }
-                    let p3 = structure.atoms.get(cand).map_or([0.0; 3], |a| a.xyz);
-                    len3(cross3(sub3(p1, p2), sub3(p3, p2))) > 1e-3
+        let is_non_collinear = |cand: usize| -> bool {
+            let p3 = structure.atoms.get(cand).map_or([0.0; 3], |a| a.xyz);
+            len3(cross3(sub3(p1, p2), sub3(p3, p2))) > 1e-3
+        };
+        let ref3_orig =
+            parent
+                .get(ref2_orig)
+                .copied()
+                .flatten()
+                .filter(|&p| {
+                    p != ref1_orig
+                        && p != ref2_orig
+                        && pos_in_zm.get(p).copied().unwrap_or(n) < zm_idx
+                        && is_non_collinear(p)
                 })
-            })
-            .unwrap_or_else(|| {
-                order
-                    .iter()
-                    .take(zm_idx)
-                    .copied()
-                    .find(|&cand| cand != ref1_orig && cand != ref2_orig)
-                    .unwrap_or_else(|| order.first().copied().unwrap_or(0))
-            });
+                .or_else(|| {
+                    order.iter().take(zm_idx).copied().find(|&cand| {
+                        cand != ref1_orig && cand != ref2_orig && is_non_collinear(cand)
+                    })
+                })
+                .unwrap_or_else(|| {
+                    order
+                        .iter()
+                        .take(zm_idx)
+                        .copied()
+                        .find(|&cand| cand != ref1_orig && cand != ref2_orig)
+                        .unwrap_or_else(|| order.first().copied().unwrap_or(0))
+                });
         let p3 = structure.atoms.get(ref3_orig).map_or([0.0; 3], |a| a.xyz);
         let dih = dihedral_deg(p_cur, p1, p2, p3);
         let ref3_zm = pos_in_zm.get(ref3_orig).copied().unwrap_or(0) + 1;
@@ -288,6 +292,7 @@ pub(super) fn parse_zmatrix(text: &str) -> Result<Structure, String> {
             let mut parts = cleaned.split_whitespace();
             if let (Some(k), Some(v)) = (parts.next(), parts.next())
                 && let Ok(num) = v.parse::<f64>()
+                && num.is_finite()
             {
                 vars.insert(k.to_ascii_lowercase(), num);
             }
@@ -302,6 +307,9 @@ pub(super) fn parse_zmatrix(text: &str) -> Result<Structure, String> {
 
     let resolve_val = |tok: &str, row_num: usize| -> Result<f64, String> {
         if let Ok(v) = tok.parse::<f64>() {
+            if !v.is_finite() {
+                return Err(format!("Line {row_num}: non-finite number '{tok}'"));
+            }
             return Ok(v);
         }
         if let Some(neg) = tok.strip_prefix('-')
@@ -311,6 +319,7 @@ pub(super) fn parse_zmatrix(text: &str) -> Result<Structure, String> {
         }
         vars.get(&tok.to_ascii_lowercase())
             .copied()
+            .filter(|v| v.is_finite())
             .ok_or_else(|| format!("Line {row_num}: unknown number or variable '{tok}'"))
     };
 
@@ -334,7 +343,15 @@ pub(super) fn parse_zmatrix(text: &str) -> Result<Structure, String> {
                 if toks.len() < 3 {
                     return Err(format!("Line {row_num}: expected '<El> <ref1> <r>'"));
                 }
+                let _i1 = toks
+                    .get(1)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&i| i == 1)
+                    .ok_or_else(|| format!("Line {row_num}: invalid ref1"))?;
                 let r = resolve_val(toks.get(2).copied().unwrap_or(""), row_num)?;
+                if r <= 0.0 {
+                    return Err(format!("Line {row_num}: bond length must be positive"));
+                }
                 [r, 0.0, 0.0]
             }
             2 => {
@@ -350,6 +367,9 @@ pub(super) fn parse_zmatrix(text: &str) -> Result<Structure, String> {
                     .ok_or_else(|| format!("Line {row_num}: invalid ref1"))?
                     - 1;
                 let r = resolve_val(toks.get(2).copied().unwrap_or(""), row_num)?;
+                if r <= 0.0 {
+                    return Err(format!("Line {row_num}: bond length must be positive"));
+                }
                 let i2 = toks
                     .get(3)
                     .and_then(|s| s.parse::<usize>().ok())
@@ -386,9 +406,15 @@ pub(super) fn parse_zmatrix(text: &str) -> Result<Structure, String> {
                 };
                 let i1 = parse_ref(1)?;
                 let r = resolve_val(toks.get(2).copied().unwrap_or(""), row_num)?;
+                if r <= 0.0 {
+                    return Err(format!("Line {row_num}: bond length must be positive"));
+                }
                 let i2 = parse_ref(3)?;
                 let ang = resolve_val(toks.get(4).copied().unwrap_or(""), row_num)?.to_radians();
                 let i3 = parse_ref(5)?;
+                if i1 == i2 || i1 == i3 || i2 == i3 {
+                    return Err(format!("Line {row_num}: reference atoms must be distinct"));
+                }
                 let dih = resolve_val(toks.get(6).copied().unwrap_or(""), row_num)?.to_radians();
                 let p1 = coords.get(i1).copied().unwrap_or([0.0; 3]);
                 let p2 = coords.get(i2).copied().unwrap_or([0.0; 3]);
@@ -489,5 +515,42 @@ aHOH = 104.5
             water.atoms.get(1).expect("H1").xyz,
         ));
         assert!((d - 0.96).abs() < 1e-4);
+    }
+
+    #[test]
+    fn zmatrix_rejects_invalid_inputs_and_preserves_branched_collinear_chains() {
+        assert!(parse_zmatrix("O; H 1 NaN").is_err());
+        assert!(parse_zmatrix("O; H 1 0.0").is_err());
+        assert!(parse_zmatrix("O; H 1 1.0; H 1 1.0 2 104.5; C 1 1.5 1 109.5 2 60.0").is_err());
+
+        // Straight A-B-C chain with branch D on B (+y) and branch E on C (-y):
+        // round-trip must preserve the trans relative orientation of D and E.
+        let mut s = Structure::empty();
+        let a = s.add_atom("C", [0.0, 0.0, 0.0], None);
+        let b = s.add_atom("C", [1.5, 0.0, 0.0], Some(a));
+        let c = s.add_atom("C", [3.0, 0.0, 0.0], Some(b));
+        let _d = s.add_atom("F", [1.5, 1.3, 0.0], Some(b));
+        let _e = s.add_atom("Cl", [3.0, -1.7, 0.0], Some(c));
+        let orig_de = len3(sub3(s.atoms[3].xyz, s.atoms[4].xyz));
+
+        let rows = structure_to_zmatrix(&s);
+        let rebuilt = parse_zmatrix(&format_zmatrix(&rows)).expect("rebuild branched chain");
+        let f_pos = rebuilt
+            .atoms
+            .iter()
+            .find(|at| at.element == "F")
+            .expect("F")
+            .xyz;
+        let cl_pos = rebuilt
+            .atoms
+            .iter()
+            .find(|at| at.element == "Cl")
+            .expect("Cl")
+            .xyz;
+        let rebuilt_de = len3(sub3(f_pos, cl_pos));
+        assert!(
+            (orig_de - rebuilt_de).abs() < 1e-3,
+            "trans F-Cl distance changed: orig={orig_de:.4}, rebuilt={rebuilt_de:.4}"
+        );
     }
 }

@@ -3958,14 +3958,21 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 } else {
                     studio.structure.name.clone()
                 };
+                // Only attach an energy when the active result actually describes this geometry.
+                let energy_ev = (studio.compute_source_state_id == Some(studio.geometry_state_id))
+                    .then_some(studio.compute_result.as_ref())
+                    .flatten()
+                    .and_then(|r| {
+                        let matches_working = r.applied_frame == Some(r.active_frame)
+                            || (r.frames.len() == 1 && r.active_frame == 0);
+                        matches_working
+                            .then(|| r.frames.get(r.active_frame).and_then(|f| f.energy_ev))
+                            .flatten()
+                    });
                 studio.batch_queue.push(hpc::BatchEntry {
                     name: name.clone(),
                     structure: studio.structure.clone(),
-                    energy_ev: studio
-                        .compute_result
-                        .as_ref()
-                        .and_then(|r| r.frames.get(r.active_frame))
-                        .and_then(|f| f.energy_ev),
+                    energy_ev,
                     rel_kcal: None,
                     status: "Queued".into(),
                 });
@@ -3976,19 +3983,24 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(res) = &studio.compute_result
                 && res.frames.len() >= 2
             {
-                let base_name = studio.structure.name.clone();
+                let base_structure = studio
+                    .pre_apply_structure
+                    .as_ref()
+                    .unwrap_or(&studio.structure);
+                let base_name = base_structure.name.clone();
                 let mut min_e = f64::INFINITY;
                 for frame in &res.frames {
                     if let Some(e) = frame.energy_ev {
                         min_e = min_e.min(e);
                     }
                 }
-                let added = res.frames.len();
+                let mut added = 0_usize;
                 for (i, frame) in res.frames.iter().enumerate() {
-                    let mut st = studio.structure.clone();
-                    for (a, pos) in st.atoms.iter_mut().zip(&frame.coords) {
-                        a.xyz = *pos;
+                    if frame.coords.len() != base_structure.atoms.len() {
+                        continue;
                     }
+                    let mut st = base_structure.clone();
+                    st.apply_frame(&frame.coords, frame.cell);
                     st.name = format!("{base_name}_frame_{:02}", i + 1);
                     let rel_kcal = frame
                         .energy_ev
@@ -4001,6 +4013,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                         rel_kcal,
                         status: "Queued".into(),
                     });
+                    added += 1;
                 }
                 studio.status = format!(
                     "Queued {added} frames ({} total in batch)",
