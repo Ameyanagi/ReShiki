@@ -2907,29 +2907,150 @@ fn closing_studio_cancels_clean_and_compute_workers() {
 }
 
 #[test]
-fn header_toggle_switches_between_3d_studio_and_2d_without_spawning_duplicate_tabs() {
+fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
+    use crate::app::{Message, tabs};
+    use reshiki::document::Point;
+
     let (mut app, _) = crate::app::App::new();
-    let first_2d = app.tab.id;
+    let first_tab = app.tab.id;
     assert!(!app.active_is_studio3d());
     assert_eq!(app.strip().count(), 1);
 
-    // First click opens one 3D Studio tab.
+    // Blank 2D page -> clicking 3D replaces it in-place with 3D Studio.
     let _ = app.studio3d_action(super::Action::ToggleStudio);
     assert!(app.active_is_studio3d());
-    let first_3d = app.tab.id;
-    assert_eq!(app.strip().count(), 2);
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 1);
 
-    // Second click returns to the original 2D tab instead of opening another 3D tab.
+    // Blank 3D page -> clicking 3D replaces it in-place back to 2D.
     let _ = app.studio3d_action(super::Action::ToggleStudio);
     assert!(!app.active_is_studio3d());
-    assert_eq!(app.tab.id, first_2d);
-    assert_eq!(app.strip().count(), 2);
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 1);
 
-    // Third click returns to the existing 3D Studio tab without creating a third tab.
+    // Tab strip `+` button adds a new blank tab even when the current tab is blank.
+    let _ = app.update(Message::Tabs(tabs::Action::New));
+    assert_eq!(app.strip().count(), 2);
+    let second_tab = app.tab.id;
+    assert_ne!(second_tab, first_tab);
+    assert!(!app.active_is_studio3d());
+
+    // Clicking 3D on the new blank tab converts it in-place to 3D Studio.
     let _ = app.studio3d_action(super::Action::ToggleStudio);
     assert!(app.active_is_studio3d());
-    assert_eq!(app.tab.id, first_3d);
+    assert_eq!(app.tab.id, second_tab);
     assert_eq!(app.strip().count(), 2);
+
+    // Populate both tabs so neither is blank: toggling switches between them without duplicates.
+    app.tab
+        .studio3d
+        .as_mut()
+        .unwrap()
+        .structure
+        .add_atom("C", [0.0; 3], None);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 2);
+
+    app.tab.doc.add_atom("N", Point::new(0., 0.));
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.strip().count(), 2);
+}
+
+#[test]
+fn send_to_2d_preserves_3d_depth_for_2d_tilting() {
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    let mut s = Structure::empty();
+    s.name = "OctahedralRu".into();
+    let ru = s.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let _px = s.add_atom("Cl", [2.3, 0.0, 0.0], Some(ru));
+    let _nx = s.add_atom("Cl", [-2.3, 0.0, 0.0], Some(ru));
+    let _py = s.add_atom("N", [0.0, 2.1, 0.0], Some(ru));
+    let _ny = s.add_atom("N", [0.0, -2.1, 0.0], Some(ru));
+    let _pz = s.add_atom("O", [0.0, 0.0, 2.2], Some(ru));
+    let _nz = s.add_atom("O", [0.0, 0.0, -2.2], Some(ru));
+    app.tab.studio3d.as_mut().unwrap().structure = s;
+
+    let _ = app.studio3d_action(super::Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.doc.atoms.len(), 7);
+
+    // Non-planar 3D structure must retain real out-of-plane depth rather than being flattened.
+    let depths: Vec<f32> = app.tab.doc.atoms.iter().map(|a| a.depth).collect();
+    let max_depth = depths.iter().map(|z| z.abs()).fold(0.0_f32, f32::max);
+    assert!(
+        max_depth > 10.0,
+        "Expected retained 3D depth on embedded 2D atoms, got {depths:?}"
+    );
+
+    // Every Ru-ligand 3D distance in (position.x, position.y, depth) must stay rigid under 2D 3D-tilt.
+    let ids = app.tab.doc.all_ids();
+    let dists_before: Vec<f32> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .skip(1)
+        .map(|a| {
+            let ru_a = &app.tab.doc.atoms[0];
+            let dx = a.position.x - ru_a.position.x;
+            let dy = a.position.y - ru_a.position.y;
+            let dz = a.depth - ru_a.depth;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .collect();
+    let y_before: Vec<f32> = app.tab.doc.atoms.iter().map(|a| a.position.y).collect();
+
+    reshiki::projection::tilt(&mut app.tab.doc, &ids, 45.0, true);
+    let dists_after: Vec<f32> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .skip(1)
+        .map(|a| {
+            let ru_a = &app.tab.doc.atoms[0];
+            let dx = a.position.x - ru_a.position.x;
+            let dy = a.position.y - ru_a.position.y;
+            let dz = a.depth - ru_a.depth;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .collect();
+    for (b, a) in dists_before.iter().zip(&dists_after) {
+        assert!(
+            (b - a).abs() < 1e-2,
+            "3D bond length must remain invariant under 2D tilt: before={b}, after={a}"
+        );
+    }
+    let y_changed = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .zip(&y_before)
+        .any(|(a, &yb)| (a.position.y - yb).abs() > 5.0);
+    assert!(
+        y_changed,
+        "2D tilt must visibly rotate out-of-plane atoms in screen space"
+    );
+
+    // Planar XY molecules still arrive cleanly with depth == 0.0.
+    let (mut planar_app, _) = crate::app::App::new();
+    let _ = planar_app.studio3d_action(super::Action::ToggleStudio);
+    let mut flat = Structure::empty();
+    let c0 = flat.add_atom("C", [0.0, 0.0, 0.0], None);
+    flat.add_atom("O", [1.2, 0.0, 0.0], Some(c0));
+    planar_app.tab.studio3d.as_mut().unwrap().structure = flat;
+    let _ = planar_app.studio3d_action(super::Action::SendTo2d);
+    assert!(
+        planar_app.tab.doc.atoms.iter().all(|a| a.depth == 0.0),
+        "Planar XY molecules should keep exact zero depth"
+    );
 }
 
 #[test]

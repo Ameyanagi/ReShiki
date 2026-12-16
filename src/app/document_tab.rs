@@ -452,6 +452,15 @@ impl DocumentTab {
             && self.pictures.active.is_none()
             && self.studio3d.is_none()
     }
+
+    /// An unchanged empty 3D Studio tab with nothing in progress, which clicking
+    /// the 3D header toggle replaces back into a blank 2D drawing tab.
+    pub(super) fn reusable_studio3d(&self) -> bool {
+        self.path.is_none()
+            && self.office.is_none()
+            && self.untitled_name.is_none()
+            && self.studio3d.as_ref().is_some_and(|s| s.is_blank())
+    }
 }
 
 #[cfg(test)]
