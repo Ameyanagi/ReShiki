@@ -616,5 +616,145 @@
       }
     },
     "note": "UCRT witness from the RDKit 2026.03.6 Windows ARM x64-emulation capture: it selects the no-fma3 profile. The RDKit 2026.09.1 no-fma3 rows come from the physical Windows x64 host with FMA3 disabled and were not recaptured under emulation."
+  },
+  "server2022_ucrt_6016": {
+    "run_url": "https://github.com/Ameyanagi/ReShiki/actions/runs/49749218691",
+    "job_id": 153256196947,
+    "revision": "634275a",
+    "runner_image": "windows-2022 20261213.394.1",
+    "note": "The windows-2022 image update replaced UCRT 10.0.20348.5756 with 10.0.20348.6016. Its acos and ring witnesses equal the saved Server 2022 capture, all 32 live Windows x64 depiction tests passed against fresh native observers, and every stage's captured data rows are byte-identical to the fixture the server2022 profile replays. No fixture changed.",
+    "result": {
+      "tests_passed": 32
+    },
+    "capture": {
+      "platform": "Windows-2022Server-10.0.20348-SP0",
+      "machine": "AMD64",
+      "processor": "AMD64 Family 25 Model 17 Stepping 1, AuthenticAMD",
+      "python": "3.12.15 (main, Oct 21 2026, 17:48:33) [MSC v.1944 64 bit (AMD64)]",
+      "python_platform": "win-amd64",
+      "rdkit": "2026.09.1",
+      "source_commit": "fece8caa860bdf6c9c82bdb9253f22a0cf87150c",
+      "boost_archive_sha256": "7009fe1faa1697476bdc7027703a2badb84e849b7b0baad5086b087b971f8617",
+      "crt": {
+        "python": {
+          "profile": "uncaptured",
+          "module": "C:\\Windows\\System32\\ucrtbase.dll",
+          "module_sha256": "785b86238f1d85f0e588eb33e8bc1f5e75336b2326afaf8b68ebebc81c1e43ff",
+          "ring_bits": [
+            "3febb67ae8584cab",
+            "bfdffffffffffffc",
+            "bfebb67ae8584ca9",
+            "bfe0000000000004"
+          ],
+          "primitive_bits": [
+            "3ff29f25c111e686",
+            "3fed63011ebd161d",
+            "3fd954d5989f7ab7"
+          ],
+          "python_platform": "win-amd64",
+          "reference_version": "2026.09.1",
+          "forced_fma3": null,
+          "module_version": "10.0.20348.6016"
+        },
+        "native": {
+          "module": "C:\\Windows\\System32\\ucrtbase.dll",
+          "primitive_bits": [
+            "3ff29f25c111e686",
+            "3fed63011ebd161d",
+            "3fd954d5989f7ab7"
+          ],
+          "ring_bits": [
+            "3febb67ae8584cab",
+            "bfdffffffffffffc",
+            "bfebb67ae8584ca9",
+            "bfe0000000000004"
+          ],
+          "module_sha256": "785b86238f1d85f0e588eb33e8bc1f5e75336b2326afaf8b68ebebc81c1e43ff",
+          "module_version": "10.0.20348.6016",
+          "observer_sha256": "dc89ef37e74dd3c9b7acc6a9ef9992b5ac6dc48d64bca512090f816dbec71aaf",
+          "binary_sha256": "84fb402fe717b822b835de7a998334e3790dfe70916599259e4d5c6fccff547d",
+          "compiler_command": [
+            "cl",
+            "/nologo",
+            "/std:c++20",
+            "/O2",
+            "/MD",
+            "/EHsc",
+            "D:\\a\\ReShiki\\ReShiki\\reference\\depict_windows_crt_reference.cpp",
+            "/Fe:D:\\a\\ReShiki\\ReShiki\\artifacts\\depict-live-windows\\crt-reference.exe",
+            "/FoD:\\a\\ReShiki\\ReShiki\\artifacts\\depict-live-windows\\"
+          ],
+          "compiler_log_sha256": "5afd82d0a83b4ba35c7ff5e340540f14e878c90000d2dbf787aa3f8dc27471cd"
+        }
+      },
+      "oracles": {
+        "geometry": "6de0c5edef5f17d51417176b99e9a975f19771c5b17cbdc4741c5c0731e8f173",
+        "rings": "30c4f81aa581d3d2947baec0294c40080c33e41b766c7185820325972617b268",
+        "attachment": "9ed42858b1b01418187218da3d754659e67206bf1fcc9992090ff0060e2f550b",
+        "seeds": "62fa026aa42de551f0ea2886d0c612f7e9c5f8fa6aa7f206f3a50591490493e6",
+        "templates": "556fbf6ab77f3866aedc50abd88fccf05c9043ce0d2b4a60024772412ea027bb",
+        "collision": "b9a51734de5d2ad97967d469c1f87c37870c4de2b5517961821aa2c767c52048",
+        "expansion": "f93352719e2edc54174c8c1ff65a757aeb0999e6386d5da8a64a35f75f7d2f4c",
+        "finalize": "8e8401e1cde73449f99f70a26b0025c6a5c8c040765b2d3381b6e021693da859"
+      }
+    },
+    "stages": {
+      "geometry": {
+        "cases": 5310,
+        "captured_sha256": "310bbe65f0978d418cc2de3f30f1dfbab4bc40702a93223636a6ceb13e1dedae",
+        "captured_jsonl_sha256": "54579088ba4b57d9fe012b4deb69f4a27be41477e8c245b1f2ab5f448b0ca386",
+        "captured_rows_sha256": "af604b103d022d3f2c25a92f29ec5666afd788bc5bd06061aace9cc7da044fc6",
+        "reference_fixture": "depict-geometry-windows-server2022-native.json.gz"
+      },
+      "rings": {
+        "cases": 1338,
+        "captured_sha256": "bce4ff6894a2d2eb24d8e4ffaa3c4843eb4ab915c21f9cf56c834bdae7be2546",
+        "captured_jsonl_sha256": "f126fec819b46da840d4f32f53c70ba4ac09992f2bf88386f63d24e637ef8219",
+        "captured_rows_sha256": "63147514c7489affd1277807fcb9a9807ae54d57b8513c1ef289bd8ffd8e0ecf",
+        "reference_fixture": "depict-rings-windows-server2022-native.json.gz"
+      },
+      "attachment": {
+        "cases": 970,
+        "captured_sha256": "3ac2e0ca43023f094f67f4b5b5c69708217db24dde2090fa5bb62cffda5c6c3b",
+        "captured_jsonl_sha256": "dcc119e3fe74992018d1fc651d8ba975d0f97baaf8bba11fe260be3c1d62b50b",
+        "captured_rows_sha256": "629147298cefac6f1fa075e06a02470e94756a8ce4c8665c2aeb96efa31d856d",
+        "reference_fixture": "depict-attachment-windows-native.json.gz"
+      },
+      "seeds": {
+        "cases": 991,
+        "captured_sha256": "c257af94fcb50256368a4fc0e2e0bc5cfb944e11c7896d1ae9139c4d62bdfde9",
+        "captured_jsonl_sha256": "9706ae9c8e6729f683b5af502e440994940146dbbd9621ef7556cf843b2caa3c",
+        "captured_rows_sha256": "335ef39a0541934c743bf8fa675f3911dd687a3ec0faf9e1a084b43eff6cdc57",
+        "reference_fixture": "depict-seeds-windows-native.json.gz"
+      },
+      "templates": {
+        "cases": 1921,
+        "captured_sha256": "99efbf351cf6d84ce6f832b52477b10cce82c1e3513f3de7a89f62367432dba6",
+        "captured_jsonl_sha256": "ae99a1f3c35d8bd347e24d7b2339791d44904a5c75d24455b4185607f3e94b5d",
+        "captured_rows_sha256": "dcda19dd0cb2d6c5d008860192b522793e3237d2820c631d8915bbe40734d346",
+        "reference_fixture": "depict-templates-windows-server2022-native.json.gz"
+      },
+      "collision": {
+        "cases": 1634,
+        "captured_sha256": "2fb4368d3c87f36c36dc82b2fdcce843cab423cacdc91a3c62bf4da9a241f654",
+        "captured_jsonl_sha256": "39d210b8f6c424a3cd055225211733dea4f2401f88ab910a9394586d40e35e63",
+        "captured_rows_sha256": "1a51eab390d5a764d41d01a9a00e7d115a8427227ac1b02931a1a8d8fde8e7a6",
+        "reference_fixture": "depict-collision-windows-native.json.gz"
+      },
+      "expansion": {
+        "cases": 1877,
+        "captured_sha256": "104a65652dcdf1a3e207e75c06ddf3eae821ef6fe7e04ad65e6cac85dc024d63",
+        "captured_jsonl_sha256": "8a526d28ed50ad7554b25a7f02679a2ddebfde2f4e54cab1c94a462b4c1b5bbe",
+        "captured_rows_sha256": "37cea4e2956ebed999c6b80c630bd7ff0f0e1ffeec47fb803b98014d3f69bf42",
+        "reference_fixture": "depict-expansion-windows-server2022-native.json.gz"
+      },
+      "finalize": {
+        "cases": 2312,
+        "captured_sha256": "75a42905434d407d937d2717f4e02f7fce8fdddda75265a99ad5380920e106ff",
+        "captured_jsonl_sha256": "17e66cfaedd42af29fbdf29a977043e94d7a1560c817d63b02f9cea92aaa4d3d",
+        "captured_rows_sha256": "8dc375a85a6daf023d8adcfa62a9a3b168b1601177821c3a61a0afe3672dce31",
+        "reference_fixture": "depict-finalize-windows-native.json.gz"
+      }
+    }
   }
 }
