@@ -205,7 +205,15 @@ fn semantic_launch_flags_preserve_workers_and_explicit_gui_actions() {
         ));
     }
     assert!(forwardable(&args(&["--open", "a.rsk", "--open", "b.rsk"])));
+    assert!(forwardable(&args(&[r"C:\Users\me\Documents\drawing.rsk"])));
+    assert!(forwardable(&args(&["a.rsk", "b.rsk"])));
+    assert!(forwardable(&args(&[
+        "--",
+        "-dash.rsk",
+        "--shortcut-examples"
+    ])));
     assert!(forwardable(&args(&["--open"])));
+    assert!(!forwardable(&args(&[""])));
     assert!(!forwardable(&args(&["--desktop-private"])));
     for mode in [
         "--cli",
@@ -214,11 +222,17 @@ fn semantic_launch_flags_preserve_workers_and_explicit_gui_actions() {
         "--inchi-worker",
         "--shortcut-examples",
         "--future-gui-action",
+        "-Embedding",
     ] {
         assert!(!forwardable(&args(&[mode])));
     }
     assert!(
         private_nonce(&args(&["--open", "--desktop-private"]))
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        private_nonce(&args(&["--", "--desktop-private", "bad"]))
             .unwrap()
             .is_none()
     );

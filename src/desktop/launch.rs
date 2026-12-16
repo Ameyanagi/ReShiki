@@ -33,6 +33,9 @@ pub(super) fn absolute(args: &Arguments) -> io::Result<Vec<NativePath>> {
 pub(super) fn private_nonce(args: &[std::ffi::OsString]) -> io::Result<Option<[u8; 16]>> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
         if arg == "--open" {
             let _ = args.next();
         } else if arg == "--desktop-private" {
@@ -47,9 +50,14 @@ pub(super) fn private_nonce(args: &[std::ffi::OsString]) -> io::Result<Option<[u
 }
 
 /// Some GUI actions have their own launch semantics; preserve them separately.
+/// Positional file paths (such as Windows "Open with" or Explorer double-click
+/// launches without `--open`) are forwarded to a running window like `--open`.
 pub(super) fn forwardable(args: &[std::ffi::OsString]) -> bool {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
+        if arg == "--" {
+            return true;
+        }
         if arg == "--open" || arg == "--desktop-private" {
             if args.next().is_none() && arg == "--desktop-private" {
                 return false;
@@ -62,6 +70,7 @@ pub(super) fn forwardable(args: &[std::ffi::OsString]) -> bool {
         ]
         .iter()
         .any(|flag| arg == flag)
+            && (arg.is_empty() || crate::session::is_flag(arg))
         {
             return false;
         }

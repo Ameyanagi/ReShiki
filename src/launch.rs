@@ -59,15 +59,21 @@ pub(crate) fn mode(args: impl IntoIterator<Item = OsString>) -> Launch {
     }
 }
 
-/// Inspect GUI flags without treating a native filename consumed by `--open`
-/// as a mode switch (and without converting native paths to UTF-8).
+/// Inspect GUI flags without treating a native filename consumed by `--open`,
+/// an argument after `--`, or a `--desktop-private` token as a mode switch
+/// (and without converting native paths to UTF-8).
 pub(crate) fn gui_flag(args: impl IntoIterator<Item = OsString>, flag: &str) -> bool {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
         if arg == "--open" {
             let _ = args.next();
         } else if arg == flag {
             return true;
+        } else if arg == "--desktop-private" {
+            let _ = args.next();
         }
     }
     false

@@ -72,8 +72,16 @@ Root: HKCU; Subkey: "Software\Classes\ReShiki.EmbeddedDrawing.1\CLSID"; ValueTyp
 Root: HKCU; Subkey: "Software\Classes\.rsk\OpenWithProgids"; ValueType: string; ValueName: "ReShiki.Drawing"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\.reshiki\OpenWithProgids"; ValueType: string; ValueName: "ReShiki.Drawing"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\.moruno\OpenWithProgids"; ValueType: string; ValueName: "ReShiki.Drawing"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
+Root: HKCU; Subkey: "Software\Classes\.rsk3d\OpenWithProgids"; ValueType: string; ValueName: "ReShiki.Drawing"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\ReShiki.Drawing"; ValueType: string; ValueData: "ReShiki drawing"; Flags: uninsdeletekey; Tasks: fileassoc
+Root: HKCU; Subkey: "Software\Classes\ReShiki.Drawing\DefaultIcon"; ValueType: string; ValueData: """{app}\reshiki.exe"",0"; Tasks: fileassoc
 Root: HKCU; Subkey: "Software\Classes\ReShiki.Drawing\shell\open\command"; ValueType: string; ValueData: """{app}\reshiki.exe"" --open ""%1"""; Tasks: fileassoc
+Root: HKCU; Subkey: "Software\Classes\Applications\reshiki.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "ReShiki"; Flags: uninsdeletekey; Tasks: fileassoc
+Root: HKCU; Subkey: "Software\Classes\Applications\reshiki.exe\shell\open\command"; ValueType: string; ValueData: """{app}\reshiki.exe"" --open ""%1"""; Tasks: fileassoc
+Root: HKCU; Subkey: "Software\Classes\Applications\reshiki.exe\SupportedTypes"; ValueType: string; ValueName: ".rsk"; ValueData: ""; Tasks: fileassoc
+Root: HKCU; Subkey: "Software\Classes\Applications\reshiki.exe\SupportedTypes"; ValueType: string; ValueName: ".reshiki"; ValueData: ""; Tasks: fileassoc
+Root: HKCU; Subkey: "Software\Classes\Applications\reshiki.exe\SupportedTypes"; ValueType: string; ValueName: ".moruno"; ValueData: ""; Tasks: fileassoc
+Root: HKCU; Subkey: "Software\Classes\Applications\reshiki.exe\SupportedTypes"; ValueType: string; ValueName: ".rsk3d"; ValueData: ""; Tasks: fileassoc
 
 [Run]
 Filename: "{app}\reshiki.exe"; Description: "Open ReShiki"; Flags: nowait postinstall skipifsilent
