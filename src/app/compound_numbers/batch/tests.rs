@@ -83,6 +83,49 @@ async fn default_existing_scope_and_explicit_save_after_choosing_a_folder() {
 }
 
 #[tokio::test]
+async fn preview_and_save_reach_the_batch_dialog_after_a_tab_change() {
+    async fn switch_during(app: &mut App, action: Action) {
+        // Go through update so the task gets the originating tab's tag.
+        let origin = app.tab.id;
+        let task = app.update(Message::CompoundBatch(action));
+        assert!(dialog(app).work.is_some());
+        // A native file-open event can bring a different drawing forward
+        // while the batch dialog is waiting for the worker.
+        app.add_tab();
+        let front = app.tab.id;
+        assert_ne!(origin, front);
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(event) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = event
+                && let Message::Tab(id, inner) = &message
+                && matches!(inner.as_ref(), Message::CompoundBatch(_))
+            {
+                assert_eq!(*id, origin);
+                let _ = app.update(message);
+                assert_eq!(app.tab.id, front);
+                assert!(dialog(app).work.is_none());
+                return;
+            }
+        }
+        panic!("Missing batch result");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = input(root.path());
+    let mut app = open();
+    send(&mut app, Action::Drop(path));
+    send(&mut app, Action::IncludeUnlabeled(true));
+    switch_during(&mut app, Action::Preview).await;
+    assert!(dialog(&app).can_save());
+    choose(&mut app, root.path());
+    switch_during(&mut app, Action::Save).await;
+    let output = dialog(&app).saved.as_ref().unwrap().join("sample.rsk");
+    let copy = Document::from_json(&fs::read(output).unwrap()).unwrap();
+    assert_eq!(copy.compound_numbers[0].text, "8");
+    assert_eq!(app.compound_labels.last.as_ref().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn only_saved_copies_extend_the_last_series_across_batches() {
     let root = tempfile::tempdir().unwrap();
     let path = input(root.path());

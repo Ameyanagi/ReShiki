@@ -505,3 +505,27 @@ fn occurrence_only_edits_check_the_displayed_number_before_changing_a_caption() 
     assert_eq!(caption(&doc, &other_amine).text, "(3b), 93%");
     assert!(CompoundSeries::from_source(&doc, 1).is_ok());
 }
+
+#[test]
+fn local_labels_leave_unrelated_prose_alone_but_still_detect_a_matching_caption() {
+    let mut doc = Document::default();
+    let amine = pair(&mut doc, 0., "N");
+    let other = pair(&mut doc, 220., "O");
+    number(&mut doc, &amine, TextFormat::default()).unwrap();
+    doc.annotations[0].text = "isolate (3a), 82%".into();
+    let mut local = reference("4b", false);
+    local.local = true;
+    set_reference(&mut doc, &other, TextFormat::default(), local.clone()).unwrap();
+    assert_eq!(caption(&doc, &other).text, "4b");
+    assert_eq!(caption(&doc, &amine).text, "isolate (3a), 82%");
+    pin_edits(&mut doc);
+    let prior = doc.clone();
+    local.label = "3a".to_owned();
+    assert!(set_reference(&mut doc, &other, TextFormat::default(), local).is_err());
+    assert_eq!(doc, prior);
+    assert!(
+        CompoundSeries::from_source(&doc, 1)
+            .unwrap_err()
+            .contains("separate the label")
+    );
+}
