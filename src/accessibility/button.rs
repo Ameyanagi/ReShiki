@@ -250,6 +250,13 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Button<'_, M
             // Keep logical focus like Iced text inputs, but never activate a
             // held Space after the user switches applications.
             Event::Window(window::Event::Unfocused) => state.space_down = false,
+            // A tab shortcut can be consumed above this button, then leave it
+            // focused on a different document. Cancel only the pending press.
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers))
+                if modifiers.control() || modifiers.alt() || modifiers.logo() =>
+            {
+                state.space_down = false;
+            }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,
