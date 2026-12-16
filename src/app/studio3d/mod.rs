@@ -3590,11 +3590,29 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::ApplyCellStrain => {
-            let parse = |s: &str| s.trim().parse::<f64>().unwrap_or(0.0);
-            let ea = parse(&studio.strain_inputs[0]);
-            let eb = parse(&studio.strain_inputs[1]);
-            let ec = parse(&studio.strain_inputs[2]);
-            let sh = parse(&studio.strain_inputs[3]);
+            let parse_strain = |s: &str| -> Result<f64, &'static str> {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Ok(0.0);
+                }
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or("Enter finite numeric strain values.")
+            };
+            let parsed = (|| -> Result<[f64; 4], &'static str> {
+                Ok([
+                    parse_strain(&studio.strain_inputs[0])?,
+                    parse_strain(&studio.strain_inputs[1])?,
+                    parse_strain(&studio.strain_inputs[2])?,
+                    parse_strain(&studio.strain_inputs[3])?,
+                ])
+            })();
+            let Ok([ea, eb, ec, sh]) = parsed else {
+                studio.status = "Enter finite numeric strain values.".into();
+                return;
+            };
             if studio
                 .try_edit(|s| s.apply_cell_strain(ea, eb, ec, sh))
                 .is_some()

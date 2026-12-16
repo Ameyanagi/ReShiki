@@ -576,4 +576,77 @@ mod tests {
         assert_eq!(extracted, 3);
         assert!(box_h2o.cell.is_none());
     }
+
+    #[test]
+    fn strain_preserves_authored_bonds_and_rejects_nan() {
+        let mut benzene = Structure::preset(Preset::Benzene);
+        benzene.enable_default_cell();
+        let authored_orders: Vec<(usize, usize, u8)> =
+            benzene.bonds.iter().map(|b| (b.a, b.b, b.order)).collect();
+        assert!(authored_orders.iter().any(|b| b.2 > 1));
+
+        // NaN strain must be rejected without mutating the cell.
+        assert!(benzene.apply_cell_strain(f64::NAN, 0.0, 0.0, 0.0).is_err());
+        assert!(benzene.cell.expect("cell intact").volume().is_finite());
+
+        // Zero / valid strain must keep authored bond orders intact.
+        benzene
+            .apply_cell_strain(0.0, 0.0, 0.0, 0.0)
+            .expect("zero strain");
+        let after_orders: Vec<(usize, usize, u8)> =
+            benzene.bonds.iter().map(|b| (b.a, b.b, b.order)).collect();
+        assert_eq!(authored_orders, after_orders);
+    }
+
+    #[test]
+    fn dedupe_remaps_constraints_and_shell_keeps_long_chain_and_large_rutile_sphere() {
+        // 1. Removing a duplicate before constrained atoms remaps constraint indices.
+        let mut s = Structure::preset(Preset::Ethanol);
+        let p0 = s.atoms[0].xyz;
+        s.atoms.insert(1, s.atoms[0].clone());
+        s.atoms[1].xyz = [p0[0] + 0.05, p0[1], p0[2]];
+        assert!(s.toggle_internal_freeze(&[2, 3]));
+        assert_eq!(s.remove_duplicate_atoms(0.25), 1);
+        assert_eq!(s.constraints.len(), 1);
+        assert_eq!(s.constraints[0].atoms, vec![1, 2]);
+
+        // 2. Whole-molecule spherical shell keeps an entire long PE chain (extending > 10 Å past R).
+        let mut chain = build_polymer_chain(&PolymerSpec {
+            monomer_a: MonomerKind::Peg,
+            architecture: PolymerArchitecture::Homo,
+            degree: 10,
+            ..PolymerSpec::default()
+        });
+        let full_count = chain.atoms.len();
+        chain.enable_default_cell();
+        let end_xyz = chain.atoms[0].xyz;
+        let extracted = chain
+            .extract_spherical_shell(end_xyz, 2.0, true)
+            .expect("whole PE chain shell");
+        assert_eq!(extracted, full_count);
+
+        // 3. Large spherical shell on rutile (c = 2.959 Å) reaches beyond 3 unit cells along c.
+        let mut rutile = Structure::preset(Preset::TiO2Rutile);
+        let _ = rutile
+            .extract_spherical_shell([0.0, 0.0, 0.0], 12.0, false)
+            .expect("12 Å rutile shell");
+        let max_z = rutile
+            .atoms
+            .iter()
+            .map(|a| a.xyz[2].abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_z > 10.5,
+            "rutile 12 Å shell must exceed 3*c (~8.9 Å), got max |z| = {max_z:.2}"
+        );
+
+        // 4. Primitive -> Conventional conversion keeps Si-Si bonds even with 0 duplicates removed.
+        let mut si = Structure::preset(Preset::Silicon);
+        si.convert_to_primitive_cell().expect("si primitive");
+        si.convert_to_conventional_cell().expect("si conventional");
+        assert!(
+            !si.bonds.is_empty(),
+            "conventional Si must retain Si-Si bonds"
+        );
+    }
 }

@@ -962,8 +962,52 @@ impl Structure {
             }
         }
         self.bonds = new_bonds;
-        self.crossings = None;
-        self.detect_bonds();
+        if let Some(crossings) = self.crossings.take() {
+            let mut seen_cross = std::collections::HashSet::new();
+            let mut new_crossings = Vec::with_capacity(crossings.len());
+            for edge in crossings {
+                if let (Some(na), Some(nb)) = (
+                    remap.get(edge.a).copied().flatten(),
+                    remap.get(edge.b).copied().flatten(),
+                ) {
+                    if na == nb && edge.image == [0; 3] {
+                        continue;
+                    }
+                    let (a, b, img) = if na <= nb {
+                        (na, nb, edge.image)
+                    } else {
+                        (nb, na, edge.image.map(i8::wrapping_neg))
+                    };
+                    if seen_cross.insert((a, b, img)) {
+                        new_crossings.push(ImageBond {
+                            a,
+                            b,
+                            order: edge.order,
+                            image: img,
+                        });
+                    }
+                }
+            }
+            self.crossings = Some(new_crossings);
+        }
+        // Remap internal freezes and scans; drop any constraint touching a removed atom.
+        let before_constraints = self.constraints.len();
+        self.constraints.retain_mut(|c| {
+            let mut mapped = Vec::with_capacity(c.atoms.len());
+            for &idx in &c.atoms {
+                let Some(new_idx) = remap.get(idx).copied().flatten() else {
+                    return false;
+                };
+                mapped.push(new_idx);
+            }
+            c.atoms = mapped;
+            true
+        });
+        if self.constraints.len() < before_constraints {
+            self.notes.push(
+                "Removed internal freezes or scans that referenced deleted duplicate atoms.".into(),
+            );
+        }
         removed
     }
 
@@ -979,6 +1023,13 @@ impl Structure {
         let Some(old_cell) = self.cell else {
             return Err("Enable a periodic unit cell before applying strain.".into());
         };
+        if !eps_a_pct.is_finite()
+            || !eps_b_pct.is_finite()
+            || !eps_c_pct.is_finite()
+            || !shear_ab_pct.is_finite()
+        {
+            return Err("Strain values must be finite numbers.".into());
+        }
         let fa = 1.0 + (eps_a_pct / 100.0).clamp(-0.5, 1.0);
         let fb = 1.0 + (eps_b_pct / 100.0).clamp(-0.5, 1.0);
         let fc = 1.0 + (eps_c_pct / 100.0).clamp(-0.5, 1.0);
@@ -999,15 +1050,15 @@ impl Structure {
                 deform(old_cell.vectors[2]),
             ],
         };
-        if new_cell.volume() < 1e-4 {
+        let vol = new_cell.volume();
+        if !vol.is_finite() || vol < 1e-4 {
             return Err("Strain produced a degenerate unit cell.".into());
         }
         self.cell = Some(new_cell);
         for (atom, frac) in self.atoms.iter_mut().zip(fracs) {
             atom.xyz = new_cell.cartesian(frac);
         }
-        self.crossings = None;
-        self.detect_bonds();
+        // Homogeneous strain preserves fractional coordinates, bond orders, and periodic crossings.
         Ok(())
     }
 
@@ -1119,7 +1170,16 @@ impl Structure {
                 atom.xyz = new_cell.cartesian(wrapped);
             }
         }
+        if !self.constraints.is_empty() {
+            self.constraints.clear();
+            self.notes.push(
+                "Cleared internal freezes and scans because primitive cell reduction changed sites."
+                    .into(),
+            );
+        }
         let _ = self.remove_duplicate_atoms(0.25);
+        self.crossings = None;
+        self.detect_bonds();
         self.space_group = Some("Primitive".into());
         Ok(label)
     }
@@ -1209,13 +1269,22 @@ impl Structure {
         self.cell = Some(new_cell);
         self.bonds.clear();
         self.crossings = None;
+        if !self.constraints.is_empty() {
+            self.constraints.clear();
+            self.notes.push(
+                "Cleared internal freezes and scans because cell conversion changed sites.".into(),
+            );
+        }
         let _ = self.remove_duplicate_atoms(0.20);
+        // Always rebuild bonds even when deduplication removed zero atoms.
+        self.detect_bonds();
         Ok(())
     }
 
     /// Extracts a spherical cluster of radius `radius_a` around `center_xyz` (expanding
     /// periodic images when a cell is present). When `keep_whole_molecules` is true, any
-    /// molecule with at least one atom inside the sphere is kept intact without severing bonds.
+    /// finite molecule with at least one atom inside the sphere is kept intact without
+    /// severing authored bonds, regardless of molecular length.
     pub(in super::super) fn extract_spherical_shell(
         &mut self,
         center_xyz: [f64; 3],
@@ -1225,138 +1294,288 @@ impl Structure {
         if self.atoms.is_empty() {
             return Err("No atoms available to extract.".into());
         }
+        if !radius_a.is_finite() {
+            return Err("Shell radius must be a finite number.".into());
+        }
         let r = radius_a.clamp(1.5, 25.0);
-        let pad_r = r + if keep_whole_molecules { 4.5 } else { 0.2 };
+        let n_orig = self.atoms.len();
 
-        // Build candidate atom cloud (expanding periodic images if a unit cell is active).
-        let mut cloud_atoms: Vec<Atom3> = Vec::new();
-        if let Some(cell) = self.cell {
-            let [la, lb, lc, _, _, _] = cell.parameters();
-            let na = ((pad_r / la.max(1.0)).ceil() as i32).clamp(1, 3);
-            let nb = ((pad_r / lb.max(1.0)).ceil() as i32).clamp(1, 3);
-            let nc = ((pad_r / lc.max(1.0)).ceil() as i32).clamp(1, 3);
-            let [va, vb, vc] = cell.vectors;
-            for ix in -na..=na {
-                for iy in -nb..=nb {
-                    for iz in -nc..=nc {
-                        let shift = add3(
-                            add3(scale3(va, f64::from(ix)), scale3(vb, f64::from(iy))),
-                            scale3(vc, f64::from(iz)),
-                        );
-                        for atom in &self.atoms {
-                            let p = add3(atom.xyz, shift);
-                            if len3(sub3(p, center_xyz)) <= pad_r {
-                                let mut a = atom.clone();
-                                a.xyz = p;
-                                a.source = None;
-                                cloud_atoms.push(a);
-                            }
-                        }
-                    }
-                }
+        // Build full periodic adjacency from authored bonds (falling back to distance detection
+        // only when the structure has no bonds yet), preserving bond orders and image shifts.
+        let has_any_bonds = !self.bonds.is_empty()
+            || self
+                .crossings
+                .as_ref()
+                .is_some_and(|edges| !edges.is_empty());
+        let fallback_clone = (!has_any_bonds && n_orig >= 2).then(|| {
+            let mut copy = self.clone();
+            copy.detect_bonds();
+            copy
+        });
+        let bond_source: &Structure = fallback_clone.as_ref().unwrap_or(self);
+
+        let mut adj: Vec<Vec<(usize, [i32; 3], u8)>> = vec![Vec::new(); n_orig];
+        let nearest = self.cell.map(Self::nearest_image_search);
+        for (bond, explicit_image) in bond_source.bonded_images() {
+            let Some(a_atom) = bond_source.atoms.get(bond.a) else {
+                continue;
+            };
+            let Some(b_atom) = bond_source.atoms.get(bond.b) else {
+                continue;
+            };
+            let img_i8 = if let Some(img) = explicit_image {
+                img
+            } else if let Some(search) = nearest.as_ref() {
+                search(a_atom.xyz, b_atom.xyz)
+            } else {
+                [0; 3]
+            };
+            let shift = [
+                i32::from(img_i8[0]),
+                i32::from(img_i8[1]),
+                i32::from(img_i8[2]),
+            ];
+            let neg_shift = [-shift[0], -shift[1], -shift[2]];
+            if let Some(list) = adj.get_mut(bond.a) {
+                list.push((bond.b, shift, bond.order));
             }
-        } else {
-            for atom in &self.atoms {
-                if len3(sub3(atom.xyz, center_xyz)) <= pad_r {
-                    cloud_atoms.push(atom.clone());
-                }
+            if let Some(list) = adj.get_mut(bond.b) {
+                list.push((bond.a, neg_shift, bond.order));
             }
         }
 
-        if cloud_atoms.is_empty() {
-            return Err(format!(
-                "No atoms found within {r:.1} Å of the selected center."
-            ));
-        }
-
-        // Temporarily build a non-periodic cluster to compute molecular connectivity cleanly.
-        let mut temp = Structure::empty();
-        temp.atoms = cloud_atoms;
-        temp.detect_bonds();
-
-        let keep: Vec<bool> = if keep_whole_molecules {
-            let n = temp.atoms.len();
-            let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-            for b in &temp.bonds {
-                if let Some(list) = adj.get_mut(b.a) {
-                    list.push(b.b);
-                }
-                if let Some(list) = adj.get_mut(b.b) {
-                    list.push(b.a);
-                }
+        let atom_world = |idx: usize, shift: [i32; 3]| -> [f64; 3] {
+            let base = self.atoms.get(idx).map_or([0.0; 3], |a| a.xyz);
+            if let Some(cell) = self.cell {
+                let [va, vb, vc] = cell.vectors;
+                add3(
+                    base,
+                    add3(
+                        add3(
+                            scale3(va, f64::from(shift[0])),
+                            scale3(vb, f64::from(shift[1])),
+                        ),
+                        scale3(vc, f64::from(shift[2])),
+                    ),
+                )
+            } else {
+                base
             }
-            let mut visited = vec![false; n];
-            let mut keep_flags = vec![false; n];
-            for start in 0..n {
-                if visited.get(start).copied().unwrap_or(true) {
-                    continue;
-                }
-                let mut comp = Vec::new();
-                let mut q = std::collections::VecDeque::new();
-                if let Some(v) = visited.get_mut(start) {
-                    *v = true;
-                }
-                q.push_back(start);
-                while let Some(u) = q.pop_front() {
-                    comp.push(u);
-                    if let Some(nbs) = adj.get(u) {
-                        for &nb in nbs {
-                            if let Some(v) = visited.get_mut(nb)
-                                && !*v
-                            {
-                                *v = true;
-                                q.push_back(nb);
-                            }
-                        }
-                    }
-                }
-                let touches_sphere = comp.iter().any(|&i| {
-                    temp.atoms
-                        .get(i)
-                        .is_some_and(|a| len3(sub3(a.xyz, center_xyz)) <= r)
-                });
-                if touches_sphere {
-                    for &i in &comp {
-                        if let Some(slot) = keep_flags.get_mut(i) {
-                            *slot = true;
-                        }
-                    }
-                }
-            }
-            keep_flags
-        } else {
-            temp.atoms
-                .iter()
-                .map(|a| len3(sub3(a.xyz, center_xyz)) <= r)
-                .collect()
         };
 
-        let extracted: Vec<Atom3> = temp
-            .atoms
-            .into_iter()
-            .zip(keep)
-            .filter_map(|(mut a, k)| {
-                if k {
-                    a.xyz = sub3(a.xyz, center_xyz);
-                    Some(a)
-                } else {
-                    None
+        // Find all seed (atom_idx, cell_shift) instances strictly inside the sphere of radius `r`,
+        // computing exact periodic loop bounds from perpendicular cell heights.
+        let mut seeds: Vec<(usize, [i32; 3])> = Vec::new();
+        if let Some(cell) = self.cell {
+            let [va, vb, vc] = cell.vectors;
+            let vol = cell.volume();
+            if !vol.is_finite() || vol < 1e-6 {
+                return Err("Cannot extract shell from a degenerate unit cell.".into());
+            }
+            let h_a = vol / len3(cross3(vb, vc)).max(1e-9);
+            let h_b = vol / len3(cross3(vc, va)).max(1e-9);
+            let h_c = vol / len3(cross3(va, vb)).max(1e-9);
+            let center_f = cell.fractional(center_xyz).unwrap_or([0.0; 3]);
+            let mut min_f = [f64::INFINITY; 3];
+            let mut max_f = [f64::NEG_INFINITY; 3];
+            for atom in &self.atoms {
+                let f = cell.fractional(atom.xyz).unwrap_or([0.0; 3]);
+                for ((lo_v, hi_v), fv) in min_f.iter_mut().zip(&mut max_f).zip(f) {
+                    *lo_v = lo_v.min(fv);
+                    *hi_v = hi_v.max(fv);
                 }
-            })
-            .collect();
-        if extracted.is_empty() {
+            }
+            let hs = [h_a, h_b, h_c];
+            let mut lo = [0_i32; 3];
+            let mut hi = [0_i32; 3];
+            for (((((lo_i, hi_i), &h), &cf), &mn), &mx) in lo
+                .iter_mut()
+                .zip(&mut hi)
+                .zip(&hs)
+                .zip(&center_f)
+                .zip(&min_f)
+                .zip(&max_f)
+            {
+                let margin = (r / h) + 1e-3;
+                *lo_i = (cf - margin - mx).floor() as i32;
+                *hi_i = (cf + margin - mn).ceil() as i32;
+            }
+            let total_cells = i64::from(hi[0] - lo[0] + 1)
+                .saturating_mul(i64::from(hi[1] - lo[1] + 1))
+                .saturating_mul(i64::from(hi[2] - lo[2] + 1));
+            if total_cells > 60_000 {
+                return Err(format!(
+                    "Requested {r:.1} Å shell spans too many periodic cells ({total_cells}). Use a smaller radius."
+                ));
+            }
+            for ix in lo[0]..=hi[0] {
+                for iy in lo[1]..=hi[1] {
+                    for iz in lo[2]..=hi[2] {
+                        let shift = [ix, iy, iz];
+                        for idx in 0..n_orig {
+                            let p = atom_world(idx, shift);
+                            if len3(sub3(p, center_xyz)) <= r {
+                                seeds.push((idx, shift));
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for idx in 0..n_orig {
+                let p = atom_world(idx, [0, 0, 0]);
+                if len3(sub3(p, center_xyz)) <= r {
+                    seeds.push((idx, [0, 0, 0]));
+                }
+            }
+        }
+
+        if seeds.is_empty() {
             return Err(format!(
                 "No atoms found within {r:.1} Å of the selected center."
             ));
         }
+
+        let mut kept_instances: Vec<(usize, [i32; 3])> = Vec::new();
+        let mut kept_index: std::collections::HashMap<(usize, [i32; 3]), usize> =
+            std::collections::HashMap::new();
+
+        if keep_whole_molecules {
+            let seed_set: std::collections::HashSet<(usize, [i32; 3])> =
+                seeds.iter().copied().collect();
+            let mut globally_handled: std::collections::HashSet<(usize, [i32; 3])> =
+                std::collections::HashSet::new();
+            for &seed in &seeds {
+                if globally_handled.contains(&seed) {
+                    continue;
+                }
+                // BFS on the original periodic bond graph from this seed. If the component loops
+                // back to the same atom index in a different unit cell, it is an infinite covalent
+                // crystal/polymer network — keep only its in-sphere atoms instead of expanding forever.
+                let mut comp: Vec<(usize, [i32; 3])> = Vec::new();
+                let mut comp_visited: std::collections::HashSet<(usize, [i32; 3])> =
+                    std::collections::HashSet::new();
+                let mut seen_atom_shift: std::collections::HashMap<usize, [i32; 3]> =
+                    std::collections::HashMap::new();
+                let mut q = std::collections::VecDeque::new();
+                comp_visited.insert(seed);
+                seen_atom_shift.insert(seed.0, seed.1);
+                q.push_back(seed);
+                let mut is_infinite_periodic = false;
+                while let Some((u, su)) = q.pop_front() {
+                    comp.push((u, su));
+                    if comp.len() > MAX_STUDIO_ATOMS {
+                        is_infinite_periodic = true;
+                        break;
+                    }
+                    if let Some(nbs) = adj.get(u) {
+                        for &(v, eshift, _) in nbs {
+                            let sv = [su[0] + eshift[0], su[1] + eshift[1], su[2] + eshift[2]];
+                            if let Some(&prev_s) = seen_atom_shift.get(&v)
+                                && prev_s != sv
+                            {
+                                is_infinite_periodic = true;
+                                break;
+                            }
+                            if comp_visited.insert((v, sv)) {
+                                seen_atom_shift.insert(v, sv);
+                                q.push_back((v, sv));
+                            }
+                        }
+                    }
+                    if is_infinite_periodic {
+                        break;
+                    }
+                }
+                if is_infinite_periodic {
+                    // Keep every seed in this infinite network without cutting finite molecules.
+                    if kept_index.insert(seed, kept_instances.len()).is_none() {
+                        kept_instances.push(seed);
+                    }
+                    globally_handled.insert(seed);
+                } else {
+                    for inst in comp {
+                        globally_handled.insert(inst);
+                        if kept_index.insert(inst, kept_instances.len()).is_none() {
+                            kept_instances.push(inst);
+                        }
+                    }
+                }
+            }
+            // Also guarantee every in-sphere seed is present.
+            for inst in seed_set {
+                if kept_index.insert(inst, kept_instances.len()).is_none() {
+                    kept_instances.push(inst);
+                }
+            }
+        } else {
+            for inst in seeds {
+                if kept_index.insert(inst, kept_instances.len()).is_none() {
+                    kept_instances.push(inst);
+                }
+            }
+        }
+
+        if kept_instances.len() > MAX_STUDIO_ATOMS {
+            return Err(format!(
+                "Extracted shell ({} atoms) exceeds the {MAX_STUDIO_ATOMS}-atom limit.",
+                kept_instances.len()
+            ));
+        }
+
+        let mut extracted: Vec<Atom3> = Vec::with_capacity(kept_instances.len());
+        for &(orig_idx, shift) in &kept_instances {
+            let Some(orig) = self.atoms.get(orig_idx) else {
+                continue;
+            };
+            let mut a = orig.clone();
+            a.xyz = sub3(atom_world(orig_idx, shift), center_xyz);
+            a.source = None;
+            extracted.push(a);
+        }
+
+        // Preserve authored bond orders between all kept atom instances.
+        let mut seen_bonds: std::collections::HashSet<(usize, usize)> =
+            std::collections::HashSet::new();
+        let mut new_bonds: Vec<Bond3> = Vec::new();
+        for (&(u, su), &new_u) in &kept_index {
+            if let Some(nbs) = adj.get(u) {
+                for &(v, eshift, order) in nbs {
+                    let sv = [su[0] + eshift[0], su[1] + eshift[1], su[2] + eshift[2]];
+                    if let Some(&new_v) = kept_index.get(&(v, sv))
+                        && new_u != new_v
+                    {
+                        let key = if new_u < new_v {
+                            (new_u, new_v)
+                        } else {
+                            (new_v, new_u)
+                        };
+                        if seen_bonds.insert(key) {
+                            new_bonds.push(Bond3 {
+                                a: key.0,
+                                b: key.1,
+                                order,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         let count = extracted.len();
         self.atoms = extracted;
         self.cell = None;
         self.space_group = None;
-        self.bonds.clear();
+        self.bonds = new_bonds;
         self.crossings = None;
+        if !self.constraints.is_empty() {
+            self.constraints.clear();
+            self.notes.push(
+                "Cleared internal freezes and scans because spherical shell extraction changed sites."
+                    .into(),
+            );
+        }
         self.name = format!("{} (R={r:.1} Å shell)", self.name);
-        self.detect_bonds();
         Ok(count)
     }
 }
