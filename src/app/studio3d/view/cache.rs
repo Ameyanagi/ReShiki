@@ -15,6 +15,7 @@ type AtomCacheKey = (u64, usize, Option<(FragmentKind, Option<usize>)>);
 
 #[derive(Default)]
 pub(in super::super) struct ViewCache {
+    neb_geometry: Cached<(u64, u64), Result<(), String>>,
     analysis: Cached<u64, Arc<Analysis>>,
     engine_input: Cached<u64, super::super::compute::EngineInput>,
     group: Cached<(u64, [usize; 2]), Result<Arc<CopiedGroup>, String>>,
@@ -95,6 +96,18 @@ pub(super) struct AtomAnalysis {
 }
 
 impl Studio {
+    pub(in super::super) fn neb_geometry_check(
+        &self,
+        r: &Structure,
+        p: &Structure,
+    ) -> Result<(), String> {
+        cached(
+            &self.view_cache.neb_geometry,
+            (self.geometry_state_id, self.neb_revision),
+            || super::super::ensemble::validate_neb_endpoints(&self.structure, r, p),
+        )
+    }
+
     pub(in super::super) fn selected_group(&self) -> Result<Arc<CopiedGroup>, String> {
         let Ok(pair) = <[usize; 2]>::try_from(self.selection.as_slice()) else {
             return Err("Select the scaffold atom, then the first atom of the group".into());

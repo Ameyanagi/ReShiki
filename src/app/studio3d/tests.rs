@@ -3,6 +3,7 @@ mod connectivity;
 mod constraints;
 mod copied_groups;
 mod fragments;
+mod neb;
 mod periodic_frames;
 mod transfer;
 
@@ -806,6 +807,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         &mlip,
         None,
         &[],
+        Vec::new(),
     );
 }
 

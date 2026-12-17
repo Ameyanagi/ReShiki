@@ -14,7 +14,7 @@ use super::structure::{
     Atom3, ElementGeometry, ElementPlacement, FragmentKind, FragmentPlan, Lattice,
     RenderSceneOptions, Structure, add3, cross3, dot3, len3, scale3, sub3,
 };
-pub(super) use draw::group_thumbnail;
+pub(super) use draw::{group_thumbnail, neb_preview};
 use iced::mouse;
 use iced::time::Instant;
 use iced::widget::canvas::{self, Action as CanvasAction, Geometry};

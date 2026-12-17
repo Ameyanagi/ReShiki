@@ -695,6 +695,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::CopyWorkerCmd
                 | Action::ToggleProtocolPreview
                 | Action::ToggleForceVectors
+                | Action::ResultInput(..)
                 | Action::ScrubTrajectory(..)
                 | Action::ApplyTrajectoryFrame
                 | Action::RevertTrajectory
@@ -735,10 +736,14 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetConformerWindow(..)
                 | Action::CompareConformerToBest
                 | Action::ExportConformersXyz
+                | Action::ToggleNebSources
+                | Action::CaptureNebTab(..)
+                | Action::CreateNebProductTab
+                | Action::OpenNebPair
                 | Action::SetNebReactant
                 | Action::SetNebProduct
                 | Action::ImportNebProduct
-                | Action::Import2dTsResult
+                | Action::Import2dTsResult(..)
                 | Action::SwapNebEndpoints
                 | Action::ClearNebEndpoints
                 | Action::SetNebImages(..)

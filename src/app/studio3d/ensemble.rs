@@ -5,7 +5,7 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
 use super::compute::{ComputeResult, ComputeTask, TrajectoryFrame, VibrationalMode};
-use super::structure::{Structure, add3, cross3, dot3, element_info, len3, scale3, sub3};
+use super::structure::{Lattice, Structure, add3, cross3, dot3, element_info, len3, scale3, sub3};
 use reshiki_optimize::{
     Accuracy, KCAL_PER_HARTREE, Options as OptOptions, Potential, Status, optimize,
 };
@@ -605,15 +605,79 @@ impl Default for NebConfig {
 pub struct NebPathSummary {
     pub backend_label: String,
     pub ts_image: usize,
-    pub forward_barrier_kcal: f64,
-    pub reverse_barrier_kcal: f64,
     pub reaction_energy_kcal: f64,
+    /// Empty for geometry-only paths. Those have no barrier or reaction energy to display.
     pub energies_kcal: Vec<f64>,
     pub arc_lengths_a: Vec<f64>,
     pub is_idpp_only: bool,
 }
 
+impl NebPathSummary {
+    /// Both barrier estimates must come from one image above both endpoints.
+    /// Clamping each direction separately can contradict the reaction energy.
+    pub(super) fn barriers_kcal(&self) -> Option<(f64, f64)> {
+        let candidate = self.energies_kcal.get(self.ts_image)?;
+        let forward = candidate - self.energies_kcal.first()?;
+        let reverse = candidate - self.energies_kcal.last()?;
+        (forward > 0.0 && reverse > 0.0).then_some((forward, reverse))
+    }
+
+    pub(super) fn has_ts_guess(&self) -> bool {
+        // A saved 2D TS can have a designated geometry but no energy profile.
+        !self.is_idpp_only && (self.energies_kcal.is_empty() || self.barriers_kcal().is_some())
+    }
+
+    pub(super) fn barrier_label(&self) -> String {
+        match self.barriers_kcal() {
+            Some((forward, _)) => format!("Estimated barrier {forward:.1} kcal/mol"),
+            None if self.energies_kcal.is_empty() => "Geometry only".into(),
+            None => "No barrier estimate".into(),
+        }
+    }
+
+    /// CI-NEB selects the highest *interior* image. An imported IRC may
+    /// instead point at a saved geometry, independent of its energy.
+    pub(super) fn target_label(&self) -> String {
+        let number = self.ts_image + 1;
+        if self.is_idpp_only {
+            return format!("IDPP midpoint · Image {number}");
+        }
+        if let [_, interior @ .., _] = self.energies_kcal.as_slice()
+            && self.ts_image > 0
+            && let Some(energy) = interior.get(self.ts_image - 1)
+            && interior.iter().all(|e| e <= energy)
+        {
+            return format!("Highest interior image {number}");
+        }
+        format!("Saved path · Image {number}")
+    }
+
+    pub(super) fn energy_label(&self, index: usize, precision: usize) -> String {
+        self.energies_kcal
+            .get(index)
+            .map_or_else(|| "—".into(), |e| format!("{e:+.precision$} kcal/mol"))
+    }
+}
+
 pub(super) type EndpointCoords = (Vec<[f64; 3]>, Vec<[f64; 3]>);
+
+/// Preflight the saved pair and the structure that will display the path.
+pub(super) fn validate_neb_endpoints(
+    working: &Structure,
+    reactant: &Structure,
+    product: &Structure,
+) -> Result<(), String> {
+    validate_endpoints_match_working(working, reactant)?;
+    validate_and_align_endpoints(reactant, product)?;
+    Ok(())
+}
+
+fn same_fixed_cell(a: Lattice, b: Lattice) -> bool {
+    a.vectors
+        .iter()
+        .zip(b.vectors)
+        .all(|(&u, v)| len3(sub3(u, v)) <= 1e-3)
+}
 
 pub(super) fn validate_and_align_endpoints(
     reactant: &Structure,
@@ -638,29 +702,74 @@ pub(super) fn validate_and_align_endpoints(
                 pa.element
             ));
         }
+        if ra.isotope != pa.isotope {
+            return Err(format!(
+                "Isotope mismatch at atom #{} ({}). Check the Product isotope and atom order.",
+                i + 1,
+                ra.element
+            ));
+        }
+    }
+    let r_charge = reactant.total_charge();
+    let p_charge = product.total_charge();
+    if r_charge != p_charge {
+        return Err(format!(
+            "Reactant ({r_charge:+}) and Product ({p_charge:+}) must have the same total charge. Correct the charges and capture the changed endpoint again."
+        ));
     }
     if reactant.cell.is_some() != product.cell.is_some() {
         return Err(
             "Reactant and Product must both be periodic or both be non-periodic for NEB.".into(),
         );
     }
-    if let (Some(rc), Some(pc)) = (reactant.cell, product.cell) {
-        for (rv, pv) in rc.vectors.iter().zip(&pc.vectors) {
-            if len3(sub3(*rv, *pv)) > 1e-3 {
-                return Err(
-                    "Reactant and Product must share the same unit cell for fixed-cell NEB.".into(),
-                );
-            }
-        }
+    if let (Some(rc), Some(pc)) = (reactant.cell, product.cell)
+        && !same_fixed_cell(rc, pc)
+    {
+        return Err(
+            "Reactant and Product must share the same unit cell for fixed-cell NEB.".into(),
+        );
     }
     let r_coords: Vec<[f64; 3]> = reactant.atoms.iter().map(|a| a.xyz).collect();
-    let p_raw: Vec<[f64; 3]> = product.atoms.iter().map(|a| a.xyz).collect();
-    let p_aligned = if reactant.cell.is_none() && product.cell.is_none() {
-        reshiki::materials3d::kabsch_align(&p_raw, &r_coords).map_or(p_raw, |fit| fit.aligned)
+    let mut p_coords: Vec<[f64; 3]> = product.atoms.iter().map(|a| a.xyz).collect();
+
+    // Frozen atoms define a Cartesian reference. Fitting the whole molecule would
+    // move them even when the supplied sites coincide exactly.
+    let mut fixed = false;
+    for (i, (atom, p)) in reactant.atoms.iter().zip(&mut p_coords).enumerate() {
+        if !atom.frozen {
+            continue;
+        }
+        fixed = true;
+        if len3(sub3(atom.xyz, *p)) > 1e-6 {
+            return Err(format!(
+                "Frozen atom #{} moves in Product. Match its coordinates or unfreeze it and capture Reactant again.",
+                i + 1
+            ));
+        }
+        *p = atom.xyz;
+    }
+
+    // Exclude rigid copies even when pins prevent rotating the actual product.
+    // In a fixed cell a displacement into another image can be a diffusion path.
+    let same = if reactant.cell.is_none() {
+        let fit = reshiki::materials3d::kabsch_align(&p_coords, &r_coords)
+            .ok_or("Could not align the NEB endpoint coordinates.")?;
+        if !fixed {
+            p_coords = fit.aligned;
+        }
+        fit.max_deviation_ang <= 1e-6
     } else {
-        p_raw
+        r_coords
+            .iter()
+            .zip(&p_coords)
+            .all(|(&r, &p)| len3(sub3(r, p)) <= 1e-6)
     };
-    Ok((r_coords, p_aligned))
+    if same {
+        return Err(
+            "Reactant and Product have the same geometry. Choose a different endpoint.".into(),
+        );
+    }
+    Ok((r_coords, p_coords))
 }
 
 /// Ensures saved NEB endpoints match the current working structure's atom ordering and periodicity.
@@ -670,7 +779,7 @@ pub(super) fn validate_endpoints_match_working(
 ) -> Result<(), String> {
     if working.atoms.len() != reactant.atoms.len() {
         return Err(format!(
-            "Working structure ({} atoms) no longer matches NEB Reactant ({} atoms). Re-capture R/P.",
+            "This tab has {} atoms and the reactant has {}. Open the pair in a new tab.",
             working.atoms.len(),
             reactant.atoms.len()
         ));
@@ -678,29 +787,59 @@ pub(super) fn validate_endpoints_match_working(
     for (i, (wa, ra)) in working.atoms.iter().zip(&reactant.atoms).enumerate() {
         if wa.element != ra.element {
             return Err(format!(
-                "Working atom #{} ({}) no longer matches NEB Reactant ({}). Re-capture R/P.",
+                "Atom #{} is {} here and {} in the reactant. Open the pair in a new tab.",
                 i + 1,
                 wa.element,
                 ra.element
             ));
         }
+        if wa.isotope != ra.isotope {
+            return Err(format!(
+                "Isotope mismatch at atom #{} ({}). Check the Reactant isotope and atom order.",
+                i + 1,
+                wa.element
+            ));
+        }
+    }
+    let charge = working.total_charge();
+    let r_charge = reactant.total_charge();
+    if charge != r_charge {
+        return Err(format!(
+            "Working structure ({charge:+}) and Reactant ({r_charge:+}) have different total charges. Restore the working charge or capture matching endpoints."
+        ));
     }
     if working.cell.is_some() != reactant.cell.is_some() {
         return Err(
-            "Working structure periodicity changed since NEB endpoints were captured. Re-capture R/P."
+            "The working structure and reactant differ in periodicity. Open the pair in a new tab."
                 .into(),
+        );
+    }
+    if let (Some(wc), Some(rc)) = (working.cell, reactant.cell)
+        && !same_fixed_cell(wc, rc)
+    {
+        return Err(
+            "The working cell differs from the reactant cell. Open the pair in a new tab.".into(),
         );
     }
     Ok(())
 }
 
-/// Image-Dependent Pair Potential (IDPP) geodesic interpolation (Smidstrup et al., JCP 2014).
-/// Avoids steric clashes when rotating groups or breaking/forming bonds between endpoints.
+/// Approximate Image-Dependent Pair Potential interpolation (Smidstrup et al., JCP 2014).
+/// Relax each interior image toward its interpolated pair distances to reduce close contacts.
 pub(super) fn interpolate_idpp_path(
     reactant: &Structure,
     product: &Structure,
     num_images: usize,
+    cancel: Option<&AtomicBool>,
 ) -> Result<Vec<Vec<[f64; 3]>>, String> {
+    let check_cancel = || {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            Err("NEB calculation canceled")
+        } else {
+            Ok(())
+        }
+    };
+    check_cancel()?;
     let n_img = num_images.clamp(5, 19);
     let (r_coords, p_coords) = validate_and_align_endpoints(reactant, product)?;
     let n = r_coords.len();
@@ -712,48 +851,40 @@ pub(super) fn interpolate_idpp_path(
             r_coords
                 .iter()
                 .zip(&p_coords)
-                .map(|(&r, &p)| add3(scale3(r, 1.0 - t), scale3(p, t)))
+                .zip(&reactant.atoms)
+                .map(|((&r, &p), atom)| {
+                    if atom.frozen {
+                        r
+                    } else {
+                        add3(scale3(r, 1.0 - t), scale3(p, t))
+                    }
+                })
                 .collect()
         })
         .collect();
 
-    // Precompute endpoint pairwise distances.
-    let dist_mat = |pts: &[[f64; 3]]| -> Vec<f64> {
-        let mut d = vec![0.0_f64; n * n];
-        for i in 0..n {
-            let Some(&pi) = pts.get(i) else { continue };
-            for j in (i + 1)..n {
-                let Some(&pj) = pts.get(j) else { continue };
-                let dist = len3(sub3(pj, pi));
-                if let Some(slot) = d.get_mut(i * n + j) {
-                    *slot = dist;
-                }
-                if let Some(slot) = d.get_mut(j * n + i) {
-                    *slot = dist;
-                }
-            }
-        }
-        d
-    };
-    let d_r = dist_mat(&r_coords);
-    let d_p = dist_mat(&p_coords);
-
-    // Relax each interior image against its target interpolated pair-distance matrix.
-    for k in 1..(n_img - 1) {
+    // Use periodic images for pair interactions only. The unwrapped Cartesian
+    // endpoints above specify the direction and length of a diffusion hop.
+    let nearest = reshiki::materials3d::minimum_image_search(reactant.cell.map(|c| c.vectors));
+    // Reuse a single upper triangle of target distances across interior images.
+    let mut targets = vec![Vec::<f64>::new(); n];
+    for (k, img) in images.iter_mut().enumerate().take(n_img - 1).skip(1) {
         let t = (k as f64) / ((n_img - 1) as f64);
-        let Some(img) = images.get_mut(k) else {
-            continue;
-        };
+        let pairs = r_coords.iter().zip(&p_coords);
+        for (i, ((&r, &p), row)) in pairs.clone().zip(&mut targets).enumerate() {
+            check_cancel()?;
+            row.clear();
+            row.extend(pairs.clone().skip(i + 1).map(|(&rj, &pj)| {
+                (1. - t) * len3(nearest(sub3(rj, r))) + t * len3(nearest(sub3(pj, p)))
+            }));
+        }
         for _iter in 0..40 {
             let mut forces = vec![[0.0_f64; 3]; n];
             let mut max_f = 0.0_f64;
-            for i in 0..n {
-                let Some(&pi) = img.get(i) else { continue };
-                for j in (i + 1)..n {
-                    let Some(&pj) = img.get(j) else { continue };
-                    let target_d = (1.0 - t) * d_r.get(i * n + j).copied().unwrap_or(1.5)
-                        + t * d_p.get(i * n + j).copied().unwrap_or(1.5);
-                    let diff = sub3(pj, pi);
+            for (i, (&pi, row)) in img.iter().zip(&targets).enumerate() {
+                check_cancel()?;
+                for ((j, &pj), &target_d) in img.iter().enumerate().skip(i + 1).zip(row) {
+                    let diff = nearest(sub3(pj, pi));
                     let cur_d = len3(diff).max(0.15);
                     let w = 1.0 / cur_d.powi(4);
                     // Derivative of 0.5 * w * (cur_d - target_d)^2 (keeping weight locally constant).
@@ -767,8 +898,10 @@ pub(super) fn interpolate_idpp_path(
                     }
                 }
             }
-            for f in &forces {
-                max_f = max_f.max(len3(*f));
+            for (atom, f) in reactant.atoms.iter().zip(&forces) {
+                if !atom.frozen {
+                    max_f = max_f.max(len3(*f));
+                }
             }
             if max_f < 1e-3 {
                 break;
@@ -783,6 +916,23 @@ pub(super) fn interpolate_idpp_path(
         }
     }
 
+    // At an exact crossing the repulsion has no direction. Report the bad
+    // image before evaluating its energy, including periodic coincidences.
+    for (k, image) in images.iter().enumerate() {
+        for (i, &a) in image.iter().enumerate() {
+            check_cancel()?;
+            for (j, &b) in image.iter().enumerate().skip(i + 1) {
+                if len3(nearest(sub3(b, a))) <= 1e-6 {
+                    return Err(format!(
+                        "NEB image {}: atoms #{} and #{} overlap. Check atom order or adjust the endpoint coordinates.",
+                        k + 1,
+                        i + 1,
+                        j + 1
+                    ));
+                }
+            }
+        }
+    }
     Ok(images)
 }
 
@@ -857,21 +1007,20 @@ fn improved_tangent(
     }
 }
 
-/// Instant IDPP path preview (evaluates energies if a potential is provided, or returns smooth path).
+/// IDPP interpolates coordinates without evaluating energies.
 pub(super) fn build_idpp_preview(
     reactant: &Structure,
     product: &Structure,
     num_images: usize,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(ComputeResult, NebPathSummary), String> {
-    let images = interpolate_idpp_path(reactant, product, num_images)?;
+    let images = interpolate_idpp_path(reactant, product, num_images, cancel)?;
     let arcs = path_arc_lengths(&images);
     let n_img = images.len();
     let mid = n_img / 2;
-    let energies_kcal = vec![0.0; n_img];
     let frames: Vec<TrajectoryFrame> = images
         .into_iter()
         .map(|coords| TrajectoryFrame {
-            delta_e_ev: Some(0.0),
             coords,
             cell: reactant.cell,
             ..TrajectoryFrame::default()
@@ -897,10 +1046,8 @@ pub(super) fn build_idpp_preview(
     let summary = NebPathSummary {
         backend_label: "IDPP Interpolation".into(),
         ts_image: mid,
-        forward_barrier_kcal: 0.0,
-        reverse_barrier_kcal: 0.0,
         reaction_energy_kcal: 0.0,
-        energies_kcal,
+        energies_kcal: Vec::new(),
         arc_lengths_a: arcs,
         is_idpp_only: true,
     };
@@ -917,7 +1064,7 @@ pub(super) fn run_neb_with_potential(
     backend_label: String,
     cancel: Option<&AtomicBool>,
 ) -> Result<(ComputeResult, NebPathSummary), String> {
-    let mut images = interpolate_idpp_path(reactant, product, config.num_images)?;
+    let mut images = interpolate_idpp_path(reactant, product, config.num_images, cancel)?;
     let n_img = images.len();
     let n_atoms = reactant.atoms.len();
 
@@ -996,7 +1143,7 @@ pub(super) fn run_neb_with_potential(
             let tau = improved_tangent(prev, cur, next, e_prev, e_cur, e_next);
             let f_dot_tau = flat_dot(f_true, &tau);
 
-            let neb_f: Vec<[f64; 3]> = if climb_active && k == ts_idx {
+            let mut neb_f: Vec<[f64; 3]> = if climb_active && k == ts_idx {
                 // Climbing image: invert true force component along tangent, no spring force.
                 f_true
                     .iter()
@@ -1014,9 +1161,13 @@ pub(super) fn run_neb_with_potential(
                     .collect()
             };
 
-            for (i, &f) in neb_f.iter().enumerate() {
-                if !reactant.atoms.get(i).is_some_and(|a| a.frozen) {
-                    max_perp_force = max_perp_force.max(len3(f));
+            // Fixed sites have zero tangent, but their physical forces still enter
+            // QuickMin's velocity projection unless removed from the optimizer force.
+            for (f, atom) in neb_f.iter_mut().zip(&reactant.atoms) {
+                if atom.frozen {
+                    *f = [0.0; 3];
+                } else {
+                    max_perp_force = max_perp_force.max(len3(*f));
                 }
             }
             if let Some(slot) = neb_forces.get_mut(k) {
@@ -1088,12 +1239,7 @@ pub(super) fn run_neb_with_potential(
             ts_image = k;
         }
     }
-    if !ts_kcal.is_finite() {
-        ts_kcal = energies_kcal.first().copied().unwrap_or(0.0);
-    }
     let rxn_kcal = (e_last_ha - e0_ha) * KCAL_PER_HARTREE;
-    let fwd_barrier = ts_kcal.max(0.0);
-    let rev_barrier = (ts_kcal - rxn_kcal).max(0.0);
     let arcs = path_arc_lengths(&images);
 
     let frames: Vec<TrajectoryFrame> = images
@@ -1136,8 +1282,6 @@ pub(super) fn run_neb_with_potential(
     let summary = NebPathSummary {
         backend_label,
         ts_image,
-        forward_barrier_kcal: fwd_barrier,
-        reverse_barrier_kcal: rev_barrier,
         reaction_energy_kcal: rxn_kcal,
         energies_kcal,
         arc_lengths_a: arcs,
@@ -1175,6 +1319,48 @@ pub(super) fn import_from_2d_ts_result(
     if calc.task != reshiki::qcdata::Task::TransitionState {
         return Err("Selected 2D result is not a transition-state search.".into());
     }
+    let saddle = doc
+        .science
+        .frame(&calc.frame)
+        .ok_or("2D TS saddle geometry is missing.")?;
+    // The result validates its trajectory against the saddle. Separately
+    // stored endpoint frames must describe that same ordered system too.
+    let saved_endpoints = if let Some(ids) = calc.endpoints {
+        let reactant = doc
+            .science
+            .frame(&ids.reactant)
+            .ok_or("2D TS reactant geometry is missing.")?;
+        let product = doc
+            .science
+            .frame(&ids.product)
+            .ok_or("2D TS product geometry is missing.")?;
+        for (role, frame) in [("reactant", reactant), ("product", product)] {
+            if frame.numbers != saddle.numbers {
+                return Err(format!(
+                    "The saved 2D TS {role} and saddle have different atoms or atom order."
+                ));
+            }
+            // An omitted isotope list means natural abundance at every site.
+            if let Some(i) = (0..saddle.numbers.len()).find(|&i| {
+                frame.isotopes.get(i).copied().unwrap_or(0)
+                    != saddle.isotopes.get(i).copied().unwrap_or(0)
+            }) {
+                return Err(format!(
+                    "The saved 2D TS {role} and saddle have different isotopes at atom #{}.",
+                    i + 1
+                ));
+            }
+            if frame.charge != saddle.charge || frame.multiplicity != saddle.multiplicity {
+                return Err(format!(
+                    "2D TS {role} has charge {:+}, multiplicity {}. The saddle has charge {:+}, multiplicity {}.",
+                    frame.charge, frame.multiplicity, saddle.charge, saddle.multiplicity
+                ));
+            }
+        }
+        Some((&reactant.positions_angstrom, &product.positions_angstrom))
+    } else {
+        None
+    };
     let ts_run = calc
         .run
         .as_ref()
@@ -1202,67 +1388,56 @@ pub(super) fn import_from_2d_ts_result(
         numbers = traj.numbers.clone();
         ts_hint = hint;
         path_kind = kind;
-        let steps = traj.steps();
-        for i in 0..steps {
-            if let Some(frame) = traj.frame(i) {
-                path_coords.push(frame.positions_angstrom);
-                let e = traj
-                    .energies_hartree
-                    .get(i)
-                    .copied()
-                    .or(calc.energy_hartree)
-                    .unwrap_or(0.0);
-                energies_ha.push(e);
-            }
+        for i in 0..traj.steps() {
+            let frame = traj
+                .frame(i)
+                .ok_or("Missing geometry in the saved 2D path.")?;
+            path_coords.push(frame.positions_angstrom);
         }
-    } else if let Some(endpoints) = calc.endpoints.as_ref() {
-        let r_frame = doc
-            .science
-            .frame(&endpoints.reactant)
-            .ok_or("2D TS reactant geometry is missing.")?;
-        let ts_frame = doc
-            .science
-            .frame(&calc.frame)
-            .ok_or("2D TS saddle geometry is missing.")?;
-        let p_frame = doc
-            .science
-            .frame(&endpoints.product)
-            .ok_or("2D TS product geometry is missing.")?;
-        numbers = ts_frame.numbers.clone();
+        // A saddle energy is not a substitute for the energy of every image.
+        if traj.energies_hartree.len() == path_coords.len() {
+            energies_ha.clone_from(&traj.energies_hartree);
+        }
+    } else if let Some((r_coords, p_coords)) = saved_endpoints {
+        numbers = saddle.numbers.clone();
         path_coords = vec![
-            r_frame.positions_angstrom.clone(),
-            ts_frame.positions_angstrom.clone(),
-            p_frame.positions_angstrom.clone(),
+            r_coords.clone(),
+            saddle.positions_angstrom.clone(),
+            p_coords.clone(),
         ];
-        let (e_r, e_p) = ts_run
-            .and_then(|t| t.endpoint_energies_hartree)
-            .map_or((0.0, 0.0), |[er, ep]| (er, ep));
-        let e_ts = calc.energy_hartree.unwrap_or(e_r);
-        energies_ha = vec![e_r, e_ts, e_p];
+        if let (Some([er, ep]), Some(ts)) = (
+            ts_run.and_then(|t| t.endpoint_energies_hartree),
+            calc.energy_hartree,
+        ) {
+            energies_ha = vec![er, ts, ep];
+        }
         ts_hint = Some(1);
     }
 
-    if path_coords.len() < 2 || numbers.len() < 2 {
-        return Err("2D TS search has no usable 3D path geometries.".into());
+    let (r_coords, p_coords) = match path_coords.as_slice() {
+        [first, .., last] if numbers.len() >= 2 => saved_endpoints.unwrap_or((first, last)),
+        _ => return Err("2D TS search has no usable 3D path geometries.".into()),
+    };
+    if numbers != saddle.numbers {
+        return Err("The 2D trajectory and saddle have different atom orders.".into());
     }
-
-    let r_coords = calc
-        .endpoints
-        .as_ref()
-        .and_then(|e| doc.science.frame(&e.reactant))
-        .filter(|f| f.numbers == numbers)
-        .map(|f| f.positions_angstrom.clone())
-        .unwrap_or_else(|| path_coords.first().cloned().unwrap_or_default());
-    let p_coords = calc
-        .endpoints
-        .as_ref()
-        .and_then(|e| doc.science.frame(&e.product))
-        .filter(|f| f.numbers == numbers)
-        .map(|f| f.positions_angstrom.clone())
-        .unwrap_or_else(|| path_coords.last().cloned().unwrap_or_default());
-
-    let reactant = structure_from_numbers_and_coords("2D TS Reactant", &numbers, &r_coords);
-    let product = structure_from_numbers_and_coords("2D TS Product", &numbers, &p_coords);
+    let mut reactant = structure_from_numbers_and_coords("2D TS Reactant", &numbers, r_coords);
+    let mut product = structure_from_numbers_and_coords("2D TS Product", &numbers, p_coords);
+    // Studio creates detached atoms from coordinates. Total charge alone does
+    // not tell us how to assign formal charges or represent a different spin.
+    let charge = reactant.total_charge();
+    let spin = reactant.recommended_multiplicity();
+    if charge != saddle.charge || spin != saddle.multiplicity {
+        return Err(format!(
+            "2D charge {:+}, multiplicity {}. Studio would use charge {charge:+}, multiplicity {spin}. Keep this path in 2D.",
+            saddle.charge, saddle.multiplicity
+        ));
+    }
+    for structure in [&mut reactant, &mut product] {
+        for (atom, &mass) in structure.atoms.iter_mut().zip(&saddle.isotopes) {
+            atom.isotope = (mass != 0).then_some(mass);
+        }
+    }
 
     let n_img = path_coords.len();
     let e0_ha = energies_ha.first().copied().unwrap_or(0.0);
@@ -1279,20 +1454,17 @@ pub(super) fn import_from_2d_ts_result(
             .max_by(|a, b| a.1.total_cmp(b.1))
             .map_or(n_img / 2, |(idx, _)| idx)
     });
-    let ts_kcal = energies_kcal.get(ts_image).copied().unwrap_or(0.0);
     let rxn_kcal = (e_last_ha - e0_ha) * KCAL_PER_HARTREE;
-    let fwd_barrier = ts_kcal.max(0.0);
-    let rev_barrier = (ts_kcal - rxn_kcal).max(0.0);
     let arcs = path_arc_lengths(&path_coords);
 
     let frames: Vec<TrajectoryFrame> = path_coords
         .into_iter()
         .enumerate()
         .map(|(k, coords)| {
-            let e_ha = energies_ha.get(k).copied().unwrap_or(e0_ha);
+            let e_ha = energies_ha.get(k);
             TrajectoryFrame {
-                energy_ev: Some(e_ha * EV_PER_HARTREE),
-                delta_e_ev: Some((e_ha - e0_ha) * EV_PER_HARTREE),
+                energy_ev: e_ha.map(|e| e * EV_PER_HARTREE),
+                delta_e_ev: e_ha.map(|e| (e - e0_ha) * EV_PER_HARTREE),
                 coords,
                 ..TrajectoryFrame::default()
             }
@@ -1356,8 +1528,6 @@ pub(super) fn import_from_2d_ts_result(
     let summary = NebPathSummary {
         backend_label: method_label,
         ts_image,
-        forward_barrier_kcal: fwd_barrier,
-        reverse_barrier_kcal: rev_barrier,
         reaction_energy_kcal: rxn_kcal,
         energies_kcal,
         arc_lengths_a: arcs,
@@ -1428,6 +1598,266 @@ mod tests {
     }
 
     #[test]
+    fn neb_requires_distinct_geometries_and_matching_atom_order() {
+        let mut r = Structure::empty();
+        r.add_atom("C", [0.; 3], None);
+        r.add_atom("O", [1.2, 0., 0.], None);
+        let mut p = r.clone();
+        p.atoms[0].xyz = [3., 1., 0.];
+        p.atoms[1].xyz = [3., 2.2, 0.];
+        assert!(validate_neb_endpoints(&r, &r, &p).is_err());
+        p.atoms[1].xyz[1] += 0.2;
+        validate_neb_endpoints(&r, &r, &p).unwrap();
+        let (preview, summary) = build_idpp_preview(&r, &p, 5, None).unwrap();
+        assert!(summary.energies_kcal.is_empty());
+        assert!(
+            preview
+                .frames
+                .iter()
+                .all(|f| f.energy_ev.is_none() && f.delta_e_ev.is_none())
+        );
+        p.atoms.swap(0, 1);
+        assert!(validate_neb_endpoints(&r, &r, &p).is_err());
+    }
+
+    #[test]
+    fn neb_stretch_preserves_the_frozen_site_and_can_be_canceled() {
+        let mut r = Structure::empty();
+        r.add_atom("C", [0.; 3], None);
+        r.add_atom("O", [1.2, 0., 0.], None);
+        r.atoms[0].frozen = true;
+        let mut p = r.clone();
+        p.atoms[1].xyz[0] = 1.6;
+        let band = interpolate_idpp_path(&r, &p, 5, None).unwrap();
+        for image in &band {
+            assert_eq!(image[0], r.atoms[0].xyz);
+        }
+        assert_eq!(band[4][1], p.atoms[1].xyz);
+        let stop = AtomicBool::new(true);
+        let err = build_idpp_preview(&r, &p, 5, Some(&stop)).unwrap_err();
+        assert!(err.contains("canceled"));
+        p.atoms[0].xyz[0] = 0.2;
+        assert!(
+            validate_neb_endpoints(&r, &r, &p)
+                .unwrap_err()
+                .contains("Frozen atom #1")
+        );
+    }
+
+    #[test]
+    fn frozen_forces_do_not_change_the_climbing_image_or_prevent_convergence() {
+        // The mobile site climbs a parabola with a maximum at 1.6 Å. An independent
+        // force on the fixed origin changes neither the path energy nor the free force.
+        struct Stretch {
+            load: f64,
+        }
+        impl Potential for Stretch {
+            fn evaluate(
+                &mut self,
+                positions: &[f64],
+                gradient: &mut [f64],
+                _: Accuracy,
+            ) -> Result<f64, reshiki_optimize::EvalError> {
+                let x = positions[0] * ANG_PER_BOHR;
+                let dx = positions[3] * ANG_PER_BOHR - 1.6;
+                gradient.fill(0.);
+                gradient[0] = -self.load * ANG_PER_BOHR / EV_PER_HARTREE;
+                gradient[3] = -6. * dx * ANG_PER_BOHR / EV_PER_HARTREE;
+                Ok((-self.load * x - 3. * dx * dx) / EV_PER_HARTREE)
+            }
+        }
+        let mut r = Structure::empty();
+        r.add_atom("C", [0.; 3], None);
+        r.add_atom("O", [1., 0., 0.], None);
+        r.atoms[0].frozen = true;
+        let mut p = r.clone();
+        p.atoms[1].xyz[0] = 2.;
+        let config = NebConfig {
+            num_images: 5,
+            max_steps: 24,
+            ..Default::default()
+        };
+        let run = |load| {
+            run_neb_with_potential(
+                &r,
+                &p,
+                &mut Stretch { load },
+                &config,
+                "Stretch".into(),
+                None,
+            )
+            .unwrap()
+            .0
+        };
+        let free = run(0.);
+        let loaded = run(20.);
+        assert!(free.converged && loaded.converged);
+        assert_eq!(loaded.active_frame, 2);
+        assert!(loaded.frames[2].coords[1][0] > 1.55);
+        for (a, b) in free.frames.iter().zip(&loaded.frames) {
+            assert_eq!(a.coords, b.coords);
+            assert_eq!(a.energy_ev, b.energy_ev);
+            assert_eq!(a.forces[1], b.forces[1]);
+            assert_eq!(b.coords[0], [0.; 3]);
+            assert!((b.forces[0][0] - 20.).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn intentional_exchange_of_identical_sites_keeps_the_specified_atom_order() {
+        let mut r = Structure::empty();
+        r.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+        for xyz in [[6.6, 5., 5.], [4.2, 6.39, 5.], [4.2, 3.61, 5.]] {
+            r.add_atom("Pt", xyz, None);
+        }
+        let mut p = r.clone();
+        p.atoms.rotate_left(1);
+        let band = interpolate_idpp_path(&r, &p, 9, None).unwrap();
+        assert_eq!(band[0][0], r.atoms[0].xyz);
+        assert_eq!(band[8][0], r.atoms[1].xyz);
+    }
+
+    #[test]
+    fn idpp_identifies_a_site_exchange_with_coincident_nuclei() {
+        let mut r = Structure::empty();
+        for xyz in [[-1., 0., 0.], [1., 0., 0.], [0., 3., 0.], [0., 0., 3.]] {
+            r.add_atom("C", xyz, None);
+        }
+        let mut p = r.clone();
+        p.atoms.swap(0, 1);
+        let err = interpolate_idpp_path(&r, &p, 5, None).unwrap_err();
+        assert!(err.contains("image 3: atoms #1 and #2 overlap"), "{err}");
+    }
+
+    #[test]
+    fn idpp_checks_periodic_coincidences_without_wrapping_the_hop() {
+        let mut r = Structure::empty();
+        r.cell = Lattice::from_parameters(4., 4., 4., 90., 90., 90.);
+        r.add_atom("C", [0.; 3], None);
+        r.add_atom("O", [1., 0., 0.], None);
+        let mut p = r.clone();
+        p.atoms[1].xyz[0] = 5.;
+        let err = interpolate_idpp_path(&r, &p, 5, None).unwrap_err();
+        assert!(err.contains("image 4: atoms #1 and #2 overlap"), "{err}");
+
+        r.atoms[1].xyz[1] = 1.;
+        p.atoms[1].xyz[1] = 1.;
+        let band = interpolate_idpp_path(&r, &p, 5, None).unwrap();
+        assert_eq!(band[4][1], p.atoms[1].xyz);
+        // The endpoints differ by one full cell. Do not replace the hop by zero.
+        assert!(band.windows(2).all(|pair| pair[1][1][0] > pair[0][1][0]));
+    }
+
+    #[test]
+    fn periodic_idpp_relaxes_the_same_contacts_across_cell_faces() {
+        for vectors in [
+            [[10., 0., 0.], [0., 10., 0.], [0., 0., 10.]],
+            [[10., 0., 0.], [4., 8., 0.], [3., -2., 20.]],
+        ] {
+            let path = |shift| {
+                let mut r = Structure::empty();
+                r.cell = Some(Lattice { vectors });
+                r.add_atom("C", [0.; 3], None);
+                r.atoms[0].frozen = true;
+                r.add_atom("O", add3([-1.2, 0.05, 0.], shift), None);
+                let mut p = r.clone();
+                p.atoms[1].xyz = add3([1.2, 0.05, 0.], shift);
+                interpolate_idpp_path(&r, &p, 5, None).unwrap()
+            };
+            let reference = path([0.; 3]);
+            assert!(reference[2][1][1] > 1.);
+            for shift in [vectors[0], scale3(vectors[0], -1.), vectors[2]] {
+                for (expected, image) in reference.iter().zip(path(shift)) {
+                    assert_eq!(image[0], [0.; 3]);
+                    assert!(len3(sub3(image[1], add3(expected[1], shift))) < 1e-8);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neb_preserves_periodic_hops_and_requires_one_fixed_cell() {
+        let r = Structure::preset(Preset::NaCl);
+        let mut p = r.clone();
+        let shift = r.cell.unwrap().vectors[0];
+        p.atoms[0].xyz = add3(p.atoms[0].xyz, shift);
+        validate_neb_endpoints(&r, &r, &p).unwrap();
+        let mut other = p.clone();
+        other.cell.as_mut().unwrap().vectors[0][0] += 0.1;
+        assert!(validate_neb_endpoints(&other, &r, &p).is_err());
+        assert!(validate_neb_endpoints(&r, &r, &other).is_err());
+    }
+
+    #[test]
+    fn neb_requires_a_peak_above_both_endpoints_for_barriers_and_automatic_ts_guesses() {
+        // The free atom moves along x from 1 to 2 Å. Evaluate one band before relaxation.
+        struct Stretch(f64);
+        impl Potential for Stretch {
+            fn evaluate(
+                &mut self,
+                positions: &[f64],
+                gradient: &mut [f64],
+                _: Accuracy,
+            ) -> Result<f64, reshiki_optimize::EvalError> {
+                let t = positions[3] * ANG_PER_BOHR - 1.;
+                gradient.fill(0.);
+                gradient[3] = (2. + self.0 * (1. - 2. * t)) * ANG_PER_BOHR / KCAL_PER_HARTREE;
+                Ok((2. * t + self.0 * t * (1. - t)) / KCAL_PER_HARTREE)
+            }
+        }
+        let mut a = Structure::empty();
+        a.add_atom("C", [0.; 3], None);
+        a.add_atom("O", [1., 0., 0.], None);
+        a.atoms[0].frozen = true;
+        let mut b = a.clone();
+        b.atoms[1].xyz[0] = 2.;
+        let config = NebConfig {
+            num_images: 5,
+            max_steps: 1,
+            ..Default::default()
+        };
+        for (r, p, curve, target, reaction) in [
+            (&a, &b, 0., 3, 2.),
+            (&b, &a, 0., 1, -2.),
+            (&a, &b, 16., 2, 2.),
+        ] {
+            let (result, summary) =
+                run_neb_with_potential(r, p, &mut Stretch(curve), &config, "Stretch".into(), None)
+                    .unwrap();
+            assert_eq!(summary.ts_image, target);
+            assert_eq!(result.active_frame, target);
+            assert_eq!(summary.energies_kcal.len(), 5);
+            assert!((summary.reaction_energy_kcal - reaction).abs() < 1e-8);
+            let peak = curve > 0.;
+            if peak {
+                let (forward, reverse) = summary.barriers_kcal().unwrap();
+                assert!((forward - 5.).abs() < 1e-8 && (reverse - 3.).abs() < 1e-8);
+            } else {
+                assert_eq!(summary.barriers_kcal(), None);
+                assert_eq!(summary.barrier_label(), "No barrier estimate");
+            }
+            let mut path = super::super::Studio::new(None, r.clone(), None, None, [1; 3]);
+            path.neb_reactant = Some(r.clone());
+            path.neb_product = Some(p.clone());
+            path.neb_images_input = "5".into();
+            path.neb_summary = Some(summary);
+            path.compute_result = Some(result);
+            path.neb_input_mode = true;
+            path.input.format = InputFormat::Gaussian;
+            let gaussian = path.generated_input_files().unwrap();
+            assert!(
+                gaussian[0]
+                    .text
+                    .contains(if peak { "QST3" } else { "QST2" })
+            );
+            path.input.format = InputFormat::Orca;
+            let orca = path.generated_input_files().unwrap();
+            assert_eq!(orca[0].text.contains("NEB_TS_XYZFile"), peak);
+            assert_eq!(orca.len(), if peak { 3 } else { 2 });
+        }
+    }
+
+    #[test]
     fn idpp_and_ci_neb_compute_smooth_reaction_path_and_barrier() {
         let reactant = Structure::preset(Preset::Ethanol);
         // Rotate the hydroxyl H around the C-O bond by 120° to form a distinct product conformer.
@@ -1445,7 +1875,7 @@ mod tests {
             }
         }
 
-        let idpp = interpolate_idpp_path(&reactant, &product, 7).expect("idpp path");
+        let idpp = interpolate_idpp_path(&reactant, &product, 7, None).expect("idpp path");
         assert_eq!(idpp.len(), 7);
 
         let cancel_flag = AtomicBool::new(false);
@@ -1470,7 +1900,12 @@ mod tests {
         assert_eq!(summary.energies_kcal.len(), 7);
         assert!(!summary.is_idpp_only);
         assert!(summary.arc_lengths_a.last().copied().unwrap_or(0.0) > 0.1);
-        assert!(summary.forward_barrier_kcal.is_finite());
+        assert!(
+            summary
+                .energies_kcal
+                .iter()
+                .all(|energy| energy.is_finite())
+        );
 
         // Verify QC TS/NEB input generation across Gaussian QST2/QST3, ORCA NEB-TS, VASP, and QE.
         let mut inp = InputConfig {
@@ -1583,8 +2018,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn import_from_2d_ts_result_populates_neb_endpoints_path_and_imaginary_mode() {
+    fn stored_ts(
+        charge: i32,
+        multiplicity: u32,
+    ) -> (reshiki::document::Document, reshiki::qcdata::CalcResult) {
         use reshiki::qcdata::{
             CalcResult, Endpoints, Frame, IrcEndpoint, IrcPath, Provenance, RunSummary, Settings,
             Source, Status as QcStatus, Task as QcTask, Trajectory, TransitionStateMapping,
@@ -1600,10 +2037,10 @@ mod tests {
         let mk_frame = |positions_angstrom: Vec<[f64; 3]>| Frame {
             numbers: numbers.clone(),
             positions_angstrom,
-            isotopes: Vec::new(),
+            isotopes: vec![13, 0, 0],
             masses_amu: Vec::new(),
-            charge: 0,
-            multiplicity: 1,
+            charge,
+            multiplicity,
             drawing_atoms: Vec::new(),
         };
         let r_frame = mk_frame(r_pos.clone());
@@ -1624,10 +2061,10 @@ mod tests {
         }
         let traj = Trajectory {
             numbers: numbers.clone(),
-            isotopes: Vec::new(),
+            isotopes: vec![13, 0, 0],
             masses_amu: Vec::new(),
-            charge: 0,
-            multiplicity: 1,
+            charge,
+            multiplicity,
             positions_angstrom: positions,
             energies_hartree: vec![-10.0, -9.97, -10.01],
             labels: vec!["R".into(), "TS".into(), "P".into()],
@@ -1709,7 +2146,7 @@ mod tests {
                 ir_intensities_km_mol: vec![12.5],
                 modes: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0],
                 reduced_masses_amu: vec![1.0],
-                masses_amu: vec![12.0, 16.0, 1.0],
+                masses_amu: vec![13.0, 16.0, 1.0],
             }),
             thermo: None,
             trajectory: Some(traj),
@@ -1724,13 +2161,185 @@ mod tests {
             }),
         };
 
+        (doc, calc)
+    }
+
+    #[test]
+    fn imported_paths_must_keep_the_same_charge_and_multiplicity() {
+        for (charge, spin) in [(1, 1), (0, 4)] {
+            let (doc, calc) = stored_ts(charge, spin);
+            let reason = import_from_2d_ts_result(&doc, &calc).unwrap_err();
+            assert!(
+                reason.contains("Studio would use charge +0, multiplicity 2"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn saved_2d_ts_endpoints_must_match_the_saddle_even_with_an_irc() {
+        use std::sync::Arc;
+        type Edit = fn(&mut reshiki::qcdata::Frame);
+        let cases: [(&str, Edit); 4] = [
+            ("atom order", |f| f.numbers.swap(1, 2)),
+            ("isotopes at atom #1", |f| f.isotopes.clear()),
+            ("charge +2, multiplicity 2", |f| f.charge = 2),
+            ("charge +0, multiplicity 4", |f| f.multiplicity = 4),
+        ];
+        for (index, role) in [(0, "reactant"), (2, "product")] {
+            for (detail, edit) in cases {
+                let (mut doc, mut calc) = stored_ts(0, 2);
+                let frame = Arc::make_mut(&mut doc.science.frames[index]);
+                edit(frame);
+                frame.validate().unwrap();
+                let ids = calc.endpoints.as_mut().unwrap();
+                if index == 0 {
+                    ids.reactant = frame.hash();
+                } else {
+                    ids.product = frame.hash();
+                }
+                // Full IRC, NEB trajectory only, then the three stored frames.
+                let check = |candidate: &reshiki::qcdata::CalcResult| {
+                    let error = import_from_2d_ts_result(&doc, candidate).unwrap_err();
+                    assert!(error.contains(role) && error.contains(detail), "{error}");
+                };
+                check(&calc);
+                calc.run = None;
+                check(&calc);
+                calc.trajectory = None;
+                check(&calc);
+            }
+        }
+    }
+
+    #[test]
+    fn saved_2d_ts_endpoints_treat_omitted_isotopes_as_natural() {
+        use std::sync::Arc;
+        let (mut doc, mut calc) = stored_ts(0, 2);
+        calc.run = None;
+        calc.trajectory = None;
+        let frames = &mut doc.science.frames;
+        Arc::make_mut(&mut frames[0]).isotopes.clear();
+        Arc::make_mut(&mut frames[1]).isotopes.fill(0);
+        Arc::make_mut(&mut frames[2]).isotopes.clear();
+        calc.frame = frames[1].hash();
+        let ids = calc.endpoints.as_mut().unwrap();
+        ids.reactant = frames[0].hash();
+        ids.product = frames[2].hash();
+        let (r, p, result, _) = import_from_2d_ts_result(&doc, &calc).unwrap();
+        assert_eq!(result.frames.len(), 3);
+        assert!(r.atoms.iter().chain(&p.atoms).all(|a| a.isotope.is_none()));
+    }
+
+    #[test]
+    fn incomplete_2d_energies_keep_the_path_without_inventing_a_barrier() {
+        let (doc, mut calc) = stored_ts(0, 2);
+        let check = |calc: &reshiki::qcdata::CalcResult| {
+            let (r, p, result, summary) = import_from_2d_ts_result(&doc, calc).unwrap();
+            assert!(!summary.is_idpp_only && summary.energies_kcal.is_empty());
+            assert!(summary.has_ts_guess() && summary.barriers_kcal().is_none());
+            assert_eq!(result.frames.len(), 3);
+            assert_eq!(result.active_frame, 1);
+            assert_eq!(result.frames[0].coords[2], r.atoms[2].xyz);
+            assert_eq!(result.frames[2].coords[2], p.atoms[2].xyz);
+            assert!(
+                result
+                    .frames
+                    .iter()
+                    .all(|f| f.energy_ev.is_none() && f.delta_e_ev.is_none())
+            );
+        };
+        calc.run = None;
+        calc.trajectory.as_mut().unwrap().energies_hartree.clear();
+        check(&calc);
+        calc.trajectory = None;
+        check(&calc);
+    }
+
+    #[test]
+    fn a_2d_path_opens_only_the_chosen_result_and_preserves_the_parent() {
+        use super::super::{Action, NebSource};
+        use crate::app::App;
+        use reshiki::science::Stored;
+
+        let (mut app, _) = App::new();
+        let (mut doc, mut calc) = stored_ts(0, 2);
+        let chosen = Stored::new(1, false, std::sync::Arc::new(calc.clone()));
+        let row = chosen.row;
+        doc.science.results.push(chosen);
+        calc.provenance.program = "Different result".into();
+        doc.science
+            .results
+            .push(Stored::new(1, false, std::sync::Arc::new(calc)));
+        let drawing = app.tab.id;
+        app.tab.doc = doc;
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+        let _ = app.studio3d_action(Action::SetNebReactant);
+        let parent = app.tab.id;
+        let s = app.tab.studio3d.as_deref().unwrap();
+        let original = s.structure.clone();
+        let history = s.undo_stack.len();
+        assert_eq!(
+            app.neb_sources()
+                .iter()
+                .filter(|s| matches!(s, NebSource::Drawing(..)))
+                .count(),
+            2
+        );
+
+        let _ = app.studio3d_action(Action::Import2dTsResult(drawing, row));
+        assert_ne!(app.tab.id, parent);
+        let path = app.tab.studio3d.as_deref().unwrap();
+        assert!(
+            path.compute_result
+                .as_ref()
+                .unwrap()
+                .executed_backend
+                .starts_with("gfn2-xtb")
+        );
+        assert!(path.has_neb_endpoints() && !path.can_undo());
+        assert_eq!(path.structure.atoms[0].isotope, Some(13));
+        let old = app
+            .strip()
+            .find(|t| t.id == parent)
+            .unwrap()
+            .studio3d
+            .as_deref()
+            .unwrap();
+        assert_eq!(old.structure, original);
+        assert_eq!(old.undo_stack.len(), history);
+        assert_eq!(old.neb_reactant.as_ref(), Some(&original));
+        assert!(old.neb_product.is_none());
+
+        // A stale row must not fall back to the other result.
+        let active = app.tab.id;
+        app.in_tab(drawing, |app| {
+            app.tab.doc.science.results.remove(0);
+        })
+        .unwrap();
+        let _ = app.studio3d_action(Action::Import2dTsResult(drawing, row));
+        assert_eq!(app.tab.id, active);
+        assert!(
+            app.tab
+                .studio3d
+                .as_deref()
+                .unwrap()
+                .status
+                .contains("no longer available")
+        );
+    }
+
+    #[test]
+    fn import_from_2d_ts_result_populates_neb_endpoints_path_and_imaginary_mode() {
+        let (doc, calc) = stored_ts(0, 2);
         let (r_struct, p_struct, comp, summary) =
             import_from_2d_ts_result(&doc, &calc).expect("import 2D TS");
         assert_eq!(r_struct.atoms.len(), 3);
         assert_eq!(p_struct.atoms.len(), 3);
         assert_eq!(comp.frames.len(), 3);
         assert_eq!(summary.ts_image, 1);
-        assert!(summary.forward_barrier_kcal > 15.0);
+        assert!(summary.barriers_kcal().unwrap().0 > 15.0);
         assert!(summary.reaction_energy_kcal < 0.0);
         assert_eq!(comp.modes.len(), 1);
         assert!((comp.modes[0].freq_cm1 - (-420.0)).abs() < 1e-6);

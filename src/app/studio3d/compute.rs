@@ -935,6 +935,14 @@ pub(super) fn stationary_for_thermochemistry(fmax_ev_a: Option<f64>) -> bool {
 }
 
 impl ComputeResult {
+    pub(super) fn frame_label(&self, index: usize) -> String {
+        if self.task == ComputeTask::Neb {
+            format!("image {}", index + 1)
+        } else {
+            format!("frame {index}")
+        }
+    }
+
     pub(super) fn is_local_preview(&self) -> bool {
         self.executed_backend.contains("Local Preview")
     }

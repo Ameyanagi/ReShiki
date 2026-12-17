@@ -854,8 +854,8 @@ impl App {
                     Some((
                         "3D Structures",
                         &[
-                            "rsk3d", "json", "cif", "xyz", "extxyz", "vasp", "poscar", "contcar",
-                            "pdb", "ent",
+                            "rsk3d", "json", "xyz", "extxyz", "vasp", "poscar", "contcar", "pdb",
+                            "ent",
                         ],
                     )),
                     false,
@@ -898,11 +898,9 @@ impl App {
             };
             studio.pending_imports = studio.pending_imports.saturating_sub(1);
             let imported = match result {
-                Ok(Some(StudioImport::Native(_path, text))) => {
-                    serde_json::from_str::<StudioDocument>(&text)
-                        .map(|doc| doc.structure)
-                        .map_err(|e| format!("Invalid .rsk3d document: {e}"))
-                }
+                Ok(Some(StudioImport::Native(_path, text))) => StudioDocument::from_json(&text)
+                    .map(|doc| doc.structure)
+                    .map_err(|e| format!("Invalid .rsk3d document: {e}")),
                 Ok(Some(StudioImport::Coordinates(coords))) => Ok(coords.structure),
                 Ok(Some(StudioImport::Cif(_))) => Err(
                     "Load a Cartesian structure (.xyz, .pdb, .vasp, .rsk3d) as NEB product.".into(),
@@ -912,10 +910,7 @@ impl App {
             };
             match imported {
                 Ok(structure) => {
-                    let n = structure.atoms.len();
-                    studio.neb_product = Some(structure);
-                    studio.invalidate_neb_path();
-                    studio.status = format!("Loaded NEB product ({n} atoms)");
+                    studio.capture_neb_endpoint(super::NebEndpoint::Product, structure)
                 }
                 Err(err) => {
                     studio.status = format!("NEB product load failed: {err}");
@@ -1199,4 +1194,25 @@ fn sanitize_stem(name: &str) -> String {
     } else {
         trimmed.chars().take(48).collect()
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn loading_an_unsupported_studio_format_keeps_the_neb_product() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let original = Structure::preset(super::structure::Preset::Ethanol);
+    studio.neb_product = Some(original.clone());
+    let mut doc = StudioDocument::from_studio(studio);
+    doc.format = "unsupported".into();
+    let file = StudioImport::Native("product.rsk3d".into(), doc.to_json_pretty().unwrap());
+    app.handle_neb_product_import(app.tab.id, Ok(Some(file)));
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert_eq!(studio.neb_product.as_ref(), Some(&original));
+    assert!(
+        studio
+            .status
+            .contains("Unsupported 3D Studio document format")
+    );
 }

@@ -1481,6 +1481,272 @@ async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_key
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
+async fn studio_neb_endpoint_controls_stay_with_their_tab() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    const CLEAR: &str = "studio3d-neb-clear";
+    const IMAGES: &str = "studio3d-neb-images";
+
+    let size = Size::new(1280., 1080.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |ui: &mut Ui, app: &mut App, images: &str| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Ethanol),
+            Action::SelectPage(InspectorPage::Compute),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        let operation::Outcome::Some(neb) = ui.activate(app, "studio3d-option-SetComputeTask(Neb)")
+        else {
+            panic!("missing NEB task");
+        };
+        let _ = app.update(neb);
+        for action in [
+            Action::SetNebReactant,
+            Action::SelectAtomFromList(2),
+            Action::NudgeSelected([0., 0.4, 0.]),
+            Action::SetNebProduct,
+            Action::SetNebImages(images.into()),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    };
+    let source = open(&mut ui, &mut app, "5");
+    let target = open(&mut ui, &mut app, "9");
+    app.select_tab(app.tab_index(source).unwrap());
+    let pair = |app: &App| app.tab.studio3d.as_ref().unwrap().has_neb_endpoints();
+    let images = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == IMAGES)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    let operation::Outcome::Some(stale) = ui.activate(&app, CLEAR) else {
+        panic!("missing Clear endpoints");
+    };
+    for id in [CLEAR, IMAGES] {
+        ui.focus(&app, id);
+        let event = if id == CLEAR {
+            key(Named::Enter, Modifiers::empty(), false)
+        } else {
+            assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+            character("7", Code::Digit7, Modifiers::empty())
+        };
+        // Both events see the old widgets. The tab switch dispatches first.
+        let mut tree = UserInterface::build(
+            app.view(),
+            size,
+            std::mem::take(&mut ui.cache),
+            &mut ui.renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = tree.update(
+            &[key(Named::Tab, Modifiers::CTRL, false), event],
+            mouse::Cursor::Unavailable,
+            &mut ui.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        ui.cache = tree.into_cache();
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Tabs(_), Message::Studio3d(_)]
+        ));
+        for msg in messages {
+            let task = app.update(msg);
+            ui.run_task(&mut app, task).await;
+        }
+        assert_eq!(app.tab.id, target);
+        assert!(
+            pair(&app),
+            "the old Clear key erased the other tab’s endpoints"
+        );
+        assert_eq!(images(&mut ui, &app), "9");
+        assert!(
+            !ui.snapshot(&app)
+                .nodes
+                .iter()
+                .any(|n| n.id == id && n.focused)
+        );
+        app.select_tab(app.tab_index(source).unwrap());
+        assert!(pair(&app));
+        assert_eq!(images(&mut ui, &app), "5");
+    }
+
+    // An activation from a previous visit is stale even back on the original tab.
+    let _ = app.update(stale);
+    assert!(pair(&app));
+    ui.focus(&app, IMAGES);
+    assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+    for msg in ui
+        .event(&app, character("7", Code::Digit7, Modifiers::empty()))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    assert_eq!(images(&mut ui, &app), "7");
+    ui.focus(&app, CLEAR);
+    let _ = app.update(ui.activate_focused(&app));
+    assert!(!pair(&app));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in retained NEB controls, IDPP and local band calculation"]
+async fn studio_neb_result_buttons_navigate_apply_and_revert_the_visible_image() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+
+    let size = Size::new(1024., 640.);
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let native = |ui: &mut Ui, app: &App, id: &str| {
+        let operation::Outcome::Some(message) = ui.activate(app, id) else {
+            panic!("missing native action for {id}")
+        };
+        message
+    };
+    let document = |app: &App| {
+        app.tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .to_recovery_json()
+            .unwrap()
+    };
+    let _ = app.update(native(&mut ui, &app, "studio3d-option-SetComputeTask(Neb)"));
+    let _ = app.update(native(&mut ui, &app, "studio3d-neb-reactant"));
+    for action in [
+        Action::SelectAtomFromList(2),
+        Action::NudgeSelected([0., 0.4, 0.]),
+        Action::SetNebImages("5".into()),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let _ = app.update(native(&mut ui, &app, "studio3d-neb-product"));
+    let original = document(&app);
+    let task = app.update(native(&mut ui, &app, "studio3d-neb-preview"));
+    ui.run_task(&mut app, task).await;
+    let result = |ui: &mut Ui, app: &App, key: &str| {
+        let prefix = format!("studio3d-result-{key}-");
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing result control {key}"))
+    };
+    let previous = result(&mut ui, &app, "previous");
+    let next = result(&mut ui, &app, "next");
+    let apply = result(&mut ui, &app, "apply");
+    let jump = result(&mut ui, &app, "jump");
+    let assert_revealed = |control: &reshiki::accessibility::Node| {
+        assert!(
+            control.visible_bounds.is_some_and(|rect| {
+                rect.height >= control.bounds.height - 0.01
+                    && rect.width >= control.bounds.width - 0.01
+            }),
+            "{} should be visible when the path is ready",
+            control.name
+        );
+    };
+    for control in [&previous, &next, &apply, &jump] {
+        assert_revealed(control);
+    }
+    assert_eq!(previous.name, "Previous image");
+    assert_eq!(next.name, "Next image");
+    assert_eq!(apply.name, "Apply image");
+    assert_eq!(jump.name, "Midpoint");
+    assert_eq!(next.value.as_deref(), Some("Image 3 of 5"));
+    assert!(!result(&mut ui, &app, "forces").enabled);
+    ui.focus(&app, &previous.id);
+    ui.tab(&app, false);
+    ui.assert_focused(&app, &next.id);
+    for image in [4, 5] {
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        assert_eq!(
+            result(&mut ui, &app, "apply").value,
+            Some(format!("Image {image} of 5"))
+        );
+    }
+    ui.assert_focused(&app, &previous.id);
+    assert!(matches!(
+        ui.activate(&app, &next.id),
+        operation::Outcome::None
+    ));
+    let _ = app.update(native(&mut ui, &app, &previous.id));
+    assert_eq!(
+        result(&mut ui, &app, "previous").value.as_deref(),
+        Some("Image 4 of 5")
+    );
+    let _ = app.update(native(&mut ui, &app, &jump.id));
+    assert_eq!(result(&mut ui, &app, "apply").value, next.value);
+    assert_eq!(document(&app), original);
+
+    // Enter from a previous visit cannot apply a frame after a tab switch.
+    let source = app.tab.id;
+    ui.focus(&app, &apply.id);
+    let stale = ui.activate_focused(&app);
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    app.select_tab(app.tab_index(source).unwrap());
+    let _ = app.update(stale);
+    assert_eq!(document(&app), original);
+
+    ui.focus(&app, &apply.id);
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    assert_ne!(document(&app), original);
+    assert!(matches!(
+        ui.activate(&app, &apply.id),
+        operation::Outcome::None
+    ));
+    let revert = result(&mut ui, &app, "revert");
+    assert_eq!(revert.name, "Revert applied image");
+    ui.assert_focused(&app, &revert.id);
+    let task = app.update(native(&mut ui, &app, &revert.id));
+    ui.run_task(&mut app, task).await;
+    ui.assert_focused(&app, &apply.id);
+    assert_eq!(document(&app), original);
+    assert!(matches!(
+        ui.activate(&app, &previous.id),
+        operation::Outcome::None
+    ));
+    assert!(matches!(
+        ui.activate(&app, &revert.id),
+        operation::Outcome::None
+    ));
+
+    // A calculated band marks the selected image even if there is no peak.
+    let task = app.studio3d_action(Action::RunLocalPreview);
+    ui.run_task(&mut app, task).await;
+    let ts = result(&mut ui, &app, "jump");
+    assert_revealed(&ts);
+    assert!(ts.name == "Jump to TS candidate" || ts.name == "Jump to marked image");
+    let current = result(&mut ui, &app, "apply").value;
+    assert_eq!(current, Some(format!("{} of 5", ts.value.unwrap())));
+    let _ = app.studio3d_action(Action::ScrubTrajectory(0));
+    let _ = app.update(native(&mut ui, &app, &ts.id));
+    assert_eq!(result(&mut ui, &app, "apply").value, current);
+    assert_eq!(document(&app), original);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
 #[ignore = "Opt-in Studio worker command focus and keyboard regression"]
 async fn studio_worker_setup_reveals_command_and_keeps_edit_keys_in_the_field() {
     use crate::app::studio3d::{Action, InspectorPage, Preset};
