@@ -426,9 +426,9 @@ impl MoleculeCanvas<'_> {
             if !self.reviewing_pair && fragment.figure.is_none() {
                 let live_markers;
                 let markers = if let Some(record) = &memo {
-                    record.markers(selected).as_ref()
+                    record.markers(selected, self.key_object).as_ref()
                 } else {
-                    live_markers = markers::Markers::new(preview, selected);
+                    live_markers = markers::Markers::with_key(preview, selected, self.key_object);
                     &live_markers
                 };
                 frame.split();
@@ -520,10 +520,13 @@ impl MoleculeCanvas<'_> {
                     .and_then(|view| view.hidden_picture)
                     .or(path.as_ref().map(|(id, ..)| (*id, 0)));
                 match hidden {
-                    Some(hidden) => {
-                        cache.render_without_profile_picture(self.doc, selected, hidden)
-                    }
-                    None => cache.render(self.doc, selected),
+                    Some(hidden) => cache.render_without_profile_picture(
+                        self.doc,
+                        selected,
+                        hidden,
+                        self.key_object,
+                    ),
+                    None => cache.render(self.doc, selected, self.key_object),
                 }
             };
             self.reserve_result_label_ink(frame, &scene, camera, bounds);
@@ -578,9 +581,12 @@ impl MoleculeCanvas<'_> {
             // Match the retained scene’s transparent layer above the page.
             frame.split();
             if !self.reviewing_pair {
-                record
-                    .markers(selected)
-                    .draw_selection(frame, self.camera, bounds, &nmr_ids);
+                record.markers(selected, self.key_object).draw_selection(
+                    frame,
+                    self.camera,
+                    bounds,
+                    &nmr_ids,
+                );
             }
             let scene = record.whole.get_or_init(|| full_scene().into());
             self.reserve_result_label_ink(frame, scene, self.camera, bounds);
@@ -588,7 +594,7 @@ impl MoleculeCanvas<'_> {
         } else {
             frame.split();
             if !self.reviewing_pair {
-                markers::Markers::new(preview, selected).draw_selection(
+                markers::Markers::with_key(preview, selected, self.key_object).draw_selection(
                     frame,
                     self.camera,
                     bounds,

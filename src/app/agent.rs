@@ -1097,6 +1097,9 @@ impl App {
             _ => None,
         };
         self.tab.selected.retain(|id| !deleted.contains(id));
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         let epoch = self.tab.file_epoch;
         self.tab.selected_bond = self.selected_bond().map(|bond| (bond, epoch));
         self.tab.selected_model_view = self.selected_model_view().map(|atom| (atom, epoch));

@@ -816,7 +816,7 @@ async fn retained_paper_scene_matches_live_layers_and_invalidates_draw_inputs() 
             12 => selected = &[],
             _ => unreachable!(),
         }
-        let (markers, scene) = scene_cache.render(&doc, selected);
+        let (markers, scene) = scene_cache.render(&doc, selected, &[]);
         let mut render = |cache: Option<&mut paper::SceneGeometryCache>| {
             render::DRAWN_PRIMITIVES.with(|n| n.set(0));
             renderer.reset(Rectangle::with_size(iced::Size::new(760., 480.)));

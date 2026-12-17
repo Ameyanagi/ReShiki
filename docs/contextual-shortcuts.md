@@ -475,8 +475,8 @@ With nothing selected, these keys format the whole label. Chemical abbreviations
 | Cmd/Ctrl+Shift+V / H     | Flip horizontal / vertical           |
 | Cmd/Ctrl+Shift+Alt+L / R | Align left / right edges             |
 | Cmd/Ctrl+Shift+Alt+T / B | Align top / bottom edges             |
-| Cmd/Ctrl+Shift+Alt+C     | Align middle (same Y)                |
-| Cmd/Ctrl+Shift+Alt+M     | Align center (same X)                |
+| Cmd/Ctrl+Shift+Alt+C     | Align center (same X)                |
+| Cmd/Ctrl+Shift+Alt+M     | Align middle (same Y)                |
 | Cmd/Ctrl+Shift+Alt+H / V | Distribute horizontally / vertically |
 
 Tilt changes the drawing projection, not chemical stereochemistry. Aromatic circles and inner curves follow their owning atoms. Select a whole molecule or group to transform it together.

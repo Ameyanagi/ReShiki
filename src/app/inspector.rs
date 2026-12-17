@@ -858,6 +858,9 @@ impl App {
                     Ok(id) => {
                         self.tab.selected = vec![id];
                         self.changed(before);
+                        self.tab
+                            .key_object
+                            .refresh(&self.tab.doc, &self.tab.selected);
                         self.status =
                             "Centroid added · Draw a dashed contact from this point".into();
                     }
@@ -874,6 +877,9 @@ impl App {
                     Ok(id) => {
                         self.tab.selected = vec![id];
                         self.changed(before);
+                        self.tab
+                            .key_object
+                            .refresh(&self.tab.doc, &self.tab.selected);
                         self.status =
                             "Attachment point added · Bond * to the metal or substituent".into();
                         self.error = false;
@@ -2027,6 +2033,35 @@ impl App {
         let atom_and_bond_details = || {
             let mut details = column![].spacing(8);
             if let Some(first) = bonds.first() {
+                if selected.len() == 2 && first.can_set_dative() {
+                    let checked = first.is_dative();
+                    let (donor, acceptor) = if checked {
+                        (first.a, first.b)
+                    } else {
+                        self.tab.doc.donor_first(first.a, first.b)
+                    };
+                    let element = |id| self.tab.doc.atom(id).map_or("?", |a| a.element.as_str());
+                    let label = format!("Dative · {} → {}", element(donor), element(acceptor));
+                    details =
+                        details.push(
+                            reshiki::accessibility::button(
+                                "properties-bond-dative",
+                                label.clone(),
+                                checkbox(checked)
+                                    .label(label)
+                                    .size(15)
+                                    .text_size(12)
+                                    .on_toggle(Message::SetBondDative),
+                            )
+                            .checked(checked)
+                            .on_press(Message::SetBondDative(!checked))
+                            .padding([4, 2])
+                            .style(|theme: &iced::Theme, _| iced::widget::button::Style {
+                                text_color: theme.palette().text,
+                                ..Default::default()
+                            }),
+                        );
+                }
                 details = details.push(self.inspector_section_lazy(
                     Section::Bonds,
                     "Bond appearance",

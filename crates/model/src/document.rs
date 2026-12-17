@@ -480,6 +480,8 @@ pub const SEPARATED_REACTANTS: u32 = 59;
 pub const CROSSING_BOND_ORDERS: u32 = 60;
 /// Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots.
 pub const ORBITAL_PHASE_COLORS: u32 = 61;
+/// Directed coordination drawn with a solid line instead of an arrow.
+pub const SOLID_DATIVE: u32 = 62;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -562,7 +564,8 @@ pub const ORBITAL_PHASE_COLORS: u32 = 61;
 /// | 59 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
 /// | 60 | Double and triple bonds across crystal unit-cell boundaries. |
 /// | 61 | Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots. |
-pub const VERSION: u32 = ORBITAL_PHASE_COLORS;
+/// | 62 | Solid-line dative contacts. |
+pub const VERSION: u32 = SOLID_DATIVE;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -1007,7 +1010,13 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if crate::models3d::crystal::needs_crossing_orders(&self.models) {
+        let drawing_floor = if self
+            .bonds
+            .iter()
+            .any(|b| b.is_dative() && b.display == "solid")
+        {
+            SOLID_DATIVE
+        } else if crate::models3d::crystal::needs_crossing_orders(&self.models) {
             CROSSING_BOND_ORDERS
         } else if self
             .models
@@ -1878,7 +1887,7 @@ impl Document {
         }
         crate::molecule_names::validate(self)?;
         crate::linked_properties::validate(self)?;
-        crate::compound_numbers::validate(self)?;
+        crate::compound_numbers::validate_with_atoms(self, atom_ids)?;
         crate::arrow_labels::validate(self)?;
         crate::shape_text::validate(self)?;
         for graphic in &self.graphics {
@@ -2221,7 +2230,7 @@ pub(crate) fn frame_bytes(doc: &Document) -> usize {
         + doc
             .compound_numbers
             .iter()
-            .map(|n| bytes(&n.atoms[..]) + n.text.len())
+            .map(|n| bytes(&n.atoms[..]) + n.text.len() + n.reference_bytes())
             .sum::<usize>()
         + bytes(&doc.graphics[..])
         + bytes(&doc.groups[..])

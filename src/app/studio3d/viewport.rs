@@ -11,8 +11,8 @@ mod navigation_tests;
 
 use super::icons::StudioIcon;
 use super::structure::{
-    Atom3, ElementGeometry, FragmentKind, FragmentPlan, Lattice, RenderSceneOptions, Structure,
-    add3, cross3, dot3, len3, scale3, sub3,
+    Atom3, ElementGeometry, ElementPlacement, FragmentKind, FragmentPlan, Lattice,
+    RenderSceneOptions, Structure, add3, cross3, dot3, len3, scale3, sub3,
 };
 pub(super) use draw::group_thumbnail;
 use iced::mouse;
@@ -307,6 +307,19 @@ impl Camera3d {
         }
     }
 
+    /// Look down a, then roll in camera space until the reciprocal c axis
+    /// points up. The direct c vector may have an in-plane component.
+    pub(super) fn slab_side(&mut self, cell: Lattice) -> Result<(), String> {
+        let normal = cell.surface_normal()?;
+        self.look_along_direction(cell.vectors[0]);
+        let [x, y, _] = self.rotate_vec(normal);
+        let half_roll = (0.5 * x.atan2(y)) as f32;
+        let roll = [half_roll.cos(), 0., 0., half_roll.sin()];
+        self.rotation = normalize_quat(quat_mul(roll, self.rotation));
+        self.perspective = 0.;
+        Ok(())
+    }
+
     pub(super) fn look_along_direction(&mut self, dir: [f64; 3]) {
         let l = len3(dir);
         if l < 1e-8 {
@@ -315,11 +328,11 @@ impl Camera3d {
         let target = scale3(dir, 1.0 / l);
         let z_axis = [0.0_f64, 0.0, 1.0];
         let d = dot3(target, z_axis).clamp(-1.0, 1.0);
-        if d > 0.9999 {
+        if d >= 1. {
             self.rotation = [1.0, 0.0, 0.0, 0.0];
             return;
         }
-        if d < -0.9999 {
+        if d <= -1. {
             self.rotation = [0.0, 0.0, 1.0, 0.0];
             return;
         }
@@ -621,6 +634,7 @@ pub(super) struct Viewport<'a> {
     pub active_element: &'a str,
     pub active_geometry: ElementGeometry,
     pub active_fragment: FragmentKind,
+    pub fragment_attach_site: Option<usize>,
     pub render_style: RenderStyle,
     pub look: models3d::Look,
     pub label_mode: LabelMode,
@@ -628,6 +642,7 @@ pub(super) struct Viewport<'a> {
     pub copy_opacity: f32,
     pub show_cell: bool,
     pub show_hydrogens: bool,
+    pub show_bond_orders: bool,
     pub polyhedra: Arc<[super::structure::Polyhedron]>,
     pub clashes: Arc<[(usize, usize, f64)]>,
     pub adsorption_sites: Arc<[reshiki::materials3d::SurfaceSite]>,
@@ -636,12 +651,14 @@ pub(super) struct Viewport<'a> {
     pub copied_group: Option<GroupPreview>,
     pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
+    pub reference_overlay: Option<super::analyze::OverlayAlignment>,
+    pub sterimol_overlay: Option<super::analyze::SterimolResult>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
 }
 
 struct CachedFragment {
-    key: (u64, u64, FragmentKind, Option<usize>),
+    key: (u64, u64, FragmentKind, Option<usize>, Option<usize>),
     plan: Result<Arc<FragmentPlan>, &'static str>,
 }
 
@@ -709,6 +726,7 @@ impl Viewport<'_> {
         self.copy_opacity.to_bits().hash(&mut h);
         self.show_cell.hash(&mut h);
         self.show_hydrogens.hash(&mut h);
+        self.show_bond_orders.hash(&mut h);
         self.canvas_theme.is_dark().hash(&mut h);
         (self.color_theme as u8).hash(&mut h);
 
@@ -744,6 +762,7 @@ impl Viewport<'_> {
             copy_opacity: self.copy_opacity,
             show_cell: self.show_cell,
             show_hydrogens: self.effective_show_hydrogens(),
+            show_bond_orders: self.show_bond_orders,
             style: self.render_style.to_model3d_style(),
             look: self.look,
             labels: models3d::Labels::None,
@@ -1018,6 +1037,7 @@ impl Viewport<'_> {
             self.image_owner,
             self.state_id,
             self.active_fragment,
+            self.fragment_attach_site,
             anchor,
         );
         if let Some(cached) = cache.as_ref()
@@ -1026,13 +1046,18 @@ impl Viewport<'_> {
             return cached.plan.clone();
         }
         let plan = match anchor.and_then(|i| {
-            self.structure
-                .fragment_attachment_error(i, self.active_fragment)
+            self.structure.fragment_attachment_error_at(
+                i,
+                self.active_fragment,
+                self.fragment_attach_site,
+            )
         }) {
             Some(reason) => Err(reason),
-            None => Ok(Arc::new(
-                self.structure.fragment_plan(anchor, self.active_fragment),
-            )),
+            None => Ok(Arc::new(self.structure.fragment_plan_with_site(
+                anchor,
+                self.active_fragment,
+                self.fragment_attach_site,
+            ))),
         };
         *cache = Some(CachedFragment {
             key,
@@ -1660,6 +1685,99 @@ mod tests {
     use super::*;
     use crate::app::studio3d::{Studio, structure::Preset, view};
 
+    #[test]
+    fn slab_side_leaves_the_existing_co_clear_of_the_next_site_label() {
+        use crate::app::studio3d::{
+            Action, InspectorPage, SlabPosition, ViewDirection, handle_studio_local_action,
+        };
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [2, 2, 1],
+        );
+        studio.page = InspectorPage::Cell;
+        for size in [Size::new(596., 510.), Size::new(848., 690.)] {
+            studio.viewport_size = size;
+            handle_studio_local_action(&mut studio, Action::LookAlong(ViewDirection::SlabSide));
+            for position in [SlabPosition::Center, SlabPosition::Bottom] {
+                handle_studio_local_action(&mut studio, Action::PositionSlab(position));
+                let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+                let projection = vp
+                    .projection(&ViewportState::default(), Rectangle::with_size(size), false)
+                    .unwrap();
+                let (_, base, tag) = vp.adsorbate_preview.as_ref().unwrap();
+                let base = projection.project_world(*base).0;
+                let mut measurement = None;
+                for _ in 0..2 {
+                    let pos = draw::site_tag_position(base, tag, size, &projection, measurement);
+                    let area = draw::ghost_tag_bounds(pos, tag);
+                    assert!(!measurement.is_some_and(|m| area.intersects(&m)));
+                    assert!(
+                        projection
+                            .sites
+                            .iter()
+                            .all(|&(p, r, _)| !area.expand(r).contains(p)),
+                        "covered atom at {size:?} in {area:?}"
+                    );
+                    measurement = Some(area);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slab_side_projects_the_normal_up_and_fits_all_repeated_cell_corners() {
+        use crate::app::studio3d::{Action, ViewDirection, handle_studio_local_action};
+        // A nearly vertical a exercises the near-pole view direction. The
+        // normal is close to +x, while c has substantial tangential shear.
+        let cell = Lattice {
+            vectors: [[0.03, 0., 6.], [0., -7., 1.], [18., 3., -2.]],
+        };
+        let mut slab = Structure::empty();
+        slab.cell = Some(cell);
+        slab.add_atom("Pt", cell.cartesian([0.3, 0.4, 0.1]), None);
+        slab.add_atom("Pt", cell.cartesian([0.6, 0.5, 0.2]), None);
+        let mut studio = Studio::new(None, slab.clone(), None, None, [3, 2, 1]);
+        let bounds = Rectangle::with_size(Size::new(380., 320.));
+        studio.viewport_size = bounds.size();
+        studio.camera.pan = [1200., -950.];
+        studio.camera.zoom = 5.;
+        studio.camera.perspective = 0.14;
+        let rev = studio.compute_result_rev;
+        handle_studio_local_action(&mut studio, Action::LookAlong(ViewDirection::SlabSide));
+        assert!(studio.camera.is_ortho());
+        let normal = cell.surface_normal().unwrap();
+        assert!(len3(sub3(studio.camera.rotate_vec(normal), [0., 1., 0.])) < 1e-6);
+        assert!(
+            len3(sub3(
+                studio.camera.rotate_vec(cell.vectors[0]),
+                [0., 0., len3(cell.vectors[0])]
+            )) < 1e-5
+        );
+        let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let projection = vp
+            .projection(&ViewportState::default(), bounds, false)
+            .unwrap();
+        let base = projection.project_world([0.; 3]).0;
+        let up = projection.project_world(normal).0;
+        assert!(up.y < base.y && (up.x - base.x).abs() < 1e-4);
+        for a in [0., 3.] {
+            for b in [0., 2.] {
+                for c in [0., 1.] {
+                    let p = projection.project_world(cell.cartesian([a, b, c])).0;
+                    assert!(bounds.contains(p), "{p:?}");
+                }
+            }
+        }
+        handle_studio_local_action(&mut studio, Action::TogglePerspective);
+        assert!(!studio.camera.is_ortho());
+        assert_eq!(studio.structure, slab);
+        assert_eq!(studio.compute_result_rev, rev);
+        assert!(!studio.is_dirty() && !studio.can_undo());
+    }
+
     #[tokio::test]
     #[ignore = "Opt-in Studio Fit across retained tabs and a window resize"]
     async fn fit_uses_the_returning_tabs_visible_viewport() {
@@ -2000,6 +2118,7 @@ mod tests {
             copy_opacity: 0.34,
             show_cell: false,
             show_hydrogens: true,
+            show_bond_orders: true,
             style: models3d::Style::BallStick,
             look: models3d::Look::Flat,
             labels: models3d::Labels::None,

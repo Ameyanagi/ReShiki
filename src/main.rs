@@ -182,6 +182,14 @@ fn main() -> iced::Result {
             None
         }
     };
+    #[cfg(target_os = "macos")]
+    let _menu_bar = match app::install_menu_bar() {
+        Ok(guard) => Some(guard),
+        Err(error) => {
+            eprintln!("Could not install macOS menu bar: {error}");
+            None
+        }
+    };
     let result = run(
         startup,
         iced::window::Settings {

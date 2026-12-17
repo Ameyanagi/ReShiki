@@ -680,3 +680,255 @@ fn grapheme_backspace_keeps_the_exact_style_range_between_equal_emoji() {
     assert_eq!(app.tab.caption, text);
     assert_eq!(app.tab.caption_format, format);
 }
+
+fn press_inline(
+    app: &mut App,
+    key: iced::keyboard::Key,
+    modified_key: iced::keyboard::Key,
+    physical_key: iced::keyboard::key::Physical,
+    modifiers: iced::keyboard::Modifiers,
+) {
+    let binding = app.inline_key_binding(text_editor::KeyPress {
+        key,
+        modified_key,
+        physical_key,
+        modifiers,
+        text: None,
+        status: text_editor::Status::Focused { is_hovered: false },
+    });
+    let Some(text_editor::Binding::Custom(message)) = binding else {
+        panic!("expected custom inline text shortcut binding, got {binding:?}");
+    };
+    let _ = app.update(message);
+}
+
+#[test]
+fn inline_text_subscript_shortcut_toggles_on_and_off_for_selection_and_caret() {
+    use iced::keyboard::{
+        Key, Modifiers,
+        key::{Code, Physical},
+    };
+    let ctrl_minus = |app: &mut App| {
+        press_inline(
+            app,
+            Key::Character("-".into()),
+            Key::Character("-".into()),
+            Physical::Code(Code::Minus),
+            Modifiers::COMMAND,
+        );
+    };
+
+    // 1. Selected range in an existing text label toggles Subscript -> Normal -> Subscript.
+    let mut app = app();
+    let id = label(&mut app, "H2O");
+    begin(&mut app, Some(id));
+    // Select "2" (byte range 1..2).
+    let _ = app.update(Message::CaptionAction(Input::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::CaptionAction(Input::Move(Motion::Left)));
+    let _ = app.update(Message::CaptionAction(Input::Select(Motion::Left)));
+    assert_eq!(app.text_range(), Some(1..2));
+
+    ctrl_minus(&mut app);
+    assert_eq!(app.tab.caption_format.at(0).script, Script::Normal);
+    assert_eq!(app.tab.caption_format.at(1).script, Script::Subscript);
+    assert_eq!(app.tab.caption_format.at(2).script, Script::Normal);
+    assert_eq!(app.toolbar_script(), Script::Subscript);
+
+    // Pressing Ctrl+- again unsets subscript on the selected "2".
+    ctrl_minus(&mut app);
+    assert_eq!(app.tab.caption_format.at(1).script, Script::Normal);
+    assert_eq!(app.toolbar_script(), Script::Normal);
+    assert!(app.tab.caption_format.spans.is_empty());
+
+    // Mixed selection ("2O" where "2" is Subscript and "O" is Normal): first press
+    // makes the whole selection Subscript, second press clears both to Normal.
+    ctrl_minus(&mut app);
+    let _ = app.update(Message::CaptionAction(Input::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::CaptionAction(Input::Select(Motion::Left)));
+    let _ = app.update(Message::CaptionAction(Input::Select(Motion::Left)));
+    assert_eq!(app.text_range(), Some(1..3));
+    assert_eq!(app.toolbar_script(), Script::Normal);
+    ctrl_minus(&mut app);
+    assert_eq!(app.tab.caption_format.at(1).script, Script::Subscript);
+    assert_eq!(app.tab.caption_format.at(2).script, Script::Subscript);
+    assert_eq!(app.toolbar_script(), Script::Subscript);
+    ctrl_minus(&mut app);
+    assert_eq!(app.tab.caption_format.at(1).script, Script::Normal);
+    assert_eq!(app.tab.caption_format.at(2).script, Script::Normal);
+    assert_eq!(app.toolbar_script(), Script::Normal);
+
+    // 2. Caret only (no selection) toggles the entire caption on and off.
+    let _ = app.update(Message::CaptionAction(Input::Move(Motion::DocumentEnd)));
+    assert_eq!(app.text_range(), None);
+    ctrl_minus(&mut app);
+    assert!(
+        (0..3).all(|i| app.tab.caption_format.at(i).script == Script::Subscript),
+        "first Ctrl+- sets whole label subscript"
+    );
+    assert_eq!(app.toolbar_script(), Script::Subscript);
+    ctrl_minus(&mut app);
+    assert!(
+        (0..3).all(|i| app.tab.caption_format.at(i).script == Script::Normal),
+        "second Ctrl+- unsets whole label subscript"
+    );
+    assert_eq!(app.toolbar_script(), Script::Normal);
+
+    // 3. Empty caption: toggling before and after typing new characters.
+    let mut fresh = self::app();
+    begin(&mut fresh, None);
+    ctrl_minus(&mut fresh);
+    assert_eq!(fresh.tab.caption_format.style.script, Script::Subscript);
+    assert_eq!(fresh.toolbar_script(), Script::Subscript);
+    ctrl_minus(&mut fresh);
+    assert_eq!(fresh.tab.caption_format.style.script, Script::Normal);
+    assert_eq!(fresh.toolbar_script(), Script::Normal);
+    type_text(&mut fresh, "H");
+    assert_eq!(fresh.tab.caption_format.at(0).script, Script::Normal);
+    ctrl_minus(&mut fresh);
+    assert_eq!(fresh.tab.caption_format.at(0).script, Script::Subscript);
+    type_text(&mut fresh, "2");
+    assert_eq!(fresh.tab.caption_format.at(1).script, Script::Subscript);
+    ctrl_minus(&mut fresh);
+    assert_eq!(fresh.tab.caption_format.at(0).script, Script::Normal);
+    assert_eq!(fresh.tab.caption_format.at(1).script, Script::Normal);
+    assert!(fresh.finish_inline(true));
+    assert_eq!(fresh.tab.doc.annotations[0].text, "H2");
+    assert_eq!(
+        fresh.tab.doc.annotations[0].format.style.script,
+        Script::Normal
+    );
+}
+
+#[test]
+fn inline_and_panel_text_superscript_and_subscript_work_across_keyboard_layouts() {
+    use iced::keyboard::{
+        Key, Modifiers,
+        key::{Code, Physical},
+    };
+    let mut app = app();
+    let id = label(&mut app, "Fe3+");
+    begin(&mut app, Some(id));
+    // Select "3+" (byte range 2..4).
+    let _ = app.update(Message::CaptionAction(Input::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::CaptionAction(Input::Select(Motion::Left)));
+    let _ = app.update(Message::CaptionAction(Input::Select(Motion::Left)));
+    assert_eq!(app.text_range(), Some(2..4));
+
+    let superscript_chords = [
+        (
+            "US Ctrl+=",
+            Key::Character("=".into()),
+            Key::Character("=".into()),
+            Physical::Code(Code::Equal),
+            Modifiers::COMMAND,
+        ),
+        (
+            "US Ctrl+Shift+= (+)",
+            Key::Character("=".into()),
+            Key::Character("+".into()),
+            Physical::Code(Code::Equal),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        ),
+        (
+            "JIS Ctrl+Shift+- (=)",
+            Key::Character("-".into()),
+            Key::Character("=".into()),
+            Physical::Code(Code::Minus),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        ),
+        (
+            "JIS Ctrl+Shift+; (+)",
+            Key::Character(";".into()),
+            Key::Character("+".into()),
+            Physical::Code(Code::Semicolon),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        ),
+        (
+            "German Ctrl++",
+            Key::Character("+".into()),
+            Key::Character("+".into()),
+            Physical::Code(Code::BracketRight),
+            Modifiers::COMMAND,
+        ),
+        (
+            "German Ctrl+Shift+0 (=)",
+            Key::Character("0".into()),
+            Key::Character("=".into()),
+            Physical::Code(Code::Digit0),
+            Modifiers::COMMAND | Modifiers::SHIFT,
+        ),
+        (
+            "Numpad Ctrl++",
+            Key::Character("+".into()),
+            Key::Character("+".into()),
+            Physical::Code(Code::NumpadAdd),
+            Modifiers::COMMAND,
+        ),
+    ];
+
+    for (name, key, modified, physical, modifiers) in superscript_chords {
+        press_inline(&mut app, key.clone(), modified.clone(), physical, modifiers);
+        assert_eq!(
+            app.tab.caption_format.at(2).script,
+            Script::Superscript,
+            "{name} should set superscript"
+        );
+        assert_eq!(
+            app.tab.caption_format.at(3).script,
+            Script::Superscript,
+            "{name} should set superscript across selection"
+        );
+        assert_eq!(app.toolbar_script(), Script::Superscript, "{name}");
+
+        // Pressing the same chord again toggles superscript back off.
+        press_inline(&mut app, key, modified, physical, modifiers);
+        assert_eq!(
+            app.tab.caption_format.at(2).script,
+            Script::Normal,
+            "{name} second press should unset superscript"
+        );
+        assert_eq!(app.toolbar_script(), Script::Normal, "{name}");
+    }
+
+    // Numpad minus toggles subscript on and off, and switching from subscript to
+    // JIS Ctrl+= goes straight to superscript.
+    press_inline(
+        &mut app,
+        Key::Unidentified,
+        Key::Unidentified,
+        Physical::Code(Code::NumpadSubtract),
+        Modifiers::COMMAND,
+    );
+    assert_eq!(app.tab.caption_format.at(2).script, Script::Subscript);
+    press_inline(
+        &mut app,
+        Key::Character("-".into()),
+        Key::Character("=".into()),
+        Physical::Code(Code::Minus),
+        Modifiers::COMMAND | Modifiers::SHIFT,
+    );
+    assert_eq!(app.tab.caption_format.at(2).script, Script::Superscript);
+    assert!(app.finish_inline(true));
+
+    // The Properties panel editor shares the exact same toggle and layout rules.
+    let _ = app.update(Message::CaptionAction(Input::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::CaptionAction(Input::Select(Motion::Left)));
+    let _ = app.update(Message::CaptionAction(Input::Select(Motion::Left)));
+    let binding = app.panel_key_binding(text_editor::KeyPress {
+        key: Key::Character(";".into()),
+        modified_key: Key::Character("+".into()),
+        physical_key: Physical::Code(Code::Semicolon),
+        modifiers: Modifiers::COMMAND | Modifiers::SHIFT,
+        text: None,
+        status: text_editor::Status::Focused { is_hovered: false },
+    });
+    let Some(text_editor::Binding::Custom(message)) = binding else {
+        panic!("expected panel script shortcut binding, got {binding:?}");
+    };
+    let _ = app.update(message);
+    assert_eq!(
+        app.tab.doc.annotations[0].format.at(2).script,
+        Script::Normal,
+        "panel JIS Ctrl++ toggles superscript back off"
+    );
+}

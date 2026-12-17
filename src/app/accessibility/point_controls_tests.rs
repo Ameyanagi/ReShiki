@@ -11,11 +11,11 @@ use iced::keyboard::{
 };
 use iced::{Event, Rectangle, Size, mouse};
 use iced_runtime::{UserInterface, user_interface::Cache};
-use reshiki::accessibility::{
-    Activate, Collect, FocusControl, Role, SetValue, Snapshot, tree::NativeTree,
-};
+use reshiki::accessibility::{Collect, FocusControl, Role, Snapshot, tree::NativeTree};
 use reshiki::document::Point;
 use reshiki::graphics::GraphicKind;
+
+mod slab_tabs;
 
 struct Ui {
     renderer: iced::Renderer,
@@ -25,11 +25,15 @@ struct Ui {
 
 impl Ui {
     async fn new(size: Size) -> Self {
+        Self::with_backend(size, None).await
+    }
+
+    async fn with_backend(size: Size, backend: Option<&str>) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
                 iced::Pixels(16.),
-                None,
+                backend,
             )
             .await
             .expect("headless renderer"),
@@ -90,7 +94,7 @@ impl Ui {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let mut activate = Activate::<Message>::new(id);
+        let mut activate = super::activation(id.to_owned());
         ui.operate(&self.renderer, &mut operation::black_box(&mut activate));
         self.cache = ui.into_cache();
         activate.finish()
@@ -135,7 +139,7 @@ impl Ui {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let mut edit = SetValue::<Message>::new(id, value.into());
+        let mut edit = app.accessibility_set_value(id.to_owned(), value.into());
         ui.operate(&self.renderer, &mut operation::black_box(&mut edit));
         self.cache = ui.into_cache();
         edit.finish()
@@ -368,10 +372,11 @@ fn key(named: Named, modifiers: Modifiers, repeat: bool) -> Event {
     let code = match named {
         Named::Tab => Code::Tab,
         Named::Enter => Code::Enter,
+        Named::Delete => Code::Delete,
         Named::Escape => Code::Escape,
         Named::F1 => Code::F1,
         Named::F6 => Code::F6,
-        _ => unreachable!("test only dispatches Tab, Enter, Escape, F1 and F6"),
+        _ => unreachable!("unsupported test key"),
     };
     Event::Keyboard(keyboard::Event::KeyPressed {
         key: Key::Named(named),
@@ -1388,4 +1393,600 @@ async fn mechanism_attachment_92_native_detach_buttons_preserve_curve_and_one_un
         ui.undo(&mut app);
         assert_eq!(app.tab.doc, before);
     }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in real Structure inspector and linked Studio keyboard regression"]
+async fn studio_controls_edit_a_flat_molecule_and_reopen_its_hidden_model_by_keyboard() {
+    use crate::app::studio3d::Action;
+    use reshiki::models3d::{Display, Style};
+
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::WindowSize(size));
+    app.inspector_open = true;
+    app.resize_inspector(260.);
+    let drawing = app.tab.id;
+    let doc = &mut app.tab.doc;
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("C", Point::new(36., -21.));
+    let c = doc.add_atom("O", Point::new(72., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 1, "plain");
+    app.set_selection(vec![a, b, c]);
+
+    let edit = "structure-open-studio-3d";
+    let shown = "model-open-studio-3d";
+    app.tab.busy = true;
+    let tree = ui.snapshot(&app);
+    assert!(tree.nodes.iter().any(|n| n.id == edit && !n.enabled));
+    assert!(matches!(ui.activate(&app, edit), operation::Outcome::None));
+    app.tab.busy = false;
+    for hidden in [false, true] {
+        let tree = ui.snapshot(&app);
+        let button = tree.nodes.iter().find(|n| n.id == edit).unwrap();
+        assert_eq!(button.name, "Edit in 3D");
+        assert_eq!(button.role, Role::Button);
+        assert!(button.enabled);
+        assert!(!tree.nodes.iter().any(|n| n.id == shown));
+        ui.focus(&app, "structure-show-Both");
+        ui.tab(&app, false);
+        ui.assert_focused(&app, edit);
+        let open = ui.activate_focused(&app);
+        assert!(matches!(
+            open,
+            Message::Studio3d(Action::OpenLinkedFromSelection)
+        ));
+        let _ = app.update(open);
+        assert!(app.active_is_studio3d(), "{}", app.status);
+        if hidden {
+            ui.focus(&app, "studio3d-style-Stick");
+            let _ = app.update(ui.activate_focused(&app));
+        }
+        ui.focus(&app, "studio3d-update-2d-model");
+        let _ = app.update(ui.activate_focused(&app));
+        assert_eq!(app.tab.id, drawing, "{}", app.status);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        assert_eq!(app.tab.doc.atoms.len(), 3);
+        let model = &app.tab.doc.models[0];
+        assert_eq!(model.linked_ids(&app.tab.doc), [a, b, c]);
+        if hidden {
+            assert_eq!(model.style, Style::Stick);
+            assert_eq!(model.display, Display::TwoD);
+        } else {
+            assert_eq!(model.display, Display::Both);
+            let tree = ui.snapshot(&app);
+            assert!(tree.nodes.iter().any(|n| n.id == shown && n.enabled));
+            assert!(!tree.nodes.iter().any(|n| n.id == edit));
+            ui.focus(&app, "structure-show-2D");
+            let _ = app.update(ui.activate_focused(&app));
+            assert_eq!(app.tab.doc.models[0].display, Display::TwoD);
+        }
+    }
+
+    let arrow = app.tab.doc.next_id();
+    app.tab.doc.arrows.push(reshiki::document::Arrow::new(
+        arrow,
+        Point::new(100., 100.),
+        Point::new(160., 100.),
+        Default::default(),
+        Default::default(),
+    ));
+    app.set_selection(vec![a, b, c, arrow]);
+    let mixed = ui.snapshot(&app);
+    assert!(mixed.nodes.iter().any(|n| n.id == "structure-show-2D"));
+    assert!(!mixed.nodes.iter().any(|n| n.id == edit));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in Studio worker command focus and keyboard regression"]
+async fn studio_worker_setup_reveals_command_and_keeps_edit_keys_in_the_field() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+        Action::ToggleMlipModels,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let setup = "studio3d-worker-setup-uma-s-1p1";
+    let field = "studio3d-worker-command";
+    let before = app.tab.studio3d.as_ref().unwrap().accessibility_context();
+    // A developer machine may already have the preset executable on PATH.
+    if !ui.snapshot(&app).nodes.iter().any(|n| n.id == setup) {
+        ui.focus(&app, "studio3d-model-uma-s-1p1");
+        let _ = app.update(ui.activate_focused(&app));
+        let _ = app.studio3d_action(Action::SetWorkerCmd("missing-worker-for-test".into()));
+        let _ = app.studio3d_action(Action::ToggleMlipModels);
+    }
+
+    for (keyboard, batch) in [(false, false), (true, false), (false, true), (true, true)] {
+        if keyboard || batch {
+            let _ = app.studio3d_action(Action::SetWorkerCmd("missing-worker-for-test".into()));
+            let _ = app.studio3d_action(Action::ToggleMlipModels);
+        }
+        let message = if batch {
+            // No app updates between activation, Enter, Select All and Delete.
+            // Both the ordered shortcut queue and the ignored-key subscription
+            // must leave the molecule alone until the editor appears.
+            ui.focus(&app, setup);
+            let point = ui
+                .snapshot(&app)
+                .nodes
+                .into_iter()
+                .find(|n| n.id == setup)
+                .unwrap()
+                .visible_bounds
+                .unwrap()
+                .center();
+            let mut tree = UserInterface::build(
+                app.view(),
+                size,
+                std::mem::take(&mut ui.cache),
+                &mut ui.renderer,
+            );
+            let enter = key(Named::Enter, Modifiers::empty(), false);
+            let mut events = if keyboard {
+                vec![
+                    enter.clone(),
+                    release(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
+                ]
+            } else {
+                tree.operate(&ui.renderer, &mut operation::focusable::unfocus());
+                vec![
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                ]
+            };
+            events.extend([
+                enter,
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
+                character("a", Code::KeyA, Modifiers::COMMAND),
+                Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+                key(Named::Delete, Modifiers::empty(), false),
+            ]);
+            let mut messages = Vec::new();
+            let (_, statuses) = tree.update(
+                &events,
+                mouse::Cursor::Available(point),
+                &mut ui.renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+            ui.cache = tree.into_cache();
+            for (event, status) in events.iter().zip(statuses) {
+                if matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. })) {
+                    assert_eq!(status, iced::event::Status::Captured, "{event:?}");
+                }
+            }
+            assert!(
+                matches!(messages.as_slice(), [Message::Studio3d(Action::MlipInput(_, _, input))]
+                if matches!(input.as_ref(), Action::SetupMlipWorker(_)))
+            );
+            messages.pop().unwrap()
+        } else if keyboard {
+            ui.focus(&app, setup);
+            ui.activate_focused(&app)
+        } else {
+            ui.click(&app, setup).pop().unwrap()
+        };
+        let task = app.update(message);
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, field);
+        if batch {
+            let snapshot = ui.snapshot(&app);
+            let command = snapshot.nodes.iter().find(|n| n.id == field).unwrap();
+            assert_eq!(command.value.as_deref(), Some("missing-worker-for-test"));
+        }
+        let (status, messages) = ui.event(&app, key(Named::Enter, Modifiers::empty(), false));
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Studio3d(Action::MlipInput(_, _, input))] if matches!(input.as_ref(), Action::TestMlipWorker)
+        ));
+        let _ = ui.event(
+            &app,
+            release(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
+        );
+        for message in messages {
+            let task = app.update(message);
+            ui.run_task(&mut app, task).await;
+        }
+        ui.assert_focused(&app, field);
+        let (status, messages) = ui.command(&app, "a", Code::KeyA);
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(messages.is_empty());
+        let (status, messages) = ui.event(&app, key(Named::Delete, Modifiers::empty(), false));
+        assert_eq!(status, iced::event::Status::Captured);
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Studio3d(Action::MlipInput(_, _, input))] if matches!(input.as_ref(), Action::SetWorkerCmd(cmd) if cmd.is_empty())
+        ));
+        for message in messages {
+            let _ = app.update(message);
+        }
+        ui.assert_focused(&app, field);
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().accessibility_context(),
+            before
+        );
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in retained Studio worker focus and tab ownership regression"]
+async fn studio_worker_tab_return_and_same_batch_input_stay_with_their_owner() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset, WORKER_COMMAND_ID};
+    let size = crate::MIN_DESKTOP_SIZE;
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let setup = "studio3d-worker-setup-custom-jsonl-stdio";
+    let previous = key(Named::Tab, Modifiers::CTRL | Modifiers::SHIFT, false);
+    let next = key(Named::Tab, Modifiers::CTRL, false);
+    let open_picker = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(Preset::Benzene),
+            Action::SelectPage(InspectorPage::Compute),
+            Action::ToggleMlipModels,
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+    };
+    open_picker(&mut app);
+    let first = app.tab.id;
+    let before = app.tab.studio3d.as_ref().unwrap().accessibility_context();
+    ui.focus(&app, setup);
+    for msg in ui
+        .event(&app, key(Named::Escape, Modifiers::empty(), false))
+        .1
+    {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    ui.assert_focused(&app, "studio3d-model-picker");
+    let _ = app.update(ui.activate_focused(&app));
+    ui.focus(&app, setup);
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    let operation::Outcome::Some(edit) = ui.set_value(&app, WORKER_COMMAND_ID, "first") else {
+        panic!("expected a live worker edit");
+    };
+    assert!(
+        matches!(&edit, Message::Studio3d(Action::MlipInput(_, _, inner)) if matches!(&**inner, Action::SetWorkerCmd(value) if value == "first"))
+    );
+    let _ = app.update(edit);
+    assert_eq!(
+        ui.snapshot(&app)
+            .nodes
+            .iter()
+            .find(|n| n.id == WORKER_COMMAND_ID)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("first")
+    );
+    ui.assert_focused(&app, WORKER_COMMAND_ID);
+
+    open_picker(&mut app);
+    ui.focus(&app, "studio3d-model-local-preview-lj");
+    let _ = app.update(ui.activate_focused(&app));
+    assert!(
+        !ui.snapshot(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == WORKER_COMMAND_ID)
+    );
+    for msg in ui.event(&app, previous.clone()).1 {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    assert_eq!(app.tab.id, first);
+    ui.assert_focused(&app, WORKER_COMMAND_ID);
+    for msg in ui
+        .event(&app, key(Named::Enter, Modifiers::empty(), false))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+    for msg in ui
+        .event(&app, key(Named::Delete, Modifiers::empty(), false))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    let command = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == WORKER_COMMAND_ID)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    assert_eq!(command(&mut ui, &app), "");
+    assert_eq!(
+        app.tab.studio3d.as_ref().unwrap().accessibility_context(),
+        before
+    );
+    let _ = app.studio3d_action(Action::SetWorkerCmd("first".into()));
+    for msg in ui.event(&app, next.clone()).1 {
+        let _ = app.update(msg);
+    }
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    ui.focus(&app, setup);
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    let _ = app.studio3d_action(Action::SetWorkerCmd("second".into()));
+    ui.focus(&app, WORKER_COMMAND_ID);
+
+    // Iced processes both events on the old tree before draining messages.
+    let mut tree = UserInterface::build(
+        app.view(),
+        size,
+        std::mem::take(&mut ui.cache),
+        &mut ui.renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = tree.update(
+        &[
+            previous.clone(),
+            character("x", Code::KeyX, Modifiers::empty()),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut ui.renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    ui.cache = tree.into_cache();
+    assert!(
+        matches!(&*messages, [Message::Tabs(_), Message::Studio3d(Action::MlipInput(_, _, input))]
+        if matches!(input.as_ref(), Action::SetWorkerCmd(value) if value == "secondx"))
+    );
+    for msg in messages {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    assert_eq!(app.tab.id, first);
+    ui.assert_focused(&app, WORKER_COMMAND_ID);
+    assert_eq!(command(&mut ui, &app), "first");
+    for msg in ui.click(&app, "studio3d-worker-check") {
+        let _ = app.update(msg);
+    }
+    for event in [next, previous] {
+        for msg in ui.event(&app, event).1 {
+            let task = app.update(msg);
+            ui.run_task(&mut app, task).await;
+        }
+        if app.tab.id != first {
+            assert_eq!(command(&mut ui, &app), "second");
+            ui.assert_focused(&app, WORKER_COMMAND_ID);
+        }
+    }
+    assert_eq!(app.tab.id, first);
+    assert!(matches!(
+        &*ui.command(&app, "a", Code::KeyA).1,
+        [Message::SelectAll]
+    ));
+}
+
+#[tokio::test]
+async fn studio_periodic_table_focus_tiny_skia() {
+    studio_periodic_table_focus("tiny-skia").await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a wgpu adapter"]
+async fn studio_periodic_table_focus_wgpu() {
+    studio_periodic_table_focus("wgpu").await;
+}
+
+async fn studio_periodic_table_focus(backend: &str) {
+    use crate::app::studio3d::{Action, InspectorPage};
+
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui {
+        renderer: <iced::Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            Some(backend),
+        )
+        .await
+        .expect("requested renderer"),
+        cache: Cache::new(),
+        size,
+    };
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Build));
+
+    for opener in ["studio3d-periodic-table", "studio3d-build-table"] {
+        let _ = app.studio3d_action(Action::SetActiveElement("C".into()));
+        ui.focus(&app, opener);
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, "studio3d-element-C");
+        ui.tab(&app, false);
+        ui.assert_focused(&app, "studio3d-element-N");
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, opener);
+
+        // Enter on the restored opener reopens directly at the new selection.
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, "studio3d-element-N");
+        let (_, messages) = ui.event(&app, key(Named::Escape, Modifiers::empty(), false));
+        assert!(matches!(messages.as_slice(), [Message::Escape]));
+        for message in messages {
+            let task = app.update(message);
+            ui.run_task(&mut app, task).await;
+        }
+        ui.assert_focused(&app, opener);
+
+        // Choosing a non-rail element inserts a new row above the rail opener.
+        for (id, target) in [
+            (opener, "studio3d-element-N"),
+            ("studio3d-element-W", opener),
+            (opener, "studio3d-element-W"),
+            ("studio3d-close-table", opener),
+        ] {
+            let messages = ui.click(&app, id);
+            assert_eq!(messages.len(), 1);
+            for message in messages {
+                let task = app.update(message);
+                ui.run_task(&mut app, task).await;
+            }
+            ui.assert_focused(&app, target);
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Opt-in Studio keyboard and linked drawing regression"]
+async fn studio_controls_send_then_update_the_same_model_by_keyboard() {
+    use crate::app::studio3d::Action;
+    use reshiki::models3d::Style;
+
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let drawing = app.tab.id;
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let studio = app.tab_index(app.tab.id).unwrap();
+    let send = "studio3d-send-to-2d";
+    let update = "studio3d-update-2d-model";
+    let empty = ui.snapshot(&app);
+    let button = empty.nodes.iter().find(|n| n.id == send).unwrap();
+    assert_eq!(button.name, "Send to 2D");
+    assert!(!button.enabled);
+    assert!(matches!(ui.activate(&app, send), operation::Outcome::None));
+
+    // Put one water molecule into the empty Studio tab.
+    let _ = app.studio3d_action(Action::SetSolventCount("1".into()));
+    let _ = app.studio3d_action(Action::PackSolvent);
+    let _ = app.studio3d_action(Action::SetPeriodic(false));
+    let tree = ui.snapshot(&app);
+    for (id, checked) in [
+        ("studio3d-style-BallAndStick", Some(true)),
+        ("studio3d-style-Stick", Some(false)),
+        ("studio3d-style-SpaceFilling", Some(false)),
+        ("studio3d-style-Wireframe", Some(false)),
+        ("studio3d-look", Some(false)),
+        ("studio3d-labels", None),
+        ("studio3d-hydrogens", Some(true)),
+        ("studio3d-view-A", None),
+        ("studio3d-view-B", None),
+        ("studio3d-view-C", None),
+        ("studio3d-view-Iso", None),
+        ("studio3d-projection", Some(false)),
+        ("studio3d-fit", None),
+        (send, None),
+    ] {
+        let node = tree.nodes.iter().find(|n| n.id == id).expect(id);
+        assert!(
+            node.enabled && !node.name.is_empty() && node.visible_bounds.is_some(),
+            "{node:?}"
+        );
+        assert_eq!(node.checked, checked, "{id}");
+        assert!(
+            matches!(
+                ui.activate(&app, id),
+                operation::Outcome::Some(Message::Studio3d(_))
+            ),
+            "{id}"
+        );
+    }
+    ui.focus(&app, "studio3d-style-BallAndStick");
+    ui.tab(&app, false);
+    ui.assert_focused(&app, "studio3d-style-Stick");
+    let _ = app.update(ui.activate_focused(&app));
+    ui.focus(&app, "studio3d-labels");
+    let _ = app.update(ui.activate_focused(&app));
+    ui.assert_focused(&app, "studio3d-labels");
+    let changed = ui.snapshot(&app);
+    assert!(
+        changed
+            .nodes
+            .iter()
+            .any(|n| n.id == "studio3d-labels" && n.value.as_deref() == Some("Heteroatoms"))
+    );
+
+    ui.focus(&app, send);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_eq!(app.tab.id, drawing, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let model = &app.tab.doc.models[0];
+    assert_eq!(model.style, Style::Stick);
+    let frame = model.frame_positions();
+    let links = model.frame_sources();
+
+    app.select_tab(studio);
+    let linked = ui.snapshot(&app);
+    assert!(!linked.nodes.iter().any(|n| n.id == send));
+    assert!(
+        linked
+            .nodes
+            .iter()
+            .any(|n| n.id == update && n.name == "Update 2D model" && n.enabled)
+    );
+    let operation::Outcome::Some(style) = ui.activate(&app, "studio3d-style-Wireframe") else {
+        panic!("native Studio style activation");
+    };
+    let _ = app.update(style);
+    ui.focus(&app, update);
+    let _ = app.update(ui.activate_focused(&app));
+    assert_eq!(app.tab.id, drawing, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    let model = &app.tab.doc.models[0];
+    assert_eq!(model.style, Style::Wireframe);
+    assert_eq!(model.frame_positions(), frame);
+    assert_eq!(model.frame_sources(), links);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in periodic Studio HUD accessibility regression"]
+async fn studio_controls_expose_periodic_axes_and_coordination_polyhedra() {
+    use crate::app::studio3d::{Action, ViewDirection};
+    let size = Size::new(1280., 820.);
+    let mut ui = Ui::new(size).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let xyz = "7\nLattice=\"12 0 0 0 12 0 0 0 12\" pbc=\"T T T\"\nFe 6 6 6\nCl 4 6 6\nCl 8 6 6\nCl 6 4 6\nCl 6 8 6\nCl 6 6 4\nCl 6 6 8\n";
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let tree = ui.snapshot(&app);
+    let poly = "studio3d-polyhedra";
+    let node = tree.nodes.iter().find(|n| n.id == poly).unwrap();
+    assert_eq!(node.role, Role::ToggleButton);
+    assert_eq!(node.checked, Some(true));
+    ui.focus(&app, poly);
+    let _ = app.update(ui.activate_focused(&app));
+    assert!(
+        ui.snapshot(&app)
+            .nodes
+            .iter()
+            .any(|n| n.id == poly && n.checked == Some(false))
+    );
+    assert!(matches!(
+        ui.activate(&app, "studio3d-view-AStar"),
+        operation::Outcome::Some(Message::Studio3d(Action::LookAlong(ViewDirection::AStar)))
+    ));
 }

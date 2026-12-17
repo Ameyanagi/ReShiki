@@ -39,7 +39,10 @@ impl Studio {
             }
             BuildPalette::FunctionalGroup => {
                 self.tool = Tool::Fragment;
-                self.status = self.active_fragment.placement_hint().into();
+                self.status = self
+                    .active_fragment
+                    .placement_hint_at(self.fragment_attach_site)
+                    .into();
             }
         }
     }
@@ -107,26 +110,35 @@ impl Studio {
 
     pub(super) fn place_fragment(&mut self, anchor: Option<usize>, world: [f64; 3]) {
         let kind = self.active_fragment;
-        if let Some(reason) = anchor.and_then(|i| self.structure.fragment_attachment_error(i, kind))
+        let site = self.fragment_attach_site;
+        if let Some(reason) =
+            anchor.and_then(|i| self.structure.fragment_attachment_error_at(i, kind, site))
         {
             self.status = reason.into();
             return;
         }
         let replaces_methyl =
-            anchor.is_some_and(|idx| self.structure.methyl_replacement(idx, kind).is_some());
+            anchor.is_some_and(|idx| self.structure.methyl_replacement_at(idx, kind, site));
         let named_by_formula = self.named_by_formula();
         self.push_undo();
-        let (index, overlap) = self.structure.attach_fragment_at(anchor, world, kind);
+        let (index, overlap) = self
+            .structure
+            .attach_fragment_with_site(anchor, world, kind, site);
         if named_by_formula {
             self.structure.name = self.structure.formula_unicode();
         }
         self.select_atom(index);
-        self.status = if replaces_methyl {
-            format!("Replaced CH₃ with {}", kind.label())
-        } else if anchor.is_some() {
-            format!("Attached {} fragment", kind.label())
+        let group = if site.is_some() {
+            kind.active_site_label(site)
         } else {
-            format!("Placed {} fragment", kind.label())
+            kind.label()
+        };
+        self.status = if replaces_methyl {
+            format!("Replaced CH₃ with {group}")
+        } else if anchor.is_some() {
+            format!("Attached {group} fragment")
+        } else {
+            format!("Placed {group} fragment")
         };
         if overlap {
             self.status
@@ -342,7 +354,7 @@ impl Studio {
                 triple,
             } => match self.tool {
                 Tool::Select | Tool::BoxSelect | Tool::Lasso | Tool::Move => {
-                    let kind = if triple {
+                    let mut kind = if triple {
                         SmartSelectKind::Molecule
                     } else if self.structure.has_metals()
                         && self
@@ -355,7 +367,14 @@ impl Studio {
                     } else {
                         SmartSelectKind::Group
                     };
-                    match self.structure.smart_select(&[index], kind) {
+                    let result = match self.structure.smart_select(&[index], kind) {
+                        Err(_) if kind == SmartSelectKind::Ligand => {
+                            kind = SmartSelectKind::Group;
+                            self.structure.smart_select(&[index], kind)
+                        }
+                        other => other,
+                    };
+                    match result {
                         Ok((picked, msg)) => {
                             if additive {
                                 self.extend_selection(picked);
@@ -428,6 +447,8 @@ impl Studio {
                         if anchor != index {
                             self.push_undo();
                             let order = self.structure.cycle_bond_order(anchor, index);
+                            self.selection = vec![anchor, index];
+                            self.sync_selection_inputs();
                             self.status =
                                 format!("Bond #{}–#{} (order {order})", anchor + 1, index + 1);
                         }
@@ -511,7 +532,7 @@ impl Studio {
                         self.selection.clear();
                     }
                     self.bond_anchor = None;
-                    self.periodic_picker_open = false;
+                    self.periodic_picker_opener = None;
                 }
             },
         }

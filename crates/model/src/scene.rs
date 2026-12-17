@@ -1575,6 +1575,42 @@ pub fn selections_bounds(doc: &Document, selections: &[Vec<u64>]) -> Vec<Option<
     selections_bounds_in_axes(doc, selections, None)
 }
 
+// A scene pass can measure many disjoint groups, but assigns a visible 3D
+// frame to only one owner. Measure shared frames and overlapping links singly.
+pub(crate) fn caption_bounds(doc: &Document, groups: &[Vec<u64>]) -> Vec<Option<(Point, Point)>> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    if groups.len() == 1 {
+        return selections_bounds(doc, groups);
+    }
+    let mut owner = std::collections::HashMap::new();
+    let overlap = groups
+        .iter()
+        .enumerate()
+        .any(|(i, ids)| ids.iter().any(|&id| owner.insert(id, i).is_some()));
+    let shared = doc.models.iter().any(|model| {
+        if model.display == crate::models3d::Display::TwoD {
+            return false;
+        }
+        let mut groups = model
+            .linked_ids(doc)
+            .into_iter()
+            .filter_map(|id| owner.get(&id));
+        groups
+            .next()
+            .is_some_and(|first| groups.any(|group| group != first))
+    });
+    if overlap || shared {
+        groups
+            .iter()
+            .map(|ids| selection_bounds(doc, ids))
+            .collect()
+    } else {
+        selections_bounds(doc, groups)
+    }
+}
+
 /// Visible selected ink, with 3D model frames measured separately by the caller.
 pub fn selections_ink_bounds(
     doc: &Document,
@@ -2093,7 +2129,9 @@ fn recover_rounded_span(
 }
 
 fn rounded_connector(bond: &Bond) -> bool {
-    bond.order == 1 && bond.display == "plain" && !bond.projection
+    !bond.projection
+        && (bond.order == 1 && bond.display == "plain"
+            || bond.is_dative() && bond.display == "solid")
 }
 
 fn rounded_label_end(
@@ -3450,7 +3488,8 @@ fn push_junctions(
                 .unwrap_or_default();
             let outline = Primitive::Polygon(points);
             let parts = if let Some(bond) = doc.bonds.get(bond_index) {
-                let rounded_cut = !gaps.is_empty() && bond.display == "plain";
+                let rounded_cut =
+                    !gaps.is_empty() && matches!(bond.display.as_str(), "plain" | "solid");
                 let cut = crate::crossings::cut_bond(outline, gaps, rounded_cut);
                 opacity.bond_parts(doc, bond, cut, rounded_cut)
             } else {
@@ -4085,14 +4124,16 @@ fn push_bond(
     let mut pieces = Vec::new();
     if rail {
         match b.display.as_str() {
-            "plain" if !matches!(b.order, 2 | 7) && stroked(scene, b) => {
+            "plain" | "solid" if !matches!(b.order, 2 | 7) && stroked(scene, b) => {
                 pieces.extend(
                     stroked_outline(scene, b, start, end)
                         .into_iter()
                         .map(BondPiece::plain),
                 );
             }
-            "plain" | "bold" | "wedge" if !matches!(b.order, 2 | 7) && joins.needed(b) => {
+            "plain" | "solid" | "bold" | "wedge"
+                if !matches!(b.order, 2 | 7) && joins.needed(b) =>
+            {
                 pieces.push(BondPiece::plain(Primitive::Polygon(
                     joins.polygon(b, start, end),
                 )));
@@ -4165,7 +4206,7 @@ fn finish_bond_paint(
         out.extend(pieces.into_iter().map(|piece| piece.primitive));
         return;
     }
-    let round_cuts = !gaps.is_empty() && b.display == "plain";
+    let round_cuts = !gaps.is_empty() && matches!(b.display.as_str(), "plain" | "solid");
     for BondPiece {
         primitive,
         depth,
@@ -4524,7 +4565,7 @@ fn push_bond_rails(
 /// strokes would darken where they meet.
 fn stroked(scene: BondScene<'_, '_>, b: &Bond) -> bool {
     scene.lines
-        && b.display == "plain"
+        && matches!(b.display.as_str(), "plain" | "solid")
         && !b.is_projected_dative()
         && scene.joins.needed(b)
         && scene.opacity.opaque(b)

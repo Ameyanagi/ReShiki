@@ -1174,22 +1174,34 @@ pub fn indicators(doc: &Document) -> Vec<Indicator> {
 }
 
 pub(crate) fn indicators_with_geometry(doc: &Document, drawn: &Document) -> Vec<Indicator> {
-    // Most drawings have no indicators. Check their inexpensive display rules
-    // before resolving collapsed-group visibility across the whole graph.
-    let atom_candidate = doc.atoms.iter().any(|a| {
-        a.display.number.is_some()
-            || map_indicator_shown(a, doc)
-            || (stereo_indicator_shown(a, doc) && atom_stereo_code(a, doc).is_some())
-            || a.stereo_group.is_some()
-    });
-    let bond_candidate = doc.bonds.iter().any(|b| {
-        bond_indicator_shown(b, doc)
-            && stereo_code(b.cip_label.as_deref(), b.undefined_stereo, doc).is_some()
-    });
-    if !atom_candidate && !bond_candidate {
+    if indicator_atoms(doc).next().is_none() {
         return Vec::new();
     }
     layout_indicators(doc, drawn)
+}
+
+// Cheap display candidates, before resolving collapsed-group visibility.
+// Both ends of a bond belong to the same molecule, so its first atom suffices.
+pub(crate) fn indicator_atoms(doc: &Document) -> impl Iterator<Item = u64> + '_ {
+    let atoms = doc
+        .atoms
+        .iter()
+        .filter(|a| {
+            a.display.number.is_some()
+                || map_indicator_shown(a, doc)
+                || (stereo_indicator_shown(a, doc) && atom_stereo_code(a, doc).is_some())
+                || a.stereo_group.is_some()
+        })
+        .map(|a| a.id);
+    let bonds = doc
+        .bonds
+        .iter()
+        .filter(|b| {
+            bond_indicator_shown(b, doc)
+                && stereo_code(b.cip_label.as_deref(), b.undefined_stereo, doc).is_some()
+        })
+        .map(|b| b.a);
+    atoms.chain(bonds)
 }
 
 fn layout_indicators(doc: &Document, drawn: &Document) -> Vec<Indicator> {

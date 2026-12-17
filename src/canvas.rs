@@ -103,6 +103,7 @@ pub use previews::{
     ScientificPreview, TemplateAnchorPreview, TemplateThumbnail,
 };
 pub(crate) use previews::{HydrogenChip, HydrogenTone, MapChip, Picks, PinPicker};
+pub(crate) use render::draw_document_with_minimum_stroke;
 use reshiki::{
     arrow_anchors::Pick,
     arrows::{ArrowStyle, Preset},
@@ -257,6 +258,9 @@ pub enum Edit {
     ArrowTarget(World, bool),
     CancelArrowSource,
     Select(Vec<u64>),
+    /// A plain click inside a 2+ selection makes the clicked piece of it the
+    /// key object Align and Distribute reference; the selection is untouched.
+    DesignateKeyObject(Vec<u64>),
     /// Preserve the exact mouse position for a keyboard hotspot handoff.
     SelectAt(Vec<u64>, World),
     /// A direct bond pick keeps its identity distinct from two selected atoms.
@@ -573,7 +577,7 @@ impl State {
         doc: &Document,
         selected: &[u64],
     ) -> std::rc::Rc<[Primitive]> {
-        self.scene.borrow_mut().render(doc, selected).1
+        self.scene.borrow_mut().render(doc, selected, &[]).1
     }
 }
 
@@ -983,6 +987,9 @@ pub struct MoleculeCanvas<'a> {
     /// The label the Atom tool gives each new atom: `R` on an R group's `*`.
     pub atom_label: Option<&'a str>,
     pub selected: &'a [u64],
+    /// The designated key object's ids for Align, inside `selected`: their
+    /// selection markers are drawn in the key color, not the teal accent.
+    pub(crate) key_object: &'a [u64],
     pub(crate) selected_model_view: Option<u64>,
     pub(crate) reviewing_pair: bool,
     pub tool: Tool,
@@ -1065,6 +1072,7 @@ impl<'a> MoleculeCanvas<'a> {
             element: "C",
             atom_label: None,
             selected,
+            key_object: &[],
             selected_model_view: None,
             reviewing_pair: false,
             tool: Tool::Select,

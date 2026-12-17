@@ -54,6 +54,20 @@ impl App {
         if let Some(task) = self.tube_bend_gate(&message) {
             return Break(task);
         }
+        if self.compound_labels.open() {
+            match &message {
+                Message::CompoundLabels(_) => {}
+                Message::Escape => {
+                    return Break(
+                        self.compound_labels_action(super::compound_numbers::Action::Close),
+                    );
+                }
+                _ if !atom_text::background(&message) && !self.answers_save_dialog(&message) => {
+                    return Break(Task::none());
+                }
+                _ => {}
+            }
+        }
         if self.recovery_manager.open() {
             match &message {
                 Message::Recovery(_) => {}
@@ -122,6 +136,7 @@ impl App {
             || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
             || self.qc_export.is_some()
+            || self.compound_labels.open()
             || (self.gif_export.is_some() && id == self.tab.id)
         {
             return Some("A dialog is open in ReShiki");

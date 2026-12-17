@@ -2,8 +2,8 @@
 //! else on `App` is app-wide (tool, settings, libraries, chrome, dialogs).
 use super::{
     arcs, arrows, atom_labels, atom_text, autosave, document_styles, graphics, inline_text,
-    inspector, joining, label_refresh, molecule_shortcuts, naming, numeric_transforms, pages,
-    pictures, reaction_mapping, reactions, typography,
+    inspector, joining, key_object, label_refresh, molecule_shortcuts, naming, numeric_transforms,
+    pages, pictures, reaction_mapping, reactions, typography,
 };
 use crate::canvas::Camera;
 use crate::session::Binding;
@@ -59,6 +59,9 @@ pub(super) struct DocumentTab {
     /// A separately selected Both-mode frame, identified by a linked atom and
     /// this file epoch. `selected` keeps its source scope for model/results UI.
     pub(super) selected_model_view: Option<(u64, u64)>,
+    /// The transient "align to key object" designation; never persisted and
+    /// never its own undo step.
+    pub(super) key_object: key_object::State,
     pub(super) hover: Option<(Point, u64)>,
     pub(super) keyboard_drawing: reshiki::keyboard_drawing::State,
     /// Keyboard Connect for equipment, in progress in this drawing.
@@ -254,6 +257,7 @@ impl DocumentTab {
             selected: vec![],
             selected_bond: None,
             selected_model_view: None,
+            key_object: Default::default(),
             hover: None,
             keyboard_drawing: Default::default(),
             connect: None,
@@ -478,6 +482,15 @@ impl DocumentTab {
             && self.joining.is_none()
             && self.pictures.active.is_none()
             && self.studio3d.is_none()
+    }
+
+    /// An unchanged empty 3D Studio tab with nothing in progress, which clicking
+    /// the 3D header toggle replaces back into a blank 2D drawing tab.
+    pub(super) fn reusable_studio3d(&self) -> bool {
+        self.path.is_none()
+            && self.office.is_none()
+            && self.untitled_name.is_none()
+            && self.studio3d.as_ref().is_some_and(|s| s.is_blank())
     }
 }
 

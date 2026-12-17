@@ -449,7 +449,7 @@ impl App {
             } else {
                 None
             },
-            keyboard_marker: show_keyboard_target && self.tab.keyboard_drawing.shown(),
+            keyboard_marker: show_keyboard_target && self.keyboard_marker_visible(),
             morph: self.model_morph(),
             model_generation: self.model_generation(),
             result_label: self.xtb_label(),
@@ -503,6 +503,11 @@ impl App {
             } else {
                 &self.tab.selected
             },
+            key_object: self
+                .tab
+                .key_object
+                .active(self.display_document(), &self.tab.selected)
+                .unwrap_or(&[]),
             tool: self.tool,
             camera: self.tab.camera,
             grid: self.grid,
@@ -884,13 +889,25 @@ impl App {
                     tooltip::Position::Bottom,
                 )
             } else {
+                let in_3d = self.active_is_studio3d();
+                let has_3d = self.strip().any(|tab| tab.studio3d.is_some());
+                let (label, tip) = if in_3d {
+                    ("Return to 2D drawing", "Return to 2D drawing")
+                } else if has_3d {
+                    ("Switch to 3D Studio", "Switch to 3D Studio")
+                } else {
+                    (
+                        "Open 3D Studio",
+                        "Open 3D Studio (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
+                    )
+                };
                 hover_hint(
                     reshiki::accessibility::button(
                         "header-studio-3d",
-                        "New 3D Studio tab",
+                        label,
                         canvas(super::studio3d::icons::StudioGlyph {
                             icon: super::studio3d::icons::StudioIcon::Cube3d,
-                            active: self.active_is_studio3d(),
+                            active: in_3d,
                         })
                         .width(22)
                         .height(22),
@@ -898,9 +915,9 @@ impl App {
                     .width(36)
                     .height(36)
                     .padding(7)
-                    .style(control(self.active_is_studio3d()))
-                    .on_press(Message::Studio3d(super::studio3d::Action::OpenNewTab)),
-                    "New 3D Studio tab (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
+                    .style(control(in_3d))
+                    .on_press(Message::Studio3d(super::studio3d::Action::ToggleStudio)),
+                    tip,
                     tooltip::Position::Bottom,
                 )
             },
@@ -1389,6 +1406,14 @@ impl App {
                     enabled: true,
                 });
             }
+        }
+        if !self.tab.doc.atoms.is_empty() {
+            commands.push(RowCommand {
+                label: "Labels…",
+                menu: "Compound labels…",
+                message: Message::CompoundLabels(super::compound_numbers::Action::Open(Vec::new())),
+                enabled: !self.tab.busy,
+            });
         }
         if !self.tab.doc.compound_numbers.is_empty() {
             commands.push(RowCommand {
@@ -4448,6 +4473,15 @@ pub(super) fn element_control<'a>(
     doc: &'a reshiki::document::Document,
     symbol: &'a str,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + 'a {
+    element_swatch_control(active, move |mode| {
+        reshiki::canvas_theme::element_swatch(doc, symbol, mode)
+    })
+}
+
+pub(super) fn element_swatch_control(
+    active: bool,
+    swatch: impl Fn(reshiki::canvas_theme::CanvasTheme) -> Option<[u8; 3]>,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
         use reshiki::canvas_theme::CanvasTheme;
         let mut style = control(active)(theme, status);
@@ -4459,9 +4493,7 @@ pub(super) fn element_control<'a>(
         } else {
             CanvasTheme::Light
         };
-        if let Some(rgb) = reshiki::canvas_theme::element_swatch(doc, symbol, mode)
-            .filter(|_| status != button::Status::Disabled)
-        {
+        if let Some(rgb) = swatch(mode).filter(|_| status != button::Status::Disabled) {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let background = crate::appearance::from_rgb(reshiki::color_contrast::tile(
                 rgb,

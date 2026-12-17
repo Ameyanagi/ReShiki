@@ -4,7 +4,7 @@ mod handedness;
 mod layout;
 
 use super::{App, Camera3d, Origin, Structure, Studio, plural, structure::sub3};
-use reshiki::bonds::BondPreset;
+use reshiki::bonds::{BondPreset, DATIVE};
 use reshiki::document::Document;
 use reshiki::models3d::{self, Display, Hydrogen, Model3d, Placed};
 use reshiki::science::stereo_changes_strict;
@@ -28,9 +28,21 @@ pub(super) struct LinkedModel {
     positions: Vec<[f32; 3]>,
     drawing: HashMap<u64, layout::Site>,
     cell: Option<models3d::Cell>,
+    // Studio stores order and direction, not drawing stereochemistry or projection paint.
+    styled_bonds: HashSet<(u64, u64)>,
 }
 
 impl LinkedModel {
+    fn styled_bonds(doc: &Document) -> HashSet<(u64, u64)> {
+        doc.bonds
+            .iter()
+            .filter(|b| {
+                b.projection || b.order == 1 && (b.display != "plain" || b.specifies_stereo())
+            })
+            .map(|b| (b.a.min(b.b), b.a.max(b.b)))
+            .collect()
+    }
+
     fn capture(doc: &Document, index: usize) -> Option<Self> {
         let model = doc.models.get(index)?;
         let sources = model.frame_sources();
@@ -55,6 +67,7 @@ impl LinkedModel {
             chemistry: model.source_chemistry(doc),
             positions,
             cell: model.cell.clone(),
+            styled_bonds: Self::styled_bonds(doc),
         })
     }
 
@@ -79,16 +92,64 @@ impl LinkedModel {
     }
 }
 
+impl Studio {
+    /// Direct single/dative bond in donor-first order for the Dative checkbox.
+    pub(super) fn selected_dative_bond(&self) -> Option<(usize, super::structure::Bond3)> {
+        let [a, b] = self.selection[..] else {
+            return None;
+        };
+        let s = &self.structure;
+        let (left, right) = (s.atoms.get(a)?, s.atoms.get(b)?);
+        let (index, &bond) = s
+            .bonds
+            .iter()
+            .enumerate()
+            .find(|(_, edge)| edge.connects(a, b))?;
+        if !matches!(bond.order, 1 | DATIVE) {
+            return None;
+        }
+        // A crossing has no directional order in the drawing. Avoid ambiguous image pairs.
+        if s.cell.is_some()
+            && s.crossings
+                .as_ref()?
+                .iter()
+                .any(|edge| (edge.a == a && edge.b == b) || (edge.a == b && edge.b == a))
+        {
+            return None;
+        }
+        if let (Some(i), Some(j), Some(link)) = (
+            left.source,
+            right.source,
+            self.origin.as_ref().and_then(|o| o.model.as_ref()),
+        ) && link.styled_bonds.contains(&(i.min(j), i.max(j)))
+        {
+            return None;
+        }
+        if bond.order == DATIVE {
+            return Some((index, bond));
+        }
+        // The metal accepts regardless of click order. Otherwise the first pick donates.
+        let (a, b) = if super::structure::is_metal_element(&left.element)
+            && !super::structure::is_metal_element(&right.element)
+        {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        Some((index, super::structure::Bond3 { a, b, order: 1 }))
+    }
+}
+
 /// Studio stores chemical order only. Give new partial bonds the drawing's
 /// solid/dashed appearance. Unchanged linked bonds retain their own styling.
 fn write_drawing_bond(doc: &mut Document, a: u64, b: u64, order: u8) {
     if doc
         .bond_between(a, b)
-        .is_some_and(|(_, old)| old.order == order && (order != 5 || old.a == a))
+        .is_some_and(|(_, old)| old.order == order && (order != DATIVE || old.a == a))
     {
         return;
     }
-    doc.add_bond(a, b, order, "plain");
+    doc.add_bond(a, b, order, if order == DATIVE { "solid" } else { "plain" });
     if order == 7
         && let Some(bond) = doc.bonds.iter_mut().find(|bond| bond.connects(a, b))
     {
@@ -183,6 +244,27 @@ fn projected_spacing(view: Camera3d, sites: &[[f64; 3]]) -> f32 {
     min_squared.sqrt() as f32
 }
 
+impl Structure {
+    // A drawing keeps the geometry, while freeze flags and internal
+    // coordinates for optimization or scans stay in the Studio document.
+    pub(super) fn transfer_reminder(&self) -> Option<&'static str> {
+        let frozen = self.atoms.iter().any(|atom| atom.frozen);
+        match (frozen, !self.constraints.is_empty()) {
+            (true, true) => Some("Save a Studio file to keep frozen atoms and constraints."),
+            (true, false) => Some("Save a Studio file to keep atoms frozen."),
+            (false, true) => Some("Save a Studio file to keep constraints."),
+            (false, false) => None,
+        }
+    }
+
+    fn append_transfer_reminder(&self, status: &mut String) {
+        if let Some(reminder) = self.transfer_reminder() {
+            status.push_str(" · ");
+            status.push_str(reminder);
+        }
+    }
+}
+
 impl App {
     /// The drawing can recycle a deleted atom ID immediately. Invalidate the
     /// old link when its sites disappear, even if an identical molecule is
@@ -247,6 +329,7 @@ impl App {
             && let Some(structure) = Structure::from_document_2d(doc, &ids)
         {
             let link = LinkedModel {
+                styled_bonds: LinkedModel::styled_bonds(doc),
                 index: None,
                 sources: ids.iter().copied().map(Some).collect(),
                 drawing: layout::drawing_sites(
@@ -764,6 +847,7 @@ impl App {
                     "Updated linked 3D model ({})",
                     plural(structure.atoms.len(), "atom", "atoms")
                 );
+                structure.append_transfer_reminder(&mut self.status);
             }
             return;
         }
@@ -905,16 +989,22 @@ impl App {
             if parent.is_some() {
                 continue;
             }
-            let p2d = if let Some(site) = detached.and_then(|sites| sites.get(&atom.source?)) {
-                insert_origin.offset(site.offset.x * length, site.offset.y * length)
-            } else {
-                let [x, y, _] = projection.rotate_vec(sub3(atom.xyz, center));
-                insert_origin.offset(x as f32 * scale_2d, -y as f32 * scale_2d)
-            };
-            let id = atom
-                .source
-                .filter(|id| existing.contains(id))
-                .unwrap_or_else(|| self.tab.doc.add_atom(&atom.element, p2d));
+            let (p2d, depth) =
+                if let Some(site) = detached.and_then(|sites| sites.get(&atom.source?)) {
+                    (
+                        insert_origin.offset(site.offset.x * length, site.offset.y * length),
+                        site.depth * length,
+                    )
+                } else {
+                    let [x, y, z] = projection.rotate_vec(sub3(atom.xyz, center));
+                    let z_world = z as f32 * scale_2d;
+                    (
+                        insert_origin.offset(x as f32 * scale_2d, -y as f32 * scale_2d),
+                        if z_world.abs() < 1e-4 { 0.0 } else { z_world },
+                    )
+                };
+            let existing_id = atom.source.filter(|id| existing.contains(id));
+            let id = existing_id.unwrap_or_else(|| self.tab.doc.add_atom(&atom.element, p2d));
             if before.atom(id).is_some_and(|a| {
                 a.element != atom.element
                     || a.charge != i32::from(atom.charge)
@@ -923,6 +1013,9 @@ impl App {
                 self.tab.doc.invalidate_chemistry(&[id]);
             }
             if let Some(a) = self.tab.doc.atom_mut(id) {
+                if existing_id.is_none() {
+                    a.depth = depth;
+                }
                 if a.element != atom.element {
                     // Fixed H counts and radical states belong to the old element.
                     if a.no_implicit || a.explicit_h > 0 {
@@ -997,6 +1090,7 @@ impl App {
             for atom in &mut self.tab.doc.atoms {
                 if let Some(&position) = positions.get(&atom.id) {
                     atom.position = position;
+                    atom.depth = 0.0;
                 }
             }
         }
@@ -1249,6 +1343,7 @@ impl App {
                 plural(structure.atoms.len(), "atom", "atoms")
             )
         };
+        structure.append_transfer_reminder(&mut self.status);
         self.error = false;
     }
 }

@@ -225,25 +225,15 @@ impl Drawing {
             if dc.is_invalid() {
                 return Err(Error::from_win32());
             }
-            // The source is a 1200-dpi image, while the metafile DC uses screen
-            // pixels. Map the whole source into the physical HIMETRIC frame.
-            let viewport = SIZE {
-                cx: ((i64::from(extent.cx) * i64::from(GetDeviceCaps(dc, HORZRES)))
-                    / i64::from(GetDeviceCaps(dc, HORZSIZE).max(1) * 100))
-                .max(1) as i32,
-                cy: ((i64::from(extent.cy) * i64::from(GetDeviceCaps(dc, VERTRES)))
-                    / i64::from(GetDeviceCaps(dc, VERTSIZE).max(1) * 100))
-                .max(1) as i32,
-            };
-            SetMapMode(dc, MM_ANISOTROPIC);
-            let _ = SetWindowExtEx(dc, width, height, None);
-            let _ = SetViewportExtEx(dc, viewport.cx, viewport.cy, None);
+            // GDI can report DPI-virtualized screen metrics while recording
+            // the physical display in the header. Use 0.01 mm units for both
+            // the destination and the frame, independent of the display.
             let painted = AlphaBlend(
                 dc,
                 0,
                 0,
-                width,
-                height,
+                extent.cx,
+                extent.cy,
                 source.dc,
                 0,
                 0,
@@ -272,6 +262,7 @@ impl Drawing {
             if written != size {
                 return Err(error("Incomplete Office preview"));
             }
+            crate::printing::set_metafile_resolution(&mut bytes, None).map_err(error)?;
             bytes
         };
         Ok(Self {

@@ -445,6 +445,12 @@ impl Writer<'_> {
                     _ => return Err(invalid("Unsupported bond display")),
                 })
             };
+            let solid_dative = b.is_dative() && b.display == "solid";
+            let primary = if solid_dative {
+                "Solid"
+            } else {
+                display(&b.display)?
+            };
             let color = self.color(b.color)?;
             let n = self.tree.add(
                 Some(self.fragment),
@@ -454,10 +460,17 @@ impl Writer<'_> {
                     ("B", self.atom_xml(b.a)?),
                     ("E", self.atom_xml(b.b)?),
                     ("Order", order),
-                    ("Display", display(&b.display)?.into()),
+                    ("Display", primary.into()),
                     ("color", color),
                 ],
             )?;
+            if solid_dative {
+                self.tree.add(
+                    Some(n),
+                    "objecttag",
+                    [("Name", crate::exchange::SOLID_DATIVE_TAG.into())],
+                )?;
+            }
             if b.order == 4 && b.projection {
                 self.tree.set(n, "IgnoreWarnings", "yes")?;
             }

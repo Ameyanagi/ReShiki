@@ -95,6 +95,13 @@ impl App {
                 studio.status = "Select an active scan constraint.".into();
                 return Task::none();
             };
+            if let Some(reason) = studio
+                .compute
+                .scan_unavailability(studio.structure.engine_input())
+            {
+                studio.status = reason.into();
+                return Task::none();
+            }
             Some(scan.clone())
         } else {
             None
@@ -104,6 +111,14 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         let is_scan = false;
         if !is_scan
+            && matches!(
+                studio.compute.task,
+                ComputeTask::Conformers | ComputeTask::Neb
+            )
+        {
+            return self.run_studio3d_ensemble_or_neb(force_local);
+        }
+        if !is_scan
             && let Some(reason) = studio
                 .compute
                 .unavailability_for_structure(&studio.structure, force_local)
@@ -111,8 +126,6 @@ impl App {
             studio.status = reason.into();
             return Task::none();
         }
-        studio.pre_apply_structure = None;
-        studio.active_slider = None;
         let source_geom_id = studio.geometry_state_id;
 
         let is_periodic = studio.structure.cell.is_some();
@@ -124,10 +137,23 @@ impl App {
             && compute::has_frozen_internal(&studio.structure);
         let use_worker =
             !is_scan && !force_local && !use_native && studio.compute.worker_is_available();
+        if !is_scan
+            && !force_local
+            && !use_native
+            && !use_worker
+            && (studio.compute.family != super::BackendFamily::Mlip
+                || studio.compute.mlip_model != super::MlipModel::LocalDemo)
+        {
+            studio.status = "Engine unavailable. Choose another model.".into();
+            return Task::none();
+        }
+        studio.pre_apply_structure = None;
+        studio.active_slider = None;
         let tab_id = self.tab.id;
         studio.cancel_compute_if_running("Replaced by newer run");
         let cancel = studio.compute_job.start();
         let job_id = studio.compute_job.id;
+        studio.compute_running_task = Some(studio.compute.task);
         studio.compute_is_scan = is_scan;
         studio.compute_is_worker = use_worker;
         studio.compute_source_state_id = Some(source_geom_id);
@@ -213,6 +239,182 @@ impl App {
         })
     }
 
+    pub(super) fn run_studio3d_ensemble_or_neb(&mut self, force_local: bool) -> Task<Message> {
+        let tab_id = self.tab.id;
+        #[cfg(not(target_arch = "wasm32"))]
+        let (low_memory, threads) = (self.appearance.mlip.low_memory, self.xtb.settings.threads());
+        let Some(studio) = &mut self.tab.studio3d else {
+            return Task::none();
+        };
+        let task = studio.compute.task;
+        if let Some(reason) = studio
+            .compute
+            .unavailability_for_structure(&studio.structure, force_local)
+        {
+            studio.status = reason.into();
+            return Task::none();
+        }
+        let source_geom_id = studio.geometry_state_id;
+        let structure = studio.structure.clone();
+        #[allow(unused_mut)]
+        let mut config = studio.compute.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            config.low_memory = low_memory;
+            config.threads = threads;
+        }
+
+        if task == ComputeTask::Neb {
+            let (Some(reactant), Some(product)) =
+                (studio.neb_reactant.clone(), studio.neb_product.clone())
+            else {
+                studio.status = "Set both Reactant and Product before running CI-NEB.".into();
+                return Task::none();
+            };
+            if let Err(err) = super::ensemble::validate_and_align_endpoints(&reactant, &product)
+                .and_then(|_| {
+                    super::ensemble::validate_endpoints_match_working(&studio.structure, &reactant)
+                })
+            {
+                studio.status = err;
+                return Task::none();
+            }
+            let n_images = studio
+                .neb_images_input
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(9)
+                .clamp(5, 19);
+            let neb_cfg = super::ensemble::NebConfig {
+                num_images: n_images,
+                ..super::ensemble::NebConfig::default()
+            };
+            studio.cancel_compute_if_running("Replaced by newer run");
+            let cancel = studio.compute_job.start();
+            let job_id = studio.compute_job.id;
+            studio.compute_is_scan = false;
+            studio.compute_is_worker = false;
+            studio.compute_source_state_id = Some(source_geom_id);
+            studio.mode_animating = false;
+            studio.status = format!("Running {n_images}-image CI-NEB…");
+
+            #[cfg(not(target_arch = "wasm32"))]
+            let future = background("NEB", move || {
+                let (res, summary) = compute::run_neb_cancellable(
+                    &reactant,
+                    &product,
+                    &config,
+                    neb_cfg,
+                    force_local,
+                    &cancel.xtb,
+                    &cancel.flag,
+                )?;
+                Ok((res, None, Some(summary)))
+            });
+
+            #[cfg(target_arch = "wasm32")]
+            let future = async move {
+                let _ = (reactant, product, config, neb_cfg, force_local, cancel);
+                Err::<
+                    (
+                        ComputeResult,
+                        Option<super::ensemble::ConformerEnsemble>,
+                        Option<super::ensemble::NebPathSummary>,
+                    ),
+                    String,
+                >("CI-NEB runs in the desktop app.".into())
+            };
+
+            return Task::perform(future, move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::EnsembleFinished(
+                        tab_id,
+                        job_id,
+                        source_geom_id,
+                        res,
+                    ))),
+                )
+            });
+        }
+
+        // Conformer search
+        let num_starts = studio
+            .conformer_starts_input
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(12)
+            .clamp(2, 48);
+        let window_kcal = studio
+            .conformer_window_input
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(10.0);
+        let temp_k = studio
+            .compute
+            .temp_k_input
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 1.0)
+            .unwrap_or(298.15);
+        let conf_cfg = super::ensemble::ConformerConfig {
+            num_starts,
+            window_kcal,
+            temperature_k: temp_k,
+            ..super::ensemble::ConformerConfig::default()
+        };
+        studio.cancel_compute_if_running("Replaced by newer run");
+        let cancel = studio.compute_job.start();
+        let job_id = studio.compute_job.id;
+        studio.compute_running_task = Some(studio.compute.task);
+        studio.compute_is_scan = false;
+        studio.compute_is_worker = false;
+        studio.compute_source_state_id = Some(source_geom_id);
+        studio.mode_animating = false;
+        studio.status = format!("Running conformer search ({num_starts} starts)…");
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let future = background("Conformers", move || {
+            let (res, ensemble) = compute::run_conformer_search_cancellable(
+                &structure,
+                &config,
+                conf_cfg,
+                force_local,
+                &cancel.xtb,
+                &cancel.flag,
+            )?;
+            Ok((res, Some(ensemble), None))
+        });
+
+        #[cfg(target_arch = "wasm32")]
+        let future = async move {
+            let _ = (structure, config, conf_cfg, force_local, cancel);
+            Err::<
+                (
+                    ComputeResult,
+                    Option<super::ensemble::ConformerEnsemble>,
+                    Option<super::ensemble::NebPathSummary>,
+                ),
+                String,
+            >("Conformer search runs in the desktop app.".into())
+        };
+
+        Task::perform(future, move |res| {
+            Message::Tab(
+                tab_id,
+                Box::new(Message::Studio3d(Action::EnsembleFinished(
+                    tab_id,
+                    job_id,
+                    source_geom_id,
+                    res,
+                ))),
+            )
+        })
+    }
+
     pub(super) fn run_studio3d_clean(
         &mut self,
         constraint: Option<InternalConstraint>,
@@ -242,9 +444,9 @@ impl App {
         } else if let Some(c) = constraint {
             format!("Relaxing around edited {}…", c.label())
         } else if studio.structure.cell.is_some() {
-            "Cleaning periodic structure (MLIP)…".into()
+            "Cleaning periodic structure…".into()
         } else {
-            "Cleaning geometry (MLIP)…".into()
+            "Cleaning geometry…".into()
         };
 
         let structure = studio.structure.clone();
@@ -365,6 +567,8 @@ impl Studio {
         }
         match result {
             Ok(res) => {
+                self.conformer_ensemble = None;
+                self.neb_summary = None;
                 if is_worker {
                     self.compute.worker_status = "Completed via JSONL worker".into();
                 }

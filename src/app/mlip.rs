@@ -26,6 +26,47 @@ use super::settings_page::text_button;
 use super::workspace::{control, error_text, horizontal_line, hover_hint, muted_text};
 use super::{App, Message};
 
+impl MlipLocalModel {
+    pub(super) fn is_omat(&self) -> bool {
+        // A local file can acquire a catalog ID by filename alone.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.id == "orb-v3-conservative-20-omat"
+                && self
+                    .sha256
+                    .as_deref()
+                    .is_some_and(reshiki_mlip::catalog::is_omat_checkpoint)
+        }
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    pub(super) fn domain_label(&self) -> &'static str {
+        if self.is_omat() {
+            "neutral singlets and doublets · spin-independent energy"
+        } else if self.charge_spin_aware {
+            "charge & spin aware"
+        } else {
+            "neutral closed-shell only"
+        }
+    }
+
+    pub(super) fn state_error(&self, state: (i32, u32), explicit: bool) -> Option<String> {
+        if state == (0, 0) {
+            return None;
+        }
+        if self.is_omat() {
+            return match state {
+                (0, 1) if explicit => None,
+                (0, 1) => Some("Choose Orb-v3 OMat explicitly to use its spin-independent energy for this doublet.".into()),
+                _ => Some("Orb-v3 OMat requires charge 0 and 0 or 1 unpaired electrons.".into()),
+            };
+        }
+        (!self.charge_spin_aware)
+            .then(|| format!("{} handles neutral closed shells only", self.name))
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -441,7 +482,12 @@ impl App {
                 title_row = title_row.push(chip("Local file", false));
             }
 
-            let domain_clean = entry.domain_note.trim_end_matches(" · FP32 compute");
+            let domain_clean = match installed {
+                Some(model) if !model.from_catalog && !entry.charge_spin_aware => {
+                    model.domain_label()
+                }
+                _ => entry.domain_note.trim_end_matches(" · FP32 compute"),
+            };
             let mut info = column![title_row, text(domain_clean).size(11).style(muted_text)]
                 .spacing(2)
                 .width(Length::Fill);
@@ -569,11 +615,7 @@ impl App {
             }
             title_row = title_row.push(chip("Local file", false));
 
-            let domain = if local.charge_spin_aware {
-                "Charge & spin aware"
-            } else {
-                "Neutral closed-shell only"
-            };
+            let domain = local.domain_label();
             let short_path = abbreviate_path(&local.path);
             let status_el: Element<'_, Message> = if exists {
                 let mb = round_mb(local.file_bytes);

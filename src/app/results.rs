@@ -521,13 +521,19 @@ fn completion(message: &Message) -> Option<Completion> {
             use super::studio3d::Action;
             match action {
                 Action::ImportedFile(..)
+                | Action::ImportedReferenceOverlay(..)
+                | Action::ExportedAnimation(..)
+                | Action::ImportedNebProduct(..)
+                | Action::EnsembleFinished(..)
+                | Action::HpcCommandFinished(..)
                 | Action::CleanFinished(..)
                 | Action::ComputeFinished(..)
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
                 Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::RunScan(..) | Action::DownloadMlip(..) => None,
-                Action::OpenNewTab
+                Action::ToggleStudio
+                | Action::OpenNewTab
                 | Action::OpenLinkedFromSelection
                 | Action::OpenLinkedModel(_)
                 | Action::SendTo2d
@@ -538,11 +544,12 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetTool(..)
                 | Action::SetActiveElement(..)
                 | Action::SetElementGeometry(..)
-                | Action::TogglePeriodicPicker
+                | Action::SetPeriodicPicker(..)
                 | Action::PickPeriodicElement(..)
                 | Action::SetBuildPalette(..)
                 | Action::SelectFragmentCategory(..)
                 | Action::SelectFragmentKind(..)
+                | Action::SetFragmentAttachSite(..)
                 | Action::AttachActiveFragmentToSelected
                 | Action::CopyGroup
                 | Action::ClearCopiedGroup
@@ -570,6 +577,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetRenderStyle(..)
                 | Action::CycleLabelMode
                 | Action::ToggleHydrogens
+                | Action::ToggleBondOrders
                 | Action::TogglePolyhedra
                 | Action::ToggleLook
                 | Action::ToggleShowCell
@@ -652,15 +660,22 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetSolventKind(..)
                 | Action::SetSolventCount(..)
                 | Action::PackSolvent
+                | Action::SetSlabBottomInput(..)
+                | Action::PositionSlab(..)
                 | Action::SetVacuumInput(..)
                 | Action::AddVacuumSlab
                 | Action::WrapToCell
                 | Action::SetBackendFamily(..)
+                | Action::CellInput(..)
+                | Action::MlipInput(..)
+                | Action::ToggleMlipModels
                 | Action::SetMlipModel(..)
+                | Action::SetupMlipWorker(..)
                 | Action::SetForceField(..)
                 | Action::SetXtbMethod(..)
                 | Action::SetComputeTask(..)
                 | Action::SetDevice(..)
+                | Action::SetNativeDevice(..)
                 | Action::SetNativeTight(..)
                 | Action::SetFmaxInput(..)
                 | Action::SetStepsInput(..)
@@ -681,13 +696,84 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::RunLocalPreview
                 | Action::CancelCompute
                 | Action::SetInputFormat(..)
+                | Action::ApplyQcTemplate(..)
                 | Action::SetQcJob(..)
                 | Action::InputField(..)
                 | Action::SetDirectCoords(..)
                 | Action::SelectInputFile(..)
                 | Action::CopyActiveInput
                 | Action::SaveActiveInput
-                | Action::SaveInputBundle => None,
+                | Action::SaveInputBundle
+                | Action::SetSterimolFromSelection
+                | Action::SwapSterimolAxis
+                | Action::ToggleSterimolAxes
+                | Action::SetBuriedCenterAtom(..)
+                | Action::SetBuriedRadius(..)
+                | Action::ToggleBuriedIncludeH
+                | Action::SnapshotReferenceOverlay
+                | Action::ImportReferenceOverlay
+                | Action::SetReferenceFromFrame0
+                | Action::ClearReferenceOverlay
+                | Action::ToggleShowReferenceOverlay
+                | Action::ToggleOverlayHeavyOnly
+                | Action::ApplyOverlayAlignment
+                | Action::SetTrajectoryPlotMode(..)
+                | Action::SetRdfPair(..)
+                | Action::ExportAnimationGif
+                | Action::ExportAnimationPngs
+                | Action::SetConformerStarts(..)
+                | Action::SetConformerWindow(..)
+                | Action::CompareConformerToBest
+                | Action::ExportConformersXyz
+                | Action::SetNebReactant
+                | Action::SetNebProduct
+                | Action::ImportNebProduct
+                | Action::Import2dTsResult
+                | Action::SwapNebEndpoints
+                | Action::ClearNebEndpoints
+                | Action::SetNebImages(..)
+                | Action::PreviewNebIdpp
+                | Action::JumpToNebTs
+                | Action::OpenNebInInput
+                | Action::SetNebInputMode(..)
+                | Action::ConvertToPrimitiveCell
+                | Action::ConvertToConventionalCell
+                | Action::HexagonalToOrthorhombic
+                | Action::SetStrainField(..)
+                | Action::ApplyCellStrain
+                | Action::SetDedupeTol(..)
+                | Action::RemoveDuplicateAtoms
+                | Action::SetShellRadius(..)
+                | Action::ToggleShellWholeMolecules
+                | Action::ExtractSphericalShell
+                | Action::SetPolymerMonomerA(..)
+                | Action::SetPolymerMonomerB(..)
+                | Action::SetPolymerArch(..)
+                | Action::SetPolymerTacticity(..)
+                | Action::SetPolymerDegree(..)
+                | Action::BuildPolymerChain
+                | Action::SetSelectedLayer(..)
+                | Action::ClearAllLayers
+                | Action::SetSpinInput(..)
+                | Action::ApplySelectedSpin
+                | Action::SyncZMatrixFromStructure
+                | Action::SetZMatrixInput(..)
+                | Action::ApplyZMatrix
+                | Action::CopyZMatrix
+                | Action::BatchAddCurrent
+                | Action::BatchAddTrajectory
+                | Action::BatchLoadEntry(..)
+                | Action::BatchRemoveEntry(..)
+                | Action::BatchClear
+                | Action::ExportBatchProject
+                | Action::SetHpcScheduler(..)
+                | Action::SetHpcHost(..)
+                | Action::SetHpcRemoteDir(..)
+                | Action::SetHpcPartition(..)
+                | Action::SetHpcWalltime(..)
+                | Action::CopyHpcScript
+                | Action::SubmitHpcRemote
+                | Action::PollHpcQueue => None,
             }
         }
         Message::Optimization(action) => {
@@ -952,6 +1038,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Open(..) => Some(Completion::MacFiles),
             }
         }
+        #[cfg(any(target_os = "macos", test))]
+        Message::MacMenu(_) => None,
         #[cfg(not(target_arch = "wasm32"))]
         Message::Agent(action) => match action {
             super::agent::Action::Request(..) => Some(Completion::Agent),
@@ -1167,6 +1255,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ChainAtoms(..)
         | Message::ChainAngle(..)
         | Message::ApplyBondPreset(..)
+        | Message::SetBondDative(_)
         | Message::BondPosition(..)
         | Message::BondColor(..)
         | Message::ApplyBondColor
@@ -1203,6 +1292,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::ToggleProperty(..)
         | Message::ShowMasses(..)
         | Message::NumberCompound(..)
+        | Message::CompoundLabels(..)
         | Message::RenumberCompounds
         | Message::PropertyPlaces(..)
         | Message::FontSize(..)

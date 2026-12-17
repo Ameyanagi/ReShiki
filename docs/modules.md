@@ -64,6 +64,7 @@ explains how the crates and modules fit together.
 - `src/app/command_palette/catalog.rs`: The palette's commands
 - `src/app/command_palette/focus.rs`: F6 moves between the palette search and its live action buttons.
 - `src/app/compound_numbers.rs`: Compound numbering uses the normal caption transaction and text editor.
+- `src/app/compound_numbers/dialog.rs`: A drawing owns the captions.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
 - `src/app/cube.rs`: Open and place sampled surfaces on the models they describe.
@@ -147,10 +148,12 @@ explains how the crates and modules fit together.
 - `src/app/ir_figure.rs`: Properties for an infrared figure placed as a group of drawing objects.
 - `src/app/ir_figure/view.rs`: Properties for a placed IR figure; every edit applies as it is made.
 - `src/app/joining.rs`
+- `src/app/key_object.rs`: "Align to key object"
 - `src/app/keyboard_drawing.rs`: Application routing for the pointer-independent drawing hotspot.
 - `src/app/label_refresh.rs`: A single label calculation in flight, with exact snapshot identity checks.
 - `src/app/linked_properties.rs`: Property captions shown from the Properties panel pins and the right-click "Show properties" menu.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
+- `src/app/macos_menu.rs`: Native macOS menu bar specification, action dispatch, and event subscription.
 - `src/app/mlip.rs`: Machine Learning Potential (OrbMol / Orb-v3) management for Settings
 - `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
@@ -217,6 +220,7 @@ explains how the crates and modules fit together.
 - `src/app/startup.rs`
 - `src/app/status_style.rs`: Journal dimensions and color theme share one status-bar chooser.
 - `src/app/stereo.rs`: Advisory drawing checks and explicit, undoable stereobond fixes.
+- `src/app/studio3d/analyze.rs`: Molecular & steric descriptors (vdW area/volume, ovality, Rg, Sterimol L/B1/B5, Cavallo buried volume %V_bur), Kabsch structure overlay, trajectory/MD analysis (geometry time series, RDF/coordination number, MSD/diffusion, H-bonds), and animated GIF / PNG sequence export.
 - `src/app/studio3d/cif.rs`: Choose a CIF block before expanding its symmetry or extracting a molecule.
 - `src/app/studio3d/compute.rs`: Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
 - `src/app/studio3d/compute/chart.rs`: Energy and force charts for Studio calculation trajectories.
@@ -224,11 +228,14 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/compute/local.rs`: Harmonic bonds and short-range repulsion for the Local Preview engine.
 - `src/app/studio3d/compute/worker.rs`: External MLIP worker requests, process lifetime and trajectory validation.
 - `src/app/studio3d/editing.rs`: Coordinate editing, placement tools and viewport gestures for the active Studio tab.
+- `src/app/studio3d/ensemble.rs`: Native 3D Studio Conformer Search (torsion sampling + native optimization + Kabsch RMSD deduplication + Boltzmann ensemble ranking) and Climbing-Image Nudged Elastic Band (IDPP interpolation + CI-NEB barrier paths).
+- `src/app/studio3d/hpc.rs`: Project Mode Batch Queue & Remote HPC Job Runner (Slurm / PBS / SGE / SSH).
 - `src/app/studio3d/icons.rs`: Minimalist monochrome vector glyphs for ReShiki 3D Studio, matching ReShiki's native `src/app/icons.rs` line weight and visual grammar.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
 - `src/app/studio3d/mod.rs`: Studio tabs, undo history and action dispatch for molecular and crystal editing.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
+- `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.
@@ -244,8 +251,10 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/transfer/handedness.rs`: Check the copied double bonds and draw new tetrahedral centers without changing user marks.
 - `src/app/studio3d/transfer/layout.rs`: Position new branches without moving any retained drawing atom.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
+- `src/app/studio3d/view/analyze.rs`: Analyze inspector page
 - `src/app/studio3d/view/build.rs`: Build inspector for fragments, selections, internal coordinates and atom editing.
-- `src/app/studio3d/view/build/templates.rs`: Attached fragment previews.
+- `src/app/studio3d/view/build/geometries.rs`: Visual 3D coordination-geometry tiles for Element & organometallic building.
+- `src/app/studio3d/view/build/templates.rs`: ReShiki-cleaned 2D chemical drawings and interactive attachment-position picker for Studio fragments.
 - `src/app/studio3d/view/cache.rs`: World-space analysis shared by the viewport, its badges and the inspector.
 - `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
@@ -253,6 +262,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
 - `src/app/studio3d/viewport/performance.rs`: Opt-in timings from a mouse event to the finished Studio canvas geometry.
+- `src/app/studio3d/zmatrix.rs`: Bidirectional Cartesian (XYZ) ↔ Internal Coordinates (Z-Matrix) conversion using bond-graph spanning trees and NeRF Cartesian reconstruction.
 - `src/app/symbol_picker.rs`: The Ω symbol picker in the Style bar.
 - `src/app/tables.rs`: Native table creation and explicit cell editing.
 - `src/app/tabs.rs`: Document tabs
@@ -1018,7 +1028,9 @@ explains how the crates and modules fit together.
 - `crates/model/src/compare/chemistry.rs`: One molecule as chemistry, for comparing
 - `crates/model/src/compare/fit.rs`: The 2D fit (Kabsch) that best carries one set of points onto another, with what is left over
 - `crates/model/src/compare/structure.rs`: Molecules matched by structure
-- `crates/model/src/compound_numbers.rs`: Compound numbers are ordinary bold text, linked to atom instances rather than chemical identity.
+- `crates/model/src/compound_numbers.rs`: Compound labels are ordinary bold annotations attached to atom instances.
+- `crates/model/src/compound_numbers/identity.rs`: Structure matching for compound labels.
+- `crates/model/src/compound_numbers/series.rs`: Shared compound labels for one explicit numbering operation.
 - `crates/model/src/crossings.rs`: Drawing depth at crossings; never changes chemical connectivity.
 - `crates/model/src/crossings/depth.rs`: Resolve crossings at their actual XYZ intersection, with explicit layers taking precedence over automatic depth.
 - `crates/model/src/crossings/ring_strokes.rs`: Crossing clearance for cubic aromatic circles and partial ring curves.
@@ -1117,7 +1129,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/highlights.rs`: Persistent atom and bond paint, independent of molecular ink and selection.
 - `crates/model/src/ionic.rs`: Explicitly replace selected metal–heteroatom lines with separated ions.
 - `crates/model/src/joining.rs`: Move existing fragments through the same geometry used by template attachment.
-- `crates/model/src/joining/atom_merge.rs`: Join three or more selected atoms without moving the surrounding fragments.
+- `crates/model/src/joining/atom_merge.rs`: Join selected atoms in place without moving the surrounding fragments.
 - `crates/model/src/joining/coordination.rs`: In-place donor-to-metal contacts preserve both endpoint atoms.
 - `crates/model/src/joining/plan.rs`: Route classification shared by Join admission and shortcut execution.
 - `crates/model/src/layouts.rs`: Lasting rows, columns and grids.
@@ -1417,6 +1429,7 @@ explains how the crates and modules fit together.
 - `native/macos/src/attach.rs`: The two macOS calls live attach needs that no safe wrapper offers.
 - `native/macos/src/clipboard.rs`: Explicit, bounded access to one pasteboard item.
 - `native/macos/src/lib.rs`: macOS document-open events, isolated from the safe editor and chemistry code.
+- `native/macos/src/menu.rs`: Native macOS top menu bar (`NSMenu`) wired into ReShiki's event stream.
 - `native/macos/src/mp4.rs`: H.264 export through the system AVFoundation encoder.
 - `native/macos/src/printing.rs`: Snapshot printing through AppKit/PDFKit, on the worker's main thread.
 - `native/macos/src/save_panel.rs`: The AppKit Save panel for drawings and fixed-format exports.

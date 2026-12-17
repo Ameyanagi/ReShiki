@@ -161,6 +161,9 @@ impl App {
             }
         }
         self.tab.selected = vec![id];
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.sync_arrows();
     }
     pub(super) fn sync_arrows(&mut self) {

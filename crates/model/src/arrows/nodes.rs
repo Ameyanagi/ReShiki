@@ -1,4 +1,4 @@
-use super::{Arrow, ArrowHandle, unit};
+use super::{Arrow, ArrowHandle, hermite_cubic, unit};
 use crate::{
     document::{ArrowNode, Point},
     graphics::{Graphic, GraphicStyle, PathCommand, PathNodeType},
@@ -259,11 +259,15 @@ impl Arrow {
                 let p1 = segment.offset_point(t1, offset);
                 let v0 = segment.offset_velocity(t0, offset);
                 let v1 = segment.offset_velocity(t1, offset);
-                commands.push(Cubic(
-                    p0.offset(v0.x * dt / 3., v0.y * dt / 3.),
-                    p1.offset(-v1.x * dt / 3., -v1.y * dt / 3.),
-                    p1,
-                ));
+                commands.push(if offset != 0. {
+                    hermite_cubic(p0, p1, v0, v1, dt)
+                } else {
+                    Cubic(
+                        p0.offset(v0.x * dt / 3., v0.y * dt / 3.),
+                        p1.offset(-v1.x * dt / 3., -v1.y * dt / 3.),
+                        p1,
+                    )
+                });
             }
             previous = Some(segment.offset_point(to, offset));
         }

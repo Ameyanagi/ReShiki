@@ -29,7 +29,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static EVENTS: event_slot::Slot<mpsc::Receiver<Action>> = event_slot::Slot::new();
 const EVENT_CAPACITY: usize = 64;
 
-fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
+pub(super) fn activation(id: String) -> Box<dyn iced::advanced::widget::Operation<Message>> {
     // Element::map wraps Studio's events, but widget operations still see
     // the button's local Action. Resolve it against the current tree first.
     if id.starts_with("studio3d-") {
@@ -219,6 +219,7 @@ impl App {
                 self.settings.open,
                 // Modal sheets over the workspace.
                 self.qc_export.is_some()
+                    || self.compound_labels.open()
                     || !self.cif_imports.is_empty()
                     || self.frames_import.is_some(),
                 self.commands.open,
@@ -309,6 +310,24 @@ impl App {
             .map(move |snapshot| {
                 Message::Accessibility(Action::Snapshot(generation, sequence, snapshot))
             })
+    }
+
+    fn accessibility_set_value(
+        &self,
+        id: String,
+        value: String,
+    ) -> Box<dyn iced::advanced::widget::Operation<Message>> {
+        // Widget operations see the local Action before Element::map.
+        if id.starts_with("studio3d-")
+            && let Some(studio) = &self.tab.studio3d
+        {
+            Box::new(iced::advanced::widget::operation::map(
+                SetValue::<super::studio3d::Action>::new(id, value),
+                studio.native_value_edit(),
+            ))
+        } else {
+            Box::new(SetValue::<Message>::new(id, value))
+        }
     }
 
     pub(super) fn accessibility_action(&mut self, action: Action) -> Task<Message> {
@@ -459,12 +478,12 @@ impl App {
                         .map(move |message| {
                             Message::Accessibility(Action::Dispatch(version, Box::new(message)))
                         }),
-                    Some(Request::SetValue(id, value)) => iced::advanced::widget::operate(
-                        SetValue::<Message>::new(id, value),
-                    )
-                    .map(move |message| {
-                        Message::Accessibility(Action::Dispatch(version, Box::new(message)))
-                    }),
+                    Some(Request::SetValue(id, value)) => {
+                        iced::advanced::widget::operate(self.accessibility_set_value(id, value))
+                            .map(move |message| {
+                                Message::Accessibility(Action::Dispatch(version, Box::new(message)))
+                            })
+                    }
                     Some(Request::Focus(id)) => {
                         iced::advanced::widget::operate(FocusControl::new(id))
                             .discard()

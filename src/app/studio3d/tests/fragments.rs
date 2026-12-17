@@ -291,6 +291,94 @@ fn a_third_cp_on_ferrocene_warns_about_overlap_and_can_be_undone() {
 }
 
 #[test]
+fn phosphine_dative_is_explicit_and_donor_first_in_either_pick_order() {
+    use super::super::{CleanOutcome, Tool};
+    use reshiki::bonds::DATIVE;
+
+    let mut s = Structure::empty();
+    let lu = s.add_atom("Lu", [-2.8, 0., 0.], None);
+    s.atoms[lu].charge = 3;
+    let p = s.attach_fragment(None, FragmentKind::PMe3);
+    for picks in [[lu, p], [p, lu]] {
+        let mut tab = Studio::new(None, s.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::SetTool(Tool::Bond));
+        for index in picks {
+            handle_studio_local_action(
+                &mut tab,
+                Action::Viewport(ViewportEvent::ClickAtom {
+                    index,
+                    additive: false,
+                    alt: false,
+                }),
+            );
+        }
+        assert_eq!(tab.selection, picks);
+        let (_, candidate) = tab.selected_dative_bond().unwrap();
+        assert_eq!((candidate.a, candidate.b, candidate.order), (p, lu, 1));
+        let single = tab.structure.clone();
+        handle_studio_local_action(&mut tab, Action::SetSelectedBond(DATIVE));
+        let (i, bond) = tab.selected_dative_bond().unwrap();
+        assert_eq!((bond.a, bond.b, bond.order), (p, lu, DATIVE));
+        assert_eq!(tab.structure.bonds[i], bond);
+        assert_eq!(tab.structure.atoms, single.atoms);
+        assert_eq!(tab.structure.bond_order_sum(p), 3);
+        assert_eq!(tab.structure.bond_order_sum(lu), 1);
+        assert_eq!(tab.structure.add_hydrogens(), 0);
+        assert_eq!(
+            tab.structure
+                .atoms
+                .iter()
+                .filter(|a| a.element == "H")
+                .count(),
+            9
+        );
+
+        tab.selection.reverse();
+        assert_eq!(tab.selected_dative_bond().unwrap().1, bond);
+        let mut coords: Vec<_> = tab.structure.atoms.iter().map(|atom| atom.xyz).collect();
+        coords[lu][0] -= 0.1;
+        assert!(tab.apply_clean_result(
+            Ok(CleanOutcome {
+                coords,
+                engine_label: "Test".into(),
+                delta_e_ev: -0.1,
+                fallback_note: None,
+                internal_constraint_count: 0,
+                held_frozen: 0,
+            }),
+            false
+        ));
+        assert_eq!(tab.structure.bonds[i], bond);
+        assert_eq!(tab.structure.total_charge(), 3);
+        handle_studio_local_action(&mut tab, Action::SetSelectedBond(1));
+        assert_eq!(tab.structure.bonds, single.bonds);
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure.bonds[i], bond);
+    }
+}
+
+#[test]
+fn alkoxo_single_stays_covalent_and_multiple_or_missing_bonds_cannot_be_toggled() {
+    let mut s = Structure::empty();
+    let lu = s.add_atom("Lu", [0.; 3], None);
+    let o = s.add_atom("O", [2.1, 0., 0.], Some(lu));
+    let c = s.add_atom("C", [3.2, 0.8, 0.], Some(o));
+    assert_eq!(s.add_hydrogens(), 3);
+    assert_eq!(s.bond_order_sum(o), 2);
+    let mut tab = Studio::new(None, s, None, None, [1; 3]);
+    tab.selection = vec![lu, o];
+    assert_eq!(tab.selected_dative_bond().unwrap().1.order, 1);
+    handle_studio_local_action(&mut tab, Action::AddHydrogens);
+    assert_eq!(tab.structure.bonds[0].order, 1);
+    assert_eq!(tab.structure.atoms.len(), 6);
+    tab.selection = vec![lu, c];
+    assert!(tab.selected_dative_bond().is_none());
+    tab.selection = vec![o, c];
+    tab.structure.set_bond_order(o, c, 2);
+    assert!(tab.selected_dative_bond().is_none());
+}
+
+#[test]
 fn bipyridine_has_complete_rings_and_two_nitrogen_donors() {
     for bound in [false, true] {
         let mut s = Structure::empty();
@@ -575,4 +663,92 @@ fn methyl_replacement_skips_protected_bridging_and_non_substituent_sites() {
     assert_eq!(methane.methyl_replacement(0, hydroxyl), None);
     methane.atoms[1].source = Some(1);
     assert_eq!(methane.methyl_replacement(0, hydroxyl), None);
+}
+
+#[test]
+fn fragment_attachment_site_selection_reroutes_rings_groups_and_ligands() {
+    // 2-pyridyl vs 4-pyridyl: attaching Pyridyl at C2 (Some(2)) places the root C directly bonded to N.
+    let mut s_2py = Structure::empty();
+    let c = s_2py.add_atom("C", [0., 0., 0.], None);
+    let (root_2py, _) =
+        s_2py.attach_fragment_with_site(Some(c), [0.; 3], FragmentKind::Pyridyl, Some(2));
+    assert_eq!(s_2py.atoms[root_2py].element, "C");
+    let neighbors_of_root: Vec<&str> = s_2py
+        .bonds
+        .iter()
+        .filter_map(|b| {
+            if b.a == root_2py {
+                Some(s_2py.atoms[b.b].element.as_str())
+            } else if b.b == root_2py {
+                Some(s_2py.atoms[b.a].element.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        neighbors_of_root.contains(&"N"),
+        "2-pyridyl root must be directly bonded to ring N, got {neighbors_of_root:?}"
+    );
+
+    // 1-indolyl (N1): attaches directly through the ring Nitrogen atom!
+    let mut s_n_ind = Structure::empty();
+    let c = s_n_ind.add_atom("C", [0., 0., 0.], None);
+    let (root_n, _) =
+        s_n_ind.attach_fragment_with_site(Some(c), [0.; 3], FragmentKind::Indolyl, Some(2));
+    assert_eq!(s_n_ind.atoms[root_n].element, "N");
+    // Indole has 9 ring atoms + 6 remaining H atoms = 15 atoms attached to 1 parent C -> 16 total.
+    assert_eq!(s_n_ind.atoms.len(), 16);
+
+    // 1-naphthyl (α) attaches to a ring carbon bonded to a bridgehead (degree 3 heavy atom).
+    let mut s_naph = Structure::empty();
+    let c = s_naph.add_atom("C", [0., 0., 0.], None);
+    let (root_alpha, _) =
+        s_naph.attach_fragment_with_site(Some(c), [0.; 3], FragmentKind::Naphthyl, Some(5));
+    let heavy_deg = |s: &Structure, i: usize| {
+        s.bonds
+            .iter()
+            .filter(|b| {
+                (b.a == i && s.atoms[b.b].element != "H")
+                    || (b.b == i && s.atoms[b.a].element != "H")
+            })
+            .count()
+    };
+    let touches_bridgehead = s_naph.bonds.iter().any(|b| {
+        let nb = if b.a == root_alpha {
+            b.b
+        } else if b.b == root_alpha {
+            b.a
+        } else {
+            return false;
+        };
+        nb != c && s_naph.atoms[nb].element == "C" && heavy_deg(&s_naph, nb) == 3
+    });
+    assert!(
+        touches_bridgehead,
+        "1-naphthyl root must be adjacent to a bridgehead carbon"
+    );
+
+    // η¹-Cp (Some(0)) can attach to a non-metal carbon via a single C–C bond.
+    let mut s_cp = Structure::empty();
+    let c = s_cp.add_atom("C", [0., 0., 0.], None);
+    assert!(
+        s_cp.fragment_attachment_error_at(c, FragmentKind::Cp, None)
+            .is_some()
+    );
+    assert!(
+        s_cp.fragment_attachment_error_at(c, FragmentKind::Cp, Some(0))
+            .is_none()
+    );
+    let (root_cp, _) = s_cp.attach_fragment_with_site(Some(c), [0.; 3], FragmentKind::Cp, Some(0));
+    assert_eq!(s_cp.atoms[root_cp].element, "C");
+    let links_to_parent = s_cp.bonds.iter().filter(|b| b.a == c || b.b == c).count();
+    assert_eq!(links_to_parent, 1, "η¹-Cp attaches by a single σ bond");
+
+    // Carbonyl κO attaches through O instead of C.
+    let mut s_co = Structure::empty();
+    let fe = s_co.add_atom("Fe", [0., 0., 0.], None);
+    let (root_o, _) =
+        s_co.attach_fragment_with_site(Some(fe), [0.; 3], FragmentKind::Carbonyl, Some(1));
+    assert_eq!(s_co.atoms[root_o].element, "O");
 }

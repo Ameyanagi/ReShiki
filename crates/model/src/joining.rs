@@ -9,7 +9,7 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 
 mod atom_merge;
-pub use atom_merge::{merge_atoms, merge_atoms_at};
+pub use atom_merge::{merge_atom_pair, merge_atom_pair_at, merge_atoms, merge_atoms_at};
 mod coordination;
 pub use coordination::{
     Coordination, CoordinationPlan, ManyError, ManyOutcome, Skip, coordinate_atoms,
@@ -98,6 +98,11 @@ fn moving_ids(doc: &Document, selected: &[u64]) -> Vec<u64> {
 pub fn source_intersects_generic(doc: &Document, selected: &[u64]) -> bool {
     let moving = moving_ids(doc, selected);
     crate::generic::touches(doc, &moving)
+}
+
+/// True when `target` belongs to the fragment that Move & attach would lift for `source`.
+pub(super) fn same_fragment(doc: &Document, source: u64, target: u64) -> bool {
+    moving_ids(doc, &[source]).contains(&target)
 }
 
 #[derive(Debug, Clone)]

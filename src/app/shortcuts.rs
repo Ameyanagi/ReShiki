@@ -176,10 +176,10 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
             shift | Modifiers::ALT,
             match arrange {
                 Arrange::AlignLeft => "L",
-                Arrange::AlignVertical => "C",
+                Arrange::AlignHorizontal => "C",
                 Arrange::AlignRight => "R",
                 Arrange::AlignTop => "T",
-                Arrange::AlignHorizontal => "M",
+                Arrange::AlignVertical => "M",
                 Arrange::AlignBottom => "B",
                 Arrange::DistributeHorizontal => "H",
                 Arrange::DistributeVertical => "V",
@@ -256,10 +256,10 @@ pub(super) fn key_message(key: &Key, modified: &Key, mods: Modifiers) -> Option<
         if mods.alt() && mods.shift() {
             return Some(Message::Arrange(match c.as_str() {
                 "l" => Arrange::AlignLeft,
-                "c" => Arrange::AlignVertical,
+                "c" => Arrange::AlignHorizontal,
                 "r" => Arrange::AlignRight,
                 "t" => Arrange::AlignTop,
-                "m" => Arrange::AlignHorizontal,
+                "m" => Arrange::AlignVertical,
                 "b" => Arrange::AlignBottom,
                 "h" => Arrange::DistributeHorizontal,
                 "v" => Arrange::DistributeVertical,
@@ -665,11 +665,14 @@ impl App {
                     )
                     .map(|(doc, selected)| (doc, selected, JOINED.into()))
             }
+            Some(JoinPlan::MergePair { source, target }) => self
+                .merge_selected_pair(source, target)
+                .map(|(doc, selected)| (doc, selected, JOINED.into())),
             Some(JoinPlan::Merge) => self
                 .merge_selected_atoms()
                 .map(|(doc, selected)| (doc, selected, JOINED.into())),
             None => {
-                const SELECTION_NOTICE: &str = "Select two atoms or two bonds from separate fragments, or at least three atoms to merge";
+                const SELECTION_NOTICE: &str = "Select two atoms, two bonds from separate fragments, or at least three atoms to merge";
                 Err(SELECTION_NOTICE.into())
             }
         }
@@ -690,6 +693,10 @@ impl App {
                     self.tab.selected = previous_selection;
                     return false;
                 }
+                // A key left by the hotkey's new selection is cleared here.
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 // Keep the transaction's data-loss notice above a shortcut's
                 // ordinary success caption, such as “Double bond”.
                 if self.status != super::CELL_REMOVED_NOTICE {
@@ -890,6 +897,9 @@ impl App {
                     return Task::none();
                 }
                 self.tab.selected = vec![a, b];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 // Repeated 2 cycles placement while keeping chemical order intact.
                 if key == "2"
                     && let Some(current) = self.tab.doc.bonds.iter().find(|e| {
@@ -915,10 +925,16 @@ impl App {
             };
             if let Some(position) = position {
                 self.tab.selected = vec![a, b];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 return self.update(Message::BondPosition(position));
             }
             if key == "f" {
                 self.tab.selected = vec![a, b];
+                self.tab
+                    .key_object
+                    .refresh(&self.tab.doc, &self.tab.selected);
                 return self.update(Message::BondDepth(true));
             }
         }

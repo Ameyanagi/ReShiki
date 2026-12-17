@@ -178,7 +178,7 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
         "3D optimize…"
     };
     let labels: Vec<_> = app.context_commands().iter().map(|c| c.label).collect();
-    assert_eq!(labels, [model]);
+    assert_eq!(labels, ["Labels…", model]);
     assert!(app.context_commands().iter().all(|command| !matches!(
         command.message,
         Message::Copy(_) | Message::CopyImage | Message::CopyAs(_) | Message::Paste
@@ -188,7 +188,7 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
     ));
     assert!(!app.keyboard_drawing_active());
     let labels: Vec<_> = app.context_commands().iter().map(|c| c.label).collect();
-    assert_eq!(labels, ["Keyboard drawing", model]);
+    assert_eq!(labels, ["Labels…", "Keyboard drawing", model]);
     // Selection commands first, global ones last, so these fold first.
     app.tab.selected = app.tab.doc.all_ids();
     let labels: Vec<_> = app.context_commands().iter().map(|c| c.label).collect();
@@ -200,7 +200,7 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
         "Group",
     ]
     .into_iter()
-    .chain(["Keyboard drawing", model])
+    .chain(["Labels…", "Keyboard drawing", model])
     .collect();
     assert_eq!(labels, expected);
     let _ = app.update(Message::Group);
@@ -214,7 +214,7 @@ fn row_commands_leave_clipboard_to_menus_and_shortcuts() {
         "Ungroup",
     ]
     .into_iter()
-    .chain(["Keyboard drawing", model])
+    .chain(["Labels…", "Keyboard drawing", model])
     .collect();
     assert_eq!(labels, expected);
     assert!(

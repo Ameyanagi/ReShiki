@@ -120,6 +120,7 @@ impl App {
             Message::ChainAtoms(value) => self.set_chain_atoms(value),
             Message::ChainAngle(value) => self.set_chain_angle(value),
             Message::ApplyBondPreset(preset) => self.apply_bond_preset(preset),
+            Message::SetBondDative(enabled) => self.set_bond_dative(enabled),
             Message::BondPosition(position) => self.set_double_position(position),
             Message::BondColor(value) => self.tab.bond_color_input = value,
             Message::ApplyBondColor => self.apply_bond_color(),
@@ -176,13 +177,28 @@ impl App {
             Message::Viewport(size) => self.set_viewport(size),
             Message::Tool(tool) => self.select_tool(tool),
             Message::Element(e) => self.choose_element(e),
-            Message::CaptionAction(action) => self.caption_action(action),
+            Message::CaptionAction(action) => {
+                // Selection and formatting stay in Properties. A text edit
+                // must keep the live number separate from its surrounding text.
+                if action.is_edit()
+                    && self.tab.inline_text.is_none()
+                    && let Some(id) = self
+                        .tab
+                        .caption_target
+                        .filter(|id| self.tab.selected.contains(id))
+                    && let Some(editor) = self.compound_caption_editor(id)
+                {
+                    return Some(self.edit_compound_caption(editor, action));
+                }
+                self.caption_action(action);
+            }
             Message::TextStyle(change) => self.apply_text_style(change),
             Message::FormatChemicalName => self.format_chemical_name(),
             Message::AddCallout => return Some(self.add_callout()),
             Message::ToggleProperty(atoms, property) => self.toggle_property(&atoms, property),
             Message::ShowMasses(atoms) => self.show_masses(&atoms),
             Message::NumberCompound(atoms) => self.number_compound(&atoms),
+            Message::CompoundLabels(action) => return Some(self.compound_labels_action(action)),
             Message::RenumberCompounds => self.renumber_compounds(),
             Message::PropertyPlaces(atoms, property, places) => {
                 self.set_property_places(&atoms, property, places)
@@ -338,6 +354,8 @@ impl App {
             Message::Prompt(_) => {}
             #[cfg(target_os = "macos")]
             Message::MacFiles(_) => {}
+            #[cfg(any(target_os = "macos", test))]
+            Message::MacMenu(_) => {}
             Message::Opened(file) => return Some(files::open_contents(file)),
             Message::Save => {
                 // The tab a close question named comes to the front first.

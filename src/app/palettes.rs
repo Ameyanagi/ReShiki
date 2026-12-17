@@ -356,6 +356,19 @@ pub(super) fn graphic_options(family: Family) -> Vec<(String, GraphicOption)> {
     options
 }
 
+/// The 18 periodic-table groups, with separate rows for the f-block.
+pub(super) const PERIODIC_TABLE: [&str; 9] = [
+    "H . . . . . . . . . . . . . . . . He",
+    "Li Be . . . . . . . . . . B C N O F Ne",
+    "Na Mg . . . . . . . . . . Al Si P S Cl Ar",
+    "K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr",
+    "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe",
+    "Cs Ba La Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn",
+    "Fr Ra Ac Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og",
+    ". . Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu . .",
+    ". . Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr . .",
+];
+
 /// The ATOMS palette's R group: the Atom tool places a `*` atom labeled R.
 pub(super) const R_GROUP: &str = "R";
 
@@ -585,19 +598,7 @@ impl App {
         &'a self,
         mut body: iced::widget::Column<'a, Message>,
     ) -> iced::widget::Column<'a, Message> {
-        // Positions follow the 18 periodic-table groups. f-blocks are separate.
-        let rows = [
-            "H . . . . . . . . . . . . . . . . He",
-            "Li Be . . . . . . . . . . B C N O F Ne",
-            "Na Mg . . . . . . . . . . Al Si P S Cl Ar",
-            "K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr",
-            "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe",
-            "Cs Ba La Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn",
-            "Fr Ra Ac Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og",
-            ". . Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu . .",
-            ". . Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr . .",
-        ];
-        for symbols in rows {
+        for symbols in PERIODIC_TABLE {
             let mut line = row![].spacing(2);
             for symbol in symbols.split_whitespace() {
                 if symbol == "." {

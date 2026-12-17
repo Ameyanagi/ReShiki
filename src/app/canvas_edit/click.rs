@@ -184,7 +184,11 @@ impl App {
             };
             if let Some(preset) = self.tool.bond_preset().filter(|p| {
                 use reshiki::bonds::BondPreset as P;
-                p.preserves_chemistry(&b) || matches!(p, P::Wedge | P::HashedWedge | P::HollowWedge)
+                p.preserves_chemistry(&b)
+                    || matches!(
+                        p,
+                        P::Wedge | P::HashedWedge | P::HollowWedge | P::SolidDative
+                    )
             }) {
                 if b.is_dative() {
                     if let Some(bond) = self
@@ -267,8 +271,12 @@ impl App {
             match editing::add_bonded_atom(&self.tab.doc, a, end, None, "C") {
                 Ok((doc, b)) => {
                     self.tab.doc = doc;
-                    self.tab.doc.add_bond(a, b, order, display);
-                    self.apply_current_bond_preset(a, b);
+                    if self.tool == Tool::StyledBond(reshiki::bonds::BondPreset::SolidDative) {
+                        reshiki::bonds::BondPreset::SolidDative.place(&mut self.tab.doc, a, b);
+                    } else {
+                        self.tab.doc.add_bond(a, b, order, display);
+                        self.apply_current_bond_preset(a, b);
+                    }
                     self.tab.selected = vec![b];
                 }
                 Err(error) => {

@@ -69,9 +69,13 @@ mod files;
 pub(crate) mod icon_browser;
 #[cfg(target_os = "macos")]
 mod macos_files;
+#[cfg(any(target_os = "macos", test))]
+mod macos_menu;
 mod model_export;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_files::install_document_events;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_menu::install as install_menu_bar;
 mod compound_numbers;
 #[cfg(any(windows, target_os = "linux"))]
 mod desktop;
@@ -93,6 +97,7 @@ mod inspector;
 mod inspector_pages;
 mod ir_figure;
 mod joining;
+mod key_object;
 mod keyboard_drawing;
 mod label_refresh;
 mod linked_properties;
@@ -279,6 +284,7 @@ pub enum Message {
     ChainAtoms(String),
     ChainAngle(String),
     ApplyBondPreset(reshiki::bonds::BondPreset),
+    SetBondDative(bool),
     BondPosition(reshiki::bonds::DoublePosition),
     BondColor(String),
     ApplyBondColor,
@@ -334,6 +340,7 @@ pub enum Message {
     /// Show Formula, Mol. Wt. and Exact Mass under a whole molecule.
     ShowMasses(Vec<u64>),
     NumberCompound(Vec<u64>),
+    CompoundLabels(compound_numbers::Action),
     RenumberCompounds,
     /// The decimal places of a mass line under a whole molecule.
     PropertyPlaces(Vec<u64>, reshiki::linked_properties::Property, u8),
@@ -498,6 +505,8 @@ pub enum Message {
     Host(crate::web::Request),
     #[cfg(target_os = "macos")]
     MacFiles(macos_files::Action),
+    #[cfg(any(target_os = "macos", test))]
+    MacMenu(Option<macos_menu::Command>),
     Tabs(tabs::Action),
     /// A task result for the drawing in this tab, which may no longer be in front.
     Tab(document_tab::TabId, Box<Message>),
@@ -623,6 +632,7 @@ pub struct App {
     help_open: bool,
     settings: settings_page::State,
     qc_export: Option<qc_export::Dialog>,
+    compound_labels: compound_numbers::State,
     #[cfg(not(target_arch = "wasm32"))]
     gif_export: Option<gif_export::Dialog>,
     profile_animation: Option<profile_animation::Session>,
@@ -838,6 +848,7 @@ impl App {
             help_open: false,
             settings: settings_page::State::default(),
             qc_export: None,
+            compound_labels: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             gif_export: None,
             profile_animation: None,
@@ -925,6 +936,8 @@ impl App {
             desktop::subscription(self),
             #[cfg(target_os = "macos")]
             macos_files::subscription(),
+            #[cfg(target_os = "macos")]
+            macos_menu::subscription(),
             #[cfg(target_os = "linux")]
             iced::window::open_events().map(Message::LinuxClipboardWindow),
             self.updates.subscription(),
@@ -1049,6 +1062,9 @@ impl App {
         // The rollback removed whatever the edit added and had selected.
         let ids: std::collections::HashSet<_> = self.tab.doc.object_ids().collect();
         self.tab.selected.retain(|id| ids.contains(id));
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
     }
     fn try_replace_document(
         &mut self,
@@ -1060,6 +1076,9 @@ impl App {
                 .map_err(|error| error.message().to_owned())?
         else {
             self.tab.selected = selected;
+            self.tab
+                .key_object
+                .refresh(&self.tab.doc, &self.tab.selected);
             return Ok(());
         };
         if changed {
@@ -1068,6 +1087,9 @@ impl App {
         self.prepare_document_change(changed);
         self.tab.doc = candidate;
         self.tab.selected = selected;
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         self.commit_changed(reconciled, false);
         Ok(())
     }
@@ -1077,6 +1099,9 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn replace_with_stored(&mut self, stored: Document) {
         self.tab.selected.clear();
+        self.tab
+            .key_object
+            .refresh(&self.tab.doc, &self.tab.selected);
         if stored == self.tab.doc {
             return;
         }
@@ -1501,6 +1526,7 @@ impl App {
         if document_changed {
             task = Task::batch([
                 task,
+                self.restore_studio_worker_focus(),
                 iced::widget::operation::snap_to(
                     "inspector-content",
                     iced::widget::operation::RelativeOffset::START,
@@ -1858,6 +1884,10 @@ impl App {
         if let Message::MacFiles(action) = message {
             return ControlFlow::Break(self.mac_file_action(action));
         }
+        #[cfg(any(target_os = "macos", test))]
+        if let Message::MacMenu(command) = message {
+            return ControlFlow::Break(self.mac_menu_action(command));
+        }
         ControlFlow::Continue(message)
     }
 
@@ -1892,6 +1922,7 @@ impl App {
             || self.commands.open
             || self.settings.open
             || self.qc_export.is_some()
+            || self.compound_labels.open()
             || self.ts_review_visible()
             || self.scheme_sheet_visible()
             || !self.cif_imports.is_empty()
@@ -1927,11 +1958,11 @@ impl App {
                 // The command palette and Settings sit above the floating NMR
                 // panel so their modals also keep that panel from taking clicks.
                 self.with_prompt(self.with_github_dialog(self.with_recovery_manager(
-                    self.with_updates(
-                        self.with_assistant_image(
-                            self.with_settings(self.with_qc_export(workspace)),
+                    self.with_updates(self.with_assistant_image(
+                        self.with_settings(
+                            self.with_compound_labels(self.with_qc_export(workspace)),
                         ),
-                    ),
+                    )),
                 ))),
                 if self.prompt.is_some() {
                     Some(prompt::modal_key)
@@ -1946,6 +1977,8 @@ impl App {
                     Some(recovery_manager::modal_key)
                 } else if self.settings.open {
                     Some(settings_page::modal_key)
+                } else if self.compound_labels.open() {
+                    Some(compound_numbers::modal_key)
                 } else if self.qc_export.is_some() {
                     Some(qc_export::modal_key)
                 } else if gif_open {

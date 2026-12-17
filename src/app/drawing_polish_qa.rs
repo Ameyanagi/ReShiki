@@ -64,7 +64,7 @@ impl Ui {
             app.view()
         }
     }
-    fn event(&mut self, app: &mut App, event: Event, clipboard: &mut dyn Clipboard) {
+    pub(super) fn event(&mut self, app: &mut App, event: Event, clipboard: &mut dyn Clipboard) {
         if let Event::Keyboard(iced::keyboard::Event::KeyPressed { modifiers, .. }) = &event {
             self.event(
                 app,
@@ -130,8 +130,8 @@ impl Ui {
         }
     }
     pub(super) fn activate(&mut self, app: &mut App, id: &str) {
-        let mut activate = reshiki::accessibility::Activate::<Message>::new(id);
-        self.operate(app, &mut operation::black_box(&mut activate));
+        let mut activate = super::accessibility::activation(id.to_owned());
+        self.operate(app, &mut operation::black_box(activate.as_mut()));
         if let operation::Outcome::Some(m) = activate.finish() {
             let _ = app.update(m);
         } else {

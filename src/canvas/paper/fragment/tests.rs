@@ -916,7 +916,7 @@ fn cell_plan_replaces_only_the_affine_clip_between_retained_bands() {
         crate::canvas::performance::drag_audit::in_one_canvas_generation(|| {
             // Start with a cached resting scene, as in the actual canvas.
             let mut cache = SceneCache::default();
-            cache.render(&doc, &[]);
+            cache.render(&doc, &[], &[]);
             SCENE_BUILDS.set(0);
             cache.cell_plan(&doc, child, Camera::default()).unwrap();
             let cold = SCENE_BUILDS.get();

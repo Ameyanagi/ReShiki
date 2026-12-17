@@ -580,3 +580,51 @@ async fn tab_traversal_lays_the_view_out_again() {
     assert_eq!(shell.event_status(), iced::event::Status::Captured);
     assert!(shell.is_layout_invalid());
 }
+
+#[tokio::test]
+#[ignore = "Opt-in retained keyboard press and modifier regression"]
+async fn space_on_a_focused_button_respects_shortcut_modifiers() {
+    let mut ui = Ui::new(crate::MIN_DESKTOP_SIZE).await;
+    let mut view = controls(true, "apply");
+    let mut send = |event| ui.event(&mut view, event, mouse::Cursor::Unavailable).1;
+    let none = Modifiers::empty();
+    let changed = |mods| Event::Keyboard(keyboard::Event::ModifiersChanged(mods));
+    let down = key(Named::Space, none, false, false);
+    let up = key(Named::Space, none, false, true);
+    assert!(send(key(Named::Tab, none, false, false)).is_empty());
+
+    // A fresh Space still activates exactly once. A shortcut modifier
+    // interrupts the gesture, even if released before Space auto-repeats.
+    for (mods, activate) in [
+        (none, true),
+        (Modifiers::CTRL, false),
+        (Modifiers::LOGO, false),
+        (Modifiers::ALT, false),
+        (Modifiers::SHIFT, true),
+        (none, true),
+    ] {
+        assert!(send(down.clone()).is_empty());
+        if !mods.is_empty() {
+            assert!(send(changed(mods)).is_empty());
+            assert!(send(changed(none)).is_empty());
+        }
+        assert!(send(key(Named::Space, none, true, false)).is_empty());
+        let expected = if activate {
+            vec![Message::Apply]
+        } else {
+            vec![]
+        };
+        assert_eq!(send(up.clone()), expected, "{mods:?}");
+    }
+
+    // Modified key-down and modified key-up both remain non-activating.
+    assert!(send(changed(Modifiers::SHIFT)).is_empty());
+    assert!(send(key(Named::Space, Modifiers::SHIFT, false, false)).is_empty());
+    assert!(send(changed(none)).is_empty());
+    assert!(send(up).is_empty());
+    assert!(send(down).is_empty());
+    assert!(send(changed(Modifiers::SHIFT)).is_empty());
+    assert!(send(key(Named::Space, Modifiers::SHIFT, false, true)).is_empty());
+    assert!(send(changed(none)).is_empty());
+    assert_eq!(ui.focused(&mut view), vec![Id::from("apply")]);
+}

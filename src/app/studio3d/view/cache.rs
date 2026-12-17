@@ -1,20 +1,35 @@
 //! World-space analysis shared by the viewport, its badges and the inspector.
 use super::super::{
     BuildPalette, FragmentKind, Lattice, Preset, SYMMETRY_TOLERANCE_ANG, Structure, Studio,
+    analyze::{
+        self, BuriedVolumeResult, GeometrySeries, HBondSeries, MolecularDescriptors, MsdSeries,
+        OverlayAlignment, RdfSeries, SterimolResult,
+    },
     structure::{CopiedGroup, CopiedGroupPlan, Polyhedron},
 };
 use reshiki::materials3d::InterfaceMatchPreview;
 use std::{cell::RefCell, sync::Arc};
 
 type Cached<K, V> = RefCell<Option<(K, V)>>;
+type AtomCacheKey = (u64, usize, Option<(FragmentKind, Option<usize>)>);
 
 #[derive(Default)]
 pub(in super::super) struct ViewCache {
     analysis: Cached<u64, Arc<Analysis>>,
+    engine_input: Cached<u64, super::super::compute::EngineInput>,
     group: Cached<(u64, [usize; 2]), Result<Arc<CopiedGroup>, String>>,
-    atom: Cached<(u64, usize, Option<FragmentKind>), Arc<AtomAnalysis>>,
+    atom: Cached<AtomCacheKey, Arc<AtomAnalysis>>,
     frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
+    descriptors: Cached<u64, Option<Arc<MolecularDescriptors>>>,
+    sterimol: Cached<(u64, usize, usize), Option<Arc<SterimolResult>>>,
+    buried_volume: Cached<(u64, usize, u64, bool), Option<Arc<BuriedVolumeResult>>>,
+    overlay_alignment: Cached<(u64, u64, bool), Result<Arc<OverlayAlignment>, String>>,
+    geometry_series: Cached<(u64, u64, Vec<usize>), Option<Arc<GeometrySeries>>>,
+    rdf: Cached<(u64, u64, String), Option<Arc<RdfSeries>>>,
+    msd: Cached<(u64, u64), Option<Arc<MsdSeries>>>,
+    hbonds: Cached<(u64, u64, usize), Option<Arc<HBondSeries>>>,
+    zmatrix_preview: Cached<u64, Arc<str>>,
 }
 
 fn cached<K: PartialEq, V: Clone>(slot: &Cached<K, V>, key: K, build: impl FnOnce() -> V) -> V {
@@ -66,6 +81,8 @@ pub(super) struct Analysis {
     pub point_group: Option<String>,
     pub formula: String,
     pub is_slab: bool,
+    /// Total clear height and gap below the atoms (absent for a split stack).
+    pub slab_vacuum: Option<(f64, Option<f64>)>,
     pub has_hydrogens: bool,
     pub has_isotopes: bool,
 }
@@ -97,14 +114,16 @@ impl Studio {
 
     pub(super) fn atom_analysis(&self, index: usize) -> Arc<AtomAnalysis> {
         let (id, s) = self.analysis_source();
-        let kind =
-            (self.build_palette == BuildPalette::FunctionalGroup).then_some(self.active_fragment);
+        let kind = (self.build_palette == BuildPalette::FunctionalGroup)
+            .then_some((self.active_fragment, self.fragment_attach_site));
         cached(&self.view_cache.atom, (id, index, kind), || {
             Arc::new(AtomAnalysis {
                 coordination: s.atom_coordination_summary(index),
                 stereocenter: s.is_tetrahedral_stereocenter(index),
-                attachment_error: kind.and_then(|k| s.fragment_attachment_error(index, k)),
-                replaces_methyl: kind.is_some_and(|k| s.methyl_replacement(index, k).is_some()),
+                attachment_error: kind
+                    .and_then(|(k, site)| s.fragment_attachment_error_at(index, k, site)),
+                replaces_methyl: kind
+                    .is_some_and(|(k, site)| s.methyl_replacement_at(index, k, site)),
             })
         })
     }
@@ -112,17 +131,24 @@ impl Studio {
     pub(super) fn analysis(&self) -> Arc<Analysis> {
         let (id, s) = self.analysis_source();
         cached(&self.view_cache.analysis, id, || {
+            let slab_vacuum = s.slab_vacuum();
             Arc::new(Analysis {
                 polyhedra: s.coordination_polyhedra().into(),
                 clashes: s.steric_clashes().into(),
                 point_group: (s.cell.is_none() && s.atoms.len() > 1)
                     .then(|| s.detect_point_group(SYMMETRY_TOLERANCE_ANG)),
                 formula: s.formula_unicode(),
-                is_slab: s.is_slab(),
+                is_slab: slab_vacuum.is_some(),
+                slab_vacuum,
                 has_hydrogens: s.atoms.iter().any(|a| a.element == "H"),
                 has_isotopes: s.atoms.iter().any(|a| a.isotope.is_some()),
             })
         })
+    }
+
+    pub(super) fn engine_input(&self) -> super::super::compute::EngineInput {
+        let (id, s) = self.analysis_source();
+        cached(&self.view_cache.engine_input, id, || s.engine_input())
     }
 
     pub(super) fn frame_polyhedra(
@@ -152,6 +178,118 @@ impl Studio {
         cached(&self.view_cache.interface, key, || {
             self.structure
                 .preview_interface_with(self.interface_top_preset)
+        })
+    }
+
+    pub(super) fn molecular_descriptors(&self) -> Option<Arc<MolecularDescriptors>> {
+        let (id, s) = self.analysis_source();
+        cached(&self.view_cache.descriptors, id, || {
+            analyze::compute_molecular_descriptors(s).map(Arc::new)
+        })
+    }
+
+    pub(in super::super) fn sterimol_result(
+        &self,
+        a: usize,
+        b: usize,
+    ) -> Option<Arc<SterimolResult>> {
+        let (id, s) = self.analysis_source();
+        cached(&self.view_cache.sterimol, (id, a, b), || {
+            analyze::compute_sterimol(s, a, b).map(Arc::new)
+        })
+    }
+
+    pub(super) fn buried_volume_result(&self, center: usize) -> Option<Arc<BuriedVolumeResult>> {
+        let (id, s) = self.analysis_source();
+        let key = (
+            id,
+            center,
+            self.buried_radius_a.to_bits(),
+            self.buried_include_h,
+        );
+        cached(&self.view_cache.buried_volume, key, || {
+            analyze::compute_buried_volume(
+                s,
+                center,
+                self.buried_radius_a,
+                1.17,
+                self.buried_include_h,
+            )
+            .map(Arc::new)
+        })
+    }
+
+    pub(in super::super) fn overlay_alignment_result(
+        &self,
+    ) -> Option<Result<Arc<OverlayAlignment>, String>> {
+        let reference = self.reference_overlay.as_ref()?;
+        let (id, s) = self.analysis_source();
+        let key = (id, self.reference_overlay_rev, self.overlay_heavy_only);
+        Some(cached(&self.view_cache.overlay_alignment, key, || {
+            analyze::compute_overlay_alignment(s, &reference.structure, self.overlay_heavy_only)
+                .map(Arc::new)
+        }))
+    }
+
+    pub(super) fn geometry_series(&self) -> Option<Arc<GeometrySeries>> {
+        let (id, s) = self.analysis_source();
+        let frames = self
+            .compute_result
+            .as_ref()
+            .map(|r| r.frames.as_slice())
+            .unwrap_or(&[]);
+        let key = (id, self.compute_result_rev, self.selection.clone());
+        cached(&self.view_cache.geometry_series, key, || {
+            analyze::compute_geometry_series(s, frames, &self.selection).map(Arc::new)
+        })
+    }
+
+    pub(super) fn rdf_series(&self, pair: &str) -> Option<Arc<RdfSeries>> {
+        let (id, s) = self.analysis_source();
+        let frames = self
+            .compute_result
+            .as_ref()
+            .map(|r| r.frames.as_slice())
+            .unwrap_or(&[]);
+        let key = (id, self.compute_result_rev, pair.to_owned());
+        cached(&self.view_cache.rdf, key, || {
+            analyze::compute_rdf(s, frames, pair, 8.0, 80).map(Arc::new)
+        })
+    }
+
+    pub(super) fn msd_series(&self) -> Option<Arc<MsdSeries>> {
+        let (id, s) = self.analysis_source();
+        let frames = self
+            .compute_result
+            .as_ref()
+            .map(|r| r.frames.as_slice())
+            .unwrap_or(&[]);
+        let key = (id, self.compute_result_rev);
+        cached(&self.view_cache.msd, key, || {
+            analyze::compute_msd(s, frames, None).map(Arc::new)
+        })
+    }
+
+    pub(super) fn hbond_series(&self) -> Option<Arc<HBondSeries>> {
+        let (id, s) = self.analysis_source();
+        let frames = self
+            .compute_result
+            .as_ref()
+            .map(|r| r.frames.as_slice())
+            .unwrap_or(&[]);
+        let active_frame = self.compute_result.as_ref().map_or(0, |r| r.active_frame);
+        let key = (id, self.compute_result_rev, active_frame);
+        cached(&self.view_cache.hbonds, key, || {
+            analyze::compute_hbonds(s, frames, active_frame, 3.5, 120.0).map(Arc::new)
+        })
+    }
+
+    pub(super) fn zmatrix_preview(&self) -> Arc<str> {
+        let (id, s) = self.analysis_source();
+        cached(&self.view_cache.zmatrix_preview, id, || {
+            Arc::from(super::super::zmatrix::format_zmatrix(
+                &super::super::zmatrix::structure_to_zmatrix(s),
+            ))
         })
     }
 }
@@ -211,6 +349,26 @@ mod tests {
             studio.analysis().polyhedra[0].faces,
             original.polyhedra[0].faces
         );
+    }
+
+    #[test]
+    fn slab_clearances_are_cached_by_geometry_and_follow_undo() {
+        use crate::app::studio3d::{SlabPosition, ViewDirection};
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [1; 3],
+        );
+        let before = studio.analysis();
+        assert_eq!(before.slab_vacuum.unwrap().1, Some(2.));
+        handle_studio_local_action(&mut studio, Action::LookAlong(ViewDirection::SlabSide));
+        assert!(Arc::ptr_eq(&before, &studio.analysis()));
+        handle_studio_local_action(&mut studio, Action::PositionSlab(SlabPosition::Bottom));
+        assert_eq!(studio.analysis().slab_vacuum.unwrap().1, Some(0.));
+        handle_studio_local_action(&mut studio, Action::Undo);
+        assert_eq!(studio.analysis().slab_vacuum, before.slab_vacuum);
     }
 
     #[test]

@@ -380,11 +380,11 @@ impl App {
             Page::Align => self.align_entries(atoms, multiple),
             Page::Bonds => self.bond_entries(bonds),
             // Two objects can already make a lasting row or column.
-            Page::AlignObjects => [
-                self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]),
-                self.layout_entries(),
-            ]
-            .concat(),
+            Page::AlignObjects => {
+                let mut entries = self.arrange_entries(&[&Command::HORIZONTAL, &Command::VERTICAL]);
+                entries.extend(self.layout_entries());
+                entries
+            }
             Page::Distribute => {
                 let mut entries = self.arrange_entries(&[&Command::DISTRIBUTE]);
                 entries.extend(self.layout_entries());
@@ -689,10 +689,33 @@ impl App {
         entries
     }
 
-    /// Name the clicked molecule, or select all of it.
+    /// Name the clicked molecule, edit its label, or select all of it.
     fn molecule_entries(&self, atoms: bool) -> Vec<Entry> {
         let command = Entry::command;
+        let compound_labels = |target| {
+            command(
+                "Compound labels…",
+                Message::CompoundLabels(super::compound_numbers::Action::Open(target)),
+                !self.tab.busy,
+            )
+        };
         let mut entries = vec![];
+        // A caption hit identifies its own molecule even inside a larger selection.
+        let hit = self
+            .context_menu
+            .as_ref()
+            .and_then(|menu| menu.hit.as_deref())
+            .unwrap_or(&self.tab.selected);
+        if let [id] = hit
+            && let Some(link) = self
+                .tab
+                .doc
+                .compound_numbers
+                .iter()
+                .find(|n| n.annotation == *id)
+        {
+            entries.push(compound_labels(link.atoms.clone()));
+        }
         if !atoms {
             return entries;
         }
@@ -758,6 +781,7 @@ impl App {
             let missing = Property::MASSES
                 .into_iter()
                 .any(|p| !shown(&self.tab.doc, &target, p));
+            entries.push(compound_labels(target.clone()));
             entries.push(command(
                 "Number compound",
                 Message::NumberCompound(target.clone()),

@@ -805,6 +805,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         false,
         &mlip,
         None,
+        &[],
     );
 }
 
@@ -1021,7 +1022,7 @@ fn local_preview_runs_in_background_and_respects_cancellation() {
         let studio = app.tab.studio3d.as_ref().unwrap();
         assert!(!studio.compute_job.running());
         assert_eq!(studio.compute.worker_status, initial_worker_status);
-        assert_eq!(studio.status, "Local preview canceled");
+        assert_eq!(studio.status, "Calculation canceled");
     }
     let cancel = std::sync::atomic::AtomicBool::new(true);
     let s = Structure::preset(Preset::Caffeine);
@@ -1114,6 +1115,7 @@ fn native_models3d_scene_renders_molecules_and_periodic_crystals_with_crossings(
             copy_opacity: 0.34,
             show_cell: true,
             show_hydrogens: true,
+            show_bond_orders: true,
             style: reshiki::models3d::Style::BallStick,
             look: reshiki::models3d::Look::Flat,
             labels: reshiki::models3d::Labels::Heteroatoms,
@@ -1678,7 +1680,7 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
         .expect("route line");
     assert_eq!(
         route_line,
-        "#p B3LYP/6-311+G(d,p) Opt=(ModRedundant,Tight) SCF=Tight"
+        "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=(ModRedundant,Tight) SCF=Tight"
     );
     assert!(gjf[0].text.contains("H(Iso=2)"));
     assert!(gjf[0].text.contains("B 1 2 S 8 0.0500"));
@@ -1702,7 +1704,7 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
         .expect("freeze route");
     assert_eq!(
         freeze_route,
-        "#p B3LYP/6-311+G(d,p) Opt=(ModRedundant,Tight) SCF=Tight"
+        "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=(ModRedundant,Tight) SCF=Tight"
     );
 
     // Ring-bond dihedral on Caffeine (O#10–C#2–N#3–C#13) rotates the whole –CH3 methyl intact.
@@ -1992,11 +1994,11 @@ fn native_frequencies_withhold_thermochemistry_until_frozen_atoms_can_relax() {
 #[test]
 #[ignore = "needs RESHIKI_XTB_EXECUTABLE and installed OrbMol-v2 fp16 weights"]
 fn orbmol_frequencies_check_stationarity_on_the_full_molecule() {
-    use super::compute::{BackendFamily, Device, MlipModel};
+    use super::compute::{BackendFamily, MlipModel};
     check_water_frequencies(ComputeConfig {
         family: BackendFamily::Mlip,
         mlip_model: MlipModel::OrbMolV2Fp16,
-        device: Device::Cpu,
+        native_device: crate::appearance::MlipDevicePref::Cpu,
         ..ComputeConfig::default()
     });
 }
@@ -2392,18 +2394,33 @@ fn smart_select_covers_groups_rings_slab_layers_and_graph_ops() {
 
     let caf = Structure::preset(Preset::Caffeine);
     // Pick a methyl hydrogen (connected to a methyl carbon hanging off the xanthine ring)
+    let caf_adj = caf.adjacency();
     let h_idx = caf
         .atoms
         .iter()
-        .position(|a| a.element == "H")
-        .expect("caffeine has hydrogens");
+        .enumerate()
+        .find_map(|(i, a)| {
+            if a.element != "H" {
+                return None;
+            }
+            let parent = *caf_adj.get(i)?.first()?;
+            let h_count = caf_adj
+                .get(parent)?
+                .iter()
+                .filter(|&&nb| caf.atoms[nb].element == "H")
+                .count();
+            (caf.atoms[parent].element == "C" && h_count == 3).then_some(i)
+        })
+        .expect("caffeine has methyl hydrogens");
     let (group, _) = caf
         .smart_select(&[h_idx], SmartSelectKind::Group)
         .expect("methyl group");
-    assert!(
-        group.len() <= 5 && group.contains(&h_idx),
-        "methyl group should select methyl branch, got {group:?}"
+    assert_eq!(
+        group.len(),
+        4,
+        "methyl group should select all 4 atoms of -CH3, got {group:?}"
     );
+    assert!(group.contains(&h_idx));
     let (mol, _) = caf
         .smart_select(&[h_idx], SmartSelectKind::Molecule)
         .expect("whole caffeine molecule");
@@ -2439,6 +2456,294 @@ fn smart_select_covers_groups_rings_slab_layers_and_graph_ops() {
         8,
         "layer 2 + bottom layer 1 of 2x2 Pt slab should be 8 atoms, got {}",
         below.len()
+    );
+}
+
+#[test]
+fn smart_select_includes_hydrogens_for_naphthyl_and_all_fragments() {
+    use super::structure::FragmentKind;
+    use super::{SmartSelectKind, ViewportEvent};
+    use std::collections::HashSet;
+
+    let attach_range = |s: &mut Structure, anchor: Option<usize>, kind: FragmentKind| {
+        let start = s.attach_fragment(anchor, kind);
+        (start..s.atoms.len()).collect::<Vec<_>>()
+    };
+
+    // 1. User repro: Ph-Ph-Naphthyl (biphenyl-naphthyl).
+    let mut s = Structure::preset(Preset::Benzene);
+    let h_mid = s.atoms.iter().position(|a| a.element == "H").unwrap();
+    let mid_added = attach_range(&mut s, Some(h_mid), FragmentKind::Phenyl);
+    assert_eq!(mid_added.len(), 11);
+    let h_on_mid = mid_added
+        .iter()
+        .copied()
+        .find(|&i| s.atoms[i].element == "H")
+        .unwrap();
+    let naph_added = attach_range(&mut s, Some(h_on_mid), FragmentKind::Naphthyl);
+    assert_eq!(naph_added.len(), 17, "naphthyl substituent has 10 C + 7 H");
+    let naph_set: HashSet<usize> = naph_added.iter().copied().collect();
+    // Benzene originally had 12 atoms; replacing 1 H left 11 atoms (indices 0..11).
+    let outer_ph_set: HashSet<usize> = (0..11).collect();
+    // Middle phenyl had 11 atoms at 11..22; replacing 1 H left 10 atoms (indices 11..21).
+    let mid_ph_set: HashSet<usize> = (11..21).collect();
+    assert_eq!(naph_set, (21..38).collect::<HashSet<_>>());
+
+    // Picking ANY atom (C or H) on naphthyl must select all 17 atoms (10 C + 7 H).
+    for &idx in &naph_added {
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        let grp_set: HashSet<usize> = grp.into_iter().collect();
+        assert_eq!(
+            grp_set, naph_set,
+            "Group on naphthyl atom {idx} ({}) must include all 10 C + 7 H",
+            s.atoms[idx].element
+        );
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        let ring_set: HashSet<usize> = ring.into_iter().collect();
+        assert_eq!(
+            ring_set, naph_set,
+            "Ring on naphthyl atom {idx} ({}) must include all 10 C + 7 H",
+            s.atoms[idx].element
+        );
+    }
+    // 2-atom bonded ring selection on naphthyl must also include all 17 atoms.
+    let naph_bond = s
+        .bonds
+        .iter()
+        .find(|b| {
+            naph_set.contains(&b.a)
+                && naph_set.contains(&b.b)
+                && s.atoms[b.a].element == "C"
+                && s.atoms[b.b].element == "C"
+        })
+        .unwrap();
+    let (ring_grp, _) = s
+        .smart_select(&[naph_bond.a, naph_bond.b], SmartSelectKind::Group)
+        .unwrap();
+    assert_eq!(ring_grp.into_iter().collect::<HashSet<_>>(), naph_set);
+
+    // Outer phenyl: Group and Ring on any C or H selects just outer phenyl (11 atoms).
+    for &idx in &outer_ph_set {
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            outer_ph_set,
+            "Group on outer phenyl atom {idx} ({}) should pick outer phenyl",
+            s.atoms[idx].element
+        );
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), outer_ph_set);
+    }
+
+    // Middle phenyl: Ring on any C or H selects just middle phenyl (10 atoms),
+    // while Group selects the biphenyl substituent (21 atoms).
+    let biphenyl_set: HashSet<usize> = outer_ph_set.union(&mid_ph_set).copied().collect();
+    for &idx in &mid_ph_set {
+        let (ring, _) = s.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), mid_ph_set);
+        let (grp, _) = s.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(grp.into_iter().collect::<HashSet<_>>(), biphenyl_set);
+    }
+
+    // 2. Every Ring fragment attached to benzene: both rings select all heavy + H atoms.
+    for kind in FragmentKind::RINGS {
+        let mut mol = Structure::preset(Preset::Benzene);
+        let h = mol.atoms.iter().position(|a| a.element == "H").unwrap();
+        let added = attach_range(&mut mol, Some(h), kind);
+        let added_set: HashSet<usize> = added.iter().copied().collect();
+        let ph_set: HashSet<usize> = (0..mol.atoms.len())
+            .filter(|i| !added_set.contains(i))
+            .collect();
+        assert_eq!(ph_set.len(), 11);
+        for &idx in &added {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Group on atom {idx} ({}) must pick full ring + H",
+                mol.atoms[idx].element
+            );
+            let (ring, _) = mol.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+            assert_eq!(
+                ring.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Ring on atom {idx} ({}) must pick full ring + H",
+                mol.atoms[idx].element
+            );
+        }
+        for &idx in &ph_set {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                ph_set,
+                "{kind:?}: Group on host phenyl atom {idx} ({}) must pick full phenyl + H",
+                mol.atoms[idx].element
+            );
+        }
+    }
+
+    // 3. Every Functional Group fragment attached to benzene: picking any atom of the
+    // functional group selects the whole group, and picking any Ph atom selects all 11 Ph atoms.
+    for kind in FragmentKind::GROUPS {
+        let mut mol = Structure::preset(Preset::Benzene);
+        let h = mol.atoms.iter().position(|a| a.element == "H").unwrap();
+        let added = attach_range(&mut mol, Some(h), kind);
+        let added_set: HashSet<usize> = added.iter().copied().collect();
+        let ph_set: HashSet<usize> = (0..mol.atoms.len())
+            .filter(|i| !added_set.contains(i))
+            .collect();
+        assert_eq!(ph_set.len(), 11);
+        for &idx in &added {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                added_set,
+                "{kind:?}: Group on atom {idx} ({}) must pick full functional group",
+                mol.atoms[idx].element
+            );
+        }
+        for &idx in &ph_set {
+            let (grp, _) = mol.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+            assert_eq!(
+                grp.into_iter().collect::<HashSet<_>>(),
+                ph_set,
+                "{kind:?}: Group on host phenyl atom {idx} ({}) must pick full phenyl + H",
+                mol.atoms[idx].element
+            );
+        }
+    }
+
+    // 4. Substituent on a secondary ring (Naph-Ph-CF3): Group on CF3 picks just CF3 (4 atoms).
+    let mut npcf3 = Structure::preset(Preset::Benzene);
+    let h1 = npcf3.atoms.iter().position(|a| a.element == "H").unwrap();
+    let _naph = attach_range(&mut npcf3, Some(h1), FragmentKind::Naphthyl);
+    let h_ph = (0..11)
+        .find(|&i| npcf3.atoms.get(i).is_some_and(|a| a.element == "H"))
+        .unwrap();
+    let cf3 = attach_range(&mut npcf3, Some(h_ph), FragmentKind::Trifluoromethyl);
+    let cf3_set: HashSet<usize> = cf3.iter().copied().collect();
+    assert_eq!(cf3_set.len(), 4);
+    for &idx in &cf3 {
+        let (grp, _) = npcf3.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            cf3_set,
+            "Group on -CF3 atom {idx} in Naph-Ph-CF3 must pick only -CF3"
+        );
+    }
+
+    // 5. Standalone ligands: PMe3 (P is core, each CH3 is 4 atoms), H2O, NH3, CO.
+    let mut pme3 = Structure::empty();
+    let _ = attach_range(&mut pme3, None, FragmentKind::PMe3);
+    assert_eq!(pme3.atoms.len(), 13);
+    let p_idx = pme3.atoms.iter().position(|a| a.element == "P").unwrap();
+    assert_eq!(
+        pme3.smart_select(&[p_idx], SmartSelectKind::Group)
+            .unwrap()
+            .0
+            .len(),
+        13
+    );
+    for i in 0..pme3.atoms.len() {
+        if i != p_idx {
+            assert_eq!(
+                pme3.smart_select(&[i], SmartSelectKind::Group)
+                    .unwrap()
+                    .0
+                    .len(),
+                4,
+                "PMe3 methyl atom {i} ({}) must pick 4-atom CH3",
+                pme3.atoms[i].element
+            );
+        }
+    }
+    for (kind, expected) in [
+        (FragmentKind::Water, 3),
+        (FragmentKind::Ammonia, 4),
+        (FragmentKind::Carbonyl, 2),
+    ] {
+        let mut solo = Structure::empty();
+        let _ = attach_range(&mut solo, None, kind);
+        assert_eq!(solo.atoms.len(), expected);
+        for i in 0..solo.atoms.len() {
+            assert_eq!(
+                solo.smart_select(&[i], SmartSelectKind::Group)
+                    .unwrap()
+                    .0
+                    .len(),
+                expected,
+                "Standalone {kind:?} atom {i} must pick full {expected}-atom molecule"
+            );
+        }
+    }
+
+    // 6. Coordinated ligands on a metal (Ru + η5-Cp + CO + hydride H) + free benzene.
+    let mut metal = Structure::empty();
+    let ru = metal.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let cp = attach_range(&mut metal, Some(ru), FragmentKind::Cp);
+    let cp_set: HashSet<usize> = cp.iter().copied().collect();
+    assert_eq!(cp_set.len(), 10, "η5-Cp has 5 C + 5 H");
+    let co = attach_range(&mut metal, Some(ru), FragmentKind::Carbonyl);
+    let co_set: HashSet<usize> = co.iter().copied().collect();
+    assert_eq!(co_set.len(), 2);
+    // Add a terminal metal hydride Ru-H.
+    let hydride = metal.add_atom("H", [0.0, 0.0, -1.6], Some(ru));
+
+    for &idx in &cp {
+        let (lig, _) = metal.smart_select(&[idx], SmartSelectKind::Ligand).unwrap();
+        assert_eq!(lig.into_iter().collect::<HashSet<_>>(), cp_set);
+        let (ring, _) = metal.smart_select(&[idx], SmartSelectKind::Ring).unwrap();
+        assert_eq!(ring.into_iter().collect::<HashSet<_>>(), cp_set);
+        let (grp, _) = metal.smart_select(&[idx], SmartSelectKind::Group).unwrap();
+        assert_eq!(
+            grp.into_iter().collect::<HashSet<_>>(),
+            cp_set,
+            "Group on η5-Cp atom {idx} must pick Cp (10 atoms), not Ru"
+        );
+    }
+    assert_eq!(
+        metal
+            .smart_select(&[hydride], SmartSelectKind::Group)
+            .unwrap()
+            .0,
+        vec![hydride],
+        "Metal hydride M-H must remain selectable as a 1-atom hydride group"
+    );
+    // An isolated two-atom metal hydride M-H must also select only H (not the metal).
+    let mut mh = Structure::empty();
+    let mh_ru = mh.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let mh_h = mh.add_atom("H", [0.0, 0.0, 1.6], Some(mh_ru));
+    assert_eq!(
+        mh.smart_select(&[mh_h], SmartSelectKind::Group).unwrap().0,
+        vec![mh_h],
+        "Isolated two-atom M-H hydride must select only H, not the metal"
+    );
+    assert_eq!(
+        metal
+            .smart_select(&[co[0]], SmartSelectKind::Group)
+            .unwrap()
+            .0
+            .into_iter()
+            .collect::<HashSet<_>>(),
+        co_set
+    );
+
+    // Double-clicking a free uncoordinated molecule in a metal-containing structure
+    // must fall back from Ligand to Group instead of failing.
+    let (free_start, _) =
+        metal.attach_fragment_with_site(None, [8.0, 0.0, 0.0], FragmentKind::Phenyl, None);
+    let free_set: HashSet<usize> = (free_start..metal.atoms.len()).collect();
+    assert_eq!(free_set.len(), 12, "standalone benzene has 6 C + 6 H");
+    let mut studio = Studio::new(None, metal, None, None, [1, 1, 1]);
+    studio.handle_viewport_event(ViewportEvent::DoubleClickAtom {
+        index: free_start,
+        additive: false,
+        triple: false,
+    });
+    assert_eq!(
+        studio.selection.iter().copied().collect::<HashSet<_>>(),
+        free_set,
+        "Double-clicking free benzene next to a metal complex must select the ring via Group fallback"
     );
 }
 
@@ -2607,7 +2912,7 @@ fn native_cell_opt_and_md_availability_gate_correctly() {
     let expected = if !reshiki_xtb_worker::MLIP_INCLUDED {
         Some("Native MLIP engine requires a desktop build with --features xtb.")
     } else if cfg.mlip_model.installed_checkpoint().is_none() {
-        Some("Model weights required.")
+        Some(super::compute::MlipModel::WEIGHTS_REQUIRED)
     } else {
         None
     };
@@ -2902,4 +3207,361 @@ fn closing_studio_cancels_clean_and_compute_workers() {
     assert!(clean.flag.load(Ordering::Relaxed));
     #[cfg(not(target_arch = "wasm32"))]
     assert!(compute.xtb.is_cancelled() && clean.xtb.is_cancelled());
+}
+
+#[test]
+fn header_toggle_replaces_blank_tabs_in_place_and_switches_populated_tabs() {
+    use crate::app::{Message, tabs};
+    use reshiki::document::Point;
+
+    let (mut app, _) = crate::app::App::new();
+    let first_tab = app.tab.id;
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.strip().count(), 1);
+
+    // Blank 2D page -> clicking 3D replaces it in-place with 3D Studio.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 1);
+
+    // Blank 3D page -> clicking 3D replaces it in-place back to 2D.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 1);
+
+    // Tab strip `+` button adds a new blank tab even when the current tab is blank.
+    let _ = app.update(Message::Tabs(tabs::Action::New));
+    assert_eq!(app.strip().count(), 2);
+    let second_tab = app.tab.id;
+    assert_ne!(second_tab, first_tab);
+    assert!(!app.active_is_studio3d());
+
+    // Clicking 3D on the new blank tab converts it in-place to 3D Studio.
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.strip().count(), 2);
+
+    // Populate both tabs so neither is blank: toggling switches between them without duplicates.
+    app.tab
+        .studio3d
+        .as_mut()
+        .unwrap()
+        .structure
+        .add_atom("C", [0.0; 3], None);
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.id, first_tab);
+    assert_eq!(app.strip().count(), 2);
+
+    app.tab.doc.add_atom("N", Point::new(0., 0.));
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    assert!(app.active_is_studio3d());
+    assert_eq!(app.tab.id, second_tab);
+    assert_eq!(app.strip().count(), 2);
+}
+
+#[test]
+fn send_to_2d_preserves_3d_depth_for_2d_tilting() {
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(super::Action::ToggleStudio);
+    let mut s = Structure::empty();
+    s.name = "OctahedralRu".into();
+    let ru = s.add_atom("Ru", [0.0, 0.0, 0.0], None);
+    let _px = s.add_atom("Cl", [2.3, 0.0, 0.0], Some(ru));
+    let _nx = s.add_atom("Cl", [-2.3, 0.0, 0.0], Some(ru));
+    let _py = s.add_atom("N", [0.0, 2.1, 0.0], Some(ru));
+    let _ny = s.add_atom("N", [0.0, -2.1, 0.0], Some(ru));
+    let _pz = s.add_atom("O", [0.0, 0.0, 2.2], Some(ru));
+    let _nz = s.add_atom("O", [0.0, 0.0, -2.2], Some(ru));
+    app.tab.studio3d.as_mut().unwrap().structure = s;
+
+    let _ = app.studio3d_action(super::Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    assert!(!app.active_is_studio3d());
+    assert_eq!(app.tab.doc.atoms.len(), 7);
+
+    // Non-planar 3D structure must retain real out-of-plane depth rather than being flattened.
+    let depths: Vec<f32> = app.tab.doc.atoms.iter().map(|a| a.depth).collect();
+    let max_depth = depths.iter().map(|z| z.abs()).fold(0.0_f32, f32::max);
+    assert!(
+        max_depth > 10.0,
+        "Expected retained 3D depth on embedded 2D atoms, got {depths:?}"
+    );
+
+    // Every Ru-ligand 3D distance in (position.x, position.y, depth) must stay rigid under 2D 3D-tilt.
+    let ids = app.tab.doc.all_ids();
+    let dists_before: Vec<f32> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .skip(1)
+        .map(|a| {
+            let ru_a = &app.tab.doc.atoms[0];
+            let dx = a.position.x - ru_a.position.x;
+            let dy = a.position.y - ru_a.position.y;
+            let dz = a.depth - ru_a.depth;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .collect();
+    let y_before: Vec<f32> = app.tab.doc.atoms.iter().map(|a| a.position.y).collect();
+
+    reshiki::projection::tilt(&mut app.tab.doc, &ids, 45.0, true);
+    let dists_after: Vec<f32> = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .skip(1)
+        .map(|a| {
+            let ru_a = &app.tab.doc.atoms[0];
+            let dx = a.position.x - ru_a.position.x;
+            let dy = a.position.y - ru_a.position.y;
+            let dz = a.depth - ru_a.depth;
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .collect();
+    for (b, a) in dists_before.iter().zip(&dists_after) {
+        assert!(
+            (b - a).abs() < 1e-2,
+            "3D bond length must remain invariant under 2D tilt: before={b}, after={a}"
+        );
+    }
+    let y_changed = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .zip(&y_before)
+        .any(|(a, &yb)| (a.position.y - yb).abs() > 5.0);
+    assert!(
+        y_changed,
+        "2D tilt must visibly rotate out-of-plane atoms in screen space"
+    );
+
+    // Planar XY molecules still arrive cleanly with depth == 0.0.
+    let (mut planar_app, _) = crate::app::App::new();
+    let _ = planar_app.studio3d_action(super::Action::ToggleStudio);
+    let mut flat = Structure::empty();
+    let c0 = flat.add_atom("C", [0.0, 0.0, 0.0], None);
+    flat.add_atom("O", [1.2, 0.0, 0.0], Some(c0));
+    planar_app.tab.studio3d.as_mut().unwrap().structure = flat;
+    let _ = planar_app.studio3d_action(super::Action::SendTo2d);
+    assert!(
+        planar_app.tab.doc.atoms.iter().all(|a| a.depth == 0.0),
+        "Planar XY molecules should keep exact zero depth"
+    );
+}
+
+#[test]
+fn gaussview_bond_orders_emit_parallel_3d_cylinders_and_dashed_aromatic_rails() {
+    use reshiki::scene::Primitive;
+
+    let mut s = Structure::empty();
+    let c0 = s.add_atom("C", [0.0, 0.0, 0.0], None);
+    let c1 = s.add_atom("C", [1.34, 0.0, 0.0], None);
+    s.set_bond_order(c0, c1, 2);
+
+    let count_quads = |structure: &Structure, show_bond_orders: bool| -> (usize, usize) {
+        let doc = structure.to_reshiki_document(super::structure::RenderSceneOptions {
+            coords_override: None,
+            cell_override: None,
+            rotation: [1.0, 0.0, 0.0, 0.0],
+            repeat: [1, 1, 1],
+            copy_opacity: 0.34,
+            show_cell: false,
+            show_hydrogens: true,
+            show_bond_orders,
+            style: reshiki::models3d::Style::BallStick,
+            look: reshiki::models3d::Look::Flat,
+            labels: reshiki::models3d::Labels::None,
+            perspective: 0.0,
+            canvas_theme: reshiki::canvas_theme::CanvasTheme::Light,
+            color_theme: reshiki::canvas_theme::ColorTheme::default(),
+        });
+        let prims = reshiki::models3d::primitives(&doc);
+        let quads = prims
+            .iter()
+            .filter(|p| matches!(p, Primitive::ShadedQuad { .. }))
+            .count();
+        let dashed = prims
+            .iter()
+            .filter(|p| matches!(p, Primitive::Wire { dash, .. } if *dash > 0.0))
+            .count();
+        (quads, dashed)
+    };
+
+    // Double bond: 2 parallel rails × 2 half-bonds = 4 quads; single mode = 2 quads.
+    assert_eq!(count_quads(&s, true), (4, 0));
+    assert_eq!(count_quads(&s, false), (2, 0));
+
+    // Triple bond: 3 parallel 3D rails × 2 half-bonds = 6 quads.
+    s.set_bond_order(c0, c1, 3);
+    assert_eq!(count_quads(&s, true), (6, 0));
+    assert_eq!(count_quads(&s, false), (2, 0));
+
+    // Aromatic bond: 1 solid rail (2 half-bond quads) + 1 dashed rail (2 dashed wires).
+    s.bonds[0].order = 4;
+    assert_eq!(count_quads(&s, true), (2, 2));
+    assert_eq!(count_quads(&s, false), (2, 0));
+}
+
+#[test]
+fn organometallic_coordination_geometries_cover_cn2_through_cn8() {
+    use super::structure::{ElementGeometry, ElementPlacement};
+
+    let opts = ElementGeometry::options_for("Fe");
+    for required in [
+        ElementGeometry::Bare,
+        ElementGeometry::Linear,
+        ElementGeometry::TrigonalPlanar,
+        ElementGeometry::Tetrahedral,
+        ElementGeometry::SquarePlanar,
+        ElementGeometry::TrigonalBipyramidal,
+        ElementGeometry::SquarePyramidal,
+        ElementGeometry::Octahedral,
+        ElementGeometry::PentagonalBipyramidal,
+        ElementGeometry::SquareAntiprismatic,
+    ] {
+        assert!(opts.contains(&required), "Fe should offer {required:?}");
+    }
+
+    for (geom, expected_cn) in [
+        (ElementGeometry::Linear, 2),
+        (ElementGeometry::TrigonalPlanar, 3),
+        (ElementGeometry::Tetrahedral, 4),
+        (ElementGeometry::SquarePlanar, 4),
+        (ElementGeometry::SeeSaw, 4),
+        (ElementGeometry::TrigonalBipyramidal, 5),
+        (ElementGeometry::SquarePyramidal, 5),
+        (ElementGeometry::Octahedral, 6),
+        (ElementGeometry::PentagonalBipyramidal, 7),
+        (ElementGeometry::SquareAntiprismatic, 8),
+    ] {
+        let mut s = Structure::empty();
+        let metal = s
+            .place_element_fragment("Pt", geom, ElementPlacement::EmptySpace([0.; 3]))
+            .expect("place organometallic center");
+        assert_eq!(s.atoms[metal].element, "Pt");
+        assert_eq!(
+            s.atoms.len(),
+            1 + expected_cn,
+            "{geom:?} should place Pt + {expected_cn} ligands"
+        );
+        // No two ligands should clash or overlap.
+        for i in 1..s.atoms.len() {
+            for j in (i + 1)..s.atoms.len() {
+                let d = s.measure_distance(i, j).unwrap();
+                assert!(
+                    d > 1.2,
+                    "{geom:?} ligands #{i} and #{j} too close ({d:.3} Å)"
+                );
+            }
+        }
+        // Ghost preview must match committed placement atom count and positions.
+        let empty = Structure::empty();
+        let preview = empty
+            .element_fragment_preview("Pt", geom, ElementPlacement::EmptySpace([0.; 3]))
+            .expect("ghost preview");
+        assert_eq!(preview.atoms.len(), s.atoms.len());
+        assert_eq!(preview.bonds.len(), expected_cn);
+        for (p, a) in preview.atoms.iter().zip(&s.atoms) {
+            assert_eq!(p.0, a.element);
+            assert!(
+                (p.1[0] - a.xyz[0]).abs() < 1e-9
+                    && (p.1[1] - a.xyz[1]).abs() < 1e-9
+                    && (p.1[2] - a.xyz[2]).abs() < 1e-9
+            );
+        }
+    }
+}
+
+#[test]
+fn studio_is_not_blank_with_typed_zmatrix_or_in_flight_import() {
+    let mut studio = Studio::new(None, Structure::empty(), None, None, [1; 3]);
+    assert!(studio.is_blank());
+
+    studio.zmatrix_input = "O; H 1 0.96".into();
+    assert!(!studio.is_blank());
+    studio.zmatrix_input.clear();
+    assert!(studio.is_blank());
+
+    studio.pending_imports = 1;
+    assert!(!studio.is_blank());
+    studio.pending_imports = 0;
+    assert!(studio.is_blank());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn changing_a_checked_worker_command_retires_only_its_own_status() {
+    use super::{Action, MlipModel, handle_studio_local_action};
+    let mut studio = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let original = studio.structure.clone();
+    let command = format!("\"{}\"", std::env::current_exe().unwrap().display());
+    handle_studio_local_action(&mut studio, Action::SetupMlipWorker(MlipModel::UmaS1p1));
+    handle_studio_local_action(&mut studio, Action::SetWorkerCmd(command.clone()));
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    assert!(studio.status.starts_with("Found "));
+    handle_studio_local_action(
+        &mut studio,
+        Action::SetWorkerCmd("missing-worker-for-test".into()),
+    );
+    assert!(studio.status.is_empty() && studio.compute.worker_status.is_empty());
+    assert!(!studio.compute.worker_is_available());
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    studio.status = "Selected 9 atoms".into();
+    handle_studio_local_action(&mut studio, Action::SetWorkerCmd(command));
+    assert_eq!(studio.status, "Selected 9 atoms");
+    assert!(studio.compute.worker_status.is_empty());
+    handle_studio_local_action(&mut studio, Action::TestMlipWorker);
+    handle_studio_local_action(&mut studio, Action::SetMlipModel(MlipModel::LocalDemo));
+    assert!(studio.status.is_empty() && studio.compute.worker_status.is_empty());
+    assert_eq!(studio.structure, original);
+    assert!(!studio.can_undo());
+}
+
+#[test]
+fn missing_worker_cannot_launch_a_local_job_or_erase_the_trajectory() {
+    use super::{Action, InspectorPage, MlipModel};
+    use crate::app::{App, Message};
+    let (mut app, _) = App::new();
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+        Action::SetMlipModel(MlipModel::UmaS1p1),
+        Action::SetWorkerCmd(String::new()),
+        Action::TestMlipWorker,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    assert!(!studio.compute.worker_status.contains("Local Preview"));
+    studio.compute_result = Some(run_local_calculation(&studio.structure, &studio.compute));
+    let original = studio.compute_result.as_ref().unwrap().frames.len();
+    let history = studio.undo_stack.len();
+    let _ = app.studio3d_action(Action::RunCompute);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    assert!(!studio.compute_job.running());
+    assert!(studio.status.contains("executable"));
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().frames.len(),
+        original
+    );
+    assert_eq!(studio.undo_stack.len(), history);
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    assert!(app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::SetTool(super::Tool::Atom));
+    assert!(!app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::ToggleMlipModels);
+    let _ = app.update(Message::Escape);
+    assert!(!app.tab.studio3d.as_ref().unwrap().mlip_models_open);
+    let _ = app.studio3d_action(Action::SetMlipModel(MlipModel::LocalDemo));
+    let _ = app.studio3d_action(Action::RunCompute);
+    assert!(app.tab.studio3d.as_ref().unwrap().compute_job.running());
+    let _ = app.studio3d_action(Action::CancelCompute);
 }

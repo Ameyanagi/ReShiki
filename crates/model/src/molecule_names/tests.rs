@@ -356,6 +356,85 @@ fn translating_molecule_follows_geometry_and_map_or_display_edits_keep_the_name(
 }
 
 #[test]
+fn moving_numbered_molecules_still_checks_untouched_names_and_detaches_dragged_text() {
+    use crate::compound_numbers::{CompoundSeries, SeriesScope};
+
+    let mut doc = ethanol();
+    let ids = atoms(&doc);
+    let moved = show_ethanol(&mut doc);
+    editing::duplicate(&mut doc, &ids, Point::new(200., 0.));
+    editing::duplicate(&mut doc, &ids, Point::new(400., 0.));
+    CompoundSeries::new(1)
+        .unwrap()
+        .apply(&mut doc, SeriesScope::All, TextFormat::default())
+        .unwrap();
+    let stale = doc.molecule_names[1].annotation;
+    let dragged = doc.molecule_names[2].annotation;
+    // A well-formed native association can carry stale chemistry.
+    doc.molecule_names[1].smiles = "CCN".into();
+    doc.validate().unwrap();
+    let before = doc.clone();
+    doc.translate(&ids, 30., 60.);
+    doc.translate(&[dragged], 10., 5.);
+    let parts = closed_parts(&doc, &doc.molecule_names).unwrap();
+    assert_eq!(parts.len(), 3);
+    assert!(
+        parts
+            .iter()
+            .all(|part| part.atoms.len() == 3 && part.bonds.len() == 2)
+    );
+
+    let mut history = History::default();
+    transaction::apply(&mut doc, &mut history, before.clone(), false).unwrap();
+    assert_eq!(doc.molecule_names.len(), 1);
+    assert_eq!(doc.molecule_names[0].annotation, moved);
+    assert_eq!(doc.compound_numbers.len(), 3);
+    assert!(!doc.annotations.iter().any(|a| a.id == stale));
+    for (id, dx, dy) in [(moved, 30., 60.), (dragged, 10., 5.)] {
+        let old = before.annotations.iter().find(|a| a.id == id).unwrap();
+        let new = doc.annotations.iter().find(|a| a.id == id).unwrap();
+        assert!(new.position.distance(old.position.offset(dx, dy)) < 1e-3);
+    }
+    let changed = doc.clone();
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    assert!(history.redo(&mut doc));
+    assert_eq!(doc, changed);
+}
+
+#[test]
+fn copied_names_follow_drawn_alkene_stereo_and_reject_joined_components() {
+    let mut doc = identity_case_document("E");
+    doc.bonds[1].stereo = None;
+    doc.bonds[1].stereo_atoms.clear();
+    doc.bonds[1].stereo_authoritative = false;
+    let ids = atoms(&doc);
+    let smiles = identity(&doc, &ids).unwrap();
+    show(
+        &mut doc,
+        &ids,
+        "(E)-but-2-ene".into(),
+        smiles.clone(),
+        TextFormat::default(),
+        true,
+    )
+    .unwrap();
+    editing::duplicate(&mut doc, &ids, Point::new(200., 0.));
+    let before = doc.clone();
+    doc.atoms[3].position.y = 20.;
+    assert_ne!(identity(&doc, &ids).unwrap(), smiles);
+    reconcile(&mut doc, &before);
+    assert_eq!(doc.molecule_names, before.molecule_names[1..]);
+
+    let mut joined = before.clone();
+    let other = joined.molecule_names[1].atoms[0];
+    joined.add_bond(ids[3], other, 1, "plain");
+    reconcile(&mut joined, &before);
+    assert!(joined.molecule_names.is_empty());
+    assert!(joined.annotations.is_empty());
+}
+
+#[test]
 fn chemical_edit_removes_obsolete_caption_atomically_and_undo_restores_it() {
     let mut doc = ethanol();
     show_ethanol(&mut doc);

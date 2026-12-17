@@ -274,8 +274,11 @@ async fn save_path_in(
 ) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let original = {
-        let extensions = if extension == reshiki::compatibility::NATIVE_EXTENSION {
+        let extensions: &[&str] = if extension == reshiki::compatibility::NATIVE_EXTENSION {
             reshiki::compatibility::NATIVE_EXTENSIONS
+        } else if extension == "rsk3d" {
+            // AppKit matches only the final suffix of an explicit .rsk3d.json.
+            &["rsk3d", "json"]
         } else {
             &[extension]
         };
@@ -292,6 +295,8 @@ async fn save_path_in(
         };
         let dialog = if extension == reshiki::compatibility::NATIVE_EXTENSION {
             dialog.add_filter("ReShiki drawing", reshiki::compatibility::NATIVE_EXTENSIONS)
+        } else if extension == "rsk3d" {
+            dialog.add_filter("ReShiki 3D Studio", &["rsk3d", "rsk3d.json"])
         } else {
             dialog.add_filter(extension, &[extension])
         };

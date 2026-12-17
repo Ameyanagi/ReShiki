@@ -461,6 +461,7 @@ fn both_placement_starts_right_of_its_own_linked_annotation_ink() {
                         atoms: atoms.clone(),
                         text,
                         fixed: true,
+                        reference: None,
                     }),
             }
             let own = crate::molecule_names::include_annotations(&doc, &atoms);

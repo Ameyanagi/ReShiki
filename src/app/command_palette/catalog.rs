@@ -717,6 +717,9 @@ fn bonds() -> Vec<Command> {
                     BondPreset::BoldDouble => "thick",
                     BondPreset::CrossedDouble => "either e z stereo",
                     BondPreset::Dative => "coordinate arrow",
+                    BondPreset::SolidDative => {
+                        "dative single coordination metal donor ligand lone pair"
+                    }
                 };
                 Command::new(
                 name,
@@ -923,6 +926,13 @@ fn edits(app: &App) -> Vec<Command> {
             "Put a tinted panel with space for titles around the selection.",
             "panel frame box card background figure",
             Message::Figure(figure_panels::Action::Wrap),
+        ),
+        send(
+            "Compound labels…",
+            Edit,
+            "Number matching structures together or use labels from another drawing.",
+            "label compounds number numbering renumber series parent drawing yield",
+            Message::CompoundLabels(crate::app::compound_numbers::Action::Open(Vec::new())),
         ),
         send(
             "Define as equipment piece…",

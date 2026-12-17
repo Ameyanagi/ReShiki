@@ -418,7 +418,7 @@ async fn manual_icon_glyphs_match_captured_baseline() {
         "font": reshiki::style::ui_font_family(),
         "labels": labels,
         "themes": ["light", "dark"],
-        "blank": ["tool-Graphic_Path"],
+        "blank": [],
         "configs": [
             {"name": "glyph", "logical": 24, "physical": 24, "scale": 1, "inks": ["enabled", "disabled"]},
             {"name": "button", "logical": 36, "physical": 72, "scale": 2, "offset": 6, "inks": ["enabled"]},
@@ -453,10 +453,6 @@ async fn manual_icon_glyphs_match_captured_baseline() {
                 if config == "lock20" && !matches!(icon, Icon::Lock(_)) {
                     continue;
                 }
-                let expect_blank = matches!(
-                    icon,
-                    Icon::Tool(Tool::Graphic(reshiki::graphics::GraphicKind::Path))
-                );
                 for &enabled in &inks {
                     let ink = if enabled { "enabled" } else { "disabled" };
                     let glyph = Glyph(*icon, enabled);
@@ -485,7 +481,7 @@ async fn manual_icon_glyphs_match_captured_baseline() {
                     assert!(pixels == warm, "{name}: cold/warm rendering differs");
                     let (rgba, _) = pixels.as_chunks::<4>();
                     let blank = rgba.iter().all(|p| p[..] == pixels[..4]);
-                    assert_eq!(blank, expect_blank, "{name}: blank output");
+                    assert!(!blank, "{name}: blank output");
                     mismatches.extend(check_icon_pixels(
                         &dir,
                         &name,

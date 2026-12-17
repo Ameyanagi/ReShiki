@@ -67,7 +67,7 @@ pub struct State {
     id: u64,
     epoch: u64,
     input: String,
-    editor: text_editor::Content,
+    pub(super) editor: text_editor::Content,
     format: TextFormat,
     mode: Mode,
     label_edited: bool,
@@ -109,6 +109,9 @@ impl State {
     }
 
     fn selected_script(&self, script: Script) -> bool {
+        if self.input.is_empty() {
+            return self.manual_scripts && self.format.style.script == script;
+        }
         let range = editor_range(&self.editor, &self.input).unwrap_or(0..self.input.len());
         !range.is_empty()
             && self
@@ -231,13 +234,21 @@ fn key_binding(key: text_editor::KeyPress) -> Option<text_editor::Binding<Messag
         return text_editor::Binding::from_key_press(key);
     }
     use iced::keyboard::{Key, key::Named};
-    let action = match &key.key {
-        Key::Named(Named::Escape) => Some(Action::Cancel),
-        Key::Named(Named::Enter) => Some(Action::Apply),
-        Key::Character(c) if key.modifiers.command() && c.eq_ignore_ascii_case("t") => {
-            Some(Action::Script(Script::Normal))
+    let action = if let Some(script) = script_key(&key) {
+        Some(Action::Script(script))
+    } else {
+        match &key.key {
+            Key::Named(Named::Escape) => Some(Action::Cancel),
+            Key::Named(Named::Enter) => Some(Action::Apply),
+            Key::Character(c)
+                if key.modifiers.command()
+                    && !key.modifiers.alt()
+                    && c.eq_ignore_ascii_case("t") =>
+            {
+                Some(Action::Script(Script::Normal))
+            }
+            _ => None,
         }
-        _ => script_key(&key.key, key.modifiers).map(Action::Script),
     };
     // Group drafts consume the shortcut too; apply_script leaves them intact.
     action

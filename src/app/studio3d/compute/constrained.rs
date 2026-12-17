@@ -573,7 +573,7 @@ fn with_best_potential<T>(
     mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
 ) -> Result<(T, String, Option<String>), String> {
     let mut reasons = Vec::new();
-    for engine in config.native_clean_engines(structure.cell.is_some()) {
+    for engine in config.native_clean_engines(structure) {
         if cancel.is_cancelled() || is_canceled(Some(cancel_flag)) {
             return Err("Canceled".into());
         }
@@ -762,4 +762,97 @@ pub(in super::super) fn run_relaxed_scan_cancellable(
         enthalpy_correction_ev: None,
         gibbs_correction_ev: None,
     })
+}
+
+/// Runs native conformer search using the best available potential (MLIP / xTB / ForceField / Local).
+pub(in super::super) fn run_conformer_search_cancellable(
+    structure: &Structure,
+    config: &ComputeConfig,
+    conf_cfg: super::super::ensemble::ConformerConfig,
+    force_local: bool,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &AtomicBool,
+) -> Result<
+    (
+        super::ComputeResult,
+        super::super::ensemble::ConformerEnsemble,
+    ),
+    String,
+> {
+    if force_local {
+        let mut local = LocalPotential {
+            structure: working_copy(structure),
+            cancel: Some(cancel_flag),
+        };
+        return super::super::ensemble::run_conformer_search_with_potential(
+            structure,
+            &mut local,
+            &conf_cfg,
+            "Local Preview (Harmonic+LJ)".into(),
+            Some(cancel_flag),
+        );
+    }
+    let ((mut result, mut ensemble), engine, fallback_note) =
+        with_selected_potential(structure, config, cancel, cancel_flag, |pot| {
+            super::super::ensemble::run_conformer_search_with_potential(
+                structure,
+                pot,
+                &conf_cfg,
+                config.target_engine_label(structure),
+                Some(cancel_flag),
+            )
+        })?;
+    let label = match fallback_note {
+        Some(note) => format!("{engine} ({note})"),
+        None => engine,
+    };
+    result.executed_backend = format!("{label} · Conformers");
+    result.target_engine = label.clone();
+    ensemble.backend_label = label;
+    Ok((result, ensemble))
+}
+
+/// Runs native Climbing-Image NEB using the best available potential (MLIP / xTB / ForceField / Local).
+pub(in super::super) fn run_neb_cancellable(
+    reactant: &Structure,
+    product: &Structure,
+    config: &ComputeConfig,
+    neb_cfg: super::super::ensemble::NebConfig,
+    force_local: bool,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &AtomicBool,
+) -> Result<(super::ComputeResult, super::super::ensemble::NebPathSummary), String> {
+    if force_local {
+        let mut local = LocalPotential {
+            structure: working_copy(reactant),
+            cancel: Some(cancel_flag),
+        };
+        return super::super::ensemble::run_neb_with_potential(
+            reactant,
+            product,
+            &mut local,
+            &neb_cfg,
+            "Local Preview (Harmonic+LJ)".into(),
+            Some(cancel_flag),
+        );
+    }
+    let ((mut result, mut summary), engine, fallback_note) =
+        with_selected_potential(reactant, config, cancel, cancel_flag, |pot| {
+            super::super::ensemble::run_neb_with_potential(
+                reactant,
+                product,
+                pot,
+                &neb_cfg,
+                config.target_engine_label(reactant),
+                Some(cancel_flag),
+            )
+        })?;
+    let label = match fallback_note {
+        Some(note) => format!("{engine} ({note})"),
+        None => engine,
+    };
+    result.executed_backend = format!("{label} · CI-NEB");
+    result.target_engine = label.clone();
+    summary.backend_label = label;
+    Ok((result, summary))
 }

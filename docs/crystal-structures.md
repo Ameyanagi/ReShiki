@@ -205,11 +205,25 @@ keeps your current tab in front. Importing coordinates or loading a preset
 from a saved or linked Studio tab opens a new tab and leaves the original
 document and its Undo history intact.
 
+To place an element, open **Table** on the left or **Build → Element →
+Periodic table…**. Choose a symbol, then click empty space to place it.
+Click a hydrogen to substitute it, or hold Alt (Option on Mac) while clicking
+another atom to replace it. All 118 elements are available for building.
+Each calculation engine supports its own set of elements.
+
 Choose **Update 2D model** to apply edits to the drawing. You can add,
 remove or replace atoms and fragments in an ordinary linked molecule.
 Existing atoms keep their drawing positions. The first update of a flat
 molecule adds a 3D view beside it, linked to the same atoms. Undo in the
 drawing reverses the update in one step.
+
+If you froze atoms or set a distance, angle or dihedral constraint, save
+the **Studio file** as well. **Send to 2D** and **Update 2D model** keep
+the coordinates in the drawing. Reopen the Studio file to continue with
+the same frozen atoms and constraints. Studio shows a reminder next to
+the transfer button and again in the drawing after a successful transfer.
+
+![Save reminder beside Update 2D model](images/studio-transfer-reminder/both-update.png)
 
 Studio inserts a separate model if the source chemistry, hydrogen
 attachments, coordinates or cell have changed in the drawing. It also
@@ -410,15 +424,16 @@ can change. Use finite values for coordinates and cell vectors.
 Single structures and trajectories both retain isotope labels such as
 `D`, `T` and `13C`. The formula, Atoms table and Studio atom labels show
 the isotopes. Studio uses the labelled masses for density and the
-molecular center of mass. The point group is an
-estimate for the working structure. Symmetry detection and **Symmetrize**
-distinguish isotopes of the same element. For recognized threefold,
-fourfold, fivefold and sixfold molecular axes, **Symmetrize** averages the matching
-sites around the axis. It leaves frozen atoms in place, so the resulting
-geometry may retain less symmetry than the initial estimate.
+molecular center of mass. The [point group estimate](#check-the-point-group-of-a-cluster) also distinguishes isotopes.
+
+For a **Single** calculation, the toolbar and **Calculation Results** show
+the engine's energy in eV. **Local Preview** reports a strain energy from its
+simple force model. Compare energies only within the same calculation method
+and settings. A dash means the engine supplied no energy.
 
 Trajectory energies and forces must be finite when supplied. Studio shows
-ΔE only when both the first frame and the selected frame include an energy.
+ΔE for a trajectory only when both the first frame and the selected frame
+include an energy.
 Gaps in the plot indicate missing measurements. For molecules, RMSD compares
 the selected frame with the first after fitting rotation and translation.
 For crystals, **RMS shift (PBC)** measures each atom’s shortest displacement
@@ -448,16 +463,45 @@ the structure.
 
 For **Cleave (hkl) slab**, enter three integer Miller indices with at
 least one nonzero value, 1 to 12 layers and 4 to 30 Å of vacuum.
-**Vacuum** adds the positive thickness you enter and cuts the bonds
-across the faces you separate. For an existing slab, it
-opens the widest gap, keeping the slab together even when it crosses a
-cell boundary. Adsorption markers, automatic placement, interface
-stacking and layer selection use the same gap to find the exposed face.
-Layer selection includes all substrate species in the layer, so selecting
-a layer of NaCl from either Na or Cl includes both ions.
+On a bulk crystal, **Vacuum** adds space along c and cuts the bonds
+across the faces you separate.
 
-Studio remembers which atoms you place with the adsorbate tool in
-`.rsk3d.json` files. Smart Select, Auto-bond, placement and site markers
+### Put the vacuum above a slab
+
+1. Open a slab such as **Pt(111) + CO**. In **Cell → Surface Slab & Wrapping**,
+   choose **Side view** to see the whole cell with the surface facing up.
+   This rotates the camera only.
+2. Choose **Align bottom**. The lowest atom centers sit on the bottom
+   face. The slab and its adsorbates move together, leaving the available
+   vacuum above them. The cell dimensions stay the same.
+3. For a little room below the surface, enter a **Bottom gap** in ångströms
+   and choose **Set gap**. **Center** divides the available space evenly.
+   **Below** and **Above** measure from the outermost atom centers,
+   including adsorbates, perpendicular to the plane of a and b.
+4. To increase the cell height, enter **Extra vacuum** and choose
+   **Add & center**. This adds the requested thickness to the existing gap.
+   Choose **Align bottom** again to move all the extra space above the slab.
+
+**Undo** restores the previous positions. Frozen atoms move with the
+slab and stay frozen for subsequent calculations. If the slab crosses
+the cell boundary, Studio rejoins its periodic images before positioning
+it. **Wrap** can split the visible stack across the boundary again.
+If positioning would split a bonded adsorbate across the two faces,
+Studio keeps the coordinates unchanged. Use **Side view** to inspect the
+gap and move the adsorbate closer to the surface before positioning.
+
+Studio finds the exposed face from the widest gap between substrate layers.
+Adsorption markers, automatic placement, interface stacking and layer
+selection use the same gap. Layer selection includes all substrate species
+in the layer, so selecting a layer of NaCl from either Na or Cl includes both ions.
+
+Save a Studio document to remember which atoms you placed with the
+adsorbate tool. Desktop **Save As** suggests a `.rsk3d` filename and
+keeps the counts in formulas such as `C6H18LuO3P`. Studio also opens and
+saves `.rsk3d.json`, the default for browser downloads. Both extensions
+use the same JSON format.
+
+Smart Select, Auto-bond, placement and site markers
 use this information even when one adsorbate has more atoms than the
 surface cell. On metallic slabs, Smart Select and placement also recognize
 exposed nonmetal groups such as adsorbed chlorine. A metal dopant or
@@ -568,6 +612,50 @@ double bond from 1.17 Å to just under 1.24 Å. Reopening a Studio file or a
 drawing keeps saved bonds.
 Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
+
+### Check the point group of a cluster
+
+Open a molecule without a periodic cell. In **3D Studio → Build**, look at
+**Structure Actions**. The **Symmetrize** button shows the estimated point
+group of the current coordinates. You can read it without changing any atoms.
+
+For example, an ideal Au₁₃ icosahedron and a C₆₀ cage both have **Ih**
+symmetry. A cuboctahedral Pt₅₅ cluster has **Oh** symmetry. Rotating the
+coordinates keeps the result. A relaxed structure can have lower symmetry.
+
+Choose **Symmetrize** to average matching positions. ReShiki distinguishes
+isotopes of the same element and leaves frozen atoms in place, so the final
+geometry can have less symmetry than the initial estimate.
+
+![An ideal Au₁₃ icosahedron with Ih symmetry in the Build panel](images/studio-cluster-symmetry/au13-ico-after.png)
+
+### Choosing a model in 3D Studio
+
+In **Compute → ML Potential**, open the model list to check which
+engines are available for the current structure. Studio remembers
+separate choices for molecules and periodic cells in each tab.
+
+- **OrbMol-v2** works with isolated molecules. **Orb-v3 OMat** also
+  accepts cells. These models run in the desktop app with locally
+  installed weights. Choose **Get** beside a missing set of weights to
+  download it. Choose **Auto**, **Prefer GPU** or **CPU** for native ML
+  calculations. OMat needs a neutral structure. The native Orb models
+  accept atomic numbers through 117. Element coverage alone does not
+  establish accuracy for a particular material.
+- **GFN2-xTB** accepts elements through Rn (86). **GFN-FF** accepts
+  elements through Lr (103) and requires a singlet. Studio uses the
+  electron count of the current structure to check this requirement.
+- **UMA-S-1p1**, **MACE-MP-0b3** and **SevenNet-MF** need a separate
+  worker that supports the `reshiki.mlip.v1` protocol and the selected
+  model. If the worker is missing, choose **Set up**. This puts the
+  cursor in the command field. Enter the command
+  with its arguments, quoting the executable path if it contains
+  spaces. **Check path** checks whether Studio can find an executable.
+  The worker loads the model when you run a calculation. Each worker
+  keeps its own command until you close the tab.
+- **Local Preview** uses approximate springs and short-range interactions.
+  Choose it explicitly for a quick geometry preview. Studio starts with
+  this option when no compatible native model is installed.
 
 ### Exporting a calculation
 

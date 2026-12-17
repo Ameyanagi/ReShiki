@@ -47,6 +47,10 @@ undo history intact. The full workspace remains the default.
 
 Under **Calculations**, choose **Download** for a catalog model or **+ Add local .safetensors…** for a conservative OrbMol or Orb-v3 checkpoint. A completed download becomes the default. Use the star to change the default. **Remove** deletes downloaded weights after confirmation and leaves locally supplied files on disk. [Model downloads and privacy](privacy-policy.md#optional-name-lookup-and-model-downloads).
 
+**Orb-v3 OMat** can screen neutral clusters, slabs and crystals. In 3D Studio the electron count sets the lowest allowed multiplicity. For neutral Au₁₃, 1,027 electrons give a doublet input. OMat has no spin input, so its energy cannot distinguish spin states or establish which is lowest. In the drawing calculation panel, choose OMat explicitly to use it for a doublet. The worker rejects ions and higher multiplicities for this checkpoint.
+
+For isolated systems where charge or spin matters, choose **OrbMol-v2**. In Studio the shortcut to this model appears for an isolated ion or odd-electron structure when the weights are installed. Check metal clusters against an appropriate electronic-structure calculation before drawing conclusions. A model accepting an element does not establish its accuracy for that element.
+
 To add a background color, click **+** under **Your colors**. Pick a palette
 color, or type the color as `#1F4E79`, `31, 78, 121` or `oklch(0.42 0.09 250)`
 and click **Add**. The new color becomes the **Custom** color, and copied

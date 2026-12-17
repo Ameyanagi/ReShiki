@@ -10,17 +10,20 @@ moving anything.
 ### Join selected atoms or bonds
 
 1. Select the atoms. Shift-click adds atoms in the order you want; the first
-   atom you select is kept when atoms merge.
+   atom you select is kept when atoms merge (except when joining a degree-1
+   terminal stub onto a higher-degree or ring atom in the same molecule, which
+   keeps the higher-degree atom fixed, including its ID and style).
 2. Choose **Join** in the context row, or right-click and choose **Join
    selected atoms or bonds** (Ctrl+J, ⌘J on macOS).
 
-| Selection                                      | Result                                                    |
-| ---------------------------------------------- | --------------------------------------------------------- |
-| One atom in each of two fragments              | The fragments share that atom.                            |
-| Both ends of one bond in each of two fragments | The fragments fuse along the bond.                        |
-| Three or more atoms                            | The atoms merge into one. Nothing else moves.             |
-| A donor atom and a metal                       | A donor → metal bond is added. Neither atom moves.        |
-| Ligands and one or more metals                 | Each N, O, S or P donor gets a bond to its nearest metal. |
+| Selection                                      | Result                                                               |
+| ---------------------------------------------- | -------------------------------------------------------------------- |
+| One atom in each of two fragments              | The fragments share that atom.                                       |
+| Two atoms in the same molecule                 | The two atoms merge in place to close a ring or fuse the attachment. |
+| Both ends of one bond in each of two fragments | The fragments fuse along the bond.                                   |
+| Three or more atoms                            | The atoms merge into one. Nothing else moves.                        |
+| A donor atom and a metal                       | A donor → metal bond is added. Neither atom moves.                   |
+| Ligands and one or more metals                 | Each N, O, S or P donor gets a bond to its nearest metal.            |
 
 If the selection contains a metal, Join adds donor → metal bonds and never
 merges or moves atoms. Every selected N, O, S or P atom is joined to the
@@ -78,6 +81,11 @@ drawing, mark the donor with **[**, move to the metal, then choose
 Each contact you add, or each Join, is one Undo step, and adding a contact that
 already exists does nothing. Donor hydrogens and the metal's charge stay as you drew them.
 
+For a solid P–Lu contact, draw a single bond and check **Dative** in the
+bond properties, or choose **Coordination (solid)** from the bond palette.
+Keep an alkoxide Lu–O bond covalent by leaving the box unchecked.
+See [solid coordination](bond-tools.md#show-a-coordination-bond-as-a-solid-line).
+
 To show the contact as a wedge or hash, choose a style such as **Solid wedge**
 or **Hashed wedge** in the bond **Style** control. **Reverse projection tip** in
 **Crossings & direction** narrows the wedge at the other end. Clicking a plain
@@ -86,8 +94,9 @@ dative bond again with the **Dative** tool swaps donor and metal, the same as
 
 ## Limits
 
-- The two fragments must be separate. Join and Move & attach check element,
-  bond order, valence and stereo at the attachment site, as template
+- Move & attach and bond fusion require two separate fragments. Two atoms in
+  the same molecule merge in place with Join. Join and Move & attach check
+  element, bond order, valence and stereo at the attachment site, as template
   attachment does.
 - Expand abbreviations before you join or merge at their atoms.
 - A merge is rejected when the atoms have different charge, isotope, fixed
@@ -96,7 +105,7 @@ dative bond again with the **Dative** tool swaps donor and metal, the same as
 - Join shares only two atoms of the same element and charge. It does not yet
   let you choose which of two different atoms survives.
 - Coordinate in place works for neutral or −1 N, O, S and P donors and the
-  transition metals Sc–Zn, Y–Cd and Hf–Hg, with up to 12 contacts per metal.
+  metals Sc–Zn, Y–Cd, La–Lu and Hf–Hg, with up to 12 contacts per metal.
   It does not predict stability, geometry, oxidation state or Δ/Λ stereo.
 - Wedge and hash styles on a contact only show the projection. They do not
   assign stereochemistry.

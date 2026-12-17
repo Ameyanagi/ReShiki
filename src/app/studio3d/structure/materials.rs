@@ -16,6 +16,16 @@ fn defect_element(raw: &str) -> Result<&'static str, String> {
         .ok_or_else(|| format!("Enter an element symbol such as C or Pt (received `{symbol}`)"))
 }
 
+struct SlabPlacement {
+    normal: [f64; 3],
+    c: [f64; 3],
+    bottom: f64,
+    // None when the cut would separate a marked molecule.
+    vacuum: Option<f64>,
+    // Whole lattice translations needed to rejoin layers across the c face.
+    copies: Vec<f64>,
+}
+
 impl Structure {
     /// Exact primitive interplanar spacing `d_hkl` in Ångström for Miller indices `(h, k, l)`.
     pub(in super::super) fn miller_d_spacing(&self, h: i32, k: i32, l: i32) -> Option<f64> {
@@ -269,13 +279,14 @@ impl Structure {
             .zip(cell.vectors.get_mut(axis))
             .ok_or("Invalid lattice axis.")?;
         let extension = scale3(normal, vacuum_angstrom / len3(normal));
-        self.store_periodic_bonds();
+        let mut expanded = self.clone();
+        expanded.store_periodic_bonds();
         // A wrapped slab can have internal bonds across the old c face.
         // Move the cut to the vacuum before deciding which images to drop.
         if axis == 2
-            && let Some(origin) = self.slab_gap_origin()
+            && let Some(origin) = expanded.slab_gap_origin()
         {
-            let coords: Vec<_> = self
+            let coords: Vec<_> = expanded
                 .atoms
                 .iter()
                 .map(|a| {
@@ -284,19 +295,155 @@ impl Structure {
                     add3(a.xyz, scale3(*vector, shift))
                 })
                 .collect();
-            self.apply_frame(&coords, None);
+            expanded.apply_frame(&coords, None);
         }
-        if let Some(images) = &mut self.crossings {
+        if let Some(images) = &mut expanded.crossings {
+            // Check after rejoining the stack: a wrapped molecule may have
+            // crossed the old cell face without crossing the proposed cut.
+            let marked = |i: usize| expanded.atoms.get(i).is_some_and(|a| a.adsorbate);
+            if images
+                .iter()
+                .any(|edge| edge.image.get(axis) != Some(&0) && marked(edge.a) && marked(edge.b))
+            {
+                return Err(
+                    "Adding vacuum would split an adsorbate. Move it closer to the surface first."
+                        .into(),
+                );
+            }
             images.retain(|edge| edge.image.get(axis) == Some(&0));
         }
         *vector = add3(*vector, extension);
         let shift = scale3(extension, 0.5);
-        for atom in &mut self.atoms {
+        for atom in &mut expanded.atoms {
             atom.xyz = add3(atom.xyz, shift);
         }
-        self.cell = Some(cell);
-        self.slab |= axis == 2;
+        expanded.cell = Some(cell);
+        expanded.slab |= axis == 2;
+        *self = expanded;
         Ok(())
+    }
+
+    // Cut above the whole stack. Keep the bottom layer's in-plane
+    // location and bring the rest of the stack into its image, including CO
+    // and other adsorbates. In a sheared cell each copy needs the full c vector.
+    fn slab_placement(&self) -> Option<SlabPlacement> {
+        let cell = self.cell?;
+        let cut = self.slab_gap_origin()?;
+        let normal = cell.surface_normal().ok()?;
+        let c = cell.vectors[2];
+        let height = dot3(c, normal);
+        let layer = |atom: &Atom3| dot3(atom.xyz, normal) / height - cut;
+        let first = self
+            .atoms
+            .iter()
+            .min_by(|a, b| layer(a).rem_euclid(1.).total_cmp(&layer(b).rem_euclid(1.)))?;
+        let origin = layer(first).floor();
+        let bottom = dot3(first.xyz, normal);
+        let mut top = bottom;
+        let mut copies = Vec::with_capacity(self.atoms.len());
+        for atom in &self.atoms {
+            let copy = origin - layer(atom).floor();
+            copies.push(copy);
+            top = top.max(dot3(atom.xyz, normal) + copy * height);
+        }
+        // An image translates the second endpoint relative to the first.
+        // Their planned c shifts must reproduce that translation. A crossing
+        // at the old face is fine if this cut rejoins the molecule.
+        let mut split = false;
+        if self.atoms.iter().any(|a| a.adsorbate) {
+            let marked = |i: usize| self.atoms.get(i).is_some_and(|a| a.adsorbate);
+            let inferred;
+            let (direct, images) = if let Some(images) = &self.crossings {
+                (&self.bonds, images)
+            } else {
+                let sites = (0..self.atoms.len()).filter(|&i| marked(i));
+                inferred = self.resolve_images(cell, &self.bonds, sites, |_, a| a.xyz, marked);
+                (&inferred.0, &inferred.1)
+            };
+            split = direct
+                .iter()
+                .map(|b| (b.a, b.b, 0))
+                .chain(images.iter().map(|b| (b.a, b.b, b.image[2])))
+                .any(|(a, b, image)| {
+                    marked(a)
+                        && marked(b)
+                        && copies
+                            .get(a)
+                            .zip(copies.get(b))
+                            .is_some_and(|(x, y)| y - x != f64::from(image))
+                });
+        }
+        Some(SlabPlacement {
+            normal,
+            c,
+            bottom,
+            vacuum: (!split).then_some(height - (top - bottom)),
+            copies,
+        })
+    }
+
+    pub(in super::super) const SPLIT_ADSORBATE: &'static str =
+        "Positioning would split an adsorbate. Move it closer to the surface first.";
+
+    /// Total free height and, for an intact stack inside the cell, the gap below it (Å).
+    /// A blocked cut has no usable clearance, but still belongs to a slab.
+    pub(in super::super) fn slab_vacuum(&self) -> Option<(f64, Option<f64>)> {
+        let layout = self.slab_placement()?;
+        let Some(vacuum) = layout.vacuum else {
+            // Keep the slab controls available without advertising a gap
+            // that runs through an adsorbate.
+            return Some((0., None));
+        };
+        let inside = layout.copies.iter().all(|&n| n == 0.)
+            && (-1e-9..=vacuum + 1e-9).contains(&layout.bottom);
+        Some((vacuum, inside.then(|| layout.bottom.clamp(0., vacuum))))
+    }
+
+    pub(in super::super) fn checked_slab_gap(vacuum: f64, below: f64) -> Result<f64, String> {
+        if !(0.0..=vacuum + 1e-9).contains(&below) {
+            // The suggested upper limit should itself be accepted when typed.
+            let maximum = ((vacuum + 1e-9) * 1000.).floor() / 1000.;
+            return Err(format!(
+                "Enter a bottom gap from 0 to {maximum:.3} Å, or add more vacuum."
+            ));
+        }
+        Ok(below.min(vacuum))
+    }
+
+    /// Translate the slab normal to a–b. None splits the vacuum evenly between
+    /// the two faces. Return the resulting gaps below and above the atoms in Å.
+    pub(in super::super) fn position_slab(
+        &mut self,
+        bottom_gap: Option<f64>,
+    ) -> Result<(f64, f64), String> {
+        let layout = self
+            .slab_placement()
+            .ok_or("Create a slab or add vacuum along c before positioning it.")?;
+        let vacuum = layout.vacuum.ok_or(Self::SPLIT_ADSORBATE)?;
+        let below = bottom_gap.unwrap_or(vacuum * 0.5);
+        let below = Self::checked_slab_gap(vacuum, below)?;
+        let delta = below - layout.bottom;
+        let shift = scale3(layout.normal, delta);
+        if layout.copies.iter().any(|&n| n != 0.) {
+            let coords: Vec<_> = self
+                .atoms
+                .iter()
+                .zip(layout.copies)
+                .map(|(atom, n)| add3(add3(atom.xyz, scale3(layout.c, n)), shift))
+                .collect();
+            // Follow each stored bond through the change of image. Re-detecting
+            // bonds here would lose edited orders and extra periodic neighbors.
+            let mut moved = self.clone();
+            moved.store_periodic_bonds();
+            moved.apply_frame(&coords, None);
+            moved.validate_bond_images(false)?;
+            *self = moved;
+        } else if delta.abs() > 1e-9 {
+            for atom in &mut self.atoms {
+                atom.xyz = add3(atom.xyz, shift);
+            }
+        }
+        Ok((below, vacuum - below))
     }
 
     pub(in super::super) fn center_in_cell_or_origin(&mut self) {
@@ -895,4 +1042,752 @@ fn gauss_reduce_2d(mut a: [f64; 3], mut b: [f64; 3]) -> ([f64; 3], [f64; 3]) {
         b = sub3(b, scale3(a, mu));
     }
     (a, b)
+}
+
+impl Structure {
+    /// Removes overlapping / duplicate atoms within `tol_ang` (using PBC minimum-image distance when periodic).
+    pub(in super::super) fn remove_duplicate_atoms(&mut self, tol_ang: f64) -> usize {
+        let tol = tol_ang.clamp(0.01, 2.0);
+        let tol2 = tol * tol;
+        let mic = reshiki::materials3d::minimum_image_search(self.cell.map(|c| c.vectors));
+        let mut keep = vec![true; self.atoms.len()];
+        for i in 0..self.atoms.len() {
+            if !keep.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(ai) = self.atoms.get(i) else {
+                continue;
+            };
+            for j in (i + 1)..self.atoms.len() {
+                if !keep.get(j).copied().unwrap_or(false) {
+                    continue;
+                }
+                let Some(aj) = self.atoms.get(j) else {
+                    continue;
+                };
+                let d = mic(sub3(aj.xyz, ai.xyz));
+                if dot3(d, d) <= tol2
+                    && let Some(slot) = keep.get_mut(j)
+                {
+                    *slot = false;
+                }
+            }
+        }
+        let mut remap = vec![None; self.atoms.len()];
+        let mut new_atoms = Vec::with_capacity(self.atoms.len());
+        let mut removed = 0_usize;
+        for (old_idx, atom) in self.atoms.iter().enumerate() {
+            if keep.get(old_idx).copied().unwrap_or(false) {
+                if let Some(slot) = remap.get_mut(old_idx) {
+                    *slot = Some(new_atoms.len());
+                }
+                new_atoms.push(atom.clone());
+            } else {
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            return 0;
+        }
+        self.atoms = new_atoms;
+        self.display_formula = None;
+        let mut seen = std::collections::HashSet::new();
+        let mut new_bonds = Vec::new();
+        for b in &self.bonds {
+            if let (Some(na), Some(nb)) = (
+                remap.get(b.a).copied().flatten(),
+                remap.get(b.b).copied().flatten(),
+            ) && na != nb
+            {
+                let key = if na < nb { (na, nb) } else { (nb, na) };
+                if seen.insert(key) {
+                    new_bonds.push(Bond3 {
+                        a: na,
+                        b: nb,
+                        order: b.order,
+                    });
+                }
+            }
+        }
+        self.bonds = new_bonds;
+        if let Some(crossings) = self.crossings.take() {
+            let mut seen_cross = std::collections::HashSet::new();
+            let mut new_crossings = Vec::with_capacity(crossings.len());
+            for edge in crossings {
+                if let (Some(na), Some(nb)) = (
+                    remap.get(edge.a).copied().flatten(),
+                    remap.get(edge.b).copied().flatten(),
+                ) {
+                    if na == nb && edge.image == [0; 3] {
+                        continue;
+                    }
+                    let (a, b, img) = if na <= nb {
+                        (na, nb, edge.image)
+                    } else {
+                        (nb, na, edge.image.map(i8::wrapping_neg))
+                    };
+                    if seen_cross.insert((a, b, img)) {
+                        new_crossings.push(ImageBond {
+                            a,
+                            b,
+                            order: edge.order,
+                            image: img,
+                        });
+                    }
+                }
+            }
+            self.crossings = Some(new_crossings);
+        }
+        // Remap internal freezes and scans; drop any constraint touching a removed atom.
+        let before_constraints = self.constraints.len();
+        self.constraints.retain_mut(|c| {
+            let mut mapped = Vec::with_capacity(c.atoms.len());
+            for &idx in &c.atoms {
+                let Some(new_idx) = remap.get(idx).copied().flatten() else {
+                    return false;
+                };
+                mapped.push(new_idx);
+            }
+            c.atoms = mapped;
+            true
+        });
+        if self.constraints.len() < before_constraints {
+            self.notes.push(
+                "Removed internal freezes or scans that referenced deleted duplicate atoms.".into(),
+            );
+        }
+        removed
+    }
+
+    /// Applies homogeneous lattice strain (percentages) and in-plane shear γ_ab (%)
+    /// to both the unit cell and fractional atomic coordinates.
+    pub(in super::super) fn apply_cell_strain(
+        &mut self,
+        eps_a_pct: f64,
+        eps_b_pct: f64,
+        eps_c_pct: f64,
+        shear_ab_pct: f64,
+    ) -> Result<(), String> {
+        let Some(old_cell) = self.cell else {
+            return Err("Enable a periodic unit cell before applying strain.".into());
+        };
+        if !eps_a_pct.is_finite()
+            || !eps_b_pct.is_finite()
+            || !eps_c_pct.is_finite()
+            || !shear_ab_pct.is_finite()
+        {
+            return Err("Strain values must be finite numbers.".into());
+        }
+        let fa = 1.0 + (eps_a_pct / 100.0).clamp(-0.5, 1.0);
+        let fb = 1.0 + (eps_b_pct / 100.0).clamp(-0.5, 1.0);
+        let fc = 1.0 + (eps_c_pct / 100.0).clamp(-0.5, 1.0);
+        let sh = (shear_ab_pct / 100.0).clamp(-0.4, 0.4);
+
+        let fracs: Vec<[f64; 3]> = self
+            .atoms
+            .iter()
+            .map(|a| old_cell.fractional(a.xyz).unwrap_or([0.0; 3]))
+            .collect();
+
+        // Apply deformation gradient F = [[fa, sh, 0], [0, fb, 0], [0, 0, fc]] to lattice vectors.
+        let deform = |v: [f64; 3]| -> [f64; 3] { [fa * v[0] + sh * v[1], fb * v[1], fc * v[2]] };
+        let new_cell = Lattice {
+            vectors: [
+                deform(old_cell.vectors[0]),
+                deform(old_cell.vectors[1]),
+                deform(old_cell.vectors[2]),
+            ],
+        };
+        let vol = new_cell.volume();
+        if !vol.is_finite() || vol < 1e-4 {
+            return Err("Strain produced a degenerate unit cell.".into());
+        }
+        self.cell = Some(new_cell);
+        for (atom, frac) in self.atoms.iter_mut().zip(fracs) {
+            atom.xyz = new_cell.cartesian(frac);
+        }
+        // Homogeneous strain preserves fractional coordinates, bond orders, and periodic crossings.
+        Ok(())
+    }
+
+    /// Transforms a hexagonal / trigonal cell (`a ≈ b`, `α ≈ β ≈ 90°`, `γ ≈ 120° or 60°`)
+    /// into an orthogonal √3 × 1 orthorhombic cell (2× volume, exact integer lattice transform).
+    pub(in super::super) fn hexagonal_to_orthorhombic(&mut self) -> Result<usize, String> {
+        let Some(old_cell) = self.cell else {
+            return Err("Enable a periodic unit cell first.".into());
+        };
+        let [a, b, _c, al, be, gamma] = old_cell.parameters();
+        if (a - b).abs() > 0.05 * a.max(b) || (al - 90.0).abs() > 3.0 || (be - 90.0).abs() > 3.0 {
+            return Err(format!(
+                "Expected a hexagonal cell (a ≈ b, α = β ≈ 90°; got a={a:.2}, b={b:.2}, α={al:.1}°, β={be:.1}°)."
+            ));
+        }
+        let mat: [[i32; 3]; 3] = if (gamma - 120.0).abs() <= 3.0 {
+            [[1, 0, 0], [1, 2, 0], [0, 0, 1]]
+        } else if (gamma - 60.0).abs() <= 3.0 {
+            [[1, 0, 0], [-1, 2, 0], [0, 0, 1]]
+        } else {
+            return Err(format!(
+                "Expected a hexagonal cell with γ ≈ 120° or 60° (current γ = {gamma:.1}°)."
+            ));
+        };
+        // Preview resulting cell angles before mutating.
+        let [va, vb, vc] = old_cell.vectors;
+        let comb = |row: [i32; 3]| -> [f64; 3] {
+            add3(
+                add3(scale3(va, f64::from(row[0])), scale3(vb, f64::from(row[1]))),
+                scale3(vc, f64::from(row[2])),
+            )
+        };
+        let preview = Lattice {
+            vectors: [comb(mat[0]), comb(mat[1]), comb(mat[2])],
+        };
+        let [_, _, _, nal, nbe, nga] = preview.parameters();
+        if (nal - 90.0).abs() > 3.0 || (nbe - 90.0).abs() > 3.0 || (nga - 90.0).abs() > 3.0 {
+            return Err(format!(
+                "Resulting cell is not orthorhombic (α={nal:.1}°, β={nbe:.1}°, γ={nga:.1}°)."
+            ));
+        }
+        self.transform_cell_integer(mat)?;
+        self.space_group = Some("Orthorhombic".into());
+        Ok(self.atoms.len())
+    }
+
+    /// Detects Bravais centering translations (`F`, `I`, `C`, `A`, `B`) using a unified
+    /// physical distance tolerance and converts a conventional centered cell into its primitive cell.
+    pub(in super::super) fn convert_to_primitive_cell(&mut self) -> Result<&'static str, String> {
+        let Some(old_cell) = self.cell else {
+            return Err("Enable a periodic unit cell first.".into());
+        };
+        let tol_ang = 0.25_f64;
+        let tol2 = tol_ang * tol_ang;
+        let mic = reshiki::materials3d::minimum_image_search(Some(old_cell.vectors));
+        let has_shift = |shift_frac: [f64; 3]| -> bool {
+            let shift_xyz = old_cell.cartesian(shift_frac);
+            self.atoms.iter().all(|a| {
+                let target = add3(a.xyz, shift_xyz);
+                self.atoms.iter().any(|b| {
+                    if b.element != a.element {
+                        return false;
+                    }
+                    let d = mic(sub3(b.xyz, target));
+                    dot3(d, d) <= tol2
+                })
+            })
+        };
+
+        let [va, vb, vc] = old_cell.vectors;
+        let (label, factor, new_vecs) = if has_shift([0.0, 0.5, 0.5])
+            && has_shift([0.5, 0.0, 0.5])
+            && has_shift([0.5, 0.5, 0.0])
+        {
+            (
+                "FCC → Primitive (¼ volume)",
+                4_usize,
+                [
+                    scale3(add3(vb, vc), 0.5),
+                    scale3(add3(va, vc), 0.5),
+                    scale3(add3(va, vb), 0.5),
+                ],
+            )
+        } else if has_shift([0.5, 0.5, 0.5]) {
+            (
+                "BCC → Primitive (½ volume)",
+                2_usize,
+                [
+                    scale3(add3(sub3(vb, va), vc), 0.5),
+                    scale3(add3(sub3(va, vb), vc), 0.5),
+                    scale3(sub3(add3(va, vb), vc), 0.5),
+                ],
+            )
+        } else if has_shift([0.5, 0.5, 0.0]) {
+            (
+                "C-centered → Primitive (½ volume)",
+                2_usize,
+                [scale3(sub3(va, vb), 0.5), scale3(add3(va, vb), 0.5), vc],
+            )
+        } else if has_shift([0.0, 0.5, 0.5]) {
+            (
+                "A-centered → Primitive (½ volume)",
+                2_usize,
+                [va, scale3(sub3(vb, vc), 0.5), scale3(add3(vb, vc), 0.5)],
+            )
+        } else if has_shift([0.5, 0.0, 0.5]) {
+            (
+                "B-centered → Primitive (½ volume)",
+                2_usize,
+                [scale3(sub3(va, vc), 0.5), vb, scale3(add3(va, vc), 0.5)],
+            )
+        } else {
+            return Err(
+                "Cell is already primitive (no Bravais centering translation found).".into(),
+            );
+        };
+
+        if !self.atoms.len().is_multiple_of(factor) {
+            return Err("Atom count is incompatible with detected Bravais centering.".into());
+        }
+        let expected_atoms = self.atoms.len() / factor;
+        let new_cell = Lattice { vectors: new_vecs };
+        let mut candidate = self.clone();
+        candidate.cell = Some(new_cell);
+        for atom in &mut candidate.atoms {
+            if let Some(f) = new_cell.fractional(atom.xyz) {
+                let wrapped = f.map(|x| {
+                    let w = x.rem_euclid(1.0);
+                    if w > 0.999_5 { 0.0 } else { w }
+                });
+                atom.xyz = new_cell.cartesian(wrapped);
+            }
+        }
+        let _ = candidate.remove_duplicate_atoms(tol_ang);
+        if candidate.atoms.len() != expected_atoms {
+            return Err(format!(
+                "Centering reduction expected {expected_atoms} atoms but found {}; keeping original cell.",
+                candidate.atoms.len()
+            ));
+        }
+
+        if !candidate.constraints.is_empty() {
+            candidate.constraints.clear();
+            candidate.notes.push(
+                "Cleared internal freezes and scans because primitive cell reduction changed sites."
+                    .into(),
+            );
+        }
+        candidate.crossings = None;
+        candidate.display_formula = None;
+        candidate.detect_bonds();
+        candidate.space_group = Some("Primitive".into());
+        *self = candidate;
+        Ok(label)
+    }
+
+    /// Converts standard primitive FCC (α=β=γ≈60°) or BCC (α=β=γ≈109.47°) cells
+    /// back into their orthogonal conventional cubic cells.
+    pub(in super::super) fn convert_to_conventional_cell(
+        &mut self,
+    ) -> Result<&'static str, String> {
+        let Some(old_cell) = self.cell else {
+            return Err("Enable a periodic unit cell first.".into());
+        };
+        let [a, b, c, al, be, ga] = old_cell.parameters();
+        let equal_len = (a - b).abs() < 0.08 * a && (b - c).abs() < 0.08 * b;
+        if equal_len
+            && (al - 60.0).abs() < 3.0
+            && (be - 60.0).abs() < 3.0
+            && (ga - 60.0).abs() < 3.0
+        {
+            self.transform_cell_integer([[-1, 1, 1], [1, -1, 1], [1, 1, -1]])?;
+            self.space_group = Some("Conventional FCC".into());
+            return Ok("Primitive → Conventional FCC (4× volume)");
+        }
+        if equal_len
+            && (al - 109.47).abs() < 3.0
+            && (be - 109.47).abs() < 3.0
+            && (ga - 109.47).abs() < 3.0
+        {
+            self.transform_cell_integer([[0, 1, 1], [1, 0, 1], [1, 1, 0]])?;
+            self.space_group = Some("Conventional BCC".into());
+            return Ok("Primitive → Conventional BCC (2× volume)");
+        }
+        Err("Cell is already conventional or not a recognized FCC/BCC primitive basis.".into())
+    }
+
+    /// Integer supercell transformation `A' = M · A` populating all unique image atoms.
+    fn transform_cell_integer(&mut self, mat: [[i32; 3]; 3]) -> Result<(), String> {
+        let Some(old_cell) = self.cell else {
+            return Err("No periodic cell active.".into());
+        };
+        let [va, vb, vc] = old_cell.vectors;
+        let comb = |row: [i32; 3]| -> [f64; 3] {
+            add3(
+                add3(scale3(va, f64::from(row[0])), scale3(vb, f64::from(row[1]))),
+                scale3(vc, f64::from(row[2])),
+            )
+        };
+        let new_cell = Lattice {
+            vectors: [comb(mat[0]), comb(mat[1]), comb(mat[2])],
+        };
+        if new_cell.volume() < 1e-4 {
+            return Err("Integer cell transform produced zero volume.".into());
+        }
+        let det = (mat[0][0] * (mat[1][1] * mat[2][2] - mat[1][2] * mat[2][1])
+            - mat[0][1] * (mat[1][0] * mat[2][2] - mat[1][2] * mat[2][0])
+            + mat[0][2] * (mat[1][0] * mat[2][1] - mat[1][1] * mat[2][0]))
+            .unsigned_abs() as usize;
+        if det == 0 {
+            return Err("Integer cell transform has zero determinant.".into());
+        }
+        let expected_atoms = self.atoms.len().saturating_mul(det);
+        if expected_atoms > MAX_STUDIO_ATOMS {
+            return Err(format!(
+                "Cell conversion ({expected_atoms} atoms) exceeds the {MAX_STUDIO_ATOMS}-atom limit."
+            ));
+        }
+        // Wrap all input atoms into [0, 1) under old_cell so moved atoms are never dropped.
+        let wrapped_atoms: Vec<Atom3> = self
+            .atoms
+            .iter()
+            .map(|atom| {
+                let mut a = atom.clone();
+                if let Some(f) = old_cell.fractional(a.xyz) {
+                    a.xyz = old_cell.cartesian(f.map(|x| x.rem_euclid(1.0)));
+                }
+                a
+            })
+            .collect();
+        let max_span = mat
+            .iter()
+            .flatten()
+            .map(|v| v.abs())
+            .max()
+            .unwrap_or(1)
+            .clamp(1, 3)
+            + 1;
+        let mut new_atoms = Vec::with_capacity(expected_atoms);
+        for ix in -max_span..=max_span {
+            for iy in -max_span..=max_span {
+                for iz in -max_span..=max_span {
+                    let shift = add3(
+                        add3(scale3(va, f64::from(ix)), scale3(vb, f64::from(iy))),
+                        scale3(vc, f64::from(iz)),
+                    );
+                    for atom in &wrapped_atoms {
+                        let p = add3(atom.xyz, shift);
+                        if let Some(f) = new_cell.fractional(p)
+                            && f.iter().all(|&x| (-1e-4..1.0 - 1e-4).contains(&x))
+                        {
+                            let mut cloned = atom.clone();
+                            cloned.xyz = new_cell.cartesian(f.map(|x| x.clamp(0.0, 1.0)));
+                            cloned.source = None;
+                            new_atoms.push(cloned);
+                        }
+                    }
+                }
+            }
+        }
+        if new_atoms.is_empty() {
+            return Err("Cell transform produced no atoms.".into());
+        }
+        self.atoms = new_atoms;
+        self.cell = Some(new_cell);
+        self.bonds.clear();
+        self.crossings = None;
+        self.display_formula = None;
+        if !self.constraints.is_empty() {
+            self.constraints.clear();
+            self.notes.push(
+                "Cleared internal freezes and scans because cell conversion changed sites.".into(),
+            );
+        }
+        let _ = self.remove_duplicate_atoms(0.20);
+        // Always rebuild bonds even when deduplication removed zero atoms.
+        self.detect_bonds();
+        Ok(())
+    }
+
+    /// Extracts a spherical cluster of radius `radius_a` around `center_xyz` (expanding
+    /// periodic images when a cell is present). When `keep_whole_molecules` is true, any
+    /// finite molecule with at least one atom inside the sphere is kept intact without
+    /// severing authored bonds, regardless of molecular length.
+    pub(in super::super) fn extract_spherical_shell(
+        &mut self,
+        center_xyz: [f64; 3],
+        radius_a: f64,
+        keep_whole_molecules: bool,
+    ) -> Result<usize, String> {
+        if self.atoms.is_empty() {
+            return Err("No atoms available to extract.".into());
+        }
+        if !radius_a.is_finite() {
+            return Err("Shell radius must be a finite number.".into());
+        }
+        let r = radius_a.clamp(1.5, 25.0);
+        let n_orig = self.atoms.len();
+
+        // Build full periodic adjacency from authored bonds (falling back to distance detection
+        // only when the structure has no bonds yet), preserving bond orders and image shifts.
+        let has_any_bonds = !self.bonds.is_empty()
+            || self
+                .crossings
+                .as_ref()
+                .is_some_and(|edges| !edges.is_empty());
+        let fallback_clone = (!has_any_bonds && n_orig >= 2).then(|| {
+            let mut copy = self.clone();
+            copy.detect_bonds();
+            copy
+        });
+        let bond_source: &Structure = fallback_clone.as_ref().unwrap_or(self);
+
+        let mut adj: Vec<Vec<(usize, [i32; 3], u8)>> = vec![Vec::new(); n_orig];
+        let nearest = self.cell.map(Self::nearest_image_search);
+        for (bond, explicit_image) in bond_source.bonded_images() {
+            let Some(a_atom) = bond_source.atoms.get(bond.a) else {
+                continue;
+            };
+            let Some(b_atom) = bond_source.atoms.get(bond.b) else {
+                continue;
+            };
+            let img_i8 = if let Some(img) = explicit_image {
+                img
+            } else if let Some(search) = nearest.as_ref() {
+                search(a_atom.xyz, b_atom.xyz)
+            } else {
+                [0; 3]
+            };
+            let shift = [
+                i32::from(img_i8[0]),
+                i32::from(img_i8[1]),
+                i32::from(img_i8[2]),
+            ];
+            let neg_shift = [-shift[0], -shift[1], -shift[2]];
+            if let Some(list) = adj.get_mut(bond.a) {
+                list.push((bond.b, shift, bond.order));
+            }
+            if let Some(list) = adj.get_mut(bond.b) {
+                list.push((bond.a, neg_shift, bond.order));
+            }
+        }
+
+        let atom_world = |idx: usize, shift: [i32; 3]| -> [f64; 3] {
+            let base = self.atoms.get(idx).map_or([0.0; 3], |a| a.xyz);
+            if let Some(cell) = self.cell {
+                let [va, vb, vc] = cell.vectors;
+                add3(
+                    base,
+                    add3(
+                        add3(
+                            scale3(va, f64::from(shift[0])),
+                            scale3(vb, f64::from(shift[1])),
+                        ),
+                        scale3(vc, f64::from(shift[2])),
+                    ),
+                )
+            } else {
+                base
+            }
+        };
+
+        // Find all seed (atom_idx, cell_shift) instances strictly inside the sphere of radius `r`,
+        // computing exact periodic loop bounds from perpendicular cell heights.
+        let mut seeds: Vec<(usize, [i32; 3])> = Vec::new();
+        if let Some(cell) = self.cell {
+            let [va, vb, vc] = cell.vectors;
+            let vol = cell.volume();
+            if !vol.is_finite() || vol < 1e-6 {
+                return Err("Cannot extract shell from a degenerate unit cell.".into());
+            }
+            let h_a = vol / len3(cross3(vb, vc)).max(1e-9);
+            let h_b = vol / len3(cross3(vc, va)).max(1e-9);
+            let h_c = vol / len3(cross3(va, vb)).max(1e-9);
+            let center_f = cell.fractional(center_xyz).unwrap_or([0.0; 3]);
+            let mut min_f = [f64::INFINITY; 3];
+            let mut max_f = [f64::NEG_INFINITY; 3];
+            for atom in &self.atoms {
+                let f = cell.fractional(atom.xyz).unwrap_or([0.0; 3]);
+                for ((lo_v, hi_v), fv) in min_f.iter_mut().zip(&mut max_f).zip(f) {
+                    *lo_v = lo_v.min(fv);
+                    *hi_v = hi_v.max(fv);
+                }
+            }
+            let hs = [h_a, h_b, h_c];
+            let mut lo = [0_i32; 3];
+            let mut hi = [0_i32; 3];
+            for (((((lo_i, hi_i), &h), &cf), &mn), &mx) in lo
+                .iter_mut()
+                .zip(&mut hi)
+                .zip(&hs)
+                .zip(&center_f)
+                .zip(&min_f)
+                .zip(&max_f)
+            {
+                let margin = (r / h) + 1e-3;
+                *lo_i = (cf - margin - mx).floor() as i32;
+                *hi_i = (cf + margin - mn).ceil() as i32;
+            }
+            let total_cells = i64::from(hi[0] - lo[0] + 1)
+                .saturating_mul(i64::from(hi[1] - lo[1] + 1))
+                .saturating_mul(i64::from(hi[2] - lo[2] + 1));
+            if total_cells > 60_000 {
+                return Err(format!(
+                    "Requested {r:.1} Å shell spans too many periodic cells ({total_cells}). Use a smaller radius."
+                ));
+            }
+            for ix in lo[0]..=hi[0] {
+                for iy in lo[1]..=hi[1] {
+                    for iz in lo[2]..=hi[2] {
+                        let shift = [ix, iy, iz];
+                        for idx in 0..n_orig {
+                            let p = atom_world(idx, shift);
+                            if len3(sub3(p, center_xyz)) <= r {
+                                if seeds.len() >= MAX_STUDIO_ATOMS {
+                                    return Err(format!(
+                                        "Extracted shell exceeds the {MAX_STUDIO_ATOMS}-atom limit. Use a smaller radius."
+                                    ));
+                                }
+                                seeds.push((idx, shift));
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for idx in 0..n_orig {
+                let p = atom_world(idx, [0, 0, 0]);
+                if len3(sub3(p, center_xyz)) <= r {
+                    seeds.push((idx, [0, 0, 0]));
+                }
+            }
+        }
+
+        if seeds.is_empty() {
+            return Err(format!(
+                "No atoms found within {r:.1} Å of the selected center."
+            ));
+        }
+
+        let mut kept_instances: Vec<(usize, [i32; 3])> = Vec::new();
+        let mut kept_index: std::collections::HashMap<(usize, [i32; 3]), usize> =
+            std::collections::HashMap::new();
+
+        if keep_whole_molecules {
+            let seed_set: std::collections::HashSet<(usize, [i32; 3])> =
+                seeds.iter().copied().collect();
+            let mut globally_handled: std::collections::HashSet<(usize, [i32; 3])> =
+                std::collections::HashSet::new();
+            for &seed in &seeds {
+                if globally_handled.contains(&seed) {
+                    continue;
+                }
+                // BFS on the original periodic bond graph from this seed. If the component loops
+                // back to the same atom index in a different unit cell, it is an infinite covalent
+                // crystal/polymer network — keep only its in-sphere atoms instead of expanding forever.
+                let mut comp: Vec<(usize, [i32; 3])> = Vec::new();
+                let mut comp_visited: std::collections::HashSet<(usize, [i32; 3])> =
+                    std::collections::HashSet::new();
+                let mut seen_atom_shift: std::collections::HashMap<usize, [i32; 3]> =
+                    std::collections::HashMap::new();
+                let mut q = std::collections::VecDeque::new();
+                comp_visited.insert(seed);
+                seen_atom_shift.insert(seed.0, seed.1);
+                q.push_back(seed);
+                let mut is_infinite_periodic = false;
+                while let Some((u, su)) = q.pop_front() {
+                    comp.push((u, su));
+                    if comp.len() > MAX_STUDIO_ATOMS {
+                        is_infinite_periodic = true;
+                        break;
+                    }
+                    if let Some(nbs) = adj.get(u) {
+                        for &(v, eshift, _) in nbs {
+                            let sv = [su[0] + eshift[0], su[1] + eshift[1], su[2] + eshift[2]];
+                            if let Some(&prev_s) = seen_atom_shift.get(&v)
+                                && prev_s != sv
+                            {
+                                is_infinite_periodic = true;
+                                break;
+                            }
+                            if comp_visited.insert((v, sv)) {
+                                seen_atom_shift.insert(v, sv);
+                                q.push_back((v, sv));
+                            }
+                        }
+                    }
+                    if is_infinite_periodic {
+                        break;
+                    }
+                }
+                if is_infinite_periodic {
+                    // Keep every seed in this infinite network without cutting finite molecules.
+                    if kept_index.insert(seed, kept_instances.len()).is_none() {
+                        kept_instances.push(seed);
+                    }
+                    globally_handled.insert(seed);
+                } else {
+                    for inst in comp {
+                        globally_handled.insert(inst);
+                        if kept_index.insert(inst, kept_instances.len()).is_none() {
+                            kept_instances.push(inst);
+                        }
+                    }
+                }
+            }
+            // Also guarantee every in-sphere seed is present.
+            for inst in seed_set {
+                if kept_index.insert(inst, kept_instances.len()).is_none() {
+                    kept_instances.push(inst);
+                }
+            }
+        } else {
+            for inst in seeds {
+                if kept_index.insert(inst, kept_instances.len()).is_none() {
+                    kept_instances.push(inst);
+                }
+            }
+        }
+
+        if kept_instances.len() > MAX_STUDIO_ATOMS {
+            return Err(format!(
+                "Extracted shell ({} atoms) exceeds the {MAX_STUDIO_ATOMS}-atom limit.",
+                kept_instances.len()
+            ));
+        }
+
+        let mut extracted: Vec<Atom3> = Vec::with_capacity(kept_instances.len());
+        for &(orig_idx, shift) in &kept_instances {
+            let Some(orig) = self.atoms.get(orig_idx) else {
+                continue;
+            };
+            let mut a = orig.clone();
+            a.xyz = sub3(atom_world(orig_idx, shift), center_xyz);
+            a.source = None;
+            extracted.push(a);
+        }
+
+        // Preserve authored bond orders between all kept atom instances.
+        let mut seen_bonds: std::collections::HashSet<(usize, usize)> =
+            std::collections::HashSet::new();
+        let mut new_bonds: Vec<Bond3> = Vec::new();
+        for (&(u, su), &new_u) in &kept_index {
+            if let Some(nbs) = adj.get(u) {
+                for &(v, eshift, order) in nbs {
+                    let sv = [su[0] + eshift[0], su[1] + eshift[1], su[2] + eshift[2]];
+                    if let Some(&new_v) = kept_index.get(&(v, sv))
+                        && new_u != new_v
+                    {
+                        let key = if new_u < new_v {
+                            (new_u, new_v)
+                        } else {
+                            (new_v, new_u)
+                        };
+                        if seen_bonds.insert(key) {
+                            new_bonds.push(Bond3 {
+                                a: key.0,
+                                b: key.1,
+                                order,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let count = extracted.len();
+        self.atoms = extracted;
+        self.cell = None;
+        self.space_group = None;
+        self.display_formula = None;
+        self.bonds = new_bonds;
+        self.crossings = None;
+        if !self.constraints.is_empty() {
+            self.constraints.clear();
+            self.notes.push(
+                "Cleared internal freezes and scans because spherical shell extraction changed sites."
+                    .into(),
+            );
+        }
+        self.name = format!("{} (R={r:.1} Å shell)", self.name);
+        Ok(count)
+    }
 }

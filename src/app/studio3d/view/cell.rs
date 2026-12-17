@@ -14,7 +14,8 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
     let mut col = column![].spacing(10);
 
     if let Some(cell) = &studio.structure.cell {
-        let is_slab = studio.analysis().is_slab;
+        let slab_vacuum = studio.analysis().slab_vacuum;
+        let is_slab = slab_vacuum.is_some();
         let density = if is_slab {
             "— (slab)".into()
         } else {
@@ -89,11 +90,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             stat_strip,
         ]
         .spacing(8);
-        col = col.push(section_card(
-            studio,
-            "Unit Cell Lattice",
-            lattice_card.into(),
-        ));
+        let lattice = section_card(studio, "Unit Cell Lattice", lattice_card.into());
 
         let rep = studio.repeat;
         let factor = usize::from(rep[0]) * usize::from(rep[1]) * usize::from(rep[2]);
@@ -135,66 +132,56 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(6),
         ]
         .spacing(8);
-        col = col.push(section_card(
-            studio,
-            "Supercell Builder",
-            supercell_card.into(),
-        ));
+        let supercell = section_card(studio, "Supercell Builder", supercell_card.into());
 
-        // Distinct crystallographic Miller presets: cubic uses (211) instead of duplicate (001).
-        let cur_hkl = studio.miller_indices();
-        let presets_hkl = if studio.structure.is_cubic() {
-            [
-                ("(100)", 1, 0, 0),
-                ("(110)", 1, 1, 0),
-                ("(111)", 1, 1, 1),
-                ("(211)", 2, 1, 1),
-            ]
+        let slab_card: Element<'_, Action> = if let Some((vacuum, bottom)) = slab_vacuum {
+            let scope = studio.viewport_scope();
+            slab_controls(studio, vacuum, bottom)
+                .map(move |input| Action::CellInput(scope, Box::new(input)))
         } else {
-            [
-                ("(100)", 1, 0, 0),
-                ("(110)", 1, 1, 0),
-                ("(111)", 1, 1, 1),
-                ("(001)", 0, 0, 1),
-            ]
-        };
-        let miller_track = container(
-            row(presets_hkl.into_iter().map(|(lbl, h, k, l)| {
-                let active = !is_slab && cur_hkl == Some((h, k, l));
-                full_button(lbl, 11.0, [4, 4])
-                    .style(segment(active))
-                    .on_press_maybe((!is_slab).then_some(Action::SetMillerPreset(h, k, l)))
-                    .into()
-            }))
-            .spacing(2),
-        )
-        .padding(2)
-        .style(segment_track);
-
-        let slab_subtitle = if is_slab {
-            "Already a slab — cleave from a bulk crystal".to_owned()
-        } else if let Some((h, k, l)) = cur_hkl
-            && let Some(layers) = studio.slab_layers()
-            && let Some(d_hkl) = studio.structure.miller_d_spacing(h, k, l)
-        {
-            format!(
-                "Miller plane (h k l) · d = {d_hkl:.2} Å · slab {:.1} Å",
-                d_hkl * f64::from(layers)
+            // Distinct crystallographic Miller presets: cubic uses (211) instead of duplicate (001).
+            let cur_hkl = studio.miller_indices();
+            let presets_hkl = if studio.structure.is_cubic() {
+                [
+                    ("(100)", 1, 0, 0),
+                    ("(110)", 1, 1, 0),
+                    ("(111)", 1, 1, 1),
+                    ("(211)", 2, 1, 1),
+                ]
+            } else {
+                [
+                    ("(100)", 1, 0, 0),
+                    ("(110)", 1, 1, 0),
+                    ("(111)", 1, 1, 1),
+                    ("(001)", 0, 0, 1),
+                ]
+            };
+            let miller_track = container(
+                row(presets_hkl.into_iter().map(|(lbl, h, k, l)| {
+                    let active = cur_hkl == Some((h, k, l));
+                    full_button(lbl, 11.0, [4, 4])
+                        .style(segment(active))
+                        .on_press(Action::SetMillerPreset(h, k, l))
+                        .into()
+                }))
+                .spacing(2),
             )
-        } else {
-            "Miller plane (h k l)".to_owned()
-        };
+            .padding(2)
+            .style(segment_track);
 
-        let miller_inputs_row: Element<'_, Action> = if is_slab {
-            row![labeled_input(
-                "Vac Å",
-                &studio.vacuum_input,
-                Action::SetVacuumInput
-            ),]
-            .spacing(5)
-            .into()
-        } else {
-            row![
+            let slab_subtitle = if let Some((h, k, l)) = cur_hkl
+                && let Some(layers) = studio.slab_layers()
+                && let Some(d_hkl) = studio.structure.miller_d_spacing(h, k, l)
+            {
+                format!(
+                    "Miller plane (h k l) · d = {d_hkl:.2} Å · slab {:.1} Å",
+                    d_hkl * f64::from(layers)
+                )
+            } else {
+                "Miller plane (h k l)".to_owned()
+            };
+
+            let miller_inputs_row = row![
                 labeled_input("h", &studio.miller_inputs[0], |v| Action::SetMiller(0, v)),
                 labeled_input("k", &studio.miller_inputs[1], |v| Action::SetMiller(1, v)),
                 labeled_input("l", &studio.miller_inputs[2], |v| Action::SetMiller(2, v)),
@@ -205,38 +192,41 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 ),
                 labeled_input("Vac Å", &studio.vacuum_input, Action::SetVacuumInput),
             ]
-            .spacing(5)
+            .spacing(5);
+            column![
+                text(slab_subtitle).size(10.5).style(muted_text),
+                miller_track,
+                miller_inputs_row,
+                row![
+                    full_button("Cleave (hkl) slab", 12.0, [6, 10])
+                        .style(secondary)
+                        .on_press(Action::CleaveMillerSlab),
+                    button(text("Plane").size(12))
+                        .padding([6, 8])
+                        .style(toggle_button(studio.show_miller_preview))
+                        .on_press(Action::ToggleMillerPreview),
+                    button(text("Vacuum").size(12))
+                        .padding([6, 8])
+                        .style(secondary)
+                        .on_press(Action::AddVacuumSlab),
+                    button(text("Wrap").size(12))
+                        .padding([6, 8])
+                        .style(secondary)
+                        .on_press(Action::WrapToCell),
+                ]
+                .spacing(5),
+            ]
+            .spacing(8)
             .into()
         };
-        let slab_card = column![
-            text(slab_subtitle).size(10.5).style(muted_text),
-            miller_track,
-            miller_inputs_row,
-            row![
-                full_button("Cleave (hkl) slab", 12.0, [6, 10])
-                    .style(secondary)
-                    .on_press_maybe((!is_slab).then_some(Action::CleaveMillerSlab)),
-                button(text("Plane").size(12))
-                    .padding([6, 8])
-                    .style(toggle_button(studio.show_miller_preview && !is_slab))
-                    .on_press_maybe((!is_slab).then_some(Action::ToggleMillerPreview)),
-                button(text("Vacuum").size(12))
-                    .padding([6, 8])
-                    .style(secondary)
-                    .on_press(Action::AddVacuumSlab),
-                button(text("Wrap").size(12))
-                    .padding([6, 8])
-                    .style(secondary)
-                    .on_press(Action::WrapToCell),
-            ]
-            .spacing(5),
-        ]
-        .spacing(8);
-        col = col.push(section_card(
-            studio,
-            "Surface Slab & Wrapping",
-            slab_card.into(),
-        ));
+        let surface = section_card(studio, "Surface Slab & Wrapping", slab_card);
+        // A slab's positioning controls should fit above the fold even with
+        // both lattice editors expanded. Keep the bulk crystal order intact.
+        col = col.extend(if is_slab {
+            [surface, lattice, supercell]
+        } else {
+            [lattice, supercell, surface]
+        });
 
         if is_slab {
             let site_track = container(
@@ -454,6 +444,88 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             "Defects, Doping & Solvation",
             defects_card.into(),
         ));
+
+        let transforms_card = column![
+            text("Bravais & Lattice Transforms")
+                .size(10.5)
+                .style(muted_text),
+            row![
+                full_button("Primitive", 11.0, [5, 6])
+                    .style(secondary)
+                    .on_press(Action::ConvertToPrimitiveCell),
+                full_button("Conventional", 11.0, [5, 6])
+                    .style(secondary)
+                    .on_press(Action::ConvertToConventionalCell),
+                full_button("Hex → Ortho", 11.0, [5, 6])
+                    .style(secondary)
+                    .on_press(Action::HexagonalToOrthorhombic),
+            ]
+            .spacing(5),
+            text("Homogeneous Strain & Shear (%)")
+                .size(10.5)
+                .style(muted_text),
+            row![
+                labeled_input("εa %", &studio.strain_inputs[0], |v| {
+                    Action::SetStrainField(0, v)
+                }),
+                labeled_input("εb %", &studio.strain_inputs[1], |v| {
+                    Action::SetStrainField(1, v)
+                }),
+                labeled_input("εc %", &studio.strain_inputs[2], |v| {
+                    Action::SetStrainField(2, v)
+                }),
+                labeled_input("γab %", &studio.strain_inputs[3], |v| {
+                    Action::SetStrainField(3, v)
+                }),
+            ]
+            .spacing(5),
+            full_button("Apply cell strain", 11.5, [5, 8])
+                .style(secondary)
+                .on_press(Action::ApplyCellStrain),
+            text("PBC Cleanup & Spherical QM Shell")
+                .size(10.5)
+                .style(muted_text),
+            row![
+                button(text("Wrap PBC").size(11.0))
+                    .padding([5, 8])
+                    .style(secondary)
+                    .on_press(Action::WrapToCell),
+                container(labeled_input(
+                    "Tol (Å)",
+                    &studio.dedupe_tol_input,
+                    Action::SetDedupeTol
+                ))
+                .width(64),
+                full_button("Deduplicate", 11.0, [5, 8])
+                    .style(secondary)
+                    .on_press(Action::RemoveDuplicateAtoms),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+            row![
+                container(labeled_input(
+                    "Shell R (Å)",
+                    &studio.shell_radius_input,
+                    Action::SetShellRadius
+                ))
+                .width(74),
+                button(text("Whole mols").size(10.5))
+                    .padding([5, 8])
+                    .style(control(studio.shell_whole_molecules))
+                    .on_press(Action::ToggleShellWholeMolecules),
+                full_button("Extract shell", 11.0, [5, 8])
+                    .style(primary)
+                    .on_press(Action::ExtractSphericalShell),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+        ]
+        .spacing(7);
+        col = col.push(section_card(
+            studio,
+            "Cell Transforms & Cleanup",
+            transforms_card.into(),
+        ));
     } else {
         let empty = column![
             text("This structure is currently non-periodic (molecular).").size(11.5),
@@ -473,6 +545,148 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
     }
 
     col.into()
+}
+
+fn slab_controls(studio: &Studio, vacuum: f64, bottom: Option<f64>) -> Element<'_, Action> {
+    use super::super::{SlabPosition, Structure, ViewDirection};
+
+    use reshiki::accessibility::{button, text_input};
+    let field = |id: &'static str,
+                 label: &'static str,
+                 hint: &'static str,
+                 value: &str,
+                 action: fn(String) -> Action| {
+        column![
+            text(label).size(10.5).style(muted_text),
+            text_input(id, label, hint, value)
+                .owner(studio.image_owner)
+                .on_input(action)
+                .style(crate::appearance::input_style)
+                .size(11.5)
+                .padding(5),
+        ]
+        .spacing(3)
+        .width(Length::Fill)
+    };
+    let side = button(
+        "studio3d-slab-side",
+        "Side view, surface normal up",
+        text("Side view").size(11.5),
+    )
+    .owner(studio.image_owner)
+    .padding([5, 7])
+    .style(secondary)
+    .on_press(Action::LookAlong(ViewDirection::SlabSide));
+    if vacuum <= 0. {
+        return column![
+            text(Structure::SPLIT_ADSORBATE)
+                .size(11.5)
+                .style(error_text),
+            side,
+        ]
+        .spacing(7)
+        .into();
+    }
+    let clearance = match bottom {
+        Some(below) => format!(
+            "Below {:.3} Å  ·  Above {:.3} Å",
+            below.max(0.),
+            vacuum - below
+        ),
+        None => format!("{vacuum:.3} Å free · Position to bring the slab inside the cell."),
+    };
+    let custom = studio
+        .custom_slab_gap()
+        .and_then(|gap| Structure::checked_slab_gap(vacuum, gap));
+    let mut controls = column![
+        text(clearance).size(11.5),
+        row![
+            button(
+                "studio3d-slab-bottom",
+                "Align slab to the bottom of the cell",
+                text("Align bottom").size(11.5).width(Length::Fill).center()
+            )
+            .owner(studio.image_owner)
+            .width(Length::Fill)
+            .padding([5, 4])
+            .style(secondary)
+            .on_press(Action::PositionSlab(SlabPosition::Bottom)),
+            button(
+                "studio3d-slab-center",
+                "Center slab in the cell",
+                text("Center").size(11.5)
+            )
+            .owner(studio.image_owner)
+            .padding([5, 7])
+            .style(secondary)
+            .on_press(Action::PositionSlab(SlabPosition::Center)),
+            side,
+        ]
+        .spacing(5),
+        row![
+            field(
+                "studio3d-slab-gap",
+                "Bottom gap (Å)",
+                "0 at bottom",
+                &studio.slab_bottom_input,
+                Action::SetSlabBottomInput
+            ),
+            button(
+                "studio3d-slab-set-gap",
+                "Set the gap below the slab",
+                text("Set gap").size(11.5)
+            )
+            .owner(studio.image_owner)
+            .padding([5, 8])
+            .style(secondary)
+            .on_press_maybe(
+                custom
+                    .is_ok()
+                    .then_some(Action::PositionSlab(SlabPosition::Custom))
+            ),
+        ]
+        .spacing(5)
+        .align_y(Alignment::End),
+    ]
+    .spacing(7);
+    if !studio.slab_bottom_input.trim().is_empty()
+        && let Err(error) = custom
+    {
+        controls = controls.push(text(error).size(10.5).style(error_text));
+    }
+    controls
+        .push(
+            row![
+                field(
+                    "studio3d-slab-extra",
+                    "Extra vacuum (Å)",
+                    "",
+                    &studio.vacuum_input,
+                    Action::SetVacuumInput
+                ),
+                button(
+                    "studio3d-slab-add-vacuum",
+                    "Add vacuum and center the slab",
+                    text("Add & center").size(11.5)
+                )
+                .owner(studio.image_owner)
+                .padding([5, 7])
+                .style(secondary)
+                .on_press_maybe(studio.vacuum_thickness().map(|_| Action::AddVacuumSlab)),
+                button(
+                    "studio3d-slab-wrap",
+                    "Wrap atoms into the cell",
+                    text("Wrap").size(11.5)
+                )
+                .owner(studio.image_owner)
+                .padding([5, 7])
+                .style(secondary)
+                .on_press(Action::WrapToCell),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+        )
+        .into()
 }
 
 fn stat_cell(label: &'static str, value: String) -> Element<'static, Action> {
