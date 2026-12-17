@@ -741,6 +741,13 @@ separate choices for molecules and periodic cells in each tab.
 
 ### Exporting a calculation
 
+In the desktop app, use **Input → Preview & Export → Save bundle**
+when a calculation produces several files. Choose a new folder for
+each run. If a file would be replaced, Studio names it and leaves
+the folder untouched. For VASP, an existing `POSCAR` or a numbered
+endpoint such as `06_POSCAR` also blocks the export, even if the new
+path ends at `08_POSCAR`. You can save beside a `POTCAR` you supply.
+
 For Gaussian, ORCA and GAMESS, leave **Charge** and **Multiplicity**
 blank for **Auto**. Studio sums the current formal charges and suggests
 a singlet for an even electron count or a doublet for an odd count.
