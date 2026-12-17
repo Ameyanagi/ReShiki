@@ -422,10 +422,30 @@ fn prepare(
                 continue;
             }
         };
+        let unverified_pictures = match &contents {
+            Contents::Office(package) => package.unverified_pictures,
+            Contents::Native(..) => 0,
+        };
         let docs = contents.documents();
         if docs.is_empty() {
-            report.skip(&path, "No embedded ReShiki drawings");
+            let reason = if unverified_pictures > 0 {
+                "No editable ReShiki drawings found. Office may have removed the drawing data from the pictures."
+            } else {
+                "No embedded ReShiki drawings"
+            };
+            report.skip(&path, reason);
             continue;
+        }
+        if unverified_pictures > 0 {
+            let noun = if unverified_pictures == 1 {
+                "picture"
+            } else {
+                "pictures"
+            };
+            report.details.push(format!(
+                "{} · {unverified_pictures} {noun} left unchanged · No matching drawing data",
+                relative.display()
+            ));
         }
         report.summary.drawings += docs.len();
         let mut conflict = None;
@@ -512,7 +532,9 @@ fn prepare(
             Contents::Office(package) => {
                 let settings =
                     office_settings.get_or_insert_with(crate::appearance::Settings::load);
-                report.summary.office_background = Some(settings.copy_background.label());
+                if package.has_objects() {
+                    report.summary.office_background = Some(settings.copy_background.label());
+                }
                 package.write(settings)
             }
             Contents::Native(mut doc, source) => native_bytes(&mut doc, View::read(source)),

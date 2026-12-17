@@ -66,8 +66,9 @@ explains how the crates and modules fit together.
 - `src/app/compound_numbers/batch.rs`: Desktop batch numbering.
 - `src/app/compound_numbers/dialog.rs`: A drawing owns the captions.
 - `src/app/compound_numbers/files.rs`: A preview owns the exact changed copies.
-- `src/app/compound_numbers/office_objects.rs`: Resolve existing OLE placements without following external links or modifying XML.
-- `src/app/compound_numbers/office_package.rs`: Native Office packages stay in memory.
+- `src/app/compound_numbers/office_objects.rs`: Resolve existing OLE and picture placements without following external links or modifying XML.
+- `src/app/compound_numbers/office_package.rs`: Edit only declared ReShiki objects and verified, independently placed pictures.
+- `src/app/compound_numbers/office_picture.rs`: Editable, ordinary Office pictures.
 - `src/app/compound_numbers/office_storage.rs`: In-memory editing of ReShiki's OLE compound file.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
