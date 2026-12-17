@@ -1,10 +1,10 @@
 //! Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 //! Reuses `reshiki::qc_input::write` for Gaussian/ORCA/GAMESS/XYZ, enforces electron-parity
 //! validation, exports frozen atom constraints (Gaussian `-1`, ORCA `%geom Constraints`,
-//! VASP `Selective dynamics`), wraps periodic Direct coordinates cleanly into `[0, 1)`,
+//! VASP `Selective dynamics`), wraps Direct coordinates except for NEB paths,
 //! and supports VASP bundle and extXYZ export.
 use super::compute::{ComputeConfig, ComputeTask};
-use super::structure::{Structure, element_mass, len3};
+use super::structure::{Atom3, Lattice, Structure, add3, element_mass, len3};
 use reshiki::qc_input::{
     self, ExcitedStateSettings, Geometry, Job as QcJob, Program as QcProgram, Refinement,
     Settings as QcSettings, Solvation, Template as QcTemplate,
@@ -103,6 +103,14 @@ impl GeneratedFile {
             name: name.into(),
             text,
             warnings: Vec::new(),
+        }
+    }
+
+    fn warn_qe_background(&mut self, charge: i32) {
+        if charge != 0 {
+            self.warnings.push(format!(
+                "QE uses a compensating background for this cell with net charge {charge:+}."
+            ));
         }
     }
 }
@@ -332,6 +340,22 @@ impl InputConfig {
             .unwrap_or(0.25)
     }
 
+    fn periodic_position(
+        &self,
+        cell: &Lattice,
+        xyz: [f64; 3],
+        wrap: bool,
+    ) -> Result<[f64; 3], String> {
+        if !self.direct_coords {
+            return Ok(xyz);
+        }
+        let frac = cell
+            .fractional(xyz)
+            .ok_or("Fractional coordinates require a valid unit cell.")?;
+        // Wrapping each NEB image separately can erase a whole-cell hop.
+        Ok(if wrap { frac.map(wrap_unit) } else { frac })
+    }
+
     fn parsed_encut(&self) -> u32 {
         self.encut_ev
             .trim()
@@ -363,11 +387,8 @@ pub(super) fn generate_files(
         if compute.task == ComputeTask::CellOpt && structure.cell.is_none() {
             return Err("Enable a unit cell before exporting a cell relaxation. Choose a fixed-cell optimization to keep molecular vacuum padding.".into());
         }
-        let charge = structure.total_charge();
-        if input.format == InputFormat::Vasp && charge != 0 {
-            return Err(format!(
-                "The formal charges sum to {charge:+}. Studio needs POTCAR data to set VASP's electron count. Check imported charges or choose QE to export this net charge."
-            ));
+        if input.format == InputFormat::Vasp {
+            require_neutral_vasp(structure)?;
         }
         if !structure.constraints.is_empty()
             && matches!(
@@ -422,7 +443,6 @@ pub(super) fn generate_neb_files(
 ) -> Result<Vec<GeneratedFile>, String> {
     let (r_coords, p_coords) = super::ensemble::validate_and_align_endpoints(reactant, product)?;
     let stem = safe_stem(&reactant.name);
-    let (charge, mult) = input.electronic_state(reactant)?;
     let method = if input.method.trim().is_empty() {
         "B3LYP"
     } else {
@@ -521,6 +541,7 @@ pub(super) fn generate_neb_files(
 
     match input.format {
         InputFormat::Gaussian => {
+            let (charge, mult) = input.electronic_state(reactant)?;
             for constraint in &frozen_internals {
                 reactant.require_same_image(&constraint.atoms)?;
             }
@@ -566,6 +587,7 @@ pub(super) fn generate_neb_files(
             Ok(vec![GeneratedFile::new(format!("{stem}_{qst}.gjf"), text)])
         }
         InputFormat::Orca => {
+            let (charge, mult) = input.electronic_state(reactant)?;
             for constraint in &frozen_internals {
                 reactant.require_same_image(&constraint.atoms)?;
             }
@@ -625,36 +647,42 @@ pub(super) fn generate_neb_files(
                         .into(),
                 );
             }
-            let encut = input.parsed_encut();
-            let incar = format!(
-                "SYSTEM = {stem} CI-NEB\nENCUT = {encut}\nEDIFF = 1E-5\nEDIFFG = -0.05\nIBRION = 3\nPOTIM = 0.0\nIOPT = 3\nIMAGES = {n_interior}\nSPRING = -5.0\nLCLIMB = .TRUE.\nNSW = 200\n"
+            require_neutral_vasp(reactant)?;
+            let (cell, shift) = shared_neb_box();
+            let endpoint = |coords: &[[f64; 3]]| {
+                vasp_sites(reactant, coords.iter().map(|&xyz| add3(xyz, shift)))
+            };
+            let start = endpoint(&r_coords);
+            let end = endpoint(&p_coords);
+            let warning = format!(
+                "VASP NEB endpoint template. Add POTCAR and create {n_interior} interior images before running."
             );
-            let (shared_cell, shift) = shared_neb_box();
-            let mut r_struct = reactant.clone();
-            r_struct.cell = Some(shared_cell);
-            for (a, &xyz) in r_struct.atoms.iter_mut().zip(&r_coords) {
-                a.xyz = [xyz[0] + shift[0], xyz[1] + shift[1], xyz[2] + shift[2]];
+            let encut = input.parsed_encut();
+            let mut incar = format!(
+                "# {warning}\nSYSTEM = {stem} CI-NEB\nENCUT = {encut}\nEDIFF = 1E-5\nEDIFFG = -0.05\nIBRION = 3\nPOTIM = 0.0\nIOPT = 3\nIMAGES = {n_interior}\nSPRING = -5.0\nLCLIMB = .TRUE.\nNSW = 200\n"
+            );
+            write_vasp_spin(&mut incar, &start);
+            let mut incar = GeneratedFile::new("INCAR", incar);
+            incar.warnings.push(warning);
+            if reactant
+                .atoms
+                .iter()
+                .zip(&product.atoms)
+                .any(|(a, b)| a.magmom != b.magmom)
+            {
+                incar.warnings.push("The endpoints have different magnetic moments. The shared INCAR uses the reactant’s initial moments for every image.".into());
             }
-            let mut p_struct = reactant.clone();
-            p_struct.cell = Some(shared_cell);
-            for (a, &xyz) in p_struct.atoms.iter_mut().zip(&p_coords) {
-                a.xyz = [xyz[0] + shift[0], xyz[1] + shift[1], xyz[2] + shift[2]];
-            }
-            let poscar_r = generate_vasp_bundle(&r_struct, input, &ComputeConfig::default())?
-                .into_iter()
-                .find(|f| f.name == "POSCAR")
-                .map(|f| f.text)
-                .unwrap_or_default();
-            let poscar_p = generate_vasp_bundle(&p_struct, input, &ComputeConfig::default())?
-                .into_iter()
-                .find(|f| f.name == "POSCAR")
-                .map(|f| f.text)
-                .unwrap_or_default();
-            let last_idx = format!("{:02}", n_interior + 1);
             Ok(vec![
-                GeneratedFile::new("INCAR", incar),
-                GeneratedFile::new("00_POSCAR", poscar_r),
-                GeneratedFile::new(format!("{last_idx}_POSCAR"), poscar_p),
+                incar,
+                GeneratedFile::new(
+                    "00_POSCAR",
+                    vasp_poscar(reactant, input, cell, &start, false)?,
+                ),
+                GeneratedFile::new(
+                    format!("{:02}_POSCAR", n_interior + 1),
+                    vasp_poscar(reactant, input, cell, &end, false)?,
+                ),
+                vasp_kpoints(reactant, input, reactant.is_slab()),
             ])
         }
         InputFormat::QuantumEspresso => {
@@ -664,37 +692,15 @@ pub(super) fn generate_neb_files(
                         .into(),
                 );
             }
+            require_nonmagnetic_qe(reactant)?;
+            require_nonmagnetic_qe(product)?;
             let ecutwfc_ry = (f64::from(input.parsed_encut()) / 13.6057).round() as u32;
             let (cell, shift) = shared_neb_box();
-            let write_qe_block = |coords: &[[f64; 3]]| -> String {
-                let mut s = String::new();
-                for (a, &xyz) in reactant.atoms.iter().zip(coords) {
-                    let p = [xyz[0] + shift[0], xyz[1] + shift[1], xyz[2] + shift[2]];
-                    if a.frozen {
-                        let _ = writeln!(
-                            s,
-                            "{:<2} {:>12.6} {:>12.6} {:>12.6} 0 0 0",
-                            a.element, p[0], p[1], p[2]
-                        );
-                    } else {
-                        let _ = writeln!(
-                            s,
-                            "{:<2} {:>12.6} {:>12.6} {:>12.6}",
-                            a.element, p[0], p[1], p[2]
-                        );
-                    }
-                }
-                s
-            };
             let mut species: Vec<String> =
                 reactant.atoms.iter().map(|a| a.element.clone()).collect();
             species.sort();
             species.dedup();
-            let kmesh = if reactant.cell.is_some() {
-                kmesh_from_kspacing(&cell, input.parsed_kspacing())
-            } else {
-                [1, 1, 1]
-            };
+            let kmesh = export_kmesh(reactant, input.parsed_kspacing(), reactant.is_slab());
             let mut engine = String::new();
             let _ = writeln!(engine, "&CONTROL");
             let _ = writeln!(engine, "  prefix = '{stem}_neb',");
@@ -730,19 +736,29 @@ pub(super) fn generate_neb_files(
             }
             let _ = writeln!(engine, "K_POINTS automatic");
             let _ = writeln!(engine, "  {} {} {} 0 0 0", kmesh[0], kmesh[1], kmesh[2]);
-            let mid_block = match ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
-                Some(ts) => format!(
-                    "INTERMEDIATE_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}",
-                    write_qe_block(ts)
-                ),
-                None => String::new(),
+            let mut positions = String::new();
+            let mut image = |name: &str, coords: &[[f64; 3]]| {
+                let _ = writeln!(positions, "{name}");
+                write_qe_positions(
+                    &mut positions,
+                    reactant,
+                    input,
+                    &cell,
+                    coords.iter().map(|&xyz| add3(xyz, shift)),
+                    false,
+                )
             };
+            image("FIRST_IMAGE", &r_coords)?;
+            if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
+                image("INTERMEDIATE_IMAGE", ts)?;
+            }
+            image("LAST_IMAGE", &p_coords)?;
             let text = format!(
-                "BEGIN\nBEGIN_PATH_INPUT\n&PATH\n  string_method = 'neb'\n  nstep_path = 100\n  num_of_images = {n_images}\n  opt_scheme = 'broyden'\n  CI_scheme = 'auto'\n  path_thr = 0.05\n/\nEND_PATH_INPUT\nBEGIN_ENGINE_INPUT\n{engine}BEGIN_POSITIONS\nFIRST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}{mid_block}LAST_IMAGE\nATOMIC_POSITIONS (angstrom)\n{}END_POSITIONS\nEND_ENGINE_INPUT\nEND\n",
-                write_qe_block(&r_coords),
-                write_qe_block(&p_coords),
+                "BEGIN\nBEGIN_PATH_INPUT\n&PATH\n  string_method = 'neb'\n  nstep_path = 100\n  num_of_images = {n_images}\n  opt_scheme = 'broyden'\n  CI_scheme = 'auto'\n  path_thr = 0.05\n/\nEND_PATH_INPUT\nBEGIN_ENGINE_INPUT\n{engine}BEGIN_POSITIONS\n{positions}END_POSITIONS\nEND_ENGINE_INPUT\nEND\n",
             );
-            Ok(vec![GeneratedFile::new(format!("{stem}_neb.in"), text)])
+            let mut file = GeneratedFile::new(format!("{stem}_neb.in"), text);
+            file.warn_qe_background(charge);
+            Ok(vec![file])
         }
         InputFormat::Gamess | InputFormat::Xyz | InputFormat::AseMlip | InputFormat::ExtXyz => {
             let mut xyz = format!(
@@ -1248,11 +1264,29 @@ fn effective_cell(structure: &Structure) -> super::structure::Lattice {
     }
 }
 
-fn kmesh_from_kspacing(cell: &super::structure::Lattice, kspacing: f64) -> [usize; 3] {
-    let Some(recip) = cell.reciprocal() else {
+fn export_kmesh(structure: &Structure, kspacing: f64, is_slab: bool) -> [usize; 3] {
+    let Some(recip) = structure.cell.and_then(|cell| cell.reciprocal()) else {
         return [1, 1, 1];
     };
-    recip.map(|vec| ((len3(vec) / kspacing).ceil() as usize).clamp(1, 24))
+    let mut mesh = recip.map(|vec| ((len3(vec) / kspacing).ceil() as usize).clamp(1, 24));
+    if is_slab {
+        mesh[2] = 1;
+    }
+    mesh
+}
+
+fn vasp_kpoints(structure: &Structure, input: &InputConfig, is_slab: bool) -> GeneratedFile {
+    let kspacing = input.parsed_kspacing();
+    let [a, b, c] = export_kmesh(structure, kspacing, is_slab);
+    let title = if is_slab {
+        format!("Automatic slab mesh (kspacing = {kspacing:.2} A^-1, k_c = 1 along vacuum)")
+    } else {
+        format!("Automatic mesh (kspacing = {kspacing:.2} A^-1)")
+    };
+    GeneratedFile::new(
+        "KPOINTS",
+        format!("{title}\n0\nGamma\n  {a}  {b}  {c}\n  0  0  0\n"),
+    )
 }
 
 fn wrap_unit(x: f64) -> f64 {
@@ -1276,6 +1310,75 @@ fn slab_for_export(structure: &Structure, task: ComputeTask) -> Result<bool, Str
     Ok(slab)
 }
 
+fn require_neutral_vasp(structure: &Structure) -> Result<(), String> {
+    let charge = structure.total_charge();
+    if charge != 0 {
+        return Err(format!(
+            "The formal charges sum to {charge:+}. Studio needs POTCAR data to set VASP's electron count. Check imported charges or choose QE to export this net charge."
+        ));
+    }
+    Ok(())
+}
+
+// POSCAR and MAGMOM must group sites in POTCAR order, keeping atom order within a species.
+type VaspSites<'a> = BTreeMap<&'a str, Vec<(&'a Atom3, [f64; 3])>>;
+
+fn vasp_sites(structure: &Structure, coords: impl Iterator<Item = [f64; 3]>) -> VaspSites<'_> {
+    let mut sites = VaspSites::new();
+    for (atom, xyz) in structure.atoms.iter().zip(coords) {
+        sites.entry(&atom.element).or_default().push((atom, xyz));
+    }
+    sites
+}
+
+fn write_vasp_spin(incar: &mut String, sites: &VaspSites<'_>) {
+    let moments = sites.values().flatten().map(|(atom, _)| atom.magmom);
+    if moments.clone().any(|m| m.abs() > 1e-3) {
+        let _ = writeln!(incar, "ISPIN  = 2");
+        let values: Vec<_> = moments.map(|m| format!("{m:.2}")).collect();
+        let _ = writeln!(incar, "MAGMOM = {}", values.join(" "));
+    }
+}
+
+fn vasp_poscar(
+    structure: &Structure,
+    input: &InputConfig,
+    cell: Lattice,
+    by_element: &VaspSites<'_>,
+    wrap: bool,
+) -> Result<String, String> {
+    let any_frozen = structure.frozen_count() > 0;
+    let mut poscar = String::new();
+    let _ = writeln!(poscar, "{} - ReShiki 3D Studio", structure.name);
+    let _ = writeln!(poscar, "1.000000");
+    for v in cell.vectors {
+        let _ = writeln!(poscar, " {:14.10} {:14.10} {:14.10}", v[0], v[1], v[2]);
+    }
+    let elements: Vec<&str> = by_element.keys().copied().collect();
+    let counts: Vec<String> = by_element.values().map(|v| v.len().to_string()).collect();
+    let _ = writeln!(poscar, "  {}", elements.join("  "));
+    let _ = writeln!(poscar, "  {}", counts.join("  "));
+    if any_frozen {
+        let _ = writeln!(poscar, "Selective dynamics");
+    }
+    let mode = if input.direct_coords {
+        "Direct"
+    } else {
+        "Cartesian"
+    };
+    let _ = writeln!(poscar, "{mode}");
+    for &(atom, xyz) in by_element.values().flatten() {
+        let [x, y, z] = input.periodic_position(&cell, xyz, wrap)?;
+        let flags = match (any_frozen, atom.frozen) {
+            (false, _) => "",
+            (_, true) => " F F F",
+            _ => " T T T",
+        };
+        let _ = writeln!(poscar, " {x:14.10} {y:14.10} {z:14.10}{flags}");
+    }
+    Ok(poscar)
+}
+
 fn generate_vasp_bundle(
     structure: &Structure,
     input: &InputConfig,
@@ -1295,72 +1398,9 @@ fn generate_vasp_bundle(
         ComputeTask::MolecularDynamics => (0, 2, compute.max_steps()),
     };
     let cell = effective_cell(structure);
-    let any_frozen = structure.frozen_count() > 0;
-    let mut by_element: BTreeMap<String, Vec<([f64; 3], bool, f32)>> = BTreeMap::new();
-    let any_magmom = structure.atoms.iter().any(|a| a.magmom.abs() > 1e-3);
-    for atom in &structure.atoms {
-        by_element.entry(atom.element.clone()).or_default().push((
-            atom.xyz,
-            atom.frozen,
-            atom.magmom,
-        ));
-    }
-    let mut poscar = String::new();
-    let _ = writeln!(poscar, "{} - ReShiki 3D Studio", structure.name);
-    let _ = writeln!(poscar, "1.000000");
-    for v in cell.vectors {
-        let _ = writeln!(poscar, " {:14.10} {:14.10} {:14.10}", v[0], v[1], v[2]);
-    }
-    let elements: Vec<&str> = by_element.keys().map(String::as_str).collect();
-    let counts: Vec<String> = by_element.values().map(|v| v.len().to_string()).collect();
-    let _ = writeln!(poscar, "  {}", elements.join("  "));
-    let _ = writeln!(poscar, "  {}", counts.join("  "));
-    if any_frozen {
-        let _ = writeln!(poscar, "Selective dynamics");
-    }
-    if input.direct_coords {
-        let _ = writeln!(poscar, "Direct");
-        for entries in by_element.values() {
-            for &(xyz, frozen, _) in entries {
-                let frac = cell.fractional(xyz).unwrap_or([0.0; 3]).map(wrap_unit);
-                if any_frozen {
-                    let sd = if frozen { "F F F" } else { "T T T" };
-                    let _ = writeln!(
-                        poscar,
-                        " {:14.10} {:14.10} {:14.10} {sd}",
-                        frac[0], frac[1], frac[2]
-                    );
-                } else {
-                    let _ = writeln!(
-                        poscar,
-                        " {:14.10} {:14.10} {:14.10}",
-                        frac[0], frac[1], frac[2]
-                    );
-                }
-            }
-        }
-    } else {
-        let _ = writeln!(poscar, "Cartesian");
-        for entries in by_element.values() {
-            for &(xyz, frozen, _) in entries {
-                if any_frozen {
-                    let sd = if frozen { "F F F" } else { "T T T" };
-                    let _ = writeln!(
-                        poscar,
-                        " {:14.10} {:14.10} {:14.10} {sd}",
-                        xyz[0], xyz[1], xyz[2]
-                    );
-                } else {
-                    let _ = writeln!(
-                        poscar,
-                        " {:14.10} {:14.10} {:14.10}",
-                        xyz[0], xyz[1], xyz[2]
-                    );
-                }
-            }
-        }
-    }
-
+    let sites = vasp_sites(structure, structure.atoms.iter().map(|a| a.xyz));
+    let poscar = vasp_poscar(structure, input, cell, &sites, true)?;
+    let elements: Vec<_> = sites.keys().copied().collect();
     let encut = input.parsed_encut();
     let mut incar = String::new();
     let _ = writeln!(incar, "# POTCAR order: {}", elements.join(" -> "));
@@ -1388,14 +1428,7 @@ fn generate_vasp_bundle(
     let _ = writeln!(incar, "NSW    = {nsw}");
     let _ = writeln!(incar, "ISMEAR = 0");
     let _ = writeln!(incar, "SIGMA  = 0.05");
-    if any_magmom {
-        let _ = writeln!(incar, "ISPIN  = 2");
-        let mag_vals: Vec<String> = by_element
-            .values()
-            .flat_map(|entries| entries.iter().map(|&(_, _, m)| format!("{m:.2}")))
-            .collect();
-        let _ = writeln!(incar, "MAGMOM = {}", mag_vals.join(" "));
-    }
+    write_vasp_spin(&mut incar, &sites);
     if compute.task == ComputeTask::MolecularDynamics {
         // Match Studio's Langevin friction of 0.01/fs for every species.
         let _ = writeln!(incar, "ISYM   = 0");
@@ -1408,29 +1441,6 @@ fn generate_vasp_bundle(
     let _ = writeln!(incar, "LWAVE  = .FALSE.");
     let _ = writeln!(incar, "LCHARG = .FALSE.");
 
-    let kspacing = input.parsed_kspacing();
-    let mut kmesh = if structure.cell.is_some() {
-        kmesh_from_kspacing(&cell, kspacing)
-    } else {
-        [1, 1, 1]
-    };
-    if is_slab {
-        kmesh[2] = 1;
-    }
-    let mut kpoints = String::new();
-    if is_slab {
-        let _ = writeln!(
-            kpoints,
-            "Automatic slab mesh (kspacing = {kspacing:.2} A^-1, k_c = 1 along vacuum)"
-        );
-    } else {
-        let _ = writeln!(kpoints, "Automatic mesh (kspacing = {kspacing:.2} A^-1)");
-    }
-    let _ = writeln!(kpoints, "0");
-    let _ = writeln!(kpoints, "Gamma");
-    let _ = writeln!(kpoints, "  {}  {}  {}", kmesh[0], kmesh[1], kmesh[2]);
-    let _ = writeln!(kpoints, "  0  0  0");
-
     let mut incar = GeneratedFile::new("INCAR", incar);
     if relax_slab {
         incar.warnings.push(
@@ -1441,8 +1451,48 @@ fn generate_vasp_bundle(
     Ok(vec![
         GeneratedFile::new("POSCAR", poscar),
         incar,
-        GeneratedFile::new("KPOINTS", kpoints),
+        vasp_kpoints(structure, input, is_slab),
     ])
+}
+
+fn write_qe_positions(
+    out: &mut String,
+    structure: &Structure,
+    input: &InputConfig,
+    cell: &Lattice,
+    coords: impl Iterator<Item = [f64; 3]>,
+    wrap: bool,
+) -> Result<(), String> {
+    let units = if input.direct_coords {
+        "crystal"
+    } else {
+        "angstrom"
+    };
+    let _ = writeln!(out, "ATOMIC_POSITIONS {units}");
+    let any_frozen = structure.frozen_count() > 0;
+    for (atom, xyz) in structure.atoms.iter().zip(coords) {
+        let [x, y, z] = input.periodic_position(cell, xyz, wrap)?;
+        let flags = match (any_frozen, atom.frozen) {
+            (false, _) => "",
+            (_, true) => " 0 0 0",
+            _ => " 1 1 1",
+        };
+        let _ = writeln!(
+            out,
+            " {:<2} {x:14.10} {y:14.10} {z:14.10}{flags}",
+            atom.element
+        );
+    }
+    Ok(())
+}
+
+fn require_nonmagnetic_qe(structure: &Structure) -> Result<(), String> {
+    if structure.atoms.iter().any(|atom| atom.magmom != 0.0) {
+        return Err(
+            "Studio cannot export initial magnetic moments to QE. Use VASP for a neutral cell or clear the moments for a nonmagnetic calculation.".into(),
+        );
+    }
+    Ok(())
 }
 
 fn generate_qe_input(
@@ -1462,25 +1512,14 @@ fn generate_qe_input(
         ComputeTask::CellOpt => "vc-relax",
         ComputeTask::MolecularDynamics => "md",
     };
-    if structure.atoms.iter().any(|atom| atom.magmom != 0.0) {
-        return Err(
-            "QE export does not support initial magnetic moments. Use VASP or clear the moments for a nonmagnetic calculation.".into(),
-        );
-    }
+    require_nonmagnetic_qe(structure)?;
     let cell = effective_cell(structure);
     let mut species: Vec<String> = structure.atoms.iter().map(|a| a.element.clone()).collect();
     species.sort();
     species.dedup();
     let ecutwfc_ry = (f64::from(input.parsed_encut()) / 13.6057).round() as u32;
     let is_slab = slab_for_export(structure, compute.task)?;
-    let mut kmesh = if structure.cell.is_some() {
-        kmesh_from_kspacing(&cell, input.parsed_kspacing())
-    } else {
-        [1, 1, 1]
-    };
-    if is_slab {
-        kmesh[2] = 1;
-    }
+    let kmesh = export_kmesh(structure, input.parsed_kspacing(), is_slab);
 
     let mut out = String::new();
     let _ = writeln!(out, "&CONTROL");
@@ -1542,45 +1581,14 @@ fn generate_qe_input(
     for v in cell.vectors {
         let _ = writeln!(out, " {:14.10} {:14.10} {:14.10}", v[0], v[1], v[2]);
     }
-    let any_frozen = structure.frozen_count() > 0;
-    if input.direct_coords {
-        let _ = writeln!(out, "ATOMIC_POSITIONS crystal");
-        for atom in &structure.atoms {
-            let f = cell.fractional(atom.xyz).unwrap_or([0.0; 3]).map(wrap_unit);
-            if any_frozen {
-                let flags = if atom.frozen { " 0 0 0" } else { " 1 1 1" };
-                let _ = writeln!(
-                    out,
-                    " {:<2} {:14.10} {:14.10} {:14.10}{flags}",
-                    atom.element, f[0], f[1], f[2]
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    " {:<2} {:14.10} {:14.10} {:14.10}",
-                    atom.element, f[0], f[1], f[2]
-                );
-            }
-        }
-    } else {
-        let _ = writeln!(out, "ATOMIC_POSITIONS angstrom");
-        for atom in &structure.atoms {
-            if any_frozen {
-                let flags = if atom.frozen { " 0 0 0" } else { " 1 1 1" };
-                let _ = writeln!(
-                    out,
-                    " {:<2} {:14.10} {:14.10} {:14.10}{flags}",
-                    atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
-                );
-            } else {
-                let _ = writeln!(
-                    out,
-                    " {:<2} {:14.10} {:14.10} {:14.10}",
-                    atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
-                );
-            }
-        }
-    }
+    write_qe_positions(
+        &mut out,
+        structure,
+        input,
+        &cell,
+        structure.atoms.iter().map(|a| a.xyz),
+        true,
+    )?;
     if is_slab {
         let _ = writeln!(out, "# Slab detected: k_c = 1 along vacuum");
     }
@@ -1588,11 +1596,7 @@ fn generate_qe_input(
     let _ = writeln!(out, "  {} {} {}  0 0 0", kmesh[0], kmesh[1], kmesh[2]);
 
     let mut file = GeneratedFile::new(format!("{stem}.pw.in"), out);
-    if charge != 0 {
-        file.warnings.push(format!(
-            "QE uses a compensating background for this cell with net charge {charge:+}."
-        ));
-    }
+    file.warn_qe_background(charge);
     if matches!(calc, "relax" | "vc-relax") {
         file.warnings.push("QE applies the force threshold to individual components and also checks energy convergence.".into());
     }
@@ -2240,6 +2244,200 @@ mod tests {
             !text[link1_pos..].contains("ModRedundant"),
             "Refinement job after --Link1-- must not receive ModRedundant:\n{text}"
         );
+    }
+
+    #[test]
+    fn vasp_neb_preserves_a_periodic_hop_and_poscar_spin_order() {
+        let mut reactant = Structure::empty();
+        // Deliberately reverse POSCAR order. The carbon anchors the diffusion path.
+        reactant.add_atom("O", [1.0, 1.0, 0.0], None);
+        reactant.add_atom("C", [0.0; 3], None);
+        reactant.cell = Some(Lattice {
+            vectors: [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        });
+        reactant.atoms[0].magmom = -1.5;
+        reactant.atoms[1].magmom = 1.5;
+        reactant.atoms[1].frozen = true;
+        let mut product = reactant.clone();
+        product.atoms[0].xyz[0] += 4.0;
+        let mut input = InputConfig {
+            format: InputFormat::Vasp,
+            // Incomplete molecular fields are hidden for periodic codes.
+            charge: "-".into(),
+            multiplicity: "0".into(),
+            ..Default::default()
+        };
+        let band = generate_neb_files(&reactant, &product, None, &input, 7).unwrap();
+        let single = generate_files(&product, &input, &ComputeConfig::default()).unwrap();
+        let names: Vec<_> = band.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["INCAR", "00_POSCAR", "06_POSCAR", "KPOINTS"]);
+        assert!(band[0].text.contains("IMAGES = 5"));
+        assert!(band[0].warnings.iter().any(|warning| {
+            warning.contains("endpoint template")
+                && warning.contains("5 interior images")
+                && band[0].text.contains(warning)
+        }));
+        for incar in [&band[0], &single[1]] {
+            assert!(incar.text.contains("ISPIN  = 2"));
+            assert!(incar.text.contains("MAGMOM = 1.50 -1.50"));
+        }
+        fn oxygen_x(poscar: &str, mode: &str) -> f64 {
+            let mut rows = poscar.lines().skip(5);
+            assert_eq!(rows.next().unwrap().trim(), "C  O");
+            assert_eq!(rows.next().unwrap().trim(), "1  1");
+            assert_eq!(rows.next(), Some("Selective dynamics"));
+            assert_eq!(rows.next(), Some(mode));
+            assert!(rows.next().unwrap().ends_with("F F F"));
+            let oxygen = rows.next().unwrap();
+            assert!(oxygen.ends_with("T T T"));
+            oxygen.split_whitespace().next().unwrap().parse().unwrap()
+        }
+        assert_eq!(oxygen_x(&band[1].text, "Direct"), 0.25);
+        assert_eq!(oxygen_x(&band[2].text, "Direct"), 1.25);
+        assert_eq!(oxygen_x(&single[0].text, "Direct"), 0.25);
+        input.direct_coords = false;
+        let cart = generate_neb_files(&reactant, &product, None, &input, 7).unwrap();
+        assert_eq!(oxygen_x(&cart[1].text, "Cartesian"), 1.0);
+        assert_eq!(oxygen_x(&cart[2].text, "Cartesian"), 5.0);
+        assert_eq!(cart[0].warnings.len(), 1);
+        product.atoms[0].magmom = -0.25;
+        let different = generate_neb_files(&reactant, &product, None, &input, 7).unwrap();
+        assert!(different[0].text.contains("MAGMOM = 1.50 -1.50"));
+        assert!(
+            different[0]
+                .warnings
+                .iter()
+                .any(|w| w.contains("different magnetic moments"))
+        );
+    }
+
+    #[test]
+    fn vasp_neb_checks_both_endpoint_charges_independently_of_qc_overrides() {
+        let input = InputConfig {
+            format: InputFormat::Vasp,
+            charge: "0".into(),
+            ..Default::default()
+        };
+        let mut reactant = Structure::preset(Preset::Silicon);
+        let mut product = reactant.clone();
+        product.atoms[1].xyz[0] += 0.2;
+        product.atoms[0].charge = 1;
+        assert!(generate_neb_files(&reactant, &product, None, &input, 7).is_err());
+        for charge in [-1, 1] {
+            reactant.atoms[0].charge = charge;
+            product.atoms[0].charge = charge;
+            let err = generate_neb_files(&reactant, &product, None, &input, 7).unwrap_err();
+            let single = generate_files(&reactant, &input, &ComputeConfig::default()).unwrap_err();
+            assert_eq!(err, single);
+            assert!(err.contains("POTCAR"));
+        }
+        reactant.atoms[1].charge = -1;
+        product.atoms[1].charge = -1;
+        let band = generate_neb_files(&reactant, &product, None, &input, 7).unwrap();
+        assert!(!band[0].text.contains("ISPIN"));
+        assert!(!band[0].text.contains("MAGMOM"));
+    }
+
+    #[test]
+    fn qe_neb_preserves_charge_without_silently_discarding_site_moments() {
+        let input = InputConfig {
+            format: InputFormat::QuantumEspresso,
+            ..Default::default()
+        };
+        let mut reactant = Structure::preset(Preset::Silicon);
+        let mut product = reactant.clone();
+        product.atoms[1].xyz[0] += 0.2;
+        reactant.atoms[0].charge = -1;
+        product.atoms[0].charge = -1;
+        let charged = generate_neb_files(&reactant, &product, None, &input, 7).unwrap();
+        assert!(charged[0].text.contains("tot_charge = -1,"));
+        assert!(charged[0].warnings.iter().any(|w| w.contains("background")));
+        for (r, p) in [(1.0, 0.0), (0.0, 1.0)] {
+            reactant.atoms[0].magmom = r;
+            product.atoms[0].magmom = p;
+            let err = generate_neb_files(&reactant, &product, None, &input, 7).unwrap_err();
+            assert!(err.contains("magnetic moments"));
+        }
+        reactant.atoms[0].charge = 0;
+        product.atoms[0].charge = 0;
+        product.atoms[0].magmom = 0.;
+        let neutral = generate_neb_files(&reactant, &product, None, &input, 7).unwrap();
+        assert!(!neutral[0].text.contains("tot_charge"));
+        assert!(!neutral[0].warnings.iter().any(|w| w.contains("background")));
+    }
+
+    #[test]
+    fn slab_neb_respects_k_spacing_and_uses_one_point_along_vacuum() {
+        let reactant = Structure::preset(Preset::Pt111Slab);
+        let mut product = reactant.clone();
+        product.atoms.iter_mut().find(|a| !a.frozen).unwrap().xyz[0] += 0.2;
+        let mut previous = None;
+        for spacing in ["0.05", "0.5"] {
+            let mut input = InputConfig {
+                format: InputFormat::Vasp,
+                kspacing: spacing.into(),
+                ..Default::default()
+            };
+            let band = generate_neb_files(&reactant, &product, None, &input, 7).unwrap();
+            let mesh = &band.iter().find(|f| f.name == "KPOINTS").unwrap().text;
+            let single = generate_files(&reactant, &input, &ComputeConfig::default()).unwrap();
+            assert_eq!(mesh, &single[2].text);
+            let dimensions: Vec<_> = mesh.lines().nth(3).unwrap().split_whitespace().collect();
+            assert_eq!(dimensions[2], "1");
+            let grid = dimensions.join(" ");
+            assert_ne!(previous.as_ref(), Some(&grid));
+            input.format = InputFormat::QuantumEspresso;
+            let qe = generate_neb_files(&reactant, &product, None, &input, 7).unwrap();
+            assert!(
+                qe[0]
+                    .text
+                    .contains(&format!("K_POINTS automatic\n  {grid} 0 0 0"))
+            );
+            previous = Some(grid);
+        }
+    }
+
+    #[test]
+    fn qe_neb_uses_the_selected_coordinates_for_every_image_without_wrapping() {
+        let mut reactant = Structure::empty();
+        reactant.add_atom("O", [1.0, 1.0, 0.0], None);
+        reactant.add_atom("C", [0.0; 3], None);
+        reactant.atoms[1].frozen = true;
+        reactant.cell = Some(Lattice {
+            vectors: [[4., 0., 0.], [0., 4., 0.], [0., 0., 4.]],
+        });
+        let mut product = reactant.clone();
+        product.atoms[0].xyz[0] += 4.;
+        let ts = [[3., 1., 0.], [0.; 3]];
+        for (direct_coords, unit, expected) in [
+            (true, "crystal", [0.25, 0.75, 1.25]),
+            (false, "angstrom", [1., 3., 5.]),
+        ] {
+            let input = InputConfig {
+                format: InputFormat::QuantumEspresso,
+                direct_coords,
+                ..Default::default()
+            };
+            let band = generate_neb_files(&reactant, &product, Some(&ts), &input, 7).unwrap();
+            let mut images = band[0].text.split("ATOMIC_POSITIONS ").skip(1);
+            for x in expected {
+                let mut lines = images.next().unwrap().lines();
+                assert_eq!(lines.next(), Some(unit));
+                let oxygen = lines.next().unwrap();
+                assert_eq!(
+                    oxygen
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap()
+                        .parse::<f64>()
+                        .unwrap(),
+                    x
+                );
+                assert!(oxygen.ends_with("1 1 1"));
+                assert!(lines.next().unwrap().ends_with("0 0 0"));
+            }
+            assert!(images.next().is_none());
+        }
     }
 
     #[test]

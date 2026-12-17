@@ -895,10 +895,16 @@ impl Studio {
         self.neb_reactant.is_some() && self.neb_product.is_some()
     }
 
+    fn input_endpoints(&self) -> Option<(&Structure, &Structure)> {
+        if self.neb_input_mode {
+            self.neb_reactant.as_ref().zip(self.neb_product.as_ref())
+        } else {
+            None
+        }
+    }
+
     fn generated_input_files(&self) -> Result<Vec<input::GeneratedFile>, String> {
-        if self.neb_input_mode
-            && let (Some(r), Some(p)) = (self.neb_reactant.as_ref(), self.neb_product.as_ref())
-        {
+        if let Some((r, p)) = self.input_endpoints() {
             let ts_guess = self
                 .neb_summary
                 .as_ref()

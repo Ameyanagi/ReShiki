@@ -2,7 +2,7 @@
 use super::super::compute::ComputeTask;
 use super::super::hpc::HpcScheduler;
 use super::super::input::{InputFormat, templates_for, vasp_potcar_order};
-use super::super::structure::OniomLayer;
+use super::super::structure::{OniomLayer, Structure};
 use super::super::{Action, InputField, Studio};
 use super::{
     code_surface, full_button, labeled_input, labeled_input_with_hint, notice_surface,
@@ -19,7 +19,9 @@ pub(super) fn input_page<'a>(
     saved_templates: &'a [QcTemplate],
 ) -> Element<'a, Action> {
     let inp = &studio.input;
-    let is_periodic = studio.structure.cell.is_some();
+    let endpoints = studio.input_endpoints();
+    let source = endpoints.map_or(&studio.structure, |(reactant, _)| reactant);
+    let is_periodic = source.cell.is_some();
     let mut col = column![].spacing(10);
 
     let format_tabs =
@@ -56,14 +58,18 @@ pub(super) fn input_page<'a>(
                 Action::SetNebInputMode(false),
             ),
             (
-                "TS / NEB (QST2 / NEB-TS)",
+                if inp.format.is_periodic_code() {
+                    "NEB path"
+                } else {
+                    "TS / NEB (QST2 / NEB-TS)"
+                },
                 studio.neb_input_mode,
                 Action::SetNebInputMode(true),
             ),
         ));
     }
 
-    if studio.neb_input_mode && studio.has_neb_endpoints() {
+    if endpoints.is_some() {
         let note = if studio.showing_neb_images()
             && studio
                 .neb_summary
@@ -250,12 +256,13 @@ pub(super) fn input_page<'a>(
         InputFormat::Xyz | InputFormat::ExtXyz => {}
     }
 
-    let frozen_n = studio.structure.frozen_count();
+    let frozen_n = source.frozen_count();
     let moves_atoms = if inp.format.is_periodic_code() {
-        matches!(
-            studio.compute.task,
-            ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::MolecularDynamics
-        )
+        endpoints.is_some()
+            || matches!(
+                studio.compute.task,
+                ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::MolecularDynamics
+            )
     } else {
         super::super::input::InputConfig::moves_atoms_qc_job(inp.qc_job)
     };
@@ -274,11 +281,21 @@ pub(super) fn input_page<'a>(
     col = col.push(section_card_lazy(studio, "Preview & Export", || {
         preview(studio)
     }));
-    col = col.push(section_card(
-        studio,
-        "QM/MM Layers & Initial Spin",
-        oniom_spin_card(studio),
-    ));
+    if let Some((reactant, product)) = endpoints.filter(|_| inp.format.is_periodic_code()) {
+        col = col.push(section_card_lazy(studio, "Captured initial spin", || {
+            column![
+                text(format!("Reactant · {}",spin_summary(reactant))).size(10.5),
+                text(format!("Product · {}",spin_summary(product))).size(10.5),
+                text("To change a moment, edit the single structure and recapture that endpoint in Compute.").size(10.5).style(muted_text),
+            ].spacing(6).into()
+        }));
+    } else {
+        col = col.push(section_card(
+            studio,
+            "QM/MM Layers & Initial Spin",
+            oniom_spin_card(studio),
+        ));
+    }
     col = col.push(section_card_lazy(
         studio,
         "Z-Matrix (XYZ ↔ Internal)",
@@ -290,6 +307,28 @@ pub(super) fn input_page<'a>(
         batch_hpc_card(studio),
     ));
     col.into()
+}
+
+fn spin_summary(structure: &Structure) -> String {
+    let mut spins = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.magmom != 0.);
+    let listed: Vec<_> = spins
+        .by_ref()
+        .take(12)
+        .map(|(i, a)| format!("{}{} ({:+.2} μB)", a.display_symbol(), i + 1, a.magmom))
+        .collect();
+    if listed.is_empty() {
+        return "No initial magnetic moments.".into();
+    }
+    let mut summary = listed.join(", ");
+    let remaining = spins.count();
+    if remaining > 0 {
+        summary.push_str(&format!(" and {remaining} more"));
+    }
+    summary
 }
 
 fn oniom_spin_card(studio: &Studio) -> Element<'_, Action> {
@@ -309,20 +348,6 @@ fn oniom_spin_card(studio: &Studio) -> Element<'_, Action> {
             .into()
     }))
     .spacing(4);
-
-    let spin_atoms: Vec<String> = studio
-        .structure
-        .atoms
-        .iter()
-        .enumerate()
-        .filter(|&(_, a)| a.magmom.abs() > 0.05)
-        .map(|(i, a)| format!("{}{} ({:+.1} μB)", a.display_symbol(), i + 1, a.magmom))
-        .collect();
-    let spin_summary = if spin_atoms.is_empty() {
-        "No non-zero atomic spins (used by VASP MAGMOM & open-shell setup).".into()
-    } else {
-        format!("Spins: {}", spin_atoms.join(", "))
-    };
 
     let mut card = column![
         row![
@@ -364,7 +389,9 @@ fn oniom_spin_card(studio: &Studio) -> Element<'_, Action> {
         ]
         .spacing(6)
         .align_y(Alignment::End),
-        text(spin_summary).size(10.5).style(muted_text),
+        text(spin_summary(&studio.structure))
+            .size(10.5)
+            .style(muted_text),
     ]
     .spacing(7);
     if !has_sel {
@@ -644,8 +671,12 @@ fn preview(studio: &Studio) -> Element<'_, Action> {
                 );
 
                 if inp.format == InputFormat::Vasp {
-                    let order = vasp_potcar_order(&studio.structure);
-                    let slab_note = if studio.analysis().is_slab {
+                    let order = vasp_potcar_order(
+                        studio
+                            .input_endpoints()
+                            .map_or(&studio.structure, |(r, _)| r),
+                    );
+                    let slab_note = if !studio.neb_input_mode && studio.analysis().is_slab {
                         " · Slab k_c = 1"
                     } else {
                         ""
