@@ -320,3 +320,123 @@ fn new_requires_one_coefficient_per_ao_and_indexed_atom_centres() {
         );
     }
 }
+
+#[test]
+fn orbital_cancellation_discards_partial_slabs_and_preserves_complete_meshes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let basis = BasisSet {
+        shells: vec![shell(0, false)],
+    };
+    let field = OrbitalField::new(&basis, &[1.], &[[0.; 3]])
+        .unwrap()
+        .with_workers(2);
+    let points = [[0.; 3]];
+    let iso = 0.05;
+    let polls = AtomicUsize::new(0);
+    let cancel = || polls.fetch_add(1, Ordering::Relaxed) >= 3;
+    let grid = super::Grid {
+        origin: [-1.; 3],
+        size: [17; 3],
+        step: 0.125,
+    };
+    // One shell, so a check between shells alone would miss this cancellation.
+    assert!(field.sample_until(grid, &cancel).is_none());
+    assert!((4..=5).contains(&polls.swap(0, Ordering::Relaxed)));
+    assert!(super::orbital_meshes_cancellable(&field, &points, iso, &cancel).is_none());
+
+    let expected = orbital_meshes(&field, &points, iso).unwrap();
+    let actual = super::orbital_meshes_cancellable(&field, &points, iso, &|| false).unwrap();
+    for (a, b) in actual.iter().zip(&expected) {
+        assert!(!a.triangles.is_empty());
+        assert_eq!(a.positions, b.positions);
+        assert_eq!(a.normals, b.normals);
+        assert_eq!(a.triangles, b.triangles);
+        assert_eq!(a.positive, b.positive);
+        assert_eq!(a.truncated, b.truncated);
+    }
+}
+
+#[test]
+fn orbital_cancellation_stops_a_grown_grid_between_planes() {
+    use std::cell::Cell;
+
+    let initial = super::Grid {
+        origin: [-1.; 3],
+        size: [9; 3],
+        step: 0.25,
+    };
+    let passes = Cell::new(0);
+    let read = Cell::new(0);
+    let sample = |grid: super::Grid| {
+        passes.set(passes.get() + 1);
+        read.set(0);
+        Some((0..grid.size.iter().product::<usize>()).map(|_| {
+            read.set(read.get() + 1);
+            2. // Both sides of the box still clip the field.
+        }))
+    };
+    let stop = || passes.get() == 2 && read.get() > 0;
+    assert!(
+        super::mesh::isosurface_sampled_cancellable(&|_| 2., initial, 1., sample, &stop).is_none()
+    );
+    assert_eq!(passes.get(), 2);
+    assert_eq!(
+        read.get(),
+        9 * 9,
+        "only the first plane of the expanded box"
+    );
+}
+
+#[test]
+fn orbital_cancellation_interrupts_emission_simplification_and_refinement() {
+    use super::mesh;
+    use std::cell::Cell;
+
+    let grid = super::Grid {
+        origin: [-1.6; 3],
+        size: [17; 3],
+        step: 0.2,
+    };
+    let basis = BasisSet {
+        shells: vec![shell(0, false)],
+    };
+    let field = OrbitalField::new(&basis, &[1.], &[[0.; 3]])
+        .unwrap()
+        .with_workers(1);
+    let samples = |grid| Some(field.sample(grid));
+    let calls = Cell::new(0);
+    let value = |p: [f32; 3]| {
+        calls.set(calls.get() + 1);
+        field.value(p)
+    };
+    let stop = || calls.get() > 0;
+    // The batch sampler does not call value. The first scalar evaluations
+    // are normals of the first welded vertices.
+    let emit = |cancelled: &dyn Fn() -> bool| {
+        mesh::isosurface_sampled_cancellable(&value, grid, 0.05, samples, cancelled)
+    };
+    let (raw, step) = emit(&|| false).unwrap();
+    let all = calls.replace(0);
+    assert!(emit(&stop).is_none());
+    assert!((1..all).contains(&calls.get()));
+
+    // Both runs build the same heap. Interrupt the longer run after the
+    // first run has had enough work to collapse an edge.
+    let polls = Cell::new(0);
+    let reduce = |target, limit| {
+        mesh::simplify_cancellable(&raw, target, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() > limit
+        })
+    };
+    let first = reduce(raw.triangles.len() - 2, usize::MAX).unwrap();
+    assert!(first.triangles.len() < raw.triangles.len());
+    assert!(reduce(128, polls.replace(0)).is_none());
+
+    calls.set(0);
+    let _ = mesh::refine(&raw, value, 0.05, step);
+    let all = calls.replace(0);
+    assert!(mesh::refine_cancellable(&raw, value, 0.05, step, &stop).is_none());
+    assert!((1..all).contains(&calls.get()));
+}

@@ -1,7 +1,7 @@
 //! Build one signed molecular orbital on Studio's native background worker.
 
 use crate::app::xtb::orbitals::{Meshes, PRESETS};
-use reshiki::models3d::surface::orbital::{OrbitalField, orbital_meshes};
+use reshiki::models3d::surface::orbital::{OrbitalField, orbital_meshes_cancellable};
 use reshiki::qcdata::{Orbitals, Spin};
 use reshiki_xtb_worker::client::Cancel;
 use std::sync::Arc;
@@ -28,7 +28,7 @@ pub(in super::super) fn build(
         .iter()
         .map(|p| p.map(|x| x as f32))
         .collect();
-    let meshes = orbital_meshes(&field, &points, iso);
+    let meshes = orbital_meshes_cancellable(&field, &points, iso, &|| cancel.is_cancelled());
     if cancel.is_cancelled() {
         return Err("Canceled".into());
     }

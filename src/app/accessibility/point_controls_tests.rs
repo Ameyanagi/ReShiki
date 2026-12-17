@@ -2696,8 +2696,9 @@ async fn orbitals_keep_the_image_buttons_in_place_while_browsing_a_band() {
     let task = activate(&mut ui, &mut app, "studio3d-orbital-run");
     ui.run_task(&mut app, task).await;
 
+    let _ = app.studio3d_action(Action::ScrubTrajectory(0));
     let mut bounds = None;
-    for (step, image) in [3, 4, 3].into_iter().enumerate() {
+    for (step, image) in [1, 2, 3, 4, 3].into_iter().enumerate() {
         let tree = ui.snapshot(&app);
         let find = |prefix: &str| {
             tree.nodes
@@ -2712,11 +2713,11 @@ async fn orbitals_keep_the_image_buttons_in_place_while_browsing_a_band() {
         let homo = find("studio3d-orbital-HOMO");
         assert_eq!(homo.enabled, image == 3);
         assert_eq!(homo.name.contains("eV"), image == 3);
-        if step == 2 {
+        if step == 4 {
             assert_eq!(find("studio3d-orbital-surface").name, "Hide surface");
             break;
         }
-        let target = if image == 3 {
+        let target = if image < 4 {
             next
         } else {
             let back = find("studio3d-result-orbital-return-");
