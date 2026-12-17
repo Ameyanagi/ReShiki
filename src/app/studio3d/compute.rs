@@ -290,17 +290,19 @@ impl ForceFieldKind {
 pub enum XtbMethod {
     Gfn2Xtb,
     GfnFf,
+    GXtb,
 }
 
 impl XtbMethod {
-    pub(super) const ALL: [Self; 2] = [Self::Gfn2Xtb, Self::GfnFf];
+    pub(super) const ALL: [Self; 3] = [Self::Gfn2Xtb, Self::GfnFf, Self::GXtb];
 
-    // Match axtb's gfn2::MAX_ELEM and gfnff::param::MAX_ELEM.
+    // Match the element ranges of the parameter sets in axtb.
     pub(super) fn input_unavailability(self, input: EngineInput) -> Option<&'static str> {
         match self {
             Self::Gfn2Xtb if input.max_z > 86 => {
                 Some("GFN2-xTB supports elements only up to Rn (86).")
             }
+            Self::GXtb if input.max_z > 103 => Some("g-xTB supports elements only up to Lr (103)."),
             Self::GfnFf if input.max_z > 103 => {
                 Some("GFN-FF supports elements only up to Lr (103).")
             }
@@ -315,6 +317,7 @@ impl XtbMethod {
         match self {
             Self::Gfn2Xtb => "GFN2-xTB",
             Self::GfnFf => "GFN-FF",
+            Self::GXtb => "g-xTB",
         }
     }
 }
@@ -519,7 +522,8 @@ impl ComputeConfig {
         }
         if !periodic && reshiki_xtb_worker::INCLUDED {
             engines.extend(
-                XtbMethod::ALL
+                // The more expensive g-xTB method is opt-in under Compute.
+                [XtbMethod::Gfn2Xtb, XtbMethod::GfnFf]
                     .into_iter()
                     .filter(|method| method.input_unavailability(input).is_none())
                     .map(|xtb_method| ComputeConfig {
@@ -737,7 +741,7 @@ impl ComputeConfig {
                 })
         {
             return Some(
-                "Freq / IR requires a molecule and native OrbMol-v2, GFN2-xTB, or GFN-FF.",
+                "Freq / IR requires a molecule and native OrbMol-v2, GFN2-xTB, GFN-FF or g-xTB.",
             );
         }
         if self.task == ComputeTask::CellOpt && !is_periodic {
@@ -1512,7 +1516,7 @@ fn movable_forces(structure: &Structure, mut forces: Vec<[f64; 3]>) -> Vec<[f64;
 }
 
 /// Run ReShiki's built-in native Rust MLIP (`OrbMol-v2` / `Orb-v3` on Apple Metal GPU or CPU)
-/// or native `GFN2-xTB` / `GFN-FF` via ReShiki's isolated worker subprocess (`--xtb-worker`).
+/// or a native xTB method via ReShiki's isolated worker subprocess (`--xtb-worker`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_native_xtb_or_mlip(
     original: &Structure,
@@ -1881,6 +1885,7 @@ pub(super) fn native_job(
             let m = match config.xtb_method {
                 XtbMethod::Gfn2Xtb => Method::Gfn2,
                 XtbMethod::GfnFf => Method::Gfnff,
+                XtbMethod::GXtb => Method::Gxtb,
             };
             let lbl = config.xtb_method.label();
             (m, None, format!("Native {lbl} (axtb)"), lbl.to_owned())

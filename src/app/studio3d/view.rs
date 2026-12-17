@@ -1497,14 +1497,14 @@ fn segmented_pair<'a>(
     right: (&'static str, bool, Action),
     width: impl Into<Length>,
 ) -> Element<'a, Action> {
-    segmented_pair_with_reasons(
+    segmented_with_reasons(
         [left, right].map(|(label, selected, action)| (label, selected, action, None)),
         width,
     )
 }
 
-fn segmented_pair_with_reasons<'a>(
-    options: [(&'static str, bool, Action, Option<&'static str>); 2],
+fn segmented_with_reasons<'a, const N: usize>(
+    options: [(&'static str, bool, Action, Option<&'static str>); N],
     width: impl Into<Length>,
 ) -> Element<'a, Action> {
     container(

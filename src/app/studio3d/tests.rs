@@ -2096,9 +2096,44 @@ fn clean_under_updates_is_undoable_in_front_and_background_studio_tabs() {
 #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
 #[test]
 #[ignore = "set RESHIKI_XTB_EXECUTABLE to an engine-enabled worker"]
+fn native_gxtb_single_points_keep_the_open_shell_and_anion_energies_and_forces() {
+    use super::compute::{BackendFamily, XtbMethod, run_native_worker};
+    let exe = std::path::PathBuf::from(std::env::var_os("RESHIKI_XTB_EXECUTABLE").unwrap());
+    let cfg = ComputeConfig {
+        family: BackendFamily::Xtb,
+        xtb_method: XtbMethod::GXtb,
+        task: ComputeTask::SinglePoint,
+        threads: 1,
+        ..Default::default()
+    };
+    // Reference single points from the pinned g-xTB 2.0.1 worker, axtb
+    // conventions, in eV and eV/Å. A GFN2 fallback has a different energy zero.
+    for (a, b, distance, charge, energy, force) in [
+        ("N", "O", 1.15, 0, -3_534.706_427, 0.611_980),
+        ("O", "H", 0.97, -1, -2_062.578_458, 0.583_666),
+    ] {
+        let mut molecule = Structure::empty();
+        molecule.add_atom(a, [0.; 3], None);
+        molecule.add_atom(b, [distance, 0., 0.], Some(0));
+        molecule.atoms[0].charge = charge;
+        let result = run_native_worker(&exe, &molecule, &cfg, &Default::default()).unwrap();
+        assert_eq!(result.target_engine, "g-xTB");
+        assert!(result.executed_backend.contains("g-xTB"));
+        let [frame] = &*result.frames else {
+            panic!("Expected one single point")
+        };
+        assert!((frame.energy_ev.unwrap() - energy).abs() < 1e-3);
+        assert!((frame.fmax_ev_a.unwrap() - force).abs() < 1e-3);
+        assert_eq!(frame.forces.len(), 2);
+    }
+}
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "set RESHIKI_XTB_EXECUTABLE to an engine-enabled worker"]
 fn native_frequencies_withhold_thermochemistry_until_frozen_atoms_can_relax() {
     use super::compute::{BackendFamily, XtbMethod};
-    for xtb_method in [XtbMethod::GfnFf, XtbMethod::Gfn2Xtb] {
+    for xtb_method in XtbMethod::ALL {
         check_water_frequencies(ComputeConfig {
             family: BackendFamily::Xtb,
             xtb_method,
