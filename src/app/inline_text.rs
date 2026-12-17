@@ -293,6 +293,9 @@ impl App {
                 if !self.finish_inline(true) {
                     return Task::none();
                 }
+                if let Some(editor) = id.and_then(|id| self.compound_caption_editor(id)) {
+                    return self.compound_labels_action(editor);
+                }
                 let original = id
                     .and_then(|id| self.tab.doc.annotations.iter().find(|a| a.id == id))
                     .cloned();
