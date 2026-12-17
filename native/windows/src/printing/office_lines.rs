@@ -24,8 +24,7 @@ pub(super) fn underlay(snapshot: &Snapshot, bytes: &[u8]) -> Option<Vec<u8>> {
                     || item
                         .commands
                         .iter()
-                        .skip(1)
-                        .any(|c| !matches!(c.as_slice(), [1., _, _]))
+                        .any(|c| !matches!(c.as_slice(), [0., _, _] | [1., _, _] | [4.]))
             })
         {
             return None;

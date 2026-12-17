@@ -607,6 +607,38 @@ fn office_bonds_keep_their_color_at_small_sizes_and_their_original_emf_plus_ink(
             replay_metafile_plus(&original, w, h)
         );
     }
+    // A closed ring can be recorded as a polygon. It must not suppress
+    // protection of the separate open chain in the same drawing.
+    let mut mixed = snapshot;
+    let mut ring = mixed["primitives"][0].clone();
+    ring["commands"] = serde_json::json!([
+        [0., 20., 2.],
+        [1., 25., 5.],
+        [1., 25., 11.],
+        [1., 20., 14.],
+        [1., 15., 11.],
+        [1., 15., 5.],
+        [4.]
+    ]);
+    mixed["primitives"].as_array_mut().unwrap().push(ring);
+    let mixed = serde_json::to_vec(&mixed).unwrap();
+    let before = metafile(&mixed).unwrap();
+    let after = office_metafile(&mixed).unwrap();
+    assert!(records(&after) >= records(&before) + 5);
+    assert_eq!(
+        replay_metafile_plus(&after, 49, 48),
+        replay_metafile_plus(&before, 49, 48)
+    );
+    let pixels = replay_metafile(&after, 49, 48);
+    for x in [12, 27] {
+        assert!(
+            pixels
+                .chunks_exact(49 * 4)
+                .skip(18)
+                .any(|row| row[x * 4..x * 4 + 3] == [56, 34, 12])
+        );
+    }
+
     let mut parsed = parse(&data).unwrap();
     parsed.primitives[0].stroke.as_mut().unwrap().dashes = Some(vec![1., 1.]);
     assert!(office_lines::underlay(&parsed, &original).is_none());
