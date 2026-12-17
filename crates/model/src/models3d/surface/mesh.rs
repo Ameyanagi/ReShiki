@@ -165,9 +165,10 @@ pub fn isosurface_grid(grid: Grid, iso: f32, values: &[f32]) -> Option<Mesh> {
         &|_| 0.,
         grid,
         iso,
-        |_| values.iter().copied(),
+        |_| Some(values.iter().copied()),
         Extent::Fixed,
-    );
+        &|| false,
+    )?;
     (!mesh.truncated && !mesh.triangles.is_empty()).then_some(mesh)
 }
 
@@ -265,7 +266,7 @@ pub fn isosurface_sparse(grid: Grid, iso: f32, values: HashMap<usize, f32>) -> O
     // Zero samples are fixed points of the clearance adjustment: if their
     // margin exceeds iso, its outside magnitude is clamped back to zero.
     clear_level_ties(&mut values, grid, iso, peak, indices.into_iter());
-    Some(mesh_from_cells(&|_| 0., grid, iso, &values, active, false))
+    mesh_from_cells(&|_| 0., grid, iso, &values, active, false, &|| false)
 }
 
 struct SparseSamples(HashMap<usize, f32>);
@@ -313,7 +314,18 @@ pub(super) fn isosurface_sampled<I: IntoIterator<Item = f32>>(
     iso: f32,
     sample: impl Fn(Grid) -> I,
 ) -> (Mesh, f32) {
-    isosurface_sampled_inner(field, grid, iso, sample, Extent::Growing)
+    isosurface_sampled_cancellable(field, grid, iso, |grid| Some(sample(grid)), &|| false)
+        .unwrap_or_default()
+}
+
+pub(super) fn isosurface_sampled_cancellable<I: IntoIterator<Item = f32>>(
+    field: &impl Fn([f32; 3]) -> f32,
+    grid: Grid,
+    iso: f32,
+    sample: impl Fn(Grid) -> Option<I>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<(Mesh, f32)> {
+    isosurface_sampled_inner(field, grid, iso, sample, Extent::Growing, cancelled)
 }
 
 #[derive(PartialEq, Eq)]
@@ -330,9 +342,10 @@ pub(super) fn isosurface_lattice(grid: Grid, iso: f32, values: &[f32]) -> Option
         &|_| 0.,
         grid,
         iso,
-        |_| values.iter().copied(),
+        |_| Some(values.iter().copied()),
         Extent::Clipped,
-    );
+        &|| false,
+    )?;
     (!mesh.truncated).then_some(mesh)
 }
 
@@ -340,15 +353,16 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
     field: &impl Fn([f32; 3]) -> f32,
     mut grid: Grid,
     iso: f32,
-    sample: impl Fn(Grid) -> I,
+    sample: impl Fn(Grid) -> Option<I>,
     extent: Extent,
-) -> (Mesh, f32) {
+    cancelled: &dyn Fn() -> bool,
+) -> Option<(Mesh, f32)> {
     assert!(
         iso.is_finite() && iso > 0.,
         "isovalue must be finite and positive"
     );
     if grid.size.contains(&0) {
-        return (Mesh::default(), grid.step);
+        return Some((Mesh::default(), grid.step));
     }
     let fixed = extent != Extent::Growing;
     if !fixed && grid.size.iter().any(|&n| n > MAX_SIDE) {
@@ -360,13 +374,20 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
     let cases = &*CUBE_CASES;
     let mut growths = 0;
     loop {
+        // Expansion and coarsening both require a fresh sample pass.
+        if cancelled() {
+            return None;
+        }
         let [nx, ny, nz] = grid.size.map(|n| n + 2);
         let mut values = vec![0f32; nx * ny * nz];
         let mut peak = 0f32;
         let mut grow_lo = [false; 3];
         let mut grow_hi = [false; 3];
-        let mut samples = sample(grid).into_iter();
+        let mut samples = sample(grid)?.into_iter();
         for z in 1..nz - 1 {
+            if cancelled() {
+                return None;
+            }
             for y in 1..ny - 1 {
                 for (x, value) in (1..nx - 1).zip(&mut samples) {
                     let ijk = [x - 1, y - 1, z - 1];
@@ -390,13 +411,13 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
         drop(samples);
         let truncated = grow_lo.into_iter().chain(grow_hi).any(|b| b);
         if extent == Extent::Fixed && truncated {
-            return (
+            return Some((
                 Mesh {
                     truncated: true,
                     ..Mesh::default()
                 },
                 grid.step,
-            );
+            ));
         }
         if !fixed && truncated && growths < 3 {
             let extent = grid.size.map(|n| (n - 1) as f32 * grid.step);
@@ -418,6 +439,9 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
         let limit = if fixed { MAX_FIXED_TRIANGLES } else { MAX_RAW };
         let inset = usize::from(extent == Extent::Clipped);
         'count: for z in inset..nz - 1 - inset {
+            if cancelled() {
+                return None;
+            }
             for y in inset..ny - 1 - inset {
                 for x in inset..nx - 1 - inset {
                     let base = x + nx * (y + ny * z);
@@ -441,13 +465,13 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
         }
         if count > limit {
             if fixed {
-                return (
+                return Some((
                     Mesh {
                         truncated: true,
                         ..Mesh::default()
                     },
                     grid.step,
-                );
+                ));
             }
             grid.step *= 2.;
             grid.size = grid.size.map(|n| (n - 1).div_ceil(2) + 1);
@@ -457,8 +481,11 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
         let indices = (1..nz - 1).flat_map(|z| {
             (1..ny - 1).flat_map(move |y| (1..nx - 1).map(move |x| x + nx * (y + ny * z)))
         });
+        if cancelled() {
+            return None;
+        }
         clear_level_ties(&mut values, grid, iso, peak, indices);
-        return (
+        return Some((
             mesh_from_cells(
                 field,
                 grid,
@@ -466,9 +493,10 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
                 &values,
                 active,
                 truncated && extent != Extent::Clipped,
-            ),
+                cancelled,
+            )?,
             grid.step,
-        );
+        ));
     }
 }
 
@@ -627,7 +655,8 @@ fn mesh_from_cells(
     values: &impl std::ops::Index<usize, Output = f32>,
     active: Vec<(u32, u8, bool)>,
     truncated: bool,
-) -> Mesh {
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Mesh> {
     let [nx, ny, _] = grid.size.map(|n| n + 2);
     let offsets = lattice_offsets(grid.size.map(|n| n + 2));
     let cases = &*CUBE_CASES;
@@ -644,7 +673,11 @@ fn mesh_from_cells(
     let mut welded = HashMap::new();
     let h = grid.step * 0.5;
     let mut needs_face_normals = false;
-    for (base, mask, positive) in active {
+    // Edge normals evaluate the entire orbital six times per new vertex.
+    for (i, (base, mask, positive)) in active.into_iter().enumerate() {
+        if i.is_multiple_of(64) && cancelled() {
+            return None;
+        }
         let base = base as usize;
         let cell = [base % nx, base / nx % ny, base / (nx * ny)];
         let level = if positive { iso } else { -iso } as f64;
@@ -675,7 +708,7 @@ fn mesh_from_cells(
     if needs_face_normals {
         fill_face_normals(&mut mesh);
     }
-    mesh
+    Some(mesh)
 }
 
 fn field_gradient(field: &impl Fn([f32; 3]) -> f32, p: [f32; 3], h: f32) -> Option<[f64; 3]> {
@@ -726,10 +759,23 @@ pub(super) static REFINE_FALLBACKS: std::sync::atomic::AtomicUsize =
 /// Relaxes a simplified mesh and puts its vertices back on the level set,
 /// with normals from the field gradient. Topology and orientation are kept.
 pub fn refine(mesh: &Mesh, field: impl Fn([f32; 3]) -> f32, iso: f32, step: f32) -> Mesh {
+    refine_cancellable(mesh, field, iso, step, &|| false).unwrap_or_default()
+}
+
+pub(super) fn refine_cancellable(
+    mesh: &Mesh,
+    field: impl Fn([f32; 3]) -> f32,
+    iso: f32,
+    step: f32,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Mesh> {
+    if cancelled() {
+        return None;
+    }
     assert!(iso.is_finite() && iso > 0. && step.is_finite() && step > 0.);
     let mut result = mesh.clone();
     if mesh.triangles.is_empty() {
-        return result;
+        return Some(result);
     }
 
     let mut degree = vec![0usize; mesh.positions.len()];
@@ -745,6 +791,9 @@ pub fn refine(mesh: &Mesh, field: impl Fn([f32; 3]) -> f32, iso: f32, step: f32)
     // oriented mesh, so this sums the one-ring without storing it separately.
     let mut sums = vec![[0.; 3]; mesh.positions.len()];
     for weight in [0.5, -0.53].into_iter().cycle().take(8) {
+        if cancelled() {
+            return None;
+        }
         sums.fill([0.; 3]);
         for &[a, b, c] in &mesh.triangles {
             for (v, neighbour) in [(a, b), (b, c), (c, a)] {
@@ -766,15 +815,21 @@ pub fn refine(mesh: &Mesh, field: impl Fn([f32; 3]) -> f32, iso: f32, step: f32)
     }
 
     for (i, &level) in levels.iter().enumerate() {
+        if i.is_multiple_of(64) && cancelled() {
+            return None;
+        }
         (result.positions[i], result.normals[i]) =
             project_vertex(&field, result.positions[i], mesh.positions[i], level, step);
     }
-    if !guard_refinement(mesh, &mut result.positions) {
+    if !guard_refinement_cancellable(mesh, &mut result.positions, cancelled)? {
         REFINE_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return mesh.clone();
+        return Some(mesh.clone());
     }
     let mut needs_face_normals = false;
     for (i, normal) in result.normals.iter_mut().enumerate() {
+        if i.is_multiple_of(64) && cancelled() {
+            return None;
+        }
         let p = result.positions[i];
         if p == mesh.positions[i] || *normal == [0.; 3] {
             *normal = field_normal(&field, p, 0.01 * step, levels[i] > 0.);
@@ -784,7 +839,7 @@ pub fn refine(mesh: &Mesh, field: impl Fn([f32; 3]) -> f32, iso: f32, step: f32)
     if needs_face_normals {
         fill_face_normals(&mut result);
     }
-    result
+    Some(result)
 }
 
 fn project_vertex(
@@ -832,9 +887,18 @@ fn project_vertex(
     }
 }
 
+#[cfg(test)]
 pub(super) fn guard_refinement(mesh: &Mesh, positions: &mut [[f32; 3]]) -> bool {
+    guard_refinement_cancellable(mesh, positions, &|| false).unwrap()
+}
+
+fn guard_refinement_cancellable(
+    mesh: &Mesh,
+    positions: &mut [[f32; 3]],
+    cancelled: &dyn Fn() -> bool,
+) -> Option<bool> {
     if positions == mesh.positions {
-        return true;
+        return Some(true);
     }
     let mut shapes = Vec::with_capacity(mesh.triangles.len());
     let mut normals = Vec::with_capacity(mesh.triangles.len());
@@ -851,7 +915,7 @@ pub(super) fn guard_refinement(mesh: &Mesh, positions: &mut [[f32; 3]]) -> bool 
         normals.push(face_normal(p));
         bounds.push(qem_bounds(p));
     }
-    let mut grid = QemGrid::new(&bounds, &vec![true; bounds.len()], area);
+    let mut grid = QemGrid::new(&bounds, &vec![true; bounds.len()], area, cancelled)?;
     let mut seen = vec![0; mesh.triangles.len()];
     let mut stamp = 0;
     let mut candidates = Vec::new();
@@ -868,6 +932,9 @@ pub(super) fn guard_refinement(mesh: &Mesh, positions: &mut [[f32; 3]]) -> bool 
         let mut restore = vec![false; positions.len()];
         let mut checked = vec![false; mesh.triangles.len()];
         for (id, &tri) in mesh.triangles.iter().enumerate() {
+            if id.is_multiple_of(256) && cancelled() {
+                return None;
+            }
             if !tri.iter().any(|&v| changed[v as usize]) {
                 continue;
             }
@@ -905,7 +972,7 @@ pub(super) fn guard_refinement(mesh: &Mesh, positions: &mut [[f32; 3]]) -> bool 
             }
         }
         if !restore.contains(&true) {
-            return true;
+            return Some(true);
         }
         if round == 4 {
             break;
@@ -936,7 +1003,7 @@ pub(super) fn guard_refinement(mesh: &Mesh, positions: &mut [[f32; 3]]) -> bool 
             }
         }
     }
-    false
+    Some(false)
 }
 
 fn refine_shape_ok(shape: ([f64; 3], f64), normal: [f64; 3], p: [[f64; 3]; 3]) -> bool {
@@ -982,8 +1049,19 @@ fn rollback_groups(mesh: &Mesh, positions: &[[f32; 3]], shapes: &[([f64; 3], f64
 /// \[Garland1997Simplification\].
 /// Geometry and topology checks may leave the result above the requested budget.
 pub fn simplify(mesh: &Mesh, target: usize) -> Mesh {
+    simplify_cancellable(mesh, target, &|| false).unwrap_or_default()
+}
+
+pub(super) fn simplify_cancellable(
+    mesh: &Mesh,
+    target: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<Mesh> {
+    if cancelled() {
+        return None;
+    }
     if mesh.triangles.len() <= target {
-        return qem_compact(
+        return Some(qem_compact(
             &mesh.positions,
             &mesh.normals,
             mesh.triangles
@@ -991,7 +1069,7 @@ pub fn simplify(mesh: &Mesh, target: usize) -> Mesh {
                 .copied()
                 .zip(mesh.positive.iter().copied()),
             mesh.truncated,
-        );
+        ));
     }
     let vertex_count = mesh.positions.len();
     let mut positions = mesh.positions.clone();
@@ -1010,6 +1088,9 @@ pub fn simplify(mesh: &Mesh, target: usize) -> Mesh {
     let mut bounds = Vec::with_capacity(triangles.len());
     let mut area = 0.0;
     for (id, &t) in triangles.iter().enumerate() {
+        if id.is_multiple_of(1024) && cancelled() {
+            return None;
+        }
         let p = t.map(|v| positions[v as usize].map(f64::from));
         let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
         face_normals.push(n);
@@ -1043,9 +1124,11 @@ pub fn simplify(mesh: &Mesh, target: usize) -> Mesh {
             incident[v as usize].push(id);
         }
     }
-    let mut grid = QemGrid::new(&bounds, &alive, area);
+    let mut grid = QemGrid::new(&bounds, &alive, area, cancelled)?;
     let mut versions = vec![0u32; vertex_count];
-    let mut heap = qem_heap(&positions, &quadrics, &versions, &incident, &triangles);
+    let mut heap = qem_heap(
+        &positions, &quadrics, &versions, &incident, &triangles, cancelled,
+    )?;
     let mut seen = vec![0u32; triangles.len()];
     let mut query_stamp = 0u32;
     let mut candidates = Vec::new();
@@ -1057,13 +1140,21 @@ pub fn simplify(mesh: &Mesh, target: usize) -> Mesh {
     let mut last_rebuild = remaining;
     let mut grid_rebuild = remaining;
 
+    // Count attempts, including rejected and stale heap entries.
+    let mut attempts = 0usize;
     while remaining > target {
+        if attempts.is_multiple_of(64) && cancelled() {
+            return None;
+        }
+        attempts += 1;
         let Some(edge) = heap.pop() else {
             // An earlier refusal may become legal after nearby geometry changes.
             if remaining == last_rebuild {
                 break;
             }
-            heap = qem_heap(&positions, &quadrics, &versions, &incident, &triangles);
+            heap = qem_heap(
+                &positions, &quadrics, &versions, &incident, &triangles, cancelled,
+            )?;
             last_rebuild = remaining;
             continue;
         };
@@ -1276,12 +1367,12 @@ pub fn simplify(mesh: &Mesh, target: usize) -> Mesh {
             heap.push(qem_candidate(a, b, &positions, &quadrics, &versions));
         }
         if remaining < grid_rebuild / 4 {
-            grid = QemGrid::new(&bounds, &alive, area);
+            grid = QemGrid::new(&bounds, &alive, area, cancelled)?;
             grid_rebuild = remaining;
         }
     }
 
-    qem_compact(
+    Some(qem_compact(
         &positions,
         &normals,
         triangles
@@ -1290,7 +1381,7 @@ pub fn simplify(mesh: &Mesh, target: usize) -> Mesh {
             .enumerate()
             .filter_map(|(id, face)| alive[id].then_some(face)),
         mesh.truncated,
-    )
+    ))
 }
 
 fn qem_compact(
@@ -1483,11 +1574,15 @@ fn qem_heap(
     versions: &[u32],
     incident: &[Vec<usize>],
     triangles: &[[u32; 3]],
-) -> std::collections::BinaryHeap<QemCollapse> {
+    cancelled: &dyn Fn() -> bool,
+) -> Option<std::collections::BinaryHeap<QemCollapse>> {
     let edge_count = incident.iter().map(Vec::len).sum::<usize>() / 2;
     let mut edges = Vec::with_capacity(edge_count);
     let mut neighbours = Vec::new();
     for a in 0..positions.len() {
+        if a.is_multiple_of(256) && cancelled() {
+            return None;
+        }
         qem_neighbours(a, incident, triangles, &mut neighbours);
         for &b in &neighbours {
             if b > a {
@@ -1495,7 +1590,7 @@ fn qem_heap(
             }
         }
     }
-    std::collections::BinaryHeap::from(edges)
+    Some(std::collections::BinaryHeap::from(edges))
 }
 
 const SIN_3_DEGREES_SQUARED: f64 = 0.0027390523158633317;
@@ -1648,7 +1743,12 @@ struct QemGrid {
 }
 
 impl QemGrid {
-    fn new(bounds: &[QemBounds], alive: &[bool], area: f64) -> Self {
+    fn new(
+        bounds: &[QemBounds],
+        alive: &[bool],
+        area: f64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Self> {
         let mut origin = [f64::INFINITY; 3];
         let mut maximum = [f64::NEG_INFINITY; 3];
         let mut count = 0usize;
@@ -1683,12 +1783,15 @@ impl QemGrid {
             inverse_cell: 1.0 / cell,
         };
         for (id, (&bound, &alive)) in bounds.iter().zip(alive).enumerate() {
+            if id.is_multiple_of(1024) && cancelled() {
+                return None;
+            }
             if alive {
                 grid.ranges[id] = grid.range(bound);
                 grid.insert(id);
             }
         }
-        grid
+        Some(grid)
     }
 
     fn range(&self, bound: QemBounds) -> ([usize; 3], [usize; 3]) {

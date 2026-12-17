@@ -464,9 +464,12 @@ pub(super) fn viewport(
         scope: studio.viewport_scope(),
         placement_depth: &studio.placement_depth,
         compute_result_rev: studio.compute_result_rev,
+        #[cfg(not(target_arch = "wasm32"))]
+        orbital: studio.visible_orbital(),
         preview_frame_id,
         preview_coords,
         animating: studio.page == InspectorPage::Compute && studio.mode_animating,
+        mode_index: studio.active_mode,
         mode_displacement: mode.map(|mode| {
             (
                 mode.displacements.as_slice(),

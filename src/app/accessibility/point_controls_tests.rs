@@ -2654,3 +2654,141 @@ async fn studio_inspector_pickers_close_on_hide_and_compact_resize() {
         ui.assert_focused(&app, rail);
     }
 }
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+#[tokio::test]
+#[ignore = "Set RESHIKI_XTB_EXECUTABLE to a native worker with xTB"]
+async fn orbitals_keep_the_image_buttons_in_place_while_browsing_a_band() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+
+    let size = Size::new(1360., 1024.);
+    let mut ui =
+        Ui::with_backend(size, std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref()).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    for action in [
+        Action::OpenNewTab,
+        Action::LoadPreset(Preset::Ethanol),
+        Action::SelectPage(InspectorPage::Compute),
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let activate = |ui: &mut Ui, app: &mut App, id: &str| {
+        let operation::Outcome::Some(message) = ui.activate(app, id) else {
+            panic!("missing native action for {id}")
+        };
+        app.update(message)
+    };
+    let _ = activate(&mut ui, &mut app, "studio3d-option-SetComputeTask(Neb)");
+    for action in [
+        Action::SetNebReactant,
+        Action::SelectAtomFromList(2),
+        Action::NudgeSelected([0., 0.4, 0.]),
+        Action::SetNebImages("5".into()),
+        Action::SetNebProduct,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let task = activate(&mut ui, &mut app, "studio3d-neb-preview");
+    ui.run_task(&mut app, task).await;
+    let _ = app.studio3d_action(Action::ToggleSection("Potential & Task"));
+    let task = activate(&mut ui, &mut app, "studio3d-orbital-run");
+    ui.run_task(&mut app, task).await;
+
+    let _ = app.studio3d_action(Action::ScrubTrajectory(0));
+    let mut bounds = None;
+    for (step, image) in [1, 2, 3, 4, 3].into_iter().enumerate() {
+        let tree = ui.snapshot(&app);
+        let find = |prefix: &str| {
+            tree.nodes
+                .iter()
+                .find(|n| n.id.starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix}"))
+        };
+        let next = find("studio3d-result-next-");
+        assert_eq!(next.value, Some(format!("Image {image} of 5")));
+        assert!(next.visible_bounds.is_some());
+        assert_eq!(*bounds.get_or_insert(next.bounds), next.bounds);
+        let homo = find("studio3d-orbital-HOMO");
+        assert_eq!(homo.enabled, image == 3);
+        assert_eq!(homo.name.contains("eV"), image == 3);
+        if step == 4 {
+            assert_eq!(find("studio3d-orbital-surface").name, "Hide surface");
+            break;
+        }
+        let target = if image < 4 {
+            next
+        } else {
+            let back = find("studio3d-result-orbital-return-");
+            assert_eq!(back.name, "Go to image 3");
+            back
+        };
+        let task = activate(&mut ui, &mut app, &target.id);
+        ui.run_task(&mut app, task).await;
+    }
+}
+
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+#[tokio::test]
+async fn tab_switch_and_enter_cannot_start_orbitals_in_another_molecule() {
+    use crate::app::studio3d::{Action, InspectorPage, Preset};
+    const RUN: &str = "studio3d-orbital-run";
+    let size = Size::new(1280., 920.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let [first, second] = [Preset::Benzene, Preset::Ethanol].map(|preset| {
+        for action in [
+            Action::OpenNewTab,
+            Action::LoadPreset(preset),
+            Action::SelectPage(InspectorPage::Compute),
+            Action::ToggleSection("Potential & Task"),
+        ] {
+            let _ = app.studio3d_action(action);
+        }
+        app.tab.id
+    });
+    app.select_tab(app.tab_index(first).unwrap());
+    ui.focus(&app, RUN);
+    let operation::Outcome::Some(stale) = ui.activate(&app, RUN) else {
+        panic!("missing orbital calculation")
+    };
+    let mut tree = UserInterface::build(
+        app.view(),
+        size,
+        std::mem::take(&mut ui.cache),
+        &mut ui.renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = tree.update(
+        &[
+            key(Named::Tab, Modifiers::CTRL, false),
+            key(Named::Enter, Modifiers::empty(), false),
+        ],
+        mouse::Cursor::Unavailable,
+        &mut ui.renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    ui.cache = tree.into_cache();
+    assert!(matches!(
+        messages.as_slice(),
+        [Message::Tabs(_), Message::Studio3d(_)]
+    ));
+    for msg in messages {
+        let _ = app.update(msg);
+    }
+    assert_eq!(app.tab.id, second);
+    let idle = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .iter()
+            .any(|n| n.id == RUN && n.enabled && !n.focused)
+    };
+    assert!(idle(&mut ui, &app), "activation followed the tab switch");
+    app.select_tab(app.tab_index(first).unwrap());
+    let _ = app.update(stale);
+    assert!(idle(&mut ui, &app), "activation from an earlier visit");
+}

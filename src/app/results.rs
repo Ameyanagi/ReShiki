@@ -539,6 +539,14 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
                 Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
                 #[cfg(not(target_arch = "wasm32"))]
+                Action::OrbitalFinished(..) => Some(Completion::Studio3d),
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::RunOrbitals
+                | Action::SelectOrbital(..)
+                | Action::SetOrbitalIsovalue(..)
+                | Action::ToggleOrbital
+                | Action::CancelOrbitals => None,
+                #[cfg(not(target_arch = "wasm32"))]
                 Action::RunScan(..) | Action::DownloadMlip(..) => None,
                 Action::ToggleStudio
                 | Action::OpenNewTab
