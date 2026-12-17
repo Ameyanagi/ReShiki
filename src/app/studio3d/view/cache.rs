@@ -81,6 +81,8 @@ pub(super) struct Analysis {
     pub point_group: Option<String>,
     pub formula: String,
     pub is_slab: bool,
+    /// Total clear height and gap below the atoms (absent for a split stack).
+    pub slab_vacuum: Option<(f64, Option<f64>)>,
     pub has_hydrogens: bool,
     pub has_isotopes: bool,
 }
@@ -129,13 +131,15 @@ impl Studio {
     pub(super) fn analysis(&self) -> Arc<Analysis> {
         let (id, s) = self.analysis_source();
         cached(&self.view_cache.analysis, id, || {
+            let slab_vacuum = s.slab_vacuum();
             Arc::new(Analysis {
                 polyhedra: s.coordination_polyhedra().into(),
                 clashes: s.steric_clashes().into(),
                 point_group: (s.cell.is_none() && s.atoms.len() > 1)
                     .then(|| s.detect_point_group(SYMMETRY_TOLERANCE_ANG)),
                 formula: s.formula_unicode(),
-                is_slab: s.is_slab(),
+                is_slab: slab_vacuum.is_some(),
+                slab_vacuum,
                 has_hydrogens: s.atoms.iter().any(|a| a.element == "H"),
                 has_isotopes: s.atoms.iter().any(|a| a.isotope.is_some()),
             })
@@ -345,6 +349,26 @@ mod tests {
             studio.analysis().polyhedra[0].faces,
             original.polyhedra[0].faces
         );
+    }
+
+    #[test]
+    fn slab_clearances_are_cached_by_geometry_and_follow_undo() {
+        use crate::app::studio3d::{SlabPosition, ViewDirection};
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [1; 3],
+        );
+        let before = studio.analysis();
+        assert_eq!(before.slab_vacuum.unwrap().1, Some(2.));
+        handle_studio_local_action(&mut studio, Action::LookAlong(ViewDirection::SlabSide));
+        assert!(Arc::ptr_eq(&before, &studio.analysis()));
+        handle_studio_local_action(&mut studio, Action::PositionSlab(SlabPosition::Bottom));
+        assert_eq!(studio.analysis().slab_vacuum.unwrap().1, Some(0.));
+        handle_studio_local_action(&mut studio, Action::Undo);
+        assert_eq!(studio.analysis().slab_vacuum, before.slab_vacuum);
     }
 
     #[test]

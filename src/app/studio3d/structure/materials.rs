@@ -16,6 +16,15 @@ fn defect_element(raw: &str) -> Result<&'static str, String> {
         .ok_or_else(|| format!("Enter an element symbol such as C or Pt (received `{symbol}`)"))
 }
 
+struct SlabPlacement {
+    normal: [f64; 3],
+    c: [f64; 3],
+    bottom: f64,
+    vacuum: f64,
+    // Whole lattice translations needed to rejoin layers across the c face.
+    copies: Vec<f64>,
+}
+
 impl Structure {
     /// Exact primitive interplanar spacing `d_hkl` in Ångström for Miller indices `(h, k, l)`.
     pub(in super::super) fn miller_d_spacing(&self, h: i32, k: i32, l: i32) -> Option<f64> {
@@ -269,13 +278,14 @@ impl Structure {
             .zip(cell.vectors.get_mut(axis))
             .ok_or("Invalid lattice axis.")?;
         let extension = scale3(normal, vacuum_angstrom / len3(normal));
-        self.store_periodic_bonds();
+        let mut expanded = self.clone();
+        expanded.store_periodic_bonds();
         // A wrapped slab can have internal bonds across the old c face.
         // Move the cut to the vacuum before deciding which images to drop.
         if axis == 2
-            && let Some(origin) = self.slab_gap_origin()
+            && let Some(origin) = expanded.slab_gap_origin()
         {
-            let coords: Vec<_> = self
+            let coords: Vec<_> = expanded
                 .atoms
                 .iter()
                 .map(|a| {
@@ -284,19 +294,121 @@ impl Structure {
                     add3(a.xyz, scale3(*vector, shift))
                 })
                 .collect();
-            self.apply_frame(&coords, None);
+            expanded.apply_frame(&coords, None);
         }
-        if let Some(images) = &mut self.crossings {
+        if let Some(images) = &mut expanded.crossings {
+            // Check after rejoining the stack: a wrapped molecule may have
+            // crossed the old cell face without crossing the proposed cut.
+            let marked = |i: usize| expanded.atoms.get(i).is_some_and(|a| a.adsorbate);
+            if images
+                .iter()
+                .any(|edge| edge.image.get(axis) != Some(&0) && marked(edge.a) && marked(edge.b))
+            {
+                return Err(
+                    "Adding vacuum would split an adsorbate. Move it closer to the surface first."
+                        .into(),
+                );
+            }
             images.retain(|edge| edge.image.get(axis) == Some(&0));
         }
         *vector = add3(*vector, extension);
         let shift = scale3(extension, 0.5);
-        for atom in &mut self.atoms {
+        for atom in &mut expanded.atoms {
             atom.xyz = add3(atom.xyz, shift);
         }
-        self.cell = Some(cell);
-        self.slab |= axis == 2;
+        expanded.cell = Some(cell);
+        expanded.slab |= axis == 2;
+        *self = expanded;
         Ok(())
+    }
+
+    // Cut above the whole stack. Keep the bottom layer's in-plane
+    // location and bring the rest of the stack into its image, including CO
+    // and other adsorbates. In a sheared cell each copy needs the full c vector.
+    fn slab_placement(&self) -> Option<SlabPlacement> {
+        let cell = self.cell?;
+        let cut = self.slab_gap_origin()?;
+        let normal = cell.surface_normal().ok()?;
+        let c = cell.vectors[2];
+        let height = dot3(c, normal);
+        let layer = |atom: &Atom3| dot3(atom.xyz, normal) / height - cut;
+        let first = self
+            .atoms
+            .iter()
+            .min_by(|a, b| layer(a).rem_euclid(1.).total_cmp(&layer(b).rem_euclid(1.)))?;
+        let origin = layer(first).floor();
+        let bottom = dot3(first.xyz, normal);
+        let mut top = bottom;
+        let mut copies = Vec::with_capacity(self.atoms.len());
+        for atom in &self.atoms {
+            let copy = origin - layer(atom).floor();
+            copies.push(copy);
+            top = top.max(dot3(atom.xyz, normal) + copy * height);
+        }
+        Some(SlabPlacement {
+            normal,
+            c,
+            bottom,
+            vacuum: height - (top - bottom),
+            copies,
+        })
+    }
+
+    /// Total free height and, for an intact stack inside the cell, the gap below it (Å).
+    pub(in super::super) fn slab_vacuum(&self) -> Option<(f64, Option<f64>)> {
+        let layout = self.slab_placement()?;
+        let inside = layout.copies.iter().all(|&n| n == 0.)
+            && (-1e-9..=layout.vacuum + 1e-9).contains(&layout.bottom);
+        Some((
+            layout.vacuum,
+            inside.then(|| layout.bottom.clamp(0., layout.vacuum)),
+        ))
+    }
+
+    pub(in super::super) fn checked_slab_gap(vacuum: f64, below: f64) -> Result<f64, String> {
+        if !(0.0..=vacuum + 1e-9).contains(&below) {
+            // The suggested upper limit should itself be accepted when typed.
+            let maximum = ((vacuum + 1e-9) * 1000.).floor() / 1000.;
+            return Err(format!(
+                "Enter a bottom gap from 0 to {maximum:.3} Å, or add more vacuum."
+            ));
+        }
+        Ok(below.min(vacuum))
+    }
+
+    /// Translate the slab normal to a–b. None splits the vacuum evenly between
+    /// the two faces. Return the resulting gaps below and above the atoms in Å.
+    pub(in super::super) fn position_slab(
+        &mut self,
+        bottom_gap: Option<f64>,
+    ) -> Result<(f64, f64), String> {
+        let layout = self
+            .slab_placement()
+            .ok_or("Create a slab or add vacuum along c before positioning it.")?;
+        let below = bottom_gap.unwrap_or(layout.vacuum * 0.5);
+        let below = Self::checked_slab_gap(layout.vacuum, below)?;
+        let delta = below - layout.bottom;
+        let shift = scale3(layout.normal, delta);
+        if layout.copies.iter().any(|&n| n != 0.) {
+            let coords: Vec<_> = self
+                .atoms
+                .iter()
+                .zip(layout.copies)
+                .map(|(atom, n)| add3(add3(atom.xyz, scale3(layout.c, n)), shift))
+                .collect();
+            // Follow each stored bond through the change of image. Re-detecting
+            // bonds here would lose edited orders and extra periodic neighbors.
+            let mut moved = self.clone();
+            moved.store_periodic_bonds();
+            moved.apply_frame(&coords, None);
+            moved.validate_bond_images(false)?;
+            *self = moved;
+        } else if delta.abs() > 1e-9 {
+            for atom in &mut self.atoms {
+                atom.xyz = add3(atom.xyz, shift);
+            }
+        }
+        Ok((below, layout.vacuum - below))
     }
 
     pub(in super::super) fn center_in_cell_or_origin(&mut self) {

@@ -123,7 +123,15 @@ pub enum ViewDirection {
     B,
     C,
     AStar,
+    SlabSide,
     Iso,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlabPosition {
+    Bottom,
+    Center,
+    Custom,
 }
 
 #[derive(Debug, Clone)]
@@ -270,6 +278,8 @@ pub enum Action {
     SetSolventKind(SolventKind),
     SetSolventCount(String),
     PackSolvent,
+    SetSlabBottomInput(String),
+    PositionSlab(SlabPosition),
     SetVacuumInput(String),
     AddVacuumSlab,
     WrapToCell,
@@ -587,6 +597,7 @@ pub(super) struct Studio {
     cell_inputs: [String; 6],
     miller_inputs: [String; 3],
     show_miller_preview: bool,
+    slab_bottom_input: String,
     slab_layers_input: String,
     vacuum_input: String,
     adsorbate_site: AdsorbateSite,
@@ -880,6 +891,7 @@ impl Studio {
             cell_inputs,
             miller_inputs: ["1".into(), "1".into(), "1".into()],
             show_miller_preview: false,
+            slab_bottom_input: String::new(),
             slab_layers_input: "3".into(),
             vacuum_input: "12.0".into(),
             adsorbate_site: AdsorbateSite::Top,
@@ -1188,6 +1200,22 @@ impl Studio {
             .parse()
             .ok()
             .filter(|n| (1..=12).contains(n))
+    }
+
+    fn custom_slab_gap(&self) -> Result<f64, String> {
+        self.slab_bottom_input
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| "Enter a bottom gap in Å.".into())
+    }
+
+    // The renderer's base frame already includes the entire repeated cell,
+    // atom radii and axis labels. Skip the extra zoom toward occupied layers.
+    fn fit_whole_cell(&mut self) {
+        self.interaction_frame = None;
+        self.camera.preview_fit = None;
+        self.camera.zoom = 1.;
+        self.camera.pan = [0.; 2];
     }
 
     fn vacuum_thickness(&self) -> Option<f64> {
@@ -2290,6 +2318,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             | Action::ApplyTrajectoryFrame
             | Action::RevertTrajectory
             | Action::WrapToCell
+            | Action::PositionSlab(_)
             | Action::CenterStructure
             | Action::ReduceCellMinkowski
             | Action::BakeSupercell
@@ -2725,6 +2754,20 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                         .map_or([0.0, 0.0, 1.0], |c| c.vectors[2]);
                     studio.camera.look_along_direction(v);
                     studio.camera.perspective = 0.0;
+                }
+                ViewDirection::SlabSide => {
+                    let Some(cell) = studio.structure.cell.filter(|_| studio.structure.is_slab())
+                    else {
+                        studio.status = "Create a slab before using Side view.".into();
+                        return;
+                    };
+                    if let Err(reason) = studio.camera.slab_side(cell) {
+                        studio.status = reason;
+                        return;
+                    }
+                    studio.fit_whole_cell();
+                    studio.status = "Side view · surface normal up · orthographic".into();
+                    return;
                 }
                 ViewDirection::AStar => {
                     let v = studio
@@ -3419,6 +3462,27 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     format!("Packed {placed} {} molecules", studio.solvent_kind.label());
             }
         }
+        Action::SetSlabBottomInput(v) => studio.slab_bottom_input = v,
+        Action::PositionSlab(position) => {
+            let gap = match position {
+                SlabPosition::Bottom => Some(0.),
+                SlabPosition::Center => None,
+                SlabPosition::Custom => match studio.custom_slab_gap() {
+                    Ok(value) => Some(value),
+                    Err(reason) => {
+                        studio.status = reason;
+                        return;
+                    }
+                },
+            };
+            if let Some((below, above)) = studio.try_edit(|s| s.position_slab(gap)) {
+                studio.slab_bottom_input.clear();
+                studio.sync_selection_inputs();
+                studio.fit_whole_cell();
+                studio.status =
+                    format!("Slab positioned · {below:.3} Å below · {above:.3} Å above");
+            }
+        }
         Action::SetVacuumInput(v) => studio.vacuum_input = v,
         Action::AddVacuumSlab => {
             let Some(vac) = studio.vacuum_thickness() else {
@@ -3428,7 +3492,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if studio.try_edit(|s| s.add_vacuum_slab(2, vac)).is_some() {
                 studio.sync_selection_inputs();
                 studio.sync_cell_inputs();
-                studio.fit_camera();
+                studio.fit_whole_cell();
                 studio.status = format!("Added {vac:.1} Å vacuum along c");
             }
         }

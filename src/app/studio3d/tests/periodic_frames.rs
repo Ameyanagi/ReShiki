@@ -160,6 +160,214 @@ fn slab_vacuum_is_independent_of_origin_and_in_plane_tilt() {
 }
 
 #[test]
+fn positioning_pt111_moves_frozen_layers_and_co_without_changing_the_cell() {
+    let mut s = Structure::preset(super::Preset::Pt111Slab);
+    let before = s.clone();
+    let (vacuum, bottom) = s.slab_vacuum().unwrap();
+    assert_eq!(bottom, Some(2.));
+    let (below, above) = s.position_slab(Some(0.)).unwrap();
+    assert_eq!(below, 0.);
+    assert!((above - vacuum).abs() < 1e-9);
+    assert!((s.atoms[13].xyz[2] + above - 18.).abs() < 1e-9);
+    assert_eq!(s.cell, before.cell);
+    assert_eq!(s.bonds, before.bonds);
+    assert_eq!(s.crossings, before.crossings);
+    for (atom, old) in s.atoms.iter().zip(&before.atoms) {
+        let mut expected = old.clone();
+        expected.xyz[2] -= 2.;
+        assert_eq!(atom, &expected);
+    }
+    let bottom_aligned = s.clone();
+    s.position_slab(Some(0.)).unwrap();
+    assert_eq!(s, bottom_aligned);
+    let (below, above) = s.position_slab(None).unwrap();
+    assert!((below - above).abs() < 1e-9);
+    assert!((s.atoms[0].xyz[2] - below).abs() < 1e-9);
+    assert!((s.atoms[13].xyz[2] + above - 18.).abs() < 1e-9);
+    let centered = s.clone();
+    s.position_slab(None).unwrap();
+    assert_eq!(s, centered);
+}
+
+#[test]
+fn a_high_pt13_adsorbate_stays_above_pt111_when_positioning_and_adding_vacuum() {
+    use super::super::structure::{len3, sub3};
+
+    let mut initial = Structure::preset(super::Preset::Pt111Slab);
+    initial.delete_atoms(&[12, 13]); // Remove CO.
+    initial.bake_supercell([2, 2, 1]).unwrap();
+    initial.position_slab(Some(0.)).unwrap();
+    let surface = initial.atoms[8].xyz[2];
+    // FCC cuboctahedron: center and the twelve nearest lattice neighbors.
+    let d = 2.775 / std::f64::consts::SQRT_2;
+    for x in -1..=1 {
+        for y in -1..=1 {
+            for z in -1..=1 {
+                if matches!(x * x + y * y + z * z, 0 | 2) {
+                    let [x, y, z] = [x, y, z].map(|n| f64::from(n) * d);
+                    let i = initial.add_atom("Pt", [3. + x, 5. + y, surface + 5. + d + z], None);
+                    initial.atoms[i].adsorbate = true;
+                }
+            }
+        }
+    }
+    assert_eq!(initial.atoms.len(), 48 + 13);
+    let free = 18. - (surface + 5. + 2. * d);
+    assert!(free < 5.);
+    let check = |s: &Structure, bottom: f64| {
+        let shift = sub3(s.atoms[0].xyz, initial.atoms[0].xyz);
+        assert!((shift[2] - bottom).abs() < 1e-8);
+        for (a, b) in s.atoms.iter().zip(&initial.atoms) {
+            assert!(len3(sub3(sub3(a.xyz, b.xyz), shift)) < 1e-8);
+        }
+    };
+    // Wrap either the particle or the substrate across a tilted c face.
+    for offset in [0., 6., 16.] {
+        let mut s = initial.clone();
+        if offset != 0. {
+            let c = [2., -1., 18.];
+            s.cell.as_mut().unwrap().vectors[2] = c;
+            let coords: Vec<_> = s
+                .atoms
+                .iter()
+                .map(|a| {
+                    let mut p = a.xyz;
+                    p[2] += offset;
+                    if p[2] >= 18. { sub3(p, c) } else { p }
+                })
+                .collect();
+            s.apply_frame(&coords, None);
+        }
+        assert!((s.slab_vacuum().unwrap().0 - free).abs() < 1e-8);
+        let mut expanded = s.clone();
+        s.position_slab(Some(0.)).unwrap();
+        check(&s, 0.);
+        s.position_slab(None).unwrap();
+        check(&s, free / 2.);
+        expanded.add_vacuum_slab(2, 8.).unwrap();
+        check(&expanded, (free + 8.) / 2.);
+    }
+}
+
+#[test]
+fn adding_vacuum_refuses_to_cut_through_an_adsorbate_bond() {
+    let mut slab = Structure::preset(super::Preset::Pt111Slab);
+    slab.position_slab(Some(0.)).unwrap();
+    slab.store_periodic_bonds();
+    // The O is just above the next Pt layer, in a hollow. The apparent
+    // vacuum above C would cut the C≡O bond even though neither atom clashes.
+    for atom in &mut slab.atoms[12..] {
+        atom.xyz[2] += 10.5;
+    }
+    assert!(slab.atoms[12].xyz[2] < 18. && slab.atoms[13].xyz[2] > 18.);
+    let before = slab.clone();
+    let reason = slab.add_vacuum_slab(2, 8.).unwrap_err();
+    assert!(reason.contains("split an adsorbate"), "{reason}");
+    assert_eq!(slab, before);
+}
+
+#[test]
+fn adding_vacuum_rejoins_an_adsorbate_wrapped_at_the_old_cell_face() {
+    let mut slab = Structure::preset(super::Preset::Pt111Slab);
+    slab.store_periodic_bonds();
+    // Translate the whole slab so only O wraps. The real gap is above O.
+    for atom in &mut slab.atoms {
+        atom.xyz[2] += 9.;
+    }
+    slab.wrap_into_cell(slab.cell.unwrap()).unwrap();
+    assert!(slab.crossings.as_ref().unwrap().contains(&ImageBond {
+        a: 12,
+        b: 13,
+        order: 3,
+        image: [0, 0, 1],
+    }));
+    slab.add_vacuum_slab(2, 8.).unwrap();
+    assert!(slab.bonds.contains(&Bond3::normalized(12, 13, 3)));
+    assert!((slab.atoms[13].xyz[2] - slab.atoms[12].xyz[2] - 1.19).abs() < 1e-9);
+    assert!((slab.atoms[12].xyz[2] - slab.atoms[8].xyz[2] - 1.91).abs() < 1e-9);
+}
+
+#[test]
+fn without_a_distinct_substrate_the_widest_gap_still_defines_the_cut() {
+    let mut s = Structure::empty();
+    s.cell = Lattice::from_parameters(8., 8., 18., 90., 90., 90.);
+    for z in [0., 9., 12.] {
+        s.add_atom("Pt", [0., 0., z], None);
+    }
+    for marked in [false, true] {
+        for atom in &mut s.atoms {
+            atom.adsorbate = marked;
+        }
+        assert!((s.slab_vacuum().unwrap().0 - 9.).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn slab_gap_is_perpendicular_to_the_faces_and_respects_the_available_space() {
+    // The a–b face normal is +x, and c also has in-plane components.
+    let mut s = Structure::empty();
+    s.cell = Some(Lattice {
+        vectors: [[0., 6., 0.], [0., 2., 7.], [16., 3., -2.]],
+    });
+    s.add_atom("Pt", [4., 2., 1.], None);
+    s.add_atom("Pt", [6., 3., 2.], None);
+    let (below, above) = s.position_slab(Some(1.25)).unwrap();
+    assert!((below - 1.25).abs() < 1e-9 && (above - 12.75).abs() < 1e-9);
+    assert_eq!(s.atoms[0].xyz, [1.25, 2., 1.]);
+    assert_eq!(s.atoms[1].xyz, [3.25, 3., 2.]);
+    let placed = s.clone();
+    for gap in [-1., 14.01, f64::NAN] {
+        assert!(s.position_slab(Some(gap)).is_err());
+        assert_eq!(s, placed);
+    }
+    assert!(
+        Structure::preset(super::Preset::NaCl)
+            .position_slab(None)
+            .is_err()
+    );
+}
+
+#[test]
+fn positioning_a_wrapped_slab_preserves_bond_orders_and_in_plane_images() {
+    let mut s = Structure::empty();
+    s.cell = Some(Lattice {
+        vectors: [[8., 0., 0.], [0., 7., 0.], [3., -2., 20.]],
+    });
+    s.add_atom("C", [4., 1., 19.], None);
+    s.add_atom("O", [1., 3., 0.25], None);
+    s.crossings = Some(vec![
+        ImageBond {
+            a: 0,
+            b: 1,
+            image: [0, 0, 1],
+            order: 3,
+        },
+        ImageBond {
+            a: 0,
+            b: 1,
+            image: [1, 0, 1],
+            order: 1,
+        },
+    ]);
+    assert_eq!(s.slab_vacuum().unwrap().1, None);
+    let (bottom, top) = s.position_slab(Some(0.5)).unwrap();
+    assert_eq!((bottom, top), (0.5, 18.25));
+    assert_eq!(s.atoms[0].xyz, [4., 1., 0.5]);
+    assert_eq!(s.atoms[1].xyz, [4., 1., 1.75]);
+    assert_eq!(s.bonds, [Bond3::normalized(0, 1, 3)]);
+    assert_eq!(
+        s.crossings.as_deref().unwrap(),
+        &[ImageBond {
+            a: 0,
+            b: 1,
+            image: [1, 0, 0],
+            order: 1,
+        }]
+    );
+    assert_eq!(s.slab_vacuum(), Some((18.75, Some(0.5))));
+}
+
+#[test]
 fn tilted_slab_pressure_matches_the_energy_derivative_at_fixed_vacuum() {
     let mut s = boundary_pair(0.7, 9.1);
     let mut cell = s.cell.unwrap();
@@ -1301,4 +1509,89 @@ fn periodic_frame_displacements_ignore_wrapping_and_homogeneous_strain() {
     let (rms, max) = frames[2].displacements_from(&frames[0]).unwrap();
     assert!((rms - 0.02_f64.sqrt()).abs() < 1e-10);
     assert!((max - 0.2).abs() < 1e-10);
+}
+
+#[test]
+fn slab_gap_edits_are_undoable_and_no_ops_preserve_results_and_redo() {
+    use super::super::SlabPosition;
+    let source = Structure::preset(super::Preset::Pt111Slab);
+    let mut tab = super::Studio::new(None, source.clone(), None, None, [2, 2, 1]);
+    tab.selection = vec![0];
+    tab.camera.zoom = 4.;
+    tab.camera.pan = [-500., 400.];
+    let rotation = tab.camera.rotation;
+    handle_studio_local_action(&mut tab, Action::PositionSlab(SlabPosition::Bottom));
+    assert!(tab.is_dirty() && tab.can_undo());
+    assert!(tab.structure.atoms[0].frozen);
+    assert_eq!(tab.structure.atoms[0].xyz[2], 0.);
+    assert_eq!(tab.atom_coord_inputs[2], "0.000");
+    assert_eq!(tab.camera.rotation, rotation);
+    assert_eq!(tab.camera.zoom, 1.);
+    assert_eq!(tab.camera.pan, [0.; 2]);
+    assert_eq!(tab.repeat, [2, 2, 1]);
+    let aligned = tab.structure.clone();
+    handle_studio_local_action(&mut tab, Action::PositionSlab(SlabPosition::Center));
+    let (total, below) = tab.structure.slab_vacuum().unwrap();
+    assert!((below.unwrap() - total / 2.).abs() < 1e-9);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, aligned);
+    tab.compute_result = Some(run_local_calculation(
+        &aligned,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..ComputeConfig::default()
+        },
+    ));
+    tab.compute_job.start();
+    let rev = tab.geometry_state_id;
+    handle_studio_local_action(&mut tab, Action::PositionSlab(SlabPosition::Bottom));
+    assert_eq!(tab.status, "No change");
+    for gap in ["", "bad", "-1", "NaN", "inf", "1000", "0.0000000001"] {
+        handle_studio_local_action(&mut tab, Action::SetSlabBottomInput(gap.into()));
+        handle_studio_local_action(&mut tab, Action::PositionSlab(SlabPosition::Custom));
+        assert!(
+            tab.status.contains("bottom gap") || tab.status == "No change",
+            "{}",
+            tab.status
+        );
+        assert!(tab.can_redo() && tab.compute_result.is_some() && tab.compute_job.running());
+        assert_eq!(tab.geometry_state_id, rev);
+        assert_eq!(tab.structure, aligned);
+    }
+    handle_studio_local_action(&mut tab, Action::SetSlabBottomInput(" 1.25 ".into()));
+    handle_studio_local_action(&mut tab, Action::PositionSlab(SlabPosition::Custom));
+    assert_eq!(tab.structure.slab_vacuum().unwrap().1, Some(1.25));
+    assert!(!tab.can_redo() && tab.compute_result.is_none() && !tab.compute_job.running());
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, aligned);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, source);
+    assert!(!tab.is_dirty());
+}
+
+#[test]
+fn slab_controls_rejoin_periodic_images_and_undo_restores_the_crossing() {
+    use super::super::SlabPosition;
+    let mut slab = Structure::empty();
+    slab.cell = Some(Lattice {
+        vectors: [[0., 6., 0.], [0., 2., 7.], [16., 3., -2.]],
+    });
+    slab.add_atom("C", [15., 4., 1.], None);
+    slab.add_atom("O", [0.25, 1., 3.], None);
+    slab.atoms[0].frozen = true;
+    slab.crossings = Some(vec![ImageBond {
+        a: 0,
+        b: 1,
+        image: [0, 0, 1],
+        order: 2,
+    }]);
+    let mut tab = super::Studio::new(None, slab.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::PositionSlab(SlabPosition::Bottom));
+    assert_eq!(tab.structure.atoms[0].xyz, [0., 4., 1.]);
+    assert_eq!(tab.structure.atoms[1].xyz, [1.25, 4., 1.]);
+    assert!(tab.structure.atoms[0].frozen);
+    assert_eq!(tab.structure.bonds, [Bond3::normalized(0, 1, 2)]);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, slab);
+    assert!(!tab.is_dirty());
 }

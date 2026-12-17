@@ -307,6 +307,19 @@ impl Camera3d {
         }
     }
 
+    /// Look down a, then roll in camera space until the reciprocal c axis
+    /// points up. The direct c vector may have an in-plane component.
+    pub(super) fn slab_side(&mut self, cell: Lattice) -> Result<(), String> {
+        let normal = cell.surface_normal()?;
+        self.look_along_direction(cell.vectors[0]);
+        let [x, y, _] = self.rotate_vec(normal);
+        let half_roll = (0.5 * x.atan2(y)) as f32;
+        let roll = [half_roll.cos(), 0., 0., half_roll.sin()];
+        self.rotation = normalize_quat(quat_mul(roll, self.rotation));
+        self.perspective = 0.;
+        Ok(())
+    }
+
     pub(super) fn look_along_direction(&mut self, dir: [f64; 3]) {
         let l = len3(dir);
         if l < 1e-8 {
@@ -315,11 +328,11 @@ impl Camera3d {
         let target = scale3(dir, 1.0 / l);
         let z_axis = [0.0_f64, 0.0, 1.0];
         let d = dot3(target, z_axis).clamp(-1.0, 1.0);
-        if d > 0.9999 {
+        if d >= 1. {
             self.rotation = [1.0, 0.0, 0.0, 0.0];
             return;
         }
-        if d < -0.9999 {
+        if d <= -1. {
             self.rotation = [0.0, 0.0, 1.0, 0.0];
             return;
         }
@@ -1671,6 +1684,57 @@ mod performance;
 mod tests {
     use super::*;
     use crate::app::studio3d::{Studio, structure::Preset, view};
+
+    #[test]
+    fn slab_side_projects_the_normal_up_and_fits_all_repeated_cell_corners() {
+        use crate::app::studio3d::{Action, ViewDirection, handle_studio_local_action};
+        // A nearly vertical a exercises the near-pole view direction. The
+        // normal is close to +x, while c has substantial tangential shear.
+        let cell = Lattice {
+            vectors: [[0.03, 0., 6.], [0., -7., 1.], [18., 3., -2.]],
+        };
+        let mut slab = Structure::empty();
+        slab.cell = Some(cell);
+        slab.add_atom("Pt", cell.cartesian([0.3, 0.4, 0.1]), None);
+        slab.add_atom("Pt", cell.cartesian([0.6, 0.5, 0.2]), None);
+        let mut studio = Studio::new(None, slab.clone(), None, None, [3, 2, 1]);
+        let bounds = Rectangle::with_size(Size::new(380., 320.));
+        studio.viewport_size = bounds.size();
+        studio.camera.pan = [1200., -950.];
+        studio.camera.zoom = 5.;
+        studio.camera.perspective = 0.14;
+        let rev = studio.compute_result_rev;
+        handle_studio_local_action(&mut studio, Action::LookAlong(ViewDirection::SlabSide));
+        assert!(studio.camera.is_ortho());
+        let normal = cell.surface_normal().unwrap();
+        assert!(len3(sub3(studio.camera.rotate_vec(normal), [0., 1., 0.])) < 1e-6);
+        assert!(
+            len3(sub3(
+                studio.camera.rotate_vec(cell.vectors[0]),
+                [0., 0., len3(cell.vectors[0])]
+            )) < 1e-5
+        );
+        let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let projection = vp
+            .projection(&ViewportState::default(), bounds, false)
+            .unwrap();
+        let base = projection.project_world([0.; 3]).0;
+        let up = projection.project_world(normal).0;
+        assert!(up.y < base.y && (up.x - base.x).abs() < 1e-4);
+        for a in [0., 3.] {
+            for b in [0., 2.] {
+                for c in [0., 1.] {
+                    let p = projection.project_world(cell.cartesian([a, b, c])).0;
+                    assert!(bounds.contains(p), "{p:?}");
+                }
+            }
+        }
+        handle_studio_local_action(&mut studio, Action::TogglePerspective);
+        assert!(!studio.camera.is_ortho());
+        assert_eq!(studio.structure, slab);
+        assert_eq!(studio.compute_result_rev, rev);
+        assert!(!studio.is_dirty() && !studio.can_undo());
+    }
 
     #[tokio::test]
     #[ignore = "Opt-in Studio Fit across retained tabs and a window resize"]

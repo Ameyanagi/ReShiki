@@ -396,7 +396,7 @@ impl Lattice {
     }
 
     /// Unit normal to the a–b plane pointing toward positive c.
-    fn surface_normal(&self) -> Result<[f64; 3], String> {
+    pub(super) fn surface_normal(&self) -> Result<[f64; 3], String> {
         let [_, _, n] = self.reciprocal().ok_or("Degenerate slab surface vectors")?;
         Ok(scale3(n, 1. / len3(n)))
     }
@@ -1348,21 +1348,28 @@ impl Structure {
         self.slab_gap_origin().is_some()
     }
 
-    /// Fractional c coordinate of the middle of the widest vacuum gap,
-    /// including a gap crossing the cell boundary. Measure its width
-    /// perpendicular to a–b even when c is tilted.
+    /// Fractional c coordinate of a cut above the slab and its adsorbates.
+    /// Measure gaps perpendicular to a–b even when c is tilted.
     fn slab_gap_origin(&self) -> Option<f64> {
         let [_, _, normal] = self.cell?.reciprocal()?;
         let height = std::f64::consts::TAU / len3(normal);
         if !self.slab && height < 10.0 {
             return None;
         }
-        let fractional = move |atom: &Atom3| dot3(atom.xyz, normal) / std::f64::consts::TAU;
-        let mut layers: Vec<_> = self
-            .atoms
-            .iter()
-            .map(|a| fractional(a).rem_euclid(1.0))
-            .collect();
+        let mut layers = Vec::with_capacity(self.atoms.len() + 1);
+        let mut adsorbates = Vec::new();
+        for atom in &self.atoms {
+            let z = (dot3(atom.xyz, normal) / std::f64::consts::TAU).rem_euclid(1.);
+            if atom.adsorbate {
+                adsorbates.push(z);
+            } else {
+                layers.push(z);
+            }
+        }
+        if layers.is_empty() {
+            // Without a substrate there is no preferred side of the gap.
+            layers = std::mem::take(&mut adsorbates);
+        }
         layers.sort_unstable_by(f64::total_cmp);
         layers.push(layers.first()? + 1.0);
         let &[lo, hi] = layers
@@ -1371,7 +1378,17 @@ impl Structure {
         // A deliberately built slab can have less vacuum than an imported
         // one, but removing the gap must restore bulk cell behavior.
         let minimum = if self.slab { 3.0 } else { 5.5 };
-        ((hi - lo) * height >= minimum).then_some(((lo + hi) * 0.5).rem_euclid(1.0))
+        // Studio places marked adsorbates on the upper face. In the widest
+        // substrate gap (lo, hi), keep them above lo even when the separation
+        // from the surface exceeds the empty space before the next slab.
+        let mut top = lo;
+        for z in adsorbates {
+            let z = if z < lo { z + 1. } else { z };
+            if z < hi {
+                top = top.max(z);
+            }
+        }
+        ((hi - lo) * height >= minimum).then_some(((top + hi) * 0.5).rem_euclid(1.0))
     }
 
     pub(super) fn from_document_model(doc: &Document, model_index: usize) -> Option<Self> {
