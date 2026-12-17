@@ -8,6 +8,9 @@ use super::{
 use iced::Task;
 use std::path::{Path, PathBuf};
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod bundle_tests;
+
 #[derive(Debug, Clone)]
 pub(crate) enum StudioImport {
     Native(PathBuf, String),
@@ -461,9 +464,7 @@ impl App {
                     return Ok(None);
                 };
                 let folder = dir.path().to_path_buf();
-                for f in &files {
-                    reshiki::storage::write_saved(&folder.join(&f.name), f.text.as_bytes())?;
-                }
+                write_input_bundle(&folder, &files)?;
                 Ok(Some(folder))
             },
             move |res| {
@@ -1185,6 +1186,68 @@ impl App {
         }
         Task::none()
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bundle_conflict(name: &str) -> String {
+    format!("{name} exists. Choose another folder.")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_input_bundle(folder: &Path, files: &[super::input::GeneratedFile]) -> Result<(), String> {
+    // A folder picker never asks permission to replace individual files.
+    for file in files {
+        match folder.join(&file.name).symlink_metadata() {
+            Ok(_) => return Err(bundle_conflict(&file.name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Could not check {}. {e}", file.name)),
+        }
+    }
+    // A different NEB image count changes the final POSCAR's name. Don't mix
+    // geometries from two runs, even if the old INCAR was already moved.
+    if files.iter().any(|file| file.name == "INCAR") {
+        for entry in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            let name = name.to_string_lossy();
+            if name.eq_ignore_ascii_case("POSCAR")
+                || name.split_once('_').is_some_and(|(index, file)| {
+                    index.len() == 2
+                        && index.bytes().all(|b| b.is_ascii_digit())
+                        && file.eq_ignore_ascii_case("POSCAR")
+                })
+            {
+                return Err(bundle_conflict(&name));
+            }
+        }
+    }
+    publish_input_files(folder, files)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_input_files(folder: &Path, files: &[super::input::GeneratedFile]) -> Result<(), String> {
+    use std::io::{ErrorKind, Write};
+
+    // Single-structure and NEB previews list different files first. Claim
+    // their shared INCAR first so only one VASP export can publish geometry.
+    let first = files.iter().filter(|file| file.name == "INCAR");
+    let rest = files.iter().filter(|file| file.name != "INCAR");
+    for file in first.chain(rest) {
+        let publish = || -> std::io::Result<()> {
+            let mut staged = reshiki::storage::temporary_in(folder, 0o666)?;
+            staged.write_all(file.text.as_bytes())?;
+            staged.as_file().sync_all()?;
+            // Another writer may have claimed this name since the folder check.
+            staged.persist_noclobber(folder.join(&file.name))?;
+            #[cfg(unix)]
+            std::fs::File::open(folder)?.sync_all()?;
+            Ok(())
+        };
+        publish().map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => bundle_conflict(&file.name),
+            _ => format!("Could not save {}. {e}", file.name),
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
