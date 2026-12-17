@@ -448,6 +448,63 @@ async fn the_source_picker_exposes_the_current_series_and_accepts_the_named_pare
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in desktop controls for file and in-place numbering"]
+async fn this_drawing_is_a_source_for_files_but_not_for_renaming_a_peer() {
+    use super::dialog::Action as A;
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::widget::{Operation, operation};
+    use reshiki::accessibility::SetValue;
+
+    let (mut app, first, _) = app();
+    let peer = [app.tab.doc.add_atom("C", Point::new(400., 0.))];
+    let size = crate::MIN_DESKTOP_SIZE;
+    let _ = app.update(Message::WindowSize(size));
+    act(&mut app, A::Open(first.clone()));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Caption("{number} (81%)".into()));
+    act(&mut app, A::Apply);
+    let before = app.tab.doc.clone();
+    assert_eq!(compound_numbers::label(&before, &peer).unwrap().text, "3a");
+
+    let mut ui = Ui::new(size, false).await;
+    let choose = |ui: &mut Ui, app: &App, name: &str| {
+        let mut edit = SetValue::<Message>::new("compound-label-source", name.into());
+        ui.operate(app, &mut operation::black_box(&mut edit));
+        edit.finish()
+    };
+    act(&mut app, A::Open(peer.to_vec()));
+    assert!(matches!(
+        choose(&mut ui, &app, "New series"),
+        operation::Outcome::Some(_)
+    ));
+    assert!(matches!(
+        choose(&mut ui, &app, "This drawing"),
+        operation::Outcome::None
+    ));
+    act(&mut app, A::Label("7b".into()));
+    act(&mut app, A::Apply);
+    assert!(!app.compound_labels.open(), "{}", app.status);
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &first).unwrap().text,
+        "7b (81%)"
+    );
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &peer).unwrap().text,
+        "7b"
+    );
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+
+    act(&mut app, A::Open(peer.to_vec()));
+    act(&mut app, A::Files);
+    assert!(matches!(
+        choose(&mut ui, &app, "This drawing"),
+        operation::Outcome::Some(Message::CompoundBatch(super::batch::Action::Source(_)))
+    ));
+}
+
 #[test]
 fn changing_the_number_updates_only_the_reference_inside_each_custom_caption() {
     use super::dialog::Action as A;
