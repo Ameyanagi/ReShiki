@@ -62,6 +62,13 @@ its picture, and a double-click opens the drawing in ReShiki. "Vector" and
 
 ### Windows
 
+[Numbering figures in Office files](typography.md#number-figures-in-office-files)
+can leave extra space around the drawing to keep its original frame.
+If you double-click a figure and remove its last compound number, ReShiki
+keeps that frame. Saving again after panning, zooming or reopening also
+keeps it. The next edit to the unnumbered drawing fits the frame to its
+contents again.
+
 | App                                                             | Copy                                                        | Copy Image               | Status                                                                                                  |
 | --------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------- |
 | Word, PowerPoint, Excel (Microsoft 365)                         | Object; double-click edits in ReShiki                       | Vector (SVG graphic)     | Tested                                                                                                  |

@@ -935,11 +935,40 @@ fn office_edit_preview_keeps_numbered_padding_through_view_saves_and_updates_ink
     assert_ne!(removed.png, updated.png);
     assert_eq!(frame(&removed), placed);
 
-    // An ordinary, unnumbered paste still follows the tight bounds.
-    let ordinary = office_edit_preview(&plain, &plain, Some(placed), paper, 144)
+    // Save immediately after reopening and then change only the view.
+    let opened = Document::from_native_file(&plain).unwrap();
+    let zoomed = opened
+        .file_json_with_view(Some(View {
+            center: Point::new(30., 40.),
+            zoom: 2.,
+        }))
+        .unwrap();
+    for bytes in [&plain, &zoomed] {
+        assert!(
+            office_edit_preview(&plain, bytes, Some(placed), paper, 144)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    // A normal unnumbered paste uses its actual tight frame. An explicit
+    // Save still refreshes that picture with the current Copy settings.
+    let ordinary = office_edit_preview(&plain, &plain, Some(frame(&tight)), paper, 144)
         .unwrap()
         .unwrap();
     assert_eq!(frame(&ordinary), frame(&tight));
+
+    // Editing the unnumbered molecule itself resumes ordinary fitting.
+    doc.atom_mut(b).unwrap().position.y += 42.;
+    let changed = doc.file_json().unwrap();
+    let refitted = office_edit_preview(&zoomed, &changed, Some(placed), paper, 144)
+        .unwrap()
+        .unwrap();
+    assert_ne!(frame(&refitted), placed);
+    assert_eq!(
+        frame(&refitted),
+        frame(&office_preview(&doc, paper, 144).unwrap())
+    );
 }
 
 /// Office rebuilds the preview of an edited drawing on Copy's background.
