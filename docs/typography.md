@@ -55,13 +55,15 @@ A longer caption at the default position wraps below the molecule. To set its wi
 
 Matching uses a whole connected molecule and takes account of charge, isotope, bond order, donor direction and assigned stereochemistry. Names, reaction mapping and page positions do not identify a compound. Reference molecules take part. Illustrations are skipped. If two coordination isomers differ only in their arrangement on the page, or a structure cannot be matched, use **This occurrence only** and give it a manual label. That caption reserves its number without providing a rule for other drawings.
 
+To rename a shared number in this drawing, open **Compound labels…** on any linked occurrence and edit the number. For example, changing **3a** to **7b** also changes **3a (81%)** to **7b (81%)**. The **This drawing** source is available when numbering other files.
+
 Reapply the series after structural edits to check the new identities. Each application is one undoable edit. A conflict leaves the drawing unchanged. Saved ReShiki drawings keep the number and the text on each side of it. Use the dialog for shared edits. Typing over a caption directly fixes its visible text. For a numeric label such as **(3a), 82%**, the number still transfers separately. If a caption includes other text, open **Compound labels** to separate it before sharing. The original **Number compound** and **Renumber** actions still number individual occurrences.
 
 ### Number compounds in files
 
 On desktop, open the drawing with your reference labels. Choose **Number compounds in files…** from the command palette. You can also open **Compound labels…** and choose **Number files…**.
 
-1. Under **Use labels from**, choose the reference drawing or **Last series**. To start fresh, choose **New series** and enter a starting number.
+1. Under **Use labels from**, choose **This drawing** to reuse the labels in the active drawing. You can also choose another numbered tab or **Last series**. To start fresh, choose **New series** and enter a starting number.
 2. Drop drawings, Office files or folders into the dialog. **Add files…** and **Add folders…** open the system picker. The list includes subfolders and processes files in path order. Save edits to your input drawings first. Only the reference comes from an open tab.
 3. By default, only molecules with existing labels participate. Turn on **Also label molecules without a number** to include new structures. Custom captions keep the text around the number. For example, **Product 1 (81%)** and **1 (R=Me)** become **Product 3a (81%)** and **3a (R=Me)** when the reference drawing assigns **3a**. Manual labels stay fixed. A label reserved in a later file is already taken when numbering the first one.
 4. Choose **Preview changes**. Review the changes and skipped files. For long captions, the preview shows an excerpt around the number. The saved copy keeps the entire caption. A conflict blocks saving. Choose **Back to files** to remove a conflicting input, or correct its labels in the editor and preview again.
