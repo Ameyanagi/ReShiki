@@ -449,7 +449,7 @@ impl App {
             } else {
                 None
             },
-            keyboard_marker: show_keyboard_target && self.tab.keyboard_drawing.shown(),
+            keyboard_marker: show_keyboard_target && self.keyboard_marker_visible(),
             morph: self.model_morph(),
             model_generation: self.model_generation(),
             result_label: self.xtb_label(),
@@ -1405,6 +1405,14 @@ impl App {
                     enabled: true,
                 });
             }
+        }
+        if !self.tab.doc.atoms.is_empty() {
+            commands.push(RowCommand {
+                label: "Labels…",
+                menu: "Compound labels…",
+                message: Message::CompoundLabels(super::compound_numbers::Action::Open(Vec::new())),
+                enabled: !self.tab.busy,
+            });
         }
         if !self.tab.doc.compound_numbers.is_empty() {
             commands.push(RowCommand {

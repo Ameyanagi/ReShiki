@@ -379,8 +379,9 @@ impl App {
         self.clear_recovery_receipt();
         self.profile_animation = None;
         self.end_path_animation();
-        // The export dialog names atoms of this tab's drawing.
+        // These dialogs refer to this tab's atoms.
         self.qc_export = None;
+        self.compound_labels.close();
         // Check drawing findings stay with their tab until its drawing changes.
         self.tab.pulse = None;
         self.check_results = false;

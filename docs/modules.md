@@ -63,6 +63,7 @@ explains how the crates and modules fit together.
 - `src/app/command_palette/catalog.rs`: The palette's commands
 - `src/app/command_palette/focus.rs`: F6 moves between the palette search and its live action buttons.
 - `src/app/compound_numbers.rs`: Compound numbering uses the normal caption transaction and text editor.
+- `src/app/compound_numbers/dialog.rs`: A drawing owns the captions.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
 - `src/app/cube.rs`: Open and place sampled surfaces on the models they describe.
@@ -1024,7 +1025,9 @@ explains how the crates and modules fit together.
 - `crates/model/src/compare/chemistry.rs`: One molecule as chemistry, for comparing
 - `crates/model/src/compare/fit.rs`: The 2D fit (Kabsch) that best carries one set of points onto another, with what is left over
 - `crates/model/src/compare/structure.rs`: Molecules matched by structure
-- `crates/model/src/compound_numbers.rs`: Compound numbers are ordinary bold text, linked to atom instances rather than chemical identity.
+- `crates/model/src/compound_numbers.rs`: Compound labels are ordinary bold annotations attached to atom instances.
+- `crates/model/src/compound_numbers/identity.rs`: Structure matching for compound labels.
+- `crates/model/src/compound_numbers/series.rs`: Shared compound labels for one explicit numbering operation.
 - `crates/model/src/crossings.rs`: Drawing depth at crossings; never changes chemical connectivity.
 - `crates/model/src/crossings/depth.rs`: Resolve crossings at their actual XYZ intersection, with explicit layers taking precedence over automatic depth.
 - `crates/model/src/crossings/ring_strokes.rs`: Crossing clearance for cubic aromatic circles and partial ring curves.

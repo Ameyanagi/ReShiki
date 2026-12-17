@@ -190,6 +190,7 @@ impl App {
         }
         // Text in a shape is centred as it is drawn, also in a save made
         // mid-draft.
+        reshiki::compound_numbers::pin_edits(&mut doc);
         reshiki::shape_text::reconcile_changes(&mut doc, &self.tab.doc);
         if validate {
             doc.validate()?;
@@ -291,6 +292,9 @@ impl App {
             Action::Begin(id, position) => {
                 if !self.finish_inline(true) {
                     return Task::none();
+                }
+                if let Some(editor) = id.and_then(|id| self.compound_caption_editor(id)) {
+                    return self.compound_labels_action(editor);
                 }
                 let original = id
                     .and_then(|id| self.tab.doc.annotations.iter().find(|a| a.id == id))
@@ -990,6 +994,7 @@ pub(super) fn commits_draft(message: &Message) -> bool {
             | Message::ToggleProperty(..)
             | Message::ShowMasses(..)
             | Message::NumberCompound(..)
+            | Message::CompoundLabels(..)
             | Message::RenumberCompounds
             | Message::PropertyPlaces(..)
             | Message::Paste
