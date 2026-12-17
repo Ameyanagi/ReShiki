@@ -11,7 +11,7 @@ use iced::keyboard::{
 };
 use iced::{Event, Rectangle, Size, mouse};
 use iced_runtime::{UserInterface, user_interface::Cache};
-use reshiki::accessibility::{Collect, FocusControl, Role, SetValue, Snapshot, tree::NativeTree};
+use reshiki::accessibility::{Collect, FocusControl, Role, Snapshot, tree::NativeTree};
 use reshiki::document::Point;
 use reshiki::graphics::GraphicKind;
 
@@ -23,11 +23,15 @@ struct Ui {
 
 impl Ui {
     async fn new(size: Size) -> Self {
+        Self::with_backend(size, None).await
+    }
+
+    async fn with_backend(size: Size, backend: Option<&str>) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
                 iced::Pixels(16.),
-                None,
+                backend,
             )
             .await
             .expect("headless renderer"),
@@ -133,7 +137,7 @@ impl Ui {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let mut edit = SetValue::<Message>::new(id, value.into());
+        let mut edit = app.accessibility_set_value(id.to_owned(), value.into());
         ui.operate(&self.renderer, &mut operation::black_box(&mut edit));
         self.cache = ui.into_cache();
         edit.finish()
@@ -1654,7 +1658,23 @@ async fn studio_worker_tab_return_and_same_batch_input_stay_with_their_owner() {
     ui.focus(&app, setup);
     let task = app.update(ui.activate_focused(&app));
     ui.run_task(&mut app, task).await;
-    let _ = app.studio3d_action(Action::SetWorkerCmd("first".into()));
+    let operation::Outcome::Some(edit) = ui.set_value(&app, WORKER_COMMAND_ID, "first") else {
+        panic!("expected a live worker edit");
+    };
+    assert!(
+        matches!(&edit, Message::Studio3d(Action::MlipInput(_, _, inner)) if matches!(&**inner, Action::SetWorkerCmd(value) if value == "first"))
+    );
+    let _ = app.update(edit);
+    assert_eq!(
+        ui.snapshot(&app)
+            .nodes
+            .iter()
+            .find(|n| n.id == WORKER_COMMAND_ID)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("first")
+    );
     ui.assert_focused(&app, WORKER_COMMAND_ID);
 
     open_picker(&mut app);
@@ -1761,6 +1781,233 @@ async fn studio_worker_tab_return_and_same_batch_input_stay_with_their_owner() {
 }
 
 #[tokio::test]
+async fn studio_particle_native_set_value_edits_only_the_current_visit() {
+    use crate::app::studio3d::{Action, InspectorPage};
+
+    let size = Size::new(1280., 900.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        for action in [
+            Action::OpenNewTab,
+            Action::SelectPage(InspectorPage::Cell),
+            Action::ToggleSection("Nanoparticles"),
+        ] {
+            let _ = app.update(Message::Studio3d(action));
+        }
+        app.tab.id
+    };
+    let value = |ui: &mut Ui, app: &App, id: &str| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == id)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    let source = open(&mut app);
+    for (field, edit) in [
+        ("element", "Au"),
+        ("spacing", "2.88"),
+        ("radius", "7"),
+        ("shells", "2"),
+    ] {
+        if field == "shells" {
+            ui.focus(&app, "studio3d-particle-Icosahedron");
+            let _ = app.update(ui.activate_focused(&app));
+        }
+        let id = format!("studio3d-particle-{field}");
+        let snapshot = ui.snapshot(&app);
+        let tree = app
+            .accessibility
+            .tree
+            .update(&snapshot, "ReShiki", Rectangle::with_size(size), 1.)
+            .unwrap();
+        let (target, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some(id.as_str()))
+            .unwrap();
+        assert!(node.supports_action(accesskit::Action::SetValue));
+        assert_ne!(node.value(), Some(edit));
+        let request = accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: *target,
+            data: Some(accesskit::ActionData::Value(edit.into())),
+        };
+        let task = app.update(Message::Accessibility(super::Action::Native(
+            app.accessibility.generation,
+            app.accessibility.context_version,
+            request,
+        )));
+        ui.run_task(&mut app, task).await;
+        assert_eq!(value(&mut ui, &app, &id), edit, "{id}");
+    }
+
+    // Delay an already resolved edit past a tab switch, even past a return
+    // to the same tab. The inner action must retain the original visit.
+    let element = "studio3d-particle-element";
+    let operation::Outcome::Some(stale) = ui.set_value(&app, element, "Ag") else {
+        panic!("expected a live particle edit");
+    };
+    assert_ne!(open(&mut app), source);
+    let _ = app.update(stale.clone());
+    assert_eq!(value(&mut ui, &app, element), "Pt");
+    app.select_tab(app.tab_index(source).unwrap());
+    let _ = app.update(stale);
+    assert_eq!(value(&mut ui, &app, element), "Au");
+}
+
+#[tokio::test]
+async fn studio_particle_tab_ownership_tiny_skia() {
+    studio_particle_tab_ownership("tiny-skia").await;
+}
+
+#[tokio::test]
+#[ignore = "Requires a wgpu adapter"]
+async fn studio_particle_tab_ownership_wgpu() {
+    studio_particle_tab_ownership("wgpu").await;
+}
+
+async fn studio_particle_tab_ownership(backend: &str) {
+    use crate::app::studio3d::{Action, InspectorPage};
+
+    let size = Size::new(1280., 900.);
+    let mut ui = Ui::with_backend(size, Some(backend)).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Cell));
+        app.tab.id
+    };
+    let source = open(&mut app);
+    let _ = app.studio3d_action(Action::ToggleSection("Nanoparticles"));
+    let target = open(&mut app);
+    let count = app.strip().count();
+    app.select_tab(app.tab_index(source).unwrap());
+    let next = key(Named::Tab, Modifiers::CTRL, false);
+    let previous = key(Named::Tab, Modifiers::CTRL | Modifiers::SHIFT, false);
+    let choose = |ui: &mut Ui, app: &mut App, id: &str| {
+        ui.focus(app, id);
+        let _ = app.update(ui.activate_focused(app));
+    };
+    choose(&mut ui, &mut app, "studio3d-particle-preset-Au");
+    let ico = "studio3d-particle-Icosahedron";
+    let mut collapsed = true;
+    for (suffix, expected) in [
+        ("create", None),
+        ("element", Some("Pt")),
+        ("spacing", Some("2.775")),
+        ("radius", Some("6")),
+        ("shells", Some("1")),
+        ("create", None),
+    ] {
+        let id = format!("studio3d-particle-{suffix}");
+        ui.focus(&app, &id);
+        let event = if expected.is_some() {
+            assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+            character("9", Code::Digit9, Modifiers::empty())
+        } else {
+            key(Named::Enter, Modifiers::empty(), false)
+        };
+
+        // Both events reach the source tree before the application sees Tab.
+        let mut tree = UserInterface::build(
+            app.view(),
+            size,
+            std::mem::take(&mut ui.cache),
+            &mut ui.renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = tree.update(
+            &[next.clone(), event],
+            mouse::Cursor::Unavailable,
+            &mut ui.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        ui.cache = tree.into_cache();
+        assert!(matches!(
+            messages.as_slice(),
+            [Message::Tabs(_), Message::Studio3d(Action::CellInput(..))]
+        ));
+        for msg in messages {
+            let task = app.update(msg);
+            ui.run_task(&mut app, task).await;
+        }
+        assert_eq!(app.tab.id, target);
+        assert_eq!(app.strip().count(), count);
+        if suffix == "element" {
+            // Even a collapsed destination must not accept a queued edit.
+            let _ = app.studio3d_action(Action::ToggleSection("Nanoparticles"));
+            collapsed = false;
+        }
+        let node = ui.snapshot(&app).nodes.into_iter().find(|n| n.id == id);
+        if collapsed {
+            assert!(node.is_none());
+        } else {
+            let node = node.unwrap();
+            assert!(!node.focused, "{id}");
+            assert_eq!(node.value.as_deref(), expected, "{id}");
+        }
+        if suffix == "radius" {
+            choose(&mut ui, &mut app, ico);
+        }
+        for msg in ui.event(&app, previous.clone()).1 {
+            let task = app.update(msg);
+            ui.run_task(&mut app, task).await;
+        }
+        assert_eq!(app.tab.id, source);
+        if suffix == "radius" {
+            choose(&mut ui, &mut app, ico);
+        }
+    }
+
+    // Separate updates: a selected Au value must not become a selected Pt value.
+    let element = "studio3d-particle-element";
+    ui.focus(&app, element);
+    assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+    for msg in ui.event(&app, next).1 {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    assert_eq!(app.tab.id, target);
+    for msg in ui
+        .event(&app, character("c", Code::KeyC, Modifiers::empty()))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    let value = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == element)
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    assert_eq!(value(&mut ui, &app), "Pt");
+    ui.focus(&app, element);
+    assert!(ui.command(&app, "a", Code::KeyA).1.is_empty());
+    for msg in ui
+        .event(&app, character("C", Code::KeyC, Modifiers::empty()))
+        .1
+    {
+        let _ = app.update(msg);
+    }
+    assert_eq!(value(&mut ui, &app), "C");
+    choose(&mut ui, &mut app, "studio3d-particle-create");
+    assert_eq!(app.strip().count(), count + 1);
+}
+
+#[tokio::test]
 async fn studio_periodic_table_focus_tiny_skia() {
     studio_periodic_table_focus("tiny-skia").await;
 }
@@ -1775,17 +2022,7 @@ async fn studio_periodic_table_focus(backend: &str) {
     use crate::app::studio3d::{Action, InspectorPage};
 
     let size = Size::new(1280., 820.);
-    let mut ui = Ui {
-        renderer: <iced::Renderer as Headless>::new(
-            iced::Font::with_name(reshiki::style::ui_font_family()),
-            iced::Pixels(16.),
-            Some(backend),
-        )
-        .await
-        .expect("requested renderer"),
-        cache: Cache::new(),
-        size,
-    };
+    let mut ui = Ui::with_backend(size, Some(backend)).await;
     let (mut app, _) = App::new();
     app.tab.busy = false;
     let _ = app.update(Message::WindowSize(size));

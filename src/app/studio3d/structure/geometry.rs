@@ -117,16 +117,19 @@ impl<'a> SymmetrySearch<'a> {
         // rounded to 0.001 Å, which can disagree by sqrt(3) * 0.001 Å.
         let tight = (self.tol / 10.).min(1e-10);
         let close = 0.002;
-        if spread <= tight
-            && let Some(top) = fit(tight, self.tol)
-        {
-            return Some(top);
-        }
+        let exact = (spread <= tight).then(|| fit(tight, self.tol)).flatten();
+        // Rounding an aligned polyhedron can preserve axial half-turns
+        // while losing its higher-order axes. Allow a full fit at XYZ
+        // precision before settling for an exact dihedral subgroup.
         if self.tol > close
             && spread <= close
+            && matches!(exact, None | Some(("D2h" | "D4h" | "D6h", _)))
             && let Some(top) = fit(2. * close, close)
         {
             return Some(top);
+        }
+        if exact.is_some() {
+            return exact;
         }
 
         // A loose fit can promote an already symmetric structure on a
@@ -173,11 +176,12 @@ impl<'a> SymmetrySearch<'a> {
         target: f64,
     ) -> Option<(&'static str, Vec<MatchedOp>)> {
         let has_inv = inversion.is_some();
+        let tight = self.tol <= target / 10.;
         let finish = |group, mut ops: Vec<MatchedOp>| {
             ops.extend(inversion.clone());
             // A product takes at most 1 + 1 + 2 + 4 + 1 generator steps.
             // Rigid transformations preserve the error bound at each step.
-            if self.tol <= target / 10. {
+            if tight {
                 return Some((group, ops));
             }
             // Fit the frame to the entire shell instead of privileging the
@@ -204,7 +208,7 @@ impl<'a> SymmetrySearch<'a> {
         // taking p to q has its axis along p + q. Of three perpendicular
         // axes, at least one has |p + q| >= 2 |p| / sqrt(3). Use long sums
         // for accuracy, then repeat with a site far from the first axis.
-        let axes = |(nucleus, p): SymmetrySite<'a>| {
+        let axes = |(nucleus, p): SymmetrySite<'a>, min_length: f64| {
             let radius = len3(p);
             sites.iter().filter_map(move |&(other, q)| {
                 if other != nucleus || (len3(q) - radius).abs() > tol {
@@ -212,13 +216,14 @@ impl<'a> SymmetrySearch<'a> {
                 }
                 let sum = add3(p, q);
                 let length = len3(sum);
-                (length >= radius && length > tol).then(|| scale3(sum, 1. / length))
+                (length >= min_length && length > tol).then(|| scale3(sum, 1. / length))
             })
         };
         let outer = *sites
             .iter()
             .max_by(|a, b| len3(a.1).total_cmp(&len3(b.1)))?;
-        for x in axes(outer) {
+        let mut orthogonal = None;
+        for x in axes(outer, len3(outer.1)) {
             let Some(first) = self.matched(SymmetryOp::Rotation(x, 2)) else {
                 continue;
             };
@@ -227,7 +232,9 @@ impl<'a> SymmetrySearch<'a> {
                 .iter()
                 .max_by(|a, b| radial(a.1).total_cmp(&radial(b.1)))?;
             let angle_tol = (2. * tol / len3(side.1)).min(0.25);
-            for candidate in axes(side) {
+            // One of the two perpendicular axes has a projection of
+            // at least radial(side) / sqrt(2), even if side is near x.
+            for candidate in axes(side, radial(side.1)) {
                 let cosine = dot3(x, candidate).abs();
                 if cosine > angle_tol && (has_inv || (cosine - 0.5).abs() > angle_tol) {
                     continue;
@@ -249,6 +256,12 @@ impl<'a> SymmetrySearch<'a> {
                 let Some(second) = self.matched(SymmetryOp::Rotation(y, 2)) else {
                     continue;
                 };
+                // Equal moments give no preferred principal axes. Retain the
+                // perpendicular half-turns from the exact pass, but let any
+                // polyhedral frame take precedence.
+                if has_inv && tight {
+                    orthogonal = Some([x, y, z]);
+                }
                 let diagonal = scale3(add3(add3(x, y), z), 1. / 3_f64.sqrt());
                 let Some(third) = self.matched(SymmetryOp::Rotation(diagonal, 3)) else {
                     continue;
@@ -283,7 +296,19 @@ impl<'a> SymmetrySearch<'a> {
                 }
             }
         }
-        None
+
+        // Two perpendicular half-turns and inversion generate D2h.
+        // In D4h or D6h one of these three axes also has higher order.
+        let [x, y, z] = orthogonal?;
+        let half_turn = |axis| self.matched(SymmetryOp::Rotation(axis, 2));
+        for (n, group) in [(6, "D6h"), (4, "D4h")] {
+            for (axis, side) in [(x, y), (y, x), (z, x)] {
+                if let Some(rotation) = self.matched(SymmetryOp::Rotation(axis, n)) {
+                    return finish(group, vec![half_turn(side)?, rotation]);
+                }
+            }
+        }
+        finish("D2h", vec![half_turn(x)?, half_turn(y)?])
     }
 }
 

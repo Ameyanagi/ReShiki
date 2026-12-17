@@ -11,7 +11,7 @@ use iced::widget::{column, row, text, tooltip};
 use iced::{Color, Element, Length, Rectangle, Renderer, Theme, Vector, mouse};
 use reshiki::accessibility::{button, text_input};
 
-pub(super) fn builder(builder: &Builder) -> Element<'_, Action> {
+pub(super) fn builder(builder: &Builder, owner: u64) -> Element<'_, Action> {
     use Shape::*;
     let mut panel = column![text(builder.shape.title()).size(12)].spacing(6);
     for choices in [
@@ -38,6 +38,7 @@ pub(super) fn builder(builder: &Builder) -> Element<'_, Action> {
                     text(label).size(11).width(Length::Fill).center(),
                 ],
             )
+            .owner(owner)
             .checked(active)
             .padding([3, 2])
             .width(Length::Fill)
@@ -74,6 +75,7 @@ pub(super) fn builder(builder: &Builder) -> Element<'_, Action> {
             label.clone(),
             text(element).size(11).width(Length::Fill).center(),
         )
+        .owner(owner)
         .checked(active)
         .padding([4, 1])
         .width(Length::Fill)
@@ -85,6 +87,7 @@ pub(super) fn builder(builder: &Builder) -> Element<'_, Action> {
         column![
             text(label).size(10.5).style(muted_text),
             text_input(format!("studio3d-particle-{id}"), label, "", value)
+                .owner(owner)
                 .on_input(move |value| Action::EditParticle(edit(value)))
                 .style(appearance::input_style)
                 .size(11.5)
@@ -138,6 +141,7 @@ pub(super) fn builder(builder: &Builder) -> Element<'_, Action> {
                     .width(Length::Fill)
                     .center(),
             )
+            .owner(owner)
             .style(primary)
             .width(Length::Fill)
             .padding([6, 8])

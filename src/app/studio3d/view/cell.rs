@@ -13,12 +13,12 @@ use iced::widget::{Space, button, column, container, row, slider, text, tooltip}
 use iced::{Alignment, Element, Font, Length};
 
 pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
-    let mut col = column![super::section_card_lazy(
-        studio,
-        super::super::particles::SECTION,
-        || particles::builder(&studio.particle),
-    )]
-    .spacing(10);
+    let builder = super::section_card_lazy(studio, super::super::particles::SECTION, || {
+        particles::builder(&studio.particle, studio.image_owner)
+    });
+    let scope = studio.viewport_scope();
+    let mut col =
+        column![builder.map(move |input| Action::CellInput(scope, Box::new(input)))].spacing(10);
 
     if let Some(cell) = &studio.structure.cell {
         let is_slab = studio.analysis().is_slab;

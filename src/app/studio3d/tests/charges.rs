@@ -392,6 +392,7 @@ fn check_spherical_top(mut s: super::Structure, group: &str) {
         s.rotate_atoms(&all, [2., -1., 3.], angle);
         let before = s.clone();
         assert_eq!(s.detect_point_group(1e-8), group);
+        assert_eq!(s.detect_point_group(0.18), group);
         assert_eq!(s.symmetrize(0.18), group);
         assert_eq!(s, before);
     }
@@ -489,6 +490,83 @@ fn spherical_tops_distinguish_cubic_and_tetrahedral_symmetry() {
     }
     check_spherical_top(octa, "Oh");
     check_spherical_top(tetra, "Td");
+}
+
+#[test]
+fn single_xyz_precision_preserves_the_icosahedral_fit() {
+    // The single-frame XYZ reader stores each Cartesian component as f32.
+    // Rounding the two golden-ratio coordinates retains exact half-turns.
+    let mut s = super::Structure::empty();
+    s.add_atom("Au", [0.; 3], None);
+    let phi = (1. + 5_f64.sqrt()) / 2.;
+    let r = 2.884 / phi.hypot(1.);
+    for x in [-r, r] {
+        for y in [-r * phi, r * phi] {
+            for p in [[0., x, y], [x, y, 0.], [y, 0., x]] {
+                s.add_atom("Au", p.map(|v| f64::from(v as f32)), None);
+            }
+        }
+    }
+    let all = (0..s.atoms.len()).collect::<Vec<_>>();
+    for angle in [0., 37., 121.] {
+        s.rotate_atoms(&all, [2., -1., 3.], angle);
+        assert_eq!(s.detect_point_group(0.18), "Ih");
+        let mut snapped = s.clone();
+        assert_eq!(snapped.symmetrize(0.18), "Ih");
+        assert_eq!(snapped.detect_point_group(1e-8), "Ih");
+    }
+}
+
+#[test]
+fn equal_inertia_keeps_the_exact_dihedral_group_in_any_frame() {
+    for (radii, group) in [
+        ([1.0_f64, 1.01, 1.02], "D2h"),
+        // Even a 0.0024 Å spread exceeds the XYZ precision budget.
+        ([1., 1.0012, 1.0024], "D2h"),
+        ([1., 1., 1.02], "D4h"),
+        ([1., 1., 1.], "Oh"),
+    ] {
+        let mut s = super::Structure::empty();
+        // Each axis contributes the same second moment, even though
+        // exchanging its inner and outer pairs with another axis need not fit.
+        for (i, a) in radii.into_iter().enumerate() {
+            for r in [a, (5. - a * a).sqrt()] {
+                for sign in [-1., 1.] {
+                    let mut p = [0.; 3];
+                    p[i] = sign * r;
+                    s.add_atom("Au", p, None);
+                }
+            }
+        }
+        check_spherical_top(s.clone(), group);
+        s.atoms.rotate_left(3);
+        check_spherical_top(s, group);
+    }
+
+    // No atom lies on a twofold axis. Each column has squared length
+    // 41, and the outermost point is also farthest from the x axis.
+    let mut off_axis = super::Structure::empty();
+    for x in [-1., 1.] {
+        for y in [-1., 1.] {
+            for z in [-1., 1.] {
+                for [a, b, c] in [[6., 4., 4.], [1., 3., 4.], [2., 4., 3.]] {
+                    off_axis.add_atom("Au", [a * x, b * y, c * z], None);
+                }
+            }
+        }
+    }
+    check_spherical_top(off_axis, "D2h");
+
+    // A regular hexagon with poles chosen to give the same axial moment.
+    let mut hex = super::Structure::empty();
+    for i in 0..6 {
+        let (y, x) = (f64::from(i) * std::f64::consts::PI / 3.).sin_cos();
+        hex.add_atom("Au", [x, y, 0.], None);
+    }
+    for z in [-1., 1.] {
+        hex.add_atom("Au", [0., 0., z * 1.5_f64.sqrt()], None);
+    }
+    check_spherical_top(hex, "D6h");
 }
 
 #[test]
