@@ -2267,3 +2267,91 @@ async fn studio_particle_picker_focus_and_tab_guard() {
     app.select_tab(app.tab_index(source).unwrap());
     assert_eq!(element(&mut ui, &app), "W");
 }
+
+#[tokio::test]
+async fn studio_inspector_pickers_close_on_hide_and_compact_resize() {
+    use crate::app::studio3d::{Action, InspectorPage};
+    let wide = Size::new(1280., 820.);
+    let mut ui = Ui::with_backend(wide, Some("tiny-skia")).await;
+    for (page, opener, current) in [
+        (
+            InspectorPage::Build,
+            "studio3d-build-table",
+            "studio3d-element-C",
+        ),
+        (
+            InspectorPage::Cell,
+            "studio3d-particle-table",
+            "studio3d-element-Pt",
+        ),
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        ui.size = wide;
+        let _ = app.update(Message::WindowSize(wide));
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::SelectPage(page));
+        if page == InspectorPage::Cell {
+            let _ = app.studio3d_action(Action::ToggleSection("Nanoparticles"));
+        }
+        for resize in [false, true] {
+            ui.focus(&app, opener);
+            let task = app.update(ui.activate_focused(&app));
+            ui.run_task(&mut app, task).await;
+            ui.assert_focused(&app, current);
+
+            let lu = "studio3d-element-Lu";
+            ui.focus(&app, lu);
+            let queued = ui.activate_focused(&app);
+            let operation::Outcome::Some(native) = ui.activate(&app, lu) else {
+                panic!("missing Lu action");
+            };
+            let version = app.accessibility.context_version;
+            let task = if resize {
+                ui.size = Size::new(1024., 640.);
+                app.update(Message::WindowSize(ui.size))
+            } else {
+                app.update(Message::ToggleInspector)
+            };
+            ui.run_task(&mut app, task).await;
+            assert_ne!(app.accessibility.context_version, version);
+            ui.assert_focused(&app, "header-inspector");
+            assert!(!ui.snapshot(&app).nodes.iter().any(|n| n.id == opener
+                || n.id == "studio3d-close-table"
+                || n.id.starts_with("studio3d-element-")));
+            assert!(matches!(ui.activate(&app, lu), operation::Outcome::None));
+            let _ = app.update(queued.clone());
+
+            let _ = app.update(Message::ToggleInspector);
+            let _ = app.update(native.clone());
+            assert!(matches!(ui.activate(&app, lu), operation::Outcome::None));
+            ui.focus(&app, opener);
+            let task = app.update(ui.activate_focused(&app));
+            ui.run_task(&mut app, task).await;
+            ui.assert_focused(&app, current);
+            // The same node IDs now belong to a different picker opening.
+            for stale in [queued, native] {
+                let task = app.update(stale);
+                ui.run_task(&mut app, task).await;
+                ui.assert_focused(&app, current);
+            }
+            let task = app.update(Message::Escape);
+            ui.run_task(&mut app, task).await;
+            ui.assert_focused(&app, opener);
+        }
+        // The independent rail stays usable when the inspector is hidden.
+        let rail = "studio3d-periodic-table";
+        ui.focus(&app, rail);
+        let task = app.update(ui.activate_focused(&app));
+        ui.run_task(&mut app, task).await;
+        let task = app.update(Message::ToggleInspector);
+        ui.run_task(&mut app, task).await;
+        assert!(matches!(
+            ui.activate(&app, "studio3d-element-Lu"),
+            operation::Outcome::Some(_)
+        ));
+        let task = app.update(Message::Escape);
+        ui.run_task(&mut app, task).await;
+        ui.assert_focused(&app, rail);
+    }
+}

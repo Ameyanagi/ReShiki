@@ -148,7 +148,7 @@ pub enum Action {
     SetActiveElement(String),
     SetElementGeometry(ElementGeometry),
     SetPeriodicPicker(Option<&'static str>),
-    PickPeriodicElement(String),
+    PickPeriodicElement(u64, String),
     SetBuildPalette(BuildPalette),
     SelectFragmentCategory(FragmentCategory),
     SelectFragmentKind(FragmentKind),
@@ -565,6 +565,7 @@ pub(super) struct Studio {
     fragment_category: FragmentCategory,
     build_palette: BuildPalette,
     periodic_picker_opener: Option<&'static str>,
+    periodic_picker_visit: u64,
     selection: Vec<usize>,
     hover: Option<usize>,
     bond_anchor: Option<usize>,
@@ -860,6 +861,7 @@ impl Studio {
             fragment_category: FragmentCategory::Groups,
             build_palette: BuildPalette::Element,
             periodic_picker_opener: None,
+            periodic_picker_visit: 0,
             selection: Vec::new(),
             hover: None,
             bond_anchor: None,
@@ -1017,11 +1019,28 @@ impl Studio {
         }
     }
 
-    pub(super) fn accessibility_context(&self) -> (u64, Vec<usize>, FragmentKind) {
+    fn picker_available(&self, id: &str) -> bool {
+        match id {
+            particles::TABLE_ID => {
+                self.page == InspectorPage::Cell
+                    && !self.collapsed_sections.contains(particles::SECTION)
+            }
+            "studio3d-build-table" => {
+                self.page == InspectorPage::Build
+                    && self.build_palette == BuildPalette::Element
+                    && !self.collapsed_sections.contains("Build Fragment")
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn accessibility_context(&self) -> (u64, Vec<usize>, FragmentKind, Option<u64>) {
         (
             self.geometry_state_id,
             self.selection.clone(),
             self.active_fragment,
+            self.periodic_picker_opener
+                .map(|_| self.periodic_picker_visit),
         )
     }
 
@@ -1378,6 +1397,24 @@ impl App {
             .is_some_and(|studio| studio.dragging_snapshot.is_some())
     }
 
+    pub(super) fn dismiss_studio_inspector_pickers(&mut self) -> bool {
+        // Panel visibility is shared by all tabs. The left rail stays present.
+        let active = self.tab.id;
+        let mut restore_focus = false;
+        for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
+            if let Some(studio) = &mut tab.studio3d
+                && matches!(
+                    studio.periodic_picker_opener,
+                    Some(particles::TABLE_ID | "studio3d-build-table")
+                )
+            {
+                studio.periodic_picker_opener = None;
+                restore_focus |= tab.id == active;
+            }
+        }
+        restore_focus
+    }
+
     pub(super) fn restore_studio_worker_focus(&self) -> Task<Message> {
         if self
             .tab
@@ -1601,6 +1638,14 @@ impl App {
             }
             action => action,
         };
+        if !self.inspector_open
+            && matches!(
+                action,
+                Action::SetPeriodicPicker(Some(particles::TABLE_ID | "studio3d-build-table"))
+            )
+        {
+            return Task::none();
+        }
         if matches!(
             action,
             Action::Undo
@@ -2198,6 +2243,9 @@ impl App {
                     (previous, Some(id)) if previous != Some(id) => {
                         Some(periodic_element_id(studio.picker_symbol().unwrap_or("H")))
                     }
+                    (Some(id), None) if !studio.picker_available(id) => {
+                        Some(format!("studio3d-tab-{:?}", studio.page))
+                    }
                     (Some(id), None) => Some(id.to_owned()),
                     _ => None,
                 };
@@ -2335,6 +2383,11 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             Action::Viewport(event)
         }
         Action::ViewportInput(..) => return,
+        Action::PickPeriodicElement(visit, _)
+            if visit != studio.periodic_picker_visit || studio.periodic_picker_opener.is_none() =>
+        {
+            return;
+        }
         action => action,
     };
     let previous_geometry = studio.geometry_state_id;
@@ -2351,6 +2404,12 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             | Action::BakeSupercell
     );
     apply_local_action(studio, action);
+    if studio
+        .periodic_picker_opener
+        .is_some_and(|id| !studio.picker_available(id))
+    {
+        studio.periodic_picker_opener = None;
+    }
     if studio.tool != Tool::Bond {
         studio.bond_anchor = None;
     }
@@ -2418,11 +2477,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SelectPage(page) => {
-            if page != InspectorPage::Cell
-                && studio.periodic_picker_opener == Some(particles::TABLE_ID)
-            {
-                studio.periodic_picker_opener = None;
-            }
             if page != InspectorPage::Compute {
                 studio.mode_animating = false;
                 studio.mode_last_tick = None;
@@ -2445,8 +2499,14 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.active_geometry = geom;
             studio.activate_palette(BuildPalette::Element);
         }
-        Action::SetPeriodicPicker(opener) => studio.periodic_picker_opener = opener,
-        Action::PickPeriodicElement(el) => match studio.periodic_picker_opener.take() {
+        Action::SetPeriodicPicker(opener) => {
+            if opener.is_some() {
+                // A queued choice must not acquire a newly opened target.
+                studio.periodic_picker_visit = studio.periodic_picker_visit.wrapping_add(1);
+            }
+            studio.periodic_picker_opener = opener;
+        }
+        Action::PickPeriodicElement(_, el) => match studio.periodic_picker_opener.take() {
             Some(particles::TABLE_ID) => studio.particle.edit(particles::Edit::Element(el)),
             Some(_) => studio.activate_element(el),
             None => {}
@@ -2745,11 +2805,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::ToggleSection(section) => {
             if !studio.collapsed_sections.remove(section) {
                 studio.collapsed_sections.insert(section);
-                if section == particles::SECTION
-                    && studio.periodic_picker_opener == Some(particles::TABLE_ID)
-                {
-                    studio.periodic_picker_opener = None;
-                }
             }
         }
         Action::ToggleShowCell => {

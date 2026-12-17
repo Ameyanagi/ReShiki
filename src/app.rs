@@ -1445,7 +1445,19 @@ impl App {
             .map(|stored| (stored.attachment, Arc::downgrade(&stored.result)));
         let menu = self.context_menu.is_some();
         let dock_result = self.xtb_dock_result();
+        let inspector_was_open = self.inspector_open;
         let mut task = self.handle(message);
+        if inspector_was_open && !self.inspector_open && self.dismiss_studio_inspector_pickers() {
+            // Compact resize bypasses the normal accessibility refresh.
+            task = Task::batch([
+                task,
+                iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                    "header-inspector",
+                ))
+                .discard(),
+                self.accessibility_refresh(),
+            ]);
+        }
         self.sync_profile_animation();
         self.sync_path_animation();
         self.xtb_irc_viewer_sync();

@@ -196,7 +196,8 @@ fn particle_table_all_elements_change_only_the_new_particle() {
     let mut count = 0;
     for el in reshiki::chemistry::ELEMENTS.iter().skip(1) {
         apply(&mut s, Action::SetPeriodicPicker(Some(TABLE_ID)));
-        apply(&mut s, Action::PickPeriodicElement(el.symbol.to_owned()));
+        let pick = Action::PickPeriodicElement(s.periodic_picker_visit, el.symbol.to_owned());
+        apply(&mut s, pick);
         assert!(s.periodic_picker_opener.is_none());
         assert_eq!(s.particle.symbol(), Some(el.symbol));
         let preview = s.particle.preview().unwrap();
@@ -220,8 +221,9 @@ fn particle_table_all_elements_change_only_the_new_particle() {
         Action::SelectPage(InspectorPage::Build),
     ] {
         apply(&mut s, Action::SetPeriodicPicker(Some(TABLE_ID)));
+        let pick = Action::PickPeriodicElement(s.periodic_picker_visit, "Br".to_owned());
         apply(&mut s, dismiss);
-        apply(&mut s, Action::PickPeriodicElement("Br".to_owned()));
+        apply(&mut s, pick);
         assert!(s.periodic_picker_opener.is_none());
         assert_eq!(s.particle.symbol(), Some("Og"));
         assert_eq!(s.active_element, active);

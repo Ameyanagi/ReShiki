@@ -79,7 +79,7 @@ struct Context {
     inline_session: Option<iced::widget::Id>,
     table_target: Option<(reshiki::graphics::table::CellRef, u64)>,
     tlc_target: Option<(u64, usize, Option<usize>)>,
-    studio_target: Option<(u64, Vec<usize>, super::studio3d::FragmentKind)>,
+    studio_target: Option<(u64, Vec<usize>, super::studio3d::FragmentKind, Option<u64>)>,
     surface: (
         super::InspectorTab,
         crate::canvas::Tool,

@@ -84,7 +84,7 @@ pub(super) fn view<'a>(
     let scope = studio.viewport_scope();
     let center = viewport_area(studio, preview, canvas_theme, color_theme).map(move |a| match a {
         // The picker floats over the viewport, outside its inspector's input guard.
-        Action::PickPeriodicElement(_) | Action::SetPeriodicPicker(None) => {
+        Action::PickPeriodicElement(..) | Action::SetPeriodicPicker(None) => {
             Action::CellInput(scope, Box::new(a))
         }
         _ => a,
@@ -1186,7 +1186,10 @@ fn periodic_table_popover(studio: &Studio, colors: ColorTheme) -> Element<'_, Ac
                 }
                 style
             })
-            .on_press(Action::PickPeriodicElement(symbol.to_owned()));
+            .on_press(Action::PickPeriodicElement(
+                studio.periodic_picker_visit,
+                symbol.to_owned(),
+            ));
             line = line.push(studio_hint(
                 tile,
                 format!("{name} · {number}"),
