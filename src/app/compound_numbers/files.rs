@@ -1,7 +1,7 @@
 //! A preview owns the exact changed copies. Only a confirmed plan may publish
 //! them. No file handles or borrowed model data cross the worker boundary.
 use reshiki::{
-    compound_numbers::{CompoundSeries, SeriesChanges, SeriesScope},
+    compound_numbers::{CompoundNumber, CompoundSeries, SeriesChanges, SeriesScope},
     document::{Document, View},
     typography::TextFormat,
 };
@@ -10,12 +10,14 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{Read, Write},
+    ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_FILE: usize = 64 << 20;
 const MAX_BATCH: usize = 256 << 20;
@@ -328,6 +330,61 @@ impl<'a> Contents<'a> {
     }
 }
 
+// Use the template's live field even when the same digits appear in the prose.
+fn number_span(link: &CompoundNumber) -> Option<Range<usize>> {
+    let reference = link.reference.as_ref()?;
+    let start = reference.before.len();
+    Some(start..start + reference.label.len())
+}
+
+fn excerpt(text: &str, focus: Option<&Range<usize>>) -> String {
+    const LIMIT: usize = 24;
+    let parts = text.grapheme_indices(true);
+    let count = parts.clone().count();
+    if count <= LIMIT {
+        return text.to_owned();
+    }
+    // Leave space for an ellipsis at either end. Legacy captions without
+    // a separate number keep their opening words.
+    let width = LIMIT - 2;
+    let middle = focus.map_or(0, |span| {
+        let index = |byte| parts.clone().take_while(|(i, _)| *i < byte).count();
+        (index(span.start) + index(span.end)) / 2
+    });
+    let start = middle.saturating_sub(width / 2).min(count - width);
+    let mut result = String::new();
+    if start > 0 {
+        result.push('…');
+    }
+    result.extend(parts.skip(start).take(width).map(|(_, part)| part));
+    if start + width < count {
+        result.push('…');
+    }
+    result
+}
+
+fn changed_caption(old: &str, span: Option<&Range<usize>>, link: &CompoundNumber) -> String {
+    let mut before = excerpt(old, span);
+    let mut after = excerpt(&link.text, number_span(link).as_ref());
+    if before == after {
+        // The note changed, or the label itself exceeds the preview width.
+        // Locate the first differing byte, but cut only on grapheme boundaries.
+        let at = old
+            .bytes()
+            .zip(link.text.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let focus = at..at;
+        before = excerpt(old, Some(&focus));
+        after = excerpt(&link.text, Some(&focus));
+    }
+    if before == after {
+        format!("caption changed ({after})")
+    } else {
+        format!("{before} → {after}")
+    }
+}
+
 fn prepare(
     paths: Vec<PathBuf>,
     mut series: CompoundSeries,
@@ -427,12 +484,7 @@ fn prepare(
             let previous: HashMap<_, _> = doc
                 .compound_numbers
                 .iter()
-                .map(|link| {
-                    (
-                        link.annotation,
-                        (link.text.clone(), link.reference.is_some()),
-                    )
-                })
+                .map(|link| (link.annotation, (link.text.clone(), number_span(link))))
                 .collect();
             let update = match series.apply(doc, scope, format.clone()) {
                 Ok(update) => update,
@@ -449,14 +501,14 @@ fn prepare(
                     break;
                 }
                 let text = link.text.as_str();
-                let short = |s: &str| s.chars().take(24).collect::<String>();
+                let current = || excerpt(text, number_span(link).as_ref());
                 match previous.get(&link.annotation) {
-                    None => examples.push(format!("+{}", short(text))),
-                    Some((old, _)) if old != text => {
-                        examples.push(format!("{} → {}", short(old), short(text)))
+                    None => examples.push(format!("+{}", current())),
+                    Some((old, span)) if old != text => {
+                        examples.push(changed_caption(old, span.as_ref(), link))
                     }
-                    Some((_, false)) if link.is_automatic() => {
-                        examples.push(format!("linked {}", short(text)))
+                    Some((_, None)) if link.is_automatic() => {
+                        examples.push(format!("linked {}", current()))
                     }
                     _ => (),
                 }
