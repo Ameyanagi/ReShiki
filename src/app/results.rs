@@ -634,6 +634,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::DetectBonds
                 | Action::CenterStructure
                 | Action::LoadPreset(..)
+                | Action::EditParticle(..)
+                | Action::CreateNanoparticle
                 | Action::ImportFile
                 | Action::SetPeriodic(..)
                 | Action::CellField(..)

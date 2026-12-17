@@ -8,6 +8,7 @@ mod hpc;
 pub(crate) mod icons;
 mod input;
 mod jobs;
+mod particles;
 mod persistence;
 mod polymer;
 mod structure;
@@ -155,7 +156,7 @@ pub enum Action {
     SetActiveElement(String),
     SetElementGeometry(ElementGeometry),
     SetPeriodicPicker(Option<&'static str>),
-    PickPeriodicElement(String),
+    PickPeriodicElement(u64, String),
     SetBuildPalette(BuildPalette),
     SelectFragmentCategory(FragmentCategory),
     SelectFragmentKind(FragmentKind),
@@ -242,6 +243,8 @@ pub enum Action {
     DetectBonds,
     CenterStructure,
     LoadPreset(Preset),
+    EditParticle(particles::Edit),
+    CreateNanoparticle,
     ImportFile,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedFile(TabId, Result<Option<persistence::StudioImport>, String>),
@@ -572,6 +575,7 @@ pub(super) struct Studio {
     fragment_category: FragmentCategory,
     build_palette: BuildPalette,
     periodic_picker_opener: Option<&'static str>,
+    periodic_picker_visit: u64,
     selection: Vec<usize>,
     hover: Option<usize>,
     bond_anchor: Option<usize>,
@@ -595,6 +599,7 @@ pub(super) struct Studio {
     placement_depth: std::cell::Cell<Option<(u64, f64)>>,
     repeat: [u8; 3],
     copy_opacity: f32,
+    particle: particles::Builder,
     cell_inputs: [String; 6],
     miller_inputs: [String; 3],
     show_miller_preview: bool,
@@ -867,6 +872,7 @@ impl Studio {
             fragment_category: FragmentCategory::Groups,
             build_palette: BuildPalette::Element,
             periodic_picker_opener: None,
+            periodic_picker_visit: 0,
             selection: Vec::new(),
             hover: None,
             bond_anchor: None,
@@ -901,7 +907,8 @@ impl Studio {
             adsorbate_tilt_input: "0".into(),
             show_adsorption_sites: false,
             view_cache: view::ViewCache::default(),
-            collapsed_sections: Default::default(),
+            particle: particles::Builder::default(),
+            collapsed_sections: [particles::SECTION].into(),
             surface_cache: surface::SurfaceCache::default(),
             interface_top_preset: Preset::TiO2Rutile,
             interface_gap_input: "2.6".into(),
@@ -983,6 +990,15 @@ impl Studio {
         }
     }
 
+    fn picker_symbol(&self) -> Option<&str> {
+        if self.periodic_picker_opener == Some(particles::TABLE_ID) {
+            self.particle.symbol()
+        } else {
+            let symbol = self.active_element.trim();
+            structure::lookup_atomic_number(symbol).map(|_| symbol)
+        }
+    }
+
     pub(super) fn viewport_scope(&self) -> (u64, u64) {
         (self.image_owner, self.viewport_visit)
     }
@@ -1015,11 +1031,28 @@ impl Studio {
         }
     }
 
-    pub(super) fn accessibility_context(&self) -> (u64, Vec<usize>, FragmentKind) {
+    fn picker_available(&self, id: &str) -> bool {
+        match id {
+            particles::TABLE_ID => {
+                self.page == InspectorPage::Cell
+                    && !self.collapsed_sections.contains(particles::SECTION)
+            }
+            "studio3d-build-table" => {
+                self.page == InspectorPage::Build
+                    && self.build_palette == BuildPalette::Element
+                    && !self.collapsed_sections.contains("Build Fragment")
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn accessibility_context(&self) -> (u64, Vec<usize>, FragmentKind, Option<u64>) {
         (
             self.geometry_state_id,
             self.selection.clone(),
             self.active_fragment,
+            self.periodic_picker_opener
+                .map(|_| self.periodic_picker_visit),
         )
     }
 
@@ -1392,6 +1425,24 @@ impl App {
             .is_some_and(|studio| studio.dragging_snapshot.is_some())
     }
 
+    pub(super) fn dismiss_studio_inspector_pickers(&mut self) -> bool {
+        // Panel visibility is shared by all tabs. The left rail stays present.
+        let active = self.tab.id;
+        let mut restore_focus = false;
+        for tab in std::iter::once(&mut self.tab).chain(&mut self.tabs.background) {
+            if let Some(studio) = &mut tab.studio3d
+                && matches!(
+                    studio.periodic_picker_opener,
+                    Some(particles::TABLE_ID | "studio3d-build-table")
+                )
+            {
+                studio.periodic_picker_opener = None;
+                restore_focus |= tab.id == active;
+            }
+        }
+        restore_focus
+    }
+
     pub(super) fn restore_studio_worker_focus(&self) -> Task<Message> {
         if self
             .tab
@@ -1615,6 +1666,14 @@ impl App {
             }
             action => action,
         };
+        if !self.inspector_open
+            && matches!(
+                action,
+                Action::SetPeriodicPicker(Some(particles::TABLE_ID | "studio3d-build-table"))
+            )
+        {
+            return Task::none();
+        }
         if matches!(
             action,
             Action::Undo
@@ -2092,6 +2151,30 @@ impl App {
                 }
                 Task::none()
             }
+            Action::CreateNanoparticle => {
+                let Some(studio) = &mut self.tab.studio3d else {
+                    return Task::none();
+                };
+                let structure = match studio.particle.preview() {
+                    Ok(particle) => particle.structure(),
+                    Err(reason) => {
+                        studio.status = reason.into();
+                        return Task::none();
+                    }
+                };
+                let mut fresh = Studio::new(None, structure, None, None, [1; 3]);
+                fresh.saved_state_id = 0;
+                fresh.particle = studio.particle.clone();
+                fresh.collapsed_sections.remove(particles::SECTION);
+                if fresh.structure.has_metals() {
+                    fresh.render_style = RenderStyle::SpaceFilling;
+                }
+                self.add_imported_studio(fresh);
+                iced::widget::operation::snap_to(
+                    INSPECTOR_SCROLL_ID,
+                    iced::widget::operation::RelativeOffset::START,
+                )
+            }
             Action::LoadPreset(preset) => {
                 let should_open_new_tab = self
                     .tab
@@ -2185,14 +2268,11 @@ impl App {
                 let opener = studio.periodic_picker_opener;
                 handle_studio_local_action(studio, other);
                 let focus = match (opener, studio.periodic_picker_opener) {
-                    (None, Some(_)) => {
-                        let symbol = studio.active_element.trim();
-                        let symbol = if structure::lookup_atomic_number(symbol).is_some() {
-                            symbol
-                        } else {
-                            "H"
-                        };
-                        Some(periodic_element_id(symbol))
+                    (previous, Some(id)) if previous != Some(id) => {
+                        Some(periodic_element_id(studio.picker_symbol().unwrap_or("H")))
+                    }
+                    (Some(id), None) if !studio.picker_available(id) => {
+                        Some(format!("studio3d-tab-{:?}", studio.page))
                     }
                     (Some(id), None) => Some(id.to_owned()),
                     _ => None,
@@ -2331,6 +2411,11 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             Action::Viewport(event)
         }
         Action::ViewportInput(..) => return,
+        Action::PickPeriodicElement(visit, _)
+            if visit != studio.periodic_picker_visit || studio.periodic_picker_opener.is_none() =>
+        {
+            return;
+        }
         action => action,
     };
     let previous_geometry = studio.geometry_state_id;
@@ -2348,6 +2433,12 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             | Action::BakeSupercell
     );
     apply_local_action(studio, action);
+    if studio
+        .periodic_picker_opener
+        .is_some_and(|id| !studio.picker_available(id))
+    {
+        studio.periodic_picker_opener = None;
+    }
     if studio.tool != Tool::Bond {
         studio.bond_anchor = None;
     }
@@ -2437,11 +2528,18 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.active_geometry = geom;
             studio.activate_palette(BuildPalette::Element);
         }
-        Action::SetPeriodicPicker(opener) => studio.periodic_picker_opener = opener,
-        Action::PickPeriodicElement(el) => {
-            studio.periodic_picker_opener = None;
-            studio.activate_element(el);
+        Action::SetPeriodicPicker(opener) => {
+            if opener.is_some() {
+                // A queued choice must not acquire a newly opened target.
+                studio.periodic_picker_visit = studio.periodic_picker_visit.wrapping_add(1);
+            }
+            studio.periodic_picker_opener = opener;
         }
+        Action::PickPeriodicElement(_, el) => match studio.periodic_picker_opener.take() {
+            Some(particles::TABLE_ID) => studio.particle.edit(particles::Edit::Element(el)),
+            Some(_) => studio.activate_element(el),
+            None => {}
+        },
         Action::SetBuildPalette(palette) => studio.activate_palette(palette),
         Action::SelectFragmentCategory(cat) => {
             studio.fragment_category = cat;
@@ -3149,6 +3247,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.compute.sync_for_structure(&studio.structure);
             studio.fit_camera();
         }
+        Action::EditParticle(edit) => studio.particle.edit(edit),
         Action::CellField(field, value) => {
             let idx = match field {
                 CellField::A => 0,
@@ -4353,6 +4452,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetHpcWalltime(wall) => studio.hpc.walltime = wall,
         Action::ToggleStudio
         | Action::OpenNewTab
+        | Action::CreateNanoparticle
         | Action::OpenLinkedFromSelection
         | Action::OpenLinkedModel(_)
         | Action::SendTo2d

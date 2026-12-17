@@ -6,6 +6,7 @@ mod fragments;
 mod geometry;
 mod images;
 mod materials;
+pub(super) mod nanoparticle;
 mod presets;
 mod selection;
 
