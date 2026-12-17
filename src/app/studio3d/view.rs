@@ -843,7 +843,7 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
 
     // Reserve the display controls' natural width first. Below that plus a
     // typical summary and tool selector, give each card a full line.
-    let top: Element<'_, Action> = if width < 760. {
+    let top: Element<'_, Action> = if width < super::viewport::STACK_HUD_BELOW {
         column![hud_left, container(hud_right).align_right(Length::Fill)]
             .spacing(6)
             .into()

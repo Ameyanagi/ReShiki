@@ -165,6 +165,24 @@ impl LabelMode {
     }
 }
 
+pub(super) const STACK_HUD_BELOW: f32 = 760.;
+
+/// Local canvas space clear of the display and camera controls. Reserve a
+/// second card on compact canvases and a wrapped row on narrow ones. Ease
+/// the insets out as the inspector shrinks. They never depend on the pose,
+/// selection or tool, so dragging and rotating cannot change the framing.
+pub(super) fn fit_area(size: Size) -> Rectangle {
+    let stacked = (STACK_HUD_BELOW + 40. - size.width).clamp(0., 40.);
+    let wrapped = (520. - size.width).clamp(0., 24.);
+    let top = 48. + stacked + wrapped;
+    Rectangle {
+        x: 36.,
+        y: top,
+        width: (size.width - 72.).max(1.),
+        height: (size.height - top - 48.).max(1.),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Camera3d {
     /// Unit quaternion `[w, x, y, z]`.
@@ -272,15 +290,16 @@ impl Camera3d {
                 occ_min_y = occ_min_y.min(r[1]);
                 occ_max_y = occ_max_y.max(r[1]);
             }
-            let vw = f64::from(viewport.width.max(480.0));
-            let vh = f64::from(viewport.height.max(360.0));
-            let avail = (vw - 72.0).min(vh - 96.0).max(160.0);
-            // Match `models3d` base fit scale (`0.44 * avail / reach` px per Å).
+            let area = fit_area(viewport);
+            let vw = f64::from(area.width);
+            let vh = f64::from(area.height);
+            let avail = vw.min(vh);
+            // Estimate `models3d` base fit scale (`0.44 * avail / reach` px per Å).
             let base_px_per_ang = (0.44 * avail / reach).max(1.0);
             let span_x = (max_x - min_x).max(1.0);
             let span_y = (max_y - min_y).max(1.0);
-            let zoom_w = (vw - 96.0) / (span_x * base_px_per_ang);
-            let zoom_h = (vh - 106.0) / (span_y * base_px_per_ang);
+            let zoom_w = (vw - 24.0) / (span_x * base_px_per_ang);
+            let zoom_h = (vh - 10.0) / (span_y * base_px_per_ang);
             let zoom = zoom_w.min(zoom_h).clamp(1.0, 1.52);
             let px_per_ang = base_px_per_ang * zoom;
             // Bias toward centering the occupied slab and adsorbate while keeping the top cell edge
@@ -291,8 +310,8 @@ impl Camera3d {
                 (min_y + max_y) * 0.5
             };
             let ideal_pan_y = desired_cy_ang * px_per_ang;
-            let min_pan_y = 62.0 - vh * 0.5 + max_y * px_per_ang;
-            let max_pan_y = (vh - 44.0) - vh * 0.5 + min_y * px_per_ang;
+            let min_pan_y = 5.0 - vh * 0.5 + max_y * px_per_ang;
+            let max_pan_y = vh * 0.5 - 5.0 + min_y * px_per_ang;
             let pan_y = if min_pan_y <= max_pan_y {
                 ideal_pan_y.clamp(min_pan_y, max_pan_y)
             } else {
@@ -480,9 +499,8 @@ impl Projection {
     fn new(scene: Arc<CachedNativeScene>, bounds: Rectangle, camera: Camera3d) -> Self {
         let span_x = (scene.hi.x - scene.lo.x).max(1.0);
         let span_y = (scene.hi.y - scene.lo.y).max(1.0);
-        let avail_w = (bounds.width - 72.0).max(80.0);
-        let avail_h = (bounds.height - 96.0).max(80.0);
-        let mut base_fit = (avail_w / span_x).min(avail_h / span_y);
+        let area = fit_area(bounds.size());
+        let mut base_fit = (area.width / span_x).min(area.height / span_y);
         let mut focus = Point::new(span_x * 0.5, span_y * 0.5);
         if scene.units_per_angstrom > 0.01 {
             // Leave space to build around small molecules.
@@ -491,7 +509,7 @@ impl Projection {
             // before the first redraw after a tab switch or window resize.
             if let Some(frame) = camera.preview_fit {
                 let w = (bounds.width - 40.).max(2.);
-                let h = (bounds.height - 128.).max(2.);
+                let h = (area.height - 32.).max(2.);
                 base_fit = base_fit.min(w / frame.width).min(h / frame.height);
                 // Pan only as far as needed. Crossing the fit threshold
                 // during a resize should not snap the model to a new center.
@@ -508,8 +526,8 @@ impl Projection {
         // tiles bound raster work independently of the projection.
         let px_per_unit = base_fit * camera.zoom;
         let origin = Point::new(
-            bounds.width * 0.5 + camera.pan[0] - focus.x * px_per_unit,
-            bounds.height * 0.5 + camera.pan[1] - focus.y * px_per_unit,
+            area.center_x() + camera.pan[0] - focus.x * px_per_unit,
+            area.center_y() + camera.pan[1] - focus.y * px_per_unit,
         );
         Self {
             scene,
@@ -881,7 +899,7 @@ impl Viewport<'_> {
         let Some(projection) = self.projection(&ViewportState::default(), bounds, false) else {
             return self.camera;
         };
-        let center = bounds.center();
+        let center = fit_area(size).center();
         let mut lo = center;
         let mut hi = center;
         let preview = positions
@@ -1272,7 +1290,8 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     return Some(CanvasAction::request_redraw().and_capture());
                 }
                 let factor = (1.0 + dy).clamp(0.75, 1.35);
-                let offset = [pos.x - bounds.width * 0.5, pos.y - bounds.height * 0.5];
+                let center = fit_area(bounds.size()).center();
+                let offset = [pos.x - center.x, pos.y - center.y];
                 Some(CanvasAction::publish(ViewportEvent::Zoom { factor, offset }).and_capture())
             }
             mouse::Event::ButtonPressed(

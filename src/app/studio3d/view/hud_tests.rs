@@ -264,6 +264,15 @@ async fn studio_hud_controls_fit_and_respond_after_resizing_the_inspector() {
             };
             let formula = bounds(&studio.analysis().formula);
             let style = bounds("Ball & stick");
+            if studio.structure.cell.is_none() {
+                // Include button and card padding around the measured text.
+                let area = super::super::viewport::fit_area(size);
+                assert!(
+                    style.y + style.height + 8. <= area.y,
+                    "{style:?} at {size:?}"
+                );
+                assert!(area.y + area.height <= bounds("Fit").y - 8.);
+            }
             if inspector == 0. {
                 assert!((style.center_y() - formula.center_y()).abs() < 12.);
             } else if window == 1024. {
