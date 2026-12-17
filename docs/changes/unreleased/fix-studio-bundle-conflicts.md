@@ -3,7 +3,7 @@ section: Fixes
 issues: []
 ---
 
-- **3D Studio → Input → Save bundle** checks for existing files before writing to the selected folder. If a name conflicts, Studio asks you to choose another folder. You can keep a [user-supplied POTCAR](images/studio-bundle-conflicts/reserved.png) in place.
+- **3D Studio → Input → Save bundle** checks for existing files before writing to the selected folder. If another export creates a file during the save, Studio preserves that file, stops and asks you to choose another folder. Files already saved remain in place. You can keep a [user-supplied POTCAR](images/studio-bundle-conflicts/reserved.png) in place.
 
   | Existing file         | Before                                                                         | After                                                                          |
   | --------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |

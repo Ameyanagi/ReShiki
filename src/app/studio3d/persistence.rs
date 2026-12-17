@@ -1189,12 +1189,16 @@ impl App {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn bundle_conflict(name: &str) -> String {
+    format!("{name} exists. Choose another folder.")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn write_input_bundle(folder: &Path, files: &[super::input::GeneratedFile]) -> Result<(), String> {
     // A folder picker never asks permission to replace individual files.
-    let conflict = |name: &str| format!("{name} exists. Choose another folder.");
     for file in files {
         match folder.join(&file.name).symlink_metadata() {
-            Ok(_) => return Err(conflict(&file.name)),
+            Ok(_) => return Err(bundle_conflict(&file.name)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("Could not check {}. {e}", file.name)),
         }
@@ -1212,12 +1216,36 @@ fn write_input_bundle(folder: &Path, files: &[super::input::GeneratedFile]) -> R
                         && file.eq_ignore_ascii_case("POSCAR")
                 })
             {
-                return Err(conflict(&name));
+                return Err(bundle_conflict(&name));
             }
         }
     }
-    for file in files {
-        reshiki::storage::write_saved(&folder.join(&file.name), file.text.as_bytes())?;
+    publish_input_files(folder, files)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_input_files(folder: &Path, files: &[super::input::GeneratedFile]) -> Result<(), String> {
+    use std::io::{ErrorKind, Write};
+
+    // Single-structure and NEB previews list different files first. Claim
+    // their shared INCAR first so only one VASP export can publish geometry.
+    let first = files.iter().filter(|file| file.name == "INCAR");
+    let rest = files.iter().filter(|file| file.name != "INCAR");
+    for file in first.chain(rest) {
+        let publish = || -> std::io::Result<()> {
+            let mut staged = reshiki::storage::temporary_in(folder, 0o666)?;
+            staged.write_all(file.text.as_bytes())?;
+            staged.as_file().sync_all()?;
+            // Another writer may have claimed this name since the folder check.
+            staged.persist_noclobber(folder.join(&file.name))?;
+            #[cfg(unix)]
+            std::fs::File::open(folder)?.sync_all()?;
+            Ok(())
+        };
+        publish().map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => bundle_conflict(&file.name),
+            _ => format!("Could not save {}. {e}", file.name),
+        })?;
     }
     Ok(())
 }
