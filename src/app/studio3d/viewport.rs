@@ -921,17 +921,26 @@ impl Viewport<'_> {
             self.structure.atoms.len()
         };
         for site in sites.iter().take(count) {
-            let xyz = add3(self.atom_xyz(site.source)?, site.offset.map(f64::from));
-            let (p, z) = projection.project_world(xyz);
-            let radius = if self.render_style == RenderStyle::Wireframe {
-                0.25
-            } else {
-                site.radius
-            };
-            let r = radius * projection.pixels_per_angstrom(f64::from(z)) as f32;
-            projection.sites.push((p, r.max(3.5), z));
+            let point = self.project_site(&projection, site)?;
+            projection.sites.push(point);
         }
         Some(projection)
+    }
+
+    fn project_site(
+        &self,
+        projection: &Projection,
+        site: &models3d::InteractionSite,
+    ) -> Option<(Point, f32, f32)> {
+        let xyz = add3(self.atom_xyz(site.source)?, site.offset.map(f64::from));
+        let (p, z) = projection.project_world(xyz);
+        let radius = if self.render_style == RenderStyle::Wireframe {
+            0.25
+        } else {
+            site.radius
+        };
+        let r = radius * projection.pixels_per_angstrom(f64::from(z)) as f32;
+        Some((p, r.max(3.5), z))
     }
 
     fn visible_atoms(&self, projection: &Projection) -> impl Iterator<Item = ProjectedAtom<'_>> {
@@ -1698,32 +1707,82 @@ mod tests {
             [2, 2, 1],
         );
         studio.page = InspectorPage::Cell;
-        for size in [Size::new(596., 510.), Size::new(848., 690.)] {
+        studio.copy_opacity = 0.14;
+        for size in [
+            Size::new(596., 510.),
+            Size::new(848., 690.),
+            Size::new(1012., 770.),
+        ] {
             studio.viewport_size = size;
             handle_studio_local_action(&mut studio, Action::LookAlong(ViewDirection::SlabSide));
             for position in [SlabPosition::Center, SlabPosition::Bottom] {
                 handle_studio_local_action(&mut studio, Action::PositionSlab(position));
+                let state = ViewportState::default();
+                let bounds = Rectangle::with_size(size);
                 let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
-                let projection = vp
-                    .projection(&ViewportState::default(), Rectangle::with_size(size), false)
-                    .unwrap();
+                let projection = vp.projection(&state, bounds, false).unwrap();
+                // With atom labels off, Select only needs the original atoms.
+                // Independently project all the displayed copies as a check.
+                assert_eq!(projection.sites.len(), studio.structure.atoms.len());
+                let mut labelled =
+                    view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+                labelled.label_mode = LabelMode::Elements;
+                let full = labelled.projection(&state, bounds, false).unwrap();
+                let shown: Vec<_> = labelled.visible_atoms(&full).collect();
+                assert!(
+                    shown
+                        .iter()
+                        .any(|a| a.index >= projection.sites.len() && a.atom.element == "O")
+                );
                 let (_, base, tag) = vp.adsorbate_preview.as_ref().unwrap();
                 let base = projection.project_world(*base).0;
                 let mut measurement = None;
                 for _ in 0..2 {
-                    let pos = draw::site_tag_position(base, tag, size, &projection, measurement);
+                    let pos =
+                        draw::site_tag_position(&vp, base, tag, size, &projection, measurement);
                     let area = draw::ghost_tag_bounds(pos, tag);
                     assert!(!measurement.is_some_and(|m| area.intersects(&m)));
                     assert!(
-                        projection
-                            .sites
-                            .iter()
-                            .all(|&(p, r, _)| !area.expand(r).contains(p)),
-                        "covered atom at {size:?} in {area:?}"
+                        area.x >= 0.
+                            && area.y >= 0.
+                            && area.x + area.width <= size.width
+                            && area.y + area.height <= size.height
                     );
+                    for atom in &shown {
+                        assert!(
+                            !area.expand(atom.radius).contains(atom.center),
+                            "covered {} site {} at {size:?} in {area:?}",
+                            atom.atom.element,
+                            atom.index
+                        );
+                    }
                     measurement = Some(area);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn site_tag_only_moves_for_drawn_periodic_images() {
+        let mut structure = Structure::empty();
+        structure.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+        structure.add_atom("O", [5.; 3], None);
+        let studio = Studio::new(None, structure, None, None, [2, 1, 1]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        vp.camera.rotation = [1., 0., 0., 0.];
+        let state = ViewportState::default();
+        let size = Size::new(800., 640.);
+        for (repeat, opacity, visible) in [(2, 0.14, true), (1, 0.14, false), (2, 0., false)] {
+            vp.repeat = [repeat, 1, 1];
+            vp.copy_opacity = opacity;
+            let projection = vp
+                .projection(&state, Rectangle::with_size(size), false)
+                .unwrap();
+            // Put the preferred tag rectangle over the +a oxygen position.
+            let copy = projection.project_world([15., 5., 5.]).0;
+            let base = Point::new(copy.x + 30., copy.y + 16.);
+            let pos = draw::site_tag_position(&vp, base, "Top", size, &projection, None);
+            assert_eq!(draw::ghost_tag_bounds(pos, "Top").contains(copy), !visible);
         }
     }
 
