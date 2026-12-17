@@ -476,8 +476,13 @@ stacking and layer selection use the same gap to find the exposed face.
 Layer selection includes all substrate species in the layer, so selecting
 a layer of NaCl from either Na or Cl includes both ions.
 
-Studio remembers which atoms you place with the adsorbate tool in
-`.rsk3d.json` files. Smart Select, Auto-bond, placement and site markers
+Save a Studio document to remember which atoms you placed with the
+adsorbate tool. Desktop **Save As** suggests a `.rsk3d` filename and
+keeps the counts in formulas such as `C6H18LuO3P`. Studio also opens and
+saves `.rsk3d.json`, the default for browser downloads. Both extensions
+use the same JSON format.
+
+Smart Select, Auto-bond, placement and site markers
 use this information even when one adsorbate has more atoms than the
 surface cell. On metallic slabs, Smart Select and placement also recognize
 exposed nonmetal groups such as adsorbed chlorine. A metal dopant or

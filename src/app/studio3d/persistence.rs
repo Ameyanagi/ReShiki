@@ -480,20 +480,22 @@ impl App {
         self.copy_studio3d_input()
     }
 
-    fn studio3d_default_filename(name: &str) -> String {
+    pub(super) fn studio3d_default_filename(name: &str) -> String {
         let stem: String = name
             .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_lowercase()
-                } else {
-                    '_'
-                }
+            .map(|c| match c {
+                '₀'..='₉' => char::from(b'0' + (c as u32 - '₀' as u32) as u8),
+                _ if c.is_ascii_alphanumeric() => c,
+                _ => '_',
             })
             .collect();
         let stem = stem.trim_matches('_');
         let stem = if stem.is_empty() { "structure" } else { stem };
-        format!("{stem}.rsk3d.json")
+        if cfg!(target_arch = "wasm32") {
+            format!("{stem}.rsk3d.json")
+        } else {
+            format!("{stem}.rsk3d")
+        }
     }
 
     fn prepare_studio3d_save(
@@ -556,16 +558,19 @@ impl App {
                 let path = if let Some(p) = existing_path {
                     p
                 } else {
-                    let handle = rfd::AsyncFileDialog::new()
-                        .set_title("Save 3D Studio Document")
-                        .set_file_name(&default_name)
-                        .add_filter("ReShiki 3D Studio", &["rsk3d.json", "rsk3d"])
-                        .save_file()
-                        .await;
-                    let Some(file) = handle else {
+                    let Some(path) = crate::app::files::save_path(
+                        "Save 3D Studio Document",
+                        &default_name,
+                        "rsk3d",
+                    )
+                    .await
+                    else {
                         return Ok(None);
                     };
-                    file.path().to_path_buf()
+                    if !is_studio3d_path(&path) {
+                        return Err("Use .rsk3d or .rsk3d.json for a 3D Studio document.".into());
+                    }
+                    path
                 };
                 if other_paths
                     .iter()
