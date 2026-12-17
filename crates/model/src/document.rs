@@ -259,9 +259,8 @@ impl Default for TextboxBackground {
     }
 }
 impl TextboxBackground {
-    /// A transparent box with plain effects and no line of its own paints
-    /// nothing: the scene draws nothing and the text panel stores it as
-    /// `None`. Padding alone never makes a box draw.
+    /// A transparent box with plain effects and no line paints nothing.
+    /// Non-default choices like padding are still stored for later use.
     pub fn is_plain(&self) -> bool {
         self.style.fill.is_none() && self.style.effects.is_plain() && self.style.width_pt == 0.
     }
@@ -303,6 +302,36 @@ impl Annotation {
         let layout = crate::typography::layout(&self.text, &self.format);
         (layout.width, layout.height)
     }
+
+    /// A style-only edit can change a linked caption's measured size.
+    /// Text replacement and explicit resizing position the box separately.
+    pub(crate) fn restyled_from(&self, old: &Self) -> bool {
+        (old.format.style != self.format.style || old.format.spans != self.format.spans)
+            && old.text == self.text
+            && old.format.width_pt == self.format.width_pt
+    }
+
+    /// Extra space on each side of the upright bounds of a linked caption.
+    /// Turning a square margin projects both of its axes onto each side.
+    pub(crate) fn caption_padding(&self) -> f32 {
+        let Some(background) = &self.background else {
+            return 0.;
+        };
+        let style = &background.style;
+        // An opacity preset alone has no fill or line to fade.
+        if background.padding_pt <= 0.
+            || (style.fill.is_none() && style.width_pt == 0. && style.effects.shadow_pt.is_none())
+        {
+            return 0.;
+        }
+        let pad = crate::style::DEFAULT.world(background.padding_pt);
+        if self.angle == 0. {
+            return pad;
+        }
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        pad * (sin.abs() + cos.abs())
+    }
+
     /// The box's centre, which it turns about.
     pub fn centre(&self) -> Point {
         let (w, h) = self.size();

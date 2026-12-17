@@ -165,6 +165,61 @@ fn act(app: &mut App, action: super::Action) {
 }
 
 #[test]
+fn font_size_keeps_compound_captions_anchored_in_a_mixed_selection() {
+    use super::dialog::Action as A;
+
+    let (mut app, carbon, oxygen) = app();
+    act(&mut app, A::Open(carbon.clone()));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Apply);
+    let _ = app.update(Message::NumberCompound(oxygen.clone()));
+    let number = compound_numbers::label(&app.tab.doc, &carbon)
+        .unwrap()
+        .annotation;
+    let moved = compound_numbers::label(&app.tab.doc, &oxygen)
+        .unwrap()
+        .annotation;
+    app.tab.doc.translate(&[moved], 32., 19.);
+    // An unlinked copy has identical alignment and text but a fixed insertion point.
+    let mut free = app
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|a| a.id == number)
+        .unwrap()
+        .clone();
+    free.id = app.tab.doc.next_id();
+    free.position = Point::new(450., 100.);
+    let plain = free.id;
+    app.tab.doc.annotations.push(free);
+    app.set_selection(vec![number, moved, plain]);
+
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::FontSize("24".into()));
+    let _ = app.update(Message::ApplyFontSize);
+    let after = app.tab.doc.clone();
+    assert_eq!(after.compound_numbers, before.compound_numbers);
+    for old in &before.annotations {
+        let new = after.annotations.iter().find(|a| a.id == old.id).unwrap();
+        assert_eq!(new.format.style.size_pt, 24.);
+        assert!(new.size().0 > old.size().0);
+        if old.id == number {
+            assert!((new.centre().x - old.centre().x).abs() < 0.001);
+            assert_eq!(new.position.y, old.position.y);
+        } else if old.id == moved {
+            assert!(new.centre().distance(old.centre()) < 0.001);
+        } else {
+            assert_eq!(new.position, old.position);
+        }
+    }
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, after);
+}
+
+#[test]
 fn selecting_a_compound_caption_keeps_the_keyboard_point_without_covering_the_text() {
     use super::dialog::Action as A;
     use crate::canvas::Edit as CanvasEdit;

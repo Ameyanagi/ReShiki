@@ -49,7 +49,9 @@ Right-click any shared caption, choose **Compound labels…**, and change the co
 
 To edit a linked caption, double-click it or select it and choose **Edit compound caption…** in **Properties**. The dialog shows the shared number separately from this caption’s wording. **Apply labels** commits both together. **Cancel** keeps the previous caption.
 
-A longer caption at the default position wraps below the molecule. To set its width, use **Wrap width** in **Properties**. Drag the caption to choose its own position.
+A label stays centered under its molecule when you change the font size. A fill or border leaves room for its padding below a name or formula. If the label would overlap a neighboring caption, ReShiki tries to wrap it at a space, keeping a parenthesized note together when it fits.
+
+Use **Wrap width** in **Properties** to set a specific width, or drag the caption to place it yourself. A manually positioned label keeps its center when you change the font size.
 
 ![The longer caption is still linked to 7b and Properties shows the updated text.](images/compound-labels/reopened-wide.png)
 

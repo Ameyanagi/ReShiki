@@ -75,8 +75,7 @@ fn background_control(control: Control) -> Message {
     Message::TextBackground(Action::from(control))
 }
 
-/// The background saves only while every choice is at its default: a plain,
-/// transparent, unpadded, default-styled box stores as no background at all.
+/// Only an entirely default box is omitted when saving.
 /// A non-default stroke, pattern, corner or effect survives ahead of a fill
 /// or width, so a border or corner picked before the box paints anything
 /// stays in the draft instead of being normalized away.
