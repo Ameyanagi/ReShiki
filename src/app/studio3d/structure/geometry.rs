@@ -4,6 +4,7 @@ use super::{
     rotate_around_axis, scale3, sub3,
 };
 
+type MatchedOp = (SymmetryOp, Vec<usize>);
 type SymmetrySite<'a> = ((&'a str, Option<u16>), [f64; 3]);
 
 #[derive(Clone, Copy)]
@@ -30,16 +31,55 @@ impl SymmetryOp {
             Self::Mirror(normal) => sub3(p, scale3(normal, 2. * dot3(normal, p))),
         }
     }
+}
 
-    fn permutation(self, sites: &[SymmetrySite<'_>], tol: f64) -> Option<Vec<usize>> {
+fn symmetry_projection(sites: &[SymmetrySite<'_>], ops: &[MatchedOp]) -> Vec<[f64; 3]> {
+    let mut coords: Vec<_> = sites.iter().map(|&(_, p)| p).collect();
+    for (op, next) in ops {
+        // Accumulate each transformed copy at its destination. Include
+        // all powers of the generator, even for sites on the axis.
+        let mut sums = vec![[0.; 3]; coords.len()];
+        for (mut i, mut p) in coords.iter().copied().enumerate() {
+            for _ in 0..op.order() {
+                let Some((sum, &j)) = sums.get_mut(i).zip(next.get(i)) else {
+                    break;
+                };
+                *sum = add3(*sum, p);
+                i = j;
+                p = op.apply(p);
+            }
+        }
+        for (p, sum) in coords.iter_mut().zip(sums) {
+            *p = scale3(sum, 1. / op.order() as f64);
+        }
+    }
+    coords
+}
+
+struct SymmetrySearch<'a> {
+    sites: &'a [SymmetrySite<'a>],
+    by_x: &'a [(usize, SymmetrySite<'a>)],
+    tol: f64,
+}
+
+impl<'a> SymmetrySearch<'a> {
+    fn matched(&self, op: SymmetryOp) -> Option<MatchedOp> {
+        let sites = self.sites;
+        let tol = self.tol;
         let mut next = Vec::with_capacity(sites.len());
         for &(nucleus, p) in sites {
-            let q = self.apply(p);
-            let (j, _) = sites
+            let q = op.apply(p);
+            // Restrict nearest-site searches to a slab through the image.
+            let start = self
+                .by_x
+                .partition_point(|(_, (_, [x, ..]))| *x < q[0] - tol);
+            let (j, _) = self
+                .by_x
+                .get(start..)?
                 .iter()
-                .enumerate()
-                .filter(|(_, (other, _))| *other == nucleus)
-                .map(|(j, (_, p))| (j, len3(sub3(*p, q))))
+                .take_while(|(_, (_, [x, ..]))| *x <= q[0] + tol)
+                .filter(|(_, (other, [_, y, _]))| (*y - q[1]).abs() <= tol && *other == nucleus)
+                .map(|&(j, (_, p))| (j, len3(sub3(p, q))))
                 .filter(|&(_, d)| d <= tol)
                 .min_by(|a, b| a.1.total_cmp(&b.1))?;
             next.push(j);
@@ -47,8 +87,203 @@ impl SymmetryOp {
         // A full cycle must return every atom to itself. This also rules
         // out two sites mapping to the same nearest neighbour.
         (0..sites.len())
-            .all(|i| (0..self.order()).try_fold(i, |j, _| next.get(j).copied()) == Some(i))
-            .then_some(next)
+            .all(|i| (0..op.order()).try_fold(i, |j, _| next.get(j).copied()) == Some(i))
+            .then_some((op, next))
+    }
+
+    fn spherical_top(&self) -> Option<(&'static str, Vec<MatchedOp>)> {
+        // Polyhedral groups have equal mean square extent along all axes.
+        let mut extent = [0.; 3];
+        for &(_, [x, y, z]) in self.sites {
+            extent = add3(extent, [x * x, y * y, z * z]);
+        }
+        let mut rms = extent.map(|s| (s / self.sites.len() as f64).sqrt());
+        rms.sort_by(f64::total_cmp);
+        let spread = rms[2] - rms[0];
+        if self.sites.len() < 4 || rms[0] <= self.tol / 2. || spread > self.tol {
+            return None;
+        }
+        let fit = |tol: f64, target: f64| {
+            let search = Self { tol, ..*self };
+            let inversion = Self {
+                tol: tol.min(target),
+                ..*self
+            }
+            .matched(SymmetryOp::Signs([-1.; 3]));
+            search.spherical_axes(inversion, target)
+        };
+        // Reserve the fast path for the precision at which Symmetrize
+        // leaves coordinates untouched. Then allow for two XYZ sites
+        // rounded to 0.001 Å, which can disagree by sqrt(3) * 0.001 Å.
+        let tight = (self.tol / 10.).min(1e-10);
+        let close = 0.002;
+        if spread <= tight
+            && let Some(top) = fit(tight, self.tol)
+        {
+            return Some(top);
+        }
+        if self.tol > close
+            && spread <= close
+            && let Some(top) = fit(2. * close, close)
+        {
+            return Some(top);
+        }
+
+        // A loose fit can promote an already symmetric structure on a
+        // second click. Keep an exact centrosymmetric axial group when
+        // only the editing tolerance admits the larger group.
+        let top = fit(2. * self.tol, self.tol)?;
+        if self.tol > close && matches!(top.0, "Oh" | "Ih") {
+            let exact = Self { tol: 1e-8, ..*self };
+            if exact.matched(SymmetryOp::Signs([-1.; 3])).is_some() {
+                let axial = Structure::axial_symmetry(exact);
+                if axial.0 != "Ci" {
+                    return Some(axial);
+                }
+            }
+        }
+        Some(top)
+    }
+
+    fn fits_images(&self, mut i: usize, mut p: [f64; 3], ops: &[MatchedOp], tol: f64) -> bool {
+        let Some(((op, next), rest)) = ops.split_first() else {
+            return self
+                .sites
+                .get(i)
+                .is_some_and(|&(_, site)| len3(sub3(p, site)) <= tol);
+        };
+        for power in 0..op.order() {
+            if power > 0 {
+                p = op.apply(p);
+                let Some(&image) = next.get(i) else {
+                    return false;
+                };
+                i = image;
+            }
+            if !self.fits_images(i, p, rest, tol) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn spherical_axes(
+        &self,
+        inversion: Option<MatchedOp>,
+        target: f64,
+    ) -> Option<(&'static str, Vec<MatchedOp>)> {
+        let has_inv = inversion.is_some();
+        let finish = |group, mut ops: Vec<MatchedOp>| {
+            ops.extend(inversion.clone());
+            // A product takes at most 1 + 1 + 2 + 4 + 1 generator steps.
+            // Rigid transformations preserve the error bound at each step.
+            if self.tol <= target / 10. {
+                return Some((group, ops));
+            }
+            // Fit the frame to the entire shell instead of privileging the
+            // first pair of sites that happened to define the axes.
+            let original: Vec<_> = self.sites.iter().map(|&(_, p)| p).collect();
+            for _ in 0..2 {
+                let projected = symmetry_projection(self.sites, &ops);
+                let fit = reshiki::materials3d::kabsch_align(&projected, &original)?;
+                for (op, _) in &mut ops {
+                    if let SymmetryOp::Mirror(axis) | SymmetryOp::Rotation(axis, _) = op {
+                        *axis = fit.rotation.map(|row| dot3(row, *axis));
+                    }
+                }
+            }
+            original
+                .into_iter()
+                .enumerate()
+                .all(|(i, p)| self.fits_images(i, p, &ops, target))
+                .then_some((group, ops))
+        };
+        let sites = self.sites;
+        let tol = self.tol;
+        // The principal axes of a spherical top are arbitrary. A half-turn
+        // taking p to q has its axis along p + q. Of three perpendicular
+        // axes, at least one has |p + q| >= 2 |p| / sqrt(3). Use long sums
+        // for accuracy, then repeat with a site far from the first axis.
+        let axes = |(nucleus, p): SymmetrySite<'a>| {
+            let radius = len3(p);
+            sites.iter().filter_map(move |&(other, q)| {
+                if other != nucleus || (len3(q) - radius).abs() > tol {
+                    return None;
+                }
+                let sum = add3(p, q);
+                let length = len3(sum);
+                (length >= radius && length > tol).then(|| scale3(sum, 1. / length))
+            })
+        };
+        let outer = *sites
+            .iter()
+            .max_by(|a, b| len3(a.1).total_cmp(&len3(b.1)))?;
+        for x in axes(outer) {
+            let Some(first) = self.matched(SymmetryOp::Rotation(x, 2)) else {
+                continue;
+            };
+            let radial = |p| len3(cross3(x, p));
+            let side = *sites
+                .iter()
+                .max_by(|a, b| radial(a.1).total_cmp(&radial(b.1)))?;
+            let angle_tol = (2. * tol / len3(side.1)).min(0.25);
+            for candidate in axes(side) {
+                let cosine = dot3(x, candidate).abs();
+                if cosine > angle_tol && (has_inv || (cosine - 0.5).abs() > angle_tol) {
+                    continue;
+                }
+                let normal = cross3(x, candidate);
+                let z = scale3(normal, 1. / len3(normal));
+                // Small HCP clusters can also have three equal moments.
+                // Their basal twofold axes meet at 60 degrees.
+                if cosine > angle_tol {
+                    if let Some(rotation) = self.matched(SymmetryOp::Rotation(z, 3))
+                        && let Some(mirror) = self.matched(SymmetryOp::Mirror(z))
+                        && let Some(top) = finish("D3h", vec![first.clone(), rotation, mirror])
+                    {
+                        return Some(top);
+                    }
+                    continue;
+                }
+                let y = cross3(z, x);
+                let Some(second) = self.matched(SymmetryOp::Rotation(y, 2)) else {
+                    continue;
+                };
+                let diagonal = scale3(add3(add3(x, y), z), 1. / 3_f64.sqrt());
+                let Some(third) = self.matched(SymmetryOp::Rotation(diagonal, 3)) else {
+                    continue;
+                };
+
+                // C2 x C2 gives the four diagonal sign rotations. C3 then
+                // covers the 12 tetrahedral rotations. One additional cyclic
+                // factor covers the remaining cosets, so successive averaging
+                // in symmetrize visits each group element exactly once.
+                if has_inv {
+                    let phi = (1. + 5_f64.sqrt()) / 2.;
+                    for v in [add3(y, scale3(z, phi)), add3(z, scale3(y, phi))] {
+                        let axis = scale3(v, 1. / len3(v));
+                        if let Some(fifth) = self.matched(SymmetryOp::Rotation(axis, 5))
+                            && let Some(top) = finish(
+                                "Ih",
+                                vec![first.clone(), second.clone(), third.clone(), fifth],
+                            )
+                        {
+                            return Some(top);
+                        }
+                    }
+                }
+                let mirror = scale3(sub3(x, y), std::f64::consts::FRAC_1_SQRT_2);
+                if let Some(fourth) = self.matched(SymmetryOp::Mirror(mirror))
+                    && let Some(top) = finish(
+                        if has_inv { "Oh" } else { "Td" },
+                        vec![first.clone(), second, third, fourth],
+                    )
+                {
+                    return Some(top);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -705,10 +940,23 @@ impl Structure {
             .into()
     }
 
-    fn molecular_symmetry(
-        rel: &[SymmetrySite<'_>],
-        tol: f64,
-    ) -> (&'static str, Vec<(SymmetryOp, Vec<usize>)>) {
+    fn molecular_symmetry(rel: &[SymmetrySite<'_>], tol: f64) -> (&'static str, Vec<MatchedOp>) {
+        let mut by_x: Vec<_> = rel.iter().copied().enumerate().collect();
+        by_x.sort_by(|(_, (_, [a, ..])), (_, (_, [b, ..]))| a.total_cmp(b));
+        let search = SymmetrySearch {
+            sites: rel,
+            by_x: &by_x,
+            tol,
+        };
+        if let Some(top) = search.spherical_top() {
+            return top;
+        }
+        Self::axial_symmetry(search)
+    }
+
+    fn axial_symmetry(search: SymmetrySearch<'_>) -> (&'static str, Vec<MatchedOp>) {
+        let rel = search.sites;
+        let tol = search.tol;
         let mut ops = Vec::new();
         let [has_inv, mirror_x, mirror_y, mirror_z, c2_x, c2_y, c2_z] = [
             [-1., -1., -1.],
@@ -720,9 +968,8 @@ impl Structure {
             [-1., -1., 1.],
         ]
         .map(|signs| {
-            let op = SymmetryOp::Signs(signs);
-            if let Some(next) = op.permutation(rel, tol) {
-                ops.push((op, next));
+            if let Some(op) = search.matched(SymmetryOp::Signs(signs)) {
+                ops.push(op);
                 true
             } else {
                 false
@@ -736,19 +983,8 @@ impl Structure {
         let c2_count = usize::from(c2_x) + usize::from(c2_y) + usize::from(c2_z);
         let mirror_count = usize::from(mirror_x) + usize::from(mirror_y) + usize::from(mirror_z);
         let rotation_z = |n| SymmetryOp::Rotation([0., 0., 1.], n);
-        let diag = SymmetryOp::Rotation([1.0 / 3.0_f64.sqrt(); 3], 3);
-        if diag.permutation(rel, tol).is_some() {
-            if has_inv && rotation_z(4).permutation(rel, tol).is_some() {
-                return ("Oh", ops);
-            }
-            if c2_count == 3 {
-                return ("Td", ops);
-            }
-        }
-
         for n in [6, 5, 4, 3] {
-            let rotation = rotation_z(n);
-            let Some(next) = rotation.permutation(rel, tol) else {
+            let Some(rotation) = search.matched(rotation_z(n)) else {
                 continue;
             };
             // A vertical mirror either fixes the outermost site or swaps
@@ -769,7 +1005,7 @@ impl Structure {
                             }
                             let theta = 0.5 * (phi + b.atan2(a));
                             let mirror = SymmetryOp::Mirror([-theta.sin(), theta.cos(), 0.]);
-                            mirror.permutation(rel, tol).map(|next| (mirror, next))
+                            search.matched(mirror)
                         })
                 });
             let vertical_mirror = mirror_x || mirror_y || vertical.is_some();
@@ -792,7 +1028,7 @@ impl Structure {
                 // planes. Using both would tilt even a perfectly regular ring.
                 ops.retain(|(op, _)| matches!(op, SymmetryOp::Signs([x, y, _]) if x == y));
             }
-            ops.push((rotation, next));
+            ops.push(rotation);
             ops.extend(vertical);
             return (group, ops);
         }
@@ -829,25 +1065,7 @@ impl Structure {
         let (_, ops) = Self::molecular_symmetry(&rel, tol);
         let mut changed = false;
         if !ops.is_empty() {
-            let mut coords: Vec<_> = rel.iter().map(|&(_, p)| p).collect();
-            for (op, next) in ops {
-                // Accumulate each transformed copy at its destination. Include
-                // all powers of the generator, even for sites on the axis.
-                let mut sums = vec![[0.; 3]; coords.len()];
-                for (mut i, mut p) in coords.iter().copied().enumerate() {
-                    for _ in 0..op.order() {
-                        let Some((sum, &j)) = sums.get_mut(i).zip(next.get(i)) else {
-                            break;
-                        };
-                        *sum = add3(*sum, p);
-                        i = j;
-                        p = op.apply(p);
-                    }
-                }
-                for (p, sum) in coords.iter_mut().zip(sums) {
-                    *p = scale3(sum, 1. / op.order() as f64);
-                }
-            }
+            let coords = symmetry_projection(&rel, &ops);
             for (atom, q) in self.atoms.iter_mut().zip(coords) {
                 if !atom.frozen {
                     let xyz = add3(
