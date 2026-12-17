@@ -164,6 +164,64 @@ impl Operation for HudText {
 }
 
 #[tokio::test]
+async fn studio_gxtb_picker_handles_odd_electrons_and_unsupported_elements() {
+    use crate::app::studio3d::compute::{BackendFamily, ComputeTask, MlipModel, XtbMethod};
+    let mut renderer = <iced::Renderer as Headless>::new(
+        Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("software renderer");
+    let mlip = MlipState::default();
+    let size = Size::new(306., 880.);
+    for (metal, supported) in [("Au", true), ("Lr", true), ("Rf", false)] {
+        let mut structure = Structure::empty();
+        structure.add_atom(metal, [0.; 3], None);
+        let mut studio = Studio::new(None, structure, None, None, [1; 3]);
+        studio.compute.family = BackendFamily::Xtb;
+        studio.compute.mlip_model = MlipModel::OrbV3Omat;
+        studio.compute.task = ComputeTask::SinglePoint;
+        assert_eq!(studio.compute.xtb_method, XtbMethod::Gfn2Xtb);
+        let mut ui = UserInterface::build(
+            compute_page(&studio, &mlip),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut labels = HudText::default();
+        ui.operate(&renderer, &mut labels);
+        if metal == "Au" {
+            assert!(
+                labels
+                    .0
+                    .iter()
+                    .any(|(s, _)| s.contains("79 e⁻ · Doublet (2)"))
+            );
+        }
+        assert!(!labels.0.iter().any(|(s, _)| s.contains("spin-independent")));
+        let bounds = labels.0.iter().find(|(s, _)| s == "g-xTB").unwrap().1;
+        assert!(bounds.width > 0. && bounds.is_within(&Rectangle::with_size(size)));
+        let mut actions = Vec::new();
+        let _ = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(bounds.center()),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut actions,
+        );
+        if supported && reshiki_xtb_worker::INCLUDED {
+            assert!(matches!(&*actions, [Action::SetXtbMethod(XtbMethod::GXtb)]));
+        } else {
+            assert!(actions.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn omat_shows_the_actual_electron_count_and_tells_doublets_apart_from_ions() {
     use crate::app::studio3d::compute::{BackendFamily, ComputeTask, MlipModel};
 

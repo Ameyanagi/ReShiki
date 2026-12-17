@@ -12,7 +12,7 @@ use super::super::{Action, Studio};
 use super::run_scan_button;
 use super::{
     amber_notice_surface, code_surface, destructive_button, full_button, labeled_input,
-    notice_surface, section_card, segmented_pair_fill, segmented_pair_with_reasons, semibold,
+    notice_surface, section_card, segmented_pair_fill, segmented_with_reasons, semibold,
     slim_scrollbar, studio_hint, toggle_button,
 };
 use crate::app::mlip::State as MlipState;
@@ -388,13 +388,15 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 Action::SetForceField(ForceFieldKind::Uff),
             ),
         ),
-        BackendFamily::Xtb => segmented_pair_with_reasons(
+        BackendFamily::Xtb => segmented_with_reasons(
             XtbMethod::ALL.map(|method| {
                 (
                     method.label(),
                     cfg.xtb_method == method,
                     Action::SetXtbMethod(method),
-                    method.input_unavailability(input),
+                    method
+                        .input_unavailability(input)
+                        .or_else(|| BackendFamily::Xtb.unavailability(is_periodic)),
                 )
             }),
             Length::Fill,
@@ -455,8 +457,8 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             || (native_ready && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb)));
 
     let mut engine_card = column![family_track, engine_picker].spacing(7);
-    if cfg.family == BackendFamily::Mlip
-        && cfg.mlip_model.is_native_mlip()
+    if (cfg.family == BackendFamily::Xtb
+        || cfg.family == BackendFamily::Mlip && cfg.mlip_model.is_native_mlip())
         && !studio.structure.atoms.is_empty()
     {
         let charge = input.charge;
@@ -472,7 +474,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 .style(muted_text),
             );
         }
-        if cfg.mlip_model == MlipModel::OrbV3Omat {
+        if cfg.family == BackendFamily::Mlip && cfg.mlip_model == MlipModel::OrbV3Omat {
             if charge == 0 {
                 engine_card = engine_card.push(
                     text("OMat energy and forces are spin-independent.")

@@ -725,8 +725,11 @@ separate choices for molecules and periodic cells in each tab.
   accept atomic numbers through 117. Element coverage alone does not
   establish accuracy for a particular material.
 - **GFN2-xTB** accepts elements through Rn (86). **GFN-FF** accepts
-  elements through Lr (103) and requires a singlet. Studio uses the
-  electron count of the current structure to check this requirement.
+  elements through Lr (103) and requires a singlet. **g-xTB** accepts
+  elements through Lr (103), including open-shell doublets and charged
+  molecules, and is opt-in under **Compute → xTB** (GFN2-xTB remains the
+  default). Studio uses the electron count of the current structure to check
+  multiplicity requirements.
 - **UMA-S-1p1**, **MACE-MP-0b3** and **SevenNet-MF** need a separate
   worker that supports the `reshiki.mlip.v1` protocol and the selected
   model. If the worker is missing, choose **Set up**. This puts the

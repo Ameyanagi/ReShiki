@@ -352,14 +352,17 @@ fn xtb_methods_respect_element_limits_for_run_scan_and_cleanup() {
         ..ComputeConfig::default()
     };
     for (symbol, allowed) in [
-        ("Rn", [true, false]),
-        ("Fr", [false, true]),
-        ("Lr", [false, true]),
-        ("Rf", [false, false]),
-        ("Og", [false, false]),
+        // GFN2-xTB, GFN-FF, g-xTB. Adding H makes Rn and Ra doublets.
+        ("Rn", [true, false, true]),
+        ("Fr", [false, true, true]),
+        ("Ra", [false, false, true]),
+        ("Lr", [false, true, true]),
+        ("Rf", [false, false, false]),
+        ("Og", [false, false, false]),
     ] {
         s.atoms[1].element = symbol.into();
         let engines = cfg.native_clean_engines(&s);
+        assert_eq!(allowed.len(), XtbMethod::ALL.len());
         for (method, supported) in XtbMethod::ALL.into_iter().zip(allowed) {
             cfg.xtb_method = method;
             let reason = method.input_unavailability(s.engine_input());
@@ -372,10 +375,41 @@ fn xtb_methods_respect_element_limits_for_run_scan_and_cleanup() {
                 engines
                     .iter()
                     .any(|e| e.family == BackendFamily::Xtb && e.xtb_method == method),
-                supported && reshiki_xtb_worker::INCLUDED
+                supported && reshiki_xtb_worker::INCLUDED && method != XtbMethod::GXtb
             );
         }
     }
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn gxtb_requests_the_native_method_with_the_structure_charge_and_spin() {
+    use super::super::{BackendFamily, XtbMethod, native_job};
+    use reshiki_xtb_worker::protocol::Method;
+
+    let cfg = ComputeConfig {
+        family: BackendFamily::Xtb,
+        xtb_method: XtbMethod::GXtb,
+        task: ComputeTask::SinglePoint,
+        ..Default::default()
+    };
+    let mut molecule = Structure::empty();
+    molecule.add_atom("N", [0.; 3], None);
+    molecule.add_atom("O", [1.15, 0., 0.], Some(0));
+    for (charge, uhf) in [(0, 1), (1, 0)] {
+        molecule.atoms[0].charge = charge;
+        let (job, backend, label) = native_job(&molecule, &cfg).unwrap();
+        assert_eq!(job.method, Method::Gxtb);
+        assert_eq!((job.charge, job.uhf), (i32::from(charge), uhf));
+        assert!(job.properties.unwrap().gradient);
+        assert!(!job.optimize && job.solvent.is_none() && job.mlip.is_none());
+        assert!(backend.contains("g-xTB"));
+        assert_eq!(label, "g-xTB");
+    }
+    let slab = Structure::preset(Preset::Pt111Slab);
+    assert!(cfg.unavailability_for_structure(&slab, false).is_some());
+    assert!(cfg.scan_unavailability(slab.engine_input()).is_some());
+    assert!(native_job(&slab, &cfg).is_err());
 }
 
 #[test]
