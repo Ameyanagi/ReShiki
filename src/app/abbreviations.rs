@@ -47,27 +47,6 @@ impl State {
         self.label.clear();
         self.reverse_label.clear();
     }
-
-    fn synchronize(&mut self, tab: TabId, epoch: u64, selection: &[u64]) -> bool {
-        let mut selection = selection.to_vec();
-        selection.sort_unstable();
-        selection.dedup();
-        let context = Context {
-            tab,
-            epoch,
-            selection,
-        };
-        if self.context.as_ref() == Some(&context) {
-            return false;
-        }
-        let drawing_changed = self
-            .context
-            .as_ref()
-            .is_some_and(|old| old.tab != tab || old.epoch != epoch);
-        self.clear_draft();
-        self.context = Some(context);
-        drawing_changed
-    }
 }
 impl App {
     /// Only the visible drawing owns these drafts and drawing-specific pages.
@@ -76,9 +55,25 @@ impl App {
         if self.tabs.temporary_depth != 0 {
             return;
         }
-        if self
-            .abbreviations
-            .synchronize(self.tab.id, self.tab.file_epoch, &self.tab.selected)
+        let mut selection = self.tab.selected.clone();
+        selection.sort_unstable();
+        selection.dedup();
+        let context = Context {
+            tab: self.tab.id,
+            epoch: self.tab.file_epoch,
+            selection,
+        };
+        let previous = self.abbreviations.context.as_ref();
+        if previous == Some(&context) {
+            return;
+        }
+        let drawing_changed =
+            previous.is_some_and(|old| old.tab != context.tab || old.epoch != context.epoch);
+        self.abbreviations.context = Some(context);
+        self.abbreviations.clear_draft();
+        // Never retarget a pending canvas sample to another selection.
+        self.cancel_color_pick();
+        if drawing_changed
             && matches!(
                 self.inspector_tab,
                 InspectorTab::Reactions | InspectorTab::Labels | InspectorTab::Abbreviations

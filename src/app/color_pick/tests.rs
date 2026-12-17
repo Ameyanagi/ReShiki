@@ -317,6 +317,52 @@ fn explicit_tool_choices_disarm_the_picker_before_the_next_sample() {
 }
 
 #[test]
+fn changing_the_selection_retires_the_pick_but_reordering_and_styling_it_do_not() {
+    let mut app = shapes_app(Paint::Ink, None);
+    let before = app.tab.doc.clone();
+    app.arm_color_pick(Pane::Graphic, Field::Fill);
+    let _ = app.update(Message::Canvas(Edit::Select(vec![2])));
+    assert_eq!(app.tab.selected, [2]);
+    assert!(app.tab.color_pick.is_none());
+    sample(&mut app, blank());
+    assert_eq!(app.tab.doc, before);
+
+    let _ = app.update(Message::Canvas(Edit::Select(vec![1, 2])));
+    app.arm_color_pick(Pane::Graphic, Field::Fill);
+    let _ = app.update(Message::Canvas(Edit::Select(vec![2, 1])));
+    let _ = app.update(Message::Graphics(Action::Style(GraphicChange::Width(2.))));
+    assert!(app.tab.color_pick.is_some());
+    sample(&mut app, blank());
+    assert!(
+        app.tab
+            .doc
+            .graphics
+            .iter()
+            .all(|g| g.style.width_pt == 2. && g.style.fill == Some(Paint::Paper))
+    );
+    assert_eq!(app.tab.selected, [2, 1]);
+}
+
+#[test]
+fn undo_and_redo_retire_queued_samples_even_with_the_same_target() {
+    let mut app = shapes_app(Paint::Custom([17, 126, 108]), Some(Paint::Paper));
+    let original = app.tab.doc.clone();
+    let _ = app.update(Message::Graphics(Action::Style(GraphicChange::Width(2.))));
+    let edited = app.tab.doc.clone();
+    assert_ne!(edited, original);
+    for (action, expected) in [(Message::Undo, original), (Message::Redo, edited)] {
+        app.arm_color_pick(Pane::Graphic, Field::Stroke);
+        let _ = app.update(action);
+        assert_eq!(app.tab.selected, [1]);
+        assert!(app.tab.color_pick.is_none());
+        let status = app.status.clone();
+        sample(&mut app, sampler());
+        assert_eq!(app.tab.doc, expected);
+        assert_eq!(app.status, status);
+    }
+}
+
+#[test]
 fn escape_and_right_click_cancel_the_pick_without_touching_the_drawing() {
     for cancel in [Message::Escape, Message::Canvas(Edit::StopColorPick)] {
         let mut app = shapes_app(Paint::Ink, None);

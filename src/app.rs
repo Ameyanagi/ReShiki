@@ -1344,6 +1344,8 @@ impl App {
     // A batch can still contain a release for the drawing we just left
     // or undid. A background file load never owns the visible pointer.
     fn cancel_canvas_gesture(&mut self) {
+        // A different drawing or history state can reuse the same object IDs.
+        self.cancel_color_pick();
         self.tab.erase_stroke = false;
         if self.tabs.temporary_depth == 0 {
             self.tabs.canvas_generation = self.tabs.canvas_generation.wrapping_add(1);

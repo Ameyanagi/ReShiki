@@ -156,6 +156,7 @@ impl App {
     /// control; pressing the armed control again disarms it. The status bar
     /// carries the hint until the sample lands or the pick is canceled.
     pub(super) fn arm_color_pick(&mut self, pane: Pane, field: Field) {
+        self.sync_drawing_panel_context();
         if self.tab.color_pick == Some(Pick { pane, field }) {
             self.cancel_color_pick();
             return;
@@ -165,9 +166,11 @@ impl App {
         self.status = format!("{} · Esc or right-click cancels", field.hint());
     }
 
-    /// End picking without changing anything: Escape or a right-click.
+    /// Clear the hint without overwriting feedback from the action that ended the pick.
     pub(super) fn cancel_color_pick(&mut self) {
-        if self.tab.color_pick.take().is_some() {
+        if let Some(pick) = self.tab.color_pick.take()
+            && self.status.starts_with(pick.field.hint())
+        {
             self.status = "Color picking canceled".into();
         }
     }
