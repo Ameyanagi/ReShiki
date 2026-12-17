@@ -199,6 +199,8 @@ impl App {
             Message::ShowMasses(atoms) => self.show_masses(&atoms),
             Message::NumberCompound(atoms) => self.number_compound(&atoms),
             Message::CompoundLabels(action) => return Some(self.compound_labels_action(action)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::CompoundBatch(action) => return Some(self.compound_batch_action(action)),
             Message::RenumberCompounds => self.renumber_compounds(),
             Message::PropertyPlaces(atoms, property, places) => {
                 self.set_property_places(&atoms, property, places)

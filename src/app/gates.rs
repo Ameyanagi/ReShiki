@@ -54,6 +54,21 @@ impl App {
         if let Some(task) = self.tube_bend_gate(&message) {
             return Break(task);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.compound_batch.open() {
+            use super::compound_numbers::batch::Action;
+            match message {
+                Message::CompoundBatch(action) => return Break(self.compound_batch_action(action)),
+                Message::Escape => return Break(self.compound_batch_action(Action::Close)),
+                Message::Imports(import::Action::Dropped(path)) => {
+                    return Break(self.compound_batch_action(Action::Drop(path)));
+                }
+                _ if !atom_text::background(&message) && !self.answers_save_dialog(&message) => {
+                    return Break(Task::none());
+                }
+                _ => {}
+            }
+        }
         if self.compound_labels.open() {
             match &message {
                 Message::CompoundLabels(_) => {}
@@ -136,7 +151,7 @@ impl App {
             || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
             || self.qc_export.is_some()
-            || self.compound_labels.open()
+            || self.numbering_open()
             || (self.gif_export.is_some() && id == self.tab.id)
         {
             return Some("A dialog is open in ReShiki");

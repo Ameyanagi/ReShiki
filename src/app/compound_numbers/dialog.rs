@@ -55,6 +55,8 @@ pub enum Scope {
 #[derive(Debug, Clone)]
 pub enum Action {
     Open(Vec<u64>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Files,
     Close,
     Source(Source),
     Scope(Scope),
@@ -71,7 +73,7 @@ pub enum Action {
 #[derive(Default)]
 pub(in crate::app) struct State {
     dialog: Option<Dialog>,
-    last: Option<CompoundSeries>,
+    pub(super) last: Option<CompoundSeries>,
 }
 
 impl State {
@@ -131,21 +133,31 @@ impl Dialog {
             after: after.to_owned(),
         })
     }
+}
 
-    fn series(&self, app: &App) -> Result<CompoundSeries, String> {
-        if let Source::Last(_) = self.source {
+impl Source {
+    // Files can reuse the active drawing. Editing that drawing in place
+    // must leave its existing assignments available for the user to rename.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn current_drawing(app: &App) -> Option<Self> {
+        let tab = &app.tab;
+        (!tab.doc.compound_numbers.is_empty())
+            .then(|| Self::Drawing(tab.id, tab.file_epoch, "This drawing".into()))
+    }
+
+    pub(super) fn series(&self, app: &App, start: &str) -> Result<CompoundSeries, String> {
+        if let Source::Last(_) = *self {
             return app
                 .compound_labels
                 .last
                 .clone()
                 .ok_or_else(|| "Choose a series.".to_owned());
         }
-        let start = self
-            .start
+        let start = start
             .trim()
             .parse::<u64>()
             .map_err(|_| "Enter a positive whole number.")?;
-        match self.source {
+        match *self {
             Source::Drawing(id, epoch, _) => {
                 let source = app
                     .strip()
@@ -305,6 +317,17 @@ impl App {
                 LABEL
             });
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(action, Action::Files) {
+            let (source, start) = match self.compound_labels.dialog.take() {
+                Some(d) => (d.source, d.start),
+                None => (
+                    Source::current_drawing(self).unwrap_or(Source::New),
+                    "1".into(),
+                ),
+            };
+            return self.compound_batch_action(super::batch::Action::Open(source, start));
+        }
         let Some(mut dialog) = self.compound_labels.dialog.take() else {
             return Task::none();
         };
@@ -318,6 +341,8 @@ impl App {
         }
         match action {
             Action::Open(_) | Action::Close => return Task::none(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Files => return Task::none(),
             Action::Source(source) => dialog.source = source,
             Action::Scope(scope) => dialog.scope = scope,
             Action::Start(start) => dialog.start = start,
@@ -391,7 +416,7 @@ impl App {
             .into();
             return Ok(());
         }
-        let mut series = dialog.series(self)?;
+        let mut series = dialog.source.series(self, &dialog.start)?;
         let mut changes = SeriesChanges::default();
         if !self.edit_captions(|doc, format, _| {
             changes = if let Some(atoms) = dialog.single() {
@@ -421,6 +446,67 @@ impl App {
             self.compound_labels.last = Some(series);
         }
         Ok(())
+    }
+
+    pub(super) fn compound_series_picker<'a>(
+        &'a self,
+        selected: &Source,
+        current_drawing: Option<Source>,
+        start: &str,
+        choose: fn(Source) -> Message,
+        set_start: fn(String) -> Message,
+    ) -> Element<'a, Message> {
+        let mut sources = vec![Source::New];
+        sources.extend(current_drawing);
+        sources.extend(
+            self.strip()
+                .enumerate()
+                .filter(|(_, t)| {
+                    t.id != self.tab.id
+                        && !t.busy
+                        && t.studio3d.is_none()
+                        && !t.doc.compound_numbers.is_empty()
+                })
+                .map(|(i, t)| {
+                    Source::Drawing(t.id, t.file_epoch, format!("Tab {} · {}", i + 1, t.name()))
+                }),
+        );
+        if let Some(last) = &self.compound_labels.last {
+            sources.push(Source::Last(last.len()));
+        }
+        let picker = crate::appearance::pick_list(sources.clone(), Some(selected.clone()), choose)
+            .padding([7, 9])
+            .text_size(13)
+            .width(Length::Fill);
+        let source = reshiki::accessibility::select(
+            "compound-label-source",
+            "Use labels from",
+            sources,
+            selected.to_string(),
+            choose,
+            picker,
+        );
+        let mut numbering = row![
+            column![text("Use labels from").size(12).style(muted_text), source]
+                .spacing(4)
+                .width(Length::Fill)
+        ]
+        .spacing(12);
+        if !matches!(selected, Source::Last(_)) {
+            numbering = numbering.push(
+                column![
+                    text("Start at").size(12).style(muted_text),
+                    text_input(START, "Start at", "1", start)
+                        .style(crate::appearance::input_style)
+                        .size(13)
+                        .padding([7, 9])
+                        .on_input(set_start)
+                ]
+                .spacing(4)
+                .width(108),
+            );
+        }
+        numbering.into()
     }
 
     pub(in crate::app) fn with_compound_labels<'a>(
@@ -472,48 +558,13 @@ impl App {
             .width(Length::Fill)
         };
         if !(d.single().is_some() && d.local) {
-            let mut sources = vec![Source::New];
-            sources.extend(
-                self.strip()
-                    .enumerate()
-                    .filter(|(_, t)| {
-                        t.id != self.tab.id
-                            && !t.busy
-                            && t.studio3d.is_none()
-                            && !t.doc.compound_numbers.is_empty()
-                    })
-                    .map(|(i, t)| {
-                        Source::Drawing(t.id, t.file_epoch, format!("Tab {} · {}", i + 1, t.name()))
-                    }),
-            );
-            if let Some(last) = &self.compound_labels.last {
-                sources.push(Source::Last(last.len()));
-            }
-            let choose = move |s| send(Action::Source(s));
-            let picker =
-                crate::appearance::pick_list(sources.clone(), Some(d.source.clone()), choose)
-                    .padding([7, 9])
-                    .text_size(13)
-                    .width(Length::Fill);
-            let source = reshiki::accessibility::select(
-                "compound-label-source",
-                "Use labels from",
-                sources,
-                d.source.to_string(),
-                choose,
-                picker,
-            );
-            let mut numbering = row![
-                column![text("Use labels from").size(12).style(muted_text), source]
-                    .spacing(4)
-                    .width(Length::Fill)
-            ]
-            .spacing(12);
-            if !matches!(d.source, Source::Last(_)) {
-                numbering = numbering
-                    .push(input(START, "Start at", "1", &d.start, Action::Start).width(108));
-            }
-            form = form.push(numbering);
+            form = form.push(self.compound_series_picker(
+                &d.source,
+                None,
+                &d.start,
+                |s| Message::CompoundLabels(Action::Source(s)),
+                |v| Message::CompoundLabels(Action::Start(v)),
+            ));
         }
         let parts = d.parts();
         if d.single().is_some() {
@@ -622,8 +673,18 @@ impl App {
         if !d.error.is_empty() {
             form = form.push(text(d.error.as_str()).size(12).style(error_text));
         }
+        let secondary: Vec<Element<'_, Message>> = vec![
+            #[cfg(not(target_arch = "wasm32"))]
+            accessible_command(
+                "compound-label-files",
+                "Number compounds in files",
+                "Number files…",
+            )
+            .on_press(send(Action::Files))
+            .into(),
+        ];
         let footer = dialog_actions(
-            [],
+            secondary,
             accessible_command("compound-label-cancel", "Cancel", "Cancel")
                 .on_press(send(Action::Close)),
             accessible_command(

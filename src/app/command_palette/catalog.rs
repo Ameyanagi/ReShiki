@@ -927,6 +927,14 @@ fn edits(app: &App) -> Vec<Command> {
             "panel frame box card background figure",
             Message::Figure(figure_panels::Action::Wrap),
         ),
+        #[cfg(not(target_arch = "wasm32"))]
+        send(
+            "Number compounds in files…",
+            Edit,
+            "Preview labels from this drawing and save numbered copies in a new folder.",
+            "batch numbered labels series apply drawings folder",
+            Message::CompoundLabels(crate::app::compound_numbers::Action::Files),
+        ),
         send(
             "Compound labels…",
             Edit,

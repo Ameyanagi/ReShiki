@@ -31,6 +31,12 @@ enum Completion {
     CubeMesh,
     /// Exported.
     Export,
+    /// File picks, previews, destinations and saves belong to the shared batch dialog.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(dead_code, reason = "File batches are desktop only")
+    )]
+    CompoundBatch,
     /// FigureExported.
     FigureExport,
     /// Encoder availability, file picking and worker completion for the export dialog.
@@ -134,6 +140,7 @@ impl Completion {
             | Self::ThemeFile
             | Self::PieceLibrary
             | Self::Opened
+            | Self::CompoundBatch
             | Self::OfficePrepared
             | Self::Updates
             | Self::Accessibility
@@ -190,6 +197,7 @@ fn admission(completion: Completion) -> Admission {
         | Completion::Nmr
         | Completion::Xtb
         | Completion::Export
+        | Completion::CompoundBatch
         | Completion::FigureExport
         | Completion::Naming
         | Completion::Clipboard
@@ -1059,6 +1067,32 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::SaveAsPicked(..) | Message::SaveAsPath(..) => None,
         Message::Exported(..) | Message::QcExport(super::qc_export::Action::Saved(..)) => {
             Some(Completion::Export)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::CompoundBatch(action) => {
+            use super::compound_numbers::batch::Action;
+            match action {
+                Action::Picked(..)
+                | Action::Previewed(..)
+                | Action::Parent(..)
+                | Action::Saved(..) => Some(Completion::CompoundBatch),
+                Action::Open(..)
+                | Action::Source(..)
+                | Action::Start(..)
+                | Action::Close
+                | Action::Drop(..)
+                | Action::AddFiles
+                | Action::AddFolders
+                | Action::Remove(..)
+                | Action::Clear
+                | Action::IncludeUnlabeled(..)
+                | Action::Page(..)
+                | Action::Preview
+                | Action::Back
+                | Action::ChooseParent
+                | Action::OpenFolder
+                | Action::Save => None,
+            }
         }
         Message::QcExport(_)
         | Message::CifImport(_)

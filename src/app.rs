@@ -340,6 +340,8 @@ pub enum Message {
     ShowMasses(Vec<u64>),
     NumberCompound(Vec<u64>),
     CompoundLabels(compound_numbers::Action),
+    #[cfg(not(target_arch = "wasm32"))]
+    CompoundBatch(compound_numbers::batch::Action),
     RenumberCompounds,
     /// The decimal places of a mass line under a whole molecule.
     PropertyPlaces(Vec<u64>, reshiki::linked_properties::Property, u8),
@@ -632,6 +634,8 @@ pub struct App {
     qc_export: Option<qc_export::Dialog>,
     compound_labels: compound_numbers::State,
     #[cfg(not(target_arch = "wasm32"))]
+    compound_batch: compound_numbers::batch::State,
+    #[cfg(not(target_arch = "wasm32"))]
     gif_export: Option<gif_export::Dialog>,
     profile_animation: Option<profile_animation::Session>,
     path_animation: Option<xtb::ts::path_animation::Session>,
@@ -847,6 +851,8 @@ impl App {
             settings: settings_page::State::default(),
             qc_export: None,
             compound_labels: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            compound_batch: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             gif_export: None,
             profile_animation: None,
@@ -1906,6 +1912,14 @@ impl App {
         }
     }
 
+    fn numbering_open(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.compound_batch.open() {
+            return true;
+        }
+        self.compound_labels.open()
+    }
+
     fn modal_dialog_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if self.gif_export.is_some() {
@@ -1920,7 +1934,7 @@ impl App {
             || self.commands.open
             || self.settings.open
             || self.qc_export.is_some()
-            || self.compound_labels.open()
+            || self.numbering_open()
             || self.ts_review_visible()
             || self.scheme_sheet_visible()
             || !self.cif_imports.is_empty()
@@ -1951,6 +1965,8 @@ impl App {
         )));
         #[cfg(not(target_arch = "wasm32"))]
         let workspace = self.with_gif_export(workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let workspace = self.with_compound_batch(workspace);
         reshiki::accessibility::focus_scope_with(
             file_shortcuts::wrap(
                 // The command palette and Settings sit above the floating NMR
@@ -1975,8 +1991,16 @@ impl App {
                     Some(recovery_manager::modal_key)
                 } else if self.settings.open {
                     Some(settings_page::modal_key)
-                } else if self.compound_labels.open() {
-                    Some(compound_numbers::modal_key)
+                } else if self.numbering_open() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let key = if self.compound_batch.open() {
+                        compound_numbers::batch::modal_key
+                    } else {
+                        compound_numbers::modal_key
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    let key = compound_numbers::modal_key;
+                    Some(key)
                 } else if self.qc_export.is_some() {
                     Some(qc_export::modal_key)
                 } else if gif_open {

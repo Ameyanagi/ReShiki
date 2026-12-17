@@ -219,7 +219,7 @@ impl App {
                 self.settings.open,
                 // Modal sheets over the workspace.
                 self.qc_export.is_some()
-                    || self.compound_labels.open()
+                    || self.numbering_open()
                     || !self.cif_imports.is_empty()
                     || self.frames_import.is_some(),
                 self.commands.open,
