@@ -219,6 +219,7 @@ explains how the crates and modules fit together.
 - `src/app/stereo.rs`: Advisory drawing checks and explicit, undoable stereobond fixes.
 - `src/app/studio3d/analyze.rs`: Molecular & steric descriptors (vdW area/volume, ovality, Rg, Sterimol L/B1/B5, Cavallo buried volume %V_bur), Kabsch structure overlay, trajectory/MD analysis (geometry time series, RDF/coordination number, MSD/diffusion, H-bonds), and animated GIF / PNG sequence export.
 - `src/app/studio3d/cif.rs`: Choose a CIF block before expanding its symmetry or extracting a molecule.
+- `src/app/studio3d/cluster.rs`: Session clipboard, slab placement preview and camera-independent rigid edits.
 - `src/app/studio3d/compute.rs`: Calculation settings, native engine dispatch, and trajectory results for Studio 3D.
 - `src/app/studio3d/compute/chart.rs`: Energy and force charts for Studio calculation trajectories.
 - `src/app/studio3d/compute/constrained.rs`: Studio adapter for Wilson-B/SHAKE relaxations on atomic-unit potentials.
@@ -236,6 +237,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 - `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.
+- `src/app/studio3d/structure/cluster.rs`: Detached, rigid Studio structures and their placement on slab sites.
 - `src/app/studio3d/structure/copied_group.rs`: A detached substituent for reuse across Studio tabs.
 - `src/app/studio3d/structure/fragments.rs`: Element and fragment placement, valence and hydrogen completion.
 - `src/app/studio3d/structure/geometry.rs`: Internal coordinates, stereochemistry and molecular symmetry.
@@ -243,6 +245,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure/materials.rs`: Periodic cell construction, Miller slabs and crystal modifications.
 - `src/app/studio3d/structure/presets.rs`: Built-in molecular, crystal and slab structures.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
+- `src/app/studio3d/structure/selection_transform.rs`: Camera-independent rigid edits of the current Studio selection.
 - `src/app/studio3d/surface.rs`: Per-tab adsorption preview, site markers and placement feedback.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
 - `src/app/studio3d/transfer/handedness.rs`: Check the copied double bonds and draw new tetrahedral centers without changing user marks.
@@ -254,6 +257,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/build/templates.rs`: ReShiki-cleaned 2D chemical drawings and interactive attachment-position picker for Studio fragments.
 - `src/app/studio3d/view/cache.rs`: World-space analysis shared by the viewport, its badges and the inspector.
 - `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
+- `src/app/studio3d/view/clusters.rs`: Studio's cross-tab atom clipboard and rigid transforms.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.

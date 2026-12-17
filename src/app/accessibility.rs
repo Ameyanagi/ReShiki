@@ -311,6 +311,24 @@ impl App {
             })
     }
 
+    fn accessibility_set_value(
+        &self,
+        id: String,
+        value: String,
+    ) -> Box<dyn iced::advanced::widget::Operation<Message>> {
+        // Widget operations see the local Action before Element::map.
+        if id.starts_with("studio3d-")
+            && let Some(studio) = &self.tab.studio3d
+        {
+            Box::new(iced::advanced::widget::operation::map(
+                SetValue::<super::studio3d::Action>::new(id, value),
+                studio.native_value_edit(),
+            ))
+        } else {
+            Box::new(SetValue::<Message>::new(id, value))
+        }
+    }
+
     pub(super) fn accessibility_action(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Window(id, window::Event::Opened { .. }) if !self.accessibility.closed => {
@@ -459,12 +477,12 @@ impl App {
                         .map(move |message| {
                             Message::Accessibility(Action::Dispatch(version, Box::new(message)))
                         }),
-                    Some(Request::SetValue(id, value)) => iced::advanced::widget::operate(
-                        SetValue::<Message>::new(id, value),
-                    )
-                    .map(move |message| {
-                        Message::Accessibility(Action::Dispatch(version, Box::new(message)))
-                    }),
+                    Some(Request::SetValue(id, value)) => {
+                        iced::advanced::widget::operate(self.accessibility_set_value(id, value))
+                            .map(move |message| {
+                                Message::Accessibility(Action::Dispatch(version, Box::new(message)))
+                            })
+                    }
                     Some(Request::Focus(id)) => {
                         iced::advanced::widget::operate(FocusControl::new(id))
                             .discard()

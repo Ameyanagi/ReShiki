@@ -652,7 +652,7 @@ fn linked_2d_update_matches_source_atoms_and_reconciles_bond_deletions() {
     if let Some(studio) = &mut app.tab.studio3d {
         studio.selection = vec![0];
     }
-    let _ = app.studio3d_action(super::Action::NudgeSelected([2.0, 0.0, 0.0]));
+    let _ = app.studio3d_action(super::Action::NudgeSelected([-2.0, 0.0, 0.0]));
     let _ = app.studio3d_action(super::Action::SendTo2d);
     // Model B at index 0 must NOT be overwritten; Studio inserts a new model instead.
     assert_eq!(app.tab.doc.models.len(), 2);
@@ -804,6 +804,7 @@ fn compute_view_at_frame_zero_does_not_panic() {
         384.,
         false,
         &mlip,
+        None,
         None,
         &[],
     );

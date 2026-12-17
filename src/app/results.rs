@@ -532,6 +532,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::RunScan(..) | Action::DownloadMlip(..) => None,
+                #[cfg(test)]
+                Action::NudgeSelected(..) => None,
                 Action::ToggleStudio
                 | Action::OpenNewTab
                 | Action::OpenLinkedFromSelection
@@ -551,6 +553,19 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SelectFragmentKind(..)
                 | Action::SetFragmentAttachSite(..)
                 | Action::AttachActiveFragmentToSelected
+                | Action::CopyCluster
+                | Action::PasteCluster
+                | Action::SetClusterHeight(..)
+                | Action::SetClusterTilt(..)
+                | Action::SetClusterAzimuth(..)
+                | Action::SetClusterSite(..)
+                | Action::ApplyCluster
+                | Action::CancelCluster
+                | Action::SetTransformAxis(..)
+                | Action::SetTransformAngle(..)
+                | Action::SetTransformStep(..)
+                | Action::RotateSelection(..)
+                | Action::MoveSelection(..)
                 | Action::CopyGroup
                 | Action::ClearCopiedGroup
                 | Action::AttachCopiedGroup { .. }
@@ -561,7 +576,6 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SmartSelect(..)
                 | Action::ReverseSelection
                 | Action::DuplicateSelected
-                | Action::RotateSelected(..)
                 | Action::InvertStereocenter
                 | Action::SymmetrizeStructure
                 | Action::SetAtomCharge(..)
@@ -596,7 +610,6 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ToggleShowAllAtoms
                 | Action::SetAtomCoord(..)
                 | Action::ApplyAtomCoords
-                | Action::SetNudgeStep(..)
                 | Action::ClearSelection
                 | Action::SelectAllAtoms
                 | Action::CloseContextMenu
@@ -605,7 +618,6 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ResetView
                 | Action::SubstituteSelected(..)
                 | Action::ToggleFreezeSelected
-                | Action::NudgeSelected(..)
                 | Action::BondLengthInput(..)
                 | Action::ApplyBondLength
                 | Action::BondAngleInput(..)
@@ -664,6 +676,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::AddVacuumSlab
                 | Action::WrapToCell
                 | Action::SetBackendFamily(..)
+                | Action::CellInput(..)
                 | Action::MlipInput(..)
                 | Action::ToggleMlipModels
                 | Action::SetMlipModel(..)

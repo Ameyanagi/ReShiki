@@ -1,6 +1,7 @@
 //! Studio tabs, undo history and action dispatch for molecular and crystal editing.
 mod analyze;
 pub(super) mod cif;
+mod cluster;
 mod compute;
 mod editing;
 mod ensemble;
@@ -20,6 +21,8 @@ mod zmatrix;
 use super::document_tab::TabId;
 use super::{App, Message};
 pub use analyze::TrajectoryPlotMode;
+use cluster::PendingCluster;
+pub use cluster::TransformAxis;
 use compute::{
     BackendFamily, CleanOutcome, ComputeConfig, ComputeResult, ComputeTask, Device, ForceFieldKind,
     InternalConstraint, MlipModel, XtbMethod,
@@ -41,6 +44,9 @@ use structure::{
 pub(super) use structure::{FragmentKind, Preset};
 pub(super) use view::GroupClipboard;
 use viewport::{Camera3d, LabelMode, RenderStyle, Tool, ViewportEvent};
+
+/// Detached atoms and internal connectivity, independent of the source tab.
+pub(super) struct ClusterClipboard(Arc<structure::SurfaceCluster>);
 
 const SYMMETRY_TOLERANCE_ANG: f64 = 0.18;
 
@@ -153,6 +159,19 @@ pub enum Action {
     SelectFragmentKind(FragmentKind),
     SetFragmentAttachSite(Option<usize>),
     AttachActiveFragmentToSelected,
+    CopyCluster,
+    PasteCluster,
+    SetClusterHeight(String),
+    SetClusterTilt(String),
+    SetClusterAzimuth(String),
+    SetClusterSite(AdsorbateSite),
+    ApplyCluster,
+    CancelCluster,
+    SetTransformAxis(TransformAxis),
+    SetTransformAngle(String),
+    SetTransformStep(String),
+    RotateSelection(bool),
+    MoveSelection(bool),
     CopyGroup,
     ClearCopiedGroup,
     AttachCopiedGroup {
@@ -168,7 +187,6 @@ pub enum Action {
     SmartSelect(SmartSelectKind),
     ReverseSelection,
     DuplicateSelected,
-    RotateSelected([f64; 3], f64),
     InvertStereocenter,
     SymmetrizeStructure,
     SetAtomCharge(i8),
@@ -204,7 +222,6 @@ pub enum Action {
     ToggleShowAllAtoms,
     SetAtomCoord(usize, String),
     ApplyAtomCoords,
-    SetNudgeStep(f64),
     ClearSelection,
     SelectAllAtoms,
     CloseContextMenu,
@@ -213,6 +230,7 @@ pub enum Action {
     ResetView,
     SubstituteSelected(String),
     ToggleFreezeSelected,
+    #[cfg(test)]
     NudgeSelected([f64; 3]),
     BondLengthInput(String),
     ApplyBondLength,
@@ -274,6 +292,7 @@ pub enum Action {
     AddVacuumSlab,
     WrapToCell,
     SetBackendFamily(BackendFamily),
+    CellInput((u64, u64), Box<Action>),
     MlipInput((u64, u64), MlipModel, Box<Action>),
     ToggleMlipModels,
     SetMlipModel(MlipModel),
@@ -589,6 +608,10 @@ pub(super) struct Studio {
     show_miller_preview: bool,
     slab_layers_input: String,
     vacuum_input: String,
+    pending_cluster: Option<PendingCluster>,
+    transform_axis: TransformAxis,
+    transform_angle: String,
+    transform_step: String,
     adsorbate_site: AdsorbateSite,
     adsorbate_kind: AdsorbateKind,
     adsorbate_height_input: String,
@@ -617,7 +640,6 @@ pub(super) struct Studio {
     atom_coord_inputs: [String; 3],
     atom_magmom_input: String,
     atom_isotope_input: String,
-    nudge_step: f64,
     atom_filter: String,
     atom_table_fractional: bool,
     show_all_atoms: bool,
@@ -882,6 +904,10 @@ impl Studio {
             show_miller_preview: false,
             slab_layers_input: "3".into(),
             vacuum_input: "12.0".into(),
+            pending_cluster: None,
+            transform_axis: TransformAxis::Z,
+            transform_angle: "15".into(),
+            transform_step: "0.25".into(),
             adsorbate_site: AdsorbateSite::Top,
             adsorbate_kind: AdsorbateKind::Co,
             adsorbate_height_input: "1.95".into(),
@@ -910,7 +936,6 @@ impl Studio {
             atom_coord_inputs: ["0.000".into(), "0.000".into(), "0.000".into()],
             atom_magmom_input: "0.0".into(),
             atom_isotope_input: String::new(),
-            nudge_step: 0.25,
             atom_filter: String::new(),
             atom_table_fractional: is_periodic,
             show_all_atoms: false,
@@ -970,8 +995,20 @@ impl Studio {
         }
     }
 
-    fn viewport_scope(&self) -> (u64, u64) {
+    pub(super) fn viewport_scope(&self) -> (u64, u64) {
         (self.image_owner, self.viewport_visit)
+    }
+
+    /// Resolve assistive edits against the same document and model as typed input.
+    pub(super) fn native_value_edit(&self) -> impl Fn(Action) -> Message + use<> {
+        let scope = self.viewport_scope();
+        let model = self.compute.mlip_model;
+        move |input| {
+            Message::Studio3d(match input {
+                Action::SetWorkerCmd(_) => Action::MlipInput(scope, model, Box::new(input)),
+                _ => Action::CellInput(scope, Box::new(input)),
+            })
+        }
     }
 
     fn snapshot(&self) -> StudioSnapshot {
@@ -1022,6 +1059,7 @@ impl Studio {
         self.geometry_state_id = snap.geometry_state_id;
         self.active_slider = None;
         if structure_changed {
+            self.pending_cluster = None;
             self.invalidate_compute();
         }
     }
@@ -1030,6 +1068,7 @@ impl Studio {
         self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
         self.state_id = self.next_state_id;
         if structure_changed {
+            self.pending_cluster = None;
             self.bond_anchor = None;
             self.geometry_state_id = self.state_id;
             if self.dragging_snapshot.is_none() {
@@ -1381,6 +1420,7 @@ impl App {
                     .is_some_and(|origin| self.studio_drawing_index(origin).is_some()),
                 &self.settings.mlip,
                 self.studio_group.as_ref(),
+                self.studio_cluster.as_ref().map(|c| c.0.atoms.len()),
                 &self.appearance.input_templates,
             )
             .map(Message::Studio3d),
@@ -1417,9 +1457,23 @@ impl App {
             | Message::SelectAll
             | Message::Fit
             | Message::ContextKey(_)
+            | Message::Copy(_)
+            | Message::Paste
                 if self.modal_dialog_open() =>
             {
                 Some(Task::none())
+            }
+            Message::Copy(false) => Some(self.studio3d_action(Action::CopyCluster)),
+            Message::Paste => Some(self.studio3d_action(Action::PasteCluster)),
+            Message::Escape
+                if self.tab.studio3d.as_ref().is_some_and(|studio| {
+                    studio.pending_cluster.is_some()
+                        && studio.dragging_snapshot.is_none()
+                        && studio.context_menu.is_none()
+                        && matches!(studio.page, InspectorPage::Cell | InspectorPage::Build)
+                }) =>
+            {
+                Some(self.studio3d_action(Action::CancelCluster))
             }
             Message::Undo => Some(self.studio3d_action(Action::Undo)),
             Message::Redo => Some(self.studio3d_action(Action::Redo)),
@@ -1512,9 +1566,8 @@ impl App {
             | Message::Element(_)
             | Message::ContextKey(_)
             | Message::Shortcut(_)
-            | Message::Copy(_)
+            | Message::Copy(true)
             | Message::CopyImage
-            | Message::Paste
             | Message::Group
             | Message::Ungroup
             | Message::InvertSelection
@@ -1550,9 +1603,20 @@ impl App {
     }
 
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
-        // A tab shortcut can precede an edit from the old picker in one
-        // widget batch. Never apply its full command to the new model.
+        // A tab shortcut can precede an edit or activation from the old
+        // inspector in the same widget batch. Only accept the current visit.
         let action = match action {
+            Action::CellInput(scope, input) => {
+                if !self
+                    .tab
+                    .studio3d
+                    .as_ref()
+                    .is_some_and(|studio| studio.viewport_scope() == scope)
+                {
+                    return Task::none();
+                }
+                *input
+            }
             Action::MlipInput(scope, model, input) => {
                 if !self.tab.studio3d.as_ref().is_some_and(|studio| {
                     studio.viewport_scope() == scope && studio.compute.mlip_model == model
@@ -1567,6 +1631,12 @@ impl App {
             action,
             Action::Undo
                 | Action::Redo
+                | Action::CopyCluster
+                | Action::PasteCluster
+                | Action::ApplyCluster
+                | Action::CancelCluster
+                | Action::RotateSelection(_)
+                | Action::MoveSelection(_)
                 | Action::DeleteSelected
                 | Action::LoadPreset(_)
                 | Action::SetTool(_)
@@ -1771,7 +1841,23 @@ impl App {
                 let width = self.studio_inspector_width();
                 if let Some(studio) = &mut self.tab.studio3d {
                     handle_studio_local_action(studio, Action::FitCamera);
-                    if let Some((_, plan)) =
+                    if let Some(positions) = studio
+                        .pending_cluster
+                        .as_ref()
+                        .filter(|_| {
+                            matches!(studio.page, InspectorPage::Build | InspectorPage::Cell)
+                        })
+                        .and_then(|p| p.positions.as_ref().ok())
+                    {
+                        studio.camera.zoom = 1.;
+                        studio.camera.pan = [0.; 2];
+                        let vp = view::viewport(
+                            studio,
+                            self.tab.doc.canvas_theme,
+                            self.tab.doc.color_theme,
+                        );
+                        studio.camera = vp.fit_preview(studio.viewport_size, positions);
+                    } else if let Some((_, plan)) =
                         view::group_preview(studio, width, self.studio_group.as_ref())
                     {
                         let vp = view::viewport(
@@ -1783,6 +1869,92 @@ impl App {
                     }
                 }
                 Task::none()
+            }
+            Action::CopyCluster => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    let preview = studio
+                        .compute_result
+                        .as_ref()
+                        .filter(|_| studio.page == InspectorPage::Compute)
+                        .and_then(|r| r.current_frame().map(|frame| (r.active_frame, frame)));
+                    let copied = match preview {
+                        Some((_, frame))
+                            if studio.compute_source_state_id != Some(studio.geometry_state_id)
+                                || frame.coords.len() != studio.structure.atoms.len() =>
+                        {
+                            Err("Frame out of date. Copy the structure from Build.".into())
+                        }
+                        Some((_, frame)) => {
+                            // As in Apply, resolve images from the start of the run,
+                            // even if another frame has already been applied.
+                            let mut shown = studio
+                                .pre_apply_structure
+                                .as_ref()
+                                .unwrap_or(&studio.structure)
+                                .clone();
+                            shown.apply_frame(&frame.coords, frame.cell);
+                            shown.into_surface_cluster(&studio.selection)
+                        }
+                        None => studio.structure.copy_surface_cluster(&studio.selection),
+                    };
+                    match copied {
+                        Ok(cluster) => {
+                            let count = plural(cluster.atoms.len(), "atom", "atoms");
+                            studio.status = match preview {
+                                Some((i, _)) => format!("Copied {count} from frame {i}"),
+                                None => format!("Copied {count} for pasting in Studio"),
+                            };
+                            self.studio_cluster = Some(ClusterClipboard(Arc::new(cluster)));
+                        }
+                        Err(reason) if self.studio_cluster.is_some() => {
+                            studio.status = format!("Previous Studio copy kept. {reason}");
+                        }
+                        Err(reason) => studio.status = reason,
+                    }
+                }
+                Task::none()
+            }
+            Action::PasteCluster | Action::ApplyCluster | Action::CancelCluster => {
+                let Some(studio) = &mut self.tab.studio3d else {
+                    return Task::none();
+                };
+                let before = studio.state_id;
+                let placing = studio.pending_cluster.is_some();
+                if matches!(action, Action::PasteCluster) {
+                    let Some(clipboard) = &self.studio_cluster else {
+                        studio.status = "Copy atoms from a Studio tab first.".into();
+                        return Task::none();
+                    };
+                    studio.paste_cluster(Arc::clone(&clipboard.0));
+                } else {
+                    handle_studio_local_action(studio, action);
+                }
+                // Paste and the preview replace each other in the inspector.
+                let focus = match (placing, studio.pending_cluster.is_some()) {
+                    (false, true) => Some("studio3d-cluster-site-Top"),
+                    (true, false) if studio.collapsed_sections.contains("Studio clipboard") => {
+                        Some("studio3d-section-Studio clipboard")
+                    }
+                    (true, false) => Some("studio3d-paste-cluster"),
+                    _ => None,
+                };
+                let changed = studio.state_id != before;
+                self.inspector_open = true;
+                self.finish_studio_change(changed);
+                let scroll = iced::widget::operation::snap_to(
+                    INSPECTOR_SCROLL_ID,
+                    iced::widget::operation::RelativeOffset::START,
+                );
+                if let Some(id) = focus {
+                    scroll.chain(
+                        iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                            id,
+                        ))
+                        .discard(),
+                    )
+                } else {
+                    scroll
+                }
             }
             Action::CopyGroup => {
                 let Some(studio) = &mut self.tab.studio3d else {
@@ -2286,6 +2458,8 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         action,
         Action::Undo
             | Action::Redo
+            // DragAtom already handled symmetry. A rejected drop restores a snapshot.
+            | Action::Viewport(ViewportEvent::EndAtomDrag)
             | Action::LoadPreset(_)
             | Action::ApplyTrajectoryFrame
             | Action::RevertTrajectory
@@ -2499,24 +2673,24 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 }
             }
         }
-        Action::RotateSelected(axis, deg) => {
-            let sel = studio.selection.clone();
-            if !sel.is_empty()
-                && studio
-                    .try_edit(|s| {
-                        s.rotate_atoms(&sel, axis, deg)
-                            .then_some(())
-                            .ok_or_else(|| {
-                                "No rotation. Check the axis and avoid extended bond networks."
-                                    .into()
-                            })
-                    })
-                    .is_some()
-            {
-                studio.sync_selection_inputs();
-                studio.status = format!("Rotated selection by {deg:+.0}°");
+        Action::SetClusterHeight(value) => studio.update_cluster_preview(|p| p.height = value),
+        Action::SetClusterTilt(value) => studio.update_cluster_preview(|p| p.tilt = value),
+        Action::SetClusterAzimuth(value) => studio.update_cluster_preview(|p| p.azimuth = value),
+        Action::SetClusterSite(site) => studio.update_cluster_preview(|p| {
+            p.site = site;
+            p.selected_site = None;
+        }),
+        Action::ApplyCluster => studio.apply_cluster(),
+        Action::CancelCluster => {
+            if studio.pending_cluster.take().is_some() {
+                studio.status = "Placement canceled".into();
             }
         }
+        Action::SetTransformAxis(axis) => studio.transform_axis = axis,
+        Action::SetTransformAngle(value) => studio.transform_angle = value,
+        Action::SetTransformStep(value) => studio.transform_step = value,
+        Action::RotateSelection(positive) => studio.transform_selected(true, positive),
+        Action::MoveSelection(positive) => studio.transform_selected(false, positive),
         Action::InvertStereocenter => {
             if let [idx] = *studio.selection.as_slice()
                 && studio.try_edit(|s| s.invert_stereocenter(idx)).is_some()
@@ -2801,9 +2975,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Enter valid finite X, Y, Z coordinates (Å)".into();
             }
         }
-        Action::SetNudgeStep(step) => {
-            studio.nudge_step = step.clamp(0.05, 2.0);
-        }
         Action::ClearSelection => {
             studio.selection.clear();
             studio.sterimol_axis = None;
@@ -2872,16 +3043,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 );
             }
         }
+        #[cfg(test)]
         Action::NudgeSelected(delta) => {
-            if !studio.selection.is_empty() {
-                studio.push_undo();
-                for &idx in &studio.selection {
-                    if let Some(atom) = studio.structure.atoms.get_mut(idx) {
-                        atom.xyz = add3(atom.xyz, delta);
-                    }
-                }
+            let selection = studio.selection.clone();
+            if studio
+                .try_edit(|s| {
+                    s.transform_selection_along(&selection, delta, 0., structure::len3(delta))
+                })
+                .is_some()
+            {
                 studio.sync_selection_inputs();
-                studio.compute_result = None;
             }
         }
         Action::BondLengthInput(v) => studio.bond_length_input = v,
@@ -4270,6 +4441,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::SendTo2d
         | Action::OpenHelp
         | Action::ViewportInput(..)
+        | Action::CellInput(..)
         | Action::MlipInput(..)
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
@@ -4288,6 +4460,8 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::EnsembleFinished(..)
         | Action::CopyActiveInput
         | Action::CopySelectedXyz
+        | Action::CopyCluster
+        | Action::PasteCluster
         | Action::CopyGroup
         | Action::ClearCopiedGroup
         | Action::CopyWorkerCmd

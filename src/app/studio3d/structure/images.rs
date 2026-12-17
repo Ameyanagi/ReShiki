@@ -358,6 +358,29 @@ impl Structure {
         if old == cell && shifts.iter().all(|&shift| shift == [0.; 3]) {
             return Ok(());
         }
+        // Bond images rejoin wrapped molecules. Detached metal particles have
+        // no such links, so different shifts would tear the next rotation or copy.
+        let mut detached: std::collections::HashSet<_> = self
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, atom)| atom.adsorbate.then_some(i))
+            .collect();
+        if detached.len() > 1 {
+            for (bond, _) in self.bonded_images() {
+                detached.remove(&bond.a);
+                detached.remove(&bond.b);
+            }
+            let mut translations = detached.into_iter().filter_map(|i| shifts.get(i));
+            if let Some(first) = translations.next()
+                && translations.any(|shift| shift != first)
+            {
+                return Err(
+                    "Wrap skipped to keep unbonded adsorbates together. Move the group inside the cell first."
+                        .into(),
+                );
+            }
+        }
         if self.crossings.is_some() {
             let (direct, crossings) = self.shifted_bonds(|bond, image| {
                 let offset = cell.fractional(old.cartesian(image))?;

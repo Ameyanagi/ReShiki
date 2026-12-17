@@ -4,6 +4,44 @@ use reshiki::document::Point;
 use reshiki::models3d::surface::{Figure, OrbitalRef, Panel};
 
 #[test]
+fn cluster_paste_copies_formal_charge_and_keeps_destination_input_overrides() {
+    use super::super::InputField;
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let donor = app.tab.studio3d.as_mut().unwrap();
+    let na = donor.structure.add_atom("Na", [0.; 3], None);
+    let cl = donor.structure.add_atom("Cl", [2.4, 0., 0.], None);
+    donor.structure.atoms[na].charge = 1;
+    donor.structure.atoms[cl].charge = -1;
+    donor.selection = vec![cl];
+    let _ = app.studio3d_action(Action::CopyCluster);
+
+    // Auto follows the copied chloride. Explicit inputs request a neutral doublet.
+    for (charge, spin, expected) in [("", "", (-1, 1)), ("0", "2", (0, 2))] {
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::InputField(InputField::Charge, charge.into()));
+        let _ = app.studio3d_action(Action::InputField(InputField::Multiplicity, spin.into()));
+        for action in [Action::PasteCluster, Action::Undo, Action::Redo] {
+            let undone = matches!(action, Action::Undo);
+            let _ = app.studio3d_action(action);
+            let tab = app.tab.studio3d.as_ref().unwrap();
+            assert_eq!(tab.input.charge, charge);
+            assert_eq!(tab.input.multiplicity, spin);
+            if undone {
+                assert!(tab.structure.atoms.is_empty());
+            } else {
+                assert_eq!(tab.structure.total_charge(), -1);
+                assert_eq!(
+                    tab.input.electronic_state(&tab.structure).unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn hydrogen_completion_respects_formal_charge_and_existing_bonds() {
     for (symbol, charge, expected) in [
         ("N", 1, 4),

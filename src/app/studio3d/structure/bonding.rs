@@ -228,7 +228,7 @@ impl Structure {
         let metals: Vec<_> = self
             .atoms
             .iter()
-            .filter(|a| is_metal_element(&a.element))
+            .filter(|a| !a.adsorbate && is_metal_element(&a.element))
             .map(|a| stack(a.xyz))
             .collect();
         let &(_, first) = metals.first()?;

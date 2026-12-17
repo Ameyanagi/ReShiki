@@ -7,6 +7,7 @@ mod analyze;
 mod build;
 mod cache;
 mod cell;
+mod clusters;
 mod compute;
 #[cfg(test)]
 mod hud_tests;
@@ -51,6 +52,7 @@ pub(super) fn group_preview(
         return None;
     };
     if inspector_width <= 0.
+        || studio.pending_cluster.is_some()
         || studio.page != InspectorPage::Build
         || !matches!(studio.tool, Tool::Select | Tool::Measure)
         || studio.dragging_snapshot.is_some()
@@ -72,6 +74,7 @@ pub(super) fn view<'a>(
     linked: bool,
     mlip: &'a MlipState,
     clipboard: Option<&'a GroupClipboard>,
+    copied_atoms: Option<usize>,
     saved_templates: &'a [reshiki::qc_input::Template],
 ) -> Element<'a, Action> {
     let ctx_bar = context_bar(studio, linked);
@@ -93,6 +96,7 @@ pub(super) fn view<'a>(
             mlip,
             inspector_width,
             clipboard,
+            copied_atoms,
             saved_templates,
         ));
     }
@@ -406,10 +410,20 @@ pub(super) fn viewport(
         && !analysis.is_slab)
         .then(|| studio.miller_indices())
         .flatten();
-    let adsorbate_preview = (!dragging && studio.page == InspectorPage::Cell && analysis.is_slab)
-        .then(|| studio.adsorbate_preview())
-        .flatten();
-    let adsorption_sites = if !dragging
+    let pending_cluster = studio
+        .pending_cluster
+        .as_ref()
+        .filter(|_| !dragging && matches!(studio.page, InspectorPage::Build | InspectorPage::Cell));
+    let adsorbate_preview = (!dragging
+        && studio.page == InspectorPage::Cell
+        && analysis.is_slab
+        && pending_cluster.is_none())
+    .then(|| studio.adsorbate_preview())
+    .flatten();
+    let adsorption_sites = if let Some(pending) = pending_cluster {
+        pending.sites.clone()
+    } else if !dragging
+        && studio.pending_cluster.is_none()
         && studio.show_adsorption_sites
         && analysis.is_slab
         && preview_coords.is_none()
@@ -473,10 +487,12 @@ pub(super) fn viewport(
             analysis.clashes.clone()
         },
         adsorption_sites,
+        pending_cluster,
         miller_preview,
         adsorbate_preview,
         copied_group: None,
-        suppress_placement_ghost: studio.context_menu.is_some()
+        suppress_placement_ghost: pending_cluster.is_some()
+            || studio.context_menu.is_some()
             || studio.page != InspectorPage::Build,
         force_vectors,
         reference_overlay: if preview_coords.is_none() && mode.is_none() && !studio.mode_animating {
@@ -1202,6 +1218,7 @@ fn inspector_panel<'a>(
     mlip: &'a MlipState,
     width: f32,
     clipboard: Option<&'a GroupClipboard>,
+    copied_atoms: Option<usize>,
     saved_templates: &'a [reshiki::qc_input::Template],
 ) -> Element<'a, Action> {
     let tabs = inspector_tabs(InspectorPage::ALL.map(|page| {
@@ -1221,6 +1238,14 @@ fn inspector_panel<'a>(
         InspectorPage::Input => input_page(studio, saved_templates),
     };
 
+    let body = if matches!(studio.page, InspectorPage::Build | InspectorPage::Cell) {
+        let scope = studio.viewport_scope();
+        let clipboard = clusters::controls(studio, copied_atoms)
+            .map(move |input| Action::CellInput(scope, Box::new(input)));
+        column![clipboard, body].spacing(10).into()
+    } else {
+        body
+    };
     let content = column![
         container(tabs).padding([6., SEGMENT_MARGIN]),
         scrollable(container(body).padding([8, 16]).width(Length::Fill))

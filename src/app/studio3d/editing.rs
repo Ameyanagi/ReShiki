@@ -287,6 +287,15 @@ impl Studio {
                 if !self.selection.contains(&index) {
                     self.select_atom(index);
                 }
+                if self.structure.adsorbate_group(&self.selection)
+                    && self
+                        .selection
+                        .iter()
+                        .any(|&i| self.structure.atoms.get(i).is_some_and(|a| a.frozen))
+                {
+                    self.status = "The adsorbate selection includes frozen atoms. Unfreeze them to move the group.".into();
+                    return;
+                }
                 // The press picks the atom. A click or Escape keeps that pick
                 // when restoring the geometry and camera frame before motion.
                 self.dragging_snapshot = Some(self.snapshot());
@@ -332,6 +341,16 @@ impl Studio {
             ViewportEvent::EndAtomDrag => {
                 if let Some(before) = self.dragging_snapshot.take() {
                     if before.structure != self.structure {
+                        // Validate the final pose once, never on each pointer update.
+                        if let Err(reason) = before.structure.check_adsorbate_motion(
+                            &self.structure,
+                            &before.selection,
+                            false,
+                        ) {
+                            self.cancel_move(before);
+                            self.status = reason;
+                            return;
+                        }
                         self.suspended_calculation = None;
                         let frame = self.interaction_frame;
                         self.record_undo(before, true, false);
@@ -468,6 +487,10 @@ impl Studio {
                 }
             },
             ViewportEvent::ClickAdsorptionSite(site_idx) => {
+                if self.pending_cluster.is_some() {
+                    self.pick_cluster_site(site_idx);
+                    return;
+                }
                 let (h, tilt) = match self.adsorbate_inputs() {
                     Ok(inputs) => inputs,
                     Err(reason) => {

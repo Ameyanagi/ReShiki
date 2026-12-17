@@ -377,7 +377,7 @@ impl Structure {
         true
     }
 
-    fn rotation_components<'a>(
+    pub(super) fn rotation_components<'a>(
         &'a self,
         include: impl Fn(usize) -> bool + 'a,
     ) -> impl Iterator<Item = reshiki::materials3d::PeriodicComponent> {

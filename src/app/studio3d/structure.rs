@@ -1,6 +1,7 @@
 //! Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
 mod adsorption;
 mod bonding;
+mod cluster;
 mod copied_group;
 mod fragments;
 mod geometry;
@@ -8,7 +9,9 @@ mod images;
 mod materials;
 mod presets;
 mod selection;
+mod selection_transform;
 
+pub(super) use cluster::SurfaceCluster;
 pub(super) use copied_group::{CopiedGroup, CopiedGroupPlan};
 pub(super) use fragments::{ElementPreview, FragmentAttachOption, FragmentPlan};
 use reshiki::document::{Bond, Document, Point as World};

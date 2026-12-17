@@ -633,6 +633,7 @@ pub(super) struct Viewport<'a> {
     pub polyhedra: Arc<[super::structure::Polyhedron]>,
     pub clashes: Arc<[(usize, usize, f64)]>,
     pub adsorption_sites: Arc<[reshiki::materials3d::SurfaceSite]>,
+    pub pending_cluster: Option<&'a super::PendingCluster>,
     pub miller_preview: Option<(i32, i32, i32)>,
     pub adsorbate_preview: Option<([f64; 3], [f64; 3], String)>,
     pub copied_group: Option<GroupPreview>,
@@ -956,6 +957,17 @@ impl Viewport<'_> {
         let projection = self.projection(state, bounds, turning)?;
         self.pick_site(&projection, cursor)
             .map(|(_, site)| site.source)
+    }
+
+    // Keep the original marker indices so a pin survives pose edits.
+    fn visible_sites(&self) -> impl Iterator<Item = (usize, &reshiki::materials3d::SurfaceSite)> {
+        self.adsorption_sites
+            .iter()
+            .enumerate()
+            .filter(|(_, site)| {
+                self.pending_cluster
+                    .is_none_or(|pending| pending.shows(site.kind))
+            })
     }
 
     fn picks_copies(&self) -> bool {
@@ -1508,7 +1520,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                                 && let Some(projection) = self.projection(state, bounds, false)
                             {
                                 let mut best_site: Option<(usize, f32)> = None;
-                                for (si, site) in self.adsorption_sites.iter().enumerate() {
+                                for (si, site) in self.visible_sites() {
                                     if site.occupied {
                                         continue;
                                     }
@@ -1935,6 +1947,167 @@ mod tests {
                 assert_eq!(atom.xyz, xyz);
             }
         }
+    }
+
+    #[test]
+    fn cluster_site_choice_limits_visible_and_clickable_markers_on_pt111() {
+        use crate::app::studio3d::{Action, AdsorbateSite, handle_studio_local_action};
+        use iced::widget::canvas::Program;
+        use reshiki::materials3d::SurfaceSiteKind;
+
+        let mut slab = Structure::preset(Preset::Pt111Slab);
+        slab.delete_atoms(&[12, 13]);
+        slab.bake_supercell([2, 2, 1]).unwrap();
+        assert_eq!(slab.atoms.len(), 48);
+        let mut source = Structure::empty();
+        source.add_atom("Au", [-1.44, 0., 0.], None);
+        source.add_atom("Au", [1.44, 0., 0.], None);
+        let mut studio = Studio::new(None, slab.clone(), None, None, [1; 3]);
+        studio.paste_cluster(Arc::new(source.copy_surface_cluster(&[]).unwrap()));
+        // Look down c to separate a hidden marker from every visible hit area.
+        studio.camera.rotation = [1., 0., 0., 0.];
+        studio.camera.perspective = 0.;
+        studio.camera.zoom = 1.6;
+        let bounds = Rectangle::with_size(Size::new(596., 510.));
+        let state = ViewportState::default();
+        for (kind, count) in [
+            (AdsorbateSite::Top, 16),
+            (AdsorbateSite::Bridge, 48),
+            (AdsorbateSite::Hollow, 32),
+        ] {
+            handle_studio_local_action(&mut studio, Action::SetClusterSite(kind));
+            let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+            let pending = vp.pending_cluster.unwrap();
+            assert_eq!(pending.selected_site, None);
+            let positions = pending.positions.as_ref().unwrap();
+            let center = scale3(add3(positions[0], positions[1]), 0.5);
+            assert!(len3(sub3(pending.target.unwrap(), center)) < 1e-8);
+            assert_eq!(vp.visible_sites().count(), count);
+            let projection = vp.projection(&state, bounds, false).unwrap();
+            let click = |xyz| {
+                let mut state = ViewportState::default();
+                let cursor = mouse::Cursor::Available(projection.project_world(xyz).0);
+                let _ = vp.update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                    bounds,
+                    cursor,
+                );
+                vp.update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                    bounds,
+                    cursor,
+                )
+                .and_then(|a| a.into_inner().0)
+            };
+            let hidden = if kind == AdsorbateSite::Top {
+                SurfaceSiteKind::Bridge
+            } else {
+                SurfaceSiteKind::Top
+            };
+            let hidden = pending
+                .sites
+                .iter()
+                .find(|site| site.kind == hidden && !site.occupied)
+                .unwrap();
+            assert!(!matches!(
+                click(hidden.position),
+                Some(ViewportEvent::ClickAdsorptionSite(_))
+            ));
+            let (i, site) = vp.visible_sites().find(|(_, site)| !site.occupied).unwrap();
+            let pin = site.position;
+            let event = click(pin).unwrap();
+            assert!(matches!(event, ViewportEvent::ClickAdsorptionSite(index) if index == i));
+            handle_studio_local_action(&mut studio, Action::Viewport(event));
+            let pinned = studio.pending_cluster.as_ref().unwrap();
+            assert_eq!(pinned.selected_site, Some(i));
+            assert_eq!(pinned.target, Some(pin));
+            assert_eq!(studio.structure, slab);
+        }
+    }
+
+    #[test]
+    fn cluster_marker_pins_the_preview_until_apply_or_cancel() {
+        use crate::app::studio3d::{Action, InspectorPage, handle_studio_local_action};
+        use iced::widget::canvas::Program;
+
+        let mut source = Structure::empty();
+        source.add_atom("C", [-0.55, 0., 0.], None);
+        source.add_atom("O", [0.55, 0., 0.], Some(0));
+        let cluster = Arc::new(source.copy_surface_cluster(&[]).unwrap());
+        let mut slab = Structure::empty();
+        slab.add_atom("Pt", [6., 6., 3.], None);
+        slab.cell = Lattice::from_parameters(12., 12., 20., 90., 90., 90.);
+        let n = slab.atoms.len();
+        let mut studio = Studio::new(None, slab.clone(), None, None, [1; 3]);
+        studio.show_adsorption_sites = true;
+        studio.paste_cluster(cluster.clone());
+        assert_eq!(studio.page, InspectorPage::Cell);
+        assert!(!studio.is_dirty());
+        let (index, event) = {
+            let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+            assert!(vp.adsorbate_preview.is_none());
+            let pending = vp.pending_cluster.unwrap();
+            assert!(Arc::ptr_eq(&pending.sites, &vp.adsorption_sites));
+            assert_eq!(pending.positions.as_ref().unwrap().len(), 2);
+            let (index, site) = vp
+                .adsorption_sites
+                .iter()
+                .enumerate()
+                .find(|(_, s)| !s.occupied)
+                .unwrap();
+            let mut state = ViewportState::default();
+            let bounds = Rectangle::new(Point::new(60., 85.), Size::new(900., 660.));
+            let p = vp
+                .projection(&state, bounds, false)
+                .unwrap()
+                .project_world(site.position)
+                .0;
+            let cursor = mouse::Cursor::Available(Point::new(bounds.x + p.x, bounds.y + p.y));
+            let _ = vp.update(
+                &mut state,
+                &iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                bounds,
+                cursor,
+            );
+            let event = vp
+                .update(
+                    &mut state,
+                    &iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                    bounds,
+                    cursor,
+                )
+                .and_then(|a| a.into_inner().0)
+                .unwrap();
+            assert!(matches!(event,ViewportEvent::ClickAdsorptionSite(i) if i == index));
+            (index, event)
+        };
+        handle_studio_local_action(&mut studio, Action::Viewport(event));
+        for action in [
+            Action::SetClusterHeight("3.0".into()),
+            Action::SetClusterTilt("15".into()),
+            Action::SetClusterAzimuth("90".into()),
+        ] {
+            handle_studio_local_action(&mut studio, action);
+        }
+        let pending = studio.pending_cluster.as_ref().unwrap();
+        assert_eq!(pending.selected_site, Some(index));
+        let pose = pending.positions.clone().unwrap();
+        assert!((len3(sub3(pose[0], pose[1])) - 1.10).abs() < 1e-9);
+        assert_eq!(studio.structure, slab);
+        handle_studio_local_action(&mut studio, Action::ApplyCluster);
+        assert!(studio.pending_cluster.is_none());
+        assert_eq!(studio.selection, [n, n + 1]);
+        assert_eq!(studio.structure.atoms[n].xyz, pose[0]);
+        assert_eq!(studio.structure.atoms[n + 1].xyz, pose[1]);
+        handle_studio_local_action(&mut studio, Action::Undo);
+        studio.paste_cluster(cluster);
+        handle_studio_local_action(&mut studio, Action::SetClusterHeight("bad".into()));
+        assert!(studio.pending_cluster.as_ref().unwrap().positions.is_err());
+        handle_studio_local_action(&mut studio, Action::CancelCluster);
+        assert!(studio.pending_cluster.is_none() && studio.can_redo());
+        assert_eq!(studio.structure, slab);
     }
 
     #[test]
