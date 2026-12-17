@@ -910,11 +910,17 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             res_col = res_col.push(metrics);
         }
 
-        if res.frames.len() >= 2
-            && res.active_frame > 0
+        // Keep the scrubber in place when stepping off the reference image.
+        if max_frame > 0
             && let Some(first) = res.frames.first()
-            && let Some((rms, max)) = frame.displacements_from(first)
         {
+            let displacement = if res.active_frame == 0 {
+                "Reference".into()
+            } else if let Some((rms, max)) = frame.displacements_from(first) {
+                format!("{rms:.3} Å (max {max:.2} Å)")
+            } else {
+                "—".into()
+            };
             res_col = res_col.push(row![
                 text(if is_periodic {
                     "RMS shift (PBC)"
@@ -924,9 +930,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 .size(11.5)
                 .style(muted_text),
                 Space::new().width(Length::Fill),
-                text(format!("{rms:.3} Å (max {max:.2} Å)"))
-                    .size(11.5)
-                    .font(Font::MONOSPACE),
+                text(displacement).size(11.5).font(Font::MONOSPACE),
             ]);
         }
 

@@ -110,6 +110,10 @@ impl Ui {
             .and_then(|node| node.visible_bounds)
             .expect("the focused button must be visible")
             .center();
+        self.click_at(app, point)
+    }
+
+    fn click_at(&mut self, app: &App, point: iced::Point) -> Vec<Message> {
         let mut ui = UserInterface::build(
             app.view(),
             self.size,
@@ -1604,7 +1608,8 @@ async fn studio_neb_result_buttons_navigate_apply_and_revert_the_visible_image()
     use crate::app::studio3d::{Action, InspectorPage, Preset};
 
     let size = Size::new(1024., 640.);
-    let mut ui = Ui::new(size).await;
+    let mut ui =
+        Ui::with_backend(size, std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref()).await;
     let (mut app, _) = App::new();
     app.tab.busy = false;
     let _ = app.update(Message::WindowSize(size));
@@ -1642,14 +1647,36 @@ async fn studio_neb_result_buttons_navigate_apply_and_revert_the_visible_image()
     let original = document(&app);
     let task = app.update(native(&mut ui, &app, "studio3d-neb-preview"));
     ui.run_task(&mut app, task).await;
-    let result = |ui: &mut Ui, app: &App, key: &str| {
+    fn result(ui: &mut Ui, app: &App, key: &str) -> reshiki::accessibility::Node {
         let prefix = format!("studio3d-result-{key}-");
         ui.snapshot(app)
             .nodes
             .into_iter()
             .find(|node| node.id.starts_with(&prefix))
             .unwrap_or_else(|| panic!("missing result control {key}"))
-    };
+    }
+    async fn walk_images(ui: &mut Ui, app: &mut App, next_id: &str) {
+        let _ = app.studio3d_action(Action::ScrubTrajectory(0));
+        ui.focus(app, next_id);
+        let first = result(ui, app, "next");
+        assert_eq!(first.value.as_deref(), Some("Image 1 of 5"));
+        // Keep the pointer still. Refocusing Next at each step would mask a layout shift.
+        let point = first.visible_bounds.unwrap().center();
+        for image in 2..=5 {
+            for message in ui.click_at(app, point) {
+                let task = app.update(message);
+                ui.run_task(app, task).await;
+            }
+            let next = result(ui, app, "next");
+            assert_eq!(next.value, Some(format!("Image {image} of 5")));
+            assert_eq!(next.enabled, image < 5);
+            let center = next.visible_bounds.unwrap().center();
+            assert!(
+                center.distance(point) < 0.5,
+                "Image {image}: Next moved from {point:?} to {center:?}"
+            );
+        }
+    }
     let previous = result(&mut ui, &app, "previous");
     let next = result(&mut ui, &app, "next");
     let apply = result(&mut ui, &app, "apply");
@@ -1731,6 +1758,9 @@ async fn studio_neb_result_buttons_navigate_apply_and_revert_the_visible_image()
         operation::Outcome::None
     ));
 
+    walk_images(&mut ui, &mut app, &next.id).await;
+    assert_eq!(document(&app), original);
+
     // A calculated band marks the selected image even if there is no peak.
     let task = app.studio3d_action(Action::RunLocalPreview);
     ui.run_task(&mut app, task).await;
@@ -1739,6 +1769,7 @@ async fn studio_neb_result_buttons_navigate_apply_and_revert_the_visible_image()
     assert!(ts.name == "Jump to TS candidate" || ts.name == "Jump to marked image");
     let current = result(&mut ui, &app, "apply").value;
     assert_eq!(current, Some(format!("{} of 5", ts.value.unwrap())));
+    walk_images(&mut ui, &mut app, &next.id).await;
     let _ = app.studio3d_action(Action::ScrubTrajectory(0));
     let _ = app.update(native(&mut ui, &app, &ts.id));
     assert_eq!(result(&mut ui, &app, "apply").value, current);
