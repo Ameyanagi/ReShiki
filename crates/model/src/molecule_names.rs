@@ -305,7 +305,10 @@ fn position(doc: &Document, atoms: &[u64], caption: &Annotation) -> Option<Point
 fn below(doc: &Document, (lo, hi): (Point, Point), caption: &Annotation) -> Point {
     let width = caption.size().0;
     let gap = doc.drawing_style.font_size().max(12.) * 0.5;
-    Point::new((lo.x + hi.x - width) / 2., hi.y + gap)
+    Point::new(
+        (lo.x + hi.x - width) / 2.,
+        hi.y + gap + caption.caption_padding(),
+    )
 }
 
 /// Follow a geometry-only preview for complete named molecules among `ids`.

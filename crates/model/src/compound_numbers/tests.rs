@@ -301,6 +301,79 @@ fn numbers_coexist_with_and_follow_property_captions() {
 }
 
 #[test]
+fn painted_captions_keep_clearance_through_preview_and_undo() {
+    use crate::{
+        document::TextboxBackground,
+        linked_properties::{self, Property},
+        molecule_names,
+        palette::Color,
+    };
+    for name in [false, true] {
+        let mut doc = Document::default();
+        let ids = molecule(&mut doc, 0., 0.);
+        if name {
+            molecule_names::show(
+                &mut doc,
+                &ids,
+                "ethane".into(),
+                "CC".into(),
+                TextFormat::default(),
+                true,
+            )
+            .unwrap();
+        } else {
+            linked_properties::toggle(
+                &mut doc,
+                &ids,
+                Property::Formula,
+                TextFormat::default(),
+                false,
+            )
+            .unwrap();
+        }
+        add(&mut doc, &ids);
+        let mut history = History::default();
+        let start = doc.annotations[0].position;
+        let number = caption(&doc, &ids).position;
+        edit(&mut doc, &mut history, |d| {
+            for a in &mut d.annotations {
+                let mut background = TextboxBackground {
+                    padding_pt: 10.,
+                    ..Default::default()
+                };
+                background.style.effects.opacity = Some(0.5);
+                a.background = Some(background);
+            }
+        });
+        assert_eq!(doc.annotations[0].position, start);
+        assert_eq!(caption(&doc, &ids).position, number);
+        edit(&mut doc, &mut history, |d| {
+            for a in &mut d.annotations {
+                a.background.as_mut().unwrap().style.fill = Some(Color::Paper);
+            }
+        });
+        let pad = crate::style::DEFAULT.world(10.);
+        assert!(doc.annotations[0].position.distance(start.offset(0., pad)) < 0.001);
+        let expected = number.offset(0., 3. * pad);
+        assert!(caption(&doc, &ids).position.distance(expected) < 0.001);
+        let mut preview = doc.clone();
+        preview.translate(&ids, 25., 11.);
+        preview_layout(&mut preview, &doc);
+        edit(&mut doc, &mut history, |d| d.translate(&ids, 25., 11.));
+        assert_eq!(doc.annotations, preview.annotations);
+        assert!(
+            caption(&doc, &ids)
+                .position
+                .distance(expected.offset(25., 11.))
+                < 0.001
+        );
+        assert!(history.undo(&mut doc));
+        assert!(history.undo(&mut doc));
+        assert_eq!(caption(&doc, &ids).position, number);
+    }
+}
+
+#[test]
 fn format_40_keeps_visible_text_without_optional_links_and_old_files_open() {
     let mut doc = Document::default();
     let atoms = molecule(&mut doc, 0., 0.);
@@ -643,6 +716,35 @@ fn repeated_structure_keeps_local_yield_and_fixed_copies_through_native_files() 
 }
 
 #[test]
+fn resizing_a_number_span_follows_the_molecule_once_and_keeps_the_top_gap() {
+    let mut doc = Document::default();
+    let atoms = molecule(&mut doc, 0., 0.);
+    set_reference(
+        &mut doc,
+        &atoms,
+        TextFormat::default(),
+        reference("3a", true, "82%"),
+    )
+    .unwrap();
+    let first = caption(&doc, &atoms).clone();
+    let mut history = History::default();
+    edit(&mut doc, &mut history, |doc| {
+        doc.translate(&atoms, 70., 18.);
+        let a = &mut doc.annotations[0];
+        a.format.apply(
+            &a.text,
+            Some(1..3),
+            &crate::typography::StyleChange::Size(24.),
+        );
+    });
+    let resized = caption(&doc, &atoms);
+    assert_eq!(resized.format.style, first.format.style);
+    assert!(resized.size().0 > first.size().0);
+    assert!((resized.centre().x - first.centre().x - 70.).abs() < 0.001);
+    assert!((resized.position.y - first.position.y - 18.).abs() < 0.001);
+}
+
+#[test]
 fn relabel_reuses_annotation_and_keeps_manual_offset_and_yield_style() {
     use crate::typography::StyleChange;
     let mut doc = Document::default();
@@ -866,6 +968,62 @@ fn crowded_custom_caption_wraps_below_its_molecule_but_respects_a_manual_offset(
 }
 
 #[test]
+fn padded_reference_wraps_against_a_painted_neighbor_and_grows_down() {
+    let mut doc = Document::default();
+    let left = molecule(&mut doc, 0., 0.);
+    let right = molecule(&mut doc, 600., 0.);
+    let mut product = CompoundReference {
+        before: "Product ".into(),
+        after: " (81%, R=Me)".into(),
+        ..reference("3a", false, "")
+    };
+    set_reference(&mut doc, &left, TextFormat::default(), product.clone()).unwrap();
+    add(&mut doc, &right);
+    // Leave just enough room for the plain text. Both painted margins
+    // must come out of the width available to the custom caption.
+    let gap = doc.drawing_style.font_size() * 0.25;
+    let x = caption(&doc, &left).bounds().1.x + gap + 1.;
+    let neighbor = caption(&doc, &right).clone();
+    doc.translate(&[neighbor.id], x - neighbor.position.x, 0.);
+    let mut font_edit = doc.clone();
+    edit(&mut font_edit, &mut History::default(), |d| {
+        let id = caption(d, &left).id;
+        let text = d.annotations.iter_mut().find(|a| a.id == id).unwrap();
+        text.format.style.size_pt += 2.;
+    });
+    let grown = caption(&font_edit, &left);
+    assert!(
+        grown.format.width_pt.is_some(),
+        "font change needs a new line"
+    );
+    assert!(grown.bounds().1.x + gap <= x + 0.001);
+    assert_eq!(caption(&font_edit, &right), caption(&doc, &right));
+    edit(&mut doc, &mut History::default(), |d| {
+        for a in &mut d.annotations {
+            let box_style = a.background.get_or_insert_with(Default::default);
+            box_style.padding_pt = 5.;
+            box_style.style.width_pt = 0.6;
+        }
+    });
+    assert!(
+        caption(&doc, &left).format.width_pt.is_some(),
+        "padding needs a new line immediately"
+    );
+    let top = caption(&doc, &left).position.y;
+    set_reference(&mut doc, &left, TextFormat::default(), product.clone()).unwrap();
+    let left_box = caption(&doc, &left);
+    let pad = crate::style::DEFAULT.world(5.);
+    assert!(left_box.format.width_pt.is_some());
+    assert!(left_box.bounds().1.x + 2. * pad + gap <= x + 0.001);
+    let height = left_box.size().1;
+    doc = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    product.before = "Isolated intermediate from the first reaction ".into();
+    set_reference(&mut doc, &left, TextFormat::default(), product).unwrap();
+    assert!(caption(&doc, &left).size().1 > height);
+    assert!((caption(&doc, &left).position.y - top).abs() < 0.001);
+}
+
+#[test]
 fn automatic_atom_number_moves_out_of_the_way_of_an_earlier_caption() {
     let mut doc = Document::default();
     let a = molecule(&mut doc, 0., 0.);
@@ -1004,4 +1162,93 @@ fn wrapped_reference_keeps_a_resized_and_moved_box_centered_on_its_manual_positi
     assert_eq!(a.format.width_pt, Some(57.));
     assert!(a.centre().distance(centre) < 0.001);
     assert_eq!(a.text, "Isolated main product 7b (81%, R=Me)");
+}
+
+#[test]
+fn padded_wrapped_number_keeps_its_gap_through_font_edits_and_a_peer_rename() {
+    use crate::{
+        linked_properties::{self, Property},
+        palette::Color,
+        typography::StyleChange,
+    };
+    let mut doc = Document::default();
+    let product = molecule(&mut doc, 0., 0.);
+    let peer = molecule(&mut doc, 600., 0.);
+    linked_properties::toggle(
+        &mut doc,
+        &product,
+        Property::Formula,
+        TextFormat::default(),
+        false,
+    )
+    .unwrap();
+    for (atoms, prefix, suffix) in [(&product, "Product ", " (81%, R=Me)"), (&peer, "(", ")")] {
+        set_reference(
+            &mut doc,
+            atoms,
+            TextFormat::default(),
+            CompoundReference {
+                label: "3a".into(),
+                before: prefix.into(),
+                after: suffix.into(),
+                automatic: false,
+                local: false,
+            },
+        )
+        .unwrap();
+    }
+    let id = caption(&doc, &product).id;
+    let a = doc.annotations.iter_mut().find(|a| a.id == id).unwrap();
+    let centre = a.centre().x;
+    a.format.width_pt = Some(55.);
+    a.position.x = centre - a.size().0 / 2.;
+    let other = caption(&doc, &peer).id;
+    doc.translate(&[other], 23., 11.);
+    let manual = caption(&doc, &peer).centre();
+    let mut history = History::default();
+    edit(&mut doc, &mut history, |d| {
+        for a in &mut d.annotations {
+            if a.id != other {
+                let bg = a.background.get_or_insert_with(Default::default);
+                bg.padding_pt = 6.;
+                bg.style.fill = Some(Color::Paper);
+            }
+        }
+    });
+    let start = caption(&doc, &product).position;
+    let gap = doc.drawing_style.font_size() / 2. + 2. * crate::style::DEFAULT.world(6.);
+    let check = |d: &Document| {
+        let label = caption(d, &product);
+        let formula = &d.annotations[0];
+        assert!((label.centre().x - centre).abs() < 0.001);
+        assert!((formula.centre().x - centre).abs() < 0.001);
+        assert!((label.position.y - formula.bounds().1.y - gap).abs() < 0.001);
+        assert!(caption(d, &peer).centre().distance(manual) < 0.001);
+    };
+    for size in [20., 10., 20., 10.] {
+        edit(&mut doc, &mut history, |d| {
+            for a in &mut d.annotations {
+                a.format.apply(&a.text, None, &StyleChange::Size(size));
+            }
+        });
+        check(&doc);
+    }
+    assert!(caption(&doc, &product).position.distance(start) < 0.001);
+    edit(&mut doc, &mut history, |d| {
+        CompoundSeries::new(1)
+            .unwrap()
+            .edit(
+                d,
+                &peer,
+                TextFormat::default(),
+                CompoundReference {
+                    automatic: false,
+                    ..reference("107b", true, "")
+                },
+            )
+            .unwrap();
+    });
+    assert_eq!(caption(&doc, &product).text, "Product 107b (81%, R=Me)");
+    assert_eq!(caption(&doc, &peer).text, "(107b)");
+    check(&doc);
 }

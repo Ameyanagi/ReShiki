@@ -890,22 +890,26 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             old.annotation == link.annotation
                 && (link.annotation.is_some() || old.atoms == link.atoms)
         });
-        let shift = previous
-            .filter(|_| {
-                caption.as_ref().is_some_and(|caption| {
-                    before
-                        .annotations
-                        .iter()
-                        .any(|a| a.id == caption.id && a.position == caption.position)
-                })
-            })
-            .and_then(|old| {
-                old_bounds
-                    .get(&old.annotation?)
-                    .copied()
-                    .flatten()
-                    .map(bottom)
-            });
+        let shift = previous.and_then(|old| {
+            let caption = caption.as_ref()?;
+            let first = before
+                .annotations
+                .iter()
+                .find(|a| a.id == caption.id && a.position == caption.position)?;
+            let from = bottom(old_bounds.get(&old.annotation?).copied().flatten()?);
+            // refresh and rewrap preserve the centre of the text they receive.
+            // A preceding font edit may already have displaced that centre.
+            let dx = if caption.restyled_from(first) {
+                first.centre().x - caption.centre().x
+            } else {
+                0.
+            };
+            Some((
+                from,
+                dx,
+                caption.caption_padding() - first.caption_padding(),
+            ))
+        });
         let same = previous.is_some_and(|old| {
             covers(old, whole)
                 && before.generic == doc.generic
@@ -955,10 +959,12 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                 // a width set by hand stays until the values change.
                 rewrap(doc, &mut caption, extent(&link.atoms));
             }
-            if let Some(from) = shift
+            if let Some((from, dx, padding)) = shift
                 && let Some(to) = extent(&link.atoms).map(bottom)
             {
-                caption.position = caption.position.offset(to.x - from.x, to.y - from.y);
+                caption.position = caption
+                    .position
+                    .offset(to.x - from.x + dx, to.y - from.y + padding);
             }
             if let Some(current) = doc.annotations.iter_mut().find(|a| a.id == caption.id) {
                 *current = caption;

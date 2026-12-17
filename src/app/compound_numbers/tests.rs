@@ -165,6 +165,61 @@ fn act(app: &mut App, action: super::Action) {
 }
 
 #[test]
+fn font_size_keeps_compound_captions_anchored_in_a_mixed_selection() {
+    use super::dialog::Action as A;
+
+    let (mut app, carbon, oxygen) = app();
+    act(&mut app, A::Open(carbon.clone()));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Apply);
+    let _ = app.update(Message::NumberCompound(oxygen.clone()));
+    let number = compound_numbers::label(&app.tab.doc, &carbon)
+        .unwrap()
+        .annotation;
+    let moved = compound_numbers::label(&app.tab.doc, &oxygen)
+        .unwrap()
+        .annotation;
+    app.tab.doc.translate(&[moved], 32., 19.);
+    // An unlinked copy has identical alignment and text but a fixed insertion point.
+    let mut free = app
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|a| a.id == number)
+        .unwrap()
+        .clone();
+    free.id = app.tab.doc.next_id();
+    free.position = Point::new(450., 100.);
+    let plain = free.id;
+    app.tab.doc.annotations.push(free);
+    app.set_selection(vec![number, moved, plain]);
+
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::FontSize("24".into()));
+    let _ = app.update(Message::ApplyFontSize);
+    let after = app.tab.doc.clone();
+    assert_eq!(after.compound_numbers, before.compound_numbers);
+    for old in &before.annotations {
+        let new = after.annotations.iter().find(|a| a.id == old.id).unwrap();
+        assert_eq!(new.format.style.size_pt, 24.);
+        assert!(new.size().0 > old.size().0);
+        if old.id == number {
+            assert!((new.centre().x - old.centre().x).abs() < 0.001);
+            assert_eq!(new.position.y, old.position.y);
+        } else if old.id == moved {
+            assert!(new.centre().distance(old.centre()) < 0.001);
+        } else {
+            assert_eq!(new.position, old.position);
+        }
+    }
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, after);
+}
+
+#[test]
 fn selecting_a_compound_caption_keeps_the_keyboard_point_without_covering_the_text() {
     use super::dialog::Action as A;
     use crate::canvas::Edit as CanvasEdit;
@@ -724,5 +779,155 @@ fn invalid_caption_keeps_the_dialog_open_until_one_number_is_inserted() {
     assert_eq!(
         compound_numbers::label(&app.tab.doc, &a).unwrap().text,
         "(3a)"
+    );
+}
+
+#[test]
+fn inline_font_only_edit_on_sequential_caption_keeps_top_clearance_wraps_and_preserves_manual_centre()
+ {
+    use reshiki::typography::StyleChange;
+    // 1. Anchored sequential caption: inline font increase keeps top edge fixed
+    //    (grows downward) and keeps horizontal centre aligned.
+    let (mut editor, a, _) = app();
+    let _ = editor.update(Message::NumberCompound(a.clone()));
+    let id = compound_numbers::label(&editor.tab.doc, &a)
+        .unwrap()
+        .annotation;
+    let before = editor
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id == id)
+        .unwrap()
+        .clone();
+    let _ = editor.update(Message::InlineText(inline_text::Action::Begin(
+        Some(id),
+        before.position,
+    )));
+    let _ = editor.update(Message::CaptionAction(Input::SelectAll));
+    let _ = editor.update(Message::TextStyle(StyleChange::Size(24.)));
+    assert!(editor.finish_inline(true));
+    let after = editor
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id == id)
+        .unwrap()
+        .clone();
+    assert!(after.size().1 > before.size().1);
+    assert!(
+        (after.position.y - before.position.y).abs() < 0.01,
+        "anchored inline font edit must keep top edge fixed: before={} after={}",
+        before.position.y,
+        after.position.y
+    );
+    assert!(
+        (after.centre().x - before.centre().x).abs() < 0.01,
+        "anchored inline font edit must stay horizontally centred"
+    );
+
+    // 2. Manually moved sequential caption: inline font increase preserves its
+    //    manual centre without double-applying the centre correction.
+    let mut moved_app = editor;
+    let prev = moved_app.tab.doc.clone();
+    moved_app.tab.doc.translate(&[id], 30., 25.);
+    moved_app.changed(prev);
+    let before_moved = moved_app
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id == id)
+        .unwrap()
+        .clone();
+    let _ = moved_app.update(Message::InlineText(inline_text::Action::Begin(
+        Some(id),
+        before_moved.position,
+    )));
+    let _ = moved_app.update(Message::CaptionAction(Input::SelectAll));
+    let _ = moved_app.update(Message::TextStyle(StyleChange::Size(36.)));
+    assert!(moved_app.finish_inline(true));
+    let after_moved = moved_app
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id == id)
+        .unwrap()
+        .clone();
+    assert!(
+        after_moved.centre().distance(before_moved.centre()) < 0.01,
+        "manually placed caption must preserve its centre without double-correction: before={:?} after={:?}",
+        before_moved.centre(),
+        after_moved.centre()
+    );
+
+    // 3. Crowded anchored sequential caption: inline font increase triggers wrapping
+    //    and keeps its top clearance intact.
+    let (mut crowded, _, _) = app();
+    crowded.tab.doc = Document::default();
+    let left_atom = crowded.tab.doc.add_atom("C", Point::new(0., 0.));
+    let right_atom = crowded.tab.doc.add_atom("C", Point::new(220., 0.));
+    let _ = crowded.update(Message::NumberCompound(vec![left_atom]));
+    let _ = crowded.update(Message::NumberCompound(vec![right_atom]));
+    let left_id = compound_numbers::label(&crowded.tab.doc, &[left_atom])
+        .unwrap()
+        .annotation;
+    // Give the sequential caption a multi-word override that fits on one line at
+    // default size, then enlarge its font inline so it crowds its neighbor.
+    let _ = crowded.update(Message::InlineText(inline_text::Action::Begin(
+        Some(left_id),
+        Point::default(),
+    )));
+    let _ = crowded.update(Message::CaptionAction(Input::SelectAll));
+    let _ = crowded.update(Message::CaptionAction(Input::Edit(Edit::Paste(
+        "Product 1a (81%, R=Me)".to_owned().into(),
+    ))));
+    assert!(crowded.finish_inline(true));
+    let before_crowd = crowded
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id == left_id)
+        .unwrap()
+        .clone();
+    assert!(before_crowd.format.width_pt.is_none());
+    let _ = crowded.update(Message::InlineText(inline_text::Action::Begin(
+        Some(left_id),
+        before_crowd.position,
+    )));
+    let _ = crowded.update(Message::CaptionAction(Input::SelectAll));
+    let _ = crowded.update(Message::TextStyle(StyleChange::Size(18.)));
+    assert!(crowded.finish_inline(true));
+    let after_crowd = crowded
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id == left_id)
+        .unwrap()
+        .clone();
+    let right_caption = crowded
+        .tab
+        .doc
+        .annotations
+        .iter()
+        .find(|x| x.id != left_id)
+        .unwrap()
+        .clone();
+    assert!(
+        after_crowd.format.width_pt.is_some(),
+        "crowded anchored inline font edit must trigger wrapping"
+    );
+    assert!(
+        after_crowd.bounds().1.x < right_caption.position.x,
+        "wrapped caption must stay clear of its neighbor"
+    );
+    assert!(
+        (after_crowd.position.y - before_crowd.position.y).abs() < 0.01,
+        "wrapped caption must keep its top clearance"
     );
 }

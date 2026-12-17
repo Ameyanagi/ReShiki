@@ -197,11 +197,7 @@ impl CompoundNumber {
             // extra lines should grow down, keeping even a custom width intact.
             let top = caption.position.y;
             let keep_top = caption.format.width_pt.is_some()
-                && caption.angle == 0.
-                && caption.format.alignment == TextAlign::Center
-                && origin.is_some_and(|at| {
-                    (centre.x - at.x).abs() < 0.001 && (top - at.y).abs() < 0.001
-                });
+                && origin.is_some_and(|at| at_caption_origin(caption, centre.x, at));
             // The editor preserves styles on the common prefix and suffix.
             caption
                 .format
@@ -228,11 +224,20 @@ struct Placement {
     at: Point,
 }
 
+fn annotation_indices(doc: &Document) -> HashMap<u64, usize> {
+    doc.annotations
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (a.id, i))
+        .collect()
+}
+
 // Measure disjoint molecules and their linked captions in one pass. Reading
 // order uses the molecule bounds. Placement also clears its names/properties.
 fn placements<'a>(
     doc: &Document,
     groups: impl Iterator<Item = &'a [u64]>,
+    indices: Option<&HashMap<u64, usize>>,
 ) -> Vec<Option<Placement>> {
     let mut selections: Vec<_> = groups.map(<[u64]>::to_vec).collect();
     let count = selections.len();
@@ -262,7 +267,7 @@ fn placements<'a>(
                 .collect();
             if !targets.is_empty() {
                 selections.push(vec![id]);
-                linked.push(targets);
+                linked.push((id, targets));
             }
         }
     }
@@ -284,14 +289,30 @@ fn placements<'a>(
             })
         })
         .collect();
-    for (targets, extra) in linked.into_iter().zip(bounds.into_iter().skip(count)) {
+    if linked.is_empty() {
+        return entries;
+    }
+    // Reuse the edit/preview indices. Standalone numbering needs an index
+    // only if the selected molecules actually have property or name captions.
+    let local;
+    let indices = if let Some(indices) = indices {
+        indices
+    } else {
+        local = annotation_indices(doc);
+        &local
+    };
+    for ((id, targets), extra) in linked.into_iter().zip(bounds.into_iter().skip(count)) {
         let Some((left, right)) = extra else { continue };
+        let pad = indices
+            .get(&id)
+            .and_then(|&i| doc.annotations.get(i))
+            .map_or(0., Annotation::caption_padding);
         for i in targets {
             if let Some(Some(p)) = entries.get_mut(i)
-                && left.x <= p.hi.x
-                && right.x >= p.lo.x
+                && left.x - pad <= p.hi.x
+                && right.x + pad >= p.lo.x
             {
-                p.at.y = p.at.y.max(right.y);
+                p.at.y = p.at.y.max(right.y + pad);
             }
         }
     }
@@ -299,7 +320,7 @@ fn placements<'a>(
 }
 
 fn anchor(doc: &Document, atoms: &[u64]) -> Option<Point> {
-    placements(doc, std::iter::once(atoms))
+    placements(doc, std::iter::once(atoms), None)
         .pop()
         .flatten()
         .map(|p| p.at)
@@ -367,68 +388,105 @@ fn caption_origin(doc: &Document, at: Point) -> Point {
     at.offset(0., doc.drawing_style.font_size().max(12.) * 0.5)
 }
 
+fn at_caption_origin(caption: &Annotation, centre_x: f32, at: Point) -> bool {
+    caption.angle == 0.
+        && caption.format.alignment == TextAlign::Center
+        && (centre_x - at.x).abs() < 0.001
+        && (caption.position.y - (at.y + caption.caption_padding())).abs() < 0.001
+}
+
 // A custom caption can run into a neighbouring number on a crowded scheme.
 // Only wrap the occurrence being edited, and only at its default position.
 // Leave moved, resized and rotated text boxes entirely under manual control.
 fn fit_caption(doc: &mut Document, atoms: &[u64]) {
-    let Some(link) = label(doc, atoms) else {
+    let Some(link) = doc.compound_numbers.iter().find(|n| n.matches(atoms)) else {
         return;
     };
-    let Some(caption) = doc.annotations.iter().find(|a| a.id == link.annotation) else {
+    let Some((i, caption)) = doc
+        .annotations
+        .iter()
+        .enumerate()
+        .find(|(_, a)| a.id == link.annotation)
+    else {
         return;
     };
-    if !caption.text.contains(' ')
-        || caption.angle != 0.
-        || caption.format.width_pt.is_some()
-        || caption.format.alignment != TextAlign::Center
+    if can_wrap(caption)
+        && let Some(at) = anchor(doc, atoms).map(|p| caption_origin(doc, p))
     {
-        return;
+        fit_captions(
+            &mut doc.annotations,
+            &[(i, link, at)],
+            doc.drawing_style.font_size() * 0.25,
+        );
     }
-    let Some(at) = anchor(doc, atoms).map(|p| caption_origin(doc, p)) else {
-        return;
-    };
+}
+
+fn can_wrap(caption: &Annotation) -> bool {
+    caption.format.width_pt.is_none()
+        && caption.angle == 0.
+        && caption.format.alignment == TextAlign::Center
+        && caption.text.contains(' ')
+}
+
+fn painted_bounds(caption: &Annotation) -> (Point, Point) {
     let (lo, hi) = caption.bounds();
-    let centre = (lo.x + hi.x) / 2.;
-    if (centre - at.x).abs() > 0.001 || (lo.y - at.y).abs() > 0.001 {
-        return;
-    }
-    let gap = doc.drawing_style.font_size() * 0.25;
-    let mut room = (hi.x - lo.x) / 2.;
-    for other in &doc.annotations {
-        if other.id == caption.id {
+    let pad = caption.caption_padding();
+    (lo.offset(-pad, -pad), hi.offset(pad, pad))
+}
+
+fn fit_captions(
+    annotations: &mut [Annotation],
+    edits: &[(usize, &CompoundNumber, Point)],
+    gap: f32,
+) {
+    // Measure each neighbour once for the entire style change. Pointer
+    // previews and ordinary movement never enter this pass.
+    let mut bounds: Vec<_> = annotations.iter().map(painted_bounds).collect();
+    for &(i, link, at) in edits {
+        let Some((caption, &(lo, hi))) = annotations.get_mut(i).zip(bounds.get(i)) else {
+            continue;
+        };
+        let centre = (lo.x + hi.x) / 2.;
+        if !at_caption_origin(caption, centre, at) {
             continue;
         }
-        let (a, b) = other.bounds();
-        if a.y < hi.y && b.y > lo.y {
-            room = room.min((a.x - centre).max(centre - b.x) - gap);
+        let pad = caption.caption_padding();
+        let half = (hi.x - lo.x) / 2. - pad;
+        let mut room = half;
+        for (j, &(a, b)) in bounds.iter().enumerate() {
+            if j != i && a.y < hi.y && b.y > lo.y {
+                room = room.min((a.x - centre).max(centre - b.x) - gap - pad);
+            }
         }
-    }
-    let width = 2. * room * crate::style::DEFAULT.points_per_world();
-    if 2. * room >= hi.x - lo.x || !(10.0..=2000.0).contains(&width) {
-        return;
-    }
-    // Keep a parenthesized note together on the second line when it fits.
-    let mut wrapped = caption.clone();
-    let mut target = width;
-    if let Some(reference) = &link.reference
-        && reference.after.starts_with(" (")
-        && reference.after.ends_with(')')
-        && caption.format.spans.is_empty()
-    {
-        let split = caption.text.len() - reference.after.len() + 1;
-        let (prefix, note) = caption.text.split_at(split);
-        let measure = |part: &str| crate::typography::layout(part, &caption.format).width;
-        let needed = measure(prefix).max(measure(note)) * crate::style::DEFAULT.points_per_world();
-        target = width.min(needed.ceil().max(10.));
-    }
-    wrapped.format.width_pt = Some(target);
-    let (w, h) = wrapped.size();
-    if w > 2. * room + 0.001 || h <= hi.y - lo.y + 0.001 {
-        return;
-    }
-    wrapped.position.x = centre - w / 2.;
-    if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == wrapped.id) {
-        *a = wrapped;
+        let width = 2. * room * crate::style::DEFAULT.points_per_world();
+        if room >= half || !(10.0..=2000.0).contains(&width) {
+            continue;
+        }
+        // Keep a parenthesized note together on the second line when it fits.
+        let mut wrapped = caption.clone();
+        let mut target = width;
+        if let Some(reference) = &link.reference
+            && reference.after.starts_with(" (")
+            && reference.after.ends_with(')')
+            && caption.format.spans.is_empty()
+        {
+            let split = caption.text.len() - reference.after.len() + 1;
+            let (prefix, note) = caption.text.split_at(split);
+            let measure = |part: &str| crate::typography::layout(part, &caption.format).width;
+            let needed =
+                measure(prefix).max(measure(note)) * crate::style::DEFAULT.points_per_world();
+            target = width.min(needed.ceil().max(10.));
+        }
+        wrapped.format.width_pt = Some(target);
+        let (w, h) = wrapped.size();
+        if w > 2. * room + 0.001 || h <= hi.y - lo.y - 2. * pad + 0.001 {
+            continue;
+        }
+        wrapped.position.x = centre - w / 2.;
+        if let Some(area) = bounds.get_mut(i) {
+            *area = painted_bounds(&wrapped);
+        }
+        *caption = wrapped;
     }
 }
 
@@ -596,7 +654,7 @@ fn reading_order<'a>(
 ) -> Vec<(usize, Point)> {
     let tolerance = doc.drawing_style.bond_length_world * 0.25;
     let groups: Vec<_> = components.collect();
-    let mut items: Vec<_> = placements(doc, groups.iter().copied())
+    let mut items: Vec<_> = placements(doc, groups.iter().copied(), None)
         .into_iter()
         .zip(groups)
         .enumerate()
@@ -690,48 +748,91 @@ fn follow_captions(doc: &mut Document, before: &Document, edited: bool) {
         .iter()
         .map(|n| (n.annotation, n))
         .collect();
-    let old: HashMap<_, _> = before.annotations.iter().map(|a| (a.id, a)).collect();
-    let captions: HashMap<_, _> = doc
-        .annotations
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (a.id, i))
-        .collect();
+    let old = annotation_indices(before);
+    let captions = annotation_indices(doc);
     let pairs: Vec<_> = doc
         .compound_numbers
         .iter()
         .filter_map(|link| {
             let id = link.annotation;
             let previous = links.get(&id)?;
-            let first = old.get(&id)?;
+            let first = before.annotations.get(*old.get(&id)?)?;
             let &i = captions.get(&id)?;
             let now = doc.annotations.get(i)?;
             // Moving both the molecule and its annotation has already placed it.
-            // Reflowing a managed number preserves its centre, not its top left.
+            // Reflowing a managed number or applying an inline font-only edit
+            // (`set_label_text`) preserves its centre, not its top left.
             (first.position == now.position
                 || edited
-                    && (!link.fixed || link.reference.is_some())
-                    && first.text != now.text
-                    && first.centre().distance(now.centre()) < 0.001)
-                .then_some((i, previous.atoms.as_slice(), link.atoms.as_slice()))
+                    && first.centre().distance(now.centre()) < 0.001
+                    && (now.restyled_from(first)
+                        || (!link.fixed || link.reference.is_some()) && first.text != now.text))
+                .then_some((i, previous.atoms.as_slice(), link, first))
         })
         .collect();
-    let from = placements(before, pairs.iter().map(|&(_, ids, _)| ids));
-    let to = placements(doc, pairs.iter().map(|&(_, _, ids)| ids));
+    let from = placements(before, pairs.iter().map(|&(_, ids, ..)| ids), Some(&old));
+    let to = placements(
+        doc,
+        pairs.iter().map(|&(_, _, link, _)| link.atoms.as_slice()),
+        Some(&captions),
+    );
     let indicators: HashSet<_> = crate::atom_labels::indicator_atoms(doc).collect();
     let mut moved = false;
-    for ((i, _, ids), (previous, current)) in pairs.into_iter().zip(from.into_iter().zip(to)) {
+    let mut refit = vec![];
+    for ((i, _, link, first), (previous, current)) in
+        pairs.into_iter().zip(from.into_iter().zip(to))
+    {
         // Indicator positions depend on preceding captions, even when the
         // underlying molecule itself hasn't moved.
-        let at = if moved && ids.iter().any(|id| indicators.contains(id)) {
-            anchor(doc, ids)
+        let at = if moved && link.atoms.iter().any(|id| indicators.contains(id)) {
+            placements(doc, std::iter::once(link.atoms.as_slice()), Some(&captions))
+                .pop()
+                .flatten()
+                .map(|p| p.at)
         } else {
             current.map(|p| p.at)
         };
         if let (Some(a), Some(b), Some(caption)) = (previous, at, doc.annotations.get_mut(i)) {
-            moved |= b != a.at;
-            caption.position = caption.position.offset(b.x - a.at.x, b.y - a.at.y);
+            let mut dx = b.x - a.at.x;
+            let mut dy = b.y - a.at.y;
+            let pad = caption.caption_padding() - first.caption_padding();
+            // A direct font edit leaves the top left in place, whereas an
+            // inline text edit (`set_label_text`) moves the top left to keep
+            // the centre fixed. Restore the original centre horizontally, keep
+            // the centre vertically when manually placed, and keep a default
+            // anchored caption's top clearance so it grows down.
+            let changed = edited && caption.restyled_from(first);
+            let mut fit = false;
+            if changed || pad != 0. {
+                let centre = first.centre();
+                let anchored = at_caption_origin(first, centre.x, caption_origin(before, a.at));
+                if changed {
+                    let resized = caption.centre();
+                    dx += centre.x - resized.x;
+                    if anchored {
+                        dy += first.position.y - caption.position.y;
+                    } else {
+                        dy += centre.y - resized.y;
+                    }
+                }
+                if anchored {
+                    dy += pad;
+                    fit = edited && can_wrap(caption);
+                }
+            }
+            moved |= dx != 0. || dy != 0.;
+            caption.position = caption.position.offset(dx, dy);
+            if fit {
+                refit.push((i, link, caption_origin(doc, b)));
+            }
         }
+    }
+    if !refit.is_empty() {
+        fit_captions(
+            &mut doc.annotations,
+            &refit,
+            doc.drawing_style.font_size() * 0.25,
+        );
     }
 }
 
