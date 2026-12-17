@@ -426,6 +426,24 @@ fn prepare(
             Contents::Office(package) => package.unverified_pictures,
             Contents::Native(..) => 0,
         };
+        if let Contents::Office(package) = &contents {
+            for group in package.native_only.chunks(12) {
+                let ids = group
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let noun = if group.len() == 1 {
+                    "Drawing"
+                } else {
+                    "Drawings"
+                };
+                report.details.push(format!(
+                    "{} · {noun} {ids} · Using native Word add-in data. The matching previews contain no separate drawing data and may be out of date.",
+                    relative.display()
+                ));
+            }
+        }
         let docs = contents.documents();
         if docs.is_empty() {
             let reason = if unverified_pictures > 0 {

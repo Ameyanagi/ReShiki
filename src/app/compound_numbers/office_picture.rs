@@ -1,5 +1,6 @@
-//! Editable, ordinary Office pictures. Read only the native snapshot.
+//! Editable Office pictures and Word add-in previews.
 //! Never load resources from an Office-supplied SVG or infer bonds from pixels.
+use super::office_record;
 use reshiki::{
     document::Document,
     export::{self, Background},
@@ -99,6 +100,45 @@ pub(super) fn read(
     Ok(Some((doc, picture)))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WordSource {
+    CheckedAgainstPicture,
+    NativeOnly,
+}
+
+/// The add-in stores the PNG it inserted alongside the native drawing.
+/// Check the actual Word media against that record. Rendering the same
+/// document with another machine's fonts can change its pixels and size.
+pub(super) fn record_picture(
+    record: &office_record::Record,
+    media: &[u8],
+) -> Result<(Document, Picture, WordSource), String> {
+    if media != record.png.as_slice() {
+        return Err("The picture in Word differs from its ReShiki add-in preview".into());
+    }
+    let doc = Document::from_json(&record.native)?;
+    let (raster, corner, _) =
+        decode_raster(media, office_record::MAX_SIDE, office_record::MAX_PIXELS)
+            .ok_or("Invalid or unsupported Word add-in preview")?;
+    let source = if let Some(mut snapshot) = payload::read(media).transpose()? {
+        // PNG exports omit private data and can predate the version stamp
+        // applied when saving the native file. Compare the drawing itself.
+        let visible = payload::visible(&doc);
+        snapshot.version = visible.version;
+        if snapshot != visible {
+            return Err("Word add-in preview contains a different ReShiki drawing".into());
+        }
+        WordSource::CheckedAgainstPicture
+    } else {
+        // The two PNG copies agree, but cannot independently confirm that
+        // the rendered image still depicts this revision of the drawing.
+        WordSource::NativeOnly
+    };
+    let (picture, _) = png_frame(&doc, raster, corner)
+        .ok_or("Invalid or unsupported Word add-in picture frame")?;
+    Ok((doc, picture, source))
+}
+
 fn frame_ok(frame: [f32; 2]) -> bool {
     frame.iter().all(|n| (0.1..=2880.).contains(n))
 }
@@ -114,13 +154,26 @@ fn paper(doc: &Document, rgb: [u8; 3]) -> Background {
 // Compare uncompressed pixels. Office may change PNG compression and move
 // ancillary chunks. Read one row at a time instead of keeping a second bitmap.
 fn raster_info(bytes: &[u8]) -> Option<(Raster, [u8; 4], [u8; 32])> {
-    let mut decoder = png::Decoder::new(bytes);
+    decode_raster(bytes, pictures::MAX_SIDE, pictures::MAX_PIXELS)
+}
+
+fn decode_raster(
+    bytes: &[u8],
+    max_side: u32,
+    max_pixels: u64,
+) -> Option<(Raster, [u8; 4], [u8; 32])> {
+    // pHYs determines the picture's physical frame. Never trust resolution
+    // metadata with a bad checksum, even though PNG calls it ancillary.
+    let mut options = png::DecodeOptions::default();
+    options.set_skip_ancillary_crc_failures(false);
+    options.set_ignore_adler32(false);
+    let mut decoder = png::Decoder::new_with_options(bytes, options);
     decoder.set_transformations(png::Transformations::ALPHA);
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
     let (width, height) = (info.width, info.height);
-    if width.max(height) > pictures::MAX_SIDE
-        || u64::from(width) * u64::from(height) > pictures::MAX_PIXELS
+    if width.max(height) > max_side
+        || u64::from(width) * u64::from(height) > max_pixels
         || info.interlaced
         || info.animation_control.is_some()
     {
@@ -160,12 +213,7 @@ fn raster_info(bytes: &[u8]) -> Option<(Raster, [u8; 4], [u8; 32])> {
     Some((raster, corner, digest.finalize().into()))
 }
 
-fn original_png(
-    doc: &Document,
-    raster: Raster,
-    [r, g, b, a]: [u8; 4],
-    source: [u8; 32],
-) -> Option<Picture> {
+fn png_frame(doc: &Document, raster: Raster, [r, g, b, a]: [u8; 4]) -> Option<(Picture, f32)> {
     let resolution = raster.resolution?;
     if resolution.unit != png::Unit::Meter || resolution.xppu != resolution.yppu {
         return None;
@@ -185,6 +233,16 @@ fn original_png(
         frame_pt,
         background,
     };
+    Some((picture, dpi))
+}
+
+fn original_png(
+    doc: &Document,
+    raster: Raster,
+    corner: [u8; 4],
+    source: [u8; 32],
+) -> Option<Picture> {
+    let (picture, dpi) = png_frame(doc, raster, corner)?;
     // Original PNGs use the natural scene and round up to whole pixels.
     // A second pass after a renumbering uses the saved pixel frame instead.
     for fixed in [false, true] {
@@ -304,7 +362,7 @@ impl Raster {
         svg: String,
         picture: &Picture,
         doc: &Document,
-        data: &[u8],
+        data: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
         let tree = export::parse_svg(svg)?;
         let pixels = self.pixels(&tree, picture.corner(doc), None)?;
@@ -319,7 +377,10 @@ impl Raster {
                 .write_image_data(&pixels)
                 .map_err(|e| e.to_string())?;
         }
-        payload::embed("png", bytes, data)
+        match data {
+            Some(data) => payload::embed("png", bytes, data),
+            None => Ok(bytes),
+        }
     }
 }
 
@@ -355,6 +416,16 @@ impl Picture {
         }
     }
 
+    /// The new Word record already carries the native drawing. Keep its
+    /// preview in the existing frame without a second editable payload.
+    pub(super) fn write_record_png(&self, doc: &Document) -> Result<Vec<u8>, String> {
+        let Format::Png(raster) = self.format else {
+            return Err("A Word add-in preview must be a PNG".into());
+        };
+        doc.validate()?;
+        raster.encode(self.scene(doc, true), self, doc, None)
+    }
+
     pub(super) fn write(&self, doc: &Document) -> Result<Replacement, String> {
         doc.validate()?;
         let data = payload::encode(doc)?;
@@ -363,7 +434,7 @@ impl Picture {
         }
         match self.format {
             Format::Png(raster) => Ok((
-                raster.encode(self.scene(doc, true), self, doc, &data)?,
+                raster.encode(self.scene(doc, true), self, doc, Some(&data))?,
                 None,
             )),
             Format::Svg { outlined, fallback } => {
@@ -371,7 +442,7 @@ impl Picture {
                 let png = fallback
                     .map(|raster| {
                         let rendered = String::from_utf8(svg.clone()).map_err(|e| e.to_string())?;
-                        raster.encode(rendered, self, doc, &data)
+                        raster.encode(rendered, self, doc, Some(&data))
                     })
                     .transpose()?;
                 Ok((payload::embed("svg", svg, &data)?, png))
@@ -398,6 +469,171 @@ mod tests {
         export::clipboard_figure_with_drawing(doc, format, bg, 144, editable.then_some(&envelope))
             .unwrap()
             .bytes
+    }
+
+    fn word_record(doc: &Document, png: &[u8]) -> office_record::Record {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let native = doc.file_json().unwrap();
+        let xml = format!(
+            concat!(
+                r#"<reshiki-object xmlns="{}" object-id="8ab5d640-f3b1-4889-aea9-7e29898ad38e" "#,
+                r#"record-id="8aa4de70-1c92-40ef-a1b0-4e02ea051518" version="1" revision="{:x}" "#,
+                r#"width="2167" height="1913" owner="eyJob3N0IjoiV29yZCIsImNvbnRlbnRDb250cm9sSWQiOi0xMDc3ODA0MDJ9">"#,
+                "<native>{}</native><png>{}</png></reshiki-object>"
+            ),
+            office_record::NS,
+            Sha256::digest(&native),
+            STANDARD.encode(native),
+            STANDARD.encode(png),
+        );
+        let xml = roxmltree::Document::parse(&xml).unwrap();
+        office_record::decode(xml.root_element()).unwrap()
+    }
+
+    #[test]
+    fn wide_word_previews_use_the_addin_limits_without_relaxing_picture_import() {
+        let doc = drawing(42.);
+        let png = export::clipboard_png(&doc).unwrap();
+        let (mut raster, corner, _) = raster_info(&png).unwrap();
+        // A 300 dpi reaction scheme can span more than 8,192 pixels.
+        raster.width = pictures::MAX_SIDE + 1;
+        raster.height = 96;
+        raster.resolution = Some(png::PixelDimensions {
+            xppu: 11811,
+            yppu: 11811,
+            unit: png::Unit::Meter,
+        });
+        let (picture, _) = png_frame(&doc, raster, corner).unwrap();
+        let wide = picture.write_record_png(&doc).unwrap();
+        assert!(raster_info(&wide).is_none());
+        let (saved, reopened, source) = record_picture(&word_record(&doc, &wide), &wide).unwrap();
+        assert_eq!(source, WordSource::NativeOnly);
+        assert_eq!(reopened.write_record_png(&saved).unwrap(), wide);
+    }
+
+    #[test]
+    fn word_record_accepts_other_font_rendering_only_for_the_paired_media() {
+        use resvg::usvg;
+        let doc = drawing(42.);
+        let local = export::clipboard_png(&doc).unwrap();
+        assert!(payload::read(&local).is_none());
+        let (raster, corner, _) = raster_info(&local).unwrap();
+        let (picture, _) = png_frame(&doc, raster, corner).unwrap();
+        // Model another machine's font substitution without changing the
+        // process font database. Outline its text before encoding the PNG.
+        let mut options = usvg::Options::default();
+        options.fontdb_mut().load_font_data(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/font-export-103/static-700.subset.ttf"
+            ))
+            .to_vec(),
+        );
+        assert_eq!(options.fontdb.faces().count(), 1);
+        options.font_resolver.select_font = Box::new(|_, db| db.faces().next().map(|f| f.id));
+        let tree = usvg::Tree::from_str(&picture.scene(&doc, true), &options).unwrap();
+        let foreign = raster
+            .encode(tree.to_string(&Default::default()), &picture, &doc, None)
+            .unwrap();
+        assert!(payload::read(&foreign).is_none());
+        let record = word_record(&doc, &foreign);
+        record_picture(&record, &foreign).unwrap();
+        assert!(record_picture(&record, &local).is_err());
+
+        // An ordinary editable PNG has no independent control record.
+        let editable = payload::embed("png", foreign, &payload::encode(&doc).unwrap()).unwrap();
+        assert!(read(PNG, &editable, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn word_record_keeps_the_transparent_frame_across_label_edits() {
+        use reshiki::compound_numbers::{self, CompoundReference};
+
+        let mut original = drawing(42.);
+        let atoms: Vec<_> = original.atoms.iter().map(|a| a.id).collect();
+        compound_numbers::number(&mut original, &atoms, Default::default()).unwrap();
+        let native = payload::encode(&original).unwrap();
+        let editable = export::clipboard_figure_with_drawing(
+            &original,
+            "png",
+            Background::Transparent,
+            300,
+            Some(&native),
+        )
+        .unwrap()
+        .bytes;
+        for mut png in [export::clipboard_png(&original).unwrap(), editable] {
+            let mut doc = Document::from_json(&original.file_json().unwrap()).unwrap();
+            let (frame, _, _) = raster_info(&png).unwrap();
+            for label in ["3a", "12345b"] {
+                let (_, picture, _) = record_picture(&word_record(&doc, &png), &png).unwrap();
+                compound_numbers::set_reference(
+                    &mut doc,
+                    &atoms,
+                    Default::default(),
+                    CompoundReference {
+                        label: label.into(),
+                        before: "(".into(),
+                        after: "), 82%".into(),
+                        automatic: false,
+                        local: false,
+                    },
+                )
+                .unwrap();
+                let updated = picture.write_record_png(&doc).unwrap();
+                let record = word_record(&doc, &updated);
+                assert!(record_picture(&record, &png).is_err());
+                png = updated;
+                assert!(payload::read(&png).is_none());
+                let (next, corner, _) = raster_info(&png).unwrap();
+                assert_eq!((next.width, next.height), (frame.width, frame.height));
+                assert_eq!(
+                    next.resolution.unwrap().xppu,
+                    frame.resolution.unwrap().xppu
+                );
+                assert_eq!(corner, [0; 4]);
+                let (saved, reopened, _) = record_picture(&record, &png).unwrap();
+                assert_eq!(reopened.write_record_png(&saved).unwrap(), png);
+                doc = saved;
+            }
+        }
+    }
+
+    #[test]
+    fn word_record_rejects_stale_pixels_conflicting_snapshots_and_corruption() {
+        let doc = drawing(42.);
+        let other = drawing(-42.);
+        let png = export::clipboard_png(&doc).unwrap();
+        let record = word_record(&doc, &png);
+        let stale = export::clipboard_png(&other).unwrap();
+        assert!(record_picture(&record, &stale).is_err());
+        // Both PNGs can be rolled back together. Use the native revision,
+        // and let Preview identify the missing independent check.
+        let (saved, _, source) = record_picture(&word_record(&doc, &stale), &stale).unwrap();
+        assert_eq!(saved.atoms, doc.atoms);
+        assert_eq!(source, WordSource::NativeOnly);
+        let stale = payload::embed("png", stale, &payload::encode(&doc).unwrap()).unwrap();
+        assert!(record_picture(&record, &stale).is_err());
+        let mixed = payload::embed("png", png.clone(), &payload::encode(&other).unwrap()).unwrap();
+        assert!(record_picture(&word_record(&doc, &mixed), &mixed).is_err());
+        let corrupt = payload::embed("png", png.clone(), b"invalid").unwrap();
+        assert!(record_picture(&word_record(&doc, &corrupt), &corrupt).is_err());
+        let truncated = &png[..png.len() / 2];
+        assert!(record_picture(&word_record(&doc, truncated), truncated).is_err());
+        let (mut frame, corner, _) = raster_info(&png).unwrap();
+        let (picture, _) = png_frame(&doc, frame, corner).unwrap();
+        frame.resolution = None;
+        let missing_dpi = frame
+            .encode(picture.scene(&doc, true), &picture, &doc, None)
+            .unwrap();
+        assert!(record_picture(&word_record(&doc, &missing_dpi), &missing_dpi).is_err());
+        let mut damaged = png;
+        let phys = damaged
+            .windows(4)
+            .position(|chunk| chunk == b"pHYs")
+            .unwrap();
+        damaged[phys + 4 + 9] ^= 1; // CRC after the nine-byte pHYs data.
+        assert!(record_picture(&word_record(&doc, &damaged), &damaged).is_err());
     }
 
     #[test]

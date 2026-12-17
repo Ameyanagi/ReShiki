@@ -81,13 +81,21 @@ Use **Number compounds in files… → Add Office files…** on Mac, Windows or 
 
 ReShiki reads the saved file directly. It looks for editable ReShiki objects, such as those made by copying from Windows ReShiki and pasting into Word. You can number those on a Mac without installing Word or activating an object. It also recognizes a PNG or SVG that still carries its original ReShiki drawing. [Keep the drawing editable when exporting](figure-export.md#keep-the-drawing-editable-inside-a-picture) and check the saved Office file with **Preview changes**. Even **Picture from File** in Word for Mac can remove drawing data from PNG and SVG files. The preview lists pictures left unchanged when it cannot verify the drawing. Keep the original ReShiki file. Text in paragraphs, slide titles and cells stays unchanged.
 
+For a drawing inserted with the **ReShiki Word add-in**, select the saved `.docx` the same way. ReShiki updates the inline picture and attaches a new editable revision to its content control. Previous revisions stay in the copy. The updated copy uses the fonts available on this computer. This works with unmodified pictures in the document body. If Word has cropped, rotated or recolored the picture, restore it first. If a pasted copy shares the same image or control identifier, insert it as a separate drawing before trying again. In Excel and PowerPoint, use the add-in to edit shapes created by the add-in. The file tool handles ReShiki objects and editable pictures in those applications.
+
+The Word picture must match the preview stored by the add-in. If the picture also contains a drawing, ReShiki compares it with the native record. A conflict stops numbering for that file.
+
+Some Word pictures contain only pixels. **Preview changes** lists the affected drawings by file and drawing number. ReShiki uses the native records for these drawings. If both previews are out of date in the same way, ReShiki cannot tell from the pictures alone. Check the numbered copy before sharing it.
+
+![Preview identifies Drawing 2 as using the native Word record and shows its new number](images/compound-word-controls/native-record-compact.png)
+
 Choose **Preview changes**. ReShiki visits the Word body before headers, footers, footnotes and endnotes. It follows slide and worksheet order. Within a part, the file's object order determines which drawing comes first. A reused object or picture counts once. If several slides share the same editable picture, all of its placements get the same edit. A number described as **linked** has kept its visible text and joined the shared series. If ethanol is **3a** in the reference drawing, an ethanol caption such as **Product 2 (81%)** becomes **Product 3a (81%)**. The yield stays local to that figure.
 
 ![Word document with two editable drawings](images/compound-office-numbering/preview-wide.png)
 
 Choose a destination and use **Save copies**. Open the copy to check the result. The editable drawing and its previews are updated together. Existing frames keep their position and dimensions, so a wider label can make the drawing appear smaller inside the frame. Object previews use the background and resolution from **Settings → Copy & export**. Editable pictures keep their own backgrounds and dimensions. Some legacy previews use white paper.
 
-If no figures are found, check whether the document still contains editable drawings. ReShiki leaves a picture alone if its visible contents no longer match its drawing data. ReShiki skips ordinary images, linked files and other editors' objects. It also skips signed, encrypted, macro-enabled or ambiguous packages. Review the skipped files before saving. Each Office file may be up to 128 MiB, with a 64 MiB limit per internal part and a 256 MiB limit on expanded content.
+If no figures are found, check whether the document still contains editable drawings. ReShiki leaves a picture alone if its visible contents no longer match its drawing data. ReShiki skips ordinary images, linked files and other editors' objects. It also skips signed, encrypted, macro-enabled or ambiguous packages. If a Word control cannot be matched to its drawing and preview, the entire file is skipped. Review skipped files before saving. Each Office file may be up to 128 MiB, with a 64 MiB limit per internal part and a 256 MiB limit on expanded content. Word add-in history is limited to 256 revisions across the document, including revisions already saved.
 
 ## Computer-use verification
 
