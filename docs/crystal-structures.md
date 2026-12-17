@@ -783,6 +783,19 @@ still wraps fractional positions.
 Both formats use the selected k-point spacing and sample the vacuum
 direction of a slab with one k-point.
 
+To make a launch script, open **Input → Batch Project & Remote HPC**.
+Choose your scheduler and check the target above **Copy submit.sh**.
+With an empty queue, a QE path uses `neb.x -inp` with the saved path
+filename. A single structure uses `pw.x`. Adding a structure or individual
+images to the queue switches the script to separate jobs. Choose **Clear**
+in the queue to target the captured path again.
+
+Save the inputs and supply the pseudopotentials on the machine that will
+run the calculation. Studio disables direct SSH submission for VASP and QE
+because the exported files omit these potentials. If an input is invalid,
+fix the reported error before copying a new script. The previous clipboard
+contents stay in place.
+
 Both formats require an explicit unit cell for **Cell + ions**. For a
 relaxation, VASP uses the force limit in eV/Å. Studio converts that
 limit to Ry/bohr for QE, which checks individual force components and
