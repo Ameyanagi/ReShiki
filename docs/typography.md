@@ -47,6 +47,12 @@ Right-click any shared caption, choose **Compound labels…**, and change the co
 
 ![The four phenol references now show 7b.](images/compound-labels/renumbered-wide.png)
 
+To edit a linked caption, double-click it or select it and choose **Edit compound caption…** in **Properties**. The dialog shows the shared number separately from this caption’s wording. **Apply labels** commits both together. **Cancel** keeps the previous caption.
+
+A longer caption at the default position wraps below the molecule. To set its width, use **Wrap width** in **Properties**. Drag the caption to choose its own position.
+
+![The longer caption is still linked to 7b and Properties shows the updated text.](images/compound-labels/reopened-wide.png)
+
 Matching uses a whole connected molecule and takes account of charge, isotope, bond order, donor direction and assigned stereochemistry. Names, reaction mapping and page positions do not identify a compound. Reference molecules take part. Illustrations are skipped. If two coordination isomers differ only in their arrangement on the page, or a structure cannot be matched, use **This occurrence only** and give it a manual label. That caption reserves its number without providing a rule for other drawings.
 
 Reapply the series after structural edits to check the new identities. Each application is one undoable edit. A conflict leaves the drawing unchanged. Saved ReShiki drawings keep the number and the text on each side of it. Use the dialog for shared edits. Typing over a caption directly fixes its visible text. For a numeric label such as **(3a), 82%**, the number still transfers separately. If a caption includes other text, open **Compound labels** to separate it before sharing. The original **Number compound** and **Renumber** actions still number individual occurrences.
