@@ -103,28 +103,31 @@ impl<'a> SymmetrySearch<'a> {
         if self.sites.len() < 4 || rms[0] <= self.tol / 2. || spread > self.tol {
             return None;
         }
-        let fit = |tol: f64, target: f64| {
+        let fit = |tol: f64, target: f64, allow_dihedral: bool| {
             let search = Self { tol, ..*self };
             let inversion = Self {
                 tol: tol.min(target),
                 ..*self
             }
             .matched(SymmetryOp::Signs([-1.; 3]));
-            search.spherical_axes(inversion, target)
+            search.spherical_axes(inversion, target, allow_dihedral)
         };
         // Reserve the fast path for the precision at which Symmetrize
         // leaves coordinates untouched. Then allow for two XYZ sites
         // rounded to 0.001 Å, which can disagree by sqrt(3) * 0.001 Å.
         let tight = (self.tol / 10.).min(1e-10);
         let close = 0.002;
-        let exact = (spread <= tight).then(|| fit(tight, self.tol)).flatten();
+        let exact = (spread <= tight)
+            .then(|| fit(tight, self.tol, true))
+            .flatten();
         // Rounding an aligned polyhedron can preserve axial half-turns
         // while losing its higher-order axes. Allow a full fit at XYZ
         // precision before settling for an exact dihedral subgroup.
+        // Only fall back to a rounded dihedral fit if no exact one exists.
         if self.tol > close
             && spread <= close
             && matches!(exact, None | Some(("D2h" | "D4h" | "D6h", _)))
-            && let Some(top) = fit(2. * close, close)
+            && let Some(top) = fit(2. * close, close, exact.is_none())
         {
             return Some(top);
         }
@@ -135,7 +138,7 @@ impl<'a> SymmetrySearch<'a> {
         // A loose fit can promote an already symmetric structure on a
         // second click. Keep an exact centrosymmetric axial group when
         // only the editing tolerance admits the larger group.
-        let top = fit(2. * self.tol, self.tol)?;
+        let top = fit(2. * self.tol, self.tol, false)?;
         if self.tol > close && matches!(top.0, "Oh" | "Ih") {
             let exact = Self { tol: 1e-8, ..*self };
             if exact.matched(SymmetryOp::Signs([-1.; 3])).is_some() {
@@ -174,6 +177,7 @@ impl<'a> SymmetrySearch<'a> {
         &self,
         inversion: Option<MatchedOp>,
         target: f64,
+        allow_dihedral: bool,
     ) -> Option<(&'static str, Vec<MatchedOp>)> {
         let has_inv = inversion.is_some();
         let tight = self.tol <= target / 10.;
@@ -257,9 +261,9 @@ impl<'a> SymmetrySearch<'a> {
                     continue;
                 };
                 // Equal moments give no preferred principal axes. Retain the
-                // perpendicular half-turns from the exact pass, but let any
-                // polyhedral frame take precedence.
-                if has_inv && tight {
+                // perpendicular half-turns at exact or XYZ precision only.
+                // A full polyhedral fit still takes precedence.
+                if has_inv && allow_dihedral {
                     orthogonal = Some([x, y, z]);
                 }
                 let diagonal = scale3(add3(add3(x, y), z), 1. / 3_f64.sqrt());
@@ -303,8 +307,10 @@ impl<'a> SymmetrySearch<'a> {
         let half_turn = |axis| self.matched(SymmetryOp::Rotation(axis, 2));
         for (n, group) in [(6, "D6h"), (4, "D4h")] {
             for (axis, side) in [(x, y), (y, x), (z, x)] {
-                if let Some(rotation) = self.matched(SymmetryOp::Rotation(axis, n)) {
-                    return finish(group, vec![half_turn(side)?, rotation]);
+                if let Some(rotation) = self.matched(SymmetryOp::Rotation(axis, n))
+                    && let Some(top) = finish(group, vec![half_turn(side)?, rotation])
+                {
+                    return Some(top);
                 }
             }
         }
