@@ -15,6 +15,8 @@ use reshiki::accessibility::{Collect, FocusControl, Role, Snapshot, tree::Native
 use reshiki::document::Point;
 use reshiki::graphics::GraphicKind;
 
+mod slab_tabs;
+
 struct Ui {
     renderer: iced::Renderer,
     cache: Cache,

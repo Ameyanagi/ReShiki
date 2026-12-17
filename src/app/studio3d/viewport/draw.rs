@@ -249,16 +249,7 @@ impl Viewport<'_> {
                     None
                 };
             let preview_bounds = preview_label.map(|(base, tag)| {
-                let mut pos = Point::new(base.x - ghost_tag_width(tag) - 12., base.y - 16.);
-                if let Some(rect) = measurement
-                    && rect.intersects(&ghost_tag_bounds(pos, tag))
-                {
-                    pos.y = if rect.y >= 24. {
-                        rect.y - 14.
-                    } else {
-                        rect.y + rect.height + 14.
-                    };
-                }
+                let pos = site_tag_position(base, tag, frame.size(), &projection, measurement);
                 draw_ghost_tag(&mut frame, pos, tag, dark)
             });
 
@@ -1194,6 +1185,49 @@ fn draw_placement_ghost(
     }
 }
 
+/// A side view can put the next site directly beside an existing adsorbate.
+/// Try the other side or the next line before covering a site or a measurement.
+pub(super) fn site_tag_position(
+    base: Point,
+    tag: &str,
+    size: Size,
+    projection: &Projection,
+    measurement: Option<Rectangle>,
+) -> Point {
+    let width = ghost_tag_width(tag);
+    let left = base.x - width - 12.;
+    for offset in [-16., -40., 16., 40.] {
+        for x in [left, base.x + 12.] {
+            let pos = Point::new(x, base.y + offset);
+            let area = Rectangle::new(Point::new(x, pos.y - 10.), Size::new(width, 20.));
+            if x >= 0.
+                && area.y >= 0.
+                && x + width <= size.width
+                && area.y + area.height <= size.height
+                && !measurement.is_some_and(|rect| rect.intersects(&area))
+                && !projection
+                    .sites
+                    .iter()
+                    .any(|&(center, radius, _)| area.expand(radius + 2.).contains(center))
+            {
+                return pos;
+            }
+        }
+    }
+    // A crowded model may leave no clear rectangle. Keep measurements readable.
+    let mut pos = Point::new(left, base.y - 16.);
+    if let Some(rect) = measurement
+        && rect.intersects(&ghost_tag_bounds(pos, tag))
+    {
+        pos.y = if rect.y >= 24. {
+            rect.y - 14.
+        } else {
+            rect.y + rect.height + 14.
+        };
+    }
+    pos
+}
+
 fn ghost_tag_width(label: &str) -> f32 {
     let text_w: f32 = label
         .chars()
@@ -1209,7 +1243,7 @@ fn ghost_tag_width(label: &str) -> f32 {
     (text_w + 14.0).max(32.0)
 }
 
-fn ghost_tag_bounds(pos: Point, label: &str) -> Rectangle {
+pub(super) fn ghost_tag_bounds(pos: Point, label: &str) -> Rectangle {
     Rectangle::new(
         Point::new(pos.x, pos.y - 10.),
         Size::new(ghost_tag_width(label), 20.),
