@@ -8,6 +8,7 @@ mod hpc;
 pub(crate) mod icons;
 mod input;
 mod jobs;
+mod particles;
 mod persistence;
 mod polymer;
 mod structure;
@@ -234,6 +235,8 @@ pub enum Action {
     DetectBonds,
     CenterStructure,
     LoadPreset(Preset),
+    EditParticle(particles::Edit),
+    CreateNanoparticle,
     ImportFile,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedFile(TabId, Result<Option<persistence::StudioImport>, String>),
@@ -584,6 +587,7 @@ pub(super) struct Studio {
     placement_depth: std::cell::Cell<Option<(u64, f64)>>,
     repeat: [u8; 3],
     copy_opacity: f32,
+    particle: particles::Builder,
     cell_inputs: [String; 6],
     miller_inputs: [String; 3],
     show_miller_preview: bool,
@@ -888,7 +892,8 @@ impl Studio {
             adsorbate_tilt_input: "0".into(),
             show_adsorption_sites: false,
             view_cache: view::ViewCache::default(),
-            collapsed_sections: Default::default(),
+            particle: particles::Builder::default(),
+            collapsed_sections: [particles::SECTION].into(),
             surface_cache: surface::SurfaceCache::default(),
             interface_top_preset: Preset::TiO2Rutile,
             interface_gap_input: "2.6".into(),
@@ -2040,6 +2045,30 @@ impl App {
                 }
                 Task::none()
             }
+            Action::CreateNanoparticle => {
+                let Some(studio) = &mut self.tab.studio3d else {
+                    return Task::none();
+                };
+                let structure = match studio.particle.preview() {
+                    Ok(particle) => particle.structure(),
+                    Err(reason) => {
+                        studio.status = reason.into();
+                        return Task::none();
+                    }
+                };
+                let mut fresh = Studio::new(None, structure, None, None, [1; 3]);
+                fresh.saved_state_id = 0;
+                fresh.particle = studio.particle.clone();
+                fresh.collapsed_sections.remove(particles::SECTION);
+                if fresh.structure.has_metals() {
+                    fresh.render_style = RenderStyle::SpaceFilling;
+                }
+                self.add_imported_studio(fresh);
+                iced::widget::operation::snap_to(
+                    INSPECTOR_SCROLL_ID,
+                    iced::widget::operation::RelativeOffset::START,
+                )
+            }
             Action::LoadPreset(preset) => {
                 let should_open_new_tab = self
                     .tab
@@ -3082,6 +3111,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.compute.sync_for_structure(&studio.structure);
             studio.fit_camera();
         }
+        Action::EditParticle(edit) => studio.particle.edit(edit),
         Action::CellField(field, value) => {
             let idx = match field {
                 CellField::A => 0,
@@ -4265,6 +4295,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::SetHpcWalltime(wall) => studio.hpc.walltime = wall,
         Action::ToggleStudio
         | Action::OpenNewTab
+        | Action::CreateNanoparticle
         | Action::OpenLinkedFromSelection
         | Action::OpenLinkedModel(_)
         | Action::SendTo2d

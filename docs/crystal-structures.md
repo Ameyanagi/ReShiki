@@ -584,6 +584,56 @@ drawing keeps saved bonds.
 Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
 
+### Build a nanoparticle
+
+Open **3D Studio → Cell → Nanoparticles**. You can start from an empty
+tab or keep a surface open while you build a separate cluster.
+
+1. Choose **Icosahedron**, then **Au**. Set **Shells** to **1**. The
+   readout should show **13 atoms**. The central atom is separate from the
+   count of shells.
+2. Choose **Create in new tab**. The new tab contains Au₁₃. Your original
+   structure is unchanged.
+3. For Au₅₅, return to **Cell** in the new tab, change **Shells** to **2**
+   and create a second particle. Each tab keeps its own builder inputs.
+
+![A one-shell Au₁₃ icosahedron alongside the shape and material controls](images/studio-nanoparticles/au13-ico.png)
+
+**Nearest (Å)** sets the shortest distance between atom centers. The
+element buttons fill in example spacings. To use another element, type its
+symbol in **Element** and set the spacing yourself. The diameter in the
+readout spans the outer atom centers, with no atomic radii added.
+
+| Shape             | Example inputs           | Atoms |
+| ----------------- | ------------------------ | ----: |
+| FCC cut           | Pt, 2.775 Å, radius 6 Å  |    55 |
+| BCC cut           | Fe, 2.48 Å, radius 3.3 Å |    15 |
+| HCP cut           | Mg, 3.21 Å, radius 5 Å   |    19 |
+| Cuboctahedron     | Au, 2.88 Å, 1 shell      |    13 |
+| Trunc. octahedron | Pt, 2.775 Å, 1 edge step |    38 |
+| Icosahedron       | Au, 2.88 Å, 2 shells     |    55 |
+| Hollow cage       | C, 1.42 Å                |    60 |
+
+The first three shapes cut a sphere around a lattice atom. As you increase
+the radius, sites at the same distance enter together. HCP uses the ideal
+layer spacing. Cuboctahedra and truncated octahedra are filled FCC clusters.
+For a truncated octahedron, an edge step is one neighbor interval along a
+facet edge. In a Mackay icosahedron, the surface edge steps are about 5.15%
+longer than the radial steps.
+
+**Hollow cage** makes a regular truncated icosahedron. It has its own
+element and spacing fields so you can try C₆₀ without losing your metal
+preset. Carbon starts with 60 single and 30 double bonds. Other particles
+start without assigned bonds.
+
+![The hollow cage built with carbon and shown with its 90 bonds](images/studio-nanoparticles/c60-cage.png)
+
+The builder makes ideal starting geometries with no periodic cell. It
+checks the size against the 10,000-atom Studio limit before creating a tab.
+Check the charge, spin and [calculation method](#choosing-a-model-in-3d-studio)
+before relaxing a cluster. The material and shape alone do not establish
+which structure is most stable.
+
 ### Check the point group of a cluster
 
 Open a molecule without a periodic cell. In **3D Studio → Build**, look at

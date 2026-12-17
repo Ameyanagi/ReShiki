@@ -231,6 +231,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
 - `src/app/studio3d/mod.rs`: Studio tabs, undo history and action dispatch for molecular and crystal editing.
+- `src/app/studio3d/particles.rs`: Per-tab nanoparticle inputs.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
 - `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
@@ -241,6 +242,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure/geometry.rs`: Internal coordinates, stereochemistry and molecular symmetry.
 - `src/app/studio3d/structure/images.rs`: Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 - `src/app/studio3d/structure/materials.rs`: Periodic cell construction, Miller slabs and crystal modifications.
+- `src/app/studio3d/structure/nanoparticle.rs`: Centered, nonperiodic nanoparticle sites in Å, before assigning atoms or bonds.
 - `src/app/studio3d/structure/presets.rs`: Built-in molecular, crystal and slab structures.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
 - `src/app/studio3d/surface.rs`: Per-tab adsorption preview, site markers and placement feedback.
@@ -254,6 +256,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/build/templates.rs`: ReShiki-cleaned 2D chemical drawings and interactive attachment-position picker for Studio fragments.
 - `src/app/studio3d/view/cache.rs`: World-space analysis shared by the viewport, its badges and the inspector.
 - `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
+- `src/app/studio3d/view/cell/particles.rs`: Nanoparticle controls and fixed, small examples for the shape gallery.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.

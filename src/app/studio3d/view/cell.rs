@@ -1,4 +1,6 @@
 //! Cell inspector for lattice parameters, periodic structures and surface preparation.
+mod particles;
+
 use super::super::structure::{AdsorbateKind, AdsorbateSite, Preset, SolventKind};
 use super::super::{Action, CellField, Studio};
 use super::{
@@ -11,7 +13,12 @@ use iced::widget::{Space, button, column, container, row, slider, text, tooltip}
 use iced::{Alignment, Element, Font, Length};
 
 pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
-    let mut col = column![].spacing(10);
+    let mut col = column![super::section_card_lazy(
+        studio,
+        super::super::particles::SECTION,
+        || particles::builder(&studio.particle),
+    )]
+    .spacing(10);
 
     if let Some(cell) = &studio.structure.cell {
         let is_slab = studio.analysis().is_slab;
