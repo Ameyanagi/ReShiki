@@ -517,27 +517,73 @@ fn single_xyz_precision_preserves_the_icosahedral_fit() {
     }
 }
 
+fn dihedral_shell(radii: [f64; 3]) -> super::Structure {
+    let mut s = super::Structure::empty();
+    // Each axis contributes the same second moment, even though
+    // exchanging its inner and outer pairs with another axis need not fit.
+    for (i, a) in radii.into_iter().enumerate() {
+        for r in [a, (5. - a * a).sqrt()] {
+            for sign in [-1., 1.] {
+                let mut p = [0.; 3];
+                p[i] = sign * r;
+                s.add_atom("Au", p, None);
+            }
+        }
+    }
+    s
+}
+
+#[test]
+fn xyz_rounding_keeps_dihedral_symmetry_through_rotation_and_repeated_snaps() {
+    use super::super::structure::{len3, sub3};
+    let original = dihedral_shell([1., 1.01, 1.02]);
+    let all = (0..original.atoms.len()).collect::<Vec<_>>();
+    // The file may be aligned or may already have been rotated and rounded.
+    // A single-frame import stores its XYZ coordinates as f32 in both cases.
+    for (angle, rounded) in [(0., false), (37., false), (121., true)] {
+        let mut s = original.clone();
+        s.rotate_atoms(&all, [2., 3., -1.], angle);
+        for atom in &mut s.atoms {
+            atom.xyz = atom.xyz.map(|v| {
+                let x = if rounded {
+                    (v * 1000.).round() / 1000.
+                } else {
+                    v
+                };
+                f64::from(x as f32)
+            });
+        }
+        assert_eq!(s.detect_point_group(0.18), "D2h");
+        for axis in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]] {
+            s.rotate_atoms(&all, axis, 15.);
+            assert_eq!(s.detect_point_group(0.18), "D2h");
+        }
+        let before = s.clone();
+        assert_eq!(s.symmetrize(0.18), "D2h");
+        if angle == 0. {
+            assert_eq!(s, before);
+        } else {
+            let limit = if rounded { 0.001 } else { 1e-6 };
+            for (a, b) in s.atoms.iter().zip(&before.atoms) {
+                assert!(len3(sub3(a.xyz, b.xyz)) < limit);
+            }
+        }
+        let adjusted = s.clone();
+        assert_eq!(s.symmetrize(0.18), "D2h");
+        assert_eq!(s, adjusted);
+    }
+}
+
 #[test]
 fn equal_inertia_keeps_the_exact_dihedral_group_in_any_frame() {
     for (radii, group) in [
-        ([1.0_f64, 1.01, 1.02], "D2h"),
+        ([1., 1.01, 1.02], "D2h"),
         // Even a 0.0024 Å spread exceeds the XYZ precision budget.
         ([1., 1.0012, 1.0024], "D2h"),
         ([1., 1., 1.02], "D4h"),
         ([1., 1., 1.], "Oh"),
     ] {
-        let mut s = super::Structure::empty();
-        // Each axis contributes the same second moment, even though
-        // exchanging its inner and outer pairs with another axis need not fit.
-        for (i, a) in radii.into_iter().enumerate() {
-            for r in [a, (5. - a * a).sqrt()] {
-                for sign in [-1., 1.] {
-                    let mut p = [0.; 3];
-                    p[i] = sign * r;
-                    s.add_atom("Au", p, None);
-                }
-            }
-        }
+        let mut s = dihedral_shell(radii);
         check_spherical_top(s.clone(), group);
         s.atoms.rotate_left(3);
         check_spherical_top(s, group);
