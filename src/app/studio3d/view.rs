@@ -584,6 +584,7 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
         }
     }
 
+    let subtitle = format!("· {}", subtitle_parts.join(" · "));
     let mut hud_left_row = if n_atoms == 0 {
         row![
             text(studio.title_name())
@@ -592,22 +593,20 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
                 .wrapping(text::Wrapping::WordOrGlyph),
             text("· Empty").size(11.5).style(muted_text),
         ]
-        .spacing(6)
-        .align_y(Alignment::Center)
     } else {
         row![
             text(analysis.formula.clone())
                 .size(12.5)
                 .font(semibold())
                 .wrapping(text::Wrapping::WordOrGlyph),
-            text(format!("· {}", subtitle_parts.join(" · ")))
-                .size(11.5)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .style(muted_text),
         ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-    };
+    }
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if n_atoms > 0 && !is_periodic {
+        hud_left_row = hud_left_row.push(text(subtitle.clone()).size(11.5).style(muted_text));
+    }
 
     if frozen_n > 0 {
         let frozen_swatch = container(Space::new().width(8).height(8)).style(|theme: &Theme| {
@@ -724,9 +723,33 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
         );
     }
 
-    let hud_left = container(hud_left_row.wrap())
-        .padding([5, 9])
-        .style(hud_card);
+    // Imported space-group names can be longer than the viewport. Lay out
+    // the controls first and fit the periodic description in the remaining
+    // space. The tooltip retains the full name even on compact canvases.
+    let summary: Element<'_, Action> = if is_periodic && n_atoms > 0 {
+        hud_left_row
+            .push(
+                responsive(move |size| {
+                    let short = crate::app::tabs::elide(&subtitle, size.width);
+                    let elided = short != subtitle;
+                    let label = text(short)
+                        .size(11.5)
+                        .wrapping(text::Wrapping::None)
+                        .style(muted_text);
+                    if elided {
+                        studio_hint(label, &subtitle, tooltip::Position::Bottom)
+                    } else {
+                        label.into()
+                    }
+                })
+                .width(Length::Shrink)
+                .height(Length::Shrink),
+            )
+            .into()
+    } else {
+        hud_left_row.wrap().into()
+    };
+    let hud_left = container(summary).padding([5, 9]).style(hud_card);
 
     // Top-right display bar: segmented style track and ReShiki-native look/label toggles.
     let style_track = container(
