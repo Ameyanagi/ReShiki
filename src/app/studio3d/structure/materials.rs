@@ -20,7 +20,8 @@ struct SlabPlacement {
     normal: [f64; 3],
     c: [f64; 3],
     bottom: f64,
-    vacuum: f64,
+    // None when the cut would separate a marked molecule.
+    vacuum: Option<f64>,
     // Whole lattice translations needed to rejoin layers across the c face.
     copies: Vec<f64>,
 }
@@ -345,24 +346,57 @@ impl Structure {
             copies.push(copy);
             top = top.max(dot3(atom.xyz, normal) + copy * height);
         }
+        // An image translates the second endpoint relative to the first.
+        // Their planned c shifts must reproduce that translation. A crossing
+        // at the old face is fine if this cut rejoins the molecule.
+        let mut split = false;
+        if self.atoms.iter().any(|a| a.adsorbate) {
+            let marked = |i: usize| self.atoms.get(i).is_some_and(|a| a.adsorbate);
+            let inferred;
+            let (direct, images) = if let Some(images) = &self.crossings {
+                (&self.bonds, images)
+            } else {
+                let sites = (0..self.atoms.len()).filter(|&i| marked(i));
+                inferred = self.resolve_images(cell, &self.bonds, sites, |_, a| a.xyz, marked);
+                (&inferred.0, &inferred.1)
+            };
+            split = direct
+                .iter()
+                .map(|b| (b.a, b.b, 0))
+                .chain(images.iter().map(|b| (b.a, b.b, b.image[2])))
+                .any(|(a, b, image)| {
+                    marked(a)
+                        && marked(b)
+                        && copies
+                            .get(a)
+                            .zip(copies.get(b))
+                            .is_some_and(|(x, y)| y - x != f64::from(image))
+                });
+        }
         Some(SlabPlacement {
             normal,
             c,
             bottom,
-            vacuum: height - (top - bottom),
+            vacuum: (!split).then_some(height - (top - bottom)),
             copies,
         })
     }
 
+    pub(in super::super) const SPLIT_ADSORBATE: &'static str =
+        "Positioning would split an adsorbate. Move it closer to the surface first.";
+
     /// Total free height and, for an intact stack inside the cell, the gap below it (Å).
+    /// A blocked cut has no usable clearance, but still belongs to a slab.
     pub(in super::super) fn slab_vacuum(&self) -> Option<(f64, Option<f64>)> {
         let layout = self.slab_placement()?;
+        let Some(vacuum) = layout.vacuum else {
+            // Keep the slab controls available without advertising a gap
+            // that runs through an adsorbate.
+            return Some((0., None));
+        };
         let inside = layout.copies.iter().all(|&n| n == 0.)
-            && (-1e-9..=layout.vacuum + 1e-9).contains(&layout.bottom);
-        Some((
-            layout.vacuum,
-            inside.then(|| layout.bottom.clamp(0., layout.vacuum)),
-        ))
+            && (-1e-9..=vacuum + 1e-9).contains(&layout.bottom);
+        Some((vacuum, inside.then(|| layout.bottom.clamp(0., vacuum))))
     }
 
     pub(in super::super) fn checked_slab_gap(vacuum: f64, below: f64) -> Result<f64, String> {
@@ -385,8 +419,9 @@ impl Structure {
         let layout = self
             .slab_placement()
             .ok_or("Create a slab or add vacuum along c before positioning it.")?;
-        let below = bottom_gap.unwrap_or(layout.vacuum * 0.5);
-        let below = Self::checked_slab_gap(layout.vacuum, below)?;
+        let vacuum = layout.vacuum.ok_or(Self::SPLIT_ADSORBATE)?;
+        let below = bottom_gap.unwrap_or(vacuum * 0.5);
+        let below = Self::checked_slab_gap(vacuum, below)?;
         let delta = below - layout.bottom;
         let shift = scale3(layout.normal, delta);
         if layout.copies.iter().any(|&n| n != 0.) {
@@ -408,7 +443,7 @@ impl Structure {
                 atom.xyz = add3(atom.xyz, shift);
             }
         }
-        Ok((below, layout.vacuum - below))
+        Ok((below, vacuum - below))
     }
 
     pub(in super::super) fn center_in_cell_or_origin(&mut self) {

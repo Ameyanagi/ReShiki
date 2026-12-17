@@ -1686,6 +1686,48 @@ mod tests {
     use crate::app::studio3d::{Studio, structure::Preset, view};
 
     #[test]
+    fn slab_side_leaves_the_existing_co_clear_of_the_next_site_label() {
+        use crate::app::studio3d::{
+            Action, InspectorPage, SlabPosition, ViewDirection, handle_studio_local_action,
+        };
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            None,
+            None,
+            [2, 2, 1],
+        );
+        studio.page = InspectorPage::Cell;
+        for size in [Size::new(596., 510.), Size::new(848., 690.)] {
+            studio.viewport_size = size;
+            handle_studio_local_action(&mut studio, Action::LookAlong(ViewDirection::SlabSide));
+            for position in [SlabPosition::Center, SlabPosition::Bottom] {
+                handle_studio_local_action(&mut studio, Action::PositionSlab(position));
+                let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+                let projection = vp
+                    .projection(&ViewportState::default(), Rectangle::with_size(size), false)
+                    .unwrap();
+                let (_, base, tag) = vp.adsorbate_preview.as_ref().unwrap();
+                let base = projection.project_world(*base).0;
+                let mut measurement = None;
+                for _ in 0..2 {
+                    let pos = draw::site_tag_position(base, tag, size, &projection, measurement);
+                    let area = draw::ghost_tag_bounds(pos, tag);
+                    assert!(!measurement.is_some_and(|m| area.intersects(&m)));
+                    assert!(
+                        projection
+                            .sites
+                            .iter()
+                            .all(|&(p, r, _)| !area.expand(r).contains(p)),
+                        "covered atom at {size:?} in {area:?}"
+                    );
+                    measurement = Some(area);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn slab_side_projects_the_normal_up_and_fits_all_repeated_cell_corners() {
         use crate::app::studio3d::{Action, ViewDirection, handle_studio_local_action};
         // A nearly vertical a exercises the near-pole view direction. The

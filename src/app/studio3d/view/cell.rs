@@ -90,11 +90,7 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             stat_strip,
         ]
         .spacing(8);
-        col = col.push(section_card(
-            studio,
-            "Unit Cell Lattice",
-            lattice_card.into(),
-        ));
+        let lattice = section_card(studio, "Unit Cell Lattice", lattice_card.into());
 
         let rep = studio.repeat;
         let factor = usize::from(rep[0]) * usize::from(rep[1]) * usize::from(rep[2]);
@@ -136,14 +132,12 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(6),
         ]
         .spacing(8);
-        col = col.push(section_card(
-            studio,
-            "Supercell Builder",
-            supercell_card.into(),
-        ));
+        let supercell = section_card(studio, "Supercell Builder", supercell_card.into());
 
         let slab_card: Element<'_, Action> = if let Some((vacuum, bottom)) = slab_vacuum {
+            let scope = studio.viewport_scope();
             slab_controls(studio, vacuum, bottom)
+                .map(move |input| Action::CellInput(scope, Box::new(input)))
         } else {
             // Distinct crystallographic Miller presets: cubic uses (211) instead of duplicate (001).
             let cur_hkl = studio.miller_indices();
@@ -225,7 +219,14 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(8)
             .into()
         };
-        col = col.push(section_card(studio, "Surface Slab & Wrapping", slab_card));
+        let surface = section_card(studio, "Surface Slab & Wrapping", slab_card);
+        // A slab's positioning controls should fit above the fold even with
+        // both lattice editors expanded. Keep the bulk crystal order intact.
+        col = col.extend(if is_slab {
+            [surface, lattice, supercell]
+        } else {
+            [lattice, supercell, surface]
+        });
 
         if is_slab {
             let site_track = container(
@@ -558,6 +559,7 @@ fn slab_controls(studio: &Studio, vacuum: f64, bottom: Option<f64>) -> Element<'
         column![
             text(label).size(10.5).style(muted_text),
             text_input(id, label, hint, value)
+                .owner(studio.image_owner)
                 .on_input(action)
                 .style(crate::appearance::input_style)
                 .size(11.5)
@@ -566,6 +568,25 @@ fn slab_controls(studio: &Studio, vacuum: f64, bottom: Option<f64>) -> Element<'
         .spacing(3)
         .width(Length::Fill)
     };
+    let side = button(
+        "studio3d-slab-side",
+        "Side view, surface normal up",
+        text("Side view").size(11.5),
+    )
+    .owner(studio.image_owner)
+    .padding([5, 7])
+    .style(secondary)
+    .on_press(Action::LookAlong(ViewDirection::SlabSide));
+    if vacuum <= 0. {
+        return column![
+            text(Structure::SPLIT_ADSORBATE)
+                .size(11.5)
+                .style(error_text),
+            side,
+        ]
+        .spacing(7)
+        .into();
+    }
     let clearance = match bottom {
         Some(below) => format!(
             "Below {:.3} Å  ·  Above {:.3} Å",
@@ -585,6 +606,7 @@ fn slab_controls(studio: &Studio, vacuum: f64, bottom: Option<f64>) -> Element<'
                 "Align slab to the bottom of the cell",
                 text("Align bottom").size(11.5).width(Length::Fill).center()
             )
+            .owner(studio.image_owner)
             .width(Length::Fill)
             .padding([5, 4])
             .style(secondary)
@@ -594,17 +616,11 @@ fn slab_controls(studio: &Studio, vacuum: f64, bottom: Option<f64>) -> Element<'
                 "Center slab in the cell",
                 text("Center").size(11.5)
             )
+            .owner(studio.image_owner)
             .padding([5, 7])
             .style(secondary)
             .on_press(Action::PositionSlab(SlabPosition::Center)),
-            button(
-                "studio3d-slab-side",
-                "Side view, surface normal up",
-                text("Side view").size(11.5)
-            )
-            .padding([5, 7])
-            .style(secondary)
-            .on_press(Action::LookAlong(ViewDirection::SlabSide)),
+            side,
         ]
         .spacing(5),
         row![
@@ -620,6 +636,7 @@ fn slab_controls(studio: &Studio, vacuum: f64, bottom: Option<f64>) -> Element<'
                 "Set the gap below the slab",
                 text("Set gap").size(11.5)
             )
+            .owner(studio.image_owner)
             .padding([5, 8])
             .style(secondary)
             .on_press_maybe(
@@ -652,6 +669,7 @@ fn slab_controls(studio: &Studio, vacuum: f64, bottom: Option<f64>) -> Element<'
                     "Add vacuum and center the slab",
                     text("Add & center").size(11.5)
                 )
+                .owner(studio.image_owner)
                 .padding([5, 7])
                 .style(secondary)
                 .on_press_maybe(studio.vacuum_thickness().map(|_| Action::AddVacuumSlab)),
@@ -660,6 +678,7 @@ fn slab_controls(studio: &Studio, vacuum: f64, bottom: Option<f64>) -> Element<'
                     "Wrap atoms into the cell",
                     text("Wrap").size(11.5)
                 )
+                .owner(studio.image_owner)
                 .padding([5, 7])
                 .style(secondary)
                 .on_press(Action::WrapToCell),

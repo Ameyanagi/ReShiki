@@ -18,6 +18,7 @@ use std::{cell::Cell, rc::Rc};
 /// The same `on_press` value drives mouse, keyboard and native activation.
 pub struct Button<'a, Message> {
     id: String,
+    owner: Option<u64>,
     name: String,
     inner: iced_button::Button<'a, Message>,
     action: Option<Message>,
@@ -36,6 +37,7 @@ pub fn button<'a, Message: Clone + 'static>(
 ) -> Button<'a, Message> {
     Button {
         id: id.into(),
+        owner: None,
         name: name.into(),
         inner: iced_button(content),
         action: None,
@@ -49,6 +51,12 @@ pub fn button<'a, Message: Clone + 'static>(
 }
 
 impl<'a, Message: Clone + 'static> Button<'a, Message> {
+    /// A new document must not inherit keyboard focus or a held press.
+    pub fn owner(mut self, owner: u64) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
     pub fn width(mut self, width: impl Into<Length>) -> Self {
         self.inner = self.inner.width(width);
         self
@@ -126,6 +134,7 @@ impl<'a, Message: Clone + 'static> Button<'a, Message> {
 #[derive(Default)]
 struct State {
     id: String,
+    owner: Option<u64>,
     enabled: bool,
     focused: bool,
     space_down: bool,
@@ -152,6 +161,7 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Button<'_, M
     fn state(&self) -> tree::State {
         tree::State::new(State {
             id: self.id.clone(),
+            owner: self.owner,
             enabled: self.action.is_some(),
             ..State::default()
         })
@@ -163,9 +173,13 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for Button<'_, M
     }
     fn diff(&self, tree: &mut Tree) {
         let state = tree.state.downcast_mut::<State>();
-        if state.id != self.id || state.enabled != self.action.is_some() {
+        if state.id != self.id
+            || state.owner != self.owner
+            || state.enabled != self.action.is_some()
+        {
             *state = State {
                 id: self.id.clone(),
+                owner: self.owner,
                 enabled: self.action.is_some(),
                 ..State::default()
             };

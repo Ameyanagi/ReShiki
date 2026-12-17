@@ -284,6 +284,7 @@ pub enum Action {
     AddVacuumSlab,
     WrapToCell,
     SetBackendFamily(BackendFamily),
+    CellInput((u64, u64), Box<Action>),
     MlipInput((u64, u64), MlipModel, Box<Action>),
     ToggleMlipModels,
     SetMlipModel(MlipModel),
@@ -982,8 +983,20 @@ impl Studio {
         }
     }
 
-    fn viewport_scope(&self) -> (u64, u64) {
+    pub(super) fn viewport_scope(&self) -> (u64, u64) {
         (self.image_owner, self.viewport_visit)
+    }
+
+    /// Resolve assistive edits against the same document and model as typed input.
+    pub(super) fn native_value_edit(&self) -> impl Fn(Action) -> Message + use<> {
+        let scope = self.viewport_scope();
+        let model = self.compute.mlip_model;
+        move |input| {
+            Message::Studio3d(match input {
+                Action::SetWorkerCmd(_) => Action::MlipInput(scope, model, Box::new(input)),
+                _ => Action::CellInput(scope, Box::new(input)),
+            })
+        }
     }
 
     fn snapshot(&self) -> StudioSnapshot {
@@ -1578,9 +1591,20 @@ impl App {
     }
 
     pub(super) fn studio3d_action(&mut self, action: Action) -> Task<Message> {
-        // A tab shortcut can precede an edit from the old picker in one
-        // widget batch. Never apply its full command to the new model.
+        // A tab shortcut can precede an edit or activation from the old
+        // inspector in the same widget batch. Only accept the current visit.
         let action = match action {
+            Action::CellInput(scope, input) => {
+                if !self
+                    .tab
+                    .studio3d
+                    .as_ref()
+                    .is_some_and(|studio| studio.viewport_scope() == scope)
+                {
+                    return Task::none();
+                }
+                *input
+            }
             Action::MlipInput(scope, model, input) => {
                 if !self.tab.studio3d.as_ref().is_some_and(|studio| {
                     studio.viewport_scope() == scope && studio.compute.mlip_model == model
@@ -4334,6 +4358,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::SendTo2d
         | Action::OpenHelp
         | Action::ViewportInput(..)
+        | Action::CellInput(..)
         | Action::MlipInput(..)
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)

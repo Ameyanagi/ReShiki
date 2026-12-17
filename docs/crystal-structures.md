@@ -491,6 +491,9 @@ across the faces you separate.
 slab and stay frozen for subsequent calculations. If the slab crosses
 the cell boundary, Studio rejoins its periodic images before positioning
 it. **Wrap** can split the visible stack across the boundary again.
+If positioning would split a bonded adsorbate across the two faces,
+Studio keeps the coordinates unchanged. Use **Side view** to inspect the
+gap and move the adsorbate closer to the surface before positioning.
 
 Studio finds the exposed face from the widest gap between substrate layers.
 Adsorption markers, automatic placement, interface stacking and layer

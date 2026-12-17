@@ -666,6 +666,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::AddVacuumSlab
                 | Action::WrapToCell
                 | Action::SetBackendFamily(..)
+                | Action::CellInput(..)
                 | Action::MlipInput(..)
                 | Action::ToggleMlipModels
                 | Action::SetMlipModel(..)

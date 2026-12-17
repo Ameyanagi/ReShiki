@@ -267,8 +267,37 @@ fn adding_vacuum_refuses_to_cut_through_an_adsorbate_bond() {
 }
 
 #[test]
+fn positioning_refuses_to_split_co_at_the_next_substrate() {
+    for stored in [false, true] {
+        let mut slab = Structure::preset(super::Preset::Pt111Slab);
+        slab.position_slab(Some(0.)).unwrap();
+        if stored {
+            slab.store_periodic_bonds();
+        }
+        for atom in &mut slab.atoms[12..] {
+            atom.xyz[2] += 10.5;
+        }
+        // C at 16.942 Å, O at 18.132 Å. Wrapping only O leaves the
+        // same blocked cut even when positioning needs no further shifts.
+        for wrapped in [false, true] {
+            if wrapped {
+                slab.wrap_into_cell(slab.cell.unwrap()).unwrap();
+            }
+            let before = slab.clone();
+            assert_eq!(slab.slab_vacuum(), Some((0., None)));
+            for gap in [Some(0.), None, Some(0.5)] {
+                let reason = slab.position_slab(gap).unwrap_err();
+                assert!(reason.contains("split an adsorbate"), "{reason}");
+                assert_eq!(slab, before);
+            }
+        }
+    }
+}
+
+#[test]
 fn adding_vacuum_rejoins_an_adsorbate_wrapped_at_the_old_cell_face() {
     let mut slab = Structure::preset(super::Preset::Pt111Slab);
+    slab.cell.as_mut().unwrap().vectors[2] = [1., -0.5, 18.];
     slab.store_periodic_bonds();
     // Translate the whole slab so only O wraps. The real gap is above O.
     for atom in &mut slab.atoms {
@@ -281,6 +310,13 @@ fn adding_vacuum_rejoins_an_adsorbate_wrapped_at_the_old_cell_face() {
         order: 3,
         image: [0, 0, 1],
     }));
+    let mut positioned = slab.clone();
+    positioned.position_slab(Some(0.)).unwrap();
+    assert!(positioned.bonds.contains(&Bond3::normalized(12, 13, 3)));
+    let co = super::super::structure::sub3(positioned.atoms[13].xyz, positioned.atoms[12].xyz);
+    for (actual, expected) in co.into_iter().zip([0.03, 0., 1.19]) {
+        assert!((actual - expected).abs() < 1e-9);
+    }
     slab.add_vacuum_slab(2, 8.).unwrap();
     assert!(slab.bonds.contains(&Bond3::normalized(12, 13, 3)));
     assert!((slab.atoms[13].xyz[2] - slab.atoms[12].xyz[2] - 1.19).abs() < 1e-9);

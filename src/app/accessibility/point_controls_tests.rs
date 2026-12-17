@@ -11,9 +11,11 @@ use iced::keyboard::{
 };
 use iced::{Event, Rectangle, Size, mouse};
 use iced_runtime::{UserInterface, user_interface::Cache};
-use reshiki::accessibility::{Collect, FocusControl, Role, SetValue, Snapshot, tree::NativeTree};
+use reshiki::accessibility::{Collect, FocusControl, Role, Snapshot, tree::NativeTree};
 use reshiki::document::Point;
 use reshiki::graphics::GraphicKind;
+
+mod slab_tabs;
 
 struct Ui {
     renderer: iced::Renderer,
@@ -23,11 +25,15 @@ struct Ui {
 
 impl Ui {
     async fn new(size: Size) -> Self {
+        Self::with_backend(size, None).await
+    }
+
+    async fn with_backend(size: Size, backend: Option<&str>) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
                 iced::Pixels(16.),
-                None,
+                backend,
             )
             .await
             .expect("headless renderer"),
@@ -133,7 +139,7 @@ impl Ui {
             std::mem::take(&mut self.cache),
             &mut self.renderer,
         );
-        let mut edit = SetValue::<Message>::new(id, value.into());
+        let mut edit = app.accessibility_set_value(id.to_owned(), value.into());
         ui.operate(&self.renderer, &mut operation::black_box(&mut edit));
         self.cache = ui.into_cache();
         edit.finish()
@@ -1654,7 +1660,23 @@ async fn studio_worker_tab_return_and_same_batch_input_stay_with_their_owner() {
     ui.focus(&app, setup);
     let task = app.update(ui.activate_focused(&app));
     ui.run_task(&mut app, task).await;
-    let _ = app.studio3d_action(Action::SetWorkerCmd("first".into()));
+    let operation::Outcome::Some(edit) = ui.set_value(&app, WORKER_COMMAND_ID, "first") else {
+        panic!("expected a live worker edit");
+    };
+    assert!(
+        matches!(&edit, Message::Studio3d(Action::MlipInput(_, _, inner)) if matches!(&**inner, Action::SetWorkerCmd(value) if value == "first"))
+    );
+    let _ = app.update(edit);
+    assert_eq!(
+        ui.snapshot(&app)
+            .nodes
+            .iter()
+            .find(|n| n.id == WORKER_COMMAND_ID)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("first")
+    );
     ui.assert_focused(&app, WORKER_COMMAND_ID);
 
     open_picker(&mut app);
