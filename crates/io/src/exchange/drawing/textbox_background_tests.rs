@@ -1236,3 +1236,94 @@ fn a_table_cell_owns_the_whole_rotated_box_including_its_shadow() {
         );
     }
 }
+
+#[test]
+fn cell_text_and_its_box_share_the_wrapped_canvas_geometry() {
+    use crate::graphics::table::{Cell, Table};
+    for (angle, width, text) in [
+        (0., 108., "alpha alpha alpha alpha alpha"),
+        (20., 108., "hexamethylphosphoramide"),
+        (0., 34., "ATP"),
+    ] {
+        let mut doc = Document::default();
+        let style = GraphicStyle {
+            fill: Some(FILL),
+            width_pt: 0.,
+            ..Default::default()
+        };
+        let mut a = caption(1, angle, Some(background(style, 2.)));
+        a.text = text.into();
+        a.format.alignment = crate::typography::TextAlign::Center;
+        let mut table = Graphic::dragged(
+            2,
+            GraphicKind::Table,
+            Point::default(),
+            Point::new(width, 320.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        let cell = Cell {
+            id: 1,
+            lo: Point::default(),
+            hi: Point::new(1., 1.),
+            members: vec![1],
+            borders: vec![],
+        };
+        let frame = cell.frame(&table).unwrap();
+        let layout = crate::scene::table_annotation_layout(&a, frame);
+        assert!(layout.height > 2. * a.size().1);
+        let scale = crate::style::DEFAULT.points_per_world();
+        let w = layout.width * scale;
+        let h = layout.height * scale;
+        let centre = a.position.offset(layout.width / 2., layout.height / 2.);
+        let pivot = Point::new(centre.x * scale, centre.y * scale);
+        table.table = Some(Box::new(Table { cells: vec![cell] }));
+        doc.graphics.push(table);
+        doc.annotations.push(a);
+        let stored = metrics(&doc);
+        for text_layout in [None, Some(&stored)] {
+            let xml = write(
+                &doc,
+                Options {
+                    text_layout,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let binary = crate::exchange::to_cdx(&xml).unwrap();
+            for source in [xml, crate::exchange::from_cdx(&binary).unwrap()] {
+                // The cell starts at the world origin. Its page coordinates
+                // are therefore the scene dimensions in points.
+                let corners = curve_corners(&source);
+                for dx in [-w / 2. - 2., w / 2. + 2.] {
+                    for dy in [-h / 2. - 2., h / 2. + 2.] {
+                        let expected = pivot.offset(dx, dy).turned(pivot, angle);
+                        assert!(
+                            corners
+                                .iter()
+                                .any(|&(x, y)| expected.distance(Point::new(x as f32, y as f32))
+                                    < 0.001),
+                            "missing {expected:?} in {corners:?}"
+                        );
+                    }
+                }
+                assert_eq!(
+                    floats(&source, "t", "WordWrapWidth"),
+                    [vec![f64::from(w.round_ties_even().max(10.))]]
+                );
+                let bounds = floats(&source, "t", "BoundingBox").remove(0);
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let dx = (w * cos + h * sin) / 2.;
+                let dy = (w * sin + h * cos) / 2.;
+                for (actual, expected) in
+                    bounds
+                        .iter()
+                        .zip([pivot.x - dx, pivot.y - dy, pivot.x + dx, pivot.y + dy])
+                {
+                    assert!((*actual - f64::from(expected)).abs() < 0.001, "{source}");
+                }
+            }
+        }
+    }
+}

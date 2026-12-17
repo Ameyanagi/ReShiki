@@ -118,6 +118,47 @@ async fn empty_canvas_keeps_drawing_tabs_and_drop_feedback_without_startup_widge
     }
 }
 
+#[tokio::test]
+async fn table_tool_takes_the_first_drag_after_arming_the_caption_fill_picker() {
+    use crate::app::{color_pick::Field, typography::background::Action};
+    use reshiki::document::{Annotation, Point};
+    use reshiki::graphics::GraphicKind;
+
+    let mut ui = Ui::with_backend(Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(ui.viewport.size()));
+    app.tab.fit_to_view = false;
+    app.tab.camera.zoom = 1.;
+    app.tab.doc.annotations.push(Annotation {
+        id: 1,
+        position: Point::new(-150., -100.),
+        text: "Caption".into(),
+        format: Default::default(),
+        angle: 0.,
+        background: None,
+    });
+    app.set_selection(vec![1]);
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Pick(Field::Fill)));
+    assert!(app.tab.color_pick.is_some());
+
+    let table = Tool::Graphic(GraphicKind::Table);
+    let button = ui.bounds(&app, &format!("tool-{table:?}")).center();
+    ui.click(&mut app, button);
+    assert_eq!(app.tool, table);
+    let mut canvas = CanvasBounds(None);
+    ui.inspect(&app, &mut canvas);
+    let from = app.guides.paper(canvas.0.unwrap()).center();
+    let to = from + iced::Vector::new(200., 120.);
+    ui.drag(&mut app, from, to).await;
+    assert_eq!(app.tab.doc.graphics.len(), 1, "{}", app.status);
+    assert!(app.tab.doc.graphics[0].table.is_some());
+    assert_eq!(app.tab.doc.annotations, before.annotations);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+}
+
 fn send_mouse(ui: &mut Ui, app: &mut App, point: iced::Point, event: mouse::Event) {
     let (_, messages) = ui.event(app, Event::Mouse(event), mouse::Cursor::Available(point));
     apply(app, messages);

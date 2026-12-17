@@ -503,7 +503,7 @@ fn write_impl(
     w.bonds()?;
     w.circles(&rings)?;
     w.labels()?;
-    w.annotations()?;
+    let cell_sizes = w.annotations()?;
     w.marks()?;
     w.hidden_charges()?;
     w.arrows()?;
@@ -520,7 +520,7 @@ fn write_impl(
         .flat_map(|r| r.plusses.iter().copied())
         .collect();
     let middle = w.graphics(&plusses)?;
-    w.textbox_backgrounds(middle)?;
+    w.textbox_backgrounds(middle, &cell_sizes)?;
     w.generic_units()?;
     let arrow_nodes: std::collections::HashSet<_> = document
         .arrows

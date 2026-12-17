@@ -916,6 +916,7 @@ impl App {
     }
 
     pub(super) fn set_scientific_kind(&mut self, kind: GraphicKind) {
+        self.cancel_color_pick();
         self.toolbar.remember(Tool::Graphic(kind));
         let before = self.tab.doc.clone();
         for g in self.selected_graphics_mut() {

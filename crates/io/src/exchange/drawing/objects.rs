@@ -1173,7 +1173,11 @@ impl Writer<'_> {
     /// — including plain ones the scene paints over an earlier box — keep
     /// their painted order. CDXML import keeps no link between the two:
     /// the box returns as its own rectangle.
-    pub(super) fn textbox_backgrounds(&mut self, middle: usize) -> Result<()> {
+    pub(super) fn textbox_backgrounds(
+        &mut self,
+        middle: usize,
+        cell_sizes: &HashMap<u64, (f32, f32)>,
+    ) -> Result<()> {
         let doc = self.doc;
         for (index, box_slot, _) in caption_band(doc) {
             // A trailing plain caption owns no box; `write_impl` lifts only
@@ -1192,13 +1196,13 @@ impl Writer<'_> {
             // The box is the text's minimal bounding box grown by the
             // padding on every side, turned about the centre the runs turn
             // about, exactly as the scene draws it.
-            let layout = crate::typography::layout(&a.text, &a.format);
+            let (width, height) = cell_sizes.get(&a.id).copied().unwrap_or_else(|| a.size());
             let pad = crate::style::DEFAULT.world(background.padding_pt);
-            let (w, h) = (layout.width + 2. * pad, layout.height + 2. * pad);
+            let (w, h) = (width + 2. * pad, height + 2. * pad);
             if !(w.is_finite() && h.is_finite()) || w <= 0. || h <= 0. {
                 continue;
             }
-            let pivot = a.position.offset(layout.width / 2., layout.height / 2.);
+            let pivot = a.position.offset(width / 2., height / 2.);
             let origin = a.position.offset(-pad, -pad).turned(pivot, a.angle);
             let axis_x = Point::new(w, 0.).turned(Point::default(), a.angle);
             let axis_y = Point::new(0., h).turned(Point::default(), a.angle);

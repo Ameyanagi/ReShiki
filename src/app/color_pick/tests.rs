@@ -282,6 +282,41 @@ fn the_text_pane_copies_border_stroke_settings_to_the_selected_background() {
 }
 
 #[test]
+fn explicit_tool_choices_disarm_the_picker_before_the_next_sample() {
+    use crate::canvas::Tool;
+
+    let symbol = GraphicKind::Symbol(reshiki::scientific::SymbolKind::CirclePlus);
+    for (message, tool) in [
+        (Message::Tool(Tool::Select), Tool::Select),
+        (Message::Element("N".into()), Tool::Atom),
+        (
+            Message::Shortcut(crate::app::shortcuts::Action::SelectRing(5)),
+            Tool::Ring,
+        ),
+        (Message::AromaticRing(true), Tool::Ring),
+        (
+            Message::ArrowStyle(reshiki::arrows::Preset::Curved),
+            Tool::Arrow,
+        ),
+        (
+            Message::Graphics(Action::ScientificKind(symbol)),
+            Tool::Graphic(symbol),
+        ),
+    ] {
+        let mut app = shapes_app(Paint::Custom([17, 126, 108]), None);
+        let before = app.tab.doc.clone();
+        let _ = app.update(Message::Graphics(Action::Pick(Field::Stroke)));
+        assert!(app.tab.color_pick.is_some());
+        let _ = app.update(message);
+        assert_eq!(app.tool, tool);
+        assert_eq!(app.tab.color_pick, None);
+        // A sample already queued by the old canvas cannot change the drawing.
+        sample(&mut app, sampler());
+        assert_eq!(app.tab.doc, before);
+    }
+}
+
+#[test]
 fn escape_and_right_click_cancel_the_pick_without_touching_the_drawing() {
     for cancel in [Message::Escape, Message::Canvas(Edit::StopColorPick)] {
         let mut app = shapes_app(Paint::Ink, None);

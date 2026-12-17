@@ -860,10 +860,38 @@ impl Writer<'_> {
     /// text of its own above the property lines: ChemDraw keeps no linked
     /// chemical name, and in ChemDraw 26 a name type in linked text stops it
     /// updating the other lines.
-    pub(super) fn annotations(&mut self) -> Result<()> {
+    /// Return the wrapped sizes for backgrounds in table cells.
+    pub(super) fn annotations(&mut self) -> Result<HashMap<u64, (f32, f32)>> {
         let doc = self.doc;
+        let cells = crate::scene::table::Layout::selected_annotations(doc, |_| true);
+        let mut cell_sizes = HashMap::new();
+        let scale = self.scale;
         for a in &doc.annotations {
-            let measured = self.options.text_layout.and_then(|t| t.get(&a.id));
+            // Request metrics describe the stored caption. The scene constrains
+            // cell text along its baseline and can split even an unbroken word.
+            let effective = cells
+                .as_ref()
+                .map_or(std::borrow::Cow::Borrowed(a), |cells| cells.annotation(a));
+            let in_cell = matches!(effective, std::borrow::Cow::Owned(_));
+            let a = effective.as_ref();
+            let cell_layout = in_cell.then(|| crate::typography::cell_layout(&a.text, &a.format));
+            let cell_metrics = cell_layout.as_ref().map(|layout| {
+                if a.background.is_some() {
+                    cell_sizes.insert(a.id, (layout.width, layout.height));
+                }
+                let baseline = layout.fragments.first().map_or_else(
+                    || crate::style::text_ascent(&a.format.style),
+                    |run| run.position.y + crate::style::text_ascent(&run.style),
+                );
+                TextMetrics {
+                    width: (f64::from(layout.width) * scale) as f32,
+                    height: (f64::from(layout.height) * scale) as f32,
+                    baseline: (f64::from(baseline) * scale) as f32,
+                }
+            });
+            let measured = cell_metrics
+                .as_ref()
+                .or_else(|| self.options.text_layout.and_then(|t| t.get(&a.id)));
             let named = doc.property_captions.iter().any(|link| {
                 link.annotation == Some(a.id)
                     && link.properties.first() == Some(&Property::Name)
@@ -876,8 +904,7 @@ impl Writer<'_> {
             };
             // Laid out like the canvas: each part's own width, and the
             // property lines below the name however many rows it wraps to.
-            let scale = self.scale;
-            let width = measured.map_or(f64::from(a.size().0), |m| real(m.width) / scale);
+            let width = measured.map_or_else(|| f64::from(a.size().0), |m| real(m.width) / scale);
             // Both parts keep the caption's alignment edge or center.
             let factor = match a.format.alignment {
                 TextAlign::Center => 0.5,
@@ -885,15 +912,18 @@ impl Writer<'_> {
                 _ => 0.,
             };
             let edge = f64::from(a.position.x) + width * factor;
-            let pivot = a.centre();
+            let pivot = cell_layout.as_ref().map_or_else(
+                || a.centre(),
+                |layout| a.position.offset(layout.width / 2., layout.height / 2.),
+            );
             let part = |range: std::ops::Range<usize>, y: f32| {
                 let text = &a.text[range.clone()];
                 let mut format = a.format.clone();
                 // Its own first letter's style sets the part's line height.
                 format.style = a.format.at(range.start).clone();
-                // Only the name wraps; ChemDraw's own metrics must not wrap a
-                // property line.
-                if range.start > 0 {
+                // Outside a cell only the name wraps. Inside, both parts
+                // share the width derived for the whole caption.
+                if range.start > 0 && !in_cell {
                     format.width_pt = None;
                     format.name_breaks = false;
                 }
@@ -913,7 +943,12 @@ impl Writer<'_> {
                     format,
                     ..a.clone()
                 };
-                let (w, h) = part.size();
+                let (w, h) = if in_cell {
+                    let layout = crate::typography::cell_layout(&part.text, &part.format);
+                    (layout.width, layout.height)
+                } else {
+                    part.size()
+                };
                 part.position = Point::new((edge - f64::from(w) * factor) as f32, y);
                 // Each part keeps its place in the turned caption.
                 let centre = part.position.offset(w / 2., h / 2.);
@@ -935,7 +970,7 @@ impl Writer<'_> {
             self.objects.push((a.id, properties));
             self.objects.push((a.id, name));
         }
-        Ok(())
+        Ok(cell_sizes)
     }
 
     pub(super) fn annotation(
@@ -1040,11 +1075,11 @@ impl Writer<'_> {
             ],
         )?;
         if let Some(width) = f.width_pt {
-            self.tree.set(
-                node,
-                "WordWrapWidth",
-                format!("{:.0}", real(width).round_ties_even()),
-            )?;
+            // Cell margins can leave less space than a stored paragraph
+            // permits. Limit only the editable whole-point wrap hint.
+            let width = real(width).round_ties_even().clamp(10., 2000.);
+            self.tree
+                .set(node, "WordWrapWidth", format!("{width:.0}"))?;
         }
         if angle != 0. {
             // Degrees in 16.16 fixed point.
