@@ -572,6 +572,19 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
             ]
             .spacing(6),
             row![
+                text(studio.script_target()).size(11.0).font(semibold()),
+                Space::new().width(Length::Fill),
+                match studio.input.format {
+                    InputFormat::Vasp => text("Add POTCAR before running"),
+                    InputFormat::QuantumEspresso => text("Add UPF files before running"),
+                    _ => text(""),
+                }
+                .size(10.5)
+                .style(muted_text),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+            row![
                 full_button("Export project…", 11.0, [5, 7])
                     .style(secondary)
                     .on_press_maybe(
@@ -586,7 +599,9 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
                 full_button("Submit via SSH", 11.0, [5, 7])
                     .style(primary)
                     .on_press_maybe(
-                        (!studio.hpc.ssh_host.trim().is_empty()).then_some(Action::SubmitHpcRemote)
+                        (!studio.input.format.is_periodic_code()
+                            && !studio.hpc.ssh_host.trim().is_empty())
+                        .then_some(Action::SubmitHpcRemote)
                     ),
                 full_button("Poll queue", 11.0, [5, 7])
                     .style(secondary)

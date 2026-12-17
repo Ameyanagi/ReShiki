@@ -1043,7 +1043,7 @@ impl App {
             super::input::InputFormat::Vasp | super::input::InputFormat::QuantumEspresso
         ) {
             if let Some(st) = &mut self.tab.studio3d {
-                st.status = "VASP/QE need POTCAR/UPF files — use Export project…".into();
+                st.status = "Save inputs and add POTCAR or UPF files before submitting.".into();
             }
             return Task::none();
         }
@@ -1120,8 +1120,13 @@ impl App {
                             dir: None,
                             primary_file,
                         };
-                        let script =
-                            super::hpc::generate_hpc_script(&hpc, &input, "reshiki_job", &[target]);
+                        let script = super::hpc::generate_hpc_script(
+                            &hpc,
+                            &input,
+                            "reshiki_job",
+                            &[target],
+                            false,
+                        );
                         std::fs::write(job_dir.join("submit_batch.sh"), script)
                             .map_err(|e| format!("Failed to write submit script: {e}"))?;
                     } else {

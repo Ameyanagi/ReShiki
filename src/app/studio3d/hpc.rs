@@ -1,10 +1,9 @@
 //! Project Mode Batch Queue & Remote HPC Job Runner (Slurm / PBS / SGE / SSH).
 
+use super::Studio;
 #[cfg(not(target_arch = "wasm32"))]
 use super::compute::ComputeConfig;
-#[cfg(not(target_arch = "wasm32"))]
-use super::input::generate_files;
-use super::input::{InputConfig, InputFormat};
+use super::input::{GeneratedFile, InputConfig, InputFormat, generate_files};
 use super::structure::Structure;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -69,12 +68,72 @@ pub(super) struct BatchEntry {
     pub status: String,
 }
 
-fn solver_command(format: InputFormat, filename_expr: &str) -> String {
+fn primary_input(files: &[GeneratedFile]) -> Result<String, String> {
+    files
+        .first()
+        .map(|file| file.name.clone())
+        .ok_or_else(|| "No calculation input to submit.".into())
+}
+
+impl Studio {
+    /// A batch holds separate structures even when Input shows a path.
+    fn script_uses_path(&self) -> bool {
+        self.batch_queue.is_empty() && self.input_endpoints().is_some()
+    }
+
+    pub(super) fn script_target(&self) -> &'static str {
+        let queued = !self.batch_queue.is_empty();
+        match self.input.format {
+            InputFormat::QuantumEspresso if queued => "Batch queue · QE · pw.x",
+            InputFormat::QuantumEspresso if self.script_uses_path() => "NEB path · QE · neb.x -inp",
+            InputFormat::QuantumEspresso => "Single structure · QE · pw.x",
+            InputFormat::Vasp if queued => "Batch queue · VASP",
+            InputFormat::Vasp if self.script_uses_path() => "NEB path · VASP",
+            InputFormat::Vasp => "Single structure · VASP",
+            _ if queued => "Batch queue",
+            _ if self.script_uses_path() => "TS / NEB",
+            _ => "Single structure",
+        }
+    }
+
+    pub(super) fn submission_script(&self) -> Result<String, String> {
+        let mut jobs = Vec::with_capacity(self.batch_queue.len().max(1));
+        if self.batch_queue.is_empty() {
+            let files = self.generated_input_files()?;
+            jobs.push(HpcJobTarget {
+                dir: None,
+                primary_file: primary_input(&files)?,
+            });
+        } else {
+            for (i, entry) in self.batch_queue.iter().enumerate() {
+                let files = generate_files(&entry.structure, &self.input, &self.compute)
+                    .map_err(|error| format!("{}: {error}", entry.name))?;
+                jobs.push(HpcJobTarget {
+                    dir: Some(safe_dir_name(i, &entry.name)),
+                    primary_file: primary_input(&files)?,
+                });
+            }
+        }
+        Ok(generate_hpc_script(
+            &self.hpc,
+            &self.input,
+            "reshiki_job",
+            &jobs,
+            self.script_uses_path(),
+        ))
+    }
+}
+
+fn solver_command(format: InputFormat, filename_expr: &str, neb: bool) -> String {
     match format {
         InputFormat::Gaussian => format!("g16 < \"{filename_expr}\" > \"${{base}}.log\""),
         InputFormat::Orca => format!("orca \"{filename_expr}\" > \"${{base}}.out\""),
         InputFormat::Gamess => format!("rungms \"{filename_expr}\" 00 $NCPUS > \"${{base}}.log\""),
         InputFormat::Vasp => "mpirun -np $NCPUS vasp_std > vasp.out".into(),
+        // neb.x requires a filename. Unlike pw.x it does not read stdin.
+        InputFormat::QuantumEspresso if neb => {
+            format!("mpirun -np $NCPUS neb.x -inp \"{filename_expr}\" > \"${{base}}.out\"")
+        }
         InputFormat::QuantumEspresso => {
             format!("mpirun -np $NCPUS pw.x < \"{filename_expr}\" > \"${{base}}.out\"")
         }
@@ -123,6 +182,7 @@ pub(super) fn generate_hpc_script(
     input: &InputConfig,
     job_name: &str,
     jobs: &[HpcJobTarget],
+    neb: bool,
 ) -> String {
     let cpus = input.cores.max(1);
     let mem = input.memory_gb.max(1);
@@ -183,7 +243,7 @@ pub(super) fn generate_hpc_script(
     }
 
     if is_batch {
-        let run_cmd = solver_command(input.format, "$file");
+        let run_cmd = solver_command(input.format, "$file", false);
         script.push_str("\nDIRS=(\n");
         for job in jobs {
             let d = job.dir.as_deref().unwrap_or(".");
@@ -230,7 +290,7 @@ pub(super) fn generate_hpc_script(
         }
     } else {
         let primary_file = jobs.first().map_or("job.inp", |j| j.primary_file.as_str());
-        let run_cmd = solver_command(input.format, primary_file);
+        let run_cmd = solver_command(input.format, primary_file, neb);
         script.push('\n');
         if let Some(dir) = jobs.first().and_then(|j| j.dir.as_deref()) {
             script.push_str(&format!("cd \"{dir}\"\n"));
@@ -265,9 +325,7 @@ pub(super) fn export_batch_project(
         std::fs::create_dir_all(&sub_path)
             .map_err(|e| format!("Could not create {}: {e}", sub_path.display()))?;
         let files = generate_files(&entry.structure, input, compute)?;
-        let primary_file = files
-            .first()
-            .map_or_else(|| "input.gjf".into(), |f| f.name.clone());
+        let primary_file = primary_input(&files)?;
         for f in files {
             let p = sub_path.join(&f.name);
             reshiki::storage::write_saved(&p, f.text.as_bytes())?;
@@ -278,7 +336,7 @@ pub(super) fn export_batch_project(
         });
     }
 
-    let script = generate_hpc_script(hpc, input, "reshiki_batch", &targets);
+    let script = generate_hpc_script(hpc, input, "reshiki_batch", &targets, false);
     let script_path = dir.join("submit_batch.sh");
     reshiki::storage::write_saved(&script_path, script.as_bytes())?;
     Ok(entries.len())
@@ -395,6 +453,72 @@ mod tests {
     use crate::app::studio3d::structure::Preset;
 
     #[test]
+    fn scripts_use_the_calculation_shown_in_input_or_the_active_batch() {
+        let mut s = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+        let mut product = s.structure.clone();
+        product.atoms[1].xyz[0] += 0.2;
+        s.neb_reactant = Some(s.structure.clone());
+        s.neb_product = Some(product);
+        s.input.format = InputFormat::QuantumEspresso;
+        s.neb_images_input = "7".into();
+        for scheduler in HpcScheduler::ALL {
+            s.hpc.scheduler = scheduler;
+            s.batch_queue.clear();
+            s.neb_input_mode = true;
+            let name = s.generated_input_files().unwrap()[0].name.clone();
+            let path = s.submission_script().unwrap();
+            assert!(s.script_target().contains("neb.x"));
+            assert!(path.contains(&format!(r#"neb.x -inp "{name}""#)));
+            assert!(!path.contains("pw.x"));
+            s.neb_input_mode = false;
+            let single = s.submission_script().unwrap();
+            assert!(
+                s.script_target().contains("Single structure")
+                    && s.script_target().contains("pw.x")
+            );
+            assert!(single.contains("pw.x < ") && single.contains(".pw.in"));
+            assert!(!single.contains("neb.x"));
+            s.neb_input_mode = true;
+            for name in ["first", "second"] {
+                s.batch_queue.push(BatchEntry {
+                    name: name.into(),
+                    structure: s.structure.clone(),
+                    energy_ev: None,
+                    rel_kcal: None,
+                    status: String::new(),
+                });
+                let batch = s.submission_script().unwrap();
+                assert!(
+                    s.script_target().contains("Batch queue") && s.script_target().contains("pw.x")
+                );
+                assert!(batch.contains("pw.x < ") && batch.contains(".pw.in"));
+                assert!(!batch.contains("neb.x"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_blocked_export_cannot_copy_an_unrelated_default_command() {
+        let mut s = Studio::new(None, Structure::preset(Preset::Silicon), None, None, [1; 3]);
+        s.structure.atoms[0].magmom = 1.;
+        s.input.format = InputFormat::QuantumEspresso;
+        assert!(
+            s.submission_script()
+                .unwrap_err()
+                .contains("magnetic moments")
+        );
+        s.batch_queue.push(BatchEntry {
+            name: "magnetic job".into(),
+            structure: s.structure.clone(),
+            energy_ev: None,
+            rel_kcal: None,
+            status: String::new(),
+        });
+        let err = s.submission_script().unwrap_err();
+        assert!(err.contains("magnetic moments") && err.contains("magnetic job"));
+    }
+
+    #[test]
     fn hpc_script_and_batch_project_export_all_schedulers() {
         let mut hpc = HpcConfig::default();
         let input = InputConfig {
@@ -415,7 +539,7 @@ mod tests {
 
         for sched in HpcScheduler::ALL {
             hpc.scheduler = sched;
-            let script = generate_hpc_script(&hpc, &input, "testjob", &targets);
+            let script = generate_hpc_script(&hpc, &input, "testjob", &targets, false);
             assert!(script.starts_with("#!/usr/bin/env bash"));
             assert!(script.contains("ethanol.gjf"));
             assert!(script.contains("caffeine.gjf"));
