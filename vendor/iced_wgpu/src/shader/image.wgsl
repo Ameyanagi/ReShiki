@@ -9,7 +9,7 @@ struct Globals {
 
 struct VertexInput {
     @builtin(vertex_index) vertex_index: u32,
-    @location(0) center: vec2<f32>,
+    @location(0) anchor: vec2<f32>,
     @location(1) clip_bounds: vec4<f32>,
     @location(2) border_radius: vec4<f32>,
     @location(3) tile: vec4<f32>,
@@ -32,15 +32,16 @@ struct VertexOutput {
     @location(6) @interpolate(flat) rotation: f32,
 }
 
-@vertex
-fn vs_main(input: VertexInput) -> VertexOutput {
-    var out: VertexOutput;
-
-    // Generate a vertex position in the range [0, 1] from the vertex index
-    let corner = vertex_position(input.vertex_index);
+fn tile_position(input: VertexInput, corner: vec2<f32>, cos_r: f32, sin_r: f32) -> vec2<f32> {
+    // Pick and clip each transformed endpoint before the common DPI scale.
+    // Reconstructing it from an origin and extent can split touching tiles.
+    if input.rotation == 0.0 && !bool(input.snap) {
+        let p = select(input.tile.xy, input.anchor, corner > vec2<f32>(0.0));
+        return clamp(p, input.clip_bounds.xy, input.clip_bounds.xy + input.clip_bounds.zw);
+    }
 
     let tile = input.tile;
-    let center = input.center;
+    let center = input.anchor;
 
     // List the unrotated tile corners
     let corners = array<vec2<f32>, 4>(
@@ -51,13 +52,11 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     );
 
     // Rotate tile corners around center
-    let cos_r = cos(-input.rotation); // Clockwise
-    let sin_r = sin(-input.rotation);
     var rotated = array<vec2<f32>, 4>();
 
     for (var i = 0u; i < 4u; i++) {
-        let c = corners[i] - input.center;
-        rotated[i] = vec2<f32>(c.x * cos_r - c.y * sin_r, c.x * sin_r + c.y * cos_r) + input.center;
+        let c = corners[i] - center;
+        rotated[i] = vec2<f32>(c.x * cos_r - c.y * sin_r, c.x * sin_r + c.y * cos_r) + center;
     }
 
     // Find bounding box of rotated tile
@@ -75,7 +74,20 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     let clipped_tile = vec4<f32>(clip_min, max(vec2<f32>(0.0), clip_max - clip_min));
 
     // Calculate the vertex position
-    let v_pos = clipped_tile.xy + corner * clipped_tile.zw;
+    return clipped_tile.xy + corner * clipped_tile.zw;
+}
+
+@vertex
+fn vs_main(input: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+
+    // Generate a vertex position in the range [0, 1] from the vertex index
+    let corner = vertex_position(input.vertex_index);
+
+    let tile = input.tile;
+    let cos_r = cos(-input.rotation); // Clockwise
+    let sin_r = sin(-input.rotation);
+    let v_pos = tile_position(input, corner, cos_r, sin_r);
     out.position = vec4(vec2(globals.scale_factor), 1.0, 1.0) * vec4<f32>(v_pos, 0.0, 1.0);
     out.clip_bounds = globals.scale_factor * input.clip_bounds;
 

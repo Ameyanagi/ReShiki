@@ -774,6 +774,50 @@ async fn wgpu_keeps_shared_tile_edges_filled_and_clips_rotated_images() {
 }
 
 #[tokio::test]
+#[ignore = "Requires a headless WGPU adapter"]
+async fn translated_tiles_match_one_clipped_image_at_multiple_scales() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
+
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("wgpu"))
+            .await
+            .expect("Headless WGPU renderer");
+    // The shared corner is 426.50198 before the Canvas widget translates
+    // it. Translating the origin first puts the far edge at 497.50195
+    // instead of 497.50198, on opposite sides of the DX12 rounding cutoff.
+    let start = 191.501_97_f32;
+    let side = 235.000_02_f32;
+    let edge = start + side;
+    assert_ne!((start + 71.) + side, edge + 71.);
+    // Translucency catches double coverage as well as gaps.
+    let handle = Handle::from_rgba(512, 512, [0, 0, 0, 128].repeat(512 * 512));
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut render = |starts: &[f32], span| {
+            renderer.reset(Rectangle::with_size(Size::new(960., 700.)));
+            // Both outer edges extend beyond the Canvas clip.
+            let mut frame = canvas::Frame::new(&renderer, Size::new(610., 610.));
+            for &y in starts {
+                for &x in starts {
+                    frame.draw_image(
+                        Rectangle::new(Point::new(x, y), Size::new(span, span)),
+                        canvas::Image::new(handle.clone()),
+                    );
+                }
+            }
+            renderer.with_translation(Vector::new(71., 71.), |r| {
+                r.draw_geometry(frame.into_geometry());
+            });
+            let size = Size::new((960. * scale) as u32, (700. * scale) as u32);
+            Headless::screenshot(&mut renderer, size, scale, iced::Color::WHITE)
+        };
+        let reference = render(&[start], side * 2.);
+        let tiled = render(&[start, edge], side);
+        assert!(reference.as_chunks::<4>().0.iter().any(|p| p[0] < 240));
+        assert!(reference == tiled, "translated tile seam at {scale}x");
+    }
+}
+
+#[tokio::test]
 #[ignore = "Mixed model rotation pixels and cache misses; requires a headless renderer"]
 async fn turning_one_model_keeps_stationary_pixels_and_only_rasterizes_the_turn() {
     use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};

@@ -14,7 +14,9 @@
     "src/image/raster.rs": "5a477223977f8b2769d9d49c52dfee08697c39dc4bca13899cad6225220db7ea",
     "src/image/vector.rs": "434f1afd1e5688d477f7d077a25a047357e3e1631684cd7116c0b7a8afd2c019",
     "src/geometry.rs": "57cdcad6b837722021627da243f32ebeaa365512279f8b03f91b3923409d6d3c",
-    "src/shader/image.wgsl": "2eb4b3bb31095330b3a04b5736ad18b05ed9e9c5634a87a041136e80220227af"
+    "src/shader/image.wgsl": "2eb4b3bb31095330b3a04b5736ad18b05ed9e9c5634a87a041136e80220227af",
+    "src/image/null.rs": "be975aab629093639ff6509139b025f98dde11958e61f35be4d5f390f900c45f",
+    "src/layer.rs": "9e4f65c4613b30a89f5984d04fe164862e0b199dffbf37ef3955a608d76b572a"
   },
   "purpose": "Clip MSAA compositing to the drawn layer, preserve visible meshes when neighbors are clipped, and reclaim unused graphics resources.",
   "local_changes": [
@@ -28,6 +30,7 @@
     "src/image/{tests.rs,atlas/tests.rs} (added): regression checks for image cache aging, active resources, and GPU operations recorded before an idle reset",
     "src/geometry.rs: preserve unrotated raster image bounds under the identity transform so tiles share an exact edge",
     "src/shader/image.wgsl: keep shared tile edges filled at fractional positions and retain the atlas mask for rotated images",
+    "src/layer.rs, src/image/{mod,null}.rs and src/shader/image.wgsl: transform and clip the far corner of each unsnapped, unrotated raster directly so adjacent tiles still meet after canvas translation",
     "LICENSE (added): Iced's MIT license, which the crate package does not include; the same text as licenses/iced/LICENSE"
   ]
 }
