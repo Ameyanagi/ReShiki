@@ -404,6 +404,7 @@ impl App {
         if idle && dialog.plan.is_none() {
             header = header.push(self.compound_series_picker(
                 &dialog.source,
+                Source::current_drawing(self),
                 &dialog.start,
                 |s| Message::CompoundBatch(Action::Source(s)),
                 |v| Message::CompoundBatch(Action::Start(v)),
