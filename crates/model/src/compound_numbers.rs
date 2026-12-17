@@ -249,27 +249,12 @@ fn placements<'a>(
                 .filter_map(|n| Some((n.annotation?, &n.atoms))),
         );
     let mut linked = Vec::new();
-    let mut shared_frame = false;
-    if !doc.molecule_names.is_empty() || !doc.property_captions.is_empty() || !doc.models.is_empty()
-    {
+    if !doc.molecule_names.is_empty() || !doc.property_captions.is_empty() {
         let owner: HashMap<_, _> = selections
             .iter()
             .enumerate()
             .flat_map(|(i, ids)| ids.iter().map(move |&id| (id, i)))
             .collect();
-        shared_frame = count > 1
-            && doc.models.iter().any(|model| {
-                if model.display == crate::models3d::Display::TwoD {
-                    return false;
-                }
-                let mut groups = model
-                    .linked_ids(doc)
-                    .into_iter()
-                    .filter_map(|id| owner.get(&id));
-                groups
-                    .next()
-                    .is_some_and(|first| groups.any(|group| group != first))
-            });
         for (id, members) in captions {
             let targets: HashSet<_> = members
                 .iter()
@@ -281,14 +266,12 @@ fn placements<'a>(
             }
         }
     }
-    let bounds = if !shared_frame {
+    // Numbered components are disjoint, and each linked caption was added
+    // once even if it spans several components. Only model frames can overlap.
+    let bounds = if doc.models.is_empty() {
         crate::scene::selections_bounds(doc, &selections)
     } else {
-        // A single model frame can belong to more than one component.
-        selections
-            .iter()
-            .map(|ids| crate::scene::selection_bounds(doc, ids))
-            .collect()
+        crate::scene::caption_bounds(doc, &selections)
     };
     let mut entries: Vec<_> = bounds
         .iter()
@@ -542,8 +525,19 @@ fn place_whole(
 /// Commit user-written text verbatim, including in a saved inline draft.
 /// Keep known numeric formatting separate from the shared part of the label.
 pub fn pin_edits(doc: &mut Document) {
-    for link in &mut doc.compound_numbers {
-        if let Some(a) = doc.annotations.iter().find(|a| a.id == link.annotation)
+    if doc.compound_numbers.is_empty() {
+        return;
+    }
+    let mut links: HashMap<_, _> = doc
+        .compound_numbers
+        .iter_mut()
+        .map(|link| (link.annotation, link))
+        .collect();
+    for a in &doc.annotations {
+        if links.is_empty() {
+            break;
+        }
+        if let Some(link) = links.remove(&a.id)
             && a.text != link.text
         {
             link.fixed = true;
@@ -666,15 +660,18 @@ pub fn renumber(doc: &mut Document) {
 /// in place. Related captions lay out first, as in the committed transaction.
 pub fn preview_layout(doc: &mut Document, before: &Document) {
     if !doc.molecule_names.is_empty() {
+        let positions = |doc: &Document| {
+            doc.atoms
+                .iter()
+                .map(|a| (a.id, (a.position, a.depth)))
+                .collect::<HashMap<_, _>>()
+        };
+        let from = positions(before);
+        let to = positions(doc);
         let moved: Vec<_> = doc
             .compound_numbers
             .iter()
-            .filter(|link| {
-                link.atoms.iter().any(|id| {
-                    let position = |doc: &Document| doc.atom(*id).map(|a| (a.position, a.depth));
-                    position(doc) != position(before)
-                })
-            })
+            .filter(|link| link.atoms.iter().any(|id| from.get(id) != to.get(id)))
             .flat_map(|link| link.atoms.iter().copied())
             .collect();
         crate::molecule_names::preview_layout(doc, &moved);
@@ -849,8 +846,27 @@ pub fn prune(doc: &mut Document) {
 }
 
 pub fn validate(doc: &Document) -> Result<(), String> {
-    let mut captions = HashSet::new();
-    let mut atoms = HashSet::new();
+    validate_with_atoms(doc, doc.atoms.iter().map(|atom| atom.id).collect())
+}
+
+pub(crate) fn validate_with_atoms(doc: &Document, mut atoms: HashSet<u64>) -> Result<(), String> {
+    if doc.compound_numbers.is_empty() {
+        return Ok(());
+    }
+    // Each annotation and atom can belong to only one compound number.
+    // Consume available IDs as we go so duplicate and missing links both fail.
+    let mut captions: HashSet<_> = doc.annotations.iter().map(|a| a.id).collect();
+    for name in &doc.molecule_names {
+        captions.remove(&name.annotation);
+    }
+    for caption in &doc.property_captions {
+        if let Some(id) = caption.annotation {
+            captions.remove(&id);
+        }
+    }
+    for label in &doc.arrow_labels {
+        captions.remove(&label.annotation);
+    }
     let mut text = 0usize;
     for n in &doc.compound_numbers {
         text = text.saturating_add(n.text.len());
@@ -859,24 +875,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         {
             return Err("Invalid compound reference.".into());
         }
-        if !captions.insert(n.annotation)
-            || !doc.annotations.iter().any(|a| a.id == n.annotation)
-            || doc
-                .molecule_names
-                .iter()
-                .any(|l| l.annotation == n.annotation)
-            || doc
-                .property_captions
-                .iter()
-                .any(|l| l.annotation == Some(n.annotation))
-            || doc
-                .arrow_labels
-                .iter()
-                .any(|l| l.annotation == n.annotation)
+        if !captions.remove(&n.annotation)
             || n.atoms.is_empty()
-            || n.atoms
-                .iter()
-                .any(|id| !atoms.insert(*id) || doc.atom(*id).is_none())
+            || n.atoms.iter().any(|id| !atoms.remove(id))
             || n.text.len() > crate::document::MAX_ANNOTATION_TEXT
             || text > crate::document::MAX_DRAWING_TEXT
             || !n.fixed

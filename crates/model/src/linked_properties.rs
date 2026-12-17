@@ -393,7 +393,10 @@ fn refresh(
             .collect();
         caption.format.pack(&text, styles);
     }
-    wrap(doc, link, caption);
+    let bounds = (link.properties.first() == Some(&Property::Name))
+        .then(|| crate::scene::selection_bounds(doc, &link.atoms))
+        .flatten();
+    wrap(doc, caption, bounds);
     // The caption stays centered under the molecule.
     caption.position.x += (width - caption.size().0) / 2.;
     link.text = text;
@@ -420,10 +423,7 @@ fn part(format: &TextFormat, range: Range<usize>) -> TextFormat {
 /// A name line wraps like a shown chemical name: to the molecule's width,
 /// between three and six bond lengths. Property lines never wrap. A caption
 /// without a name line keeps its own width, unless it is one this set.
-fn wrap(doc: &Document, link: &PropertyCaption, caption: &mut Annotation) {
-    let bounds = (link.properties.first() == Some(&Property::Name))
-        .then(|| crate::scene::selection_bounds(doc, &link.atoms))
-        .flatten();
+fn wrap(doc: &Document, caption: &mut Annotation, bounds: Option<(Point, Point)>) {
     let Some((lo, hi)) = bounds else {
         if caption.format.name_breaks {
             caption.format.width_pt = None;
@@ -454,52 +454,77 @@ fn wrap(doc: &Document, link: &PropertyCaption, caption: &mut Annotation) {
 
 /// The molecule's bottom center, which its caption follows.
 fn anchor(doc: &Document, atoms: &[u64]) -> Option<Point> {
-    let (lo, hi) = crate::scene::selection_bounds(doc, atoms)?;
-    Some(Point::new((lo.x + hi.x) / 2., hi.y))
+    crate::scene::selection_bounds(doc, atoms).map(bottom)
 }
 
-fn rewrap(doc: &Document, link: &PropertyCaption, caption: &mut Annotation) {
+fn bottom((lo, hi): (Point, Point)) -> Point {
+    Point::new((lo.x + hi.x) / 2., hi.y)
+}
+
+fn rewrap(doc: &Document, caption: &mut Annotation, bounds: Option<(Point, Point)>) {
     let width = caption.size().0;
-    wrap(doc, link, caption);
+    wrap(doc, caption, bounds);
     caption.position.x += (width - caption.size().0) / 2.;
 }
 
 /// Follow geometry-only previews without recalculating properties, checking
 /// identity, or changing links. Explicitly moved captions keep their offsets.
 pub(crate) fn preview_layout(doc: &mut Document, before: &Document) {
-    let captions: Vec<_> = doc
+    let pending: Vec<_> = doc
         .property_captions
         .iter()
         .filter_map(|link| {
-            let mut caption = doc
+            let (index, caption) = doc
                 .annotations
                 .iter()
-                .find(|a| Some(a.id) == link.annotation && a.text == link.text)?
-                .clone();
+                .enumerate()
+                .find(|(_, a)| Some(a.id) == link.annotation && a.text == link.text)?;
             let old = before
                 .property_captions
                 .iter()
                 .find(|old| old.annotation == link.annotation)?;
-            let shift = before
+            let follow = before
                 .annotations
                 .iter()
-                .any(|a| a.id == caption.id && a.position == caption.position)
-                .then(|| anchor(before, &old.atoms))
-                .flatten()
-                .zip(anchor(doc, &link.atoms));
-            if link.properties.first() == Some(&Property::Name)
-                && reshaped(before, doc, &link.atoms)
-            {
-                rewrap(doc, link, &mut caption);
-            }
-            if let Some((from, to)) = shift {
-                caption.position = caption.position.offset(to.x - from.x, to.y - from.y);
-            }
-            Some(caption)
+                .any(|a| a.id == caption.id && a.position == caption.position);
+            let resize = link.properties.first() == Some(&Property::Name)
+                && reshaped(before, doc, &link.atoms);
+            (follow || resize).then_some((index, old, link, follow, resize))
         })
         .collect();
-    for caption in captions {
-        if let Some(current) = doc.annotations.iter_mut().find(|a| a.id == caption.id) {
+    if pending.is_empty() {
+        return;
+    }
+    let from = crate::scene::caption_bounds(
+        before,
+        &pending
+            .iter()
+            .map(|(_, old, ..)| old.atoms.clone())
+            .collect::<Vec<_>>(),
+    );
+    let to = crate::scene::caption_bounds(
+        doc,
+        &pending
+            .iter()
+            .map(|(_, _, link, ..)| link.atoms.clone())
+            .collect::<Vec<_>>(),
+    );
+    for ((index, _, _, follow, resize), (old, new)) in
+        pending.into_iter().zip(from.into_iter().zip(to))
+    {
+        if !resize && old == new {
+            continue;
+        }
+        let Some(mut caption) = doc.annotations.get(index).cloned() else {
+            continue;
+        };
+        if resize {
+            rewrap(doc, &mut caption, new);
+        }
+        if follow && let Some((from, to)) = old.map(bottom).zip(new.map(bottom)) {
+            caption.position = caption.position.offset(to.x - from.x, to.y - from.y);
+        }
+        if let Some(current) = doc.annotations.get_mut(index) {
             *current = caption;
         }
     }
@@ -777,11 +802,52 @@ fn chemistry(doc: &Document, atoms: &[u64]) -> (Vec<Atom>, Vec<Bond>) {
 /// wins over a link that only keeps a name. Only a molecule whose atoms or
 /// bonds changed is recalculated; an empty `before` recalculates every caption.
 pub fn reconcile(doc: &mut Document, before: &Document) {
+    if doc.property_captions.is_empty() {
+        return;
+    }
     let mut links: Vec<_> = std::mem::take(&mut doc.property_captions)
         .into_iter()
         .enumerate()
         .collect();
     links.sort_by_key(|(_, link)| link.annotation.is_none());
+    // Membership stays fixed while reconciling captions. A join claims a
+    // whole component, and each split chooses the first largest remnant.
+    let pieces = crate::molecule_names::components(
+        doc,
+        links
+            .iter()
+            .flat_map(|(_, link)| link.atoms.iter().copied()),
+    );
+    let owner: HashMap<_, _> = pieces
+        .iter()
+        .enumerate()
+        .flat_map(|(i, atoms)| atoms.iter().map(move |&id| (id, i)))
+        .collect();
+    // Moving a molecule changes only positions. In that case, avoid
+    // extracting every graph twice, but still check for stereo changes.
+    let same_chemistry = before.bonds == doc.bonds
+        && before.atoms.len() == doc.atoms.len()
+        && before.atoms.iter().zip(&doc.atoms).all(|(a, b)| {
+            a == b
+                || (a.position != b.position
+                    && *a
+                        == Atom {
+                            position: a.position,
+                            ..b.clone()
+                        })
+        });
+    let (ids, old_groups): (Vec<_>, Vec<_>) = before
+        .property_captions
+        .iter()
+        .filter_map(|l| Some((l.annotation?, l.atoms.clone())))
+        .unzip();
+    let old_bounds: HashMap<_, _> = ids
+        .into_iter()
+        .zip(crate::scene::caption_bounds(before, &old_groups))
+        .collect();
+    // Automatic indicators can respond to the preceding caption's new position.
+    let bounds = (pieces.len() > 1 && crate::atom_labels::indicator_atoms(doc).next().is_none())
+        .then(|| crate::scene::caption_bounds(doc, &pieces));
     let mut kept = vec![];
     let mut claimed = HashSet::new();
     for (index, mut link) in links {
@@ -804,22 +870,20 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
         if caption.is_none() && link.annotation.is_some() && !link.detach() {
             continue;
         }
-        let mut seen = HashSet::new();
-        let mut whole = vec![];
-        for id in &link.atoms {
-            if seen.insert(*id) {
-                let piece = crate::molecule_names::component(doc, *id);
-                seen.extend(piece.iter().copied());
-                if piece.len() > whole.len() {
-                    whole = piece;
-                }
-            }
-        }
-        if whole.is_empty() || whole.iter().any(|id| claimed.contains(id)) {
+        let Some((piece, whole)) = link
+            .atoms
+            .iter()
+            .filter_map(|id| {
+                let &i = owner.get(id)?;
+                Some((i, pieces.get(i)?))
+            })
+            .min_by_key(|(_, atoms)| std::cmp::Reverse(atoms.len()))
+            .filter(|(i, _)| claimed.insert(*i))
+        else {
             doc.delete(link.annotation.as_slice());
             continue;
-        }
-        claimed.extend(whole.iter().copied());
+        };
+
         // A link without a caption is known by its atoms.
         let previous = before.property_captions.iter().find(|old| {
             old.annotation == link.annotation
@@ -834,11 +898,17 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
                         .any(|a| a.id == caption.id && a.position == caption.position)
                 })
             })
-            .and_then(|old| anchor(before, &old.atoms));
+            .and_then(|old| {
+                old_bounds
+                    .get(&old.annotation?)
+                    .copied()
+                    .flatten()
+                    .map(bottom)
+            });
         let same = previous.is_some_and(|old| {
-            covers(old, &whole)
+            covers(old, whole)
                 && before.generic == doc.generic
-                && chemistry(before, &whole) == chemistry(doc, &whole)
+                && (same_chemistry || chemistry(before, whole) == chemistry(doc, whole))
         });
         let mut unchanged = same
             && typed.is_none()
@@ -849,8 +919,9 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             })
             && before.drawing_style == doc.drawing_style;
         // Stereo read from the drawing can change with the shape, not with a move.
-        let identify = link.tracks_name() && !(same && !reshaped(before, doc, &whole));
-        link.atoms = whole;
+        let shape_changed = same && link.tracks_name() && reshaped(before, doc, whole);
+        let identify = link.tracks_name() && (!same || shape_changed);
+        link.atoms.clone_from(whole);
         if identify {
             let name = link.name.clone();
             link.identify(doc);
@@ -861,11 +932,15 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             set_custom(&mut link, &name);
         }
         if let Some(mut caption) = caption {
+            let extent = |atoms: &[u64]| match &bounds {
+                Some(all) => all.get(piece).copied().flatten(),
+                None => crate::scene::selection_bounds(doc, atoms),
+            };
             if !unchanged {
                 let shown = link.properties.clone();
                 refresh(doc, &mut link, &mut caption, &shown);
             } else if link.properties.first() == Some(&Property::Name)
-                && (reshaped(before, doc, &link.atoms)
+                && (shape_changed
                     || before.annotations.iter().any(|old| {
                         old.id == caption.id
                             && TextFormat {
@@ -877,9 +952,11 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             {
                 // Restyled text or a reshaped molecule wraps the name again;
                 // a width set by hand stays until the values change.
-                rewrap(doc, &link, &mut caption);
+                rewrap(doc, &mut caption, extent(&link.atoms));
             }
-            if let Some((from, to)) = shift.zip(anchor(doc, &link.atoms)) {
+            if let Some(from) = shift
+                && let Some(to) = extent(&link.atoms).map(bottom)
+            {
                 caption.position = caption.position.offset(to.x - from.x, to.y - from.y);
             }
             if let Some(current) = doc.annotations.iter_mut().find(|a| a.id == caption.id) {

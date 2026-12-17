@@ -42,19 +42,32 @@ impl CompoundSeries {
         if start == 0 {
             return Err("Start compound numbering at 1 or higher.".into());
         }
-        Ok(Self {
-            next: Some(start),
+        Ok(Self::empty(Some(start)))
+    }
+
+    fn empty(next: Option<u64>) -> Self {
+        Self {
+            next,
             by_identity: HashMap::new(),
             label_owners: HashMap::new(),
             families: HashSet::new(),
-        })
+        }
+    }
+
+    fn pending(&mut self) -> Pending<'_> {
+        Pending {
+            added: Self::empty(self.next),
+            base: self,
+        }
     }
 
     /// All linked labels in the chosen source are authoritative, even
     /// sequential numbers. Unlabeled molecules carry no assignment.
     pub fn from_source(source: &Document, start: u64) -> Result<Self, String> {
         let mut series = Self::new(start)?;
-        series.read_labels(source, &mut Matcher::new(source), |_, _| true)?;
+        let mut pending = series.pending();
+        pending.read_labels(source, &mut Matcher::new(source), |_, _| true)?;
+        pending.commit();
         if series.is_empty() {
             return Err("The source drawing has no shared compound labels.".into());
         }
@@ -74,10 +87,33 @@ impl CompoundSeries {
         if doc.compound_numbers.is_empty() {
             return Ok(());
         }
-        let mut series = self.clone();
-        series.read_labels(doc, &mut Matcher::new(doc), |_, automatic| !automatic)?;
-        *self = series;
+        let mut pending = self.pending();
+        pending.read_labels(doc, &mut Matcher::new(doc), |_, automatic| !automatic)?;
+        pending.commit();
         Ok(())
+    }
+}
+
+// Assignments only accumulate. Keep one drawing's additions separate until
+// all checks succeed, without copying earlier files' labels into every edit.
+struct Pending<'a> {
+    base: &'a mut CompoundSeries,
+    added: CompoundSeries,
+}
+
+impl Pending<'_> {
+    fn commit(self) {
+        self.base.next = self.added.next;
+        self.base.by_identity.extend(self.added.by_identity);
+        self.base.label_owners.extend(self.added.label_owners);
+        self.base.families.extend(self.added.families);
+    }
+
+    fn assigned(&self, key: &str) -> Option<&String> {
+        self.added
+            .by_identity
+            .get(key)
+            .or_else(|| self.base.by_identity.get(key))
     }
 
     fn read_labels(
@@ -119,7 +155,7 @@ impl CompoundSeries {
             return Err("Use a nonempty compound label on one line.".into());
         }
         let text = text.trim();
-        if let Some(other) = self.by_identity.get(key) {
+        if let Some(other) = self.assigned(key) {
             if text != other {
                 return Err(format!(
                     "The same compound has two labels, “{other}” and “{text}”."
@@ -128,7 +164,7 @@ impl CompoundSeries {
             return Ok(());
         }
         self.reserve_label(text, Some(key))?;
-        self.by_identity.insert(key.into(), text.into());
+        self.added.by_identity.insert(key.into(), text.into());
         Ok(())
     }
 
@@ -136,25 +172,31 @@ impl CompoundSeries {
     // to any other molecule, including another copy of its own structure.
     fn reserve_label(&mut self, text: &str, owner: Option<&str>) -> Result<(), String> {
         let text = text.trim();
-        if let Some(previous) = self.label_owners.get(text) {
+        if let Some(previous) = self
+            .added
+            .label_owners
+            .get(text)
+            .or_else(|| self.base.label_owners.get(text))
+        {
             if previous.as_deref() != owner {
                 return Err(format!("Two different compounds use label “{text}”."));
             }
         } else {
-            self.label_owners
+            self.added
+                .label_owners
                 .insert(text.into(), owner.map(str::to_owned));
-            self.families.extend(family(text));
+            self.added.families.extend(family(text));
         }
         Ok(())
     }
 
     fn assignment(&mut self, key: &str) -> Result<String, String> {
-        if let Some(text) = self.by_identity.get(key) {
+        if let Some(text) = self.assigned(key) {
             return Ok(text.clone());
         }
-        while let Some(n) = self.next {
-            self.next = n.checked_add(1);
-            if !self.families.contains(&n) {
+        while let Some(n) = self.added.next {
+            self.added.next = n.checked_add(1);
+            if !self.added.families.contains(&n) && !self.base.families.contains(&n) {
                 let text = n.to_string();
                 self.bind(key, &text)?;
                 return Ok(text);
@@ -162,7 +204,9 @@ impl CompoundSeries {
         }
         Err("No compound numbers remain. Choose a lower starting number.".into())
     }
+}
 
+impl CompoundSeries {
     /// Explicitly renumber automatic occurrences in reading order, including
     /// legacy sequential numbers. Keep all manual and out-of-scope labels.
     pub fn apply(
@@ -196,7 +240,7 @@ impl CompoundSeries {
         format: TextFormat,
         edit: Option<(&[u64], CompoundReference)>,
     ) -> Result<SeriesChanges, String> {
-        let mut series = self.clone();
+        let mut series = self.pending();
         let mut draft = doc.clone();
         pin_edits(&mut draft);
         let mut matches = Matcher::new(doc);
@@ -309,7 +353,7 @@ impl CompoundSeries {
             draft.validate()?;
             *doc = draft;
         }
-        *self = series;
+        series.commit();
         Ok(changes)
     }
 }
