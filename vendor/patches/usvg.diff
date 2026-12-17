@@ -44,10 +44,10 @@ index b2b4d91..615fb5b 100644
  version = "0.22"
 diff --git b/NOTICE-RESHIKI.md b/NOTICE-RESHIKI.md
 new file mode 100644
-index 0000000..dc6a3ea
+index 0000000..1d75437
 --- /dev/null
 +++ b/NOTICE-RESHIKI.md
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,40 @@
 +# ReShiki changes to usvg 0.45.1
 +
 +Upstream source: https://crates.io/crates/usvg/0.45.1
@@ -67,6 +67,8 @@ index 0000000..dc6a3ea
 +- Expose `PositionedGlyph::variation_weight` only when the selected font has a
 +  `wght` axis, so PDF consumers can preserve distinct instances of one face.
 +- Use the selected weight for raster-glyph bounds and COLR outlines as well.
++- Share `Font::from_svg_family` with the SVG writer so it measures baseline
++  offsets using the same CSS family parsing as the SVG renderer.
 +- Add opt-in conversion-work limits for repeated marker instances, normalized
 +  path verbs and active conversion depth. Exceeding a caller's limits stops
 +  conversion and returns an error, never a partial tree. Default options keep
@@ -814,9 +816,22 @@ index 6cfbfb3..63fceca 100644
              None => {
                  self.line_to(x, y);
 diff --git a/src/parser/text.rs b/src/parser/text.rs
-index 92ca1da..df5a7b1 100644
+index 92ca1da..6f9b98a 100644
 --- a/src/parser/text.rs
 +++ b/src/parser/text.rs
+@@ -4,10 +4,10 @@
+ use std::sync::Arc;
+ 
+ use kurbo::{ParamCurve, ParamCurveArclen};
+-use svgtypes::{parse_font_families, FontFamily, Length, LengthUnit};
++use svgtypes::{Length, LengthUnit};
+ 
+ use super::svgtree::{AId, EId, FromValue, SvgNode};
+-use super::{converter, style, OptionLog};
++use super::{converter, style};
+ use crate::*;
+ 
+ impl<'a, 'input: 'a> FromValue<'a, 'input> for TextAnchor {
 @@ -190,7 +190,7 @@ fn collect_text_chunks_impl(
                      continue;
                  }
@@ -846,6 +861,36 @@ index 92ca1da..df5a7b1 100644
  
      // The reference path's transform needs to be applied
      let transform = linked_node.resolve_transform(AId::Transform, state);
+@@ -400,28 +408,7 @@ fn convert_font(node: SvgNode, state: &converter::State) -> Font {
+         ""
+     };
+ 
+-    let mut families = parse_font_families(font_families)
+-        .ok()
+-        .log_none(|| {
+-            log::warn!(
+-                "Failed to parse {} value: '{}'. Falling back to {}.",
+-                AId::FontFamily,
+-                font_families,
+-                state.opt.font_family
+-            )
+-        })
+-        .unwrap_or_default();
+-
+-    if families.is_empty() {
+-        families.push(FontFamily::Named(state.opt.font_family.clone()))
+-    }
+-
+-    Font {
+-        families,
+-        style,
+-        stretch,
+-        weight,
+-    }
++    Font::from_svg_family(font_families, &state.opt.font_family, style, stretch, weight)
+ }
+ 
+ // TODO: properly resolve narrower/wider
 diff --git a/src/text/flatten.rs b/src/text/flatten.rs
 index f08fb87..1b7c5ac 100644
 --- a/src/text/flatten.rs
@@ -1058,3 +1103,38 @@ index 3e9ced0..1caf04f 100644
  
      units_per_em: NonZeroU16,
  
+diff --git a/src/tree/text.rs b/src/tree/text.rs
+index 22f9a85..f1b5c8a 100644
+--- a/src/tree/text.rs
++++ b/src/tree/text.rs
+@@ -116,6 +116,30 @@ pub struct Font {
+ }
+ 
+ impl Font {
++    /// Constructs a font from an SVG `font-family` value. Uses `fallback`
++    /// when the value is invalid or has no families.
++    pub fn from_svg_family(
++        family: &str,
++        fallback: &str,
++        style: FontStyle,
++        stretch: FontStretch,
++        weight: u16,
++    ) -> Self {
++        let mut families = svgtypes::parse_font_families(family).unwrap_or_else(|_| {
++            log::warn!("Failed to parse font-family value: '{family}'. Falling back to {fallback}.");
++            Vec::new()
++        });
++        if families.is_empty() {
++            families.push(FontFamily::Named(fallback.to_owned()));
++        }
++        Self {
++            families,
++            style,
++            stretch,
++            weight,
++        }
++    }
++
+     /// A list of family names.
+     ///
+     /// Never empty. Uses `usvg::Options::font_family` as fallback.
