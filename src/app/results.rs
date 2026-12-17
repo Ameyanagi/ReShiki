@@ -660,10 +660,13 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetSolventKind(..)
                 | Action::SetSolventCount(..)
                 | Action::PackSolvent
+                | Action::SetSlabBottomInput(..)
+                | Action::PositionSlab(..)
                 | Action::SetVacuumInput(..)
                 | Action::AddVacuumSlab
                 | Action::WrapToCell
                 | Action::SetBackendFamily(..)
+                | Action::CellInput(..)
                 | Action::MlipInput(..)
                 | Action::ToggleMlipModels
                 | Action::SetMlipModel(..)
