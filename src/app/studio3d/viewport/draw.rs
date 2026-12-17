@@ -194,7 +194,8 @@ impl Viewport<'_> {
                     None
                 };
             let preview_bounds = preview_label.map(|(base, tag)| {
-                let pos = site_tag_position(base, tag, frame.size(), &projection, measurement);
+                let pos =
+                    site_tag_position(self, base, tag, frame.size(), &projection, measurement);
                 draw_ghost_tag(&mut frame, pos, tag, dark)
             });
 
@@ -1086,6 +1087,7 @@ fn draw_placement_ghost(
 /// A side view can put the next site directly beside an existing adsorbate.
 /// Try the other side or the next line before covering a site or a measurement.
 pub(super) fn site_tag_position(
+    vp: &Viewport,
     base: Point,
     tag: &str,
     size: Size,
@@ -1094,7 +1096,8 @@ pub(super) fn site_tag_position(
 ) -> Point {
     let width = ghost_tag_width(tag);
     let left = base.x - width - 12.;
-    for offset in [-16., -40., 16., 40.] {
+    let mut candidates = Vec::with_capacity(12);
+    for offset in [-16., -40., 16., 40., -64., -88.] {
         for x in [left, base.x + 12.] {
             let pos = Point::new(x, base.y + offset);
             let area = Rectangle::new(Point::new(x, pos.y - 10.), Size::new(width, 20.));
@@ -1103,14 +1106,27 @@ pub(super) fn site_tag_position(
                 && x + width <= size.width
                 && area.y + area.height <= size.height
                 && !measurement.is_some_and(|rect| rect.intersects(&area))
-                && !projection
-                    .sites
-                    .iter()
-                    .any(|&(center, radius, _)| area.expand(radius + 2.).contains(center))
             {
-                return pos;
+                candidates.push(area);
             }
         }
+    }
+    // Picking usually projects only originals. Check the actual visible
+    // images from the renderer, projecting each missing copy at most once.
+    for (index, site) in projection.scene.geometry.sites.iter().enumerate() {
+        if candidates.is_empty() {
+            break;
+        }
+        if site.visible
+            && let Some((center, radius, _)) = projection
+                .atom_screen(index)
+                .or_else(|| vp.project_site(projection, site))
+        {
+            candidates.retain(|area| !area.expand(radius + 2.).contains(center));
+        }
+    }
+    if let Some(area) = candidates.first() {
+        return Point::new(area.x, area.center_y());
     }
     // A crowded model may leave no clear rectangle. Keep measurements readable.
     let mut pos = Point::new(left, base.y - 16.);
