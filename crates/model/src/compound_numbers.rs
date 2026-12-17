@@ -760,12 +760,13 @@ fn follow_captions(doc: &mut Document, before: &Document, edited: bool) {
             let &i = captions.get(&id)?;
             let now = doc.annotations.get(i)?;
             // Moving both the molecule and its annotation has already placed it.
-            // Reflowing a managed number preserves its centre, not its top left.
+            // Reflowing a managed number or applying an inline font-only edit
+            // (`set_label_text`) preserves its centre, not its top left.
             (first.position == now.position
                 || edited
-                    && (!link.fixed || link.reference.is_some())
-                    && first.text != now.text
-                    && first.centre().distance(now.centre()) < 0.001)
+                    && first.centre().distance(now.centre()) < 0.001
+                    && (now.restyled_from(first)
+                        || (!link.fixed || link.reference.is_some()) && first.text != now.text))
                 .then_some((i, previous.atoms.as_slice(), link, first))
         })
         .collect();
@@ -795,8 +796,11 @@ fn follow_captions(doc: &mut Document, before: &Document, edited: bool) {
             let mut dx = b.x - a.at.x;
             let mut dy = b.y - a.at.y;
             let pad = caption.caption_padding() - first.caption_padding();
-            // A font edit leaves the top left in place. Restore the original
-            // centre, but let a caption still at its anchor grow down.
+            // A direct font edit leaves the top left in place, whereas an
+            // inline text edit (`set_label_text`) moves the top left to keep
+            // the centre fixed. Restore the original centre horizontally, keep
+            // the centre vertically when manually placed, and keep a default
+            // anchored caption's top clearance so it grows down.
             let changed = edited && caption.restyled_from(first);
             let mut fit = false;
             if changed || pad != 0. {
@@ -805,7 +809,9 @@ fn follow_captions(doc: &mut Document, before: &Document, edited: bool) {
                 if changed {
                     let resized = caption.centre();
                     dx += centre.x - resized.x;
-                    if !anchored {
+                    if anchored {
+                        dy += first.position.y - caption.position.y;
+                    } else {
                         dy += centre.y - resized.y;
                     }
                 }
