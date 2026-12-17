@@ -451,6 +451,8 @@ pub(super) struct Package<'a> {
     originals: Vec<Original>,
     documents: Vec<Document>,
     pub(super) unverified_pictures: usize,
+    /// One-based drawing numbers, in the same order as the change report.
+    pub(super) native_only: Vec<usize>,
 }
 
 fn storage(archive: &mut Archive<'_>, path: &str) -> Result<Vec<u8>, String> {
@@ -483,6 +485,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
     let mut documents = Vec::with_capacity(targets.len());
     let mut originals = Vec::with_capacity(targets.len());
     let mut unverified_pictures = 0;
+    let mut native_only = Vec::new();
     for candidate in targets {
         let (mut document, view, source) = match candidate {
             Candidate::Ole(target) => {
@@ -499,8 +502,11 @@ pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
                 )
             }
             Candidate::Word { image, record } => {
-                let (document, picture) =
+                let (document, picture, source) =
                     office_picture::record_picture(&record, &storage(&mut archive, &image)?)?;
+                if source == office_picture::WordSource::NativeOnly {
+                    native_only.push(documents.len() + 1);
+                }
                 (
                     document,
                     View::read(&record.native),
@@ -586,6 +592,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Package<'_>, String> {
         originals,
         documents,
         unverified_pictures,
+        native_only,
     })
 }
 
@@ -940,6 +947,7 @@ mod tests {
         assert!(!package.has_objects());
         assert_eq!(package.documents.len(), 2);
         assert_eq!(package.unverified_pictures, 0);
+        assert!(package.native_only.is_empty());
         let mut series = reshiki::compound_numbers::CompoundSeries::new(1).unwrap();
         for (doc, old) in package.documents_mut().iter_mut().zip(["2", "1"]) {
             assert_eq!(doc.compound_numbers[0].text, old);
@@ -955,6 +963,7 @@ mod tests {
         let mut before = read(CONTROLS).unwrap();
         let mut after = read(&output).unwrap();
         assert_eq!(after.originals.len(), 2);
+        assert_eq!(after.native_only, [1, 2]);
         assert_eq!(before.archive.len() + 6, after.archive.len());
         let mut expected = decode_xml(storage(&mut before.archive, DOC).unwrap(), DOC).unwrap();
         for (i, (old, new)) in before.originals.iter().zip(&after.originals).enumerate() {

@@ -100,20 +100,27 @@ pub(super) fn read(
     Ok(Some((doc, picture)))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WordSource {
+    CheckedAgainstPicture,
+    NativeOnly,
+}
+
 /// The add-in stores the PNG it inserted alongside the native drawing.
 /// Check the actual Word media against that record. Rendering the same
 /// document with another machine's fonts can change its pixels and size.
 pub(super) fn record_picture(
     record: &office_record::Record,
     media: &[u8],
-) -> Result<(Document, Picture), String> {
+) -> Result<(Document, Picture, WordSource), String> {
     if media != record.png.as_slice() {
         return Err("The picture in Word differs from its ReShiki add-in preview".into());
     }
     let doc = Document::from_json(&record.native)?;
     let (raster, corner, _) =
-        raster_info(media).ok_or("Invalid or unsupported Word add-in preview")?;
-    if let Some(mut snapshot) = payload::read(media).transpose()? {
+        decode_raster(media, office_record::MAX_SIDE, office_record::MAX_PIXELS)
+            .ok_or("Invalid or unsupported Word add-in preview")?;
+    let source = if let Some(mut snapshot) = payload::read(media).transpose()? {
         // PNG exports omit private data and can predate the version stamp
         // applied when saving the native file. Compare the drawing itself.
         let visible = payload::visible(&doc);
@@ -121,10 +128,15 @@ pub(super) fn record_picture(
         if snapshot != visible {
             return Err("Word add-in preview contains a different ReShiki drawing".into());
         }
-    }
+        WordSource::CheckedAgainstPicture
+    } else {
+        // The two PNG copies agree, but cannot independently confirm that
+        // the rendered image still depicts this revision of the drawing.
+        WordSource::NativeOnly
+    };
     let (picture, _) = png_frame(&doc, raster, corner)
         .ok_or("Invalid or unsupported Word add-in picture frame")?;
-    Ok((doc, picture))
+    Ok((doc, picture, source))
 }
 
 fn frame_ok(frame: [f32; 2]) -> bool {
@@ -142,6 +154,14 @@ fn paper(doc: &Document, rgb: [u8; 3]) -> Background {
 // Compare uncompressed pixels. Office may change PNG compression and move
 // ancillary chunks. Read one row at a time instead of keeping a second bitmap.
 fn raster_info(bytes: &[u8]) -> Option<(Raster, [u8; 4], [u8; 32])> {
+    decode_raster(bytes, pictures::MAX_SIDE, pictures::MAX_PIXELS)
+}
+
+fn decode_raster(
+    bytes: &[u8],
+    max_side: u32,
+    max_pixels: u64,
+) -> Option<(Raster, [u8; 4], [u8; 32])> {
     // pHYs determines the picture's physical frame. Never trust resolution
     // metadata with a bad checksum, even though PNG calls it ancillary.
     let mut options = png::DecodeOptions::default();
@@ -152,8 +172,8 @@ fn raster_info(bytes: &[u8]) -> Option<(Raster, [u8; 4], [u8; 32])> {
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
     let (width, height) = (info.width, info.height);
-    if width.max(height) > pictures::MAX_SIDE
-        || u64::from(width) * u64::from(height) > pictures::MAX_PIXELS
+    if width.max(height) > max_side
+        || u64::from(width) * u64::from(height) > max_pixels
         || info.interlaced
         || info.animation_control.is_some()
     {
@@ -471,6 +491,27 @@ mod tests {
     }
 
     #[test]
+    fn wide_word_previews_use_the_addin_limits_without_relaxing_picture_import() {
+        let doc = drawing(42.);
+        let png = export::clipboard_png(&doc).unwrap();
+        let (mut raster, corner, _) = raster_info(&png).unwrap();
+        // A 300 dpi reaction scheme can span more than 8,192 pixels.
+        raster.width = pictures::MAX_SIDE + 1;
+        raster.height = 96;
+        raster.resolution = Some(png::PixelDimensions {
+            xppu: 11811,
+            yppu: 11811,
+            unit: png::Unit::Meter,
+        });
+        let (picture, _) = png_frame(&doc, raster, corner).unwrap();
+        let wide = picture.write_record_png(&doc).unwrap();
+        assert!(raster_info(&wide).is_none());
+        let (saved, reopened, source) = record_picture(&word_record(&doc, &wide), &wide).unwrap();
+        assert_eq!(source, WordSource::NativeOnly);
+        assert_eq!(reopened.write_record_png(&saved).unwrap(), wide);
+    }
+
+    #[test]
     fn word_record_accepts_other_font_rendering_only_for_the_paired_media() {
         use resvg::usvg;
         let doc = drawing(42.);
@@ -525,7 +566,7 @@ mod tests {
             let mut doc = Document::from_json(&original.file_json().unwrap()).unwrap();
             let (frame, _, _) = raster_info(&png).unwrap();
             for label in ["3a", "12345b"] {
-                let (_, picture) = record_picture(&word_record(&doc, &png), &png).unwrap();
+                let (_, picture, _) = record_picture(&word_record(&doc, &png), &png).unwrap();
                 compound_numbers::set_reference(
                     &mut doc,
                     &atoms,
@@ -551,7 +592,7 @@ mod tests {
                     frame.resolution.unwrap().xppu
                 );
                 assert_eq!(corner, [0; 4]);
-                let (saved, reopened) = record_picture(&record, &png).unwrap();
+                let (saved, reopened, _) = record_picture(&record, &png).unwrap();
                 assert_eq!(reopened.write_record_png(&saved).unwrap(), png);
                 doc = saved;
             }
@@ -566,6 +607,11 @@ mod tests {
         let record = word_record(&doc, &png);
         let stale = export::clipboard_png(&other).unwrap();
         assert!(record_picture(&record, &stale).is_err());
+        // Both PNGs can be rolled back together. Use the native revision,
+        // and let Preview identify the missing independent check.
+        let (saved, _, source) = record_picture(&word_record(&doc, &stale), &stale).unwrap();
+        assert_eq!(saved.atoms, doc.atoms);
+        assert_eq!(source, WordSource::NativeOnly);
         let stale = payload::embed("png", stale, &payload::encode(&doc).unwrap()).unwrap();
         assert!(record_picture(&record, &stale).is_err());
         let mixed = payload::embed("png", png.clone(), &payload::encode(&other).unwrap()).unwrap();

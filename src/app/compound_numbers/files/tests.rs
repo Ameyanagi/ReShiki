@@ -302,6 +302,12 @@ async fn word_document_numbers_related_drawings_without_overwriting_the_source()
     assert_eq!(plan.summary.changed_files, 1);
     assert_eq!(plan.summary.updated, 3);
     assert!(plan.summary.office_background.is_some());
+    assert!(
+        !plan
+            .details
+            .iter()
+            .any(|line| line.contains("native Word add-in"))
+    );
     assert!(plan.details.iter().any(|line| line.contains("Drawing 2")
         && line.contains("2 → 1")
         && line.contains("1 → 2")));
@@ -478,6 +484,71 @@ fn a_shared_number_inside_a_custom_word_caption_updates_only_the_reference() {
             .changed_files,
         0
     );
+}
+
+#[test]
+fn word_preview_names_only_drawings_without_a_separate_snapshot() {
+    use super::super::office_package;
+    let controls = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/office-numbering/word-addin.docx"
+    ));
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Controls.docx");
+    fs::write(&path, controls).unwrap();
+    let checked = batch(vec![path.clone()], SeriesScope::Existing);
+    assert!(
+        !checked
+            .details
+            .iter()
+            .any(|s| s.contains("native Word add-in"))
+    );
+
+    // Save just the second figure with a plain preview. The add-in still
+    // supplies its revision hash and matching native drawing.
+    let mut package = office_package::read(controls).unwrap();
+    let doc = &mut package.documents_mut()[1];
+    let atoms = doc.compound_numbers[0].atoms.clone();
+    compound_numbers::set_reference(
+        doc,
+        &atoms,
+        TextFormat::default(),
+        CompoundReference {
+            label: "9".into(),
+            before: "Product ".into(),
+            after: " (81%)".into(),
+            automatic: true,
+            local: false,
+        },
+    )
+    .unwrap();
+    let input = package
+        .write(&crate::appearance::Settings::default())
+        .unwrap();
+    fs::write(&path, &input).unwrap();
+    let plan = batch(vec![path.clone()], SeriesScope::Existing);
+    assert!(plan.can_write(), "{:?}", plan.details);
+    assert_eq!(plan.summary.skipped, 0);
+    assert!(plan.details.iter().any(|s| {
+        s.contains("Controls.docx · Drawing 2 · Using native Word add-in")
+            && s.contains("out of date")
+    }));
+    let out = publish(&plan, root.path(), &AtomicBool::new(false)).unwrap();
+    let copy = fs::read(out.join("Controls.docx")).unwrap();
+    let mut result = office_package::read(&copy).unwrap();
+    assert_eq!(
+        result.documents_mut()[1].compound_numbers[0].text,
+        "Product 4 (81%)"
+    );
+    assert_eq!(fs::read(path).unwrap(), input);
+    let unchanged = batch(vec![out.join("Controls.docx")], SeriesScope::Existing);
+    assert!(
+        unchanged
+            .details
+            .iter()
+            .any(|s| s.contains("Drawings 1, 2 · Using native Word add-in"))
+    );
+    assert_eq!(unchanged.summary.changed_files, 0);
 }
 
 #[test]

@@ -6,6 +6,8 @@ use sha2::{Digest, Sha256};
 
 pub(super) const NS: &str = "urn:reshiki:office-object:1";
 const NATIVE_LIMIT: usize = 16 * 1024 * 1024;
+pub(super) const MAX_SIDE: u32 = 16_384;
+pub(super) const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 const PNG_LIMIT: usize = 8 * 1024 * 1024;
 const XML_LIMIT: usize = (NATIVE_LIMIT.div_ceil(3) + PNG_LIMIT.div_ceil(3)) * 4 + 8192;
 const INVALID: &str = "Invalid or unsupported ReShiki add-in record";
@@ -71,10 +73,10 @@ fn check_png(png: &[u8]) -> Result<(), String> {
         png.get(range)
             .and_then(|s| s.try_into().ok())
             .map(u32::from_be_bytes)
-            .filter(|n| (1..=16384).contains(n))
+            .filter(|n| (1..=MAX_SIDE).contains(n))
             .ok_or("Invalid add-in preview dimensions")
     };
-    if dimension(16..20)? * dimension(20..24)? > 32 * 1024 * 1024 {
+    if u64::from(dimension(16..20)?) * u64::from(dimension(20..24)?) > MAX_PIXELS {
         return Err("ReShiki add-in preview exceeds the pixel limit".into());
     }
     Ok(())
