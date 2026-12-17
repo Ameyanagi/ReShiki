@@ -16,8 +16,8 @@ pub struct TextInput<'a, Message> {
     value: String,
     inner: input::TextInput<'a, Message>,
     on_input: Option<Rc<dyn Fn(String) -> Message + 'a>>,
-    on_unfocus: Option<Message>,
     on_cursor_change: Option<fn(input::Cursor) -> Message>,
+    on_unfocus: Option<Message>,
     focus: Option<(u64, &'a std::cell::Cell<bool>)>,
 }
 
@@ -34,8 +34,8 @@ pub fn text_input<'a, Message: Clone + 'static>(
         name: name.into(),
         value: value.into(),
         on_input: None,
-        on_unfocus: None,
         on_cursor_change: None,
+        on_unfocus: None,
         focus: None,
     }
 }
@@ -245,14 +245,14 @@ impl<Message: Clone + 'static> Widget<Message, Theme, Renderer> for TextInput<'_
                 shell,
                 viewport,
             );
+            if let Some((_, memory)) = self.focus {
+                memory.set(child.state.downcast_ref::<InputState>().is_focused());
+            }
             if let Some(callback) = self.on_cursor_change {
                 let state = child.state.downcast_ref::<InputState>();
                 if state.is_focused() && Some(state.cursor()) != previous_caret {
                     shell.publish(callback(state.cursor()));
                 }
-            }
-            if let Some((_, memory)) = self.focus {
-                memory.set(child.state.downcast_ref::<InputState>().is_focused());
             }
             if let Some(message) = &self.on_unfocus {
                 let after = child.state.downcast_ref::<InputState>().is_focused();
