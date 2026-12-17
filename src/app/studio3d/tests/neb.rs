@@ -603,3 +603,43 @@ fn isotope_labels_must_match_at_each_atom_number() {
     assert_eq!(studio(&app).neb_setup(), Ok(9));
     assert_eq!(studio(&app).structure.atoms[1].isotope, Some(13));
 }
+
+#[test]
+fn periodic_input_uses_the_captured_moments_until_recapture() {
+    use super::super::InputFormat;
+    let mut app = setup();
+    let _ = app.studio3d_action(Action::SetNebProduct);
+    move_oxygen(&mut app);
+    for action in [
+        Action::SetNebReactant,
+        Action::OpenNebInInput,
+        Action::SetInputFormat(InputFormat::Vasp),
+        Action::SetNebInputMode(false),
+        Action::SetSpinInput("1.5".into()),
+        Action::ApplySelectedSpin,
+    ] {
+        let _ = app.studio3d_action(action);
+    }
+    let files = studio(&app).generated_input_files().unwrap();
+    assert!(files[1].text.contains("MAGMOM"), "{}", studio(&app).status);
+    let _ = app.studio3d_action(Action::SetNebInputMode(true));
+    let s = studio(&app);
+    assert_eq!(s.input_endpoints().unwrap().0.atoms[2].magmom, 0.);
+    assert!(
+        !s.generated_input_files().unwrap()[0]
+            .text
+            .contains("MAGMOM")
+    );
+    let _ = app.studio3d_action(Action::SetNebReactant);
+    let _ = app.studio3d_action(Action::OpenNebInInput);
+    let s = studio(&app);
+    assert_eq!(s.input_endpoints().unwrap().0.atoms[2].magmom, 1.5);
+    let files = s.generated_input_files().unwrap();
+    assert!(files[0].text.contains("MAGMOM"));
+    assert!(
+        files[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("different magnetic moments"))
+    );
+}

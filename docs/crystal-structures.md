@@ -759,6 +759,30 @@ export when formal charges sum to a nonzero value because it cannot
 determine the electron count without POTCAR data. Check the charges on
 imported structures before exporting.
 
+To export a path, capture a reactant and product in **Compute → NEB / TS**.
+Choose **VASP** or **QE** in **Input** and select **NEB path**.
+Check the atom order and use the same cell and net charge at both ends.
+Studio keeps a hop from fractional x = 0.25 to 1.25, even though the two
+positions coincide when wrapped into one cell. A single-structure export
+still wraps fractional positions.
+
+- **VASP** writes an endpoint template. For seven images, put
+  `00_POSCAR` in `00/POSCAR` and `06_POSCAR` in `06/POSCAR`. Prepare
+  the five intermediate structures in `01` through `05`. Keep `INCAR`
+  and `KPOINTS` in the parent folder. Supply a matching `POTCAR` in the
+  displayed element order. Check the [VASP path setup](https://vasp.at/wiki/Nudged_elastic_bands)
+  and use a build that supports the [VTST climbing-image settings](https://vtstools.readthedocs.io/en/latest/neb.html).
+  The shared `MAGMOM` line uses the captured reactant. To change it,
+  set the moments in **Single structure** and recapture the reactant.
+- **QE** uses the chosen fractional or Cartesian coordinates for each
+  supplied image. Studio blocks export if an endpoint has initial
+  magnetic moments that it cannot write. Supply the named pseudopotentials
+  in `./pseudo` and use [neb.x](https://www.quantum-espresso.org/Doc/INPUT_NEB.html)
+  with `-inp` and the saved filename.
+
+Both formats use the selected k-point spacing and sample the vacuum
+direction of a slab with one k-point.
+
 Both formats require an explicit unit cell for **Cell + ions**. For a
 relaxation, VASP uses the force limit in eV/Å. Studio converts that
 limit to Ry/bohr for QE, which checks individual force components and
