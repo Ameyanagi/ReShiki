@@ -97,16 +97,19 @@ fn marker_preview_and_insert_share_a_rigid_pose_on_a_rotated_slab() {
     });
     let cluster = molecule.copy_surface_cluster(&[]).unwrap();
     let top = |s: &Structure| {
-        s.cluster_sites(&cluster, 2.5, 30., 90.)
+        s.orient_cluster(&cluster, 30., 90.)
             .unwrap()
+            .sites(2.5)
             .into_iter()
             .find(|site| site.kind == SurfaceSiteKind::Top)
             .unwrap()
     };
     let marker = top(&slab);
     assert!(!marker.occupied);
-    let (_, base) = slab
-        .resolve_cluster_site(AdsorbateSite::Top, &cluster, 2.5, 30., 90.)
+    let base = slab
+        .orient_cluster(&cluster, 30., 90.)
+        .unwrap()
+        .resolve_site(AdsorbateSite::Top, 2.5)
         .unwrap();
     assert!(len3(sub3(marker.position, base)) < 1e-8);
     let preview = slab.cluster_positions(&cluster, base, 30., 90.).unwrap();
@@ -147,10 +150,12 @@ fn unbonded_cluster_checks_its_own_images_and_translated_substrate_atoms() {
     particle.add_atom("Au", [0.; 3], None);
     particle.add_atom("Au", [5., 0., 0.], None);
     let cluster = particle.copy_surface_cluster(&[]).unwrap();
+    let err = slab
+        .cluster_positions(&cluster, [3., 7., 5.5], 0., 0.)
+        .unwrap_err();
     assert!(
-        slab.cluster_sites(&cluster, 2.5, 0., 0.)
-            .unwrap_err()
-            .contains("periodic copy")
+        err.contains("Au–Au") && err.contains("periodic copy") && err.contains("1.00 Å"),
+        "{err}"
     );
     let positions = slab
         .cluster_positions(&cluster, [3., 7., 5.5], 0., 90.)
@@ -176,14 +181,17 @@ fn unbonded_cluster_must_fit_below_the_next_layer_of_a_sheared_slab() {
     let cluster = particle.copy_surface_cluster(&[]).unwrap();
     // The next Pt layer is at 20 Å, shifted 4 Å sideways from the top site.
     let top = slab
-        .cluster_sites(&cluster, 2.5, 0., 0.)
+        .orient_cluster(&cluster, 0., 0.)
         .unwrap()
+        .sites(2.5)
         .into_iter()
         .find(|s| s.kind == SurfaceSiteKind::Top)
         .unwrap();
     assert!(top.occupied);
     assert!(
-        slab.resolve_cluster_site(AdsorbateSite::Top, &cluster, 2.5, 0., 0.)
+        slab.orient_cluster(&cluster, 0., 0.)
+            .unwrap()
+            .resolve_site(AdsorbateSite::Top, 2.5)
             .is_err()
     );
     let before = slab.clone();
@@ -193,12 +201,45 @@ fn unbonded_cluster_must_fit_below_the_next_layer_of_a_sheared_slab() {
             .contains("next slab")
     );
     assert_eq!(slab, before);
-    let (_, base) = slab
-        .resolve_cluster_site(AdsorbateSite::Top, &cluster, 2., 0., 0.)
+    let base = slab
+        .orient_cluster(&cluster, 0., 0.)
+        .unwrap()
+        .resolve_site(AdsorbateSite::Top, 2.)
         .unwrap();
     assert_eq!(
         slab.place_cluster_at_position(&cluster, base, 0., 0.)
             .unwrap(),
         [1, 2]
     );
+}
+
+#[test]
+fn marker_clearance_matches_full_image_checks_on_a_sheared_terrace() {
+    let mut slab = Structure::empty();
+    slab.add_atom("Pt", [3., 6., 6.], None);
+    slab.add_atom("Pt", [3., 8.5, 6.], None);
+    let o = slab.add_atom("O", [5.5, 6., 6.], None);
+    slab.atoms[o].adsorbate = true;
+    slab.cell = Some(Lattice {
+        vectors: [[0., 12., 0.], [0., 0., 12.], [17., 3., -1.]],
+    });
+    let mut donor = Structure::empty();
+    donor.add_atom("C", [0.; 3], None);
+    donor.add_atom("N", [1., 1., 4.5], None);
+    let cluster = donor.copy_surface_cluster(&[]).unwrap();
+    for tilt in [-55., 0., 35.] {
+        let mut pose = slab.orient_cluster(&cluster, tilt, 70.).unwrap();
+        let checks: Vec<_> = (0..=45)
+            .flat_map(|i| [5., 6., 8.5, 11.].map(|y| [3. + f64::from(i) * 0.25, y, 6.]))
+            .collect();
+        let observed: Vec<_> = checks.iter().map(|&p| pose.check_position(p)).collect();
+        assert!(observed.iter().any(Result::is_ok));
+        assert!(observed.iter().any(Result::is_err));
+        // Disable only the layer rejection, leaving all contact radii and
+        // periodic image queries unchanged.
+        pose.grid.surface_reach = f64::INFINITY;
+        for (&p, result) in checks.iter().zip(observed) {
+            assert_eq!(pose.check_position(p), result, "{tilt}° at {p:?}");
+        }
+    }
 }

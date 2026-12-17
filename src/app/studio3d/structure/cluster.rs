@@ -111,41 +111,6 @@ impl Structure {
         Ok((start..self.atoms.len()).collect())
     }
 
-    pub(in super::super) fn cluster_sites(
-        &self,
-        cluster: &SurfaceCluster,
-        height: f64,
-        tilt: f64,
-        azimuth: f64,
-    ) -> Result<Vec<SurfaceSite>, String> {
-        if !height.is_finite() {
-            return Err("Enter a finite height.".into());
-        }
-        if self.atoms.len() > 260 {
-            return Err("Show sites supports slabs with up to 260 atoms.".into());
-        }
-        let pose = self.orient_cluster(cluster, tilt, azimuth)?;
-        let mut sites = pose.surface.sites(pose.cell, height.clamp(0.8, 5.));
-        for site in &mut sites {
-            site.occupied = pose.check_position(site.position).is_err();
-        }
-        Ok(sites)
-    }
-
-    pub(in super::super) fn resolve_cluster_site(
-        &self,
-        site: AdsorbateSite,
-        cluster: &SurfaceCluster,
-        height: f64,
-        tilt: f64,
-        azimuth: f64,
-    ) -> Result<([f64; 3], [f64; 3]), String> {
-        let pose = self.orient_cluster(cluster, tilt, azimuth)?;
-        pose.surface.resolve_site(pose.cell, site, height, |base| {
-            pose.check_position(base).is_err()
-        })
-    }
-
     /// The marker's base already includes the requested height above the substrate.
     pub(in super::super) fn cluster_positions(
         &self,
@@ -154,12 +119,7 @@ impl Structure {
         tilt: f64,
         azimuth: f64,
     ) -> Result<Vec<[f64; 3]>, String> {
-        if !base.iter().all(|v| v.is_finite()) {
-            return Err("The placement position must be finite.".into());
-        }
-        let pose = self.orient_cluster(cluster, tilt, azimuth)?;
-        pose.check_position(base)?;
-        Ok(pose.offsets.into_iter().map(|p| add3(base, p)).collect())
+        self.orient_cluster(cluster, tilt, azimuth)?.positions(base)
     }
 
     pub(in super::super) fn place_cluster_at_position(
@@ -231,7 +191,7 @@ impl Structure {
                 continue;
             }
             let adsorbate = surface.adsorbates.contains(&i);
-            if grid.touches(next.atoms[i].xyz, |other, image, d| {
+            if let Some((other, d)) = grid.contact(next.atoms[i].xyz, |other, image, d| {
                 let close = if internal {
                     d <= pair_bond_cutoff(&atom.element, &other.element)
                 } else {
@@ -244,8 +204,7 @@ impl Structure {
                     && d + 1e-8 < len3(sub3(sub3(atom.xyz, other.xyz), grid.cell.cartesian(image)))
             }) {
                 return Err(if internal {
-                    "The group would touch its periodic copy. Rotate less or use a larger cell."
-                        .into()
+                    periodic_contact(&atom.element, &other.element, d)
                 } else {
                     format!(
                         "The group would overlap atom #{}. Try a smaller change.",
@@ -257,7 +216,7 @@ impl Structure {
         Ok(true)
     }
 
-    fn orient_cluster<'a>(
+    pub(in super::super) fn orient_cluster<'a>(
         &'a self,
         cluster: &'a SurfaceCluster,
         tilt: f64,
@@ -311,13 +270,10 @@ impl Structure {
             cluster.atoms.iter().zip(offsets.iter().copied()),
         )?;
         for (atom, &p) in cluster.atoms.iter().zip(&offsets) {
-            if grid.touches(p, |other, image, d| {
+            if let Some((other, d)) = grid.contact(p, |other, image, d| {
                 image != [0.; 3] && d <= pair_bond_cutoff(&atom.element, &other.element)
             }) {
-                return Err(
-                    "The cluster touches its periodic copy. Rotate it or bake a larger supercell."
-                        .into(),
-                );
+                return Err(periodic_contact(&atom.element, &other.element, d));
             }
         }
         let gap = surface
@@ -338,7 +294,7 @@ impl Structure {
     }
 }
 
-struct ClusterPose<'a> {
+pub(in super::super) struct ClusterPose<'a> {
     rise: f64,
     cell: Lattice,
     surface: SlabSurface<'a>,
@@ -347,25 +303,68 @@ struct ClusterPose<'a> {
 }
 
 impl ClusterPose<'_> {
+    pub(in super::super) fn sites(&self, height: f64) -> Vec<SurfaceSite> {
+        // Large slabs still support the named site resolver without showing markers.
+        if self.surface.atoms.len() > 260 {
+            return Vec::new();
+        }
+        let mut sites = self.surface.sites(self.cell, height);
+        for site in &mut sites {
+            site.occupied = self.check_position(site.position).is_err();
+        }
+        sites
+    }
+
+    pub(in super::super) fn resolve_site(
+        &self,
+        site: AdsorbateSite,
+        height: f64,
+    ) -> Result<[f64; 3], String> {
+        self.surface
+            .resolve_site(self.cell, site, height, |base| {
+                self.check_position(base).is_err()
+            })
+            .map(|(_, base)| base)
+    }
+
+    pub(in super::super) fn positions(self, base: [f64; 3]) -> Result<Vec<[f64; 3]>, String> {
+        if !base.iter().all(|v| v.is_finite()) {
+            return Err("The placement position must be finite.".into());
+        }
+        self.check_position(base)?;
+        Ok(self.offsets.into_iter().map(|p| add3(base, p)).collect())
+    }
+
     fn check_position(&self, base: [f64; 3]) -> Result<(), &'static str> {
-        if self
+        let gap = self
             .surface
             .gap
             .as_ref()
-            .is_some_and(|gap| self.rise >= gap.headroom(base))
-        {
+            .ok_or("Select a slab with vacuum.")?;
+        if self.rise >= gap.headroom(base) {
             return Err("The cluster reaches the next slab. Lower the height or add vacuum.");
         }
+        // The cluster spans [0, rise] in fractional c relative to the site.
+        // Skip layers outside contact range on both sides of that interval.
+        // A lateral translation has zero projection even in a sheared cell.
+        let margin = self.grid.surface_reach * len3(gap.axis);
         if self
             .surface
             .atoms
             .iter()
             .enumerate()
             .any(|(i, &(element, p))| {
+                let delta = sub3(p, base);
+                let height = dot3(delta, gap.axis).rem_euclid(1.);
+                if height > self.rise + margin && height < 1. - margin {
+                    return false;
+                }
                 let adsorbate = self.surface.adsorbates.contains(&i);
-                self.grid.touches(sub3(p, base), |other, _, d| {
-                    d < clearance(element, &other.element, adsorbate)
-                })
+                self.grid
+                    .contact(delta, |other, _, d| {
+                        d < clearance(element, &other.element, adsorbate)
+                    })
+                    .is_some()
             })
         {
             return Err(
@@ -374,6 +373,13 @@ impl ClusterPose<'_> {
         }
         Ok(())
     }
+}
+
+fn periodic_contact(left: &str, right: &str, distance: f64) -> String {
+    let cutoff = pair_bond_cutoff(left, right);
+    format!(
+        "{left}–{right} to a periodic copy is {distance:.2} Å (cutoff {cutoff:.2} Å). Rotate the group or use a larger cell."
+    )
 }
 
 struct Site<'a> {
@@ -389,6 +395,7 @@ struct ContactGrid<'a> {
     axes: [[f64; 3]; 3],
     shape: [i32; 3],
     reach: f64,
+    surface_reach: f64,
     buckets: HashMap<[i32; 3], Vec<Site<'a>>>,
 }
 
@@ -402,14 +409,17 @@ impl<'a> ContactGrid<'a> {
     ) -> Result<Self, String> {
         let elements: HashSet<_> = sites.clone().map(|(a, _)| a.element.as_str()).collect();
         let mut reach: f64 = 0.;
+        let mut surface_reach: f64 = 0.;
         for &left in &elements {
             for &right in &elements {
                 reach = reach.max(pair_bond_cutoff(left, right));
             }
-            for &(right, _) in &surface.atoms {
-                reach = reach.max(clearance(left, right, true));
+            for (i, &(right, _)) in surface.atoms.iter().enumerate() {
+                surface_reach =
+                    surface_reach.max(clearance(left, right, surface.adsorbates.contains(&i)));
             }
         }
+        let reach = reach.max(surface_reach);
         let cell = Lattice {
             vectors: materials3d::reduce_cell_minkowski(cell.vectors).0,
         };
@@ -424,6 +434,7 @@ impl<'a> ContactGrid<'a> {
             axes,
             shape,
             reach,
+            surface_reach,
             buckets: HashMap::new(),
         };
         for (atom, p) in sites {
@@ -444,7 +455,11 @@ impl<'a> ContactGrid<'a> {
         (key, image)
     }
 
-    fn touches(&self, p: [f64; 3], contact: impl Fn(&Atom3, [f64; 3], f64) -> bool) -> bool {
+    fn contact(
+        &self,
+        p: [f64; 3],
+        contact: impl Fn(&Atom3, [f64; 3], f64) -> bool,
+    ) -> Option<(&'a Atom3, f64)> {
         let [xs, ys, zs] = self.axes.map(|axis| {
             let x = dot3(p, axis);
             let radius = len3(axis) * self.reach;
@@ -467,13 +482,13 @@ impl<'a> ContactGrid<'a> {
                                 d,
                             )
                         {
-                            return true;
+                            return Some((site.atom, d));
                         }
                     }
                 }
             }
         }
-        false
+        None
     }
 }
 

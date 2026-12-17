@@ -56,7 +56,7 @@ impl PendingCluster {
             }
     }
 
-    fn pose(&self, structure: &Structure) -> Result<([f64; 3], f64, f64), String> {
+    fn inputs(&self) -> Result<[f64; 3], String> {
         let height = finite(&self.height)
             .filter(|v| (0.8..=5.).contains(v))
             .ok_or("Enter a height from 0.8 to 5 Å.")?;
@@ -64,6 +64,17 @@ impl PendingCluster {
             .filter(|v| (-75.0..=75.0).contains(v))
             .ok_or("Enter a tilt from −75° to 75°.")?;
         let azimuth = finite(&self.azimuth).ok_or("Enter a finite azimuth in degrees.")?;
+        Ok([height, tilt, azimuth])
+    }
+
+    fn preview(&mut self, structure: &Structure) -> Result<Vec<[f64; 3]>, String> {
+        self.sites = Arc::default();
+        self.target = None;
+        let [height, tilt, azimuth] = self.inputs()?;
+        // Build one contact grid per edit. Keep the pinned index across an
+        // invalid pose so correcting the angle returns to the same marker.
+        let pose = structure.orient_cluster(&self.cluster, tilt, azimuth)?;
+        self.sites = pose.sites(height).into();
         let base = match self.selected_site {
             Some(index) => {
                 self.sites
@@ -71,34 +82,10 @@ impl PendingCluster {
                     .ok_or("Choose an available surface site.")?
                     .position
             }
-            None => {
-                structure
-                    .resolve_cluster_site(self.site, &self.cluster, height, tilt, azimuth)?
-                    .1
-            }
+            None => pose.resolve_site(self.site, height)?,
         };
-        Ok((base, tilt, azimuth))
-    }
-
-    fn refresh(&mut self, structure: &Structure) {
-        // Markers have a separate slab-size limit. The named site resolver can still place
-        // the cluster on larger slabs, or report the specific reason a pose is unavailable.
-        self.sites = match (
-            finite(&self.height),
-            finite(&self.tilt),
-            finite(&self.azimuth),
-        ) {
-            (Some(h), Some(t), Some(a)) => structure
-                .cluster_sites(&self.cluster, h, t, a)
-                .map(Arc::from)
-                .unwrap_or_default(),
-            _ => Arc::default(),
-        };
-        let pose = self.pose(structure);
-        self.target = pose.as_ref().ok().map(|&(base, _, _)| base);
-        self.positions = pose.and_then(|(base, tilt, azimuth)| {
-            structure.cluster_positions(&self.cluster, base, tilt, azimuth)
-        });
+        self.target = Some(base);
+        pose.positions(base)
     }
 }
 
@@ -134,9 +121,9 @@ impl Studio {
                 let mut min = [f64::INFINITY; 3];
                 let mut max = [f64::NEG_INFINITY; 3];
                 for atom in atoms {
-                    for axis in 0..3 {
-                        min[axis] = min[axis].min(atom.xyz[axis]);
-                        max[axis] = max[axis].max(atom.xyz[axis]);
+                    for ((lo, hi), value) in min.iter_mut().zip(&mut max).zip(atom.xyz) {
+                        *lo = lo.min(value);
+                        *hi = hi.max(value);
                     }
                 }
                 (min, max)
@@ -162,7 +149,7 @@ impl Studio {
             return;
         };
         change(pending);
-        pending.refresh(&self.structure);
+        pending.positions = pending.preview(&self.structure);
         self.status = match &pending.positions {
             Ok(_) => "Cluster preview · Apply to place or Esc to cancel".into(),
             Err(reason) => reason.clone(),
@@ -178,7 +165,7 @@ impl Studio {
             return;
         };
         if site.occupied {
-            self.status = "This site is occupied. Raise the height or choose another site.".into();
+            self.status = "Site occupied. Raise the height or choose another site.".into();
             return;
         }
         self.update_cluster_preview(|p| p.selected_site = Some(index));
@@ -188,12 +175,13 @@ impl Studio {
         let Some(pending) = &self.pending_cluster else {
             return;
         };
-        let (base, tilt, azimuth) = match pending.pose(&self.structure) {
-            Ok(pose) => pose,
-            Err(reason) => {
-                self.status = reason;
-                return;
-            }
+        if let Err(reason) = &pending.positions {
+            self.status.clone_from(reason);
+            return;
+        }
+        // Recheck the displayed site against the live slab before inserting.
+        let (Some(base), Ok([_, tilt, azimuth])) = (pending.target, pending.inputs()) else {
+            return;
         };
         let cluster = Arc::clone(&pending.cluster);
         if let Some(added) =

@@ -1893,3 +1893,52 @@ fn slab_controls_rejoin_periodic_images_and_undo_restores_the_crossing() {
     assert_eq!(tab.structure, slab);
     assert!(!tab.is_dirty());
 }
+
+#[test]
+fn a_pinned_cluster_reports_its_image_contact_and_recovers_the_same_marker() {
+    use reshiki::materials3d::SurfaceSiteKind;
+    let mut slab = Structure::preset(super::Preset::Pt111Slab);
+    slab.delete_atoms(&[12, 13]);
+    let mut pair = Structure::empty();
+    pair.add_atom("Pt", [0.; 3], None);
+    pair.add_atom("Pt", [2.775, 0., 0.], None);
+    let mut tab = super::Studio::new(None, slab.clone(), None, None, [1; 3]);
+    tab.paste_cluster(pair.copy_surface_cluster(&[]).unwrap().into());
+    handle_studio_local_action(&mut tab, Action::SetClusterHeight("3".into()));
+    handle_studio_local_action(&mut tab, Action::SetClusterAzimuth("30".into()));
+    let pending = tab.pending_cluster.as_ref().unwrap();
+    let index = pending
+        .sites
+        .iter()
+        .position(|s| s.kind == SurfaceSiteKind::Top && !s.occupied)
+        .unwrap();
+    tab.pick_cluster_site(index);
+    let pinned = tab.pending_cluster.as_ref().unwrap();
+    assert_eq!(pinned.selected_site, Some(index));
+    let preview = pinned.positions.clone().unwrap();
+    handle_studio_local_action(&mut tab, Action::SetClusterAzimuth("0".into()));
+    let pending = tab.pending_cluster.as_ref().unwrap();
+    assert!(pending.sites.is_empty() && pending.target.is_none());
+    let error = pending.positions.as_ref().unwrap_err();
+    assert!(
+        error.contains("Pt–Pt") && error.contains("periodic copy") && error.contains("2.92 Å"),
+        "{error}"
+    );
+    handle_studio_local_action(&mut tab, Action::ApplyCluster);
+    assert_eq!(tab.structure, slab);
+    assert!(!tab.can_undo());
+    handle_studio_local_action(&mut tab, Action::SetClusterAzimuth("30".into()));
+    let pinned = tab.pending_cluster.as_ref().unwrap();
+    assert_eq!(pinned.selected_site, Some(index));
+    assert_eq!(pinned.positions.as_ref().unwrap(), &preview);
+    handle_studio_local_action(&mut tab, Action::ApplyCluster);
+    assert_eq!(
+        tab.structure.atoms[12..]
+            .iter()
+            .map(|a| a.xyz)
+            .collect::<Vec<_>>(),
+        preview
+    );
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, slab);
+}
