@@ -14,16 +14,30 @@ pub(super) fn render_svg(
     doc: &Document,
     drawing: Vec<Primitive>,
     paper: Option<[u8; 3]>,
+    frame_pt: Option<[f32; 2]>,
 ) -> String {
-    let (lo, hi) = bounds(&drawing);
+    let (mut lo, mut hi) = bounds(&drawing);
+    let (w, h) = (hi.x - lo.x, hi.y - lo.y);
+    let [width, height] = if let Some([width, height]) = frame_pt {
+        // Grow the viewBox in just one dimension. Paper and masks use the
+        // expanded bounds too, including the new margins on either side.
+        let units = (w / width).max(h / height);
+        let dx = (width * units - w).max(0.) / 2.;
+        let dy = (height * units - h).max(0.) / 2.;
+        lo = lo.offset(-dx, -dy);
+        hi = hi.offset(dx, dy);
+        [width, height]
+    } else {
+        [w * STYLE.points_per_world(), h * STYLE.points_per_world()]
+    };
     let mut s = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{} {} {} {}\" width=\"{}pt\" height=\"{}pt\">\n",
         lo.x,
         lo.y,
         hi.x - lo.x,
         hi.y - lo.y,
-        (hi.x - lo.x) * STYLE.points_per_world(),
-        (hi.y - lo.y) * STYLE.points_per_world()
+        width,
+        height
     );
     let theme = doc.canvas_theme;
     if let Some([r, g, b]) = paper {

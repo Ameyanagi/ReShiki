@@ -178,6 +178,8 @@ miniz_oxide = "0.8"
 
 # The CLI, MCP server, assistant, updater and helper processes are desktop-only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cfb = "0.17.0"
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 gif = "0.14.2"
 reshiki-process = { path = "native/process" }
 reshiki-agent = { path = "crates/agent" }

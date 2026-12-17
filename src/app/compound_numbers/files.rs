@@ -1,7 +1,7 @@
 //! A preview owns the exact changed copies. Only a confirmed plan may publish
 //! them. No file handles or borrowed model data cross the worker boundary.
 use reshiki::{
-    compound_numbers::{CompoundNumber, CompoundSeries, SeriesScope},
+    compound_numbers::{CompoundNumber, CompoundSeries, SeriesChanges, SeriesScope},
     document::{Document, View},
     typography::TextFormat,
 };
@@ -34,6 +34,7 @@ pub(crate) struct Summary {
     pub updated: usize,
     pub skipped: usize,
     pub conflicts: usize,
+    pub office_background: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -117,11 +118,24 @@ fn linked(metadata: &fs::Metadata) -> bool {
     metadata.is_symlink()
 }
 
-fn limit(path: &Path) -> Option<usize> {
+fn native(path: &Path) -> bool {
     path.extension()
         .and_then(|s| s.to_str())
         .is_some_and(reshiki::compatibility::is_native_extension)
-        .then_some(MAX_FILE)
+}
+
+fn limit(path: &Path) -> Option<usize> {
+    if native(path) {
+        return Some(MAX_FILE);
+    }
+    if let Some(ext) = path.extension().and_then(|s| s.to_str())
+        && ["docx", "pptx", "xlsx"]
+            .iter()
+            .any(|kind| ext.eq_ignore_ascii_case(kind))
+    {
+        return Some(super::office_package::MAX_PACKAGE);
+    }
+    None
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -279,7 +293,7 @@ fn discover(
     Ok(inputs)
 }
 
-fn native_bytes(doc: &mut Document, view: Option<View>) -> Result<Vec<u8>, String> {
+pub(super) fn native_bytes(doc: &mut Document, view: Option<View>) -> Result<Vec<u8>, String> {
     // Preserve the input's version and stored results. A normal
     // editor Save may lower the version or discard optional results.
     #[derive(serde::Serialize)]
@@ -291,6 +305,29 @@ fn native_bytes(doc: &mut Document, view: Option<View>) -> Result<Vec<u8>, Strin
     }
     doc.require_version(doc.file_version());
     serde_json::to_vec_pretty(&Native { doc, view }).map_err(|e| e.to_string())
+}
+
+enum Contents<'a> {
+    Native(Box<Document>, &'a [u8]),
+    Office(Box<super::office_package::Package<'a>>),
+}
+
+impl<'a> Contents<'a> {
+    fn parse(path: &Path, bytes: &'a [u8]) -> Result<Self, String> {
+        if native(path) {
+            return Ok(Self::Native(Box::new(Document::from_json(bytes)?), bytes));
+        }
+        super::office_package::read(bytes)
+            .map(Box::new)
+            .map(Self::Office)
+    }
+
+    fn documents(&mut self) -> &mut [Document] {
+        match self {
+            Self::Native(doc, _) => std::slice::from_mut(doc.as_mut()),
+            Self::Office(package) => package.documents_mut(),
+        }
+    }
 }
 
 // Use the template's live field even when the same digits appear in the prose.
@@ -364,7 +401,7 @@ fn prepare(
     let mut files = Vec::new();
     let mut total = 0;
     // Decode one file at a time. Every manual label (even in the last
-    // drawing) must be reserved before assigning the first one.
+    // embedded drawing) must be reserved before assigning the first one.
     for (path, relative) in paths {
         check(cancel)?;
         let bytes = match read(&path) {
@@ -378,15 +415,28 @@ fn prepare(
         if total > MAX_BATCH {
             return Err("Select at most 256 MB of drawings at a time".into());
         }
-        let doc = match Document::from_json(&bytes) {
+        let mut contents = match Contents::parse(&path, &bytes) {
             Ok(contents) => contents,
             Err(e) => {
                 report.skip(&path, &e);
                 continue;
             }
         };
-        report.summary.drawings += 1;
-        if let Err(reason) = series.reserve_manual(&doc) {
+        let docs = contents.documents();
+        if docs.is_empty() {
+            report.skip(&path, "No embedded ReShiki drawings");
+            continue;
+        }
+        report.summary.drawings += docs.len();
+        let mut conflict = None;
+        for (i, doc) in docs.iter().enumerate() {
+            check(cancel)?;
+            if let Err(e) = series.reserve_manual(doc) {
+                conflict = Some(format!("Drawing {} · {e}", i + 1));
+                break;
+            }
+        }
+        if let Some(reason) = conflict {
             report.conflict(&path, &reason);
             continue;
         }
@@ -398,40 +448,58 @@ fn prepare(
         });
     }
 
+    let mut office_settings = None;
     let mut prepared = 0;
     for file in &mut files {
         check(cancel)?;
         let bytes = file.verified()?;
-        let mut doc = Document::from_json(&bytes)?;
+        let mut contents = Contents::parse(&file.path, &bytes)?;
+        let mut changes = SeriesChanges::default();
         let mut examples = Vec::new();
-        let previous: HashMap<_, _> = doc
-            .compound_numbers
-            .iter()
-            .map(|link| (link.annotation, (link.text.clone(), number_span(link))))
-            .collect();
-        let changes = match series.apply(&mut doc, scope, format.clone()) {
-            Ok(changes) => changes,
-            Err(reason) => {
-                report.conflict(&file.path, &reason);
-                continue;
-            }
-        };
-        for link in &doc.compound_numbers {
-            if examples.len() >= 4 {
-                break;
-            }
-            let text = link.text.as_str();
-            let current = || excerpt(text, number_span(link).as_ref());
-            match previous.get(&link.annotation) {
-                None => examples.push(format!("+{}", current())),
-                Some((old, span)) if old != text => {
-                    examples.push(changed_caption(old, span.as_ref(), link))
+        let mut conflict = None;
+        let drawings = contents.documents();
+        let multiple = drawings.len() > 1;
+        for (i, doc) in drawings.iter_mut().enumerate() {
+            check(cancel)?;
+            let previous: HashMap<_, _> = doc
+                .compound_numbers
+                .iter()
+                .map(|link| (link.annotation, (link.text.clone(), number_span(link))))
+                .collect();
+            let update = match series.apply(doc, scope, format.clone()) {
+                Ok(update) => update,
+                Err(e) => {
+                    conflict = Some(format!("Drawing {} · {e}", i + 1));
+                    break;
                 }
-                Some((_, None)) if link.is_automatic() => {
-                    examples.push(format!("linked {}", current()))
+            };
+            changes.added += update.added;
+            changes.updated += update.updated;
+            let first = examples.len();
+            for link in &doc.compound_numbers {
+                if examples.len() >= 4 {
+                    break;
                 }
-                _ => (),
+                let text = link.text.as_str();
+                let current = || excerpt(text, number_span(link).as_ref());
+                match previous.get(&link.annotation) {
+                    None => examples.push(format!("+{}", current())),
+                    Some((old, span)) if old != text => {
+                        examples.push(changed_caption(old, span.as_ref(), link))
+                    }
+                    Some((_, None)) if link.is_automatic() => {
+                        examples.push(format!("linked {}", current()))
+                    }
+                    _ => (),
+                }
             }
+            if multiple && let Some(example) = examples.get_mut(first) {
+                *example = format!("Drawing {} · {example}", i + 1);
+            }
+        }
+        if let Some(reason) = conflict {
+            report.conflict(&file.path, &reason);
+            continue;
         }
         if changes.changed() == 0 {
             report
@@ -440,8 +508,16 @@ fn prepare(
             continue;
         }
         check(cancel)?;
-        let output = native_bytes(&mut doc, View::read(&bytes))
-            .map_err(|e| format!("{} · {e}", file.path.display()))?;
+        let output = match contents {
+            Contents::Office(package) => {
+                let settings =
+                    office_settings.get_or_insert_with(crate::appearance::Settings::load);
+                report.summary.office_background = Some(settings.copy_background.label());
+                package.write(settings)
+            }
+            Contents::Native(mut doc, source) => native_bytes(&mut doc, View::read(source)),
+        }
+        .map_err(|e| format!("{} · {e}", file.path.display()))?;
         prepared += output.len();
         if prepared > MAX_BATCH || limit(&file.path).is_none_or(|max| output.len() > max) {
             return Err(format!(

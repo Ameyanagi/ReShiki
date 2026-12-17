@@ -1081,8 +1081,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Start(..)
                 | Action::Close
                 | Action::Drop(..)
-                | Action::AddFiles
-                | Action::AddFolders
+                | Action::Add(_)
                 | Action::Remove(..)
                 | Action::Clear
                 | Action::IncludeUnlabeled(..)

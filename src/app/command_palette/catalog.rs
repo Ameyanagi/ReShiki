@@ -931,8 +931,8 @@ fn edits(app: &App) -> Vec<Command> {
         send(
             "Number compounds in files…",
             Edit,
-            "Preview labels from this drawing and save numbered copies in a new folder.",
-            "batch numbered labels series apply drawings folder",
+            "Number drawings or embedded Office figures and save copies in a new folder.",
+            "batch numbered labels series apply drawings folder office word docx powerpoint pptx excel xlsx embedded",
             Message::CompoundLabels(crate::app::compound_numbers::Action::Files),
         ),
         send(

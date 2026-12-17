@@ -25,6 +25,13 @@ use std::{
 const PAGE: usize = 20;
 type Ticket = Arc<AtomicBool>;
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Picker {
+    Files,
+    Office,
+    Folders,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Action {
     Open(Source, String),
@@ -32,8 +39,7 @@ pub(crate) enum Action {
     Start(String),
     Close,
     Drop(PathBuf),
-    AddFiles,
-    AddFolders,
+    Add(Picker),
     Picked(Ticket, Vec<PathBuf>),
     Remove(PathBuf),
     Clear,
@@ -136,22 +142,32 @@ pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Messa
     )
 }
 
-async fn pick(folders: bool) -> Vec<PathBuf> {
+async fn pick(picker: Picker) -> Vec<PathBuf> {
+    const OFFICE: [&str; 3] = ["docx", "pptx", "xlsx"];
     let dialog = rfd::AsyncFileDialog::new();
-    let picked = if folders {
-        dialog
-            .set_title("Add folders of drawings")
-            .pick_folders()
-            .await
-    } else {
-        dialog
-            .set_title("Add files to number")
-            .add_filter(
-                "ReShiki drawings",
-                reshiki::compatibility::NATIVE_EXTENSIONS,
-            )
-            .pick_files()
-            .await
+    let picked = match picker {
+        Picker::Folders => {
+            dialog
+                .set_title("Add folders of drawings")
+                .pick_folders()
+                .await
+        }
+        Picker::Office => {
+            dialog
+                .set_title("Add Word, PowerPoint or Excel files")
+                .add_filter("Office documents", &OFFICE)
+                .pick_files()
+                .await
+        }
+        Picker::Files => {
+            let mut extensions = reshiki::compatibility::NATIVE_EXTENSIONS.to_vec();
+            extensions.extend(OFFICE);
+            dialog
+                .set_title("Add files to number")
+                .add_filter("Files with ReShiki drawings", &extensions)
+                .pick_files()
+                .await
+        }
     };
     picked
         .unwrap_or_default()
@@ -260,9 +276,9 @@ impl App {
                 }
             }
             _ if !dialog.editable() => (),
-            Action::AddFiles | Action::AddFolders => {
+            Action::Add(picker) => {
                 let ticket = dialog.begin(Work::Picking);
-                return Task::perform(pick(matches!(action, Action::AddFolders)), move |paths| {
+                return Task::perform(pick(picker), move |paths| {
                     send(Action::Picked(ticket.clone(), paths))
                 });
             }
@@ -444,6 +460,13 @@ impl App {
                     .size(12)
                     .style(muted_text),
                 );
+            if let Some(background) = summary.office_background {
+                header = header.push(
+                    text(format!("Office previews use {background}. Legacy previews may have a white background."))
+                        .size(12)
+                        .style(muted_text),
+                );
+            }
             if summary.conflicts > 0 {
                 header = header.push(
                     text("Resolve the conflicts and preview again before saving.")
@@ -517,13 +540,19 @@ impl App {
                     "Choose files to number",
                     "Add files…"
                 )
-                .on_press_maybe(idle.then(|| send(Action::AddFiles))),
+                .on_press_maybe(idle.then(|| send(Action::Add(Picker::Files)))),
+                accessible_command(
+                    "compound-batch-office",
+                    "Choose Word, PowerPoint or Excel files with embedded ReShiki drawings",
+                    "Add Office files…"
+                )
+                .on_press_maybe(idle.then(|| send(Action::Add(Picker::Office)))),
                 accessible_command(
                     "compound-batch-folders",
                     "Choose folders of drawings",
                     "Add folders…"
                 )
-                .on_press_maybe(idle.then(|| send(Action::AddFolders))),
+                .on_press_maybe(idle.then(|| send(Action::Add(Picker::Folders)))),
                 space::horizontal(),
                 text(format!("{count} selected")).size(12).style(muted_text),
                 accessible_command(
@@ -537,7 +566,7 @@ impl App {
             .align_y(Alignment::Center);
             header = header.push(actions).push(scope);
             if count == 0 {
-                let formats = "ReShiki drawings (.rsk, .reshiki and .moruno)";
+                let formats = "ReShiki drawings and embedded objects in DOCX, PPTX and XLSX files";
                 entries = entries.push(
                     container(
                         column![

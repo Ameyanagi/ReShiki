@@ -223,6 +223,130 @@ fn skips_unsupported_malformed_and_oversized_files_without_following_links() {
     assert_eq!(plan.summary.drawings, 2);
 }
 
+const WORD: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/office-numbering/two-figures.docx"
+));
+
+#[test]
+fn unsupported_office_cache_skips_the_file_before_reserving_labels() {
+    use std::io::Cursor;
+
+    // The first object would reserve 7 for C–N. The second has two caches,
+    // so neither drawing should contribute to the batch.
+    let mut input = zip::ZipArchive::new(Cursor::new(WORD)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut part = input.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        output.start_file(&name, part.options()).unwrap();
+        if !name.starts_with("word/embeddings/") {
+            std::io::copy(&mut part, &mut output).unwrap();
+            continue;
+        }
+        let mut bytes = Vec::new();
+        part.read_to_end(&mut bytes).unwrap();
+        let mut object = cfb::CompoundFile::open_strict(Cursor::new(bytes)).unwrap();
+        if name.ends_with("oleObject1.bin") {
+            object
+                .create_stream("ReShiki.Drawing")
+                .unwrap()
+                .write_all(&drawing("N", Some("7")).file_json().unwrap())
+                .unwrap();
+        } else {
+            object.create_stream("\x02OlePres001").unwrap();
+        }
+        output.write_all(&object.into_inner().into_inner()).unwrap();
+    }
+    let damaged = output.finish().unwrap().into_inner();
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("a.docx");
+    let good = dir.path().join("b.rsk");
+    fs::write(&bad, &damaged).unwrap();
+    save(&good, &drawing("N", Some("")));
+
+    let plan = batch(vec![bad.clone(), good], SeriesScope::Existing);
+    assert_eq!(plan.summary.skipped, 1);
+    assert_eq!(plan.summary.drawings, 1);
+    assert_eq!(plan.summary.changed_files, 1);
+    assert!(
+        plan.details.iter().any(
+            |line| line.contains("a.docx") && line.contains("Multiple OLE presentation caches")
+        )
+    );
+    let out = publish(&plan, dir.path(), &AtomicBool::new(false)).unwrap();
+    assert_eq!(load(&out.join("b.rsk")).compound_numbers[0].text, "3");
+    assert!(!out.join("a.docx").exists());
+    assert_eq!(fs::read(&bad).unwrap(), damaged);
+}
+
+#[tokio::test]
+async fn word_document_numbers_related_drawings_without_overwriting_the_source() {
+    use super::super::office_package;
+    let source = WORD;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Figures.DOCX");
+    fs::write(&path, source).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let plan = preview(
+        vec![path.clone()],
+        CompoundSeries::new(1).unwrap(),
+        SeriesScope::Existing,
+        TextFormat::default(),
+        cancel.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(plan.can_write(), "{:?}", plan.details);
+    assert_eq!(plan.summary.drawings, 2);
+    assert_eq!(plan.summary.changed_files, 1);
+    assert_eq!(plan.summary.updated, 3);
+    assert!(plan.summary.office_background.is_some());
+    assert!(plan.details.iter().any(|line| line.contains("Drawing 2")
+        && line.contains("2 → 1")
+        && line.contains("1 → 2")));
+    let out = write(plan, dir.path().to_owned(), cancel).await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), source);
+    let copy = out.join("Figures.DOCX");
+    let bytes = fs::read(&copy).unwrap();
+    let mut reopened = office_package::read(&bytes).unwrap();
+    let mut original = office_package::read(source).unwrap();
+    for (old, new) in original
+        .documents_mut()
+        .iter()
+        .zip(reopened.documents_mut())
+    {
+        assert_eq!(old.atoms, new.atoms);
+        assert_eq!(old.bonds, new.bonds);
+        for link in &new.compound_numbers {
+            let nitrogen = link
+                .atoms
+                .iter()
+                .any(|&id| new.atom(id).unwrap().element == "N");
+            assert_eq!(link.label_text(), if nitrogen { "2" } else { "1" });
+            assert!(link.is_automatic());
+            assert_eq!(
+                new.annotations
+                    .iter()
+                    .find(|a| a.id == link.annotation)
+                    .unwrap()
+                    .text,
+                link.text
+            );
+        }
+    }
+    let again = prepare(
+        vec![copy],
+        CompoundSeries::new(1).unwrap(),
+        SeriesScope::Existing,
+        TextFormat::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(again.summary.changed_files, 0);
+    assert_eq!(again.summary.drawings, 2);
+}
+
 #[test]
 fn one_number_replaces_only_the_reference_inside_each_figure() {
     let root = tempfile::tempdir().unwrap();
@@ -269,6 +393,91 @@ fn one_number_replaces_only_the_reference_inside_each_figure() {
     assert_eq!(load(&yield_figure).annotations[0].text, "1 (81%)");
     assert_eq!(load(&parent).annotations[0].text, "(3a), 93%");
     assert!(!output.join("parent.rsk").exists());
+}
+
+#[test]
+fn a_shared_number_inside_a_custom_word_caption_updates_only_the_reference() {
+    use super::super::office_package;
+    let mut package = office_package::read(WORD).unwrap();
+    for (index, doc) in package.documents_mut().iter_mut().enumerate() {
+        // Both Word objects contain ethanol. The first fixes its number and
+        // the second uses it between two pieces of figure-specific text.
+        let atoms = doc
+            .compound_numbers
+            .iter()
+            .find(|link| {
+                link.atoms
+                    .iter()
+                    .any(|&id| doc.atom(id).unwrap().element == "O")
+            })
+            .unwrap()
+            .atoms
+            .clone();
+        let (label, before, after) = if index == 0 {
+            ("3a", "(", ")")
+        } else {
+            ("2", "Product ", " (81%)")
+        };
+        compound_numbers::set_reference(
+            doc,
+            &atoms,
+            TextFormat::default(),
+            CompoundReference {
+                label: label.into(),
+                before: before.into(),
+                after: after.into(),
+                automatic: index != 0,
+                local: false,
+            },
+        )
+        .unwrap();
+    }
+    let input = package
+        .write(&crate::appearance::Settings::default())
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("Products.docx");
+    fs::write(&path, &input).unwrap();
+    let plan = batch(vec![path.clone()], SeriesScope::Existing);
+    assert!(plan.can_write(), "{:?}", plan.details);
+    assert_eq!(plan.summary.drawings, 2);
+    let output = publish(&plan, root.path(), &AtomicBool::new(false)).unwrap();
+    let copy = output.join("Products.docx");
+    let bytes = fs::read(&copy).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), input);
+    let mut updated = office_package::read(&bytes).unwrap();
+    let mut original = office_package::read(&input).unwrap();
+    for (i, (old, new)) in original
+        .documents_mut()
+        .iter()
+        .zip(updated.documents_mut())
+        .enumerate()
+    {
+        assert_eq!(old.atoms, new.atoms);
+        assert_eq!(old.bonds, new.bonds);
+        let link = new
+            .compound_numbers
+            .iter()
+            .find(|n| n.label_text() == "3a")
+            .unwrap();
+        let expected = if i == 0 { "(3a)" } else { "Product 3a (81%)" };
+        assert_eq!(link.text, expected);
+        assert_eq!(
+            new.annotations
+                .iter()
+                .find(|a| a.id == link.annotation)
+                .unwrap()
+                .text,
+            expected
+        );
+        assert_eq!(link.is_automatic(), i != 0);
+    }
+    assert_eq!(
+        batch(vec![copy], SeriesScope::Existing)
+            .summary
+            .changed_files,
+        0
+    );
 }
 
 #[test]

@@ -87,11 +87,12 @@ fn main() -> iced::Result {
             return Ok(());
         }
         if launch::gui_flag(std::env::args_os().skip(1), "--ole-server") {
-            let result = reshiki_windows::run_office_server(|bytes| {
-                let document = reshiki::document::Document::from_json(bytes)?;
+            let result = reshiki_windows::run_office_server(|previous, bytes, frame| {
                 let settings = appearance::Settings::load();
-                reshiki::export::office_preview(
-                    &document,
+                reshiki::export::office_edit_preview(
+                    previous,
+                    bytes,
+                    frame,
                     settings.copy_paper(),
                     settings.copy_dpi.get(),
                 )
