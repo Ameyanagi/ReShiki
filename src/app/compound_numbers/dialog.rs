@@ -136,6 +136,15 @@ impl Dialog {
 }
 
 impl Source {
+    // Files can reuse the active drawing. Editing that drawing in place
+    // must leave its existing assignments available for the user to rename.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn current_drawing(app: &App) -> Option<Self> {
+        let tab = &app.tab;
+        (!tab.doc.compound_numbers.is_empty())
+            .then(|| Self::Drawing(tab.id, tab.file_epoch, "This drawing".into()))
+    }
+
     pub(super) fn series(&self, app: &App, start: &str) -> Result<CompoundSeries, String> {
         if let Source::Last(_) = *self {
             return app
@@ -312,9 +321,8 @@ impl App {
         if matches!(action, Action::Files) {
             let (source, start) = match self.compound_labels.dialog.take() {
                 Some(d) => (d.source, d.start),
-                None if self.tab.doc.compound_numbers.is_empty() => (Source::New, "1".into()),
                 None => (
-                    Source::Drawing(self.tab.id, self.tab.file_epoch, "This drawing".into()),
+                    Source::current_drawing(self).unwrap_or(Source::New),
                     "1".into(),
                 ),
             };
@@ -443,19 +451,13 @@ impl App {
     pub(super) fn compound_series_picker<'a>(
         &'a self,
         selected: &Source,
+        current_drawing: Option<Source>,
         start: &str,
         choose: fn(Source) -> Message,
         set_start: fn(String) -> Message,
     ) -> Element<'a, Message> {
         let mut sources = vec![Source::New];
-
-        if !self.tab.doc.compound_numbers.is_empty() {
-            sources.push(Source::Drawing(
-                self.tab.id,
-                self.tab.file_epoch,
-                "This drawing".into(),
-            ));
-        }
+        sources.extend(current_drawing);
         sources.extend(
             self.strip()
                 .enumerate()
@@ -558,6 +560,7 @@ impl App {
         if !(d.single().is_some() && d.local) {
             form = form.push(self.compound_series_picker(
                 &d.source,
+                None,
                 &d.start,
                 |s| Message::CompoundLabels(Action::Source(s)),
                 |v| Message::CompoundLabels(Action::Start(v)),
