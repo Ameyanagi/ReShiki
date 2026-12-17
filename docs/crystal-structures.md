@@ -463,16 +463,45 @@ the structure.
 
 For **Cleave (hkl) slab**, enter three integer Miller indices with at
 least one nonzero value, 1 to 12 layers and 4 to 30 Å of vacuum.
-**Vacuum** adds the positive thickness you enter and cuts the bonds
-across the faces you separate. For an existing slab, it
-opens the widest gap, keeping the slab together even when it crosses a
-cell boundary. Adsorption markers, automatic placement, interface
-stacking and layer selection use the same gap to find the exposed face.
-Layer selection includes all substrate species in the layer, so selecting
-a layer of NaCl from either Na or Cl includes both ions.
+On a bulk crystal, **Vacuum** adds space along c and cuts the bonds
+across the faces you separate.
 
-Studio remembers which atoms you place with the adsorbate tool in
-`.rsk3d.json` files. Smart Select, Auto-bond, placement and site markers
+### Put the vacuum above a slab
+
+1. Open a slab such as **Pt(111) + CO**. In **Cell → Surface Slab & Wrapping**,
+   choose **Side view** to see the whole cell with the surface facing up.
+   This rotates the camera only.
+2. Choose **Align bottom**. The lowest atom centers sit on the bottom
+   face. The slab and its adsorbates move together, leaving the available
+   vacuum above them. The cell dimensions stay the same.
+3. For a little room below the surface, enter a **Bottom gap** in ångströms
+   and choose **Set gap**. **Center** divides the available space evenly.
+   **Below** and **Above** measure from the outermost atom centers,
+   including adsorbates, perpendicular to the plane of a and b.
+4. To increase the cell height, enter **Extra vacuum** and choose
+   **Add & center**. This adds the requested thickness to the existing gap.
+   Choose **Align bottom** again to move all the extra space above the slab.
+
+**Undo** restores the previous positions. Frozen atoms move with the
+slab and stay frozen for subsequent calculations. If the slab crosses
+the cell boundary, Studio rejoins its periodic images before positioning
+it. **Wrap** can split the visible stack across the boundary again.
+If positioning would split a bonded adsorbate across the two faces,
+Studio keeps the coordinates unchanged. Use **Side view** to inspect the
+gap and move the adsorbate closer to the surface before positioning.
+
+Studio finds the exposed face from the widest gap between substrate layers.
+Adsorption markers, automatic placement, interface stacking and layer
+selection use the same gap. Layer selection includes all substrate species
+in the layer, so selecting a layer of NaCl from either Na or Cl includes both ions.
+
+Save a Studio document to remember which atoms you placed with the
+adsorbate tool. Desktop **Save As** suggests a `.rsk3d` filename and
+keeps the counts in formulas such as `C6H18LuO3P`. Studio also opens and
+saves `.rsk3d.json`, the default for browser downloads. Both extensions
+use the same JSON format.
+
+Smart Select, Auto-bond, placement and site markers
 use this information even when one adsorbate has more atoms than the
 surface cell. On metallic slabs, Smart Select and placement also recognize
 exposed nonmetal groups such as adsorbed chlorine. A metal dopant or
