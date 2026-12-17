@@ -1,5 +1,5 @@
 //! One-pixel underlays for the classic GDI half of our Office recordings.
-//! At small display sizes a geometric pen can lose an entire polyline.
+//! At small display sizes a geometric pen can lose entire bond strokes.
 //! Leave the original stroke on top for larger displays and print.
 use super::Snapshot;
 use reshiki_metafile::{MAX_BYTES, MAX_RECORDS};
@@ -42,7 +42,8 @@ pub(super) fn underlay(snapshot: &Snapshot, bytes: &[u8]) -> Option<Vec<u8>> {
         let (pen, next) = record(rest)?;
         rest = next;
         // Match only the recorder's solid geometric flat-cap, miter-join
-        // pen, selected immediately before a null brush and a polyline.
+        // pen, selected before a null brush and an open chain or closed
+        // ring. The null brush keeps the polygon interior unpainted.
         if pen.len() != 56
             || word(pen, 0)? != EMR_EXTCREATEPEN.0
             || word(pen, 28)? != 0x12200
@@ -60,7 +61,7 @@ pub(super) fn underlay(snapshot: &Snapshot, bytes: &[u8]) -> Option<Vec<u8>> {
         };
         if !selected(select, id)
             || !selected(brush, 0x8000_0005)
-            || word(line, 0)? != EMR_POLYLINE16.0
+            || ![EMR_POLYLINE16.0, EMR_POLYGON16.0].contains(&word(line, 0)?)
         {
             continue;
         }

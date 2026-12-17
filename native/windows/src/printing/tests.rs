@@ -607,8 +607,8 @@ fn office_bonds_keep_their_color_at_small_sizes_and_their_original_emf_plus_ink(
             replay_metafile_plus(&original, w, h)
         );
     }
-    // A closed ring can be recorded as a polygon. It must not suppress
-    // protection of the separate open chain in the same drawing.
+    // GDI records the ring as a polygon and the chain as a polyline.
+    // At 49 x 48 the unprotected ring loses both sets of diagonal edges.
     let mut mixed = snapshot;
     let mut ring = mixed["primitives"][0].clone();
     ring["commands"] = serde_json::json!([
@@ -624,22 +624,22 @@ fn office_bonds_keep_their_color_at_small_sizes_and_their_original_emf_plus_ink(
     let mixed = serde_json::to_vec(&mixed).unwrap();
     let before = metafile(&mixed).unwrap();
     let after = office_metafile(&mixed).unwrap();
-    assert!(records(&after) >= records(&before) + 5);
+    assert_eq!(records(&after), records(&before) + 10);
     assert_eq!(
         replay_metafile_plus(&after, 49, 48),
         replay_metafile_plus(&before, 49, 48)
     );
     let pixels = replay_metafile(&after, 49, 48);
-    for x in [12, 27] {
+    let (rows, _) = pixels.as_chunks::<{ 49 * 4 }>();
+    for (x, band) in [(20, 0..8), (20, 9..17), (12, 18..34), (27, 18..34)] {
         assert!(
-            pixels
-                .as_chunks::<{ 49 * 4 }>()
-                .0
+            rows[band]
                 .iter()
-                .skip(18)
-                .any(|row| row[x * 4..x * 4 + 3] == [56, 34, 12])
+                .any(|row| row[x * 4..x * 4 + 3] == [56, 34, 12]),
+            "missing bond at column {x}"
         );
     }
+    assert_eq!(&rows[8][80..83], &[230; 3], "the ring must stay hollow");
 
     let mut parsed = parse(&data).unwrap();
     parsed.primitives[0].stroke.as_mut().unwrap().dashes = Some(vec![1., 1.]);
