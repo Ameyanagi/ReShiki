@@ -190,9 +190,18 @@ impl CompoundNumber {
         self.atoms.len() == atoms.len() && self.atoms.iter().all(|id| atoms.contains(id))
     }
 
-    fn replace_text(&mut self, caption: &mut Annotation, text: String) {
+    fn replace_text(&mut self, caption: &mut Annotation, text: String, origin: Option<Point>) {
         if caption.text != text {
             let centre = caption.centre();
+            // Wrap widths survive saving and reopening. At the original anchor,
+            // extra lines should grow down, keeping even a custom width intact.
+            let top = caption.position.y;
+            let keep_top = caption.format.width_pt.is_some()
+                && caption.angle == 0.
+                && caption.format.alignment == TextAlign::Center
+                && origin.is_some_and(|at| {
+                    (centre.x - at.x).abs() < 0.001 && (top - at.y).abs() < 0.001
+                });
             // The editor preserves styles on the common prefix and suffix.
             caption
                 .format
@@ -200,6 +209,9 @@ impl CompoundNumber {
             caption.text.clone_from(&text);
             let (w, h) = caption.size();
             caption.position = centre.offset(-w / 2., -h / 2.);
+            if keep_top {
+                caption.position.y = top;
+            }
         }
         self.text = text;
     }
@@ -368,6 +380,10 @@ pub fn set_reference(
     Ok(())
 }
 
+fn caption_origin(doc: &Document, at: Point) -> Point {
+    at.offset(0., doc.drawing_style.font_size().max(12.) * 0.5)
+}
+
 // A custom caption can run into a neighbouring number on a crowded scheme.
 // Only wrap the occurrence being edited, and only at its default position.
 // Leave moved, resized and rotated text boxes entirely under manual control.
@@ -385,12 +401,12 @@ fn fit_caption(doc: &mut Document, atoms: &[u64]) {
     {
         return;
     }
-    let Some(at) = anchor(doc, atoms) else { return };
+    let Some(at) = anchor(doc, atoms).map(|p| caption_origin(doc, p)) else {
+        return;
+    };
     let (lo, hi) = caption.bounds();
     let centre = (lo.x + hi.x) / 2.;
-    if (centre - at.x).abs() > 0.001
-        || (lo.y - at.y - doc.drawing_style.font_size().max(12.) * 0.5).abs() > 0.001
-    {
+    if (centre - at.x).abs() > 0.001 || (lo.y - at.y).abs() > 0.001 {
         return;
     }
     let gap = doc.drawing_style.font_size() * 0.25;
@@ -461,6 +477,9 @@ fn place_whole(
         Some(r) => r.checked_text()?,
         None => "1".into(),
     };
+    let origin = at
+        .or_else(|| anchor(doc, &whole))
+        .map(|p| caption_origin(doc, p));
     if let Some(link) = doc.compound_numbers.iter_mut().find(|n| n.matches(&whole)) {
         if reference.is_some() {
             let caption = doc
@@ -468,16 +487,14 @@ fn place_whole(
                 .iter_mut()
                 .find(|a| a.id == link.annotation)
                 .ok_or("Missing compound label.")?;
-            link.replace_text(caption, text);
+            link.replace_text(caption, text, origin);
             link.fixed = true;
             link.reference = reference;
         }
         return Ok(());
     }
     crate::graphics::table::require_same_cell(doc, &whole)?;
-    let at = at
-        .or_else(|| anchor(doc, &whole))
-        .ok_or("The molecule has no bounds")?;
+    let position = origin.ok_or("The molecule has no bounds")?;
     format.spans.clear();
     format.style.bold = true;
     format.style.formula = false;
@@ -489,7 +506,7 @@ fn place_whole(
     let mut caption = Annotation {
         angle: 0.,
         id: doc.next_id(),
-        position: at.offset(0., doc.drawing_style.font_size().max(12.) * 0.5),
+        position,
         text,
         format,
     };
@@ -564,7 +581,7 @@ fn write(doc: &mut Document, index: usize, value: u64) {
         return;
     };
     if let Some(a) = doc.annotations.iter_mut().find(|a| a.id == link.annotation) {
-        link.replace_text(a, value.to_string());
+        link.replace_text(a, value.to_string(), None);
     }
 }
 

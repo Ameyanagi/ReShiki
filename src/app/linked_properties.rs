@@ -90,7 +90,26 @@ impl App {
             return false;
         }
         self.changed(before);
+        // Another copy can update the selected caption. Keep unrelated
+        // editor selections intact.
+        if let Some(id) = self.tab.caption_target
+            && self
+                .tab
+                .doc
+                .annotations
+                .iter()
+                .find(|a| a.id == id)
+                .is_none_or(|a| a.text != self.tab.caption || a.format != self.tab.caption_format)
+        {
+            self.refresh_caption_editor();
+        }
         !self.error
+    }
+
+    fn refresh_caption_editor(&mut self) {
+        let inspector = (self.inspector_open, self.inspector_tab);
+        self.sync_typography();
+        (self.inspector_open, self.inspector_tab) = inspector;
     }
 
     /// Identity uses the existing property caption so name, formula and mass
@@ -253,9 +272,7 @@ impl App {
             }
             self.tab.label_generation = self.tab.label_generation.wrapping_add(1);
             // A selected caption's text box shows the new name.
-            let inspector = (self.inspector_open, self.inspector_tab);
-            self.sync_typography();
-            (self.inspector_open, self.inspector_tab) = inspector;
+            self.refresh_caption_editor();
         }
     }
 }

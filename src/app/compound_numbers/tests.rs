@@ -506,6 +506,135 @@ fn changing_the_number_updates_only_the_reference_inside_each_custom_caption() {
 }
 
 #[test]
+fn properties_tracks_shared_caption_edits_and_opens_the_live_editor_on_typing() {
+    use super::dialog::Action as A;
+    use iced::widget::text_editor::Motion;
+
+    let (mut app, original, _) = app();
+    let copy = [app.tab.doc.add_atom("C", Point::new(400., 0.))];
+    act(&mut app, A::Open(original.clone()));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Apply);
+    let id = compound_numbers::label(&app.tab.doc, &copy)
+        .unwrap()
+        .annotation;
+    app.set_selection(vec![id]);
+    let check = |app: &App, expected: &str| {
+        assert_eq!(app.tab.caption_target, Some(id));
+        assert_eq!(app.tab.caption, expected);
+        assert_eq!(app.tab.caption_editor.text(), expected);
+        let caption = app.tab.doc.annotations.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(caption.text, expected);
+        assert_eq!(app.tab.caption_format, caption.format);
+    };
+    act(&mut app, A::Open(vec![]));
+    act(&mut app, A::Caption("Product {number} (81%, R=Me)".into()));
+    act(&mut app, A::Apply);
+    check(&app, "Product 3a (81%, R=Me)");
+
+    // Editing a peer also rewrites the selected occurrence.
+    act(&mut app, A::Open(original.clone()));
+    act(&mut app, A::Label("7b".into()));
+    act(&mut app, A::Apply);
+    check(&app, "Product 7b (81%, R=Me)");
+    let _ = app.update(Message::Undo);
+    check(&app, "Product 3a (81%, R=Me)");
+    let _ = app.update(Message::Redo);
+    check(&app, "Product 7b (81%, R=Me)");
+
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::CaptionAction(Input::Move(Motion::DocumentEnd)));
+    let _ = app.update(Message::CaptionAction(Input::Edit(Edit::Insert('x'))));
+    assert!(app.compound_labels.open());
+    assert_eq!(app.tab.doc, before);
+    act(&mut app, A::Apply);
+    check(&app, "Product 7b (81%, R=Me)x");
+    let _ = app.update(Message::Undo);
+    check(&app, "Product 7b (81%, R=Me)");
+    act(&mut app, A::Open(vec![id]));
+    act(&mut app, A::Caption("Product {number} (92%, R=Me)".into()));
+    act(&mut app, A::Apply);
+    check(&app, "Product 7b (92%, R=Me)");
+    let link = compound_numbers::label(&app.tab.doc, &copy).unwrap();
+    assert!(link.reference.as_ref().unwrap().automatic);
+    assert_eq!(
+        compound_numbers::label(&app.tab.doc, &original)
+            .unwrap()
+            .text,
+        "7b"
+    );
+}
+
+#[test]
+fn typing_at_the_number_or_in_an_identical_note_uses_the_selected_range() {
+    use super::dialog::Action as A;
+    use iced::widget::text_editor::{Cursor, Position};
+    let (mut app, a, _) = app();
+    act(&mut app, A::Open(a.clone()));
+    act(&mut app, A::Label("3a".into()));
+    act(&mut app, A::Caption("α 3a | {number} (3a)".into()));
+    act(&mut app, A::Apply);
+    let id = compound_numbers::label(&app.tab.doc, &a)
+        .unwrap()
+        .annotation;
+    app.set_selection(vec![id]);
+    for (index, replacement, expected, label) in [
+        (0, "β", "α β | 3a (3a)", "3a"),
+        (1, "7b", "α 3a | 7b (3a)", "7b"),
+        (2, "98%", "α 3a | 3a (98%)", "3a"),
+    ] {
+        let col = app.tab.caption.match_indices("3a").nth(index).unwrap().0;
+        app.tab.caption_editor.move_to(Cursor {
+            position: Position {
+                line: 0,
+                column: col,
+            },
+            selection: Some(Position {
+                line: 0,
+                column: col + 2,
+            }),
+        });
+        let _ = app.update(Message::CaptionAction(Input::Edit(Edit::Paste(
+            std::sync::Arc::new(replacement.to_owned()),
+        ))));
+        assert!(app.compound_labels.open());
+        act(&mut app, A::Apply);
+        let link = compound_numbers::label(&app.tab.doc, &a).unwrap();
+        assert_eq!(link.text, expected);
+        assert_eq!(link.label_text(), label);
+        let _ = app.update(Message::Undo);
+    }
+}
+
+#[test]
+fn a_local_caption_keeps_its_format_controls_and_opens_its_own_editor_on_canvas() {
+    use super::dialog::Action as A;
+    use reshiki::typography::StyleChange;
+    let (mut app, a, _) = app();
+    act(&mut app, A::Open(a.clone()));
+    act(&mut app, A::Local(true));
+    act(&mut app, A::Label("4a".into()));
+    act(&mut app, A::Caption("({number})".into()));
+    act(&mut app, A::Apply);
+    let id = compound_numbers::label(&app.tab.doc, &a)
+        .unwrap()
+        .annotation;
+    app.set_selection(vec![id]);
+    let _ = app.update(Message::CaptionAction(Input::SelectAll));
+    let _ = app.update(Message::TextStyle(StyleChange::Italic(true)));
+    assert!(app.tab.doc.annotations[0].format.at(0).italic);
+    assert!(!app.compound_labels.open());
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::BeginText(id)));
+    assert!(app.compound_labels.open());
+    assert!(app.tab.inline_text.is_none());
+    act(&mut app, A::Caption("{number} (R=Et)".into()));
+    act(&mut app, A::Apply);
+    let link = compound_numbers::label(&app.tab.doc, &a).unwrap();
+    assert!(link.reference.as_ref().unwrap().local);
+    assert_eq!(app.tab.caption_editor.text(), "4a (R=Et)");
+}
+
+#[test]
 fn invalid_caption_keeps_the_dialog_open_until_one_number_is_inserted() {
     use super::dialog::Action as A;
     use iced::widget::text_input;
