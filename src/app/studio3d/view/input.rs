@@ -63,7 +63,19 @@ pub(super) fn input_page<'a>(
         ));
     }
 
-    if let Some(res) = &studio.compute_result
+    if studio.neb_input_mode && studio.has_neb_endpoints() {
+        let note = if studio.showing_neb_images()
+            && studio
+                .neb_summary
+                .as_ref()
+                .is_some_and(|n| !n.energies_kcal.is_empty() && !n.has_ts_guess())
+        {
+            "Using only the endpoints. The marked image is not above both endpoints."
+        } else {
+            "Using the captured reactant and product geometries."
+        };
+        cfg_col = cfg_col.push(text(note).size(10.5).style(muted_text));
+    } else if let Some(res) = &studio.compute_result
         && res.applied_frame.is_none()
         && res.frames.len() > 1
     {
@@ -71,8 +83,8 @@ pub(super) fn input_page<'a>(
             container(
                 row![
                     text(format!(
-                        "Exporting unoptimized geometry (frame {} ready)",
-                        res.active_frame
+                        "Exporting working geometry ({} ready)",
+                        res.frame_label(res.active_frame)
                     ))
                     .size(10.5)
                     .style(muted_text)
@@ -90,9 +102,12 @@ pub(super) fn input_page<'a>(
             .style(notice_surface),
         );
     } else {
-        let geom_src = match studio.compute_result.as_ref().and_then(|r| r.applied_frame) {
-            Some(k) => format!("Geometry source: Working structure (applied frame {k})"),
-            None => "Geometry source: Working structure".into(),
+        let geom_src = if let Some(res) = &studio.compute_result
+            && let Some(k) = res.applied_frame
+        {
+            format!("Working structure (applied {})", res.frame_label(k))
+        } else {
+            "Geometry source: Working structure".into()
         };
         cfg_col = cfg_col.push(text(geom_src).size(10.5).style(muted_text));
     }
@@ -447,10 +462,17 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
                 .padding([3, 7])
                 .style(secondary)
                 .on_press_maybe(has_atoms.then_some(Action::BatchAddCurrent)),
-            button(text("+ Frames").size(10.5))
-                .padding([3, 7])
-                .style(secondary)
-                .on_press_maybe(has_traj.then_some(Action::BatchAddTrajectory)),
+            button(
+                text(if studio.showing_neb_images() {
+                    "+ Images"
+                } else {
+                    "+ Frames"
+                })
+                .size(10.5)
+            )
+            .padding([3, 7])
+            .style(secondary)
+            .on_press_maybe(has_traj.then_some(Action::BatchAddTrajectory)),
             button(text("Clear").size(10.5))
                 .padding([3, 7])
                 .style(secondary)
@@ -465,7 +487,7 @@ fn batch_hpc_card(studio: &Studio) -> Element<'_, Action> {
         let mut q_rows = column![].spacing(2);
         for (i, entry) in studio.batch_queue.iter().enumerate() {
             let meta = match (entry.rel_kcal, entry.energy_ev) {
-                (Some(dk), _) => format!("{dk:+.2} kcal · {} at", entry.structure.atoms.len()),
+                (Some(dk), _) => format!("{dk:+.2} kcal/mol · {} at", entry.structure.atoms.len()),
                 (None, Some(e)) => format!("{e:.3} eV · {} at", entry.structure.atoms.len()),
                 (None, None) => format!("{} atoms · {}", entry.structure.atoms.len(), entry.status),
             };

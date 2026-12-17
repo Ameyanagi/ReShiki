@@ -15,7 +15,7 @@ mod input;
 use super::icons::{StudioGlyph, StudioIcon};
 use super::structure::{Preset, SmartSelectKind};
 use super::viewport::{RenderStyle, Tool, Viewport};
-use super::{Action, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
+use super::{Action, ComputeTask, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{
     SEGMENT_MARGIN, control, disclosure, error_text, inspector_tabs, muted_text, panel, segment,
@@ -73,6 +73,7 @@ pub(super) fn view<'a>(
     mlip: &'a MlipState,
     clipboard: Option<&'a GroupClipboard>,
     saved_templates: &'a [reshiki::qc_input::Template],
+    neb_sources: Vec<super::NebSource>,
 ) -> Element<'a, Action> {
     let ctx_bar = context_bar(studio, linked);
     let left_rail = container(responsive(move |size| {
@@ -101,6 +102,7 @@ pub(super) fn view<'a>(
             inspector_width,
             clipboard,
             saved_templates,
+            neb_sources,
         ));
     }
 
@@ -140,15 +142,34 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
                 .next()
                 .unwrap_or(&res.executed_backend)
         };
-        let label = if let Some(energy) = res.single_point_energy() {
+        let label = if let Some(neb) = studio
+            .neb_summary
+            .as_ref()
+            .filter(|n| n.energies_kcal.is_empty())
+        {
+            let kind = if neb.is_idpp_only { "IDPP" } else { "2D TS" };
+            format!(
+                "{kind} · Image {} of {} · Geometry only",
+                res.active_frame + 1,
+                res.frames.len()
+            )
+        } else if let Some(energy) = res.single_point_energy() {
             if res.is_local_preview() {
                 format!("Preview strain · {energy}")
             } else {
                 format!("{engine} · E {energy}")
             }
         } else {
-            let engine_short = format!("{engine} #{}", res.active_frame);
-            let energy = frame.energy_change_label(2);
+            let number = if res.task == ComputeTask::Neb {
+                res.active_frame + 1
+            } else {
+                res.active_frame
+            };
+            let engine_short = format!("{engine} #{number}");
+            let energy = studio.neb_summary.as_ref().map_or_else(
+                || frame.energy_change_label(2),
+                |neb| neb.energy_label(res.active_frame, 2),
+            );
             match res.frame_criterion(frame) {
                 Some(fm) if res.uses_projected_force() => {
                     format!("{engine_short}: ΔE {energy} · |Fα| {fm:.3} eV/Å")
@@ -1220,6 +1241,7 @@ fn inspector_panel<'a>(
     width: f32,
     clipboard: Option<&'a GroupClipboard>,
     saved_templates: &'a [reshiki::qc_input::Template],
+    neb_sources: Vec<super::NebSource>,
 ) -> Element<'a, Action> {
     let tabs = inspector_tabs(InspectorPage::ALL.map(|page| {
         (
@@ -1233,6 +1255,9 @@ fn inspector_panel<'a>(
     let body: Element<'_, Action> = match studio.page {
         InspectorPage::Build => build_page(studio, clipboard),
         InspectorPage::Cell => cell_page(studio),
+        InspectorPage::Compute if studio.choosing_neb_source() => {
+            compute::neb_source_picker(studio, neb_sources)
+        }
         InspectorPage::Compute => compute_page(studio, mlip),
         InspectorPage::Analyze => analyze_page(studio),
         InspectorPage::Input => input_page(studio, saved_templates),

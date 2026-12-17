@@ -545,7 +545,7 @@ pub(super) fn generate_neb_files(
             );
             if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
                 text.push_str(&format!(
-                    "\nTS Guess (NEB climbing image) — ReShiki 3D Studio\n\n{charge} {mult}\n{}",
+                    "\nTS Guess — ReShiki 3D Studio\n\n{charge} {mult}\n{}",
                     write_gaussian_block(ts)
                 ));
             }
@@ -584,10 +584,8 @@ pub(super) fn generate_neb_files(
 
             if let Some(ts) = ts_guess.filter(|g| g.len() == reactant.atoms.len()) {
                 inp.push_str(&format!("  NEB_TS_XYZFile \"{stem}_ts_guess.xyz\"\n"));
-                let mut ts_xyz = format!(
-                    "{}\nNEB Climbing-Image TS Guess — ReShiki 3D Studio\n",
-                    reactant.atoms.len()
-                );
+                let mut ts_xyz =
+                    format!("{}\nTS Guess — ReShiki 3D Studio\n", reactant.atoms.len());
                 ts_xyz.push_str(&write_block(ts));
                 files.push(GeneratedFile::new(format!("{stem}_ts_guess.xyz"), ts_xyz));
             }

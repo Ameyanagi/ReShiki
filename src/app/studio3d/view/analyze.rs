@@ -249,6 +249,7 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
         .as_ref()
         .is_some_and(|r| !r.frames.is_empty());
 
+    let reference = studio.first_frame_label();
     let controls_top = row![
         full_button("Snapshot", 11.5, [5, 8])
             .style(secondary)
@@ -256,7 +257,7 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
         full_button("Load file…", 11.5, [5, 8])
             .style(secondary)
             .on_press(Action::ImportReferenceOverlay),
-        full_button("Frame #0", 11.5, [5, 8])
+        full_button(reference, 11.5, [5, 8])
             .style(secondary)
             .on_press_maybe(has_frames.then_some(Action::SetReferenceFromFrame0)),
     ]
@@ -266,7 +267,7 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
 
     let Some(ref_ov) = studio.reference_overlay.as_ref() else {
         col = col.push(
-            text("Capture a snapshot, load a comparison structure, or pick Frame #0 to Kabsch-align and measure RMSD.")
+            text(format!("Capture a snapshot, load a comparison structure, or pick {reference} to Kabsch-align and measure RMSD."))
                 .size(11.0)
                 .style(muted_text),
         );
@@ -367,7 +368,16 @@ fn overlay_card(studio: &Studio) -> Element<'_, Action> {
     col.into()
 }
 
+fn series_axis(images: bool, count: usize) -> String {
+    if images {
+        format!("Images 1..{count}")
+    } else {
+        format!("Frames 0..{}", count.saturating_sub(1))
+    }
+}
+
 fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
+    let images = studio.showing_neb_images();
     let frames = studio
         .compute_result
         .as_ref()
@@ -396,6 +406,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 col = col.push(
                     canvas_widget(GeometryChart {
                         series: (*series).clone(),
+                        images,
                         active_frame,
                     })
                     .width(Length::Fill)
@@ -424,6 +435,8 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 col = col.push(
                     text(if frames.is_empty() {
                         "Run an optimization, scan, or MD job and select 2–4 atoms to plot distance, angle, or dihedral vs. frame."
+                    } else if images {
+                        "Select 2–4 atoms to plot distance, angle, or dihedral across images."
                     } else {
                         "Select 2 atoms (distance), 3 atoms (angle), or 4 atoms (dihedral) in the viewport to plot across frames."
                     })
@@ -469,7 +482,10 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                         row![
                             stat_cell("1st peak", peak_str),
                             stat_cell("CN (r ≤ 3 Å)", format!("{:.2}", rdf.coord_at_3a)),
-                            stat_cell("Frames", format!("{}", frames.len().max(1))),
+                            stat_cell(
+                                if images { "Images" } else { "Frames" },
+                                format!("{}", frames.len().max(1))
+                            ),
                         ]
                         .spacing(8),
                     )
@@ -490,6 +506,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 col = col.push(
                     canvas_widget(MsdChart {
                         series: (*msd).clone(),
+                        images,
                         active_frame,
                     })
                     .width(Length::Fill)
@@ -525,6 +542,7 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                     col = col.push(
                         canvas_widget(HBondChart {
                             series: (*hb).clone(),
+                            images,
                             active_frame,
                         })
                         .width(Length::Fill)
@@ -534,7 +552,14 @@ fn trajectory_card(studio: &Studio) -> Element<'_, Action> {
                 col = col.push(
                     container(
                         row![
-                            stat_cell("Active frame", format!("{}", hb.active_pairs.len())),
+                            stat_cell(
+                                if images {
+                                    "Active image"
+                                } else {
+                                    "Active frame"
+                                },
+                                format!("{}", hb.active_pairs.len())
+                            ),
                             stat_cell("Mean", format!("{:.2}", hb.mean)),
                             stat_cell("Max", format!("{}", hb.max)),
                         ]
@@ -750,6 +775,7 @@ fn draw_single_series_chart(
 }
 
 struct GeometryChart {
+    images: bool,
     series: GeometrySeries,
     active_frame: usize,
 }
@@ -765,7 +791,7 @@ impl<Message> canvas::Program<Message> for GeometryChart {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let x_label = format!("Frames 0..{}", self.series.values.len().saturating_sub(1));
+        let x_label = series_axis(self.images, self.series.values.len());
         draw_single_series_chart(
             renderer,
             theme,
@@ -782,6 +808,7 @@ impl<Message> canvas::Program<Message> for GeometryChart {
 }
 
 struct MsdChart {
+    images: bool,
     series: MsdSeries,
     active_frame: usize,
 }
@@ -798,7 +825,11 @@ impl<Message> canvas::Program<Message> for MsdChart {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let max_x = self.series.x_values.last().copied().unwrap_or(0.0);
-        let x_label = format!("0..{max_x:.0} {}", self.series.x_unit);
+        let x_label = if self.images {
+            series_axis(true, self.series.msd_a2.len())
+        } else {
+            format!("0..{max_x:.0} {}", self.series.x_unit)
+        };
         draw_single_series_chart(
             renderer,
             theme,
@@ -815,6 +846,7 @@ impl<Message> canvas::Program<Message> for MsdChart {
 }
 
 struct HBondChart {
+    images: bool,
     series: HBondSeries,
     active_frame: usize,
 }
@@ -831,7 +863,7 @@ impl<Message> canvas::Program<Message> for HBondChart {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let vals: Vec<f64> = self.series.counts.iter().map(|&c| c as f64).collect();
-        let x_label = format!("Frames 0..{}", vals.len().saturating_sub(1));
+        let x_label = series_axis(self.images, vals.len());
         draw_single_series_chart(
             renderer,
             theme,
@@ -969,4 +1001,10 @@ impl<Message> canvas::Program<Message> for RdfChart {
 
         vec![frame.into_geometry()]
     }
+}
+
+#[test]
+fn analyze_axes_number_neb_images_from_one_and_trajectory_frames_from_zero() {
+    assert_eq!(series_axis(true, 9), "Images 1..9");
+    assert_eq!(series_axis(false, 9), "Frames 0..8");
 }

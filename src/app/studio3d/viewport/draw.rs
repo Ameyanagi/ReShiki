@@ -1682,3 +1682,144 @@ fn draw_sterimol_overlay(
         &format!("B1 {:.2} Å", sterimol.b1_ang),
     );
 }
+
+pub(in super::super) fn neb_preview<'a>(
+    reactant: Option<&'a Structure>,
+    product: Option<&'a Structure>,
+    image_owner: u64,
+    neb_revision: u64,
+) -> iced::Element<'a, super::super::Action> {
+    iced::widget::canvas(NebPreview {
+        reactant,
+        product,
+        image_owner,
+        neb_revision,
+    })
+    .width(iced::Length::Fill)
+    .height(82.)
+    .into()
+}
+
+struct NebPreview<'a> {
+    reactant: Option<&'a Structure>,
+    product: Option<&'a Structure>,
+    image_owner: u64,
+    neb_revision: u64,
+}
+
+#[derive(Default)]
+struct NebPreviewState {
+    cache: canvas::Cache,
+    key: std::cell::Cell<Option<(u64, u64, bool, Color)>>,
+}
+
+impl canvas::Program<super::super::Action> for NebPreview<'_> {
+    type State = NebPreviewState;
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        use super::{CanvasTheme, ColorTheme};
+        let dark = crate::appearance::is_dark(theme);
+        let accent = theme.palette().primary;
+        let key = Some((self.image_owner, self.neb_revision, dark, accent));
+        if state.key.replace(key) != key {
+            state.cache.clear();
+        }
+        vec![state.cache.draw(renderer, bounds.size(), |frame| {
+            let camera = self
+                .reactant
+                .or(self.product)
+                .map(Camera3d::for_structure)
+                .unwrap_or_default();
+            let aligned = self
+                .reactant
+                .zip(self.product)
+                .and_then(|(r, p)| super::super::ensemble::validate_and_align_endpoints(r, p).ok());
+            let mut panes = [
+                (self.reactant, None),
+                (self.product, aligned.as_ref().map(|(_, p)| p)),
+            ]
+            .map(|(model, coords)| {
+                let model = model?;
+                let points: Vec<_> = model
+                    .atoms
+                    .iter()
+                    .enumerate()
+                    .map(|(i, atom)| {
+                        let xyz = coords.and_then(|p| p.get(i)).copied().unwrap_or(atom.xyz);
+                        let [x, y, _] = camera.rotate_vec(xyz);
+                        Point::new(x as f32, -y as f32)
+                    })
+                    .collect();
+                let extent = points
+                    .iter()
+                    .map(|&p| Rectangle::new(p, Size::ZERO))
+                    .reduce(|a, b| a.union(&b))?;
+                Some((model, points, extent))
+            });
+
+            // A common origin keeps stationary sites in place across the pair.
+            // Incompatible files may have unrelated origins, so center them separately.
+            if aligned.is_some()
+                && let [Some((_, _, r)), Some((_, _, p))] = &mut panes
+            {
+                *r = r.union(p);
+                *p = *r;
+            }
+            let width = (frame.width() - 8.) * 0.5;
+            let size = Size::new(width - 1., frame.height() - 1.);
+            let scale = panes
+                .iter()
+                .flatten()
+                .fold(30_f32, |scale, (_, _, extent)| {
+                    scale
+                        .min((width - 20.) / extent.width.max(0.1))
+                        .min((size.height - 20.) / extent.height.max(0.1))
+                });
+            let canvas = if dark {
+                CanvasTheme::Dark
+            } else {
+                CanvasTheme::Light
+            };
+            let ink = theme.palette().text;
+            for (pane, x) in panes.into_iter().zip([0.5, width + 8.5]) {
+                let rect = Rectangle::new(Point::new(x, 0.5), size);
+                let tile = Path::rounded_rectangle(rect.position(), size, 6.0.into());
+                let border = Color { a: 0.20, ..ink };
+                let Some((model, mut points, extent)) = pane else {
+                    frame.stroke(&tile, dashed_stroke(border, 1., &[4., 3.]));
+                    frame.fill_text(Text {
+                        content: "Not set".into(),
+                        position: rect.center(),
+                        color: Color { a: 0.65, ..ink },
+                        size: 11.0.into(),
+                        align_x: iced::alignment::Horizontal::Center.into(),
+                        align_y: iced::alignment::Vertical::Center,
+                        ..Text::default()
+                    });
+                    continue;
+                };
+                frame.fill(&tile, Color { a: 0.055, ..accent });
+                frame.stroke(&tile, Stroke::default().with_color(border).with_width(1.));
+                for point in &mut points {
+                    *point = rect.center() + (*point - extent.center()) * scale;
+                }
+                draw_group_atoms(
+                    frame,
+                    (ColorTheme::Presentation, canvas),
+                    &points,
+                    model.atoms.iter().map(|a| a.element.as_str()),
+                    model.bonds.iter().map(|b| (b.a, b.b, b.order)),
+                    accent,
+                    (scale * 0.32).clamp(1.3, 6.),
+                );
+            }
+        })]
+    }
+}
