@@ -620,9 +620,12 @@ pub(super) struct Viewport<'a> {
     pub scope: (u64, u64),
     pub placement_depth: &'a std::cell::Cell<Option<(u64, f64)>>,
     pub compute_result_rev: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub orbital: Option<&'a super::orbital::OrbitalSurface>,
     pub preview_frame_id: Option<usize>,
     pub preview_coords: Option<&'a [[f64; 3]]>,
     pub animating: bool,
+    pub mode_index: usize,
     pub mode_displacement: Option<(&'a [[f64; 3]], f64)>,
     pub preview_cell: Option<Lattice>,
     pub camera: Camera3d,
@@ -703,6 +706,22 @@ impl Viewport<'_> {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn displayed_orbital(&self) -> Option<&super::orbital::OrbitalSurface> {
+        self.orbital.filter(|_| {
+            self.render_style != RenderStyle::Wireframe
+                && self.active_cell().is_none()
+                && !self.animating
+                && self.mode_displacement.is_none()
+        })
+    }
+
+    // Mode and amplitude change the pose, never the underlying calculation.
+    fn displacement_key(&self) -> Option<(usize, u64)> {
+        self.mode_displacement
+            .map(|(_, a)| (self.mode_index, a.to_bits()))
+    }
+
     fn scene_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         // Iced reuses the same canvas state across tabs. Revisions are local to each Studio.
@@ -713,11 +732,20 @@ impl Viewport<'_> {
         self.structure.atoms.len().hash(&mut h);
         self.structure.bonds.len().hash(&mut h);
         self.compute_result_rev.hash(&mut h);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(surface) = self.displayed_orbital() {
+            // Changing the look can reuse the same world-space mesh.
+            let look = surface.figure.look;
+            surface.id.hash(&mut h);
+            (look.fill as u8, look.mesh, look.opacity, look.phase_colors).hash(&mut h);
+        }
         self.preview_frame_id.hash(&mut h);
         self.preview_coords.is_some().hash(&mut h);
         // During playback project displacement vectors against a fixed equilibrium
         // frame. Pausing lets the camera fit the displaced coordinates.
-        (!self.animating && self.mode_displacement.is_some()).hash(&mut h);
+        self.displacement_key()
+            .filter(|_| !self.animating)
+            .hash(&mut h);
         self.preview_cell.is_some().hash(&mut h);
         self.camera.perspective.to_bits().hash(&mut h);
         (self.render_style as u8).hash(&mut h);
@@ -739,10 +767,13 @@ impl Viewport<'_> {
         }
         let key = self.scene_key();
         if let Some(cached) = state.scene_cache.borrow().as_ref()
-            // A drag changes only the camera or coordinates. Hold the press-time
-            // scale and topology until release, including periodic copies.
+            // Rotation leaves the key unchanged. During atom edits keep
+            // the press-time topology only after dropping any stale orbital.
             && (cached.key == key
-                || (turning && cached.owner == self.image_owner))
+                || (turning
+                    && matches!(state.drag, Some(DragMode::MoveAtom(_)))
+                    && cached.owner == self.image_owner
+                    && cached.doc.models.first()?.surface.is_none()))
         {
             return Some(cached.clone());
         }
@@ -771,11 +802,29 @@ impl Viewport<'_> {
             color_theme: self.color_theme,
         };
         let doc = self.structure.to_reshiki_document(opts);
+        // The transient model already has all atoms in calculation order,
+        // including generated H. Hiding them only changes site visibility.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (doc, meshes) = if let Some(surface) = self.displayed_orbital() {
+            let mut doc = doc;
+            doc.models.first_mut()?.surface = Some(surface.figure.clone());
+            (doc, Some(surface.meshes.0.clone()))
+        } else {
+            (doc, None)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let meshes = None;
         let model = doc.models.first()?;
-        let mut geometry = models3d::interaction_geometry(&doc, model)?;
-        if let Some(frame) = self.interaction_frame {
-            geometry.set_frame(frame);
-        }
+        let geometry = if let Some(meshes) = meshes {
+            // A frame retained from an earlier atom edit may clip a lobe.
+            models3d::interaction_geometry_with_surface(&doc, model, meshes)?
+        } else {
+            let mut geometry = models3d::interaction_geometry(&doc, model)?;
+            if let Some(frame) = self.interaction_frame {
+                geometry.set_frame(frame);
+            }
+            geometry
+        };
         let (lo, hi) = geometry.bounds;
         let built = Arc::new(CachedNativeScene {
             key,
@@ -793,21 +842,25 @@ impl Viewport<'_> {
     }
 
     // Hit tests use the cheap projection alone. Only paint a new pose on a
-    // redraw, and reuse it across pointer hover, pan, zoom and orbit release.
+    // redraw and reuse it across pointer hover, pan and zoom. Only orbital
+    // views switch from the coarse mesh to the resting mesh on release.
     fn shaded_pose(&self, state: &ViewportState, scene: &CachedNativeScene) -> Option<ShadedPose> {
+        let model = scene.doc.models.first()?;
+        let turning =
+            model.surface.is_some() && state.moved && matches!(state.drag, Some(DragMode::Orbit));
         let mut h = DefaultHasher::new();
         scene.key.hash(&mut h);
+        turning.hash(&mut h);
         self.state_id.hash(&mut h);
         self.camera.rotation.map(f32::to_bits).hash(&mut h);
-        self.mode_displacement
-            .map(|(_, a)| a.to_bits())
-            .hash(&mut h);
+        self.displacement_key().hash(&mut h);
         let key = h.finish();
         if let Some(pose) = state.pose.borrow().as_ref().filter(|p| p.key == key) {
             return Some(pose.clone());
         }
-        let mut model = scene.doc.models.first()?.clone();
+        let mut model = model.clone();
         model.rotation = self.camera.rotation;
+        model.turning = turning;
         for (i, atom) in model.atoms.iter_mut().enumerate() {
             atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
         }
@@ -867,7 +920,7 @@ impl Viewport<'_> {
             crate::canvas::ModelImage::studio(prims, image_lo, image_hi, key, self.image_owner);
         let pose = ShadedPose {
             key,
-            image,
+            image: if turning { image.turning() } else { image },
             lo: image_lo,
         };
         *state.pose.borrow_mut() = Some(pose.clone());
@@ -2294,6 +2347,17 @@ mod tests {
         let paused = vp.projection(&state, bounds, false).unwrap();
         assert!(!Arc::ptr_eq(&during.scene, &paused.scene));
         assert!(vp.shaded_pose(&state, &paused.scene).is_some());
+        vp.mode_displacement = Some((&vectors, 0.5));
+        let quieter = vp.projection(&state, bounds, false).unwrap();
+        assert!(!Arc::ptr_eq(&paused.scene, &quieter.scene));
+        assert_ne!(paused.sites[0], quieter.sites[0]);
+        let mut other = vectors.clone();
+        other[0] = [0., 0.4, 0.];
+        vp.mode_index = 1;
+        vp.mode_displacement = Some((&other, 0.5));
+        let switched = vp.projection(&state, bounds, false).unwrap();
+        assert!(!Arc::ptr_eq(&quieter.scene, &switched.scene));
+        assert_ne!(quieter.sites[0], switched.sites[0]);
     }
 
     #[test]

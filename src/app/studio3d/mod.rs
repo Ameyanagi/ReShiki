@@ -18,6 +18,9 @@ mod view;
 mod viewport;
 mod zmatrix;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod orbital;
+
 use super::document_tab::TabId;
 use super::{App, Message};
 pub use analyze::TrajectoryPlotMode;
@@ -339,6 +342,18 @@ pub enum Action {
     ToggleModeAnimation,
     SetModeAmplitude(f32),
     ModeTick(TabId, Instant),
+    #[cfg(not(target_arch = "wasm32"))]
+    RunOrbitals,
+    #[cfg(not(target_arch = "wasm32"))]
+    SelectOrbital(usize, usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    SetOrbitalIsovalue(usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    ToggleOrbital,
+    #[cfg(not(target_arch = "wasm32"))]
+    CancelOrbitals,
+    #[cfg(not(target_arch = "wasm32"))]
+    OrbitalFinished(TabId, u64, Result<Arc<orbital::Preview>, String>),
     RunLocalPreview,
     CancelCompute,
     ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
@@ -530,10 +545,12 @@ struct StudioSnapshot {
     geometry_state_id: u64,
 }
 
-// The original trajectory belongs to the unedited structure. Keep it out
-// of the visible preview and the undo stack while the pointer is down.
+// Keep completed results for the unedited structure out of the visible
+// preview and the undo stack while atoms move.
 struct SuspendedCalculation {
-    result: ComputeResult,
+    result: Option<ComputeResult>,
+    #[cfg(not(target_arch = "wasm32"))]
+    orbitals: Option<orbital::State>,
     source_state_id: Option<u64>,
     pre_apply_structure: Option<Structure>,
     active_mode: usize,
@@ -667,7 +684,10 @@ pub(super) struct Studio {
     mlip_models_open: bool,
     worker_focused: std::cell::Cell<bool>,
     compute_result: Option<ComputeResult>,
+    // Preview caches key on active_frame separately. Navigation leaves the result intact.
     compute_result_rev: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    orbitals: orbital::State,
     compute_job: jobs::Job,
     compute_running_task: Option<ComputeTask>,
     clean_job: jobs::Job,
@@ -1041,6 +1061,8 @@ impl Studio {
             compute,
             compute_result: None,
             compute_result_rev: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            orbitals: orbital::State::default(),
             compute_job: jobs::Job::default(),
             mlip_models_open: false,
             worker_focused: Default::default(),
@@ -1200,6 +1222,8 @@ impl Studio {
         if structure_changed {
             self.bond_anchor = None;
             self.geometry_state_id = self.state_id;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.orbitals.clear();
             if self.dragging_snapshot.is_none() {
                 self.interaction_frame = None;
             }
@@ -1239,7 +1263,7 @@ impl Studio {
         {
             self.compute_source_state_id = None;
             self.compute_result = None;
-            self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
+            self.bump_compute_rev();
             self.pre_apply_structure = None;
         }
         if !self.compute_is_scan && self.compute_running_task == Some(ComputeTask::Neb) {
@@ -1258,6 +1282,8 @@ impl Studio {
 
     fn bump_compute_rev(&mut self) {
         self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.discard_stale_orbitals();
     }
 
     fn reset_mode_animation(&mut self) {
@@ -1268,6 +1294,8 @@ impl Studio {
     }
 
     fn invalidate_compute(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.orbitals.clear();
         self.reset_mode_animation();
         self.cancel_compute_if_running("Canceled (structure edited)");
         self.clean_job.cancel();
@@ -2049,8 +2077,7 @@ impl App {
                                 studio.neb_summary = neb;
                                 studio.compute_source_state_id = Some(source_geom_id);
                                 studio.compute_result = Some(comp);
-                                studio.compute_result_rev =
-                                    studio.compute_result_rev.wrapping_add(1);
+                                studio.bump_compute_rev();
                                 studio.pre_apply_structure = None;
                                 studio.status = status_msg;
                                 // The expanded endpoint picker can fill the entire inspector.
@@ -2285,6 +2312,17 @@ impl App {
             }
             Action::SavedStudioDoc(tab_id, saved_state_id, result) => {
                 self.finish_studio3d_save(tab_id, saved_state_id, result)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::RunOrbitals | Action::SelectOrbital(..) | Action::SetOrbitalIsovalue(..) => {
+                self.studio_orbital(action)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::OrbitalFinished(tab, id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab) {
+                    studio.finish_orbital(id, result);
+                }
+                Task::none()
             }
             Action::RunCompute => self.run_studio3d_compute(false, None),
             #[cfg(not(target_arch = "wasm32"))]
@@ -2701,6 +2739,10 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             | Action::BakeSupercell
     );
     apply_local_action(studio, action);
+    // Local path previews and TS jumps can replace the displayed frame
+    // without editing the structure or starting a new calculation.
+    #[cfg(not(target_arch = "wasm32"))]
+    studio.discard_stale_orbitals();
     if studio
         .periodic_picker_opener
         .is_some_and(|id| !studio.picker_available(id))
@@ -3970,7 +4012,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = format!(
                     "Previewing {kind} {current} {separator} {end} (read-only until Apply)"
                 );
-                studio.bump_compute_rev();
             }
         }
         Action::ApplyTrajectoryFrame => {
@@ -4023,7 +4064,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     "Previewing initial {} (working structure unchanged)",
                     res.frame_label(0)
                 );
-                studio.bump_compute_rev();
             }
         }
         Action::SelectMode(index) => {
@@ -4038,7 +4078,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if mode.displacements.is_empty() {
                     studio.mode_animating = false;
                 }
-                studio.bump_compute_rev();
             }
         }
         Action::ToggleModeAnimation => {
@@ -4052,12 +4091,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.mode_last_tick = None;
             }
         }
-        Action::SetModeAmplitude(amplitude) => {
-            studio.mode_amplitude = amplitude;
-            if !studio.mode_animating {
-                studio.bump_compute_rev();
-            }
-        }
+        Action::SetModeAmplitude(amplitude) => studio.mode_amplitude = amplitude,
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::ToggleOrbital => studio.toggle_orbital(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::CancelOrbitals => studio.cancel_orbital(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::RunOrbitals
+        | Action::SelectOrbital(..)
+        | Action::SetOrbitalIsovalue(..)
+        | Action::OrbitalFinished(..) => {}
         #[cfg(not(target_arch = "wasm32"))]
         Action::RunScan(_) | Action::DownloadMlip(_) => {}
         Action::ModeTick(..)
@@ -4266,7 +4309,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             {
                 res.active_frame = summary.ts_image.min(res.frames.len().saturating_sub(1));
                 studio.status = summary.target_label();
-                studio.bump_compute_rev();
             }
         }
         Action::OpenNebInInput => {

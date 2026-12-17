@@ -7,6 +7,21 @@ import Screenshot from "../../../components/Screenshot.astro";
 
 xTB orbitals come from a minimal basis. Use them to compare the shapes and nodes of frontier orbitals. Treat their energies as qualitative estimates.
 
+## Inspect the geometry in 3D Studio
+
+In the desktop app with xTB, open **Compute → Orbitals**. Use a solid atom style and a molecule without a periodic cell. You can start with the working structure or browse to a specific [NEB image](/guide/calculation-transition-states/#from-two-structures-in-3d-studio). Check the displayed image number, charge and multiplicity before calculating. Studio sums the formal charges and requests a singlet for an even electron count or a doublet for an odd count.
+
+1. Choose **Calculate orbitals**. Studio runs a separate gas-phase GFN2-xTB single point on the geometry in view. It leaves the working structure, chosen engine and existing calculation results intact.
+2. Choose **HOMO**, **LUMO** or use the arrows to step through other levels. The colors show opposite phases of the orbital. For an open shell, choose **α** or **β**. These channels share spatial orbitals and energies in GFN2-xTB, but their occupations can differ.
+3. Try **±0.02** if a surface is hard to see at **±0.05**. Changing the level or isovalue reuses the calculated coefficients. Studio keeps the two most recent surfaces so you can switch back and forth. Use **Hide surface** to inspect the atoms and **Show surface** to bring the orbital back.
+
+<Screenshot
+  src="/doc-images/studio-orbitals/homo.png"
+  alt="Benzene in Studio with the HOMO surface, level controls and isovalue choices."
+/>
+
+The preview belongs to one geometry. When you move to another image, the surface and orbital energies disappear. Choose **Go to image** to return to the stored result. Calculating orbitals for another image replaces the preview. A Studio file saves the working structure. To keep orbital panels in a drawing, use the drawing workflow below.
+
 ## Show an orbital
 
 After an [energy calculation or optimization](/guide/calculations/) with GFN2-xTB or g-xTB, open **Orbitals**. For an [ML potential](/guide/calculation-mlip/), enable the xTB electronic properties before running. GFN-FF has no orbitals.

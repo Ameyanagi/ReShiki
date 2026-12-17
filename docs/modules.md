@@ -240,6 +240,8 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
 - `src/app/studio3d/mod.rs`: Studio tabs, undo history and action dispatch for molecular and crystal editing.
+- `src/app/studio3d/orbital.rs`: A tab-local GFN2 single point and transient isosurfaces.
+- `src/app/studio3d/orbital/field.rs`: Build one signed molecular orbital on Studio's native background worker.
 - `src/app/studio3d/particles.rs`: Per-tab nanoparticle inputs.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
 - `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
@@ -267,6 +269,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
 - `src/app/studio3d/view/cell/particles.rs`: Nanoparticle controls and fixed, small examples for the shape gallery.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
+- `src/app/studio3d/view/compute/orbitals.rs`: A separate single point for the currently displayed molecular geometry.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.

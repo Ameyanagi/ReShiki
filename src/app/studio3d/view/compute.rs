@@ -1,4 +1,7 @@
 //! Compute inspector for calculation settings, execution and results.
+#[cfg(not(target_arch = "wasm32"))]
+mod orbitals;
+
 use super::super::compute::{
     BackendFamily, ComputeResult, ComputeTask, ConvergenceChart, Device, ForceFieldKind, MlipModel,
     Pressure, XtbMethod, has_frozen_internal, mlip_protocol_preview,
@@ -698,6 +701,12 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         }
     }
     col = col.push(section_card(studio, "Potential & Task", engine_card.into()));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        col = col.push(super::section_card_lazy(studio, "Orbitals", || {
+            orbitals::panel(studio)
+        }));
+    }
 
     if let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
@@ -1300,7 +1309,7 @@ fn conformer_ensemble_block<'a>(
 
 // Native activation reads the button's local action before Element::map.
 // Keep the receiving Studio visit separate from any source tab in the action.
-fn neb_button<'a>(
+fn compute_button<'a>(
     studio: &Studio,
     id: impl Into<String>,
     name: impl Into<String>,
@@ -1320,7 +1329,7 @@ pub(super) fn neb_source_picker(
 ) -> Element<'static, Action> {
     use super::super::{NebEndpoint, NebSource};
     let mut choices = column![
-        neb_button(
+        compute_button(
             studio,
             "studio3d-neb-sources-back",
             "Back to NEB",
@@ -1344,7 +1353,7 @@ pub(super) fn neb_source_picker(
             NebSource::Studio(id, title) => (id, title),
             NebSource::Drawing(id, row, title) => {
                 choices = choices.push(
-                    neb_button(
+                    compute_button(
                         studio,
                         format!("studio3d-neb-path-{}-{row}", id.0),
                         format!("Open {title} in a new tab"),
@@ -1365,7 +1374,7 @@ pub(super) fn neb_source_picker(
         };
         let use_as = |endpoint: NebEndpoint| {
             let name = endpoint.label();
-            neb_button(
+            compute_button(
                 studio,
                 format!("studio3d-neb-{name}-{}", id.0),
                 format!("Use {title} as {name}"),
@@ -1405,7 +1414,7 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
         header.width(Length::Fill)
     };
     let capture = |id: &'static str, role: &'static str, action| {
-        neb_button(
+        compute_button(
             studio,
             id,
             format!("Use current structure as {role}"),
@@ -1451,7 +1460,7 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
             )
         };
         setup = setup.push(
-            neb_button(
+            compute_button(
                 studio,
                 id,
                 label,
@@ -1469,7 +1478,7 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
             .style(muted_text),
     );
     setup = setup.push(
-        neb_button(
+        compute_button(
             studio,
             "studio3d-neb-sources",
             "Choose a Studio endpoint or a 2D path",
@@ -1487,7 +1496,7 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
     );
     setup = setup.push(
         row![
-            neb_button(
+            compute_button(
                 studio,
                 "studio3d-neb-load-product",
                 "Load product file",
@@ -1500,7 +1509,7 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
             .width(Length::Fill)
             .padding([4, 4])
             .style(secondary),
-            neb_button(
+            compute_button(
                 studio,
                 "studio3d-neb-swap",
                 "Swap endpoints",
@@ -1509,7 +1518,7 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
             )
             .padding([4, 6])
             .style(secondary),
-            neb_button(
+            compute_button(
                 studio,
                 "studio3d-neb-clear",
                 "Clear endpoints",
@@ -1549,7 +1558,7 @@ fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Acti
     setup = setup.push(
         row![
             images.map(move |input| Action::CellInput(scope, Box::new(input))),
-            neb_button(
+            compute_button(
                 studio,
                 "studio3d-neb-preview",
                 "Preview IDPP path without energies",

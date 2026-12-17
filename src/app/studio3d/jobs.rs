@@ -53,7 +53,7 @@ impl Job {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn background<T: Send + 'static>(
+pub(super) async fn background<T: Send + 'static>(
     name: &'static str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {

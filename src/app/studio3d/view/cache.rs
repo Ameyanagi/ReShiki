@@ -159,7 +159,9 @@ impl Studio {
         })
     }
 
-    pub(super) fn engine_input(&self) -> super::super::compute::EngineInput {
+    // Scrubbing and applying a trajectory change positions, not elements or
+    // charge. The engine picker and separate orbital calculation share this scan.
+    pub(in super::super) fn engine_input(&self) -> super::super::compute::EngineInput {
         let (id, s) = self.analysis_source();
         cached(&self.view_cache.engine_input, id, || s.engine_input())
     }

@@ -1662,6 +1662,7 @@ pub struct InteractionGeometry {
     bonds: Vec<(usize, usize)>,
     copies: HashMap<(u64, [i32; 3]), usize>,
     origin: Point,
+    orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
 }
 
 /// View framing retained across coordinate edits. Site visibility, periodic
@@ -1686,7 +1687,27 @@ pub struct InteractionSite {
 /// Reuse the renderer's visibility, bond topology and framing during a drag.
 /// An editor only needs to supply the current coordinates and camera.
 pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<InteractionGeometry> {
-    let view = View::new(doc, model)?;
+    interaction_geometry_from_view(model, View::new(doc, model)?)
+}
+
+/// Frame one orbital together with the editor's explicit atoms. The caller
+/// supplies the resting and turning meshes for the displayed coordinates in
+/// ångströms. The transient model's `surface` sets the look and phase colours.
+pub fn interaction_geometry_with_surface(
+    doc: &Document,
+    model: &Model3d,
+    meshes: Arc<[surface::mesh::Mesh; 2]>,
+) -> Option<InteractionGeometry> {
+    let show = model.surface.is_some()
+        && model.cell.is_none()
+        && surface::draw::supports_style(model.style);
+    interaction_geometry_from_view(
+        model,
+        View::with_meshes(doc, model, show.then_some(meshes))?,
+    )
+}
+
+fn interaction_geometry_from_view(model: &Model3d, view: View<'_>) -> Option<InteractionGeometry> {
     let mut sites: Vec<_> = view
         .symbols
         .iter()
@@ -1722,6 +1743,7 @@ pub fn interaction_geometry(doc: &Document, model: &Model3d) -> Option<Interacti
         bonds: view.bonds,
         copies: view.copies,
         origin: view.origin,
+        orbital_meshes: view.orbital_meshes,
     })
 }
 
@@ -1746,7 +1768,7 @@ impl InteractionGeometry {
 
     /// Repaint a Studio model after a rigid turn or coordinate edit. Keep the
     /// interaction frame fixed so moving one atom cannot move all the others.
-    /// The editor supplies explicit atoms and no orbital or thermal surfaces.
+    /// Rebuild the geometry when a coordinate edit invalidates its orbital.
     pub fn primitives(&self, doc: &Document, model: &Model3d) -> Option<Vec<Primitive>> {
         let mut rotated = Vec::with_capacity(self.sites.len());
         let mut symbols = Vec::with_capacity(self.sites.len());
@@ -1778,7 +1800,7 @@ impl InteractionGeometry {
             camera: camera_distance(self.reach, model.perspective),
             perspective: model.perspective,
             wire: wire_width(model.size),
-            orbital_meshes: None,
+            orbital_meshes: self.orbital_meshes.clone(),
             orbital_snapshot: None,
         };
         let mut out = vec![];

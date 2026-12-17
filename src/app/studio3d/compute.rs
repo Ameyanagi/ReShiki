@@ -1817,7 +1817,7 @@ fn format_native_backend_tag(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn native_job(
+pub(super) fn native_job(
     original: &Structure,
     config: &ComputeConfig,
 ) -> Result<(reshiki_xtb_jobs::run::Job, String, String), String> {
