@@ -814,3 +814,95 @@ fn automatic_atom_number_moves_out_of_the_way_of_an_earlier_caption() {
         assert!(caption(result, &b).position.distance(expected) < 0.001);
     }
 }
+
+#[test]
+fn wrapped_reference_reopens_and_grows_down_when_edited_or_renumbered() {
+    let mut doc = Document::default();
+    let left = molecule(&mut doc, 0., 0.);
+    let middle = molecule(&mut doc, 110., 0.);
+    let right = molecule(&mut doc, 220., 0.);
+    let mut history = History::default();
+    let mut change = |doc: &mut Document, ids: &[u64], request| {
+        edit(doc, &mut history, |doc| {
+            CompoundSeries::new(1)
+                .unwrap()
+                .edit(doc, ids, TextFormat::default(), request)
+                .unwrap();
+        });
+    };
+    let product = CompoundReference {
+        before: "Product ".into(),
+        after: " (81%, R=Me)".into(),
+        ..reference("1", false, "")
+    };
+    change(&mut doc, &middle, product.clone());
+    let initial = caption(&doc, &middle).clone();
+    assert!(initial.format.width_pt.is_some());
+
+    // A series pass replaces the shared number without opening the editor.
+    let mut batch = doc.clone();
+    CompoundSeries::new(12345678)
+        .unwrap()
+        .apply(&mut batch, SeriesScope::Existing, TextFormat::default())
+        .unwrap();
+    let renumbered = caption(&batch, &middle);
+    assert_eq!(renumbered.text, "Product 12345678 (81%, R=Me)");
+    assert!(renumbered.size().1 > initial.size().1);
+    assert!((renumbered.position.y - initial.position.y).abs() < 0.001);
+
+    change(
+        &mut doc,
+        &left,
+        CompoundReference {
+            automatic: false,
+            ..reference("7b", false, "")
+        },
+    );
+    doc = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(caption(&doc, &middle).text, "Product 7b (81%, R=Me)");
+    assert_eq!(caption(&doc, &right).text, "7b");
+    let height = caption(&doc, &middle).size().1;
+    for prefix in [
+        "Isolated main product ",
+        "Product ",
+        "Isolated main product ",
+    ] {
+        change(
+            &mut doc,
+            &middle,
+            CompoundReference {
+                before: prefix.into(),
+                label: "7b".into(),
+                automatic: false,
+                ..product.clone()
+            },
+        );
+        let edited = caption(&doc, &middle);
+        assert_eq!(edited.text, format!("{prefix}7b (81%, R=Me)"));
+        assert_eq!(edited.format.width_pt, initial.format.width_pt);
+        assert!((edited.position.y - initial.position.y).abs() < 0.001);
+        assert!((edited.centre().x - initial.centre().x).abs() < 0.001);
+        assert_eq!(edited.size().1 > height, prefix != "Product ");
+    }
+}
+
+#[test]
+fn wrapped_reference_keeps_a_resized_and_moved_box_centered_on_its_manual_position() {
+    let mut doc = Document::default();
+    let atoms = molecule(&mut doc, 0., 0.);
+    add(&mut doc, &atoms);
+    let a = &mut doc.annotations[0];
+    a.format.width_pt = Some(57.);
+    a.position = a.position.offset(19., 11.);
+    let centre = a.centre();
+    let longer = CompoundReference {
+        before: "Isolated main product ".into(),
+        after: " (81%, R=Me)".into(),
+        ..reference("7b", false, "")
+    };
+    set_reference(&mut doc, &atoms, TextFormat::default(), longer).unwrap();
+    let a = caption(&doc, &atoms);
+    assert_eq!(a.format.width_pt, Some(57.));
+    assert!(a.centre().distance(centre) < 0.001);
+    assert_eq!(a.text, "Isolated main product 7b (81%, R=Me)");
+}

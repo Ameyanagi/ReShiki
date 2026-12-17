@@ -168,6 +168,72 @@ pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Messa
 }
 
 impl App {
+    // Carry the first keystroke in Properties into a draft. Only Apply may
+    // change the drawing. Use the stored range even when the note contains
+    // another copy of the number.
+    pub(in crate::app) fn edit_compound_caption(
+        &mut self,
+        open: Action,
+        action: iced::widget::text_editor::Action,
+    ) -> Task<Message> {
+        let focus = self.compound_labels_action(open);
+        let Some(dialog) = self.compound_labels.dialog.as_mut() else {
+            return focus;
+        };
+        let Ok((before, after)) = dialog.parts() else {
+            return focus;
+        };
+        let text = &self.tab.caption;
+        let Some(number) = text
+            .strip_prefix(before)
+            .and_then(|s| s.strip_suffix(after))
+        else {
+            return focus;
+        };
+        let (start, end, tail) = (before.len(), before.len() + number.len(), after.len());
+        let mut draft = iced::widget::text_editor::Content::with_text(text);
+        draft.move_to(self.tab.caption_editor.cursor());
+        let Some((mut value, replaced)) =
+            crate::app::inline_text::perform_editor_action(&mut draft, text, action)
+        else {
+            return focus;
+        };
+        if value == *text || value.chars().any(char::is_control) {
+            return focus;
+        }
+        let mut caret = draft.cursor().position.column;
+        let field = if replaced.start >= start
+            && replaced.end <= end
+            && replaced.end > start
+            && replaced.start < end
+        {
+            // Editing the number itself is a proposed change to the series.
+            dialog.label = value[start..value.len() - tail].to_owned();
+            dialog.current_auto = None;
+            caret -= start;
+            LABEL
+        } else {
+            if replaced.end <= start {
+                let offset = value.len() - tail - number.len();
+                value.replace_range(offset..value.len() - tail, NUMBER);
+            } else if replaced.start >= end {
+                value.replace_range(start..end, NUMBER);
+                caret = caret - end + start + NUMBER.len();
+            }
+            // A selection spanning both number and note can replace the whole
+            // template. Apply still requires one live number.
+            dialog.caption = value;
+            CAPTION
+        };
+        let content = if field == LABEL {
+            &dialog.label
+        } else {
+            &dialog.caption
+        };
+        let offset = Value::new(&content[..caret]).len();
+        operation::focus(field).chain(operation::move_cursor_to(field, offset))
+    }
+
     pub(in crate::app) fn compound_labels_action(&mut self, action: Action) -> Task<Message> {
         if let Action::Open(mut seeds) = action {
             let tab = &self.tab;
@@ -178,6 +244,7 @@ impl App {
             if seeds.is_empty() {
                 seeds.clone_from(&tab.selected);
             }
+            let mut caption_hit = false;
             // Selecting a caption should open its own reference rather than
             // starting a new series for the entire drawing.
             if !seeds.is_empty() && !tab.doc.compound_numbers.is_empty() {
@@ -189,6 +256,7 @@ impl App {
                     .collect();
                 for id in &mut seeds {
                     if let Some(&atom) = links.get(id) {
+                        caption_hit = true;
                         *id = atom;
                     }
                 }
@@ -229,7 +297,13 @@ impl App {
                 error: String::new(),
                 local: reference.is_some_and(|r| r.local),
             });
-            return operation::focus(if single { LABEL } else { START });
+            return operation::focus(if !single {
+                START
+            } else if caption_hit && reference.is_some() {
+                CAPTION
+            } else {
+                LABEL
+            });
         }
         let Some(mut dialog) = self.compound_labels.dialog.take() else {
             return Task::none();
