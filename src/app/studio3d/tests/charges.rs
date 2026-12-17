@@ -386,6 +386,300 @@ fn element_replacement_clears_only_changed_isotope_labels() {
     assert_eq!(s.atoms[h].isotope, None);
 }
 
+fn check_spherical_top(mut s: super::Structure, group: &str) {
+    let all = (0..s.atoms.len()).collect::<Vec<_>>();
+    for angle in [0., 37., 121.] {
+        s.rotate_atoms(&all, [2., -1., 3.], angle);
+        let before = s.clone();
+        assert_eq!(s.detect_point_group(1e-8), group);
+        assert_eq!(s.detect_point_group(0.18), group);
+        assert_eq!(s.symmetrize(0.18), group);
+        assert_eq!(s, before);
+    }
+}
+
+#[test]
+fn icosahedral_shells_and_truncated_cage_have_ih_symmetry() {
+    use super::super::structure::{add3, dot3, scale3};
+    // Two staggered pentagons and their poles, on a sphere of radius sqrt(5).
+    let mut vertices = vec![[0., 0., 5_f64.sqrt()], [0., 0., -5_f64.sqrt()]];
+    for i in 0..10 {
+        let angle = f64::from(i) * std::f64::consts::PI / 5.;
+        vertices.push([
+            2. * angle.cos(),
+            2. * angle.sin(),
+            if i % 2 == 0 { 1. } else { -1. },
+        ]);
+    }
+    let mut cluster = super::Structure::empty();
+    cluster.add_atom("Au", [0.; 3], None);
+    for &p in &vertices {
+        cluster.add_atom("Au", p, None);
+    }
+    check_spherical_top(cluster.clone(), "Ih");
+    let mut cage = super::Structure::empty();
+    for (i, &p) in vertices.iter().enumerate() {
+        cluster.add_atom("Au", scale3(p, 2.), None);
+        for (j, &q) in vertices.iter().enumerate() {
+            if i != j && dot3(p, q) > 0. {
+                if i < j {
+                    cluster.add_atom("Au", add3(p, q), None);
+                }
+                cage.add_atom("C", add3(scale3(p, 2.), q), None);
+            }
+        }
+    }
+    assert_eq!(cluster.atoms.len(), 55);
+    assert_eq!(cage.atoms.len(), 60);
+    check_spherical_top(cage, "Ih");
+    check_spherical_top(cluster.clone(), "Ih");
+
+    // The outer shell still matches after disturbing an inner site.
+    cluster.atoms[1].xyz[0] += 0.06;
+    assert_ne!(cluster.detect_point_group(1e-8), "Ih");
+    assert_eq!(cluster.symmetrize(0.18), "Ih");
+    assert_eq!(cluster.detect_point_group(1e-8), "Ih");
+    for (element, isotope, offset) in [("Au", Some(197), 0.), ("Pt", None, 0.), ("Au", None, 0.5)] {
+        let mut broken = cluster.clone();
+        broken.atoms[1].element = element.into();
+        broken.atoms[1].isotope = isotope;
+        broken.atoms[1].xyz[0] += offset;
+        assert_ne!(broken.detect_point_group(0.18), "Ih");
+        assert_ne!(broken.symmetrize(0.18), "Ih");
+    }
+}
+
+#[test]
+fn spherical_tops_distinguish_cubic_and_tetrahedral_symmetry() {
+    let mut cubo = super::Structure::empty();
+    let mut tetra = super::Structure::empty();
+    let mut octa = super::Structure::empty();
+    cubo.add_atom("Au", [0.; 3], None);
+    tetra.add_atom("C", [0.; 3], None);
+    octa.add_atom("S", [0.; 3], None);
+    for x in [-1., 1.] {
+        for p in [[x, 0., 0.], [0., x, 0.], [0., 0., x]] {
+            octa.add_atom("F", p, None);
+        }
+        for y in [-1., 1.] {
+            tetra.add_atom("H", [x, y, x * y], None);
+            for p in [[x, y, 0.], [0., x, y], [y, 0., x]] {
+                cubo.add_atom("Au", p, None);
+            }
+        }
+    }
+    // At the minimum builder spacing an approximate C5 can also fit
+    // within the 0.18 Å editing tolerance. The exact group must win.
+    for atom in &mut cubo.atoms {
+        atom.xyz = atom.xyz.map(|x| x * 0.4 / 2_f64.sqrt());
+    }
+    check_spherical_top(cubo.clone(), "Oh");
+    cubo.rotate_atoms(&(0..13).collect::<Vec<_>>(), [2., -1., 3.], 37.);
+    for scale in [1e3, 1e6, 1e8] {
+        let mut rounded = cubo.clone();
+        for atom in &mut rounded.atoms {
+            atom.xyz = atom.xyz.map(|v| (v * scale).round() / scale);
+        }
+        assert_eq!(rounded.detect_point_group(0.18), "Oh");
+        assert_eq!(rounded.symmetrize(0.18), "Oh");
+        for (before, after) in cubo.atoms.iter().zip(&rounded.atoms) {
+            for (a, b) in before.xyz.into_iter().zip(after.xyz) {
+                assert!((a - b).abs() < 2. / scale);
+            }
+        }
+    }
+    check_spherical_top(octa, "Oh");
+    check_spherical_top(tetra, "Td");
+}
+
+#[test]
+fn single_xyz_precision_preserves_the_icosahedral_fit() {
+    // The single-frame XYZ reader stores each Cartesian component as f32.
+    // Rounding the two golden-ratio coordinates retains exact half-turns.
+    let mut s = super::Structure::empty();
+    s.add_atom("Au", [0.; 3], None);
+    let phi = (1. + 5_f64.sqrt()) / 2.;
+    let r = 2.884 / phi.hypot(1.);
+    for x in [-r, r] {
+        for y in [-r * phi, r * phi] {
+            for p in [[0., x, y], [x, y, 0.], [y, 0., x]] {
+                s.add_atom("Au", p.map(|v| f64::from(v as f32)), None);
+            }
+        }
+    }
+    let all = (0..s.atoms.len()).collect::<Vec<_>>();
+    for angle in [0., 37., 121.] {
+        s.rotate_atoms(&all, [2., -1., 3.], angle);
+        assert_eq!(s.detect_point_group(0.18), "Ih");
+        let mut snapped = s.clone();
+        assert_eq!(snapped.symmetrize(0.18), "Ih");
+        assert_eq!(snapped.detect_point_group(1e-8), "Ih");
+    }
+}
+
+fn dihedral_shell(radii: [f64; 3]) -> super::Structure {
+    let mut s = super::Structure::empty();
+    // Each axis contributes the same second moment, even though
+    // exchanging its inner and outer pairs with another axis need not fit.
+    for (i, a) in radii.into_iter().enumerate() {
+        for r in [a, (5. - a * a).sqrt()] {
+            for sign in [-1., 1.] {
+                let mut p = [0.; 3];
+                p[i] = sign * r;
+                s.add_atom("Au", p, None);
+            }
+        }
+    }
+    s
+}
+
+#[test]
+fn xyz_rounding_keeps_dihedral_symmetry_through_rotation_and_repeated_snaps() {
+    use super::super::structure::{len3, sub3};
+    let original = dihedral_shell([1., 1.01, 1.02]);
+    let all = (0..original.atoms.len()).collect::<Vec<_>>();
+    // The file may be aligned or may already have been rotated and rounded.
+    // A single-frame import stores its XYZ coordinates as f32 in both cases.
+    for (angle, rounded) in [(0., false), (37., false), (121., true)] {
+        let mut s = original.clone();
+        s.rotate_atoms(&all, [2., 3., -1.], angle);
+        for atom in &mut s.atoms {
+            atom.xyz = atom.xyz.map(|v| {
+                let x = if rounded {
+                    (v * 1000.).round() / 1000.
+                } else {
+                    v
+                };
+                f64::from(x as f32)
+            });
+        }
+        assert_eq!(s.detect_point_group(0.18), "D2h");
+        for axis in [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]] {
+            s.rotate_atoms(&all, axis, 15.);
+            assert_eq!(s.detect_point_group(0.18), "D2h");
+        }
+        let before = s.clone();
+        assert_eq!(s.symmetrize(0.18), "D2h");
+        if angle == 0. {
+            assert_eq!(s, before);
+        } else {
+            let limit = if rounded { 0.001 } else { 1e-6 };
+            for (a, b) in s.atoms.iter().zip(&before.atoms) {
+                assert!(len3(sub3(a.xyz, b.xyz)) < limit);
+            }
+        }
+        let adjusted = s.clone();
+        assert_eq!(s.symmetrize(0.18), "D2h");
+        assert_eq!(s, adjusted);
+    }
+}
+
+#[test]
+fn equal_inertia_keeps_the_exact_dihedral_group_in_any_frame() {
+    for (radii, group) in [
+        ([1., 1.01, 1.02], "D2h"),
+        // Even a 0.0024 Å spread exceeds the XYZ precision budget.
+        ([1., 1.0012, 1.0024], "D2h"),
+        ([1., 1., 1.02], "D4h"),
+        ([1., 1., 1.], "Oh"),
+    ] {
+        let mut s = dihedral_shell(radii);
+        check_spherical_top(s.clone(), group);
+        s.atoms.rotate_left(3);
+        check_spherical_top(s, group);
+    }
+
+    // No atom lies on a twofold axis. Each column has squared length
+    // 41, and the outermost point is also farthest from the x axis.
+    let mut off_axis = super::Structure::empty();
+    for x in [-1., 1.] {
+        for y in [-1., 1.] {
+            for z in [-1., 1.] {
+                for [a, b, c] in [[6., 4., 4.], [1., 3., 4.], [2., 4., 3.]] {
+                    off_axis.add_atom("Au", [a * x, b * y, c * z], None);
+                }
+            }
+        }
+    }
+    check_spherical_top(off_axis, "D2h");
+
+    // A regular hexagon with poles chosen to give the same axial moment.
+    let mut hex = super::Structure::empty();
+    for i in 0..6 {
+        let (y, x) = (f64::from(i) * std::f64::consts::PI / 3.).sin_cos();
+        hex.add_atom("Au", [x, y, 0.], None);
+    }
+    for z in [-1., 1.] {
+        hex.add_atom("Au", [0., 0., z * 1.5_f64.sqrt()], None);
+    }
+    check_spherical_top(hex, "D6h");
+}
+
+#[test]
+fn symmetrize_keeps_the_first_axial_fit_on_a_second_click() {
+    let mut sf6 = super::Structure::empty();
+    sf6.add_atom("S", [0.; 3], None);
+    for x in [1.56, -1.56] {
+        for p in [[x, 0., 0.], [0., x, 0.], [0., 0., x]] {
+            sf6.add_atom("F", p, None);
+        }
+    }
+    sf6.atoms[1].xyz[1] = 0.15;
+
+    // A truncated octahedron with one displaced inner atom.
+    let mut pt = super::Structure::empty();
+    for x in -2_i32..=2 {
+        for y in -2_i32..=2 {
+            for z in -2_i32..=2 {
+                let site = [x, y, z];
+                if matches!(x.abs() + y.abs() + z.abs(), 1 | 3) {
+                    let mut p = site.map(|v| f64::from(v) * 2.775 / 2_f64.sqrt());
+                    if site == [-1, 0, 0] {
+                        p[1] -= 0.12;
+                    }
+                    pt.add_atom("Pt", p, None);
+                }
+            }
+        }
+    }
+    assert_eq!(pt.atoms.len(), 38);
+
+    for mut s in [sf6, pt] {
+        assert_ne!(s.detect_point_group(1e-8), "D2h");
+        assert_eq!(s.detect_point_group(0.18), "D2h");
+        assert_eq!(s.symmetrize(0.18), "D2h");
+        let adjusted = s.clone();
+        assert_eq!(s.detect_point_group(1e-8), "D2h");
+        assert_eq!(s.detect_point_group(0.18), "D2h");
+        assert_eq!(s.symmetrize(0.18), "D2h");
+        assert_eq!(s, adjusted);
+    }
+}
+
+#[test]
+fn ideal_hcp_shells_have_d3h_despite_equal_principal_moments() {
+    let mut s = super::Structure::empty();
+    s.add_atom("Mg", [0.; 3], None);
+    for i in 0..6 {
+        let a = f64::from(i) * std::f64::consts::PI / 3.;
+        s.add_atom("Mg", [a.cos(), a.sin(), 0.], None);
+    }
+    for radius in [1., -2.] {
+        for i in 0..3 {
+            let a = (0.5 + 2. * f64::from(i)) * std::f64::consts::PI / 3.;
+            let r = radius / 3_f64.sqrt();
+            for z in [-1., 1.] {
+                s.add_atom(
+                    "Mg",
+                    [r * a.cos(), r * a.sin(), z * (2. / 3_f64).sqrt()],
+                    None,
+                );
+            }
+        }
+        check_spherical_top(s.clone(), "D3h");
+    }
+}
+
 #[test]
 fn symmetric_top_mirror_can_bisect_two_outer_sites() {
     // Six equivalent pairs, with neither atom on a vertical mirror.

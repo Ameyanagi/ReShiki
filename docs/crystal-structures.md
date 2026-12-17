@@ -424,12 +424,7 @@ can change. Use finite values for coordinates and cell vectors.
 Single structures and trajectories both retain isotope labels such as
 `D`, `T` and `13C`. The formula, Atoms table and Studio atom labels show
 the isotopes. Studio uses the labelled masses for density and the
-molecular center of mass. The point group is an
-estimate for the working structure. Symmetry detection and **Symmetrize**
-distinguish isotopes of the same element. For recognized threefold,
-fourfold, fivefold and sixfold molecular axes, **Symmetrize** averages the matching
-sites around the axis. It leaves frozen atoms in place, so the resulting
-geometry may retain less symmetry than the initial estimate.
+molecular center of mass. The [point group estimate](#check-the-point-group-of-a-cluster) also distinguishes isotopes.
 
 For a **Single** calculation, the toolbar and **Calculation Results** show
 the engine's energy in eV. **Local Preview** reports a strain energy from its
@@ -617,6 +612,22 @@ double bond from 1.17 Å to just under 1.24 Å. Reopening a Studio file or a
 drawing keeps saved bonds.
 Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
+
+### Check the point group of a cluster
+
+Open a molecule without a periodic cell. In **3D Studio → Build**, look at
+**Structure Actions**. The **Symmetrize** button shows the estimated point
+group of the current coordinates. You can read it without changing any atoms.
+
+For example, an ideal Au₁₃ icosahedron and a C₆₀ cage both have **Ih**
+symmetry. A cuboctahedral Pt₅₅ cluster has **Oh** symmetry. Rotating the
+coordinates keeps the result. A relaxed structure can have lower symmetry.
+
+Choose **Symmetrize** to average matching positions. ReShiki distinguishes
+isotopes of the same element and leaves frozen atoms in place, so the final
+geometry can have less symmetry than the initial estimate.
+
+![An ideal Au₁₃ icosahedron with Ih symmetry in the Build panel](images/studio-cluster-symmetry/au13-ico-after.png)
 
 ### Choosing a model in 3D Studio
 
