@@ -1306,9 +1306,7 @@ impl App {
     }
 
     /// Resolve the default color theme into a concrete ColorTheme.
-    pub(super) fn resolved_default_color_theme(
-        &self,
-    ) -> Option<reshiki::canvas_theme::ColorTheme> {
+    pub(super) fn resolved_default_color_theme(&self) -> Option<reshiki::canvas_theme::ColorTheme> {
         use crate::appearance::ColorThemeDefault;
         match &self.appearance.default_color_theme {
             None => None,
@@ -1323,14 +1321,15 @@ impl App {
     }
 
     /// Resolve the default custom theme (library theme) for new documents.
-    pub(super) fn resolved_default_custom_theme(
-        &self,
-    ) -> Option<reshiki::theme_files::ThemeFile> {
+    pub(super) fn resolved_default_custom_theme(&self) -> Option<reshiki::theme_files::ThemeFile> {
         use crate::appearance::ColorThemeDefault;
         match &self.appearance.default_color_theme {
-            Some(ColorThemeDefault::Library { id, .. }) => {
-                self.theme_library.themes().iter().find(|t| t.id == *id).cloned()
-            }
+            Some(ColorThemeDefault::Library { id, .. }) => self
+                .theme_library
+                .themes()
+                .iter()
+                .find(|t| t.id == *id)
+                .cloned(),
             _ => None,
         }
     }

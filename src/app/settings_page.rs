@@ -130,11 +130,11 @@ pub enum Action {
     /// Open a file picker to import a journal style.
     ImportJournalStyle,
     /// A journal style file was imported (None = user cancelled).
-    JournalStyleLoaded(Result<Option<reshiki::style::DrawingStyle>, String>),
+    JournalStyleLoaded(Box<Result<Option<reshiki::style::DrawingStyle>, String>>),
     /// Open a file picker to import a color theme.
     ImportColorTheme,
     /// A color theme file was imported (None = user cancelled).
-    ColorThemeLoaded(Result<Option<reshiki::theme_files::ThemeFile>, String>),
+    ColorThemeLoaded(Box<Result<Option<reshiki::theme_files::ThemeFile>, String>>),
 }
 
 /// A drawing at a revision: its tab, file epoch, revision and label
@@ -559,14 +559,12 @@ impl App {
                                 "cdx",
                             ][..],
                         );
-                        let Some(file) = super::files::pick(
-                            "Import drawing style",
-                            Some(filter),
-                            false,
-                            |_| reshiki::exchange::LIMIT as u64,
-                        )
-                        .await?
-                        .pop()
+                        let Some(file) =
+                            super::files::pick("Import drawing style", Some(filter), false, |_| {
+                                reshiki::exchange::LIMIT as u64
+                            })
+                            .await?
+                            .pop()
                         else {
                             return Ok(None);
                         };
@@ -577,12 +575,10 @@ impl App {
                         .map_err(|e| e.to_string())?
                         .map(Some)
                     },
-                    |result| {
-                        Message::Settings(Action::JournalStyleLoaded(result))
-                    },
+                    |result| Message::Settings(Action::JournalStyleLoaded(Box::new(result))),
                 );
             }
-            Action::JournalStyleLoaded(result) => match result {
+            Action::JournalStyleLoaded(result) => match *result {
                 Ok(Some(style)) => {
                     let name = style.name.clone();
                     // Replace same-name entry instead of appending
@@ -590,8 +586,9 @@ impl App {
                         .custom_journal_styles
                         .retain(|s| s.name != name);
                     self.appearance.custom_journal_styles.push(style);
-                    self.appearance.default_journal_preset =
-                        Some(crate::appearance::JournalPresetDefault::Custom(name.clone()));
+                    self.appearance.default_journal_preset = Some(
+                        crate::appearance::JournalPresetDefault::Custom(name.clone()),
+                    );
                     // Only show success if save_preference succeeds
                     self.save_preference(Section::Appearance, "default journal preset");
                     if self.settings.save_error.is_none() {
@@ -611,14 +608,12 @@ impl App {
                 return Task::perform(
                     async {
                         let filter = ("ReShiki theme", &["reshiki-theme", "json"][..]);
-                        let Some(file) = super::files::pick(
-                            "Import color theme",
-                            Some(filter),
-                            false,
-                            |_| reshiki::theme_files::LIMIT as u64,
-                        )
-                        .await?
-                        .pop()
+                        let Some(file) =
+                            super::files::pick("Import color theme", Some(filter), false, |_| {
+                                reshiki::theme_files::LIMIT as u64
+                            })
+                            .await?
+                            .pop()
                         else {
                             return Ok(None);
                         };
@@ -629,12 +624,10 @@ impl App {
                         .map_err(|e| e.to_string())?
                         .map(Some)
                     },
-                    |result| {
-                        Message::Settings(Action::ColorThemeLoaded(result))
-                    },
+                    |result| Message::Settings(Action::ColorThemeLoaded(Box::new(result))),
                 );
             }
-            Action::ColorThemeLoaded(result) => match result {
+            Action::ColorThemeLoaded(result) => match *result {
                 Ok(Some(theme)) => {
                     let id = theme.id.clone();
                     let name = theme.name.clone();
@@ -1031,9 +1024,11 @@ impl App {
                 }
                 let journal_options: Vec<JournalOption> = std::iter::once(JournalOption(None))
                     .chain(
-                        reshiki::document_styles::Preset::ALL.into_iter().map(|preset| {
-                            JournalOption(Some(JournalPresetDefault::Builtin(preset)))
-                        }),
+                        reshiki::document_styles::Preset::ALL
+                            .into_iter()
+                            .map(|preset| {
+                                JournalOption(Some(JournalPresetDefault::Builtin(preset)))
+                            }),
                     )
                     .chain(a.custom_journal_styles.iter().map(|style| {
                         JournalOption(Some(JournalPresetDefault::Custom(style.name.clone())))
@@ -1072,9 +1067,9 @@ impl App {
                 }
                 let theme_options: Vec<ThemeOption> = std::iter::once(ThemeOption(None))
                     .chain(
-                        reshiki::canvas_theme::ColorTheme::ALL.into_iter().map(|theme| {
-                            ThemeOption(Some(ColorThemeDefault::Builtin(theme)))
-                        }),
+                        reshiki::canvas_theme::ColorTheme::ALL
+                            .into_iter()
+                            .map(|theme| ThemeOption(Some(ColorThemeDefault::Builtin(theme)))),
                     )
                     .chain(self.theme_library.themes().iter().map(|theme| {
                         ThemeOption(Some(ColorThemeDefault::Library {
@@ -1086,11 +1081,9 @@ impl App {
                 let theme_selected = ThemeOption(a.default_color_theme.clone());
                 let theme_control = row![
                     crate::appearance::close_on_escape(
-                        crate::appearance::pick_list(
-                            theme_options,
-                            Some(theme_selected),
-                            |opt| Message::Settings(Action::DefaultColorTheme(opt.0)),
-                        )
+                        crate::appearance::pick_list(theme_options, Some(theme_selected), |opt| {
+                            Message::Settings(Action::DefaultColorTheme(opt.0))
+                        },)
                         .text_size(12)
                         .padding([6, 10])
                         .width(220),
