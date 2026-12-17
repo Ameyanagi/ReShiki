@@ -1836,7 +1836,7 @@ impl Document {
         }
         crate::molecule_names::validate(self)?;
         crate::linked_properties::validate(self)?;
-        crate::compound_numbers::validate(self)?;
+        crate::compound_numbers::validate_with_atoms(self, atom_ids)?;
         crate::arrow_labels::validate(self)?;
         crate::shape_text::validate(self)?;
         for graphic in &self.graphics {

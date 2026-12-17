@@ -250,6 +250,43 @@ fn explicit_and_automatic_edits_keep_peer_format_and_support_undo_reapply() {
 }
 
 #[test]
+fn failed_reservation_preserves_the_old_family_and_releases_new_labels() {
+    let mut source = Document::default();
+    let original = pair(&mut source, 0., "F");
+    set_reference(
+        &mut source,
+        &original,
+        TextFormat::default(),
+        reference("3a", false),
+    )
+    .unwrap();
+    let mut series = CompoundSeries::from_source(&source, 3).unwrap();
+    let before = series.clone();
+
+    // Reserve a sibling of 3a and an occurrence-only 4a before the conflict.
+    let mut later = Document::default();
+    for (x, element, text, local) in [
+        (0., "O", "3b", false),
+        (200., "N", "4a", true),
+        (400., "Cl", "3a", false),
+    ] {
+        let atoms = pair(&mut later, x, element);
+        let mut manual = reference(text, false);
+        manual.local = local;
+        set_reference(&mut later, &atoms, TextFormat::default(), manual).unwrap();
+    }
+    assert!(series.reserve_manual(&later).unwrap_err().contains("3a"));
+    assert_eq!(series, before);
+
+    let mut retry = Document::default();
+    let oxygen = pair(&mut retry, 0., "O");
+    series
+        .apply(&mut retry, SeriesScope::All, TextFormat::default())
+        .unwrap();
+    assert_eq!(caption(&retry, &oxygen).text, "4");
+}
+
+#[test]
 fn conflicts_and_late_failures_leave_document_and_series_unchanged() {
     assert!(CompoundSeries::new(0).is_err());
     let mut doc = Document::default();
@@ -265,7 +302,7 @@ fn conflicts_and_late_failures_leave_document_and_series_unchanged() {
             .unwrap_err()
             .contains("different compounds")
     );
-    assert!(series.is_empty());
+    assert_eq!(series, CompoundSeries::new(1).unwrap());
     assert_eq!(doc, before);
     let mut exhausted = CompoundSeries::new(u64::MAX).unwrap();
     assert!(
@@ -275,6 +312,22 @@ fn conflicts_and_late_failures_leave_document_and_series_unchanged() {
     );
     assert_eq!(exhausted, CompoundSeries::new(u64::MAX).unwrap());
     assert_eq!(doc, before);
+
+    // The failed two-compound edit must leave the last number available.
+    let mut retry = Document::default();
+    let only = pair(&mut retry, 0., "N");
+    exhausted
+        .apply(&mut retry, SeriesScope::All, TextFormat::default())
+        .unwrap();
+    assert_eq!(caption(&retry, &only).text, u64::MAX.to_string());
+    assert_eq!(exhausted.next, None);
+    assert_eq!(
+        exhausted
+            .apply(&mut retry, SeriesScope::All, TextFormat::default())
+            .unwrap()
+            .changed(),
+        0
+    );
 
     for atoms in [&a, &b] {
         set_reference(

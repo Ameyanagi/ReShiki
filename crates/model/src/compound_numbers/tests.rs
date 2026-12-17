@@ -362,6 +362,67 @@ fn atom_only_preview_follows_move_and_resize_without_pinning_or_renumbering() {
 }
 
 #[test]
+fn numbered_copies_follow_both_generated_names_and_offset_property_lines() {
+    use crate::{
+        linked_properties::{self, Property},
+        molecule_names,
+    };
+    let mut before = Document::default();
+    let left = molecule(&mut before, 0., 0.);
+    let right = molecule(&mut before, 400., 0.);
+    for ids in [&left, &right] {
+        molecule_names::show(
+            &mut before,
+            ids,
+            "ethane".into(),
+            "CC".into(),
+            TextFormat::default(),
+            true,
+        )
+        .unwrap();
+        linked_properties::toggle(
+            &mut before,
+            ids,
+            Property::Formula,
+            TextFormat::default(),
+            false,
+        )
+        .unwrap();
+        let formula = linked_properties::caption(&before, ids)
+            .unwrap()
+            .annotation
+            .unwrap();
+        before.translate(&[formula], 3., 40.);
+        add(&mut before, ids);
+        let number = caption(&before, ids).id;
+        before.translate(&[number], 5., 8.);
+    }
+    before.annotations.reverse();
+    before.validate().unwrap();
+    let mut preview = before.clone();
+    preview.translate(&left, 26., 18.);
+    let mut committed = preview.clone();
+    preview_layout(&mut preview, &before);
+    let _ = transaction::reconcile(&mut committed, before.clone()).unwrap();
+    assert_eq!(preview.annotations, committed.annotations);
+    assert_eq!(committed.molecule_names, before.molecule_names);
+    let moved = molecule_names::include_annotations(&before, &left);
+    for old in &before.annotations {
+        let expected = if moved.contains(&old.id) {
+            old.position.offset(26., 18.)
+        } else {
+            old.position
+        };
+        let current = committed
+            .annotations
+            .iter()
+            .find(|a| a.id == old.id)
+            .unwrap();
+        assert!(current.position.distance(expected) < 1e-3, "{}", old.text);
+    }
+}
+
+#[test]
 fn caption_aware_previews_match_commit_and_keep_explicit_offsets() {
     use crate::{linked_properties, molecule_names};
     for legacy_name in [false, true] {
@@ -659,6 +720,44 @@ fn ordinary_renumber_reserves_inner_family_and_manual_edits_drop_reference() {
     renumber(&mut doc);
     assert_eq!(caption(&doc, &b).text, "isolate (4b), 90%");
     assert_eq!(caption(&doc, &a).text, "1");
+}
+
+#[test]
+fn reordered_captions_still_pin_by_id_and_validate_unique_links() {
+    let mut doc = Document::default();
+    let left = molecule(&mut doc, 0., 0.);
+    let right = molecule(&mut doc, 250., 0.);
+    add(&mut doc, &left);
+    add(&mut doc, &right);
+    doc.annotations.reverse();
+    doc.annotations[0].text = "Product 7b".into();
+    pin_edits(&mut doc);
+    assert_eq!(label(&doc, &right).unwrap().text, "Product 7b");
+    assert!(!label(&doc, &left).unwrap().fixed);
+    validate(&doc).unwrap();
+    doc.validate().unwrap();
+
+    let first = doc.compound_numbers[0].annotation;
+    for id in [first, left[0]] {
+        let mut wrong = doc.clone();
+        wrong.compound_numbers[1].annotation = id;
+        assert!(validate(&wrong).is_err());
+        assert!(wrong.validate().is_err());
+    }
+    for id in [left[0], first] {
+        let mut wrong = doc.clone();
+        wrong.compound_numbers[1].atoms[0] = id;
+        assert!(validate(&wrong).is_err());
+        assert!(wrong.validate().is_err());
+    }
+    doc.molecule_names
+        .push(crate::molecule_names::MoleculeName {
+            annotation: first,
+            atoms: left,
+            smiles: "CC".into(),
+            text: "1".into(),
+        });
+    assert!(validate(&doc).is_err());
 }
 
 #[test]
