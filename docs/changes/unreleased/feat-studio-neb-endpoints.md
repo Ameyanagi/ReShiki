@@ -20,3 +20,10 @@ issues: []
   | Return to the reactant     | [Frame 0](images/studio-neb-endpoints/first-before.png)                   | [Image 1](images/studio-neb-endpoints/first.png)                                 |
 
 - Path previews account for neighboring periodic cells. Forces on frozen atoms no longer slow convergence of the moving atoms.
+
+- At compact window sizes, **Next** stays under the pointer as you move from the reference geometry to the second image.
+
+  | At 1024 × 640 | Before                                                                        | After                                                         |
+  | ------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------- |
+  | First image   | [Without the displacement row](images/studio-neb-endpoints/step-1-before.png) | [Reference geometry](images/studio-neb-endpoints/step-1.png)  |
+  | Second image  | [Next moves down](images/studio-neb-endpoints/step-2-before.png)              | [Next stays in place](images/studio-neb-endpoints/step-2.png) |
