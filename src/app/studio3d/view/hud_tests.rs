@@ -377,7 +377,7 @@ async fn periodic_table_reaches_every_element_with_the_inspector_open() {
             let bounds = pair[1].1;
             let action = click(bounds.center());
             assert!(
-                matches!(&action, Action::PickPeriodicElement(symbol) if symbol==el.symbol),
+                matches!(&action, Action::PickPeriodicElement(_, symbol) if symbol==el.symbol),
                 "{action:?}"
             );
             if size.width == 596. {

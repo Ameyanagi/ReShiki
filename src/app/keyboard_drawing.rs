@@ -40,6 +40,23 @@ impl App {
             && !self.keyboard_drawing_blocked()
     }
 
+    /// A caption click has a blank drawing target. Keep the point for input and
+    /// snapping, but don't paint the crosshair over the selected text.
+    pub(super) fn keyboard_marker_visible(&self) -> bool {
+        let drawing = &self.tab.keyboard_drawing;
+        if !drawing.shown() {
+            return false;
+        }
+        let (Target::Blank(point), [id]) = (drawing.target(), self.tab.selected.as_slice()) else {
+            return true;
+        };
+        !self
+            .display_document()
+            .annotations
+            .iter()
+            .any(|caption| caption.id == *id && caption.contains(point))
+    }
+
     /// All tool setters pass through update_front, including palette actions
     /// that assign a tool directly instead of publishing Message::Tool.
     pub(super) fn sync_keyboard_drawing(&mut self) {
@@ -152,6 +169,7 @@ impl App {
         self.help_open
             || self.settings.open
             || self.qc_export.is_some()
+            || self.numbering_open()
             || !self.cif_imports.is_empty()
             || self.frames_import.is_some()
             || self.commands.open

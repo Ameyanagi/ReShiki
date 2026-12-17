@@ -65,6 +65,60 @@ fn periodic_bond_counts_and_high_index_miller_slabs_are_exact() {
 }
 
 #[test]
+fn pt111_starter_retires_co_on_deletion_and_keeps_user_titles() {
+    use super::{Action, handle_studio_local_action};
+
+    let preset = Preset::Pt111Slab;
+    let mut original = Structure::preset(preset);
+    original.notes.push("Keep this note".into());
+    let mut studio = Studio::new(None, original.clone(), Some(preset), None, [2, 2, 1]);
+    studio.selection = vec![0];
+    handle_studio_local_action(&mut studio, Action::DeleteSelected);
+    assert_eq!(studio.title_name(), original.name);
+    assert_eq!(studio.structure.notes, original.notes);
+    handle_studio_local_action(&mut studio, Action::Undo);
+
+    studio.selection = vec![12, 13];
+    handle_studio_local_action(&mut studio, Action::DeleteSelected);
+    assert_eq!(studio.title_name(), "Pt(111) slab");
+    assert_eq!(studio.structure.notes, ["Keep this note"]);
+    assert_eq!(studio.active_preset, None);
+    handle_studio_local_action(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, original);
+    assert_eq!(studio.active_preset, Some(preset));
+    handle_studio_local_action(&mut studio, Action::Redo);
+    assert_eq!(studio.active_preset, None);
+    handle_studio_local_action(&mut studio, Action::BakeSupercell);
+    let saved = StudioDocument::from_studio(&studio)
+        .to_json_pretty()
+        .unwrap();
+    let slab = StudioDocument::from_json(&saved).unwrap().structure;
+    assert_eq!(slab.atoms.len(), 48);
+    assert_eq!(slab.name, "Pt(111) slab");
+    assert!(!slab.notes.iter().any(|note| note.contains("atop CO")));
+    let input = InputConfig {
+        format: InputFormat::Vasp,
+        ..InputConfig::default()
+    };
+    let files = generate_files(&slab, &input, &ComputeConfig::default()).unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "POSCAR" && f.text.starts_with("Pt(111) slab - "))
+    );
+
+    // Even an exact copy from a file has no active starter.
+    for (active, title) in [(None, "Pt(111) + CO"), (Some(preset), "Sample A")] {
+        let mut tab = Studio::new(None, original.clone(), active, None, [1; 3]);
+        tab.structure.name = title.into();
+        tab.selection = vec![12, 13];
+        handle_studio_local_action(&mut tab, Action::DeleteSelected);
+        assert_eq!(tab.title_name(), title);
+        assert_eq!(tab.structure.notes, original.notes);
+    }
+}
+
+#[test]
 fn studio_document_disk_round_trips_structure_cell_bonds_and_frozen_flags() {
     let s = Structure::preset(Preset::Pt111Slab);
     let studio = Studio::new(None, s.clone(), Some(Preset::Pt111Slab), None, [2, 2, 1]);

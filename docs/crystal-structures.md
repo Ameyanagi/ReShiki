@@ -621,6 +621,87 @@ drawing keeps saved bonds.
 Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
 
+### Build a nanoparticle
+
+Open **3D Studio → Cell → Nanoparticles**. You can start from an empty
+tab or keep a surface open while you build a separate cluster.
+
+1. Choose **Icosahedron**, then **Au**. Set **Shells** to **1**. The
+   readout should show **13 atoms**. The central atom is separate from the
+   count of shells.
+2. Choose **Create in new tab**. The new tab contains Au₁₃. Your original
+   structure is unchanged.
+3. For Au₅₅, return to **Cell** in the new tab, change **Shells** to **2**
+   and create a second particle. Each tab keeps its own builder inputs.
+
+![A one-shell Au₁₃ icosahedron alongside the shape and material controls](images/studio-nanoparticles/au13-ico.png)
+
+To choose another element, open **Periodic table…** in **Nanoparticles**.
+Select any of the 118 elements, or type its symbol in **Element**. The
+choice applies to the next particle. The atom placement tool and the
+current structure stay unchanged. Press **Escape** to cancel the picker.
+
+![Nanoparticle element picker with tungsten selected](images/studio-nanoparticles/table-w15-bcc-compact.png)
+
+**Nearest (Å)** is the shortest distance between atom centers. The six
+shortcuts select an element and reset its example distance. If you type
+your own distance, changing the element keeps it until you choose a
+shortcut. The hollow cage remembers its settings separately.
+
+For example, choose **BCC cut**, pick **W** and set **Radius (Å)** to
+**3.3**. At the suggested **2.74 Å** spacing you get a 15-atom tungsten
+cluster. The diameter spans the outer atom centers, with no atomic radii
+added.
+
+These are starting geometries. **Covalent estimate** means the distance
+comes from twice the element's covalent radius. Check it for your material
+and phase before interpreting the structure. Calculation methods support
+different sets of elements.
+
+For the additional metal examples, the builder estimates spacing from
+the cell dimensions and rounds it to 0.01 Å.
+
+- FCC uses the cell edge divided by √2 for [Al](https://www.webelements.com/aluminium/crystal_structure.html),
+  [Ni](https://www.webelements.com/nickel/crystal_structure.html),
+  [Rh](https://www.webelements.com/rhodium/crystal_structure.html)
+  and [Ir](https://www.webelements.com/iridium/crystal_structure.html).
+- BCC uses √3 times half the cell edge for [Mo](https://www.webelements.com/molybdenum/crystal_structure.html)
+  and [W](https://www.webelements.com/tungsten/crystal_structure.html).
+- Ideal HCP uses the basal cell edge for [Mg](https://www.webelements.com/magnesium/crystal_structure.html),
+  [Ti](https://www.webelements.com/titanium/crystal_structure.html),
+  [Ru](https://www.webelements.com/ruthenium/crystal_structure.html)
+  and [Lu](https://www.webelements.com/lutetium/crystal_structure.html).
+
+| Shape             | Example inputs           | Atoms |
+| ----------------- | ------------------------ | ----: |
+| FCC cut           | Pt, 2.775 Å, radius 6 Å  |    55 |
+| BCC cut           | Fe, 2.48 Å, radius 3.3 Å |    15 |
+| HCP cut           | Mg, 3.21 Å, radius 5 Å   |    19 |
+| Cuboctahedron     | Au, 2.88 Å, 1 shell      |    13 |
+| Trunc. octahedron | Pt, 2.775 Å, 1 edge step |    38 |
+| Icosahedron       | Au, 2.88 Å, 2 shells     |    55 |
+| Hollow cage       | C, 1.42 Å                |    60 |
+
+The first three shapes cut a sphere around a lattice atom. As you increase
+the radius, sites at the same distance enter together. HCP uses the ideal
+layer spacing. Cuboctahedra and truncated octahedra are filled FCC clusters.
+For a truncated octahedron, an edge step is one neighbor interval along a
+facet edge. In a Mackay icosahedron, the surface edge steps are about 5.15%
+longer than the radial steps.
+
+**Hollow cage** makes a regular truncated icosahedron. It has its own
+element and spacing fields so you can try C₆₀ without losing your metal
+preset. Carbon starts with 60 single and 30 double bonds. Other particles
+start without assigned bonds.
+
+![The hollow cage built with carbon and shown with its 90 bonds](images/studio-nanoparticles/c60-cage.png)
+
+The builder makes ideal starting geometries with no periodic cell. It
+checks the size against the 10,000-atom Studio limit before creating a tab.
+Check the charge, spin and [calculation method](#choosing-a-model-in-3d-studio)
+before relaxing a cluster. The material and shape alone do not establish
+which structure is most stable.
+
 ### Copy a structure onto a surface
 
 1. In the source Studio tab, open **Build → Studio clipboard**.
@@ -640,6 +721,14 @@ Inserting an interstitial preserves edited bonds between existing atoms.
    to cancel the preview. The pasted atoms stay selected. Use **Normal**
    with **+ Move** to lift them away from the surface. Each change has
    its own Undo step.
+
+While placing an element or a functional group on one atom, look below
+**Build Fragment** for **Studio clipboard**. Switch to **Move** to bring
+the group controls to the top.
+
+If you start with **Pt(111) + CO**, select the adsorbate and delete it
+to make a clean terrace. Studio drops CO from the starter name. A custom
+title or a name loaded from a file is preserved.
 
 ![Lu₁₃ above a hollow site on Pt(111) after a 30° turn](images/studio-cluster-placement/lu13-turned.png)
 
@@ -677,7 +766,8 @@ coordinates keeps the result. A relaxed structure can have lower symmetry.
 
 Choose **Symmetrize** to average matching positions. ReShiki distinguishes
 isotopes of the same element and leaves frozen atoms in place, so the final
-geometry can have less symmetry than the initial estimate.
+geometry can have less symmetry than the initial estimate. With frozen
+atoms, repeating the fit may adjust the other atoms again.
 
 ![An ideal Au₁₃ icosahedron with Ih symmetry in the Build panel](images/studio-cluster-symmetry/au13-ico-after.png)
 

@@ -23,8 +23,19 @@ use iced::{Alignment, Element, Font, Length};
 pub(super) fn build_page<'a>(
     studio: &'a Studio,
     clipboard: Option<&'a super::GroupClipboard>,
+    atom_clipboard: Element<'a, Action>,
 ) -> Element<'a, Action> {
-    let mut col = column![].spacing(10);
+    // Keep the active palette and its Attach button together on compact screens.
+    // Paste and Move need their own controls at the top of the inspector.
+    let palette_first = matches!(studio.tool, Tool::Atom | Tool::Fragment)
+        && studio.selection.len() < 2
+        && studio.pending_cluster.is_none();
+    let (first, after_palette) = if palette_first {
+        (None, Some(atom_clipboard))
+    } else {
+        (Some(atom_clipboard), None)
+    };
+    let mut col = column(first).spacing(10);
     if let Some(copy) = clipboard {
         let clear = reshiki::accessibility::button(
             "studio3d-clear-copied-group",
@@ -292,6 +303,8 @@ pub(super) fn build_page<'a>(
     if !prioritize_coord_editor && let Some(sec) = build_fragment_section.take() {
         col = col.push(sec);
     }
+
+    col = col.extend(after_palette);
 
     // 1. Selection & Internal Coordinates card (GaussView-style Bond / Angle / Dihedral editor).
     let element = |i: usize| {

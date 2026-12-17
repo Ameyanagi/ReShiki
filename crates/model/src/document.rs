@@ -1836,7 +1836,7 @@ impl Document {
         }
         crate::molecule_names::validate(self)?;
         crate::linked_properties::validate(self)?;
-        crate::compound_numbers::validate(self)?;
+        crate::compound_numbers::validate_with_atoms(self, atom_ids)?;
         crate::arrow_labels::validate(self)?;
         crate::shape_text::validate(self)?;
         for graphic in &self.graphics {
@@ -2179,7 +2179,7 @@ pub(crate) fn frame_bytes(doc: &Document) -> usize {
         + doc
             .compound_numbers
             .iter()
-            .map(|n| bytes(&n.atoms[..]) + n.text.len())
+            .map(|n| bytes(&n.atoms[..]) + n.text.len() + n.reference_bytes())
             .sum::<usize>()
         + bytes(&doc.graphics[..])
         + bytes(&doc.groups[..])

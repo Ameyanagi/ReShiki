@@ -486,6 +486,12 @@ fn preset_perovskite() -> Structure {
     }
 }
 
+impl Preset {
+    pub(in super::super) const PT111_CO_NAME: &str = "Pt(111) + CO";
+    pub(in super::super) const PT111_CO_NOTE: &str =
+        "3-layer Pt(111) slab with ~11 Å vacuum, bottom layer frozen, and atop CO adsorbate.";
+}
+
 fn preset_pt111_slab() -> Structure {
     let d_nn = 2.775;
     let a = 2.0 * d_nn;
@@ -524,16 +530,13 @@ fn preset_pt111_slab() -> Structure {
         }
     }
     let mut s = Structure {
-        name: "Pt(111) + CO".into(),
+        name: Preset::PT111_CO_NAME.into(),
         display_formula: Some("Pt₁₂(CO)".into()),
         space_group: Some("(111) slab".into()),
         atoms,
         bonds: Vec::new(),
         cell: Some(cell),
-        notes: vec![
-            "3-layer Pt(111) slab with ~11 Å vacuum, bottom layer frozen, and atop CO adsorbate."
-                .into(),
-        ],
+        notes: vec![Preset::PT111_CO_NOTE.into()],
         crossings: None,
         slab: true,
         constraints: Vec::new(),

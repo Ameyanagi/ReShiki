@@ -1075,15 +1075,32 @@ impl App {
             }
             return body.into();
         }
-        column![
-            section(if selected { "Edit text" } else { "New text" }),
+        let instruction: Element<'_, Message> = if let Some(editor) = self
+            .tab
+            .caption_target
+            .filter(|_| selected)
+            .and_then(|id| self.compound_caption_editor(id))
+        {
+            super::workspace::accessible_command(
+                "edit-compound-caption",
+                "Edit compound caption",
+                "Edit compound caption…",
+            )
+            .on_press_maybe((!self.tab.busy).then_some(Message::CompoundLabels(editor)))
+            .into()
+        } else {
             text(if selected {
                 "Changes appear on the drawing as you type."
             } else {
                 "Write a label, choose its style, then click to place."
             })
             .size(11)
-            .style(muted_text),
+            .style(muted_text)
+            .into()
+        };
+        column![
+            section(if selected { "Edit text" } else { "New text" }),
+            instruction,
             text_editor(&self.tab.caption_editor)
                 .on_action(Message::CaptionAction)
                 .placeholder("Reaction conditions, labels, notes…")

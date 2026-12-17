@@ -1575,6 +1575,42 @@ pub fn selections_bounds(doc: &Document, selections: &[Vec<u64>]) -> Vec<Option<
     selections_bounds_in_axes(doc, selections, None)
 }
 
+// A scene pass can measure many disjoint groups, but assigns a visible 3D
+// frame to only one owner. Measure shared frames and overlapping links singly.
+pub(crate) fn caption_bounds(doc: &Document, groups: &[Vec<u64>]) -> Vec<Option<(Point, Point)>> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    if groups.len() == 1 {
+        return selections_bounds(doc, groups);
+    }
+    let mut owner = std::collections::HashMap::new();
+    let overlap = groups
+        .iter()
+        .enumerate()
+        .any(|(i, ids)| ids.iter().any(|&id| owner.insert(id, i).is_some()));
+    let shared = doc.models.iter().any(|model| {
+        if model.display == crate::models3d::Display::TwoD {
+            return false;
+        }
+        let mut groups = model
+            .linked_ids(doc)
+            .into_iter()
+            .filter_map(|id| owner.get(&id));
+        groups
+            .next()
+            .is_some_and(|first| groups.any(|group| group != first))
+    });
+    if overlap || shared {
+        groups
+            .iter()
+            .map(|ids| selection_bounds(doc, ids))
+            .collect()
+    } else {
+        selections_bounds(doc, groups)
+    }
+}
+
 /// Visible selected ink, with 3D model frames measured separately by the caller.
 pub fn selections_ink_bounds(
     doc: &Document,
@@ -4876,7 +4912,17 @@ pub fn svg(doc: &Document) -> String {
 }
 /// [`svg_on`] from the [`primitives`] of `doc` when they are already made.
 pub fn svg_of(doc: &Document, drawing: Vec<Primitive>, paper: Option<[u8; 3]>) -> String {
-    svg::render_svg(doc, drawing, paper)
+    svg::render_svg(doc, drawing, paper, None)
+}
+/// Center this scene, with its usual margins, inside a fixed physical frame.
+/// The two dimensions are positive point sizes.
+pub fn svg_in_frame(
+    doc: &Document,
+    drawing: Vec<Primitive>,
+    paper: Option<[u8; 3]>,
+    frame_pt: [f32; 2],
+) -> String {
+    svg::render_svg(doc, drawing, paper, Some(frame_pt))
 }
 /// Part of a scene alone over `lo..hi`, for rasterizing it the way figure
 /// export does: the canvas paints 3D models this way.

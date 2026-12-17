@@ -63,6 +63,15 @@ explains how the crates and modules fit together.
 - `src/app/command_palette/catalog.rs`: The palette's commands
 - `src/app/command_palette/focus.rs`: F6 moves between the palette search and its live action buttons.
 - `src/app/compound_numbers.rs`: Compound numbering uses the normal caption transaction and text editor.
+- `src/app/compound_numbers/batch.rs`: Desktop batch numbering.
+- `src/app/compound_numbers/dialog.rs`: A drawing owns the captions.
+- `src/app/compound_numbers/files.rs`: A preview owns the exact changed copies.
+- `src/app/compound_numbers/office_objects.rs`: Resolve existing OLE and picture placements without following external links or modifying XML.
+- `src/app/compound_numbers/office_package.rs`: Edit only verified ReShiki drawings.
+- `src/app/compound_numbers/office_picture.rs`: Editable Office pictures and Word add-in previews.
+- `src/app/compound_numbers/office_record.rs`: Word add-in records as written by integrations/office/host-adapters/common.js.
+- `src/app/compound_numbers/office_storage.rs`: In-memory editing of ReShiki's OLE compound file.
+- `src/app/compound_numbers/office_word.rs`: Append immutable Word add-in records without reserializing Office markup.
 - `src/app/context_menu.rs`: Commands for the object under a secondary click, or the current selection.
 - `src/app/context_menu/cascade.rs`: Cascading context panels share one event boundary and use laid-out rows as anchors.
 - `src/app/cube.rs`: Open and place sampled surfaces on the models they describe.
@@ -232,6 +241,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
 - `src/app/studio3d/mod.rs`: Studio tabs, undo history and action dispatch for molecular and crystal editing.
+- `src/app/studio3d/particles.rs`: Per-tab nanoparticle inputs.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
 - `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
@@ -243,6 +253,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/structure/geometry.rs`: Internal coordinates, stereochemistry and molecular symmetry.
 - `src/app/studio3d/structure/images.rs`: Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 - `src/app/studio3d/structure/materials.rs`: Periodic cell construction, Miller slabs and crystal modifications.
+- `src/app/studio3d/structure/nanoparticle.rs`: Centered, nonperiodic nanoparticle sites in Å, before assigning atoms or bonds.
 - `src/app/studio3d/structure/presets.rs`: Built-in molecular, crystal and slab structures.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
 - `src/app/studio3d/structure/selection_transform.rs`: Camera-independent rigid edits of the current Studio selection.
@@ -257,6 +268,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/build/templates.rs`: ReShiki-cleaned 2D chemical drawings and interactive attachment-position picker for Studio fragments.
 - `src/app/studio3d/view/cache.rs`: World-space analysis shared by the viewport, its badges and the inspector.
 - `src/app/studio3d/view/cell.rs`: Cell inspector for lattice parameters, periodic structures and surface preparation.
+- `src/app/studio3d/view/cell/particles.rs`: Nanoparticle controls and fixed, small examples for the shape gallery.
 - `src/app/studio3d/view/clusters.rs`: Studio's cross-tab atom clipboard and rigid transforms.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
@@ -891,6 +903,8 @@ explains how the crates and modules fit together.
 - `crates/io/src/exchange/schema.rs`
 - `crates/io/src/exchange/values.rs`
 - `crates/io/src/export.rs`
+- `crates/io/src/export/office_metafile.rs`: Raster fallback for Office previews, using the same uncompressed 24-bit DIB in MS-EMF EMR_STRETCHDIBITS and MS-WMF META_STRETCHDIB.
+- `crates/io/src/export/office_metafile/vector.rs`: EMF paths for opaque 2D drawings.
 - `crates/io/src/formats.rs`: Drawings read from and written to named formats, as the CLI and the MCP tools exchange them.
 - `crates/io/src/geometry.rs`: Detached molecular geometry, stable drawing identities and isolated solving.
 - `crates/io/src/geometry/client.rs`: One immutable native request per disposable process.
@@ -1028,7 +1042,9 @@ explains how the crates and modules fit together.
 - `crates/model/src/compare/chemistry.rs`: One molecule as chemistry, for comparing
 - `crates/model/src/compare/fit.rs`: The 2D fit (Kabsch) that best carries one set of points onto another, with what is left over
 - `crates/model/src/compare/structure.rs`: Molecules matched by structure
-- `crates/model/src/compound_numbers.rs`: Compound numbers are ordinary bold text, linked to atom instances rather than chemical identity.
+- `crates/model/src/compound_numbers.rs`: Compound labels are ordinary bold annotations attached to atom instances.
+- `crates/model/src/compound_numbers/identity.rs`: Structure matching for compound labels.
+- `crates/model/src/compound_numbers/series.rs`: Shared compound labels for one explicit numbering operation.
 - `crates/model/src/crossings.rs`: Drawing depth at crossings; never changes chemical connectivity.
 - `crates/model/src/crossings/depth.rs`: Resolve crossings at their actual XYZ intersection, with explicit layers taking precedence over automatic depth.
 - `crates/model/src/crossings/ring_strokes.rs`: Crossing clearance for cubic aromatic circles and partial ring curves.

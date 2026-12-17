@@ -339,6 +339,9 @@ pub enum Message {
     /// Show Formula, Mol. Wt. and Exact Mass under a whole molecule.
     ShowMasses(Vec<u64>),
     NumberCompound(Vec<u64>),
+    CompoundLabels(compound_numbers::Action),
+    #[cfg(not(target_arch = "wasm32"))]
+    CompoundBatch(compound_numbers::batch::Action),
     RenumberCompounds,
     /// The decimal places of a mass line under a whole molecule.
     PropertyPlaces(Vec<u64>, reshiki::linked_properties::Property, u8),
@@ -629,6 +632,9 @@ pub struct App {
     help_open: bool,
     settings: settings_page::State,
     qc_export: Option<qc_export::Dialog>,
+    compound_labels: compound_numbers::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    compound_batch: compound_numbers::batch::State,
     #[cfg(not(target_arch = "wasm32"))]
     gif_export: Option<gif_export::Dialog>,
     profile_animation: Option<profile_animation::Session>,
@@ -845,6 +851,9 @@ impl App {
             help_open: false,
             settings: settings_page::State::default(),
             qc_export: None,
+            compound_labels: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            compound_batch: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             gif_export: None,
             profile_animation: None,
@@ -1447,7 +1456,19 @@ impl App {
             .map(|stored| (stored.attachment, Arc::downgrade(&stored.result)));
         let menu = self.context_menu.is_some();
         let dock_result = self.xtb_dock_result();
+        let inspector_was_open = self.inspector_open;
         let mut task = self.handle(message);
+        if inspector_was_open && !self.inspector_open && self.dismiss_studio_inspector_pickers() {
+            // Compact resize bypasses the normal accessibility refresh.
+            task = Task::batch([
+                task,
+                iced::advanced::widget::operate(reshiki::accessibility::FocusControl::new(
+                    "header-inspector",
+                ))
+                .discard(),
+                self.accessibility_refresh(),
+            ]);
+        }
         self.sync_profile_animation();
         self.sync_path_animation();
         self.xtb_irc_viewer_sync();
@@ -1905,6 +1926,14 @@ impl App {
         }
     }
 
+    fn numbering_open(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.compound_batch.open() {
+            return true;
+        }
+        self.compound_labels.open()
+    }
+
     fn modal_dialog_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if self.gif_export.is_some() {
@@ -1919,6 +1948,7 @@ impl App {
             || self.commands.open
             || self.settings.open
             || self.qc_export.is_some()
+            || self.numbering_open()
             || self.ts_review_visible()
             || self.scheme_sheet_visible()
             || !self.cif_imports.is_empty()
@@ -1949,16 +1979,18 @@ impl App {
         )));
         #[cfg(not(target_arch = "wasm32"))]
         let workspace = self.with_gif_export(workspace);
+        #[cfg(not(target_arch = "wasm32"))]
+        let workspace = self.with_compound_batch(workspace);
         reshiki::accessibility::focus_scope_with(
             file_shortcuts::wrap(
                 // The command palette and Settings sit above the floating NMR
                 // panel so their modals also keep that panel from taking clicks.
                 self.with_prompt(self.with_github_dialog(self.with_recovery_manager(
-                    self.with_updates(
-                        self.with_assistant_image(
-                            self.with_settings(self.with_qc_export(workspace)),
+                    self.with_updates(self.with_assistant_image(
+                        self.with_settings(
+                            self.with_compound_labels(self.with_qc_export(workspace)),
                         ),
-                    ),
+                    )),
                 ))),
                 if self.prompt.is_some() {
                     Some(prompt::modal_key)
@@ -1973,6 +2005,16 @@ impl App {
                     Some(recovery_manager::modal_key)
                 } else if self.settings.open {
                     Some(settings_page::modal_key)
+                } else if self.numbering_open() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let key = if self.compound_batch.open() {
+                        compound_numbers::batch::modal_key
+                    } else {
+                        compound_numbers::modal_key
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    let key = compound_numbers::modal_key;
+                    Some(key)
                 } else if self.qc_export.is_some() {
                     Some(qc_export::modal_key)
                 } else if gif_open {
