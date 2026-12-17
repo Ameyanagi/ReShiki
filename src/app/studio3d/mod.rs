@@ -976,6 +976,15 @@ impl Studio {
         }
     }
 
+    fn picker_symbol(&self) -> Option<&str> {
+        if self.periodic_picker_opener == Some(particles::TABLE_ID) {
+            self.particle.symbol()
+        } else {
+            let symbol = self.active_element.trim();
+            structure::lookup_atomic_number(symbol).map(|_| symbol)
+        }
+    }
+
     pub(super) fn viewport_scope(&self) -> (u64, u64) {
         (self.image_owner, self.viewport_visit)
     }
@@ -2186,14 +2195,8 @@ impl App {
                 let opener = studio.periodic_picker_opener;
                 handle_studio_local_action(studio, other);
                 let focus = match (opener, studio.periodic_picker_opener) {
-                    (None, Some(_)) => {
-                        let symbol = studio.active_element.trim();
-                        let symbol = if structure::lookup_atomic_number(symbol).is_some() {
-                            symbol
-                        } else {
-                            "H"
-                        };
-                        Some(periodic_element_id(symbol))
+                    (previous, Some(id)) if previous != Some(id) => {
+                        Some(periodic_element_id(studio.picker_symbol().unwrap_or("H")))
                     }
                     (Some(id), None) => Some(id.to_owned()),
                     _ => None,
@@ -2415,6 +2418,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SelectPage(page) => {
+            if page != InspectorPage::Cell
+                && studio.periodic_picker_opener == Some(particles::TABLE_ID)
+            {
+                studio.periodic_picker_opener = None;
+            }
             if page != InspectorPage::Compute {
                 studio.mode_animating = false;
                 studio.mode_last_tick = None;
@@ -2438,10 +2446,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.activate_palette(BuildPalette::Element);
         }
         Action::SetPeriodicPicker(opener) => studio.periodic_picker_opener = opener,
-        Action::PickPeriodicElement(el) => {
-            studio.periodic_picker_opener = None;
-            studio.activate_element(el);
-        }
+        Action::PickPeriodicElement(el) => match studio.periodic_picker_opener.take() {
+            Some(particles::TABLE_ID) => studio.particle.edit(particles::Edit::Element(el)),
+            Some(_) => studio.activate_element(el),
+            None => {}
+        },
         Action::SetBuildPalette(palette) => studio.activate_palette(palette),
         Action::SelectFragmentCategory(cat) => {
             studio.fragment_category = cat;
@@ -2736,6 +2745,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         Action::ToggleSection(section) => {
             if !studio.collapsed_sections.remove(section) {
                 studio.collapsed_sections.insert(section);
+                if section == particles::SECTION
+                    && studio.periodic_picker_opener == Some(particles::TABLE_ID)
+                {
+                    studio.periodic_picker_opener = None;
+                }
             }
         }
         Action::ToggleShowCell => {

@@ -178,3 +178,90 @@ fn carbon_cage_has_one_double_bond_per_atom_and_no_missing_hydrogens() {
     assert_eq!(linked.formula_unicode(), "C₆₀");
     assert_eq!(linked.add_hydrogens(), 0);
 }
+
+#[test]
+fn particle_table_all_elements_change_only_the_new_particle() {
+    use super::super::{Studio, handle_studio_local_action as apply};
+    let mut s = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    apply(&mut s, Action::SelectAtomFromList(0));
+    apply(&mut s, Action::SelectPage(InspectorPage::Cell));
+    apply(&mut s, Action::ToggleSection(SECTION));
+    apply(
+        &mut s,
+        Action::EditParticle(Edit::Shape(Shape::Icosahedron)),
+    );
+    let original = s.structure.clone();
+    let active = s.active_element.clone();
+    let tool = s.tool;
+    let mut count = 0;
+    for el in reshiki::chemistry::ELEMENTS.iter().skip(1) {
+        apply(&mut s, Action::SetPeriodicPicker(Some(TABLE_ID)));
+        apply(&mut s, Action::PickPeriodicElement(el.symbol.to_owned()));
+        assert!(s.periodic_picker_opener.is_none());
+        assert_eq!(s.particle.symbol(), Some(el.symbol));
+        let preview = s.particle.preview().unwrap();
+        assert!(std::ptr::eq(preview, s.particle.preview().unwrap()));
+        let product = preview.structure();
+        assert_eq!(product.atoms.len(), 13);
+        assert!(product.atoms.iter().all(|a| a.element == el.symbol));
+        assert_eq!(s.structure, original);
+        assert_eq!(s.selection, [0]);
+        assert_eq!(s.active_element, active);
+        assert_eq!(s.tool, tool);
+        assert_eq!(s.page, InspectorPage::Cell);
+        assert!(s.undo_stack.is_empty());
+        count += 1;
+    }
+    assert_eq!(count, 118);
+    // A hidden or canceled picker can't turn a queued pick into an atom tool change.
+    for dismiss in [
+        Action::SetPeriodicPicker(None),
+        Action::ToggleSection(SECTION),
+        Action::SelectPage(InspectorPage::Build),
+    ] {
+        apply(&mut s, Action::SetPeriodicPicker(Some(TABLE_ID)));
+        apply(&mut s, dismiss);
+        apply(&mut s, Action::PickPeriodicElement("Br".to_owned()));
+        assert!(s.periodic_picker_opener.is_none());
+        assert_eq!(s.particle.symbol(), Some("Og"));
+        assert_eq!(s.active_element, active);
+    }
+}
+
+#[test]
+fn particle_spacing_tracks_the_element_until_edited_and_keeps_the_cage_separate() {
+    let mut b = Builder::default();
+    for (input, symbol, d) in [
+        (" w ", "W", "2.74"),
+        ("mg", "Mg", "3.21"),
+        ("Lu", "Lu", "3.50"),
+        ("Au", "Au", "2.88"),
+    ] {
+        b.edit(Edit::Element(input.into()));
+        assert_eq!(b.symbol(), Some(symbol));
+        assert_eq!(b.spacing, d);
+        assert_eq!(b.spacing_source, SpacingSource::Example);
+    }
+    b.edit(Edit::Element("Nd".into()));
+    assert_eq!(b.spacing_source, SpacingSource::CovalentRadii);
+    assert_eq!(
+        b.spacing,
+        format!("{:.2}", Structure::covalent_distance("Nd", "Nd", 1))
+    );
+    b.edit(Edit::Spacing("2.83".into()));
+    b.edit(Edit::Element("W".into()));
+    assert_eq!(b.spacing, "2.83");
+    b.edit(Edit::Shape(Shape::TruncatedIcosahedron));
+    assert_eq!(b.spacing, "1.42");
+    assert_eq!(b.spacing_source, SpacingSource::Example);
+    b.edit(Edit::Shape(Shape::Bcc));
+    assert_eq!(b.spacing_source, SpacingSource::Manual);
+    assert_eq!(b.spacing, "2.83");
+    b.edit(Edit::Preset("Pt", "2.775"));
+    b.edit(Edit::Element("W".into()));
+    b.edit(Edit::Radius("3.3".into()));
+    assert_eq!(b.spacing, "2.74");
+    assert_eq!(b.preview().unwrap().sites.positions.len(), 15);
+    b.edit(Edit::Element("Xx".into()));
+    assert!(b.preview().is_err());
+}

@@ -81,7 +81,14 @@ pub(super) fn view<'a>(
     .width(68)
     .height(Length::Fill);
     let preview = group_preview(studio, inspector_width, clipboard);
-    let center = viewport_area(studio, preview, canvas_theme, color_theme);
+    let scope = studio.viewport_scope();
+    let center = viewport_area(studio, preview, canvas_theme, color_theme).map(move |a| match a {
+        // The picker floats over the viewport, outside its inspector's input guard.
+        Action::PickPeriodicElement(_) | Action::SetPeriodicPicker(None) => {
+            Action::CellInput(scope, Box::new(a))
+        }
+        _ => a,
+    });
     let status = status_bar(studio, canvas_theme, color_theme);
 
     let mut body = row![left_rail, center]
@@ -297,7 +304,7 @@ fn tool_rail(studio: &Studio, compact: bool) -> Element<'_, Action> {
 
     // Centered Periodic Table button inside the 68px rail.
     let table_id = "studio3d-periodic-table";
-    let expanded = studio.periodic_picker_opener.is_some();
+    let expanded = studio.periodic_picker_opener == Some(table_id);
     let pt_btn = accessible_button(
         table_id,
         "Periodic table",
@@ -1116,9 +1123,15 @@ fn element_name(symbol: &str) -> &str {
 }
 
 fn periodic_table_popover(studio: &Studio, colors: ColorTheme) -> Element<'_, Action> {
+    let current = studio.picker_symbol();
+    let title = if studio.periodic_picker_opener == Some(super::particles::TABLE_ID) {
+        "Nanoparticle element"
+    } else {
+        "Periodic table"
+    };
     let mut grid = column![
         row![
-            text("Periodic table").size(14).font(semibold()),
+            text(title).size(14).font(semibold()),
             text("118 elements").size(11).style(muted_text),
             Space::new().width(Length::Fill),
             accessible_button(
@@ -1145,7 +1158,7 @@ fn periodic_table_popover(studio: &Studio, colors: ColorTheme) -> Element<'_, Ac
                 line = line.push(Space::new().width(Length::Fill));
                 continue;
             };
-            let selected = studio.active_element == symbol;
+            let selected = current == Some(symbol);
             let label = column![
                 text(number.to_string()).size(9),
                 text(symbol).size(13).font(semibold()),
@@ -1161,6 +1174,7 @@ fn periodic_table_popover(studio: &Studio, colors: ColorTheme) -> Element<'_, Ac
                 format!("{name}, {symbol}, atomic number {number}"),
                 label,
             )
+            .owner(studio.image_owner)
             .checked(selected)
             .width(Length::Fill)
             .height(31)

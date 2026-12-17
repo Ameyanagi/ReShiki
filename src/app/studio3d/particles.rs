@@ -4,6 +4,7 @@ pub(super) use super::structure::nanoparticle::NanoparticleShape as Shape;
 use super::structure::{Bond3, Structure, len3, nanoparticle::NanoparticleGeometry, sub3};
 use std::{cell::OnceCell, sync::Arc};
 
+pub(super) const TABLE_ID: &str = "studio3d-particle-table";
 pub(super) const SECTION: &str = "Nanoparticles";
 pub(super) const PRESETS: [(&str, &str); 6] = [
     ("Pt", "2.775"),
@@ -13,6 +14,13 @@ pub(super) const PRESETS: [(&str, &str); 6] = [
     ("Fe", "2.48"),
     ("C", "1.42"),
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SpacingSource {
+    Example,
+    CovalentRadii,
+    Manual,
+}
 
 impl Shape {
     pub(super) fn title(self) -> &'static str {
@@ -43,11 +51,13 @@ pub(super) struct Builder {
     pub shape: Shape,
     pub element: String,
     pub spacing: String,
+    pub spacing_source: SpacingSource,
     pub radius: String,
     pub shells: String,
     // Keep separate material choices for filled particles and hollow cages.
     other_element: String,
     other_spacing: String,
+    other_source: SpacingSource,
     // A newly created tab reuses the sites until an input changes.
     preview: OnceCell<Result<Arc<Particle>, String>>,
 }
@@ -58,10 +68,12 @@ impl Default for Builder {
             shape: Shape::Fcc,
             element: "Pt".into(),
             spacing: "2.775".into(),
+            spacing_source: SpacingSource::Example,
             radius: "6".into(),
             shells: "1".into(),
             other_element: "C".into(),
             other_spacing: "1.42".into(),
+            other_source: SpacingSource::Example,
             preview: OnceCell::new(),
         }
     }
@@ -76,30 +88,70 @@ impl Builder {
                 {
                     std::mem::swap(&mut self.element, &mut self.other_element);
                     std::mem::swap(&mut self.spacing, &mut self.other_spacing);
+                    std::mem::swap(&mut self.spacing_source, &mut self.other_source);
                 }
                 self.shape = shape;
             }
             Edit::Preset(element, spacing) => {
                 self.element = element.into();
                 self.spacing = spacing.into();
+                self.spacing_source = SpacingSource::Example;
             }
-            Edit::Element(value) => self.element = value,
-            Edit::Spacing(value) => self.spacing = value,
+            Edit::Element(value) => {
+                self.element = value;
+                if self.spacing_source != SpacingSource::Manual
+                    && let Some(symbol) = self.symbol()
+                {
+                    // Starting distances only. Use a/sqrt(2) for FCC, a*sqrt(3)/2
+                    // for BCC and basal a for ideal HCP. Sources and rationale
+                    // are in the nanoparticle section of crystal-structures.md.
+                    let example = match symbol {
+                        "Al" => Some("2.86"),
+                        "Mg" => Some("3.21"),
+                        "Ti" => Some("2.95"),
+                        "Ni" => Some("2.49"),
+                        "Mo" => Some("2.73"),
+                        "Ru" | "Ir" => Some("2.71"),
+                        "Rh" => Some("2.69"),
+                        "Lu" => Some("3.50"),
+                        "W" => Some("2.74"),
+                        _ => PRESETS.iter().find(|p| p.0 == symbol).map(|p| p.1),
+                    };
+                    if let Some(distance) = example {
+                        self.spacing = distance.into();
+                        self.spacing_source = SpacingSource::Example;
+                    } else {
+                        let distance = Structure::covalent_distance(symbol, symbol, 1);
+                        self.spacing = format!("{distance:.2}");
+                        self.spacing_source = SpacingSource::CovalentRadii;
+                    }
+                }
+            }
+            Edit::Spacing(value) => {
+                self.spacing = value;
+                self.spacing_source = SpacingSource::Manual;
+            }
             Edit::Radius(value) => self.radius = value,
             Edit::Shells(value) => self.shells = value,
         }
         self.preview.take();
     }
 
+    pub(super) fn symbol(&self) -> Option<&'static str> {
+        let input = self.element.trim();
+        reshiki::chemistry::ELEMENTS
+            .iter()
+            .skip(1)
+            .find(|el| el.symbol.eq_ignore_ascii_case(input))
+            .map(|el| el.symbol)
+    }
+
     pub fn preview(&self) -> Result<&Particle, &str> {
         self.preview
             .get_or_init(|| {
-                let element = reshiki::chemistry::ELEMENTS
-                    .iter()
-                    .skip(1)
-                    .find(|el| el.symbol.eq_ignore_ascii_case(self.element.trim()))
-                    .ok_or("Enter an element symbol, such as Au.")?
-                    .symbol;
+                let element = self
+                    .symbol()
+                    .ok_or("Choose an element or enter a symbol, such as Au.")?;
                 let spacing = self
                     .spacing
                     .trim()

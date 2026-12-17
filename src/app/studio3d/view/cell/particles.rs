@@ -2,7 +2,8 @@
 use super::studio_hint;
 use crate::app::studio3d::{
     Action,
-    particles::{Builder, Edit, PRESETS, Shape},
+    icons::{StudioGlyph, StudioIcon},
+    particles::{Builder, Edit, PRESETS, Shape, SpacingSource, TABLE_ID},
 };
 use crate::app::workspace::{control, error_text, muted_text};
 use crate::appearance::{self, primary};
@@ -11,7 +12,11 @@ use iced::widget::{column, row, text, tooltip};
 use iced::{Color, Element, Length, Rectangle, Renderer, Theme, Vector, mouse};
 use reshiki::accessibility::{button, text_input};
 
-pub(super) fn builder(builder: &Builder, owner: u64) -> Element<'_, Action> {
+pub(super) fn builder<'a>(
+    builder: &'a Builder,
+    owner: u64,
+    opener: Option<&'static str>,
+) -> Element<'a, Action> {
     use Shape::*;
     let mut panel = column![text(builder.shape.title()).size(12)].spacing(6);
     for choices in [
@@ -66,7 +71,35 @@ pub(super) fn builder(builder: &Builder, owner: u64) -> Element<'_, Action> {
         TruncatedIcosahedron => "Hollow 60-site cage. Carbon gives C₆₀ with 30 double bonds.",
     };
     panel = panel.push(text(note).style(muted_text).size(11));
-    let mut presets = row![].spacing(4);
+    let expanded = opener == Some(TABLE_ID);
+    let table = button(
+        TABLE_ID,
+        "Choose nanoparticle element from the periodic table, all 118 elements",
+        row![
+            canvas::Canvas::new(StudioGlyph {
+                icon: StudioIcon::PeriodicTable,
+                active: expanded,
+            })
+            .width(14)
+            .height(14),
+            text("Periodic table…").size(11)
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center),
+    )
+    .owner(owner)
+    .expanded(expanded)
+    .padding([4, 5])
+    .width(112)
+    .style(move |theme, status| {
+        if expanded {
+            control(true)(theme, status)
+        } else {
+            appearance::outline(theme, status)
+        }
+    })
+    .on_press(Action::SetPeriodicPicker((!expanded).then_some(TABLE_ID)));
+    let mut presets = row![table].spacing(4);
     for (element, spacing) in PRESETS {
         let active = builder.element == element && builder.spacing == spacing;
         let label = format!("{element} · {spacing} Å");
@@ -115,18 +148,27 @@ pub(super) fn builder(builder: &Builder, owner: u64) -> Element<'_, Action> {
             fields.push(field("shells", label, &builder.shells, Edit::Shells))
         }
     };
+    let spacing = match builder.spacing_source {
+        SpacingSource::Example => "",
+        SpacingSource::CovalentRadii => " · Covalent estimate",
+        SpacingSource::Manual => " · Custom spacing",
+    };
     let preview = builder.preview();
     panel = panel.push(presets).push(fields);
     panel = match preview {
         Ok(particle) => panel.push(studio_hint(
             text(format!(
-                "{} · {} atoms · Ø {:.2} Å",
+                "{} · {} atoms · Ø {:.2} Å{spacing}",
                 particle.element,
                 particle.sites.positions.len(),
                 2. * particle.sites.radius
             ))
             .size(12),
-            "Diameter is twice the largest atom-center radius.",
+            match builder.spacing_source {
+                SpacingSource::CovalentRadii => "Spacing uses two covalent radii. Check the distance for your material.",
+                SpacingSource::Manual => "Your distance stays fixed when changing the element. Choose a preset to reset it.",
+                SpacingSource::Example => "Diameter is twice the largest atom-center radius.",
+            },
             tooltip::Position::Top,
         )),
         Err(reason) => panel.push(text(reason).size(11).style(error_text)),

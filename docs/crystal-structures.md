@@ -599,10 +599,41 @@ tab or keep a surface open while you build a separate cluster.
 
 ![A one-shell Au₁₃ icosahedron alongside the shape and material controls](images/studio-nanoparticles/au13-ico.png)
 
-**Nearest (Å)** sets the shortest distance between atom centers. The
-element buttons fill in example spacings. To use another element, type its
-symbol in **Element** and set the spacing yourself. The diameter in the
-readout spans the outer atom centers, with no atomic radii added.
+To choose another element, open **Periodic table…** in **Nanoparticles**.
+Select any of the 118 elements, or type its symbol in **Element**. The
+choice applies to the next particle. The atom placement tool and the
+current structure stay unchanged. Press **Escape** to cancel the picker.
+
+![Nanoparticle element picker with tungsten selected](images/studio-nanoparticles/table-w15-bcc-compact.png)
+
+**Nearest (Å)** is the shortest distance between atom centers. The six
+shortcuts select an element and reset its example distance. If you type
+your own distance, changing the element keeps it until you choose a
+shortcut. The hollow cage remembers its settings separately.
+
+For example, choose **BCC cut**, pick **W** and set **Radius (Å)** to
+**3.3**. At the suggested **2.74 Å** spacing you get a 15-atom tungsten
+cluster. The diameter spans the outer atom centers, with no atomic radii
+added.
+
+These are starting geometries. **Covalent estimate** means the distance
+comes from twice the element's covalent radius. Check it for your material
+and phase before interpreting the structure. Calculation methods support
+different sets of elements.
+
+For the additional metal examples, the builder estimates spacing from
+the cell dimensions and rounds it to 0.01 Å.
+
+- FCC uses the cell edge divided by √2 for [Al](https://www.webelements.com/aluminium/crystal_structure.html),
+  [Ni](https://www.webelements.com/nickel/crystal_structure.html),
+  [Rh](https://www.webelements.com/rhodium/crystal_structure.html)
+  and [Ir](https://www.webelements.com/iridium/crystal_structure.html).
+- BCC uses √3 times half the cell edge for [Mo](https://www.webelements.com/molybdenum/crystal_structure.html)
+  and [W](https://www.webelements.com/tungsten/crystal_structure.html).
+- Ideal HCP uses the basal cell edge for [Mg](https://www.webelements.com/magnesium/crystal_structure.html),
+  [Ti](https://www.webelements.com/titanium/crystal_structure.html),
+  [Ru](https://www.webelements.com/ruthenium/crystal_structure.html)
+  and [Lu](https://www.webelements.com/lutetium/crystal_structure.html).
 
 | Shape             | Example inputs           | Atoms |
 | ----------------- | ------------------------ | ----: |
@@ -646,7 +677,8 @@ coordinates keeps the result. A relaxed structure can have lower symmetry.
 
 Choose **Symmetrize** to average matching positions. ReShiki distinguishes
 isotopes of the same element and leaves frozen atoms in place, so the final
-geometry can have less symmetry than the initial estimate.
+geometry can have less symmetry than the initial estimate. With frozen
+atoms, repeating the fit may adjust the other atoms again.
 
 ![An ideal Au₁₃ icosahedron with Ih symmetry in the Build panel](images/studio-cluster-symmetry/au13-ico-after.png)
 

@@ -14,7 +14,11 @@ use iced::{Alignment, Element, Font, Length};
 
 pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
     let builder = super::section_card_lazy(studio, super::super::particles::SECTION, || {
-        particles::builder(&studio.particle, studio.image_owner)
+        particles::builder(
+            &studio.particle,
+            studio.image_owner,
+            studio.periodic_picker_opener,
+        )
     });
     let scope = studio.viewport_scope();
     let mut col =

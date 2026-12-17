@@ -1811,7 +1811,7 @@ async fn studio_particle_native_set_value_edits_only_the_current_visit() {
     let source = open(&mut app);
     for (field, edit) in [
         ("element", "Au"),
-        ("spacing", "2.88"),
+        ("spacing", "2.91"), // Different from the Au example filled by the preceding edit.
         ("radius", "7"),
         ("shells", "2"),
     ] {
@@ -2204,4 +2204,66 @@ async fn studio_controls_expose_periodic_axes_and_coordination_polyhedra() {
         ui.activate(&app, "studio3d-view-AStar"),
         operation::Outcome::Some(Message::Studio3d(Action::LookAlong(ViewDirection::AStar)))
     ));
+}
+
+#[tokio::test]
+async fn studio_particle_picker_focus_and_tab_guard() {
+    use crate::app::studio3d::{Action, InspectorPage};
+    let size = Size::new(1024., 640.);
+    let mut ui = Ui::with_backend(size, Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(size));
+    let open = |app: &mut App| {
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::SelectPage(InspectorPage::Cell));
+        let _ = app.studio3d_action(Action::ToggleSection("Nanoparticles"));
+        app.tab.id
+    };
+    let source = open(&mut app);
+    let other = open(&mut app);
+    app.select_tab(app.tab_index(source).unwrap());
+    let opener = "studio3d-particle-table";
+    let element = |ui: &mut Ui, app: &App| {
+        ui.snapshot(app)
+            .nodes
+            .into_iter()
+            .find(|n| n.id == "studio3d-particle-element")
+            .unwrap()
+            .value
+            .unwrap()
+    };
+    for (id, focus) in [
+        (opener, "studio3d-element-Pt"),
+        ("studio3d-element-W", opener),
+        (opener, "studio3d-element-W"),
+    ] {
+        let events = ui.click(&app, id);
+        assert_eq!(events.len(), 1);
+        for e in events {
+            let task = app.update(e);
+            ui.run_task(&mut app, task).await;
+        }
+        ui.assert_focused(&app, focus);
+    }
+    assert_eq!(element(&mut ui, &app), "W");
+    for msg in ui
+        .event(&app, key(Named::Escape, Modifiers::empty(), false))
+        .1
+    {
+        let task = app.update(msg);
+        ui.run_task(&mut app, task).await;
+    }
+    ui.assert_focused(&app, opener);
+    let task = app.update(ui.activate_focused(&app));
+    ui.run_task(&mut app, task).await;
+    ui.assert_focused(&app, "studio3d-element-W");
+    ui.focus(&app, "studio3d-element-Nd");
+    let queued = ui.activate_focused(&app);
+    assert!(matches!(queued, Message::Studio3d(Action::CellInput(..))));
+    app.select_tab(app.tab_index(other).unwrap());
+    let _ = app.update(queued);
+    assert_eq!(element(&mut ui, &app), "Pt");
+    app.select_tab(app.tab_index(source).unwrap());
+    assert_eq!(element(&mut ui, &app), "W");
 }
