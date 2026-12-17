@@ -921,6 +921,25 @@ fn office_edit_preview_keeps_numbered_padding_through_view_saves_and_updates_ink
         .unwrap();
     assert_ne!(updated.png, numbered.png);
     assert_eq!(frame(&updated), placed);
+
+    // Removing the last number must keep the frame of the placed drawing.
+    // The tilted molecule has a different tight size even without a caption.
+    doc.delete(&[doc.compound_numbers[0].annotation]);
+    assert!(doc.compound_numbers.is_empty());
+    let plain = doc.file_json().unwrap();
+    let tight = office_preview(&doc, paper, 144).unwrap();
+    assert_ne!(frame(&tight), placed);
+    let removed = office_edit_preview(&edited, &plain, Some(placed), paper, 144)
+        .unwrap()
+        .unwrap();
+    assert_ne!(removed.png, updated.png);
+    assert_eq!(frame(&removed), placed);
+
+    // An ordinary, unnumbered paste still follows the tight bounds.
+    let ordinary = office_edit_preview(&plain, &plain, Some(placed), paper, 144)
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame(&ordinary), frame(&tight));
 }
 
 /// Office rebuilds the preview of an edited drawing on Copy's background.

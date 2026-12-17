@@ -563,8 +563,8 @@ pub fn office_edit_preview(
 ) -> Result<Option<reshiki_windows::OfficePreview>, String> {
     let edited = Document::from_json(bytes)?;
     if let Some(frame) = frame_pt
-        && !edited.compound_numbers.is_empty()
         && let Ok(original) = Document::from_json(previous)
+        // The current edit may remove the last label inside the placed frame.
         && !original.compound_numbers.is_empty()
         // An EMF frame coordinate is rounded to 0.01 mm (about 0.028 pt).
         && office_frame_points(&original).into_iter().zip(frame)
