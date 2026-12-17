@@ -564,8 +564,6 @@ pub fn office_edit_preview(
     let edited = Document::from_json(bytes)?;
     if let Some(frame) = frame_pt
         && let Ok(original) = Document::from_json(previous)
-        // The current edit may remove the last label inside the placed frame.
-        && !original.compound_numbers.is_empty()
         // An EMF frame coordinate is rounded to 0.01 mm (about 0.028 pt).
         && office_frame_points(&original).into_iter().zip(frame)
             .any(|(tight, recorded)| (tight - recorded).abs() > 0.03)
@@ -575,7 +573,12 @@ pub fn office_edit_preview(
         if original == edited || original.current() == edited {
             return Ok(None);
         }
-        return office_preview_in_frame(&edited, background, dpi, frame).map(Some);
+        // Removing the last number is still an edit of the placed figure.
+        // Once unnumbered, keep the margin across view-only saves above,
+        // then resume normal fitting when the drawing itself changes.
+        if !original.compound_numbers.is_empty() {
+            return office_preview_in_frame(&edited, background, dpi, frame).map(Some);
+        }
     }
     office_preview(&edited, background, dpi).map(Some)
 }
