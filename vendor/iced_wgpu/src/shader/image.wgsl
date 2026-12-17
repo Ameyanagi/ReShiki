@@ -29,6 +29,7 @@ struct VertexOutput {
     @location(3) @interpolate(flat) layer: i32,
     @location(4) @interpolate(flat) opacity: f32,
     @location(5) uv: vec2<f32>,
+    @location(6) @interpolate(flat) rotation: f32,
 }
 
 @vertex
@@ -99,6 +100,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     out.atlas = vec4(input.atlas_pos, input.atlas_pos + input.atlas_scale);
     out.layer = input.layer;
     out.opacity = input.opacity;
+    out.rotation = input.rotation;
 
     return out;
 }
@@ -116,9 +118,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     ) / 2.0;
 
     let antialias: f32 = clamp(1.0 - d, 0.0, 1.0);
-    let inside = all(input.uv >= input.atlas.xy) && all(input.uv <= input.atlas.zw);
 
-    return textureSample(u_texture, u_sampler, input.uv, input.layer) * vec4<f32>(1.0, 1.0, 1.0, antialias * input.opacity * f32(inside));
+    // The rasterizer already clips an unrotated tile. At a shared edge,
+    // interpolated UVs can round outside the atlas allocation and discard
+    // an entire covered row. Only rotated bounding boxes need a UV mask.
+    let uv = clamp(input.uv, input.atlas.xy, input.atlas.zw);
+    let inside = input.rotation == 0.0 || all(uv == input.uv);
+
+    return textureSample(u_texture, u_sampler, uv, input.layer) * vec4<f32>(1.0, 1.0, 1.0, antialias * input.opacity * f32(inside));
 }
 
 fn rounded_box_sdf(p: vec2<f32>, size: vec2<f32>, corners: vec4<f32>) -> f32 {

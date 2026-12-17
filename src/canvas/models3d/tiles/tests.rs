@@ -692,6 +692,54 @@ fn turning_or_morphing_one_model_reuses_the_other_models_tiles_in_the_same_run()
 }
 
 #[tokio::test]
+#[ignore = "Requires a headless WGPU adapter"]
+async fn wgpu_keeps_shared_tile_edges_filled_and_clips_rotated_images() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
+
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("wgpu"))
+            .await
+            .expect("Headless WGPU renderer");
+    let bounds = Rectangle::with_size(Size::new(960., 700.));
+    // Measured during a Studio orbit. The shared edge at y = 270.50018
+    // can lose row 270 when interpolated UVs round outside a tile.
+    let side = 512. * 0.502_381_9;
+    let tiles: [_; 4] =
+        std::array::from_fn(|_| Handle::from_rgba(512, 512, [0, 0, 0, 255].repeat(512 * 512)));
+    // Exchange the two rows' atlas allocations without changing the image.
+    for order in [[0, 1, 2, 3], [2, 3, 0, 1]] {
+        renderer.reset(bounds);
+        let mut frame = canvas::Frame::new(&renderer, bounds.size());
+        for (cell, tile) in order.into_iter().enumerate() {
+            let x = 159.167_51 + (cell % 2) as f32 * side;
+            let y = 13.280_636 + (cell / 2) as f32 * side;
+            frame.draw_image(
+                Rectangle::new(Point::new(x, y), Size::new(side, side)),
+                canvas::Image::new(tiles[tile].clone()),
+            );
+        }
+        // A magnified single texel has opaque padding around it. Only the
+        // rotated image mask can keep the diamond's corners clear.
+        frame.draw_image(
+            Rectangle::new(Point::new(752., 224.), Size::new(96., 96.)),
+            canvas::Image::new(Handle::from_rgba(1, 1, vec![0, 0, 0, 255]))
+                .rotation(std::f32::consts::FRAC_PI_4),
+        );
+        renderer.draw_geometry(frame.into_geometry());
+        let pixels =
+            Headless::screenshot(&mut renderer, Size::new(960, 700), 1., iced::Color::WHITE);
+        let red = |x: usize, y: usize| pixels[4 * (y * 960 + x)];
+        for y in 269..=271 {
+            for x in 161..672 {
+                assert_eq!(red(x, y), 0, "gap at ({x}, {y}) for {order:?}");
+            }
+        }
+        assert_eq!(red(800, 272), 0, "missing rotated image");
+        assert_eq!(red(756, 228), 255, "paint outside the rotated image");
+    }
+}
+
+#[tokio::test]
 #[ignore = "Mixed model rotation pixels and cache misses; requires a headless renderer"]
 async fn turning_one_model_keeps_stationary_pixels_and_only_rasterizes_the_turn() {
     use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
