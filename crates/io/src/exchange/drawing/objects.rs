@@ -1247,10 +1247,8 @@ impl Writer<'_> {
             // The box's own closed outline: its stored commands, rounded
             // like a drawn rounded rectangle's.
             let outline = shape.commands();
-            if self
-                .native_shape(&shape, z, Some(outline.clone()))?
-                .is_some()
-            {
+            if let Some(root) = self.native_shape(&shape, z, Some(outline.clone()))? {
+                self.objects.push((a.id, root));
                 continue;
             }
             // A rotated, dotted-free or plain box travels as curves, like a
@@ -1285,12 +1283,16 @@ impl Writer<'_> {
             } else {
                 self.page
             };
+            // Move the entire box with its caption. A single curve is its
+            // own root, while a composite box moves as one group.
+            let mut root = (parent != self.page).then_some(parent);
             if let Some(commands) = &shadow {
                 let grey = crate::palette::Color::Custom(
                     self.doc.canvas_theme.color(crate::graphics::SHADOW_RGB),
                 );
                 for (points, closed) in curve_points(commands)? {
-                    self.curve(parent, &points, closed, grey, true, 0., false, z)?;
+                    let n = self.curve(parent, &points, closed, grey, true, 0., false, z)?;
+                    root.get_or_insert(n);
                 }
             }
             for (points, closed) in &paths {
@@ -1305,11 +1307,13 @@ impl Writer<'_> {
                         false,
                         z,
                     )?;
+                    root.get_or_insert(n);
                     self.tree.set(n, "FadePercent", fade_percent(alpha))?;
                     continue;
                 }
                 if let Some(fill) = paint.fill {
                     let n = self.curve(parent, points, *closed, fill, true, 0., false, z)?;
+                    root.get_or_insert(n);
                     // A shaded box shades like a drawn rectangle's shaded
                     // fill: ChemDraw grades it from the fill's own color.
                     if paint.effects.shaded && *closed {
@@ -1318,7 +1322,7 @@ impl Writer<'_> {
                     }
                 }
                 if paint.width_pt > 0. {
-                    self.curve(
+                    let n = self.curve(
                         parent,
                         points,
                         *closed,
@@ -1328,7 +1332,11 @@ impl Writer<'_> {
                         paint.pattern == LinePattern::Dashed,
                         z,
                     )?;
+                    root.get_or_insert(n);
                 }
+            }
+            if let Some(root) = root {
+                self.objects.push((a.id, root));
             }
         }
         Ok(())

@@ -201,7 +201,7 @@ impl App {
     }
     /// An atom's color as a swatch: its explicit color, or its automatic theme
     /// ink as Ink or an exact color.
-    fn atom_paint(&self, atom: &reshiki::document::Atom) -> Paint {
+    pub(super) fn atom_paint(&self, atom: &reshiki::document::Atom) -> Paint {
         let (explicit, overridden) = self.tab.doc.abbreviation(atom.id).map_or_else(
             || {
                 (

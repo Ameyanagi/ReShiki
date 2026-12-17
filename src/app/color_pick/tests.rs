@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::{App, Message, graphics::Action};
 use crate::canvas::Edit;
+use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
 use reshiki::document::{Annotation, Point};
 use reshiki::graphics::{BracketSides, Graphic, GraphicKind, GraphicStyle, LinePattern};
 use reshiki::palette::Color as Paint;
@@ -104,6 +105,54 @@ fn sampling_a_shape_writes_its_stroke_to_the_selection_in_one_undo_step() {
     assert_eq!(app.tab.doc, before, "one undo restores the entire edit");
     let _ = app.update(Message::Redo);
     assert_eq!(app.tab.doc, after);
+}
+
+#[test]
+fn sampling_an_atom_copies_its_explicit_color_over_the_element_theme() {
+    let mut app = shapes_app(Paint::Ink, None);
+    let at = Point::new(400., 500.);
+    app.tab.doc.color_theme = ColorTheme::Jmol;
+    app.tab.doc.add_atom("N", Point::new(300., 500.));
+    let oxygen = app.tab.doc.add_atom("O", at);
+    let color = Paint::Custom([17, 126, 108]);
+    let atom = app.tab.doc.atom_mut(oxygen).unwrap();
+    atom.text_style = Some(reshiki::typography::TextStyle {
+        color,
+        ..Default::default()
+    });
+    atom.display.color_override = true;
+    let before = app.tab.doc.clone();
+    app.arm_color_pick(Pane::Graphic, Field::Stroke);
+    sample(&mut app, at);
+    assert_eq!(app.tab.doc.graphics[0].style.stroke, color);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn sampling_an_atom_copies_the_displayed_jmol_color_on_each_canvas() {
+    for canvas in CanvasTheme::ALL {
+        let mut app = shapes_app(Paint::Ink, None);
+        let at = Point::new(400., 500.);
+        app.tab.doc.canvas_theme = canvas;
+        app.tab.doc.color_theme = ColorTheme::Jmol;
+        app.tab.doc.add_atom("O", at);
+        let rgb = ColorTheme::Jmol.element_color("O", canvas);
+        assert_ne!(rgb, canvas.color([0; 3]));
+        app.arm_color_pick(Pane::Graphic, Field::Fill);
+        sample(&mut app, at);
+        assert_eq!(app.tab.doc.graphics[0].style.fill, Some(Paint::Custom(rgb)));
+    }
+}
+
+#[test]
+fn sampling_a_plain_atom_keeps_document_ink() {
+    let mut app = shapes_app(Paint::Ink, None);
+    let at = Point::new(400., 500.);
+    app.tab.doc.add_atom("O", at);
+    app.arm_color_pick(Pane::Graphic, Field::Fill);
+    sample(&mut app, at);
+    assert_eq!(app.tab.doc.graphics[0].style.fill, Some(Paint::Ink));
 }
 
 #[test]

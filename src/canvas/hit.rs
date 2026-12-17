@@ -118,7 +118,9 @@ pub(crate) enum Probe {
     Caption(u64),
     /// An arrow; its style's color answers.
     Arrow(u64),
-    /// An atom, model or spectrum — ink text without an area fill.
+    /// Use the displayed color of an atom label.
+    Atom(u64),
+    /// A model or spectrum uses the document ink.
     Object,
     /// Bare canvas: the document background answers.
     Canvas,
@@ -141,6 +143,8 @@ pub(crate) fn probe_at(doc: &Document, at: World, radius: f32) -> Probe {
         Some(SelectionTarget::Item(id)) if doc.arrows.iter().any(|a| a.id == id) => {
             Probe::Arrow(id)
         }
+        // The remaining individual drawing items are atoms.
+        Some(SelectionTarget::Item(id)) => Probe::Atom(id),
         _ if hit.ids.is_empty() => Probe::Canvas,
         _ => Probe::Object,
     }

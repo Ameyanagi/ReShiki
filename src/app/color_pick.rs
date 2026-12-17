@@ -55,13 +55,11 @@ pub struct Pick {
     pub field: Field,
 }
 
-/// The color a probe resolves to for one field. A shape answers with its
-/// own line or inside (an unfilled shape shows the paper through); a caption
-/// answers with its text color, or with the stroke or fill of a background
-/// it paints; a bond answers with its ink; an arrow with its style's color;
-/// any other object draws ink text and no area of its own; bare canvas is
-/// the document background.
-fn sampled_paint(doc: &Document, probe: Probe, field: Field) -> Paint {
+/// Pick the requested line or fill on a shape or caption background.
+/// Otherwise use the object's displayed color, including element colors
+/// on atom labels. Bare canvas and unfilled shapes show the paper.
+fn sampled_paint(app: &App, probe: Probe, field: Field) -> Paint {
+    let doc = &app.tab.doc;
     match probe {
         Probe::Graphic(id) => {
             doc.graphics
@@ -109,6 +107,7 @@ fn sampled_paint(doc: &Document, probe: Probe, field: Field) -> Paint {
             .iter()
             .find(|arrow| arrow.id == id)
             .map_or(Paint::Ink, |arrow| arrow.appearance().color),
+        Probe::Atom(id) => doc.atom(id).map_or(Paint::Ink, |atom| app.atom_paint(atom)),
         Probe::Object => Paint::Ink,
         Probe::Canvas => Paint::Paper,
     }
@@ -148,7 +147,7 @@ fn sampled_line(doc: &Document, probe: Probe) -> (f32, LinePattern) {
                     (style.width_pt, style.pattern)
                 })
         }
-        Probe::Bond(..) | Probe::Object | Probe::Canvas => default(),
+        Probe::Bond(..) | Probe::Atom(_) | Probe::Object | Probe::Canvas => default(),
     }
 }
 
@@ -191,7 +190,7 @@ impl App {
             self.status = format!("Picked the border stroke settings: {width} pt, {pattern}");
             return;
         }
-        let paint = sampled_paint(&self.tab.doc, probe, pick.field);
+        let paint = sampled_paint(self, probe, pick.field);
         let change = if pick.field == Field::Fill {
             GraphicChange::Fill(Some(paint))
         } else {

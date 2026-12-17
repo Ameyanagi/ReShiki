@@ -1135,3 +1135,104 @@ fn a_plain_caption_before_every_box_stays_below_the_band() {
         text_z("boxed label")
     );
 }
+
+#[test]
+fn a_group_owns_native_and_single_curve_boxes_below_their_captions() {
+    let mut doc = Document::default();
+    let mut style = GraphicStyle {
+        stroke: FILL,
+        fill: Some(FILL),
+        width_pt: 0.,
+        ..Default::default()
+    };
+    style.effects.shadow_pt = Some(3.);
+    let native = caption(1, 0., Some(background(style.clone(), 4.)));
+    style.effects.shadow_pt = None;
+    let mut curve = caption(2, 0., Some(background(style, 4.)));
+    curve.position.y += 80.;
+    let mut plain = caption(3, 0., None);
+    plain.position.y += 160.;
+    doc.annotations.extend([native, curve, plain]);
+    doc.groups.push(crate::grouping::Group {
+        id: 4,
+        members: vec![1, 2, 3],
+        integral: true,
+        layout: None,
+    });
+    doc.validate().unwrap();
+    let xml = write(&doc, Options::default()).unwrap();
+    let binary = crate::exchange::to_cdx(&xml).unwrap();
+    for source in [xml, crate::exchange::from_cdx(&binary).unwrap()] {
+        let tree = tree(&source);
+        let group = tree
+            .descendants()
+            .find(|n| n.has_tag_name("group"))
+            .unwrap();
+        let mut parts: Vec<_> = group.children().filter(|n| n.is_element()).collect();
+        parts.sort_by_key(stacking_z);
+        let layers: Vec<_> = parts.iter().map(|n| n.tag_name().name()).collect();
+        assert_eq!(layers, ["graphic", "t", "curve", "t", "t"], "{source}");
+    }
+}
+
+#[test]
+fn a_table_cell_owns_the_whole_rotated_box_including_its_shadow() {
+    use crate::graphics::table::{Cell, Table};
+    let mut doc = Document::default();
+    let style = GraphicStyle {
+        stroke: STROKE,
+        fill: Some(FILL),
+        width_pt: 0.8,
+        effects: Effects {
+            shadow_pt: Some(3.),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    doc.annotations
+        .push(caption(1, 20., Some(background(style, 6.))));
+    let mut table = Graphic::dragged(
+        2,
+        GraphicKind::Table,
+        Point::new(0., 10.),
+        Point::new(240., 110.),
+        Default::default(),
+        Default::default(),
+        false,
+    );
+    table.table = Some(Box::new(Table {
+        cells: vec![Cell {
+            id: 1,
+            lo: Point::default(),
+            hi: Point::new(1., 1.),
+            members: vec![1],
+            borders: vec![],
+        }],
+    }));
+    doc.graphics.push(table);
+    doc.validate().unwrap();
+    let xml = write(&doc, Options::default()).unwrap();
+    let binary = crate::exchange::to_cdx(&xml).unwrap();
+    for source in [xml, crate::exchange::from_cdx(&binary).unwrap()] {
+        let tree = tree(&source);
+        let text = tree.descendants().find(|n| n.has_tag_name("t")).unwrap();
+        let cell = text.parent().unwrap();
+        assert!(cell.has_tag_name("page") && cell.has_attribute("BoundsInParent"));
+        let box_group = cell
+            .children()
+            .find(|n| n.has_tag_name("group"))
+            .expect("box in caption cell");
+        let curves: Vec<_> = box_group
+            .children()
+            .filter(|n| n.has_tag_name("curve"))
+            .collect();
+        assert_eq!(curves.len(), 3, "{source}");
+        assert!(curves.iter().all(|n| stacking_z(n) < stacking_z(&text)));
+        assert_eq!(
+            tree.descendants()
+                .filter(|n| n.has_tag_name("curve"))
+                .count(),
+            3
+        );
+    }
+}

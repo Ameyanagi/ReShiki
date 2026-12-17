@@ -565,7 +565,8 @@ fn write_impl(
         let scanned = w.objects.len();
         w.spend(scanned)?;
         for &(id, node) in &w.objects {
-            if ids.contains(&id) {
+            // A background shares its caption's owner but keeps its own Z.
+            if ids.contains(&id) && w.tree.node(node)?.tag == "t" {
                 nodes_by_annotation.entry(id).or_default().push(node);
             }
         }
