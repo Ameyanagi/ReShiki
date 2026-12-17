@@ -565,13 +565,15 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
             "{n_bonds} {}",
             if n_bonds == 1 { "bond" } else { "bonds" }
         ));
-        if studio.dragging_snapshot.is_none()
-            && let Some(group) = &analysis.point_group
+        if let Some(group) = &analysis.point_group
+            && studio.show_working_symmetry()
         {
             subtitle_parts.push(group.clone());
         }
     } else {
-        if let Some(sg) = &studio.structure.space_group {
+        if let Some(sg) = &studio.structure.space_group
+            && studio.show_working_symmetry()
+        {
             // Keep the compact Hermann-Mauguin symbol or slab name.
             let short_sg = sg.split(" (").next().unwrap_or(sg);
             subtitle_parts.push(short_sg.to_owned());

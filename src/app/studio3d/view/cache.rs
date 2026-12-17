@@ -20,6 +20,7 @@ pub(in super::super) struct ViewCache {
     group: Cached<(u64, [usize; 2]), Result<Arc<CopiedGroup>, String>>,
     atom: Cached<AtomCacheKey, Arc<AtomAnalysis>>,
     frame: Cached<(u64, u64, usize), Arc<[Polyhedron]>>,
+    frame_matches_working: Cached<(u64, u64, usize), bool>,
     interface: Cached<(Option<Lattice>, usize, Preset), Option<InterfaceMatchPreview>>,
     descriptors: Cached<u64, Option<Arc<MolecularDescriptors>>>,
     sterimol: Cached<(u64, usize, usize), Option<Arc<SterimolResult>>>,
@@ -166,6 +167,46 @@ impl Studio {
             }
             preview.cell = cell.or(preview.cell);
             preview.coordination_polyhedra().into()
+        })
+    }
+
+    // The HUD's point group and space group describe the working structure.
+    // Never infer a match from a frame number, task or trajectory length.
+    pub(super) fn show_working_symmetry(&self) -> bool {
+        if self.dragging_snapshot.is_some() {
+            return false;
+        }
+        let (super::InspectorPage::Compute, Some(result)) = (self.page, &self.compute_result)
+        else {
+            return true;
+        };
+        if self.mode_animating
+            || (self.mode_phase != 0.
+                && self.mode_amplitude != 0.
+                && result
+                    .modes
+                    .get(self.active_mode)
+                    .is_some_and(|m| !m.displacements.is_empty()))
+        {
+            return false;
+        }
+        let Some(frame) = result.current_frame() else {
+            return true;
+        };
+        // Like the viewport, retain the comparison across camera motion.
+        let key = (
+            self.geometry_state_id,
+            self.compute_result_rev,
+            result.active_frame,
+        );
+        cached(&self.view_cache.frame_matches_working, key, || {
+            let source = self.pre_apply_structure.as_ref().unwrap_or(&self.structure);
+            frame.cell.or(source.cell) == self.structure.cell
+                && frame
+                    .coords
+                    .iter()
+                    .copied()
+                    .eq(self.structure.atoms.iter().map(|a| a.xyz))
         })
     }
 
@@ -334,6 +375,7 @@ mod tests {
         );
         assert!(Arc::ptr_eq(&original, &studio.analysis()));
         assert!(Arc::ptr_eq(&atom, &studio.atom_analysis(0)));
+        assert!(!studio.show_working_symmetry());
         let viewport = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
         assert!(viewport.polyhedra.is_empty() && viewport.clashes.is_empty());
         gesture(&mut studio, ViewportEvent::EndAtomDrag);
@@ -393,6 +435,107 @@ mod tests {
         assert!(studio.atom_analysis(c).attachment_error.is_some());
         studio.active_fragment = FragmentKind::Methyl;
         assert!(studio.atom_analysis(c).attachment_error.is_none());
+    }
+
+    fn symmetry_preview(preset: Preset) -> (Studio, crate::app::studio3d::compute::ComputeResult) {
+        use crate::app::studio3d::{
+            InspectorPage,
+            compute::{ComputeConfig, ComputeTask, run_local_calculation},
+        };
+        let mut studio = Studio::new(None, Structure::preset(preset), None, None, [1; 3]);
+        studio.page = InspectorPage::Compute;
+        let config = ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        };
+        let result = run_local_calculation(&studio.structure, &config);
+        (studio, result)
+    }
+
+    #[test]
+    fn hud_symmetry_tracks_the_displayed_frame_across_scrub_apply_and_revert() {
+        use crate::app::studio3d::{InspectorPage, compute::ComputeTask};
+        let (mut studio, mut result) = symmetry_preview(Preset::Benzene);
+        let original = studio.analysis();
+        assert!(original.point_group.is_some());
+        let start = result.frames[0].clone();
+        result.task = ComputeTask::Neb;
+        result.frames = vec![start; 9];
+        result.frames[4].coords[0][2] += 0.8;
+        result.active_frame = 4;
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+        assert!(!studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::SelectPage(InspectorPage::Build));
+        assert!(studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::SelectPage(InspectorPage::Compute));
+        assert!(!studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(0));
+        assert!(studio.show_working_symmetry());
+        handle_studio_local_action(
+            &mut studio,
+            Action::Viewport(ViewportEvent::Orbit(4., 3., false)),
+        );
+        assert!(studio.show_working_symmetry());
+        assert!(Arc::ptr_eq(&original, &studio.analysis()));
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(4));
+        assert!(!studio.show_working_symmetry());
+        assert!(!studio.can_undo());
+        handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+        assert!(studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(0));
+        assert!(!studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::RevertTrajectory);
+        assert!(studio.show_working_symmetry());
+    }
+
+    #[test]
+    fn hud_symmetry_checks_the_preview_cell_even_when_no_atoms_move() {
+        let (mut studio, mut result) = symmetry_preview(Preset::NaCl);
+        let mut strained = result.frames[0].clone();
+        result.frames[0].cell = None;
+        strained.cell = studio.structure.cell;
+        strained.cell.as_mut().unwrap().vectors[0][0] += 0.2;
+        result.frames.push(strained);
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(0));
+        assert!(studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+        assert!(!studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+        assert!(studio.show_working_symmetry());
+        // The implicit cell in frame zero comes from the pre-Apply structure.
+        handle_studio_local_action(&mut studio, Action::ScrubTrajectory(0));
+        assert!(!studio.show_working_symmetry());
+    }
+
+    #[test]
+    fn hud_symmetry_excludes_unapplied_single_frame_changes_and_paused_vibrations() {
+        use crate::app::studio3d::compute::{ComputeTask, VibrationalMode};
+        let (mut studio, mut result) = symmetry_preview(Preset::Benzene);
+        result.task = ComputeTask::GeometryOpt;
+        result.frames[0].coords[0][2] += 0.8;
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+        assert!(!studio.show_working_symmetry());
+
+        let mut result = studio.compute_result.take().unwrap();
+        result.frames[0].coords[0] = studio.structure.atoms[0].xyz;
+        result.task = ComputeTask::Frequencies;
+        let mut displacements = vec![[0.; 3]; studio.structure.atoms.len()];
+        displacements[0][2] = 1.;
+        result.modes.push(VibrationalMode {
+            freq_cm1: 100.,
+            ir_intensity_km_mol: None,
+            displacements,
+        });
+        studio.finish_compute(studio.geometry_state_id, false, Ok(result));
+        assert!(studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::ToggleModeAnimation);
+        assert!(!studio.show_working_symmetry());
+        studio.mode_phase = 1.;
+        handle_studio_local_action(&mut studio, Action::ToggleModeAnimation);
+        assert!(!studio.show_working_symmetry());
+        handle_studio_local_action(&mut studio, Action::SelectMode(0));
+        assert!(studio.show_working_symmetry());
     }
 
     #[test]
