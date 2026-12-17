@@ -40,7 +40,7 @@ fn rotating_a_wrapped_selection_preserves_the_bond_and_undo_restores_its_images(
         }
         let mut tab = super::Studio::new(None, s.clone(), None, None, [1; 3]);
         tab.selection = vec![0, 1];
-        handle_studio_local_action(&mut tab, Action::RotateSelected([0., 0., 1.], 15.));
+        handle_studio_local_action(&mut tab, Action::RotateSelection(true));
         let rotated = &tab.structure;
         assert!((rotated.measure_distance(0, 1).unwrap() - 1.4).abs() < 1e-6);
         let dy = 0.7 * 15_f64.to_radians().sin();
@@ -50,6 +50,144 @@ fn rotating_a_wrapped_selection_preserves_the_bond_and_undo_restores_its_images(
         handle_studio_local_action(&mut tab, Action::Undo);
         assert_eq!(tab.structure, s);
     }
+}
+
+fn drag_group(tab: &mut super::Studio, index: usize, dz: f64) {
+    use super::super::ViewportEvent;
+    for event in [
+        ViewportEvent::BeginAtomDrag { index, frame: None },
+        ViewportEvent::DragAtom {
+            index,
+            delta_world: [0., 0., dz],
+        },
+        ViewportEvent::EndAtomDrag,
+    ] {
+        handle_studio_local_action(tab, Action::Viewport(event));
+    }
+}
+
+#[test]
+fn a_frozen_co_member_blocks_the_group_but_not_a_whole_slab_drag() {
+    let mut slab = Structure::preset(super::Preset::Pt111Slab);
+    slab.atoms[12].frozen = true;
+    let mut tab = super::Studio::new(None, slab.clone(), None, None, [1; 3]);
+    tab.selection = vec![12, 13];
+    tab.compute_job.start();
+    drag_group(&mut tab, 13, 0.25);
+    assert_eq!(tab.structure, slab);
+    assert!(tab.status.contains("frozen") && tab.compute_job.running());
+    assert!(!tab.can_undo() && !tab.is_dirty() && tab.dragging_snapshot.is_none());
+
+    tab.structure.atoms[12].frozen = false;
+    slab.atoms[12].frozen = false;
+    handle_studio_local_action(&mut tab, Action::SelectAllAtoms);
+    drag_group(&mut tab, 8, 0.25);
+    for (before, after) in slab.atoms.iter().zip(&tab.structure.atoms) {
+        let dz = if before.frozen { 0. } else { 0.25 };
+        assert_eq!(after.xyz[2], before.xyz[2] + dz);
+    }
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, slab);
+    assert!(!tab.can_undo() && tab.can_redo() && !tab.is_dirty());
+}
+
+#[test]
+fn dragging_and_stepping_a_placed_group_share_surface_clearance_and_undo() {
+    let slab = Structure::preset(super::Preset::Pt111Slab);
+    let mut tab = super::Studio::new(None, slab, None, None, [1; 3]);
+    let mut co = Structure::empty();
+    co.add_atom("C", [0.; 3], None);
+    co.add_atom("O", [0., 0., 1.19], Some(0));
+    let group = co.copy_surface_cluster(&[]).unwrap();
+    let mut base = tab.structure.atoms[10].xyz;
+    base[2] += 1.91;
+    let selected = tab
+        .try_edit(|s| s.place_cluster_at_position(&group, base, 0., 0.))
+        .unwrap();
+    tab.selection = selected;
+    tab.sterimol_axis = Some((14, 15));
+    let before = tab.structure.clone();
+    let state = tab.state_id;
+    drag_group(&mut tab, 14, 0.3);
+    assert_eq!(tab.undo_stack.len(), 2);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, before);
+    assert!(tab.can_redo());
+
+    // The neighboring CO is closer than the separate-adsorbate minimum.
+    handle_studio_local_action(
+        &mut tab,
+        Action::SetTransformAxis(super::super::TransformAxis::X),
+    );
+    handle_studio_local_action(&mut tab, Action::SetTransformStep("0.85".into()));
+    handle_studio_local_action(&mut tab, Action::MoveSelection(true));
+    assert!(tab.status.contains("overlap"), "{}", tab.status);
+    // At 1.46 Å the Pt–C gap passes the ordinary severe-clash check but
+    // violates the surface-placement threshold (0.72 × 2.12 Å).
+    handle_studio_local_action(
+        &mut tab,
+        Action::SetTransformAxis(super::super::TransformAxis::Z),
+    );
+    handle_studio_local_action(&mut tab, Action::SetTransformStep("0.45".into()));
+    handle_studio_local_action(&mut tab, Action::MoveSelection(false));
+    assert!(tab.status.contains("overlap"), "{}", tab.status);
+    drag_group(&mut tab, 14, -0.45);
+    assert!(tab.status.contains("overlap"), "{}", tab.status);
+    assert_eq!(tab.structure, before);
+    assert_eq!(tab.sterimol_axis, Some((14, 15)));
+    assert_eq!(tab.state_id, state);
+    assert_eq!(tab.undo_stack.len(), 1);
+    assert!(tab.can_redo());
+    handle_studio_local_action(&mut tab, Action::Redo);
+    for i in [14, 15] {
+        assert_eq!(tab.structure.atoms[i].xyz[2], before.atoms[i].xyz[2] + 0.3);
+    }
+}
+
+#[test]
+fn a_rotated_unbonded_pt_pair_cannot_touch_its_periodic_copy() {
+    use super::super::TransformAxis;
+    let mut slab = Structure::preset(super::Preset::Pt111Slab);
+    slab.delete_atoms(&[12, 13]);
+    let mut pt = Structure::empty();
+    pt.add_atom("Pt", [0.; 3], None);
+    pt.add_atom("Pt", [2.775, 0., 0.], None);
+    let group = pt.copy_surface_cluster(&[]).unwrap();
+    let mut base = slab.atoms[8].xyz;
+    base[2] += 3.;
+    assert!(
+        slab.cluster_positions(&group, base, 0., 0.)
+            .unwrap_err()
+            .contains("periodic copy")
+    );
+    let selected = slab
+        .place_cluster_at_position(&group, base, 0., 30.)
+        .unwrap();
+    let mut tab = super::Studio::new(None, slab.clone(), None, None, [1; 3]);
+    tab.selection = selected;
+    handle_studio_local_action(&mut tab, Action::SetTransformAxis(TransformAxis::Normal));
+    handle_studio_local_action(&mut tab, Action::SetTransformAngle("30".into()));
+    handle_studio_local_action(&mut tab, Action::RotateSelection(false));
+    assert!(tab.status.contains("periodic copy"), "{}", tab.status);
+    assert_eq!(tab.structure, slab);
+    assert!(!tab.can_undo() && !tab.is_dirty());
+
+    // An unmarked pair follows ordinary editing rules. A pre-existing
+    // contact may be improved even before the group is completely clear.
+    for atom in &mut tab.structure.atoms[12..] {
+        atom.adsorbate = false;
+    }
+    handle_studio_local_action(&mut tab, Action::RotateSelection(false));
+    assert!(tab.can_undo());
+    for atom in &mut tab.structure.atoms[12..] {
+        atom.adsorbate = true;
+    }
+    handle_studio_local_action(&mut tab, Action::SetTransformAngle("8".into()));
+    handle_studio_local_action(&mut tab, Action::RotateSelection(true));
+    assert_eq!(tab.undo_stack.len(), 2);
+    handle_studio_local_action(&mut tab, Action::RotateSelection(false));
+    assert!(tab.status.contains("periodic copy"), "{}", tab.status);
+    assert_eq!(tab.undo_stack.len(), 2);
 }
 
 #[test]
@@ -62,7 +200,7 @@ fn rotating_an_extended_network_preserves_redo_and_active_jobs() {
     handle_studio_local_action(&mut tab, Action::Undo);
     tab.selection = vec![0, 1];
     tab.compute_job.start();
-    handle_studio_local_action(&mut tab, Action::RotateSelected([0., 0., 1.], 15.));
+    handle_studio_local_action(&mut tab, Action::RotateSelection(true));
     assert_eq!(tab.structure, s);
     assert!(tab.can_redo() && !tab.can_undo() && tab.compute_job.running());
     assert!(tab.status.contains("extended"), "{}", tab.status);
@@ -702,6 +840,216 @@ fn trajectory_symmetry_follows_the_original_structure_across_applies() {
     assert_eq!(tab.structure, applied);
     handle_studio_local_action(&mut tab, Action::Redo);
     assert_eq!(tab.structure, original);
+}
+
+#[test]
+fn a_single_pasted_atom_respects_surface_clearance_and_next_slab_on_move_and_drag() {
+    use super::super::TransformAxis;
+    for (element, height, dz, message) in [
+        ("C", 1.91, -0.45_f64, "overlap"),
+        ("O", 3.10, 10.5, "next slab"),
+    ] {
+        let mut slab = Structure::preset(super::Preset::Pt111Slab);
+        slab.delete_atoms(&[12, 13]);
+        let mut atom = Structure::empty();
+        atom.add_atom(element, [0.; 3], None);
+        let mut base = slab.atoms[8].xyz;
+        base[2] += height;
+        let selected = slab
+            .place_cluster_at_position(&atom.copy_surface_cluster(&[]).unwrap(), base, 0., 0.)
+            .unwrap();
+        let mut tab = super::Studio::new(None, slab.clone(), None, None, [1; 3]);
+        tab.selection = selected;
+        handle_studio_local_action(&mut tab, Action::SetTransformAxis(TransformAxis::Normal));
+        handle_studio_local_action(&mut tab, Action::SetTransformStep(dz.abs().to_string()));
+        handle_studio_local_action(&mut tab, Action::MoveSelection(dz > 0.));
+        assert!(tab.status.contains(message), "{}", tab.status);
+        assert_eq!(tab.structure, slab);
+        drag_group(&mut tab, 12, dz);
+        assert!(tab.status.contains(message), "{}", tab.status);
+        assert_eq!(tab.structure, slab);
+        assert!(!tab.can_undo() && !tab.is_dirty());
+        drag_group(&mut tab, 12, 0.3);
+        assert!(tab.can_undo());
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure, slab);
+    }
+}
+
+#[test]
+fn wrapping_disconnected_adsorbates_uses_one_anchor_per_bonded_component() {
+    let cell = Lattice::from_parameters(12., 20., 18., 90., 90., 90.).unwrap();
+    // The first site of each component anchors it for rotation and copy.
+    // A non-anchor may wrap independently because its bond tracks the image.
+    for second_molecule in [false, true] {
+        let mut slab = Structure::empty();
+        slab.add_atom("Pt", [13., 5., 0.], None);
+        slab.cell = Some(cell);
+        let mut donor = Structure::empty();
+        donor.add_atom("C", [-0.6, 5., 2.5], None);
+        donor.add_atom("O", [0.6, 5., 2.5], Some(0));
+        donor.add_atom("Pt", [4.5, 5., 2.5], None);
+        if second_molecule {
+            donor.add_atom("O", [4.5, 5., 4.4], Some(2));
+        }
+        let group = donor.copy_surface_cluster(&[]).unwrap();
+        let positions = group.atoms.iter().map(|a| a.xyz).collect();
+        let selected = slab.insert_cluster(&group, positions, true).unwrap();
+        let before = slab.clone();
+        assert!(slab.wrap_into_cell(cell).is_err());
+        assert_eq!(slab, before);
+
+        slab.atoms[1].xyz[0] = 0.6;
+        slab.atoms[2].xyz[0] = -0.6;
+        let original = slab.copy_surface_cluster(&selected).unwrap();
+        slab.wrap_into_cell(cell).unwrap();
+        assert_eq!(slab.crossings.as_ref().unwrap().len(), 1);
+        let copied = slab.copy_surface_cluster(&selected).unwrap();
+        // A crossing is enumerated after the direct bonds.
+        assert_eq!(copied.bonds.len(), original.bonds.len());
+        for bond in &original.bonds {
+            assert!(copied.bonds.contains(bond));
+        }
+        assert_eq!(copied.atoms.len(), original.atoms.len());
+        for (a, b) in copied.atoms.iter().zip(&original.atoms) {
+            assert_eq!(a.element, b.element);
+            for (x, y) in a.xyz.into_iter().zip(b.xyz) {
+                assert!((x - y).abs() < 1e-8);
+            }
+        }
+
+        // Existing image bonds must also connect the fragment on the next wrap.
+        for atom in &mut slab.atoms[3..] {
+            atom.xyz[0] += 12.;
+        }
+        let before = slab.clone();
+        assert!(slab.wrap_into_cell(cell).is_err());
+        assert_eq!(slab, before);
+    }
+}
+
+#[test]
+fn wrap_preserves_a_pasted_unbonded_particle_and_allows_bonded_images() {
+    let cell = Lattice::from_parameters(12., 20., 18., 90., 90., 90.).unwrap();
+    let mut slab = Structure::empty();
+    slab.add_atom("Pt", [13., 5., 0.], None);
+    slab.cell = Some(cell);
+    let mut pt = Structure::empty();
+    pt.add_atom("Pt", [-1.3875, 0., 0.], None);
+    pt.add_atom("Pt", [1.3875, 0., 0.], None);
+    let particle = pt.copy_surface_cluster(&[]).unwrap();
+    let added = slab
+        .place_cluster_at_position(&particle, [0., 5., 2.5], 0., 0.)
+        .unwrap();
+    let mut tab = super::Studio::new(None, slab.clone(), None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::WrapToCell);
+    assert_eq!(tab.structure, slab);
+    assert!(!tab.can_undo());
+    assert!(tab.status.contains("unbonded"), "{}", tab.status);
+
+    // A common translation is safe. The substrate wraps as usual.
+    for &i in &added {
+        tab.structure.atoms[i].xyz[0] += 15.;
+    }
+    let before = tab.structure.clone();
+    handle_studio_local_action(&mut tab, Action::WrapToCell);
+    for (atom, x) in tab.structure.atoms.iter().zip([1., 1.6125, 4.3875]) {
+        assert!((atom.xyz[0] - x).abs() < 1e-8);
+    }
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, before);
+
+    slab.bonds.push(Bond3::normalized(added[0], added[1], 1));
+    slab.wrap_into_cell(cell).unwrap();
+    assert_eq!(slab.crossings.as_ref().unwrap().len(), 1);
+    assert!((slab.measure_distance(1, 2).unwrap() - 2.775).abs() < 1e-8);
+}
+
+#[test]
+fn failed_cluster_copy_reports_when_an_earlier_copy_remains_available() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(super::Preset::Pt111Slab));
+    let _ = app.studio3d_action(Action::CopyCluster);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    assert!(tab.status.contains("Extract shell"), "{}", tab.status);
+    assert!(!tab.status.contains("Previous Studio copy"));
+    assert!(app.studio_cluster.is_none());
+
+    tab.selection = vec![12, 13]; // The CO adsorbate is finite.
+    let _ = app.studio3d_action(Action::CopyCluster);
+    let _ = app.studio3d_action(Action::ClearSelection);
+    let _ = app.studio3d_action(Action::CopyCluster);
+    let tab = app.tab.studio3d.as_ref().unwrap();
+    assert!(tab.status.contains("Extract shell"), "{}", tab.status);
+    assert!(
+        tab.status.contains("Previous Studio copy kept"),
+        "{}",
+        tab.status
+    );
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::PasteCluster);
+    let pasted = &app.tab.studio3d.as_ref().unwrap().structure;
+    assert_eq!(pasted.atoms.len(), 2);
+    assert_eq!(pasted.atoms[0].element, "C");
+    assert_eq!(pasted.atoms[1].element, "O");
+}
+
+#[test]
+fn copy_cluster_uses_the_compute_frame_and_leaves_the_applied_frame_untouched() {
+    use super::super::InspectorPage;
+
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    tab.page = InspectorPage::Compute;
+    tab.structure = boundary_pair(1.41, 9.99);
+    let mut result = run_local_calculation(
+        &tab.structure,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        },
+    );
+    let mut strained = result.frames[0].clone();
+    strained.cell.as_mut().unwrap().vectors[0][0] = 12.;
+    strained.coords[1][0] = 0.01;
+    let mut preview = result.frames[0].clone();
+    preview.cell = None; // Inherit the original 10 Å cell, not the applied 12 Å cell.
+    preview.coords[1][0] = 9.94;
+    result.frames.extend([strained, preview]);
+    tab.compute_result = Some(result);
+    tab.compute_source_state_id = Some(tab.geometry_state_id);
+    handle_studio_local_action(tab, Action::ScrubTrajectory(1));
+    handle_studio_local_action(tab, Action::ApplyTrajectoryFrame);
+    handle_studio_local_action(tab, Action::ScrubTrajectory(2));
+    let before = tab.structure.clone();
+    let history = tab.undo_stack.len();
+    let _ = app.studio3d_action(Action::CopyCluster);
+    let copied = app.studio_cluster.as_ref().unwrap().0.clone();
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    assert_eq!(tab.structure, before);
+    assert_eq!(tab.undo_stack.len(), history);
+    assert_eq!(tab.compute_result.as_ref().unwrap().applied_frame, Some(1));
+    tab.compute_source_state_id = None;
+    let _ = app.studio3d_action(Action::CopyCluster);
+    assert_eq!(app.studio_cluster.as_ref().unwrap().0, copied);
+    let tab = app.tab.studio3d.as_mut().unwrap();
+    assert!(tab.status.contains("Frame out of date"), "{}", tab.status);
+    assert!(
+        tab.status.contains("Previous Studio copy kept"),
+        "{}",
+        tab.status
+    );
+    tab.compute_source_state_id = Some(tab.geometry_state_id);
+    assert_ne!(*copied, before.copy_surface_cluster(&[]).unwrap());
+    handle_studio_local_action(tab, Action::ApplyTrajectoryFrame);
+    assert_eq!(*copied, tab.structure.copy_surface_cluster(&[]).unwrap());
+
+    handle_studio_local_action(tab, Action::ScrubTrajectory(1));
+    tab.page = InspectorPage::Build;
+    let _ = app.studio3d_action(Action::CopyCluster);
+    assert_eq!(app.studio_cluster.as_ref().unwrap().0, copied);
 }
 
 #[test]
@@ -1630,4 +1978,53 @@ fn slab_controls_rejoin_periodic_images_and_undo_restores_the_crossing() {
     handle_studio_local_action(&mut tab, Action::Undo);
     assert_eq!(tab.structure, slab);
     assert!(!tab.is_dirty());
+}
+
+#[test]
+fn a_pinned_cluster_reports_its_image_contact_and_recovers_the_same_marker() {
+    use reshiki::materials3d::SurfaceSiteKind;
+    let mut slab = Structure::preset(super::Preset::Pt111Slab);
+    slab.delete_atoms(&[12, 13]);
+    let mut pair = Structure::empty();
+    pair.add_atom("Pt", [0.; 3], None);
+    pair.add_atom("Pt", [2.775, 0., 0.], None);
+    let mut tab = super::Studio::new(None, slab.clone(), None, None, [1; 3]);
+    tab.paste_cluster(pair.copy_surface_cluster(&[]).unwrap().into());
+    handle_studio_local_action(&mut tab, Action::SetClusterHeight("3".into()));
+    handle_studio_local_action(&mut tab, Action::SetClusterAzimuth("30".into()));
+    let pending = tab.pending_cluster.as_ref().unwrap();
+    let index = pending
+        .sites
+        .iter()
+        .position(|s| s.kind == SurfaceSiteKind::Top && !s.occupied)
+        .unwrap();
+    tab.pick_cluster_site(index);
+    let pinned = tab.pending_cluster.as_ref().unwrap();
+    assert_eq!(pinned.selected_site, Some(index));
+    let preview = pinned.positions.clone().unwrap();
+    handle_studio_local_action(&mut tab, Action::SetClusterAzimuth("0".into()));
+    let pending = tab.pending_cluster.as_ref().unwrap();
+    assert!(pending.sites.is_empty() && pending.target.is_none());
+    let error = pending.positions.as_ref().unwrap_err();
+    assert!(
+        error.contains("Pt–Pt") && error.contains("periodic copy") && error.contains("2.92 Å"),
+        "{error}"
+    );
+    handle_studio_local_action(&mut tab, Action::ApplyCluster);
+    assert_eq!(tab.structure, slab);
+    assert!(!tab.can_undo());
+    handle_studio_local_action(&mut tab, Action::SetClusterAzimuth("30".into()));
+    let pinned = tab.pending_cluster.as_ref().unwrap();
+    assert_eq!(pinned.selected_site, Some(index));
+    assert_eq!(pinned.positions.as_ref().unwrap(), &preview);
+    handle_studio_local_action(&mut tab, Action::ApplyCluster);
+    assert_eq!(
+        tab.structure.atoms[12..]
+            .iter()
+            .map(|a| a.xyz)
+            .collect::<Vec<_>>(),
+        preview
+    );
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, slab);
 }

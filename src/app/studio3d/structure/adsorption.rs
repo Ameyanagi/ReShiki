@@ -10,6 +10,30 @@ use std::collections::HashSet;
 pub(super) struct SlabSurface<'a> {
     pub(super) atoms: Vec<(&'a str, [f64; 3])>,
     pub(super) adsorbates: HashSet<usize>,
+    pub(super) gap: Option<SlabGap>,
+}
+
+/// Fractional c interval above the same substrate used to enumerate sites.
+pub(super) struct SlabGap {
+    pub(super) axis: [f64; 3],
+    top: f64,
+    next_bottom: f64,
+}
+
+impl SlabGap {
+    /// Match the point to its own substrate image before applying a displacement.
+    pub(super) fn headroom(&self, p: [f64; 3]) -> f64 {
+        self.next_bottom - self.top - (dot3(p, self.axis) - self.top).rem_euclid(1.)
+    }
+}
+
+pub(super) fn clearance(left: &str, right: &str, adsorbate: bool) -> f64 {
+    let radii = f64::from(element_info(left).1) + f64::from(element_info(right).1);
+    if adsorbate {
+        (0.85 * radii).max(2.15)
+    } else {
+        0.72 * radii
+    }
 }
 
 impl SlabSurface<'_> {
@@ -22,15 +46,9 @@ impl SlabSurface<'_> {
         proposed: impl Iterator<Item = AdsorbateAtomSeed>,
     ) -> Option<(String, f64)> {
         for (el, pos) in proposed {
-            let ri = f64::from(element_info(el).1);
             for (i, &(element, xyz)) in self.atoms.iter().enumerate() {
-                let rj = f64::from(element_info(element).1);
                 let d = len3(image(sub3(pos, xyz)));
-                let min_allowed = if self.adsorbates.contains(&i) {
-                    (0.85 * (ri + rj)).max(2.15)
-                } else {
-                    0.72 * (ri + rj)
-                };
+                let min_allowed = clearance(el, element, self.adsorbates.contains(&i));
                 if d < min_allowed {
                     return Some((element.to_owned(), d));
                 }
@@ -39,7 +57,7 @@ impl SlabSurface<'_> {
         None
     }
 
-    fn sites(&self, cell: Lattice, height: f64) -> Vec<SurfaceSite> {
+    pub(super) fn sites(&self, cell: Lattice, height: f64) -> Vec<SurfaceSite> {
         let (positions, substrate): (Vec<_>, Vec<_>) = self
             .atoms
             .iter()
@@ -75,7 +93,7 @@ impl Structure {
             let has_cations = self
                 .atoms
                 .iter()
-                .any(|a| a.charge > 0 && is_metal_element(&a.element));
+                .any(|a| !a.adsorbate && a.charge > 0 && is_metal_element(&a.element));
             // Keep a periodic overlayer in the substrate. A finite molecule
             // can also cross a boundary, so follow the actual image shifts.
             let nonmetal = |i: usize| {
@@ -133,6 +151,7 @@ impl Structure {
         let mut surface = SlabSurface {
             atoms,
             adsorbates: indices,
+            gap: None,
         };
         // Unwrap the stack around the displayed top substrate image.
         // A whole c shift also preserves lateral shear in tilted cells.
@@ -151,6 +170,18 @@ impl Structure {
             for (_, p) in &mut surface.atoms {
                 *p = add3(*p, scale3(cell.vectors[2], top.floor() - layer(*p).floor()));
             }
+            // In this unwrapped image the next substrate begins exactly one
+            // repeat above the lowest substrate atom, even in a sheared cell.
+            let axis = scale3(normal, std::f64::consts::TAU.recip());
+            let bottom = surface
+                .substrate_positions()
+                .map(|p| dot3(p, axis))
+                .fold(f64::INFINITY, f64::min);
+            surface.gap = Some(SlabGap {
+                axis,
+                top: top + origin,
+                next_bottom: bottom + 1.,
+            });
         }
         surface
     }
@@ -171,10 +202,30 @@ impl Structure {
         }
         let n_hat = cell.surface_normal()?;
         let template = OrientedAdsorbate::new(cell, n_hat, adsorbate, tilt_deg)?;
+        let surface = self.slab_surface(cell);
+        let image = materials3d::minimum_image_search(Some(cell.vectors));
+        let (site_surf, base) = surface.resolve_site(cell, site, height_ang, |base| {
+            surface.clash(&image, template.at(base)).is_some()
+        })?;
+        Ok((site_surf, base, template))
+    }
+}
+
+impl SlabSurface<'_> {
+    pub(super) fn resolve_site(
+        &self,
+        cell: Lattice,
+        site: AdsorbateSite,
+        height_ang: f64,
+        clashes: impl Fn([f64; 3]) -> bool,
+    ) -> Result<([f64; 3], [f64; 3]), String> {
+        if !height_ang.is_finite() {
+            return Err("Enter a finite height.".into());
+        }
+        let n_hat = cell.surface_normal()?;
         let h = height_ang.clamp(0.8, 5.0);
         // Find the top substrate layer along the oriented surface normal `n_hat`.
-        let surface = self.slab_surface(cell);
-        let substrate = surface.substrate_positions();
+        let substrate = self.substrate_positions();
         let max_h = substrate
             .clone()
             .map(|p| dot3(p, n_hat))
@@ -186,11 +237,7 @@ impl Structure {
                 sub3(cell_mid, scale3(n_hat, dot3(cell_mid, n_hat))),
             ))
         };
-        let image = materials3d::minimum_image_search(Some(cell.vectors));
-        let site_clashes = |pt: [f64; 3]| -> bool {
-            let base = add3(pt, scale3(n_hat, h));
-            surface.clash(&image, template.at(base)).is_some()
-        };
+        let site_clashes = |p| clashes(add3(p, scale3(n_hat, h)));
 
         // Top sites only need a linear scan. Bridge and hollow placement
         // use the same periodic neighbors and centers as the clickable markers.
@@ -198,7 +245,7 @@ impl Structure {
             AdsorbateSite::Top => substrate
                 .filter(|p| max_h - dot3(*p, n_hat) < materials3d::LAYER_TOLERANCE)
                 .collect(),
-            AdsorbateSite::Bridge | AdsorbateSite::Hollow => surface
+            AdsorbateSite::Bridge | AdsorbateSite::Hollow => self
                 .sites(cell, h)
                 .into_iter()
                 .filter(|candidate| {
@@ -225,15 +272,17 @@ impl Structure {
         ordered.sort_by(|a, b| lateral_dist_to_mid(*a).total_cmp(&lateral_dist_to_mid(*b)));
         let Some(site_surf) = ordered.into_iter().find(|&p| !site_clashes(p)) else {
             return Err(format!(
-                "All {} sites are occupied or clash with existing atoms at {h:.2} Å — expand the supercell or raise height.",
+                "All {} sites are occupied or clash with existing atoms at {h:.2} Å — adjust the height or enlarge the cell.",
                 site.label().to_ascii_lowercase()
             ));
         };
 
         let base = add3(site_surf, scale3(n_hat, h));
-        Ok((site_surf, base, template))
+        Ok((site_surf, base))
     }
+}
 
+impl Structure {
     /// Place a catalysis adsorbate on the top layer of a periodic slab (`Top`, `Bridge`, `Hollow`).
     pub(in super::super) fn place_adsorbate_on_slab(
         &mut self,
@@ -343,6 +392,30 @@ pub(in super::super) struct OrientedAdsorbate {
     bonds: Vec<AdsorbateBondSeed>,
 }
 
+pub(super) fn surface_axes(
+    cell: Lattice,
+    normal: [f64; 3],
+    tilt_deg: f64,
+    azimuth_deg: f64,
+) -> Result<[[f64; 3]; 3], String> {
+    let a = cell.vectors[0];
+    let tangent = sub3(a, scale3(normal, dot3(a, normal)));
+    let length = len3(tangent);
+    if length < 1e-8 {
+        return Err("The adsorption normal must not be parallel to the first cell vector.".into());
+    }
+    let t1 = super::rotate_around_axis(
+        scale3(tangent, 1. / length),
+        normal,
+        azimuth_deg.to_radians(),
+    );
+    let t2 = cross3(normal, t1);
+    let (sin, cos) = tilt_deg.clamp(-75., 75.).to_radians().sin_cos();
+    let axis_z = add3(scale3(normal, cos), scale3(t1, sin));
+    let axis_x = sub3(scale3(t1, cos), scale3(normal, sin));
+    Ok([axis_x, t2, axis_z])
+}
+
 impl OrientedAdsorbate {
     fn new(
         cell: Lattice,
@@ -351,19 +424,7 @@ impl OrientedAdsorbate {
         tilt_deg: f64,
     ) -> Result<Self, String> {
         let reciprocal = cell.reciprocal().ok_or("Degenerate slab surface vectors")?;
-        let a = cell.vectors[0];
-        let tangent = sub3(a, scale3(normal, dot3(a, normal)));
-        let length = len3(tangent);
-        if length < 1e-8 {
-            return Err(
-                "The adsorption normal must not be parallel to the first cell vector.".into(),
-            );
-        }
-        let t1 = scale3(tangent, 1. / length);
-        let t2 = cross3(normal, t1);
-        let (sin, cos) = tilt_deg.clamp(-75., 75.).to_radians().sin_cos();
-        let axis_z = add3(scale3(normal, cos), scale3(t1, sin));
-        let axis_x = sub3(scale3(t1, cos), scale3(normal, sin));
+        let [axis_x, t2, axis_z] = surface_axes(cell, normal, tilt_deg, 0.)?;
         let (mut offsets, bonds) = adsorbate_template(kind);
         for (_, p) in &mut offsets {
             let [x, y, z] = *p;

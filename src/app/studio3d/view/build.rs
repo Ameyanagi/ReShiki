@@ -23,8 +23,19 @@ use iced::{Alignment, Element, Font, Length};
 pub(super) fn build_page<'a>(
     studio: &'a Studio,
     clipboard: Option<&'a super::GroupClipboard>,
+    atom_clipboard: Element<'a, Action>,
 ) -> Element<'a, Action> {
-    let mut col = column![].spacing(10);
+    // Keep the active palette and its Attach button together on compact screens.
+    // Paste and Move need their own controls at the top of the inspector.
+    let palette_first = matches!(studio.tool, Tool::Atom | Tool::Fragment)
+        && studio.selection.len() < 2
+        && studio.pending_cluster.is_none();
+    let (first, after_palette) = if palette_first {
+        (None, Some(atom_clipboard))
+    } else {
+        (Some(atom_clipboard), None)
+    };
+    let mut col = column(first).spacing(10);
     if let Some(copy) = clipboard {
         let clear = reshiki::accessibility::button(
             "studio3d-clear-copied-group",
@@ -293,6 +304,8 @@ pub(super) fn build_page<'a>(
         col = col.push(sec);
     }
 
+    col = col.extend(after_palette);
+
     // 1. Selection & Internal Coordinates card (GaussView-style Bond / Angle / Dihedral editor).
     let element = |i: usize| {
         studio
@@ -472,47 +485,6 @@ pub(super) fn build_page<'a>(
                 .width(Length::Fill)
                 .padding(3)
                 .style(segment_track),
-        );
-
-        // Unified segmented nudge-step selector and borderless axis nudge bar.
-        let step = studio.nudge_step;
-        let step_track = container(
-            row([0.10_f64, 0.25_f64, 0.50_f64].into_iter().map(|s| {
-                let active = (step - s).abs() < 0.01;
-                button(text(format!("{s:.2} Å")).size(10.5).center())
-                    .padding([3, 7])
-                    .style(segment(active))
-                    .on_press(Action::SetNudgeStep(s))
-                    .into()
-            }))
-            .spacing(2),
-        )
-        .padding(2)
-        .style(segment_track);
-
-        sel_col = sel_col.push(
-            row![
-                text("Nudge step").size(10.5).style(muted_text),
-                Space::new().width(Length::Fill),
-                step_track,
-            ]
-            .align_y(Alignment::Center),
-        );
-        sel_col = sel_col.push(
-            container(
-                row![
-                    nudge_btn("−x", [-step, 0.0, 0.0]),
-                    nudge_btn("+x", [step, 0.0, 0.0]),
-                    nudge_btn("−y", [0.0, -step, 0.0]),
-                    nudge_btn("+y", [0.0, step, 0.0]),
-                    nudge_btn("−z", [0.0, 0.0, -step]),
-                    nudge_btn("+z", [0.0, 0.0, step]),
-                ]
-                .spacing(2),
-            )
-            .width(Length::Fill)
-            .padding(2)
-            .style(segment_track),
         );
 
         // Per-atom formal charge, magnetic moment (VASP MAGMOM), isotope (Gaussian Iso=), & chiral inversion.
@@ -853,29 +825,6 @@ pub(super) fn build_page<'a>(
                 .width(Length::Fill)
                 .padding([5, 7])
                 .style(notice_surface),
-        );
-    }
-
-    if studio.selection.len() >= 2 {
-        sel_col = sel_col.push(
-            row![
-                text("Rotate ±15°").size(10.5).style(muted_text),
-                Space::new().width(Length::Fill),
-                container(
-                    row![
-                        rot_btn("−x", [1.0, 0.0, 0.0], -15.0),
-                        rot_btn("+x", [1.0, 0.0, 0.0], 15.0),
-                        rot_btn("−y", [0.0, 1.0, 0.0], -15.0),
-                        rot_btn("+y", [0.0, 1.0, 0.0], 15.0),
-                        rot_btn("−z", [0.0, 0.0, 1.0], -15.0),
-                        rot_btn("+z", [0.0, 0.0, 1.0], 15.0),
-                    ]
-                    .spacing(2),
-                )
-                .padding(2)
-                .style(segment_track),
-            ]
-            .align_y(Alignment::Center),
         );
     }
 
@@ -1349,19 +1298,4 @@ fn coord_input<'a>(
     .spacing(3)
     .width(Length::Fill)
     .into()
-}
-
-fn nudge_btn(label: &'static str, delta: [f64; 3]) -> Element<'static, Action> {
-    full_button(label, 11.0, [4, 2])
-        .style(control(false))
-        .on_press(Action::NudgeSelected(delta))
-        .into()
-}
-
-fn rot_btn(label: &'static str, axis: [f64; 3], deg: f64) -> Element<'static, Action> {
-    button(text(label).size(10.5).center())
-        .padding([3, 5])
-        .style(control(false))
-        .on_press(Action::RotateSelected(axis, deg))
-        .into()
 }

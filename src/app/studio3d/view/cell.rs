@@ -308,11 +308,13 @@ pub(super) fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 .spacing(5),
             ]
             .spacing(7);
-            col = col.push(section_card(
-                studio,
-                "Surface Adsorbate Placer",
-                ads_card.into(),
-            ));
+            if studio.pending_cluster.is_none() {
+                col = col.push(section_card(
+                    studio,
+                    "Surface Adsorbate Placer",
+                    ads_card.into(),
+                ));
+            }
 
             const INTERFACE_PRESETS: [Preset; 5] = [
                 Preset::TiO2Rutile,

@@ -2655,6 +2655,8 @@ async fn studio_inspector_pickers_close_on_hide_and_compact_resize() {
     }
 }
 
+mod cluster_tabs;
+
 #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
 #[tokio::test]
 #[ignore = "Set RESHIKI_XTB_EXECUTABLE to a native worker with xTB"]

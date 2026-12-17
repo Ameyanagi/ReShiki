@@ -170,6 +170,61 @@ impl Viewport<'_> {
             layers.push(frame.into_geometry());
             frame = guides;
 
+            // Draw the exact pose Apply will commit, including isolated metal
+            // sites. Keep markers in the foreground so the user can repick.
+            if let Some(pending) = self.pending_cluster
+                && let Ok(positions) = &pending.positions
+            {
+                let mut atoms: Vec<_> = positions
+                    .iter()
+                    .zip(&pending.cluster.atoms)
+                    .map(|(&xyz, atom)| {
+                        let (point, depth) = projection.project_world(xyz);
+                        (point, depth, atom.element.as_str())
+                    })
+                    .collect();
+                // Bonds refer to the original order. Sort only the overlay
+                // atoms, leaving both the copied graph and Apply pose intact.
+                draw_group_bonds(
+                    &mut frame,
+                    |i| atoms.get(i).map(|a| a.0),
+                    pending.cluster.bonds.iter().map(|b| (b.a, b.b, b.order)),
+                    accent,
+                    (projection.pixels_per_angstrom(0.) as f32 * 0.32).clamp(2., 8.),
+                );
+                atoms.sort_by(|a, b| a.1.total_cmp(&b.1));
+                let edge = if dark {
+                    Color::WHITE
+                } else {
+                    Color::from_rgb8(30, 41, 59)
+                };
+                for (point, depth, symbol) in atoms {
+                    let scale = projection.pixels_per_angstrom(f64::from(depth)) as f32;
+                    let radius = cluster_radius(self.render_style, symbol, scale);
+                    let ball = Path::circle(point, radius);
+                    frame.fill(
+                        &ball,
+                        group_color(self.color_theme, self.canvas_theme, symbol),
+                    );
+                    frame.stroke(
+                        &ball,
+                        Stroke::default()
+                            .with_color(Color { a: 0.8, ..edge })
+                            .with_width(1.2),
+                    );
+                    if radius >= 6. {
+                        let gleam = point - Vector::new(radius * 0.32, radius * 0.32);
+                        frame.fill(
+                            &Path::circle(gleam, radius * 0.24),
+                            Color {
+                                a: 0.42,
+                                ..Color::WHITE
+                            },
+                        );
+                    }
+                }
+            }
+
             // Live Surface Adsorbate site preview on Cell page for slabs.
             let mut preview_label = None;
             if let Some((surf_xyz, base_xyz, ref tag)) = self.adsorbate_preview {
@@ -205,6 +260,26 @@ impl Viewport<'_> {
 
             if !self.adsorption_sites.is_empty() {
                 draw_adsorption_sites(&mut frame, self, &projection);
+            }
+            if let Some(pending) = self.pending_cluster
+                && let Some(target) = pending.target
+            {
+                let (p, _) = projection.project_world(target);
+                let color = if pending.positions.is_err() {
+                    Color::from_rgb8(220, 55, 60)
+                } else {
+                    accent
+                };
+                let ring = Path::circle(p, 10.);
+                frame.stroke(&ring, Stroke::default().with_color(bg).with_width(5.));
+                let stroke = if pending.selected_site.is_some() {
+                    Stroke::default().with_color(color).with_width(2.5)
+                } else {
+                    dashed_stroke(color, 2.5, &[5., 3.])
+                };
+                frame.stroke(&ring, stroke);
+                frame.fill(&Path::circle(p, 4.), bg);
+                frame.fill(&Path::circle(p, 2.5), color);
             }
 
             // Bond rubber-band line from bond anchor to cursor.
@@ -683,20 +758,44 @@ impl canvas::Program<super::super::Action> for GroupIcon {
     }
 }
 
-fn draw_group_atoms<'a>(
+// Keep the temporary dots legible beside the site markers. Space-fill
+// uses a slightly inset van der Waals outline to separate nearby atoms.
+fn cluster_radius(style: RenderStyle, symbol: &str, scale: f32) -> f32 {
+    let radius = match style {
+        RenderStyle::SpaceFilling => super::super::analyze::bondi_vdw_radius(symbol) as f32 * 0.85,
+        _ if symbol == "H" => 0.3,
+        RenderStyle::BallAndStick => 0.58,
+        _ => 0.42,
+    };
+    (scale * radius).clamp(4., 48.)
+}
+
+fn group_color(palette: super::ColorTheme, canvas: super::CanvasTheme, sym: &str) -> Color {
+    // As in the shaded model, Publication uses the Presentation swatches.
+    // Label ink alone makes the entire preview grey in that theme.
+    let [r, g, b] = if sym == "H" {
+        [235, 239, 244]
+    } else {
+        palette
+            .element_swatch(sym, canvas)
+            .or_else(|| super::ColorTheme::Presentation.element_swatch(sym, canvas))
+            .unwrap_or_else(|| palette.element_color(sym, canvas))
+    };
+    Color::from_rgba8(r, g, b, 0.94)
+}
+
+fn draw_group_bonds(
     frame: &mut Frame,
-    (palette, canvas): (super::ColorTheme, super::CanvasTheme),
-    points: &[Point],
-    symbols: impl Iterator<Item = &'a str>,
+    point: impl Fn(usize) -> Option<Point>,
     bonds: impl Iterator<Item = (usize, usize, u8)>,
     accent: Color,
     radius: f32,
-) {
+) -> Stroke<'static> {
     let stroke = Stroke::default()
         .with_color(Color { a: 0.84, ..accent })
         .with_width((radius * 0.26).clamp(0.9, 1.8));
     for (i, j, order) in bonds {
-        let (Some(&a), Some(&b)) = (points.get(i), points.get(j)) else {
+        let (Some(a), Some(b)) = (point(i), point(j)) else {
             continue;
         };
         let delta = b - a;
@@ -708,19 +807,22 @@ fn draw_group_atoms<'a>(
             frame.stroke(&Path::line(a + offset, b + offset), stroke);
         }
     }
+    stroke
+}
+
+fn draw_group_atoms<'a>(
+    frame: &mut Frame,
+    (palette, canvas): (super::ColorTheme, super::CanvasTheme),
+    points: &[Point],
+    symbols: impl Iterator<Item = &'a str>,
+    bonds: impl Iterator<Item = (usize, usize, u8)>,
+    accent: Color,
+    radius: f32,
+) {
+    let stroke = draw_group_bonds(frame, |i| points.get(i).copied(), bonds, accent, radius);
     for (sym, &point) in symbols.zip(points) {
-        // As in the shaded model, Publication uses the Presentation swatches.
-        // Label ink alone makes the entire preview grey in that theme.
-        let [r, g, b] = if sym == "H" {
-            [235, 239, 244]
-        } else {
-            palette
-                .element_swatch(sym, canvas)
-                .or_else(|| super::ColorTheme::Presentation.element_swatch(sym, canvas))
-                .unwrap_or_else(|| palette.element_color(sym, canvas))
-        };
         let circle = Path::circle(point, if sym == "H" { radius * 0.58 } else { radius });
-        frame.fill(&circle, Color::from_rgba8(r, g, b, 0.94));
+        frame.fill(&circle, group_color(palette, canvas, sym));
         frame.stroke(&circle, stroke);
     }
 }
@@ -1513,7 +1615,7 @@ fn draw_steric_clashes(frame: &mut Frame, vp: &Viewport<'_>, projection: &Projec
 fn draw_adsorption_sites(frame: &mut Frame, vp: &Viewport<'_>, projection: &Projection) {
     use reshiki::materials3d::SurfaceSiteKind;
 
-    for site in vp.adsorption_sites.iter() {
+    for (_, site) in vp.visible_sites() {
         let (p, _) = projection.project_world(site.position);
         let (fill, stroke) = match site.kind {
             SurfaceSiteKind::Top => (
@@ -1531,7 +1633,13 @@ fn draw_adsorption_sites(frame: &mut Frame, vp: &Viewport<'_>, projection: &Proj
                 Color::from_rgba8(79, 70, 229, if site.occupied { 0.40 } else { 0.95 }),
             ),
         };
-        let r = if site.occupied { 4.2 } else { 5.8 };
+        let r = if vp.pending_cluster.is_some() {
+            if site.occupied { 2.5 } else { 3.5 }
+        } else if site.occupied {
+            4.2
+        } else {
+            5.8
+        };
         let path = match site.kind {
             SurfaceSiteKind::Top => Path::circle(p, r),
             SurfaceSiteKind::Bridge => Path::new(|b| {

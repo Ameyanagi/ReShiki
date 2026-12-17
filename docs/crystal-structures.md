@@ -265,9 +265,17 @@ direction of each bonded image, including bonds across cell boundaries.
 Replacing a hydrogen with an atom or a fragment keeps it in that hydrogen’s
 cell image.
 
-**Rotate ±15°** keeps selected atoms of a finite molecule together across
-cell faces and preserves their bond images. Studio refuses a rotation if
-the selected bonds form an extended periodic network.
+To move a group together, select its atoms and open **Studio clipboard**
+in **Build** or **Cell**. Pick **X**, **Y**, **Z** or, in a cell, **Normal**
+(perpendicular to the a–b plane). Enter a positive **Step** in ångströms
+and choose **− Move** or **+ Move**. With two or more atoms, enter an
+**Angle** in degrees and choose **− Rotate** or **+ Rotate**. The default
+is 15°. The axis passes through the center of the selected atoms.
+
+Unfreeze or deselect frozen atoms before moving the group. Rotation
+keeps a finite molecule together across cell faces and preserves its
+bond images. Studio refuses a rotation if the selected bonds form an
+extended periodic network.
 
 **Invert stereocenter** rotates the two smallest movable branches as rigid
 groups, preserving the handedness of other centers. If ring bonds or frozen
@@ -693,6 +701,58 @@ checks the size against the 10,000-atom Studio limit before creating a tab.
 Check the charge, spin and [calculation method](#choosing-a-model-in-3d-studio)
 before relaxing a cluster. The material and shape alone do not establish
 which structure is most stable.
+
+### Copy a structure onto a surface
+
+1. In the source Studio tab, open **Build → Studio clipboard**.
+   Choose **Copy whole** with no atoms selected, or select the atoms
+   you want and choose **Copy selection**. You can close this tab.
+2. In the target Studio tab, open a slab with vacuum. Choose **Paste**
+   in **Build** or **Cell**. The button shows the number of copied atoms.
+3. Pick **Top**, **Bridge** or **Hollow**. Studio previews a free site.
+   To pin a particular site, click one of the free markers. Choose the
+   site type again to release the pin. Slabs above 260 atoms use
+   automatic placement without markers.
+4. Set **Height** from the site to the lowest atom center. Change
+   **Tilt** to lean the structure and **Azimuth** to turn it around
+   the surface normal. Use **Fit** to inspect the whole preview.
+5. Choose **Apply** to place the group or **Cancel** to discard the preview.
+   When editing a field, press **Escape** once to leave the field and again
+   to cancel the preview. The pasted atoms stay selected. Use **Normal**
+   with **+ Move** to lift them away from the surface. Each change has
+   its own Undo step.
+
+While placing an element or a functional group on one atom, look below
+**Build Fragment** for **Studio clipboard**. Switch to **Move** to bring
+the group controls to the top.
+
+If you start with **Pt(111) + CO**, select the adsorbate and delete it
+to make a clean terrace. Studio drops CO from the starter name. A custom
+title or a name loaded from a file is preserved.
+
+![Lu₁₃ above a hollow site on Pt(111) after a 30° turn](images/studio-cluster-placement/lu13-turned.png)
+
+If the group comes within bonding range of a periodic copy, Studio
+shows the pair, distance and cutoff. Try changing the azimuth or use
+**Bake supercell** to increase the lateral separation. For example, on
+this 4 × 4 Pt(111) terrace a 30° turn separates the neighboring Lu₁₃
+clusters enough to place them. Height changes the gap to the substrate.
+
+You can also use **Ctrl+C** and **Ctrl+V** (**⌘C** and **⌘V** on Mac)
+with the Studio canvas active. In **Compute**, copying uses the displayed
+calculation frame. In a molecular tab, pasting puts the copy beside the
+existing atoms. For a bulk crystal, create a slab with vacuum first.
+
+The Studio clipboard keeps the copied atoms, internal bonds and constraints
+that lie entirely within the selection. It leaves cut bonds open and adds
+no bonds to the surface. For a network extending through the cell, select
+a finite piece or use **Extract shell**. Use **Copy group** instead when
+you want to replace a terminal H or CH₃ through a particular bond.
+
+**Wrap** keeps bonded fragments together across cell boundaries. If
+separate adsorbate fragments would shift into different cells, Studio
+skips the wrap. This also applies to fragments pasted separately. Move
+them inside the cell first.
 
 ### Check the point group of a cluster
 

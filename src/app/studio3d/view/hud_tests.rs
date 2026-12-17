@@ -1,3 +1,5 @@
+mod group_controls;
+
 use super::*;
 use crate::app::studio3d::{BuildPalette, FragmentCategory, FragmentKind, LabelMode, Structure};
 use iced::advanced::{
