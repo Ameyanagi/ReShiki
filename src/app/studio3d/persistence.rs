@@ -1205,9 +1205,11 @@ fn write_input_bundle(folder: &Path, files: &[super::input::GeneratedFile]) -> R
         for entry in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
             let name = entry.map_err(|e| e.to_string())?.file_name();
             let name = name.to_string_lossy();
-            if name == "POSCAR"
-                || name.strip_suffix("_POSCAR").is_some_and(|index| {
-                    index.len() == 2 && index.bytes().all(|b| b.is_ascii_digit())
+            if name.eq_ignore_ascii_case("POSCAR")
+                || name.split_once('_').is_some_and(|(index, file)| {
+                    index.len() == 2
+                        && index.bytes().all(|b| b.is_ascii_digit())
+                        && file.eq_ignore_ascii_case("POSCAR")
                 })
             {
                 return Err(conflict(&name));
