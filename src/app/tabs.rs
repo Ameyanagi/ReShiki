@@ -144,7 +144,7 @@ fn cap(widths: &[f32], room: f32) -> f32 {
 }
 
 /// `name` shortened with an ellipsis to fit `width` at the tab text size.
-fn elide(name: &str, width: f32) -> String {
+pub(super) fn elide(name: &str, width: f32) -> String {
     let width = width + 0.5;
     if text_width(name, 12.) <= width {
         return name.to_owned();

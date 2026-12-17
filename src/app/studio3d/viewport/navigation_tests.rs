@@ -18,9 +18,77 @@ fn send(
 }
 
 #[test]
+fn fit_keeps_atom_edges_and_group_previews_clear_of_the_display_controls() {
+    // A cage-sized chain puts both end atoms exactly on the fit boundary.
+    let mut chain = Structure::empty();
+    for i in 0_usize..6 {
+        chain.add_atom("C", [0., i as f64 * 1.42 - 3.55, 0.], i.checked_sub(1));
+    }
+    let mut studio = Studio::new(None, chain, None, None, [1; 3]);
+    studio.camera.rotation = [1., 0., 0., 0.];
+    studio.camera.perspective = 0.;
+    for (width, top) in [(440., 112.), (596., 88.), (1212., 48.)] {
+        let size = Size::new(width, 480.);
+        let bounds = Rectangle::with_size(size);
+        studio.viewport_size = size;
+        studio.camera.pan = [0., -50.];
+        studio.camera.zoom = 2.;
+        handle_studio_local_action(&mut studio, Action::FitCamera);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        let state = ViewportState::default();
+        let p = vp.projection(&state, bounds, false).unwrap();
+        let (_, radius, _) = p.sites[0];
+        assert!((p.sites[5].0.y - radius - top).abs() < 0.01);
+        assert!((p.sites[0].0.y + radius - (size.height - 48.)).abs() < 0.01);
+        let preview = [[0., 18., 0.]];
+        vp.camera = vp.fit_preview(size, &preview);
+        let p = vp.projection(&state, bounds, false).unwrap();
+        assert!(p.project_world(preview[0]).0.y >= top + 15.);
+        for (center, r, _) in p.sites {
+            assert!(center.y - r >= top && center.y + r <= size.height - 48.);
+        }
+    }
+}
+
+#[test]
+fn compact_slab_fit_keeps_the_repeated_cell_between_the_controls() {
+    let repeat = [3, 2, 1];
+    let mut studio = Studio::new(
+        None,
+        Structure::preset(Preset::Pt111Slab),
+        None,
+        None,
+        repeat,
+    );
+    let cell = studio.structure.cell.unwrap();
+    // Pt(111) side elevation along a, with the surface normal up.
+    studio.camera.rotation = [0.5, -0.5, -0.5, -0.5];
+    let size = Size::new(380., 320.);
+    studio.viewport_size = size;
+    handle_studio_local_action(&mut studio, Action::FitCamera);
+    let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+    let p = vp
+        .projection(&ViewportState::default(), Rectangle::with_size(size), false)
+        .unwrap();
+    let area = fit_area(size);
+    for &(center, radius, _) in &p.sites {
+        assert!(center.y - radius >= area.y && center.y + radius <= area.y + area.height);
+    }
+    for a in [0., 3.] {
+        for b in [0., 2.] {
+            for c in [0., 1.] {
+                let corner = p.project_world(cell.cartesian([a, b, c])).0;
+                assert!(area.contains(corner), "{corner:?} outside {area:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn scrolling_keeps_the_target_under_the_pointer_in_a_panned_view() {
     for (preset, repeat, size) in [
         (Preset::Caffeine, [1; 3], Size::new(940., 730.)),
+        (Preset::Caffeine, [1; 3], Size::new(596., 480.)),
         (Preset::Pt111Slab, [3, 3, 1], Size::new(420., 290.)),
         (Preset::Pt111Slab, [3, 3, 1], Size::new(440., 200.)),
         (Preset::Pt111Slab, [3, 3, 1], Size::new(1600., 1200.)),
