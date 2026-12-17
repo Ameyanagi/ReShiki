@@ -62,12 +62,18 @@ its picture, and a double-click opens the drawing in ReShiki. "Vector" and
 
 ### Windows
 
-[Numbering figures in Office files](typography.md#number-figures-in-office-files)
-can leave extra space around the drawing to keep its original frame.
-If you double-click a figure and remove its last compound number, ReShiki
-keeps that frame. Saving again after panning, zooming or reopening also
-keeps it. The next edit to the unnumbered drawing fits the frame to its
-contents again.
+When you double-click an embedded drawing with extra margins, ReShiki
+keeps its frame as you edit the molecule, remove the last compound number
+or save after reopening. This applies whether you added the space yourself
+or [numbered figures in an Office file](typography.md#number-figures-in-office-files).
+ReShiki checks the margins before each edit. A tightly cropped drawing
+still resizes to fit its contents.
+
+For example, this [numbered figure](images/compound-office-numbering/frame-numbered.png)
+stays 38.10 × 23.64 mm after you [remove its number](images/compound-office-numbering/frame-removed.png)
+and [add a chlorine atom](images/compound-office-numbering/frame-edited.png).
+A [fresh paste of the same product](images/compound-office-numbering/frame-tight.png)
+takes only 28.73 × 11.83 mm.
 
 | App                                                             | Copy                                                        | Copy Image               | Status                                                                                                  |
 | --------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------- |
