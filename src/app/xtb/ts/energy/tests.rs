@@ -1730,6 +1730,7 @@ mod execution {
         let before_edit = app.tab.doc.clone();
         let note = app.tab.doc.next_id();
         app.tab.doc.annotations.push(reshiki::document::Annotation {
+            background: None,
             id: note,
             position: Point::new(1000., 1000.),
             text: "Independent note".into(),

@@ -769,6 +769,7 @@ fn editable_drawing_output_matches_original_writer() -> anyhow::Result<()> {
     }
     let mut text = Document::default();
     text.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Point::new(-37.125, 98.3),
@@ -868,6 +869,7 @@ fn editable_drawing_output_matches_original_writer() -> anyhow::Result<()> {
     ] {
         let mut doc = Document::default();
         doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 1,
             position: Point::new(2., 3.),
@@ -1212,6 +1214,7 @@ fn invalid_export_geometry_and_text_return_errors() -> anyhow::Result<()> {
     }
     let mut text = Document::default();
     text.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Point::default(),

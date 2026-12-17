@@ -475,10 +475,8 @@ impl App {
             }
             Action::Ring(size, aromatic) => {
                 self.palette = None;
-                self.ring_size = size;
+                self.set_ring_size(size);
                 self.aromatic_ring = aromatic;
-                self.toolbar.ring = Tool::Ring;
-                self.tool = Tool::Ring;
             }
             Action::RingPreset(preset) => {
                 self.palette = None;
@@ -859,6 +857,8 @@ impl App {
         body
     }
     pub(super) fn select_tool(&mut self, tool: Tool) {
+        // Explicitly choosing even the current tool gives it the next canvas press.
+        self.cancel_color_pick();
         if self.tool != tool {
             self.tab.inspector_ui.clear_requested_molecule();
             self.custom_element_invalid = false;

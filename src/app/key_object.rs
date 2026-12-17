@@ -376,6 +376,7 @@ mod tests {
         };
         let (mut app, ids) = app_with_atoms();
         let text = Annotation {
+            background: None,
             id: app.tab.doc.next_id(),
             position: Point::new(-40., -10.),
             text: "label".into(),

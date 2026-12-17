@@ -34,6 +34,13 @@ impl MoleculeCanvas<'_> {
         }
         let point = point?;
         let p = self.camera.world(point, bounds);
+        // A right-click while an eyedropper is armed cancels the pick
+        // instead of opening the context menu.
+        if self.color_pick {
+            state.end_gesture();
+            state.last_click = None;
+            return Some(Action::publish(Edit::StopColorPick).and_capture());
+        }
         let mut hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
         if hit.is_empty() {
             hit = ring_at(self.doc, p).unwrap_or_default();
@@ -93,6 +100,16 @@ impl MoleculeCanvas<'_> {
             state.shift_click = None;
         }
         let p = self.camera.world(point, bounds);
+        // An armed eyedropper samples instead of editing: no gesture starts
+        // and nothing is placed while the pick waits for this click.
+        if self.color_pick {
+            state.end_gesture();
+            state.last_click = None;
+            return Some(
+                Action::publish(Edit::SampleColor(p, self.camera.world_len(PICK_RADIUS_PX)))
+                    .and_capture(),
+            );
+        }
         if let Some(context) = self.equipment_authoring {
             state.end_gesture();
             state.last_click = None;

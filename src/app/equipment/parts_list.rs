@@ -266,6 +266,7 @@ fn cell_height(text: &str, width: f32, width_pt: f32, header: bool) -> f32 {
     // Measure with the same text wrapping used by a native table. The frame's
     // height does not affect wrapping in an upright cell.
     let annotation = Annotation {
+        background: None,
         id: 0,
         position: Point::new(width * 0.05, 1.),
         text: text.to_owned(),

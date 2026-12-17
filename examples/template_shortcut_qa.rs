@@ -113,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
             dest.offset(-(lo.x + hi.x) / 2., -(lo.y + hi.y) / 2.),
         );
         sheet.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: sheet.next_id(),
             position: dest.offset(-120., 170.),

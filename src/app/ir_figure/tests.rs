@@ -438,6 +438,7 @@ fn rebuilding_the_first_figure_in_a_lasting_row_keeps_its_slot() {
     app.tab.doc.annotations.insert(
         0,
         Annotation {
+            background: None,
             id: neighbor,
             position: hi.offset(100., 0.),
             text: "Neighbor".into(),

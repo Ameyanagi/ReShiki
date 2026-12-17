@@ -487,6 +487,7 @@ fn place_whole(
     format.width_pt = None;
     format.name_breaks = false;
     let mut caption = Annotation {
+        background: None,
         angle: 0.,
         id: doc.next_id(),
         position,

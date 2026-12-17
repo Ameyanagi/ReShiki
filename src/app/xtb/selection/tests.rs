@@ -256,6 +256,7 @@ fn selection_hint_says_what_to_click() {
 
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         id: caption,
         position: Point::default(),
         text: "Sample".into(),

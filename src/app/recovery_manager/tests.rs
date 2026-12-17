@@ -717,6 +717,7 @@ fn blank_drafts_are_only_those_with_nothing_drawn() {
     );
     let mut note = Document::default();
     note.annotations.push(Annotation {
+        background: None,
         id: 1,
         position: Point::default(),
         text: "Yield 82%".into(),

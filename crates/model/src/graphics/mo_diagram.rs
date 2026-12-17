@@ -1624,6 +1624,7 @@ impl Layout {
                 .and_then(|mo| mo.label_color)
                 .unwrap_or(g.style.stroke);
         let mut a = Annotation {
+            background: None,
             id: g.id,
             position: Point::default(),
             text: label.text.clone(),

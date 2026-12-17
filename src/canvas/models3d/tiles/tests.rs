@@ -191,6 +191,7 @@ fn native_table_tiles_share_export_clips_wrapped_fonts_and_canvas_colors() {
         };
         let text = "wrapped table text preserves every hidden word";
         doc.annotations.push(Annotation {
+            background: None,
             id: 1,
             position: World::new(5., 5.),
             text: text.into(),

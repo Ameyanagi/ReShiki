@@ -313,6 +313,7 @@ impl CdxmlScene {
                 }
                 .into_document()?;
                 let mut caption = document::Annotation {
+                    background: None,
                     id: c.id,
                     position: narrow(c.position),
                     text,

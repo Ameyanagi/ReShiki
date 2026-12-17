@@ -343,6 +343,7 @@ fn generated_layout_preserves_manual_presentation_and_packs_ink_bounds() {
     });
     let annotation = source.next_id();
     source.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: annotation,
         position: Point::new(-80., 140.),
@@ -494,6 +495,7 @@ fn union_publication_source() -> Document {
         });
     let caption = source.next_id();
     source.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(-330., 180.),
@@ -678,6 +680,7 @@ fn prepared_expansion_errors_keep_original_tab_history_and_status() {
     app.tab.doc = union_publication_source();
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(0., 200.),
@@ -719,6 +722,7 @@ fn prepared_expansion_errors_keep_original_tab_history_and_status() {
         .doc
         .annotations
         .push(reshiki::document::Annotation {
+            background: None,
             angle: 0.,
             id,
             position: Point::new(1e30, 80.),

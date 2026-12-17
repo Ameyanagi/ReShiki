@@ -7,6 +7,7 @@ fn drawing() -> Document {
     let b = doc.add_atom("O", Point::new(42., 0.));
     doc.add_bond(a, b, 1, "plain");
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 100,
         position: Point::new(0., 60.),
@@ -97,6 +98,7 @@ fn check_caption_hit_sample(publish_mesh: bool) -> bool {
     let mut doc = Document::default();
     let source = doc.add_atom("C", Point::default());
     let mut caption = Annotation {
+        background: None,
         id: 10,
         text: "O".into(),
         position: Point::new(200., 20.),

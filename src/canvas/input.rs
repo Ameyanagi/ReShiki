@@ -302,6 +302,12 @@ impl MoleculeCanvas<'_> {
         } else {
             mouse::Interaction::Idle
         };
+        // An armed eyedropper shows the closest cursor Iced has for one:
+        // winit offers no pipette icon, so the pick reads as a crosshair
+        // until the sample lands.
+        if self.color_pick {
+            return mouse::Interaction::Crosshair;
+        }
         if let Some(bend) = self.tube_bend {
             if matches!(state.gesture, Some(Gesture::Pan { .. }))
                 || bend.can_rotate

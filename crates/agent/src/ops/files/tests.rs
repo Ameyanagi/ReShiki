@@ -426,6 +426,7 @@ async fn svg_file_saves_default_to_outlines_and_allow_live_text() {
     let host = host(both(dir.path()));
     let mut doc = Document::default();
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Default::default(),

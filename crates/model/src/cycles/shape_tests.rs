@@ -298,6 +298,7 @@ fn explicit_shapes_roundtrip_at_version_40_and_survive_copying_and_remapping() {
         let doc = Document {
             graphics: vec![g],
             annotations: vec![Annotation {
+                background: None,
                 id: 2,
                 angle: 0.,
                 position: Point::new(10., 20.),

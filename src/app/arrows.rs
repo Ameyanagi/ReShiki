@@ -837,6 +837,7 @@ impl App {
             .into()
     }
     pub(super) fn set_arrow_style(&mut self, style: Preset) {
+        self.cancel_color_pick();
         self.tab.arrows.cancel_source();
         self.tab.arrow_style = style;
         self.tab.arrows.style = reshiki::arrows::ArrowStyle::preset(style);

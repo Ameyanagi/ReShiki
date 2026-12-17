@@ -7,7 +7,7 @@ use crate::{
     style::HydrogenIsotopes,
     typography::{TextFormat, TextStyle},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod bracket_superscript_tests;
 mod clipboard;
@@ -503,7 +503,7 @@ fn write_impl(
     w.bonds()?;
     w.circles(&rings)?;
     w.labels()?;
-    w.annotations()?;
+    let cell_sizes = w.annotations()?;
     w.marks()?;
     w.hidden_charges()?;
     w.arrows()?;
@@ -520,6 +520,7 @@ fn write_impl(
         .flat_map(|r| r.plusses.iter().copied())
         .collect();
     let middle = w.graphics(&plusses)?;
+    w.textbox_backgrounds(middle, &cell_sizes)?;
     w.generic_units()?;
     let arrow_nodes: std::collections::HashSet<_> = document
         .arrows
@@ -538,6 +539,48 @@ fn write_impl(
         ) || arrow_nodes.contains(&key)
         {
             w.tree.set(key, "Z", middle.to_string())?;
+        }
+    }
+    // The canvas draws each annotation's background box and then its glyphs
+    // in document order, over the whole middle layer but below the
+    // foreground graphics, which `graphics()` lifts by the caption band. In
+    // that band, lift the captions `caption_band` enumerates — the boxed
+    // ones and the plain captions the scene paints over an earlier box —
+    // each above its own background box (written at the matching offset in
+    // textbox_backgrounds) and below whatever comes next. Plain captions
+    // before every boxed one keep `middle`, already below the band.
+    let band = objects::caption_band(document);
+    if !band.is_empty() {
+        // One indexed scan of the exported nodes replaces rescanning every
+        // object per caption: a large drawing with one early background
+        // would otherwise compare its whole node list once per band entry.
+        // Documents without a painted background keep the zero-cost path,
+        // and the sweep charges the work budget like the other passes'.
+        let ids: HashSet<u64> = band
+            .iter()
+            .filter_map(|(index, _, _)| document.annotations.get(*index))
+            .map(|a| a.id)
+            .collect();
+        let mut nodes_by_annotation: HashMap<u64, Vec<Key>> = HashMap::new();
+        let scanned = w.objects.len();
+        w.spend(scanned)?;
+        for &(id, node) in &w.objects {
+            // A background shares its caption's owner but keeps its own Z.
+            if ids.contains(&id) && w.tree.node(node)?.tag == "t" {
+                nodes_by_annotation.entry(id).or_default().push(node);
+            }
+        }
+        for (index, _, text_offset) in &band {
+            let Some(annotation) = document.annotations.get(*index) else {
+                continue;
+            };
+            let Some(nodes) = nodes_by_annotation.get(&annotation.id) else {
+                continue;
+            };
+            let z = (middle + 1 + text_offset).to_string();
+            for &node in nodes {
+                w.tree.set(node, "Z", z.clone())?;
+            }
         }
     }
     w.crossings(middle)?;
@@ -564,9 +607,12 @@ fn write_impl(
         };
         w.tree.set(node, crate::exchange::MAP_ORIGIN, origin)?;
     }
-    if !document.ring_fills.is_empty() {
+    if !document.ring_fills.is_empty() || !objects::caption_band(document).is_empty() {
         // Editable readers need a distinct stacking ordinal for every object.
         // Equal Z values on atoms/bonds can make an opaque fill cover them.
+        // Each textbox background sits directly beneath its own caption,
+        // so every Z must stay distinct and deterministic to keep the
+        // box-then-text order.
         let mut layers = Vec::new();
         for key in w.tree.descendants(w.page)? {
             if let Some(z) = w.tree.get(key, "Z")? {
@@ -611,6 +657,8 @@ fn write_impl(
 mod looks_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod textbox_background_tests;
 
 impl<'a> Writer<'a> {
     fn spend(&mut self, n: usize) -> Result<()> {

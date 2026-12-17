@@ -305,6 +305,7 @@ fn select_all_keeps_a_closed_caption_inspector_closed() {
         app.tab.camera.zoom = 2.;
         app.tab.camera.center = Point::new(42., -20.);
         app.tab.doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 1,
             position: Point::new(-120., 30.),
@@ -345,6 +346,7 @@ fn caption_context_menu_keeps_a_closed_inspector_closed() {
         app.tab.camera.zoom = 2.;
         app.tab.camera.center = Point::new(42., -20.);
         app.tab.doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: 1,
             position: Point::new(-120., 30.),
@@ -402,6 +404,7 @@ fn selection_revealing_properties_keeps_targets_at_the_same_screen_position() {
             app.tab.fit_to_view = true;
             let at = Point::new(-120., 30.);
             app.tab.doc.annotations.push(Annotation {
+                background: None,
                 angle: 0.,
                 id: 1,
                 position: at,
