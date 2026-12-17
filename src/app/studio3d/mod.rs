@@ -3763,7 +3763,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 return;
             }
             let aligned_info = if let Some(res) = &mut studio.compute_result
-                && res.frames.len() >= 2
+                && res.active_frame > 0
                 && let (Some(first), Some(active)) = (
                     res.frames.first().cloned(),
                     res.frames.get(res.active_frame).cloned(),
@@ -3773,6 +3773,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             {
                 let frame_idx = res.active_frame;
                 if let Some(frame_mut) = res.frames.get_mut(frame_idx) {
+                    // Only the preview moves. Keep the working geometry and Revert snapshot.
+                    if res.applied_frame == Some(frame_idx) && frame_mut.coords != aligned.aligned {
+                        res.applied_frame = None;
+                    }
                     let r = aligned.rotation;
                     frame_mut.coords = aligned.aligned;
                     for f in &mut frame_mut.forces {

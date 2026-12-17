@@ -25,7 +25,9 @@ If you already have the product, choose **From another tab or 2D path** and sele
 
 **Max force** reports the physical force on the displayed image. Convergence uses the NEB force on movable sites. These can differ, particularly with frozen atoms. **QST2 / NEB Input** opens export options for the captured pair.
 
-Browsing the path leaves the working coordinates unchanged. To keep a particular geometry, choose **Apply** on that image and save a Studio copy. The Studio file contains the working structure. Keep the endpoints in separate files if you want to reconstruct the path after closing the tab.
+If a saved 2D path identifies a saddle or climbing image, Studio can export that geometry as the starting guess for Gaussian QST3 or ORCA NEB-TS even when the profile shows **No barrier estimate**. A saved guess alone does not establish a barrier.
+
+Browsing the path leaves the working coordinates unchanged. **Align** rotates and translates the preview to match the starting orientation. If alignment changes an image you already applied, choose **Apply** again to keep its new orientation. To keep a particular geometry, choose **Apply** on that image and save a Studio copy. The Studio file contains the working structure. Keep the endpoints in separate files if you want to reconstruct the path after closing the tab.
 
 ## From a drawn reaction
 

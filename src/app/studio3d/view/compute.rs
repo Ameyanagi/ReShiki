@@ -779,7 +779,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                             format!("IDPP path preview · {count} images")
                         } else if n.energies_kcal.is_empty() {
                             format!("2D TS · {count} images · Geometry only")
-                        } else if n.has_ts_guess() {
+                        } else if n.barriers_kcal().is_some() {
                             format!("{} · TS estimate", n.target_label())
                         } else {
                             format!("{} · No barrier estimate", n.target_label())

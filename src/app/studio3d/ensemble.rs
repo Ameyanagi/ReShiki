@@ -605,6 +605,8 @@ impl Default for NebConfig {
 pub struct NebPathSummary {
     pub backend_label: String,
     pub ts_image: usize,
+    /// A saved interior guess is usable independently of the energy profile.
+    pub(super) saved_ts_guess: bool,
     pub reaction_energy_kcal: f64,
     /// Empty for geometry-only paths. Those have no barrier or reaction energy to display.
     pub energies_kcal: Vec<f64>,
@@ -623,8 +625,7 @@ impl NebPathSummary {
     }
 
     pub(super) fn has_ts_guess(&self) -> bool {
-        // A saved 2D TS can have a designated geometry but no energy profile.
-        !self.is_idpp_only && (self.energies_kcal.is_empty() || self.barriers_kcal().is_some())
+        self.saved_ts_guess || self.barriers_kcal().is_some()
     }
 
     pub(super) fn barrier_label(&self) -> String {
@@ -1046,6 +1047,7 @@ pub(super) fn build_idpp_preview(
     let summary = NebPathSummary {
         backend_label: "IDPP Interpolation".into(),
         ts_image: mid,
+        saved_ts_guess: false,
         reaction_energy_kcal: 0.0,
         energies_kcal: Vec::new(),
         arc_lengths_a: arcs,
@@ -1282,6 +1284,7 @@ pub(super) fn run_neb_with_potential(
     let summary = NebPathSummary {
         backend_label,
         ts_image,
+        saved_ts_guess: false,
         reaction_energy_kcal: rxn_kcal,
         energies_kcal,
         arc_lengths_a: arcs,
@@ -1447,10 +1450,20 @@ pub(super) fn import_from_2d_ts_result(
         .map(|&e| (e - e0_ha) * KCAL_PER_HARTREE)
         .collect();
 
-    let ts_image = ts_hint.filter(|&idx| idx < n_img).unwrap_or_else(|| {
+    // A geometry-only trajectory may lack run metadata. Its midpoint alone
+    // is not a guess, but an exact copy of the stored saddle is.
+    if ts_hint.is_none() && energies_kcal.is_empty() {
+        ts_hint = path_coords
+            .iter()
+            .position(|p| p == &saddle.positions_angstrom);
+    }
+    let saved_ts = ts_hint.filter(|&idx| idx > 0 && idx < n_img - 1);
+    let ts_image = saved_ts.unwrap_or_else(|| {
         energies_kcal
             .iter()
             .enumerate()
+            .take(n_img - 1)
+            .skip(1)
             .max_by(|a, b| a.1.total_cmp(b.1))
             .map_or(n_img / 2, |(idx, _)| idx)
     });
@@ -1528,6 +1541,7 @@ pub(super) fn import_from_2d_ts_result(
     let summary = NebPathSummary {
         backend_label: method_label,
         ts_image,
+        saved_ts_guess: saved_ts.is_some(),
         reaction_energy_kcal: rxn_kcal,
         energies_kcal,
         arc_lengths_a: arcs,
@@ -2229,6 +2243,103 @@ mod tests {
         let (r, p, result, _) = import_from_2d_ts_result(&doc, &calc).unwrap();
         assert_eq!(result.frames.len(), 3);
         assert!(r.atoms.iter().chain(&p.atoms).all(|a| a.isotope.is_none()));
+    }
+
+    fn saved_search(
+        calc: &mut reshiki::qcdata::CalcResult,
+    ) -> &mut reshiki::qcdata::TransitionStateRun {
+        calc.run
+            .as_mut()
+            .unwrap()
+            .transition_state
+            .as_deref_mut()
+            .unwrap()
+    }
+
+    #[test]
+    fn saved_2d_ts_guesses_survive_export_without_a_barrier() {
+        let (doc, mut calc) = stored_ts(0, 2);
+        let profile = [-10., -9.97, -9.95];
+        calc.trajectory.as_mut().unwrap().energies_hartree = profile.to_vec();
+        let search = saved_search(&mut calc);
+        search.endpoint_energies_hartree = Some([profile[0], profile[2]]);
+        search.irc.as_mut().unwrap().trajectory.energies_hartree = profile.to_vec();
+
+        let check = |calc: &reshiki::qcdata::CalcResult, expect_guess: bool| {
+            let (r, p, result, summary) = import_from_2d_ts_result(&doc, calc).unwrap();
+            assert_eq!(summary.ts_image, 1);
+            assert_eq!(summary.has_ts_guess(), expect_guess);
+            assert_eq!(summary.barrier_label(), "No barrier estimate");
+            assert_eq!(summary.barriers_kcal(), None);
+            assert!((summary.reaction_energy_kcal - 0.05 * KCAL_PER_HARTREE).abs() < 1e-8);
+
+            let mut path = super::super::Studio::new(None, r.clone(), None, None, [1; 3]);
+            path.neb_reactant = Some(r);
+            path.neb_product = Some(p);
+            path.neb_summary = Some(summary);
+            path.compute_result = Some(result);
+            path.neb_input_mode = true;
+            path.input.format = InputFormat::Gaussian;
+            let gaussian = path.generated_input_files().unwrap();
+            assert!(
+                gaussian[0]
+                    .text
+                    .contains(if expect_guess { "QST3" } else { "QST2" })
+            );
+            path.input.format = InputFormat::Orca;
+            let orca = path.generated_input_files().unwrap();
+            assert_eq!(orca[0].text.contains("NEB_TS_XYZFile"), expect_guess);
+            assert_eq!(orca.len(), if expect_guess { 3 } else { 2 });
+            if expect_guess {
+                for text in [&gaussian[0].text, &orca[2].text] {
+                    assert!(text.lines().any(|line| {
+                        line.split_whitespace()
+                            .eq(["H", "1.500000", "1.000000", "0.000000"])
+                    }));
+                }
+            }
+        };
+        check(&calc, true); // Saved IRC saddle.
+        saved_search(&mut calc).irc = None;
+        check(&calc, true); // Saved climbing image.
+        let trajectory = calc.trajectory.take();
+        check(&calc, true); // Separate reactant, saddle and product frames.
+        calc.trajectory = trajectory;
+        calc.endpoints = None;
+        check(&calc, true); // The complete band itself supplies both endpoints.
+        calc.run = None;
+        check(&calc, false); // Automatic maximum only.
+    }
+
+    #[test]
+    fn saved_2d_guesses_require_an_interior_geometry_and_available_endpoints() {
+        for index in [0, 2, usize::MAX] {
+            let (doc, mut calc) = stored_ts(0, 2);
+            let search = saved_search(&mut calc);
+            search.irc = None;
+            search.climbing_image = index;
+            calc.trajectory.as_mut().unwrap().energies_hartree.clear();
+            let (_, _, result, summary) = import_from_2d_ts_result(&doc, &calc).unwrap();
+            assert_eq!(result.active_frame, 1);
+            assert!(!summary.has_ts_guess());
+        }
+        let (doc, mut calc) = stored_ts(0, 2);
+        calc.run = None;
+        let band = calc.trajectory.as_mut().unwrap();
+        band.energies_hartree.clear();
+        band.positions_angstrom[9] += 0.1; // Its midpoint is not the saved saddle.
+        let (_, _, _, summary) = import_from_2d_ts_result(&doc, &calc).unwrap();
+        assert!(!summary.has_ts_guess());
+
+        for (index, role) in [(0, "reactant"), (2, "product")] {
+            let (mut doc, calc) = stored_ts(0, 2);
+            doc.science.frames.remove(index);
+            let reason = import_from_2d_ts_result(&doc, &calc).unwrap_err();
+            assert!(
+                reason.contains(role) && reason.contains("missing"),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

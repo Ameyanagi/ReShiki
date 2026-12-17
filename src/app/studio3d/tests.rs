@@ -510,6 +510,66 @@ fn applying_the_initial_frame_leaves_undo_empty_and_the_next_frame_usable() {
 }
 
 #[test]
+fn aligning_an_applied_frame_requires_an_explicit_reapply() {
+    use super::{Action, handle_studio_local_action};
+
+    let original = Structure::preset(Preset::Benzene);
+    let mut studio = Studio::new(None, original.clone(), None, None, [1; 3]);
+    let mut result = run_local_calculation(
+        &original,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        },
+    );
+    // A displaced, stretched frame stays distinct from frame zero after alignment.
+    result.task = ComputeTask::GeometryOpt;
+    let mut moved = result.frames[0].clone();
+    for p in &mut moved.coords {
+        p[0] = 1.1 * p[0] + 5.;
+    }
+    result.frames.push(moved);
+    studio.compute_source_state_id = Some(studio.geometry_state_id);
+    studio.compute_result = Some(result);
+
+    handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    let working = studio.structure.clone();
+    let state = studio.geometry_state_id;
+    handle_studio_local_action(&mut studio, Action::AlignFrameToStart);
+    let result = studio.compute_result.as_ref().unwrap();
+    assert_eq!(result.applied_frame, None);
+    let aligned = result.frames[1].coords.clone();
+    assert_eq!(studio.structure, working);
+    assert_eq!(studio.geometry_state_id, state);
+    assert_eq!(studio.undo_stack.len(), 1);
+
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().applied_frame,
+        Some(1)
+    );
+    assert!(studio.structure.atoms.iter().map(|a| a.xyz).eq(aligned));
+    assert_ne!(studio.structure, working);
+    let reapplied = studio.structure.clone();
+    handle_studio_local_action(&mut studio, Action::RevertTrajectory);
+    assert_eq!(studio.structure, original);
+    assert_eq!(studio.compute_result.as_ref().unwrap().active_frame, 0);
+
+    handle_studio_local_action(&mut studio, Action::ApplyTrajectoryFrame);
+    handle_studio_local_action(&mut studio, Action::ScrubTrajectory(1));
+    handle_studio_local_action(&mut studio, Action::AlignFrameToStart);
+    assert_eq!(
+        studio.compute_result.as_ref().unwrap().applied_frame,
+        Some(0)
+    );
+    handle_studio_local_action(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, reapplied);
+    handle_studio_local_action(&mut studio, Action::Undo);
+    assert_eq!(studio.structure, working);
+}
+
+#[test]
 fn stale_compute_results_are_discarded_and_refused_after_edits() {
     let (mut app, _) = crate::app::App::new();
     let _ = app.studio3d_action(super::Action::OpenNewTab);
