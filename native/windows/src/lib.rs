@@ -98,7 +98,7 @@ pub fn office_wmf(metafile: &[u8]) -> std::result::Result<Vec<u8>, String> {
 /// supplied by the snapshot, with display-independent physical and logical
 /// resolution. Used by Office's OLE cache.
 pub fn metafile(snapshot: &[u8]) -> std::result::Result<Vec<u8>, String> {
-    printing::metafile(snapshot).map_err(|e| e.to_string())
+    printing::office_metafile(snapshot).map_err(|e| e.to_string())
 }
 
 /// Record a figure file with display-independent physical and logical resolution.

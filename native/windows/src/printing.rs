@@ -477,8 +477,16 @@ pub(super) fn render(data: &[u8], dpi: f32) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+mod office_lines;
+
+pub(super) fn office_metafile(data: &[u8]) -> Result<Vec<u8>> {
+    let snapshot = parse(data)?;
+    let bytes = record_metafile(&snapshot)?;
+    Ok(office_lines::underlay(&snapshot, &bytes).unwrap_or(bytes))
+}
+
 pub(super) fn metafile(data: &[u8]) -> Result<Vec<u8>> {
-    record_metafile(data)
+    record_metafile(&parse(data)?)
 }
 
 /// GDI+ plays both ordinary EMF and EMF+ into a bounded transparent preview.
@@ -552,8 +560,7 @@ pub(super) fn import_metafile(bytes: &[u8]) -> Result<Vec<u8>> {
 // 0.02 mm, independently of the desktop DPI.
 const METAFILE_DPI: f32 = 2540.;
 
-fn record_metafile(data: &[u8]) -> Result<Vec<u8>> {
-    let snapshot = parse(data)?;
+fn record_metafile(snapshot: &Snapshot) -> Result<Vec<u8>> {
     let _runtime = GdiPlus::new()?;
     let mut metafile = Metafile::default();
     // Record both GDI+ vectors and their GDI fallback for Office's default
@@ -611,7 +618,7 @@ fn record_metafile(data: &[u8]) -> Result<Vec<u8>> {
                 METAFILE_DPI / 72.,
                 gp::MatrixOrderPrepend,
             ))?;
-            draw(&graphics, &snapshot, 0)?;
+            draw(&graphics, snapshot, 0)?;
         }
         let mut handle = HENHMETAFILE::default();
         check(gp::GdipGetHemfFromMetafile(metafile.0, &mut handle))?;

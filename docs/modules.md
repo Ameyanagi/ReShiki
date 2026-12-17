@@ -1472,6 +1472,7 @@ explains how the crates and modules fit together.
 - `native/windows/src/ole/object.rs`
 - `native/windows/src/ole/storage.rs`
 - `native/windows/src/printing.rs`
+- `native/windows/src/printing/office_lines.rs`: One-pixel underlays for the classic GDI half of our Office recordings.
 - `native/windows/src/recovery.rs`: Recovery copies must be recycled, never silently permanently deleted.
 - `native/windows/src/stdio.rs`: Keeps this process's standard handles out of the processes it starts.
 - `native/windows/src/window.rs`: Physical monitor/window measurements.

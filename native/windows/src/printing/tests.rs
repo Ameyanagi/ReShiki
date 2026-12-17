@@ -568,3 +568,83 @@ fn replay_metafile(bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
         result
     }
 }
+
+#[test]
+fn office_bonds_keep_their_color_at_small_sizes_and_their_original_emf_plus_ink() {
+    let _guard = METAFILE_TEST.lock().unwrap();
+    // Drawing commands use CSS pixels (0.75 pt). This reproduces the
+    // 253-unit pen at 1/16 of a 2540 DPI recording unit, about 0.448 pt,
+    // in a 13.05 x 12.73 mm frame. Both segments share the pen.
+    let snapshot = serde_json::json!({
+        "version": 1, "width_pt": 1305. * 72. / 2540., "height_pt": 1273. * 72. / 2540.,
+        "pages": [[0., 0.]], "primitives": [{
+            "kind": "path", "transform": [1., 0., 0., 1., 0., 0.],
+            "commands": [[0., 5., 29.], [1., 20., 19.], [1., 35., 29.]],
+            "stroke": {"color": [12, 34, 56, 255], "width": 253. * 96. / (16. * 2540.), "cap": "butt",
+                "join": "miter", "miter": 4., "dash_offset": 0.}
+        }]
+    });
+    let data = serde_json::to_vec(&snapshot).unwrap();
+    let original = metafile(&data).unwrap();
+    let office = office_metafile(&data).unwrap();
+    reshiki_metafile::validate(&office).unwrap();
+    let records = |b: &[u8]| u32::from_le_bytes(b[52..56].try_into().unwrap());
+    assert_eq!(records(&office), records(&original) + 5);
+    assert_eq!(office_size_mm(&office), office_size_mm(&original));
+    for (w, h) in [(49, 48), (50, 49), (74, 72)] {
+        let pixels = replay_metafile(&office, w, h);
+        for x in [0.25, 0.56] {
+            let x = (x * w as f32) as usize;
+            assert!(
+                pixels
+                    .chunks_exact(w * 4)
+                    .any(|row| row[x * 4..x * 4 + 3] == [56, 34, 12]),
+                "missing bond at {x} in {w}x{h}"
+            );
+        }
+        assert_eq!(
+            replay_metafile_plus(&office, w, h),
+            replay_metafile_plus(&original, w, h)
+        );
+    }
+    // GDI records the ring as a polygon and the chain as a polyline.
+    // At 49 x 48 the unprotected ring loses both sets of diagonal edges.
+    let mut mixed = snapshot;
+    let mut ring = mixed["primitives"][0].clone();
+    ring["commands"] = serde_json::json!([
+        [0., 20., 2.],
+        [1., 25., 5.],
+        [1., 25., 11.],
+        [1., 20., 14.],
+        [1., 15., 11.],
+        [1., 15., 5.],
+        [4.]
+    ]);
+    mixed["primitives"].as_array_mut().unwrap().push(ring);
+    let mixed = serde_json::to_vec(&mixed).unwrap();
+    let before = metafile(&mixed).unwrap();
+    let after = office_metafile(&mixed).unwrap();
+    assert_eq!(records(&after), records(&before) + 10);
+    assert_eq!(
+        replay_metafile_plus(&after, 49, 48),
+        replay_metafile_plus(&before, 49, 48)
+    );
+    let pixels = replay_metafile(&after, 49, 48);
+    let (rows, _) = pixels.as_chunks::<{ 49 * 4 }>();
+    for (x, band) in [(20, 0..8), (20, 9..17), (12, 18..34), (27, 18..34)] {
+        assert!(
+            rows[band]
+                .iter()
+                .any(|row| row[x * 4..x * 4 + 3] == [56, 34, 12]),
+            "missing bond at column {x}"
+        );
+    }
+    assert_eq!(&rows[8][80..83], &[230; 3], "the ring must stay hollow");
+
+    let mut parsed = parse(&data).unwrap();
+    parsed.primitives[0].stroke.as_mut().unwrap().dashes = Some(vec![1., 1.]);
+    assert!(office_lines::underlay(&parsed, &original).is_none());
+    parsed.primitives[0].stroke.as_mut().unwrap().dashes = None;
+    parsed.primitives[0].stroke.as_mut().unwrap().color[3] = 128;
+    assert!(office_lines::underlay(&parsed, &original).is_none());
+}
