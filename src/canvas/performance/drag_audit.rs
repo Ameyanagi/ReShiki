@@ -155,6 +155,7 @@ fn molecule(doc: &mut Document, at: World, large: bool) -> Vec<u64> {
 fn caption(doc: &mut Document, position: World, text: &str) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id,
         position,
         text: text.into(),

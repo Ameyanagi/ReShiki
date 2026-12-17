@@ -10,6 +10,7 @@ fn app() -> App {
 fn label(app: &mut App, text: &str) -> u64 {
     let id = app.tab.doc.next_id();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id,
         position: Point::new(20., 30.),
@@ -63,6 +64,7 @@ fn unicode_subscript_caption_commits_ascii_and_reopens_with_explicit_formatting(
 fn pasted_captions_normalize_subscripts_before_native_document_insertion() {
     let mut source = Document::default();
     source.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 1,
         position: Point::default(),

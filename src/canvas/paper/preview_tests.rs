@@ -24,6 +24,7 @@ fn drawing_an_unrelated_rectangle_preserves_a_legacy_caption_in_preview() {
     holder.text = Some(2);
     doc.graphics.push(holder);
     doc.annotations.push(Annotation {
+        background: None,
         id: 2,
         position: World::new(-118., -73.),
         text: "A saved caption with its original layout".into(),

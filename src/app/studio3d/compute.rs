@@ -935,6 +935,14 @@ pub(super) fn stationary_for_thermochemistry(fmax_ev_a: Option<f64>) -> bool {
 }
 
 impl ComputeResult {
+    pub(super) fn frame_label(&self, index: usize) -> String {
+        if self.task == ComputeTask::Neb {
+            format!("image {}", index + 1)
+        } else {
+            format!("frame {index}")
+        }
+    }
+
     pub(super) fn is_local_preview(&self) -> bool {
         self.executed_backend.contains("Local Preview")
     }
@@ -1809,7 +1817,7 @@ fn format_native_backend_tag(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn native_job(
+pub(super) fn native_job(
     original: &Structure,
     config: &ComputeConfig,
 ) -> Result<(reshiki_xtb_jobs::run::Job, String, String), String> {

@@ -258,6 +258,7 @@ mod tests {
             (5, 0.5 * bond, 4. * bond, "cat."),
         ] {
             doc.annotations.push(Annotation {
+                background: None,
                 angle: 0.,
                 id,
                 position: World::new(x, y),

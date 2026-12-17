@@ -51,6 +51,7 @@ fn analysis_drawing() -> (Document, [u64; 4], Vec<u64>, u64) {
     doc.contract(&[anchor, member], "OMe", "MeO").unwrap();
     let caption = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(0., 60.),
@@ -442,6 +443,7 @@ mod apply {
     async fn ops_apply_insert_places_a_linked_caption_using_the_new_label() {
         let mut before = Document::default();
         before.annotations.push(Annotation {
+            background: None,
             id: before.next_id(),
             position: Point::new(0., 30.),
             text: "Products".into(),

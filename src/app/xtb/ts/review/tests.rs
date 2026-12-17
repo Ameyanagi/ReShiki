@@ -334,6 +334,7 @@ fn hydrogenation(oxygen: bool, condition: Option<&str>, drawn_hydrogen: bool) ->
 fn condition_text(doc: &mut Document, text: &str) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(reshiki::document::Annotation {
+        background: None,
         id,
         position: Point::new(35., -20.),
         text: text.into(),

@@ -561,6 +561,7 @@ fn a_new_selection_returns_to_properties_but_styling_keeps_the_assistant() {
     app.tab.doc.add_bond(carbon, oxygen, 1, "plain");
     let caption = app.tab.doc.next_id();
     app.tab.doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(80., -30.),

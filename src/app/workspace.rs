@@ -461,6 +461,7 @@ impl App {
             atom_label: (self.element == super::palettes::R_GROUP)
                 .then_some(super::palettes::R_GROUP),
             joining: self.tab.joining.as_ref().map(|s| (&s.prepared, s.anchor)),
+            color_pick: self.tab.color_pick.is_some(),
             hidden_annotation: self.inline_label_id(),
             bond_drawing: self.tab.bond_drawing,
             chain_drawing: self.tab.chain_drawing,

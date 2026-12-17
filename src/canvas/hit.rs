@@ -105,6 +105,51 @@ pub(super) fn selection_hit_cached(
     })
 }
 
+/// What the eyedropper found under a click: the kind of object whose own
+/// color answers for the sampled stroke or fill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Probe {
+    /// A graphic shape; its style's line or inside answers.
+    Graphic(u64),
+    /// A bond between two atoms; the bond's ink answers.
+    Bond(u64, u64),
+    /// A caption (text annotation); its text color, or the stroke or fill of
+    /// a background it paints, answers.
+    Caption(u64),
+    /// An arrow; its style's color answers.
+    Arrow(u64),
+    /// Use the displayed color of an atom label.
+    Atom(u64),
+    /// A model or spectrum uses the document ink.
+    Object,
+    /// Bare canvas: the document background answers.
+    Canvas,
+}
+
+/// The object an armed eyedropper clicked, resolved through the ordinary
+/// selection hit test at `at` within `radius` world units. Pixel blending
+/// and transparency are approximated: the object's resolved color is the
+/// sample, which is exact for solid fills.
+pub(crate) fn probe_at(doc: &Document, at: World, radius: f32) -> Probe {
+    let hit = selection_hit(doc, at, radius);
+    match hit.drawing_target() {
+        Some(SelectionTarget::Bond(a, b)) => Probe::Bond(a, b),
+        Some(SelectionTarget::Item(id)) if doc.graphics.iter().any(|g| g.id == id) => {
+            Probe::Graphic(id)
+        }
+        Some(SelectionTarget::Item(id)) if doc.annotations.iter().any(|a| a.id == id) => {
+            Probe::Caption(id)
+        }
+        Some(SelectionTarget::Item(id)) if doc.arrows.iter().any(|a| a.id == id) => {
+            Probe::Arrow(id)
+        }
+        // The remaining individual drawing items are atoms.
+        Some(SelectionTarget::Item(id)) => Probe::Atom(id),
+        _ if hit.ids.is_empty() => Probe::Canvas,
+        _ => Probe::Object,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SelectionTarget {
     Item(u64),

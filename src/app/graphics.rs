@@ -3,10 +3,11 @@ use super::*;
 use crate::canvas::layered::canvas;
 use iced::widget::{checkbox, column, container, row, text, text_input, tooltip};
 use iced::{Alignment, Length, Theme};
-use reshiki::graphics::GraphicKind;
+use reshiki::graphics::{GraphicKind, LinePattern};
 use reshiki::palette::{Color as Paint, Palette, Row};
 mod heads;
 pub(super) mod path;
+pub(super) mod style_controls;
 pub use heads::Field as HeadField;
 mod path_cleanup;
 
@@ -99,7 +100,9 @@ pub(super) struct ColorErrors {
     pub(super) gradient: bool,
 }
 
-fn color_entry_style(invalid: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+pub(super) fn color_entry_style(
+    invalid: bool,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |theme, status| {
         let mut style = crate::appearance::input_style(theme, status);
         if invalid {
@@ -109,7 +112,7 @@ fn color_entry_style(invalid: bool) -> impl Fn(&Theme, text_input::Status) -> te
     }
 }
 
-fn color_entry_hint(message: &str) -> text::Text<'_> {
+pub(super) fn color_entry_hint(message: &str) -> text::Text<'_> {
     text(message).size(11).style(super::workspace::error_text)
 }
 
@@ -122,7 +125,7 @@ pub enum GradientChoice {
 }
 impl GradientChoice {
     pub(super) const ALL: [Self; 3] = [Self::None, Self::Linear, Self::Radial];
-    fn of(style: &reshiki::graphics::GraphicStyle) -> Self {
+    pub(super) fn of(style: &reshiki::graphics::GraphicStyle) -> Self {
         match style.effects.gradient.map(|g| g.kind) {
             None => Self::None,
             Some(reshiki::graphics::GradientKind::Linear { .. }) => Self::Linear,
@@ -141,6 +144,17 @@ impl std::fmt::Display for GradientChoice {
 }
 /// The angle a new linear gradient runs at: top to bottom.
 const DOWN: f32 = 90.;
+
+/// The gradient a `choice` starts a fill with: a new linear one runs top to
+/// bottom. Shared by the graphic panel and the text panel's backgrounds.
+pub(super) fn gradient_kind(choice: GradientChoice) -> Option<reshiki::graphics::GradientKind> {
+    use reshiki::graphics::GradientKind;
+    match choice {
+        GradientChoice::None => None,
+        GradientChoice::Linear => Some(GradientKind::Linear { angle: DOWN }),
+        GradientChoice::Radial => Some(GradientKind::Radial),
+    }
+}
 
 /// Graphic style and scientific-symbol inputs, nested under `Message::Graphics`.
 /// Applied style and superscript changes commit inline and join drafts.
@@ -171,6 +185,9 @@ pub enum Action {
     Superscript(Superscript),
     SuperscriptText(String),
     ApplySuperscript,
+    /// Arm or disarm this pane's eyedropper for a stroke, fill, or
+    /// stroke-settings sample.
+    Pick(color_pick::Field),
     Path(path::Action),
     Cleanup(Cleanup),
     ScientificKind(GraphicKind),
@@ -180,8 +197,37 @@ pub enum Action {
     SnapOrbitals(bool),
 }
 
+impl From<style_controls::Control> for Action {
+    fn from(control: style_controls::Control) -> Self {
+        match control {
+            style_controls::Control::Style(change) => Self::Style(change),
+            style_controls::Control::Width(s) => Self::Width(s),
+            style_controls::Control::ApplyWidth => Self::ApplyWidth,
+            style_controls::Control::Stroke(s) => Self::Stroke(s),
+            style_controls::Control::ApplyStroke => Self::ApplyStroke,
+            style_controls::Control::Fill(s) => Self::Fill(s),
+            style_controls::Control::ApplyFill => Self::ApplyFill,
+            style_controls::Control::Gradient(choice) => Self::Gradient(choice),
+            style_controls::Control::GradientFrom(s) => Self::GradientFrom(s),
+            style_controls::Control::ApplyGradientFrom => Self::ApplyGradientFrom,
+            style_controls::Control::Angle(s) => Self::Angle(s),
+            style_controls::Control::ApplyAngle => Self::ApplyAngle,
+            style_controls::Control::Opacity(s) => Self::Opacity(s),
+            style_controls::Control::ApplyOpacity => Self::ApplyOpacity,
+            style_controls::Control::Corner(s) => Self::Corner(s),
+            style_controls::Control::ApplyCorner => Self::ApplyCorner,
+            style_controls::Control::Pick(field) => Self::Pick(field),
+        }
+    }
+}
+
+/// The graphic pane's message for a shared style control.
+fn graphic_control(control: style_controls::Control) -> Message {
+    Message::Graphics(Action::from(control))
+}
+
 /// Hundredths of a point, so an imported 0.99 pt reads "0.99".
-fn points(value: f32) -> String {
+pub(super) fn points(value: f32) -> String {
     ((value * 100.).round() / 100.).to_string()
 }
 
@@ -195,6 +241,38 @@ pub(super) fn parse_color(s: &str) -> Option<[u8; 3]> {
         u8::from_str_radix(s.get(2..4)?, 16).ok()?,
         u8::from_str_radix(s.get(4..6)?, 16).ok()?,
     ])
+}
+/// The graphic panel's pattern picker, paired: the line patterns the
+/// selection may pick and the pattern the picker shows. The first selected
+/// non-MO/non-energy shape chooses the list and answers with its own
+/// pattern; a placed MO diagram or energy profile draws no line of its own,
+/// so a mixed selection led by one still shows the editable shape's
+/// pattern. An empty selection falls back to the panel's default kind and
+/// the synced style's pattern.
+pub(super) fn pattern_picker(
+    selected: &[&reshiki::graphics::Graphic],
+    default_kind: GraphicKind,
+    default_pattern: LinePattern,
+) -> (Option<&'static [LinePattern]>, LinePattern) {
+    let source = selected
+        .iter()
+        .find(|g| !matches!(g.kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile));
+    let kind = source
+        .map(|g| g.kind)
+        .or_else(|| selected.is_empty().then_some(default_kind));
+    let patterns = kind.map(|kind| {
+        // Symbols and orbitals draw no waves.
+        if matches!(
+            kind,
+            GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
+        ) {
+            LinePattern::PLAIN.as_slice()
+        } else {
+            LinePattern::ALL.as_slice()
+        }
+    });
+    let pattern = source.map(|g| g.style.pattern).unwrap_or(default_pattern);
+    (patterns, pattern)
 }
 impl App {
     pub(super) fn selected_styled_graphics(
@@ -280,6 +358,9 @@ impl App {
             }
             Action::SuperscriptText(text) => self.tab.bracket_superscript_input = text,
             Action::ApplySuperscript => self.apply_bracket_superscript(),
+            Action::Pick(field) => {
+                self.arm_color_pick(color_pick::Pane::Graphic, field);
+            }
             Action::Path(action) => self.path_action(action),
             Action::Cleanup(command) => self.cleanup_paths(command),
         }
@@ -302,7 +383,7 @@ impl App {
         .into()
     }
     pub(super) fn graphic_panel(&self) -> Element<'_, Message> {
-        use reshiki::graphics::{BracketSides, GraphicChange, GraphicKind, LinePattern};
+        use reshiki::graphics::{BracketSides, GraphicKind};
         let selected: Vec<_> = self.selected_styled_graphics().collect();
         // A cycle's style colors its arrows.
         let cycle = selected.iter().any(|g| g.cycle.is_some());
@@ -317,68 +398,44 @@ impl App {
         let palette = Palette::of(&self.tab.doc);
         let hues = reshiki::palette::Hues::of(&self.tab.doc);
         let style = &self.tab.graphic_style;
-        let swatches =
-            |row: Row, first: (bool, Option<Message>), change: fn(Paint) -> GraphicChange| {
-                super::color_popover::paper(
-                    super::color_popover::palette_row(&palette, row, hues, 20., first, |hue| {
-                        let color = Paint::Palette(hue, row);
-                        let current = if row == Row::Strong {
-                            style.stroke == color
-                        } else {
-                            style.fill == Some(color)
-                        };
-                        (
-                            current,
-                            Some(Message::Graphics(Action::Style(change(color)))),
-                        )
-                    }),
-                    self.tab.doc.canvas_theme,
-                )
-                .padding([6, 6])
-            };
-        let mut line = row![
-            text("Line (pt)").size(11),
-            reshiki::accessibility::text_input(
-                "graphic-line-width",
-                "Graphic line width (pt)",
-                "0.6",
-                &self.tab.graphic_width_input,
-            )
-            .style(crate::appearance::input_style)
-            .on_input(|width| Message::Graphics(Action::Width(width)))
-            .on_submit(Message::Graphics(Action::ApplyWidth))
-            .size(12)
-            .padding(5)
-            .width(48),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        let pattern = selected
-            .iter()
-            .find(|g| !matches!(g.kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile))
-            .map(|g| (g.kind, g.style.pattern))
-            .or_else(|| selected.is_empty().then_some((kind, style.pattern)));
-        if let Some((kind, pattern)) = pattern
-            && !matches!(kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile)
-        {
-            line = line.push(
-                crate::appearance::pick_list(
-                    // Symbols and orbitals draw no waves.
-                    if matches!(
-                        kind,
-                        GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
-                    ) {
-                        LinePattern::PLAIN.as_slice()
-                    } else {
-                        LinePattern::ALL.as_slice()
-                    },
-                    Some(pattern),
-                    |p| Message::Graphics(Action::Style(GraphicChange::Pattern(p))),
-                )
-                .text_size(12)
-                .padding(5),
-            );
-        }
+        // A placed MO diagram or energy profile draws no line of its own.
+        let (patterns, pattern) = pattern_picker(&selected, kind, style.pattern);
+        // A panel's fill swatches and shadow are in its Panel card.
+        let panels = selected.iter().any(|g| g.panel.is_some());
+        let controls = style_controls::StyleControls {
+            to_message: graphic_control,
+            palette,
+            hues,
+            canvas_theme: self.tab.doc.canvas_theme,
+            style,
+            width_input: &self.tab.graphic_width_input,
+            stroke_input: &self.tab.graphic_stroke_input,
+            fill_input: &self.tab.graphic_fill_input,
+            gradient_input: &self.tab.graphic_gradient_input,
+            angle_input: &self.tab.graphic_angle_input,
+            opacity_input: &self.tab.graphic_opacity_input,
+            corner_input: &self.tab.graphic_corner_input,
+            errors: &self.tab.graphic_color_errors,
+            picking: self
+                .tab
+                .color_pick
+                .filter(|pick| pick.pane == color_pick::Pane::Graphic)
+                .map(|pick| pick.field),
+            prefix: "graphic",
+            width_name: "Graphic line width (pt)",
+            width_placeholder: "0.6",
+            patterns,
+            pattern,
+            fill_label: if panels {
+                "Custom fill color"
+            } else {
+                "Fill color"
+            },
+            fill_swatches: !panels,
+            shadow: !panels,
+            corner: kind == GraphicKind::RoundedRectangle,
+            opacity_hint: "Enter applies · fades the fill, or the lines of a shape without one",
+        };
         // A placed MO diagram's page heading already names it.
         let named = !selected.is_empty() && kind == GraphicKind::MoDiagram;
         let mut panel = column![section(if selected.is_empty() {
@@ -398,33 +455,9 @@ impl App {
             })
             .size(14)
         }))
-        .push(line)
-        .push(text("Stroke color").size(11).style(muted_text))
-        .push(swatches(
-            Row::Strong,
-            (
-                style.stroke == Paint::Ink,
-                Some(Message::Graphics(Action::Style(GraphicChange::Stroke(
-                    Paint::Ink,
-                )))),
-            ),
-            GraphicChange::Stroke,
-        ))
-        .push(
-            crate::appearance::text_input("#RRGGBB", &self.tab.graphic_stroke_input)
-                .style(color_entry_style(self.tab.graphic_color_errors.stroke))
-                .on_input(|stroke| Message::Graphics(Action::Stroke(stroke)))
-                .on_submit(Message::Graphics(Action::ApplyStroke))
-                .size(12)
-                .padding(6),
-        )
-        .spacing(9)
-        .push(
-            self.tab
-                .graphic_color_errors
-                .stroke
-                .then(|| color_entry_hint("Use a six-digit color, such as #117E6C")),
-        );
+        .spacing(9);
+        panel = controls.push_line(panel);
+        panel = controls.push_stroke(panel);
         if matches!(
             kind,
             GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
@@ -521,177 +554,10 @@ impl App {
             _ => {}
         }
         if self.graphic_fill_controls() {
-            // A panel's fill swatches and shadow are in its Panel card.
-            let panels = selected.iter().any(|g| g.panel.is_some());
-            if !panels {
-                panel = panel.push(text("Fill color").size(11).style(muted_text));
-                panel = panel.push(swatches(
-                    Row::Tint,
-                    (
-                        style.fill.is_none(),
-                        Some(Message::Graphics(Action::Style(GraphicChange::Fill(None)))),
-                    ),
-                    |color| GraphicChange::Fill(Some(color)),
-                ));
-            }
-            let mut effects = row![hover_hint(
-                checkbox(style.effects.shaded)
-                    .label("Shaded")
-                    .on_toggle(|on| { Message::Graphics(Action::Style(GraphicChange::Shaded(on))) })
-                    .size(14)
-                    .text_size(12),
-                "Fill from white at the upper left to the fill color, as ChemDraw shades",
-                tooltip::Position::Top,
-            )]
-            .spacing(14);
-            if !panels {
-                effects = effects.push(hover_hint(
-                    checkbox(style.effects.shadow_pt.is_some())
-                        .label("Shadow")
-                        .on_toggle(|on| {
-                            Message::Graphics(Action::Style(GraphicChange::Shadow(
-                                on.then_some(reshiki::graphics::Effects::SHADOW_PT),
-                            )))
-                        })
-                        .size(14)
-                        .text_size(12),
-                    "A grey drop shadow below and to the right",
-                    tooltip::Position::Top,
-                ));
-            }
-            if panels {
-                panel = panel.push(text("Custom fill color").size(11).style(muted_text));
-            }
-            panel = panel
-                .push(
-                    crate::appearance::text_input("#RRGGBB", &self.tab.graphic_fill_input)
-                        .style(color_entry_style(self.tab.graphic_color_errors.fill))
-                        .on_input(|fill| Message::Graphics(Action::Fill(fill)))
-                        .on_submit(Message::Graphics(Action::ApplyFill))
-                        .size(12)
-                        .padding(6),
-                )
-                .push(
-                    self.tab
-                        .graphic_color_errors
-                        .fill
-                        .then(|| color_entry_hint("Use a six-digit color, such as #DCEFE9")),
-                )
-                .push(effects)
-                .push(
-                    row![
-                        text("Gradient").size(11),
-                        crate::appearance::pick_list(
-                            GradientChoice::ALL,
-                            Some(GradientChoice::of(style)),
-                            |choice| Message::Graphics(Action::Gradient(choice)),
-                        )
-                        .text_size(12)
-                        .padding(5)
-                        .width(Length::Fill),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                );
-            if let Some(gradient) = style.effects.gradient {
-                let mut controls = row![
-                    text("From").size(11),
-                    hover_hint(
-                        reshiki::accessibility::text_input(
-                            "graphic-gradient-from",
-                            "Gradient start color",
-                            "Paper",
-                            &self.tab.graphic_gradient_input,
-                        )
-                        .style(color_entry_style(self.tab.graphic_color_errors.gradient))
-                        .on_input(|value| Message::Graphics(Action::GradientFrom(value)))
-                        .on_submit(Message::Graphics(Action::ApplyGradientFrom))
-                        .size(12)
-                        .padding(5)
-                        .width(76),
-                        "Paper (the canvas color) or a color · Enter applies · the gradient ends at the fill color",
-                        tooltip::Position::Top,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center);
-                if matches!(
-                    gradient.kind,
-                    reshiki::graphics::GradientKind::Linear { .. }
-                ) {
-                    controls = controls.push(text("Angle (°)").size(11)).push(hover_hint(
-                        reshiki::accessibility::text_input(
-                            "graphic-gradient-angle",
-                            "Gradient angle (degrees)",
-                            "90",
-                            &self.tab.graphic_angle_input,
-                        )
-                        .style(crate::appearance::input_style)
-                        .on_input(|value| Message::Graphics(Action::Angle(value)))
-                        .on_submit(Message::Graphics(Action::ApplyAngle))
-                        .size(12)
-                        .padding(5)
-                        .width(48),
-                        "Enter applies · 0 runs left to right, 90 top to bottom",
-                        tooltip::Position::Top,
-                    ));
-                }
-                panel =
-                    panel
-                        .push(controls)
-                        .push(self.tab.graphic_color_errors.gradient.then(|| {
-                            color_entry_hint("Use Paper or a six-digit color, such as #FFFFFF")
-                        }));
-            }
+            panel = controls.push_fill(panel);
         }
-        panel = panel.push(
-            row![
-                text("Opacity (%)").size(11),
-                hover_hint(
-                    reshiki::accessibility::text_input(
-                        "graphic-opacity",
-                        "Opacity (%)",
-                        "100",
-                        &self.tab.graphic_opacity_input,
-                    )
-                    .style(crate::appearance::input_style)
-                    .on_input(|value| Message::Graphics(Action::Opacity(value)))
-                    .on_submit(Message::Graphics(Action::ApplyOpacity))
-                    .size(12)
-                    .padding(5)
-                    .width(48),
-                    "Enter applies · fades the fill, or the lines of a shape without one",
-                    tooltip::Position::Top,
-                ),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        );
-        if kind == GraphicKind::RoundedRectangle {
-            panel = panel.push(
-                row![
-                    text("Corner (pt)").size(11),
-                    hover_hint(
-                        reshiki::accessibility::text_input(
-                            "graphic-corner-radius",
-                            "Corner radius (pt)",
-                            "Auto",
-                            &self.tab.graphic_corner_input,
-                        )
-                        .style(crate::appearance::input_style)
-                        .on_input(|value| Message::Graphics(Action::Corner(value)))
-                        .on_submit(Message::Graphics(Action::ApplyCorner))
-                        .size(12)
-                        .padding(5)
-                        .width(56),
-                        "Enter applies · empty rounds to the shape",
-                        tooltip::Position::Top,
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
-        }
+        panel = controls.push_opacity(panel);
+        panel = controls.push_corner(panel);
         if kind == GraphicKind::Arc {
             panel = panel.push(self.arc_controls());
         }
@@ -876,43 +742,59 @@ impl App {
         self.sync_cycle();
     }
     pub(super) fn apply_graphic_style(&mut self, change: GraphicChange) {
-        change.apply(&mut self.tab.graphic_style);
+        self.apply_graphic_styles(std::slice::from_ref(&change));
+    }
+
+    /// Applies every change in `changes` to the pane's draft and the
+    /// selection as ONE undo step, each change under the same per-kind skips
+    /// a single change gets.
+    pub(super) fn apply_graphic_styles(&mut self, changes: &[GraphicChange]) {
+        for change in changes {
+            change.apply(&mut self.tab.graphic_style);
+        }
         let before = self.tab.doc.clone();
         for g in self
             .selected_graphics_mut()
             .filter(|g| g.picture.is_none() && g.table.is_none() && g.tlc.is_none())
         {
-            if matches!(change, GraphicChange::Pattern(_))
-                && matches!(g.kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile)
-            {
-                continue;
+            for change in changes {
+                if matches!(change, GraphicChange::Pattern(_))
+                    && matches!(g.kind, GraphicKind::MoDiagram | GraphicKind::EnergyProfile)
+                {
+                    continue;
+                }
+                // Symbols and orbitals draw no waves.
+                if matches!(
+                    change,
+                    GraphicChange::Pattern(reshiki::graphics::LinePattern::Wavy)
+                ) && matches!(
+                    g.kind,
+                    GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
+                ) {
+                    continue;
+                }
+                // An icon keeps its disc when a selection's fill or shading changes.
+                if matches!(change, GraphicChange::Fill(_) | GraphicChange::Shaded(_))
+                    && g.is_icon()
+                {
+                    continue;
+                }
+                // Only a closed shape has an inside for a gradient to fill.
+                if matches!(
+                    change,
+                    GraphicChange::Gradient(Some(_)) | GraphicChange::GradientKind(Some(_))
+                ) && !g.closed_shape()
+                {
+                    continue;
+                }
+                change.apply(&mut g.style);
             }
-            // Symbols and orbitals draw no waves.
-            if matches!(
-                change,
-                GraphicChange::Pattern(reshiki::graphics::LinePattern::Wavy)
-            ) && matches!(
-                g.kind,
-                GraphicKind::Symbol(_) | GraphicKind::Orbital(_) | GraphicKind::Icon
-            ) {
-                continue;
-            }
-            // An icon keeps its disc when a selection's fill or shading changes.
-            if matches!(change, GraphicChange::Fill(_) | GraphicChange::Shaded(_)) && g.is_icon() {
-                continue;
-            }
-            // Only a closed shape has an inside for a gradient to fill.
-            if matches!(
-                change,
-                GraphicChange::Gradient(Some(_)) | GraphicChange::GradientKind(Some(_))
-            ) && !g.closed_shape()
-            {
-                continue;
-            }
-            change.apply(&mut g.style);
         }
-        if let GraphicChange::Stroke(color) | GraphicChange::Fill(Some(color)) = change {
-            self.remember_custom(Some(color), &before);
+        match changes {
+            [GraphicChange::Stroke(color)] | [GraphicChange::Fill(Some(color))] => {
+                self.remember_custom(Some(*color), &before)
+            }
+            _ => {}
         }
         self.changed(before);
         self.sync_graphics();
@@ -966,12 +848,7 @@ impl App {
     /// Each selected shape's gradient as `choice`, keeping its own start
     /// color and angle.
     pub(super) fn set_gradient(&mut self, choice: GradientChoice) {
-        use reshiki::graphics::GradientKind;
-        self.apply_graphic_style(GraphicChange::GradientKind(match choice {
-            GradientChoice::None => None,
-            GradientChoice::Linear => Some(GradientKind::Linear { angle: DOWN }),
-            GradientChoice::Radial => Some(GradientKind::Radial),
-        }));
+        self.apply_graphic_style(GraphicChange::GradientKind(gradient_kind(choice)));
     }
 
     pub(super) fn apply_gradient_from(&mut self) {
@@ -1039,6 +916,7 @@ impl App {
     }
 
     pub(super) fn set_scientific_kind(&mut self, kind: GraphicKind) {
+        self.cancel_color_pick();
         self.toolbar.remember(Tool::Graphic(kind));
         let before = self.tab.doc.clone();
         for g in self.selected_graphics_mut() {

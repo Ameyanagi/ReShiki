@@ -37,10 +37,10 @@ index 0000000..f1148e2
 +CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 diff --git b/UPSTREAM.json b/UPSTREAM.json
 new file mode 100644
-index 0000000..6b27c91
+index 0000000..e78a84f
 --- /dev/null
 +++ b/UPSTREAM.json
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,36 @@
 +{
 +  "upstream": "https://github.com/iced-rs/iced/tree/3997291f318a8bc06fa522f5579836fb3feb94df/wgpu",
 +  "version": "0.14.0",
@@ -55,7 +55,11 @@ index 0000000..6b27c91
 +    "src/image/cache.rs": "825aa022d61bbd679bc6ea63b9f010b569a016f2cbd8c703f9059c49770a3b03",
 +    "src/image/mod.rs": "9d95459954e0e901f1755a8e8525d999fd1a33853287337ae17fb70434734b83",
 +    "src/image/raster.rs": "5a477223977f8b2769d9d49c52dfee08697c39dc4bca13899cad6225220db7ea",
-+    "src/image/vector.rs": "434f1afd1e5688d477f7d077a25a047357e3e1631684cd7116c0b7a8afd2c019"
++    "src/image/vector.rs": "434f1afd1e5688d477f7d077a25a047357e3e1631684cd7116c0b7a8afd2c019",
++    "src/geometry.rs": "57cdcad6b837722021627da243f32ebeaa365512279f8b03f91b3923409d6d3c",
++    "src/shader/image.wgsl": "2eb4b3bb31095330b3a04b5736ad18b05ed9e9c5634a87a041136e80220227af",
++    "src/image/null.rs": "be975aab629093639ff6509139b025f98dde11958e61f35be4d5f390f900c45f",
++    "src/layer.rs": "9e4f65c4613b30a89f5984d04fe164862e0b199dffbf37ef3955a608d76b572a"
 +  },
 +  "purpose": "Clip MSAA compositing to the drawn layer, preserve visible meshes when neighbors are clipped, and reclaim unused graphics resources.",
 +  "local_changes": [
@@ -67,8 +71,62 @@ index 0000000..6b27c91
 +    "src/image/{raster,vector}.rs: skip retention scans when every cached entry was used; exclude raster misses from hit counts and test idle eviction after missing/stale lookups",
 +    "src/image/atlas.rs: recreate an unreferenced empty atlas at its backend baseline",
 +    "src/image/{tests.rs,atlas/tests.rs} (added): regression checks for image cache aging, active resources, and GPU operations recorded before an idle reset",
++    "src/geometry.rs: preserve unrotated raster image bounds under the identity transform so tiles share an exact edge",
++    "src/shader/image.wgsl: keep shared tile edges filled at fractional positions and retain the atlas mask for rotated images",
++    "src/layer.rs, src/image/{mod,null}.rs and src/shader/image.wgsl: transform and clip the far corner of each unsnapped, unrotated raster directly so adjacent tiles still meet after canvas translation",
 +    "LICENSE (added): Iced's MIT license, which the crate package does not include; the same text as licenses/iced/LICENSE"
 +  ]
++}
+diff --git a/src/geometry.rs b/src/geometry.rs
+index c1433c4..f218db0 100644
+--- a/src/geometry.rs
++++ b/src/geometry.rs
+@@ -436,12 +436,17 @@ impl geometry::frame::Backend for Frame {
+     fn draw_image(&mut self, bounds: Rectangle, image: impl Into<core::Image>) {
+         let mut image = image.into();
+ 
+-        let (bounds, external_rotation) =
+-            self.transforms.current.transform_rectangle(bounds);
+-
+-        image.rotation += external_rotation;
+-        image.border_radius =
+-            image.border_radius * self.transforms.current.scale().0;
++        // Keep axis-aligned tiles on their exact shared edge. Rebuilding
++        // their rectangles from corners can round the two edges apart.
++        let transform = &self.transforms.current;
++        let bounds = if image.rotation.0 == 0.0 && transform.is_identity() {
++            bounds
++        } else {
++            let (bounds, rotation) = transform.transform_rectangle(bounds);
++            image.rotation += rotation;
++            image.border_radius = image.border_radius * transform.scale().0;
++            bounds
++        };
+ 
+         self.images.push(Image::Raster {
+             image,
+@@ -783,3 +788,22 @@ pub(super) fn dashed(path: &Path, line_dash: LineDash<'_>) -> Path {
+         );
+     })
+ }
++
++#[test]
++fn unrotated_image_tiles_share_their_exact_edge() {
++    use geometry::frame::Backend as _;
++
++    let mut frame = Frame::new(Rectangle::with_size(Size::new(960.0, 700.0)));
++    let handle = core::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
++    let side = 512.0 * 0.502_381_9;
++    let edge = 270.5 + 1.0 / 512.0;
++    for y in [edge - side, edge] {
++        let tile =
++            Rectangle::new(Point::new(159.167_51, y), Size::new(side, side));
++        frame.draw_image(tile, core::Image::new(handle.clone()));
++        let Some(Image::Raster { bounds, .. }) = frame.images.last() else {
++            panic!("missing image");
++        };
++        assert_eq!(*bounds, tile);
++    }
 +}
 diff --git b/src/image/atlas/tests.rs b/src/image/atlas/tests.rs
 new file mode 100644
@@ -283,7 +341,7 @@ index 5e8059e..a601ed8 100644
  
      #[cfg(feature = "image")]
 diff --git a/src/image/mod.rs b/src/image/mod.rs
-index ba98f44..952483c 100644
+index ba98f44..0d4edd2 100644
 --- a/src/image/mod.rs
 +++ b/src/image/mod.rs
 @@ -3,6 +3,9 @@ pub(crate) use cache::Cache;
@@ -295,6 +353,164 @@ index ba98f44..952483c 100644
 +
  #[cfg(feature = "image")]
  mod raster;
+ 
+@@ -11,7 +14,7 @@ mod vector;
+ 
+ use crate::Buffer;
+ use crate::core::border;
+-use crate::core::{Rectangle, Size, Transformation};
++use crate::core::{Point, Rectangle, Size, Transformation};
+ use crate::graphics::Shell;
+ 
+ use bytemuck::{Pod, Zeroable};
+@@ -21,7 +24,8 @@ use std::sync::Arc;
+ 
+ pub use crate::graphics::Image;
+ 
+-pub type Batch = Vec<Image>;
++/// Image and the transformed far corner used for unsnapped raster tiles.
++pub type Batch = Vec<(Image, Point)>;
+ 
+ #[derive(Debug, Clone)]
+ pub struct Pipeline {
+@@ -133,7 +137,7 @@ impl Pipeline {
+                         array_stride: mem::size_of::<Instance>() as u64,
+                         step_mode: wgpu::VertexStepMode::Instance,
+                         attributes: &wgpu::vertex_attr_array!(
+-                            // Center
++                            // Rotation center or unrotated far corner
+                             0 => Float32x2,
+                             // Clip bounds
+                             1 => Float32x4,
+@@ -258,7 +262,7 @@ impl State {
+ 
+         let mut atlas: Option<Arc<wgpu::BindGroup>> = None;
+ 
+-        for image in images {
++        for (image, end) in images {
+             match &image {
+                 #[cfg(feature = "image")]
+                 Image::Raster {
+@@ -287,6 +291,7 @@ impl State {
+ 
+                         add_instances(
+                             *bounds,
++                            *end,
+                             *clip_bounds,
+                             image.border_radius,
+                             f32::from(image.rotation),
+@@ -342,6 +347,7 @@ impl State {
+ 
+                         add_instances(
+                             *bounds,
++                            *end,
+                             *clip_bounds,
+                             border::radius(0),
+                             f32::from(svg.rotation),
+@@ -618,7 +624,7 @@ impl Layer {
+ #[repr(C)]
+ #[derive(Debug, Clone, Copy, Zeroable, Pod)]
+ struct Instance {
+-    _center: [f32; 2],
++    _anchor: [f32; 2],
+     _clip_bounds: [f32; 4],
+     _border_radius: [f32; 4],
+     _tile: [f32; 4],
+@@ -646,6 +652,7 @@ struct Uniforms {
+ 
+ fn add_instances(
+     bounds: Rectangle,
++    end: Point,
+     clip_bounds: Rectangle,
+     border_radius: border::Radius,
+     rotation: f32,
+@@ -654,10 +661,14 @@ fn add_instances(
+     entry: &atlas::Entry,
+     instances: &mut Vec<Instance>,
+ ) {
+-    let center = [
+-        bounds.x + bounds.width / 2.0,
+-        bounds.y + bounds.height / 2.0,
+-    ];
++    // Unsnapped, axis-aligned tiles need their exact end instead of a
++    // rotation center. Reuse that vertex attribute without growing it.
++    let use_end = !snap && rotation == 0.0;
++    let anchor = if use_end {
++        [end.x, end.y]
++    } else {
++        [bounds.center_x(), bounds.center_y()]
++    };
+ 
+     let clip_bounds = [
+         clip_bounds.x,
+@@ -671,7 +682,7 @@ fn add_instances(
+     match entry {
+         atlas::Entry::Contiguous(allocation) => {
+             add_instance(
+-                center,
++                anchor,
+                 clip_bounds,
+                 border_radius,
+                 [bounds.x, bounds.y, bounds.width, bounds.height],
+@@ -702,8 +713,27 @@ fn add_instances(
+                     fragment_height as f32 * scaling_y,
+                 ];
+ 
++                let anchor = if use_end {
++                    let right = fragment_x + fragment_width;
++                    let bottom = fragment_y + fragment_height;
++                    [
++                        if right == size.width {
++                            end.x
++                        } else {
++                            bounds.x + right as f32 * scaling_x
++                        },
++                        if bottom == size.height {
++                            end.y
++                        } else {
++                            bounds.y + bottom as f32 * scaling_y
++                        },
++                    ]
++                } else {
++                    anchor
++                };
++
+                 add_instance(
+-                    center,
++                    anchor,
+                     clip_bounds,
+                     border_radius,
+                     tile,
+@@ -720,7 +750,7 @@ fn add_instances(
+ 
+ #[inline]
+ fn add_instance(
+-    center: [f32; 2],
++    anchor: [f32; 2],
+     clip_bounds: [f32; 4],
+     border_radius: [f32; 4],
+     tile: [f32; 4],
+@@ -736,7 +766,7 @@ fn add_instance(
+     let atlas_size = allocation.atlas_size();
+ 
+     let instance = Instance {
+-        _center: center,
++        _anchor: anchor,
+         _clip_bounds: clip_bounds,
+         _border_radius: border_radius,
+         _tile: tile,
+diff --git a/src/image/null.rs b/src/image/null.rs
+index d0d74cf..a95f4cc 100644
+--- a/src/image/null.rs
++++ b/src/image/null.rs
+@@ -4,7 +4,7 @@ pub use crate::graphics::Image;
+ pub struct Batch;
+ 
+ impl Batch {
+-    pub fn push(&mut self, _image: Image) {}
++    pub fn push(&mut self, _image: (Image, crate::core::Point)) {}
+ 
+     pub fn clear(&mut self) {}
  
 diff --git a/src/image/raster.rs b/src/image/raster.rs
 index 881e75e..cda0e3a 100644
@@ -780,6 +996,178 @@ index 0704a96..5a6302f 100644
 +        assert!(cache.svgs.is_empty());
 +    }
 +}
+diff --git a/src/layer.rs b/src/layer.rs
+index c61730b..317df18 100644
+--- a/src/layer.rs
++++ b/src/layer.rs
+@@ -166,6 +166,10 @@ impl Layer {
+         clip_bounds: Rectangle,
+         transformation: Transformation,
+     ) {
++        // Transform the source corner itself. Adding the scaled width to
++        // the translated origin can disagree with the next tile's origin.
++        let end = (bounds.position() + core::Vector::from(bounds.size()))
++            * transformation;
+         let image = Image::Raster {
+             image: core::Image {
+                 border_radius: image.border_radius
+@@ -176,7 +180,7 @@ impl Layer {
+             clip_bounds: clip_bounds * transformation,
+         };
+ 
+-        self.images.push(image);
++        self.images.push((image, end));
+     }
+ 
+     pub fn draw_svg(
+@@ -192,7 +196,8 @@ impl Layer {
+             clip_bounds: clip_bounds * transformation,
+         };
+ 
+-        self.images.push(svg);
++        // SVG images are snapped and always use their rotation center.
++        self.images.push((svg, Point::ORIGIN));
+     }
+ 
+     pub fn draw_mesh(
+@@ -403,3 +408,34 @@ impl Default for Layer {
+         }
+     }
+ }
++
++#[cfg(feature = "image")]
++#[test]
++fn translating_tiles_preserves_the_shared_corner() {
++    let mut layer = Layer::default();
++    let translation = Transformation::translate(71., 71.);
++    let handle = core::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 128]);
++    let start = 191.501_97_f32;
++    let side = 235.000_02_f32;
++    for origin in [start, start + side] {
++        layer.draw_raster(
++            core::Image::new(handle.clone()),
++            Rectangle::new(
++                Point::new(origin, origin),
++                core::Size::new(side, side),
++            ),
++            Rectangle::with_size(core::Size::new(960., 700.)),
++            translation,
++        );
++    }
++    let [
++        (Image::Raster { bounds: a, .. }, end),
++        (Image::Raster { bounds: b, .. }, _),
++    ] = layer.images.as_slice()
++    else {
++        panic!("expected two rasters");
++    };
++    // Rebuilding the corner after translation would separate both axes.
++    assert_ne!(a.position() + core::Vector::from(a.size()), b.position());
++    assert_eq!(*end, b.position());
++}
+diff --git a/src/shader/image.wgsl b/src/shader/image.wgsl
+index 3a237c3..584b417 100644
+--- a/src/shader/image.wgsl
++++ b/src/shader/image.wgsl
+@@ -9,7 +9,7 @@ struct Globals {
+ 
+ struct VertexInput {
+     @builtin(vertex_index) vertex_index: u32,
+-    @location(0) center: vec2<f32>,
++    @location(0) anchor: vec2<f32>,
+     @location(1) clip_bounds: vec4<f32>,
+     @location(2) border_radius: vec4<f32>,
+     @location(3) tile: vec4<f32>,
+@@ -29,17 +29,19 @@ struct VertexOutput {
+     @location(3) @interpolate(flat) layer: i32,
+     @location(4) @interpolate(flat) opacity: f32,
+     @location(5) uv: vec2<f32>,
++    @location(6) @interpolate(flat) rotation: f32,
+ }
+ 
+-@vertex
+-fn vs_main(input: VertexInput) -> VertexOutput {
+-    var out: VertexOutput;
+-
+-    // Generate a vertex position in the range [0, 1] from the vertex index
+-    let corner = vertex_position(input.vertex_index);
++fn tile_position(input: VertexInput, corner: vec2<f32>, cos_r: f32, sin_r: f32) -> vec2<f32> {
++    // Pick and clip each transformed endpoint before the common DPI scale.
++    // Reconstructing it from an origin and extent can split touching tiles.
++    if input.rotation == 0.0 && !bool(input.snap) {
++        let p = select(input.tile.xy, input.anchor, corner > vec2<f32>(0.0));
++        return clamp(p, input.clip_bounds.xy, input.clip_bounds.xy + input.clip_bounds.zw);
++    }
+ 
+     let tile = input.tile;
+-    let center = input.center;
++    let center = input.anchor;
+ 
+     // List the unrotated tile corners
+     let corners = array<vec2<f32>, 4>(
+@@ -50,13 +52,11 @@ fn vs_main(input: VertexInput) -> VertexOutput {
+     );
+ 
+     // Rotate tile corners around center
+-    let cos_r = cos(-input.rotation); // Clockwise
+-    let sin_r = sin(-input.rotation);
+     var rotated = array<vec2<f32>, 4>();
+ 
+     for (var i = 0u; i < 4u; i++) {
+-        let c = corners[i] - input.center;
+-        rotated[i] = vec2<f32>(c.x * cos_r - c.y * sin_r, c.x * sin_r + c.y * cos_r) + input.center;
++        let c = corners[i] - center;
++        rotated[i] = vec2<f32>(c.x * cos_r - c.y * sin_r, c.x * sin_r + c.y * cos_r) + center;
+     }
+ 
+     // Find bounding box of rotated tile
+@@ -74,7 +74,20 @@ fn vs_main(input: VertexInput) -> VertexOutput {
+     let clipped_tile = vec4<f32>(clip_min, max(vec2<f32>(0.0), clip_max - clip_min));
+ 
+     // Calculate the vertex position
+-    let v_pos = clipped_tile.xy + corner * clipped_tile.zw;
++    return clipped_tile.xy + corner * clipped_tile.zw;
++}
++
++@vertex
++fn vs_main(input: VertexInput) -> VertexOutput {
++    var out: VertexOutput;
++
++    // Generate a vertex position in the range [0, 1] from the vertex index
++    let corner = vertex_position(input.vertex_index);
++
++    let tile = input.tile;
++    let cos_r = cos(-input.rotation); // Clockwise
++    let sin_r = sin(-input.rotation);
++    let v_pos = tile_position(input, corner, cos_r, sin_r);
+     out.position = vec4(vec2(globals.scale_factor), 1.0, 1.0) * vec4<f32>(v_pos, 0.0, 1.0);
+     out.clip_bounds = globals.scale_factor * input.clip_bounds;
+ 
+@@ -99,6 +112,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
+     out.atlas = vec4(input.atlas_pos, input.atlas_pos + input.atlas_scale);
+     out.layer = input.layer;
+     out.opacity = input.opacity;
++    out.rotation = input.rotation;
+ 
+     return out;
+ }
+@@ -116,9 +130,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+     ) / 2.0;
+ 
+     let antialias: f32 = clamp(1.0 - d, 0.0, 1.0);
+-    let inside = all(input.uv >= input.atlas.xy) && all(input.uv <= input.atlas.zw);
+ 
+-    return textureSample(u_texture, u_sampler, input.uv, input.layer) * vec4<f32>(1.0, 1.0, 1.0, antialias * input.opacity * f32(inside));
++    // The rasterizer already clips an unrotated tile. At a shared edge,
++    // interpolated UVs can round outside the atlas allocation and discard
++    // an entire covered row. Only rotated bounding boxes need a UV mask.
++    let uv = clamp(input.uv, input.atlas.xy, input.atlas.zw);
++    let inside = input.rotation == 0.0 || all(uv == input.uv);
++
++    return textureSample(u_texture, u_sampler, uv, input.layer) * vec4<f32>(1.0, 1.0, 1.0, antialias * input.opacity * f32(inside));
+ }
+ 
+ fn rounded_box_sdf(p: vec2<f32>, size: vec2<f32>, corners: vec4<f32>) -> f32 {
 diff --git a/src/triangle/msaa.rs b/src/triangle/msaa.rs
 index 8ca4946..2caa4d6 100644
 --- a/src/triangle/msaa.rs

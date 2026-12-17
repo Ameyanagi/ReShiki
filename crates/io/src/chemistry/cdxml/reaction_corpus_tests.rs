@@ -446,6 +446,7 @@ async fn mixed_cycle_document(engine: &LocalEngine) -> Document {
     ] {
         let id = document.next_id();
         document.annotations.push(Annotation {
+            background: None,
             id,
             angle: 0.,
             position: Point::new(x, y),

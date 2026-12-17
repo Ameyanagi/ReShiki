@@ -214,6 +214,57 @@ pub struct Annotation {
     /// Clockwise turn in degrees about the box's centre.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub angle: f32,
+    /// A box behind the text carrying a rectangle's full style — stroke,
+    /// fill, effects and corner. Absent in every drawing saved before this
+    /// field, and `None` draws no box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<TextboxBackground>,
+}
+/// The background box of a text annotation: the text's layout box grown by
+/// `padding_pt` on every side, drawn exactly like a [`crate::graphics`]
+/// shape carrying the same [`GraphicStyle`](crate::graphics::GraphicStyle),
+/// so stroke, fill, effects, opacity and corner all resolve the way they do
+/// for a drawn rectangle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextboxBackground {
+    /// The box's full style — stroke, fill, width, pattern, effects and
+    /// corner — exactly as a drawn rectangle's. It nests under its own key
+    /// so a missing key reads as a borderless style rather than a shape's
+    /// visible line, and `width_pt: 0` survives the round trip. A textbox
+    /// starts borderless: a plain background paints only its fill.
+    #[serde(default = "borderless_style")]
+    pub style: crate::graphics::GraphicStyle,
+    /// The space added around the text's minimal bounding box on every side,
+    /// in points, the unit every other stored length uses; drawing converts
+    /// it to world units exactly as `Annotation::size()` converts font sizes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub padding_pt: f32,
+}
+/// A textbox's border starts at zero width: the box paints only its fill
+/// until the user gives the border a color and width. It stands in for a
+/// missing `style` key, where a flattened style would fall back to a drawn
+/// shape's visible 0.6 pt line.
+fn borderless_style() -> crate::graphics::GraphicStyle {
+    crate::graphics::GraphicStyle {
+        width_pt: 0.,
+        ..Default::default()
+    }
+}
+impl Default for TextboxBackground {
+    fn default() -> Self {
+        Self {
+            style: borderless_style(),
+            padding_pt: 0.,
+        }
+    }
+}
+impl TextboxBackground {
+    /// A transparent box with plain effects and no line of its own paints
+    /// nothing: the scene draws nothing and the text panel stores it as
+    /// `None`. Padding alone never makes a box draw.
+    pub fn is_plain(&self) -> bool {
+        self.style.fill.is_none() && self.style.effects.is_plain() && self.style.width_pt == 0.
+    }
 }
 /// The clockwise turn in degrees, from 0 to 360, of text whose rightward
 /// and downward directions now point along `x` and `y`. Text is never
@@ -2395,5 +2446,7 @@ impl History {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod textbox_background_tests;
 #[cfg(test)]
 mod turned_text_tests;

@@ -73,6 +73,88 @@ fn two_lobes() -> Meshes {
     Arc::new([mesh.clone(), mesh])
 }
 
+fn interaction_model() -> (Document, Model3d) {
+    let doc = tests::ethylene();
+    let mut model = doc.models[0].clone();
+    model.hydrogens.clear();
+    model.perspective = 0.14;
+    model.depth_fade = 0.;
+    model.surface = Some(Figure {
+        orbital: OrbitalRef {
+            result: "studio".into(),
+            spin: Spin::Alpha,
+            index: 0,
+            localized: false,
+        },
+        iso: 0.05,
+        look: Look::new(Fill::Solid, false, 75).unwrap(),
+        snapshot: None,
+    });
+    (doc, model)
+}
+
+#[test]
+fn interaction_surface_turns_both_phases_in_the_fitted_frame() {
+    use crate::models3d::{interaction_geometry, interaction_geometry_with_surface};
+
+    let (doc, mut model) = interaction_model();
+    let look = model.surface.as_ref().unwrap().look;
+    let bare = interaction_geometry(&doc, &model).unwrap();
+    let geometry = interaction_geometry_with_surface(&doc, &model, two_lobes()).unwrap();
+    assert!(geometry.reach > bare.reach);
+    assert!(geometry.scale < bare.scale);
+    let (lo, hi) = geometry.bounds;
+    let mid = (lo.x + hi.x) * 0.5;
+    let colors = resolved_figure_colors(&doc, look, doc.canvas_theme);
+    for (rotation, turning, positive_on_right) in [
+        ([1., 0., 0., 0.], false, true),
+        ([0., 0., 1., 0.], true, false),
+        ([0., 0., 1., 0.], false, false),
+    ] {
+        model.rotation = rotation;
+        model.turning = turning;
+        let drawn = geometry.primitives(&doc, &model).unwrap();
+        let Some(Primitive::Surface { groups }) = drawn.last() else {
+            panic!("missing interaction surface");
+        };
+        let front = groups.last().unwrap();
+        assert_eq!(front.alpha, look.alpha());
+        for (positive, color) in [true, false].into_iter().zip(colors) {
+            let fill = front
+                .fills
+                .iter()
+                .find(|f| f.phase == Some(positive))
+                .unwrap();
+            assert_eq!(fill.color, color);
+            assert!(!fill.region.is_empty());
+            for p in fill.region.iter().flat_map(PathCommand::iter_points) {
+                assert_eq!(p.x > mid, positive == positive_on_right);
+                assert!(p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y);
+            }
+        }
+    }
+}
+
+#[test]
+fn hidden_interaction_surface_leaves_the_molecule_and_frame_unchanged() {
+    use crate::models3d::{interaction_geometry, interaction_geometry_with_surface};
+
+    let (doc, mut model) = interaction_model();
+    let meshes = two_lobes();
+    for style in [Style::Wireframe, Style::BallStick] {
+        model.style = style;
+        if style == Style::BallStick {
+            model.surface = None;
+        }
+        let bare = interaction_geometry(&doc, &model).unwrap();
+        let hidden = interaction_geometry_with_surface(&doc, &model, meshes.clone()).unwrap();
+        assert_eq!(hidden.frame(), bare.frame());
+        let drawn = hidden.primitives(&doc, &model).unwrap();
+        assert!(!drawn.iter().any(|p| matches!(p, Primitive::Surface { .. })));
+        assert_eq!(drawn, bare.primitives(&doc, &model).unwrap());
+    }
+}
+
 fn mo_diagram_document() -> Document {
     let mut doc = tests::ethylene();
     // The diagram supplies its own small model even when the molecule is 2D.

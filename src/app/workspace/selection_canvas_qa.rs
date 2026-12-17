@@ -209,6 +209,7 @@ async fn compact_edge_double_click_edits_the_caption_in_place() {
             .pointer(local - Rectangle::with_size(paper.size()).center());
         let id = app.tab.doc.next_id();
         app.tab.doc.annotations.push(reshiki::document::Annotation {
+            background: None,
             id,
             position: anchor.offset(-5., -6.),
             text: "Rate-limiting step".into(),
@@ -423,6 +424,7 @@ async fn selection_layout_and_double_click_regression() {
         let id = app.tab.doc.next_id();
         let at = reshiki::document::Point::new(-120., 100.);
         app.tab.doc.annotations.push(reshiki::document::Annotation {
+            background: None,
             angle: 0.,
             id,
             position: at,

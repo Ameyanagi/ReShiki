@@ -191,6 +191,7 @@ fn native_table_tiles_share_export_clips_wrapped_fonts_and_canvas_colors() {
         };
         let text = "wrapped table text preserves every hidden word";
         doc.annotations.push(Annotation {
+            background: None,
             id: 1,
             position: World::new(5., 5.),
             text: text.into(),
@@ -688,6 +689,132 @@ fn turning_or_morphing_one_model_reuses_the_other_models_tiles_in_the_same_run()
         assert!(!left.is_empty() && right.iter().any(|t| t.parts.contains(&edge)));
         assert_eq!(grids, [(left, OVERSAMPLE), (right, TURNING)]);
         end();
+    }
+}
+
+#[test]
+fn panned_image_tiles_share_exact_edges_including_the_last_partial_tile() {
+    // The first pose straddled a DX12 pixel boundary. In the second,
+    // subtracting two ideal edges and adding back the start rounds down.
+    for (origin, ratio) in [(-10.737_85, 0.538_567_6), (-52.817_463, 0.534_803_3)] {
+        let spans = image_tile_spans(15..1847, 1847, origin, ratio).collect::<Vec<_>>();
+        assert_eq!(spans.len(), 4);
+        assert_eq!(spans[0].2, origin);
+        for pair in spans.windows(2) {
+            let (_, end, start, width) = pair[0];
+            assert_eq!(end, pair[1].0);
+            assert_eq!(start + width, pair[1].2);
+        }
+        let (lo, hi, start, width) = spans[3];
+        assert_eq!((lo, hi), (1536, 1847));
+        assert!((start + width - (origin + 1847. * ratio)).abs() < 0.0001);
+    }
+    let clipped = image_tile_spans(830..1310, 2048, -400., 0.5).collect::<Vec<_>>();
+    assert_eq!(
+        clipped,
+        [(512, 1024, -144., 256.), (1024, 1536, 112., 256.)]
+    );
+}
+
+#[tokio::test]
+#[ignore = "Requires a headless WGPU adapter"]
+async fn wgpu_keeps_shared_tile_edges_filled_and_clips_rotated_images() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
+
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("wgpu"))
+            .await
+            .expect("Headless WGPU renderer");
+    let bounds = Rectangle::with_size(Size::new(960., 700.));
+    let side = 512. * 0.502_381_9;
+    let tiles: [_; 4] =
+        std::array::from_fn(|_| Handle::from_rgba(512, 512, [0, 0, 0, 255].repeat(512 * 512)));
+    let mut check = |origin_y: f32, order: [usize; 4]| {
+        renderer.reset(bounds);
+        let mut frame = canvas::Frame::new(&renderer, bounds.size());
+        for (cell, tile) in order.into_iter().enumerate() {
+            let x = 159.167_51 + (cell % 2) as f32 * side;
+            let y = origin_y + (cell / 2) as f32 * side;
+            frame.draw_image(
+                Rectangle::new(Point::new(x, y), Size::new(side, side)),
+                canvas::Image::new(tiles[tile].clone()),
+            );
+        }
+        // A magnified single texel has opaque padding around it. Only the
+        // rotated image mask can keep the diamond's corners clear.
+        frame.draw_image(
+            Rectangle::new(Point::new(752., 224.), Size::new(96., 96.)),
+            canvas::Image::new(Handle::from_rgba(1, 1, vec![0, 0, 0, 255]))
+                .rotation(std::f32::consts::FRAC_PI_4),
+        );
+        renderer.draw_geometry(frame.into_geometry());
+        let pixels =
+            Headless::screenshot(&mut renderer, Size::new(960, 700), 1., iced::Color::WHITE);
+        let red = |x: usize, y: usize| pixels[4 * (y * 960 + x)];
+        for y in 269..=271 {
+            for x in 161..672 {
+                assert_eq!(
+                    red(x, y),
+                    0,
+                    "gap at ({x}, {y}) for y={origin_y}, {order:?}"
+                );
+            }
+        }
+        assert_eq!(red(800, 272), 0, "missing rotated image");
+        assert_eq!(red(756, 228), 255, "paint outside the rotated image");
+    };
+
+    // Exchange the two rows' atlas allocations without changing the image.
+    for order in [[0, 1, 2, 3], [2, 3, 0, 1]] {
+        // Studio orbit where interpolated UVs can round outside a tile.
+        check(13.280_636, order);
+        // At a DX12 subpixel rounding boundary, reconstructing the tile
+        // bounds can separate the two edges and leave row 270 uncovered.
+        check(270.5 + 1.0 / 512.0 - side, order);
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires a headless WGPU adapter"]
+async fn translated_tiles_match_one_clipped_image_at_multiple_scales() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
+
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("wgpu"))
+            .await
+            .expect("Headless WGPU renderer");
+    // The shared corner is 426.50198 before the Canvas widget translates
+    // it. Translating the origin first puts the far edge at 497.50195
+    // instead of 497.50198, on opposite sides of the DX12 rounding cutoff.
+    let start = 191.501_97_f32;
+    let side = 235.000_02_f32;
+    let edge = start + side;
+    assert_ne!((start + 71.) + side, edge + 71.);
+    // Translucency catches double coverage as well as gaps.
+    let handle = Handle::from_rgba(512, 512, [0, 0, 0, 128].repeat(512 * 512));
+    for scale in [1., 1.25, 1.5, 2.] {
+        let mut render = |starts: &[f32], span| {
+            renderer.reset(Rectangle::with_size(Size::new(960., 700.)));
+            // Both outer edges extend beyond the Canvas clip.
+            let mut frame = canvas::Frame::new(&renderer, Size::new(610., 610.));
+            for &y in starts {
+                for &x in starts {
+                    frame.draw_image(
+                        Rectangle::new(Point::new(x, y), Size::new(span, span)),
+                        canvas::Image::new(handle.clone()),
+                    );
+                }
+            }
+            renderer.with_translation(Vector::new(71., 71.), |r| {
+                r.draw_geometry(frame.into_geometry());
+            });
+            let size = Size::new((960. * scale) as u32, (700. * scale) as u32);
+            Headless::screenshot(&mut renderer, size, scale, iced::Color::WHITE)
+        };
+        let reference = render(&[start], side * 2.);
+        let tiled = render(&[start, edge], side);
+        assert!(reference.as_chunks::<4>().0.iter().any(|p| p[0] < 240));
+        assert!(reference == tiled, "translated tile seam at {scale}x");
     }
 }
 

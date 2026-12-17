@@ -539,6 +539,14 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SavedInput(..) => Some(Completion::Studio3d),
                 Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
                 #[cfg(not(target_arch = "wasm32"))]
+                Action::OrbitalFinished(..) => Some(Completion::Studio3d),
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::RunOrbitals
+                | Action::SelectOrbital(..)
+                | Action::SetOrbitalIsovalue(..)
+                | Action::ToggleOrbital
+                | Action::CancelOrbitals => None,
+                #[cfg(not(target_arch = "wasm32"))]
                 Action::RunScan(..) | Action::DownloadMlip(..) => None,
                 #[cfg(test)]
                 Action::NudgeSelected(..) => None,
@@ -707,6 +715,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::CopyWorkerCmd
                 | Action::ToggleProtocolPreview
                 | Action::ToggleForceVectors
+                | Action::ResultInput(..)
                 | Action::ScrubTrajectory(..)
                 | Action::ApplyTrajectoryFrame
                 | Action::RevertTrajectory
@@ -747,10 +756,14 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::SetConformerWindow(..)
                 | Action::CompareConformerToBest
                 | Action::ExportConformersXyz
+                | Action::ToggleNebSources
+                | Action::CaptureNebTab(..)
+                | Action::CreateNebProductTab
+                | Action::OpenNebPair
                 | Action::SetNebReactant
                 | Action::SetNebProduct
                 | Action::ImportNebProduct
-                | Action::Import2dTsResult
+                | Action::Import2dTsResult(..)
                 | Action::SwapNebEndpoints
                 | Action::ClearNebEndpoints
                 | Action::SetNebImages(..)
@@ -1356,6 +1369,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::TextSpacing(..)
         | Message::TextWidth(..)
         | Message::ApplyTextWidth
+        | Message::TextBackground(..)
         | Message::Import
         | Message::Example(..)
         | Message::Cleanup(..)

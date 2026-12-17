@@ -68,6 +68,7 @@ fn type_text(doc: &mut Document, text: &str, at: Point) -> u64 {
     let id = doc.next_id();
     edit(doc, |doc| {
         let mut caption = Annotation {
+            background: None,
             angle: 0.,
             id,
             position: Point::default(),
@@ -136,6 +137,7 @@ fn unattached_text_keeps_its_existing_behaviour() {
     // Text already sitting in a slot is not captured by unrelated edits.
     let mut legacy = scheme();
     legacy.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 9,
         position: Point::new(50., -20.),
@@ -251,6 +253,7 @@ fn wide_text_started_mid_arrow_attaches() {
     let mut doc = scheme();
     let wide = "Pd(PPh3)4, K2CO3, toluene/H2O, 80 °C";
     let width = Annotation {
+        background: None,
         angle: 0.,
         id: 0,
         position: Point::default(),
@@ -543,6 +546,7 @@ fn an_arrow_grown_to_its_text_follows_it_back_down() {
 fn editing_text_already_beside_an_arrow_leaves_it_in_place() {
     let mut doc = scheme();
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 9,
         position: Point::new(40., -45.),
@@ -630,6 +634,7 @@ fn retype_rotated_text_does_not_reattach_a_detached_label() {
     let id = doc.next_id();
     edit(&mut doc, |doc| {
         let mut label = Annotation {
+            background: None,
             angle: 30.,
             id,
             position: Point::default(),

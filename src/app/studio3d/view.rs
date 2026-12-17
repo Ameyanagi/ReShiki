@@ -16,7 +16,7 @@ mod input;
 use super::icons::{StudioGlyph, StudioIcon};
 use super::structure::{Preset, SmartSelectKind};
 use super::viewport::{RenderStyle, Tool, Viewport};
-use super::{Action, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
+use super::{Action, ComputeTask, INSPECTOR_SCROLL_ID, InspectorPage, Studio, ViewDirection};
 use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{
     SEGMENT_MARGIN, control, disclosure, error_text, inspector_tabs, muted_text, panel, segment,
@@ -76,6 +76,7 @@ pub(super) fn view<'a>(
     clipboard: Option<&'a GroupClipboard>,
     copied_atoms: Option<usize>,
     saved_templates: &'a [reshiki::qc_input::Template],
+    neb_sources: Vec<super::NebSource>,
 ) -> Element<'a, Action> {
     let ctx_bar = context_bar(studio, linked);
     let left_rail = container(responsive(move |size| {
@@ -105,6 +106,7 @@ pub(super) fn view<'a>(
             clipboard,
             copied_atoms,
             saved_templates,
+            neb_sources,
         ));
     }
 
@@ -144,15 +146,34 @@ fn context_bar(studio: &Studio, linked: bool) -> Element<'_, Action> {
                 .next()
                 .unwrap_or(&res.executed_backend)
         };
-        let label = if let Some(energy) = res.single_point_energy() {
+        let label = if let Some(neb) = studio
+            .neb_summary
+            .as_ref()
+            .filter(|n| n.energies_kcal.is_empty())
+        {
+            let kind = if neb.is_idpp_only { "IDPP" } else { "2D TS" };
+            format!(
+                "{kind} · Image {} of {} · Geometry only",
+                res.active_frame + 1,
+                res.frames.len()
+            )
+        } else if let Some(energy) = res.single_point_energy() {
             if res.is_local_preview() {
                 format!("Preview strain · {energy}")
             } else {
                 format!("{engine} · E {energy}")
             }
         } else {
-            let engine_short = format!("{engine} #{}", res.active_frame);
-            let energy = frame.energy_change_label(2);
+            let number = if res.task == ComputeTask::Neb {
+                res.active_frame + 1
+            } else {
+                res.active_frame
+            };
+            let engine_short = format!("{engine} #{number}");
+            let energy = studio.neb_summary.as_ref().map_or_else(
+                || frame.energy_change_label(2),
+                |neb| neb.energy_label(res.active_frame, 2),
+            );
             match res.frame_criterion(frame) {
                 Some(fm) if res.uses_projected_force() => {
                     format!("{engine_short}: ΔE {energy} · |Fα| {fm:.3} eV/Å")
@@ -457,9 +478,12 @@ pub(super) fn viewport(
         scope: studio.viewport_scope(),
         placement_depth: &studio.placement_depth,
         compute_result_rev: studio.compute_result_rev,
+        #[cfg(not(target_arch = "wasm32"))]
+        orbital: studio.visible_orbital(),
         preview_frame_id,
         preview_coords,
         animating: studio.page == InspectorPage::Compute && studio.mode_animating,
+        mode_index: studio.active_mode,
         mode_displacement: mode.map(|mode| {
             (
                 mode.displacements.as_slice(),
@@ -588,13 +612,15 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
             "{n_bonds} {}",
             if n_bonds == 1 { "bond" } else { "bonds" }
         ));
-        if studio.dragging_snapshot.is_none()
-            && let Some(group) = &analysis.point_group
+        if let Some(group) = &analysis.point_group
+            && studio.show_working_symmetry()
         {
             subtitle_parts.push(group.clone());
         }
     } else {
-        if let Some(sg) = &studio.structure.space_group {
+        if let Some(sg) = &studio.structure.space_group
+            && studio.show_working_symmetry()
+        {
             // Keep the compact Hermann-Mauguin symbol or slab name.
             let short_sg = sg.split(" (").next().unwrap_or(sg);
             subtitle_parts.push(short_sg.to_owned());
@@ -607,6 +633,7 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
         }
     }
 
+    let subtitle = format!("· {}", subtitle_parts.join(" · "));
     let mut hud_left_row = if n_atoms == 0 {
         row![
             text(studio.title_name())
@@ -615,22 +642,20 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
                 .wrapping(text::Wrapping::WordOrGlyph),
             text("· Empty").size(11.5).style(muted_text),
         ]
-        .spacing(6)
-        .align_y(Alignment::Center)
     } else {
         row![
             text(analysis.formula.clone())
                 .size(12.5)
                 .font(semibold())
                 .wrapping(text::Wrapping::WordOrGlyph),
-            text(format!("· {}", subtitle_parts.join(" · ")))
-                .size(11.5)
-                .wrapping(text::Wrapping::WordOrGlyph)
-                .style(muted_text),
         ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-    };
+    }
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if n_atoms > 0 && !is_periodic {
+        hud_left_row = hud_left_row.push(text(subtitle.clone()).size(11.5).style(muted_text));
+    }
 
     if frozen_n > 0 {
         let frozen_swatch = container(Space::new().width(8).height(8)).style(|theme: &Theme| {
@@ -747,9 +772,33 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
         );
     }
 
-    let hud_left = container(hud_left_row.wrap())
-        .padding([5, 9])
-        .style(hud_card);
+    // Imported space-group names can be longer than the viewport. Lay out
+    // the controls first and fit the periodic description in the remaining
+    // space. The tooltip retains the full name even on compact canvases.
+    let summary: Element<'_, Action> = if is_periodic && n_atoms > 0 {
+        hud_left_row
+            .push(
+                responsive(move |size| {
+                    let short = crate::app::tabs::elide(&subtitle, size.width);
+                    let elided = short != subtitle;
+                    let label = text(short)
+                        .size(11.5)
+                        .wrapping(text::Wrapping::None)
+                        .style(muted_text);
+                    if elided {
+                        studio_hint(label, &subtitle, tooltip::Position::Bottom)
+                    } else {
+                        label.into()
+                    }
+                })
+                .width(Length::Shrink)
+                .height(Length::Shrink),
+            )
+            .into()
+    } else {
+        hud_left_row.wrap().into()
+    };
+    let hud_left = container(summary).padding([5, 9]).style(hud_card);
 
     // Top-right display bar: segmented style track and ReShiki-native look/label toggles.
     let style_track = container(
@@ -866,7 +915,7 @@ fn viewport_hud(studio: &Studio, width: f32) -> Element<'_, Action> {
 
     // Reserve the display controls' natural width first. Below that plus a
     // typical summary and tool selector, give each card a full line.
-    let top: Element<'_, Action> = if width < 760. {
+    let top: Element<'_, Action> = if width < super::viewport::STACK_HUD_BELOW {
         column![hud_left, container(hud_right).align_right(Length::Fill)]
             .spacing(6)
             .into()
@@ -1237,6 +1286,7 @@ fn inspector_panel<'a>(
     clipboard: Option<&'a GroupClipboard>,
     copied_atoms: Option<usize>,
     saved_templates: &'a [reshiki::qc_input::Template],
+    neb_sources: Vec<super::NebSource>,
 ) -> Element<'a, Action> {
     let tabs = inspector_tabs(InspectorPage::ALL.map(|page| {
         (
@@ -1257,6 +1307,9 @@ fn inspector_panel<'a>(
         InspectorPage::Cell => column![atom_clipboard(), cell_page(studio)]
             .spacing(10)
             .into(),
+        InspectorPage::Compute if studio.choosing_neb_source() => {
+            compute::neb_source_picker(studio, neb_sources)
+        }
         InspectorPage::Compute => compute_page(studio, mlip),
         InspectorPage::Analyze => analyze_page(studio),
         InspectorPage::Input => input_page(studio, saved_templates),

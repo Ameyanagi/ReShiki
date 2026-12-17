@@ -11,6 +11,7 @@ fn retained_caption_hits_preserve_rotation_wrapping_overlap_and_boundaries() {
         (30, "Upper caption", World::new(-30., -20.), 315.),
     ] {
         let mut annotation = Annotation {
+            background: None,
             id,
             text: text.into(),
             position,
@@ -79,6 +80,7 @@ fn retained_caption_targets_keep_caption_priority_and_refusals() {
         ),
     ] {
         doc.annotations.push(Annotation {
+            background: None,
             id,
             text: text.into(),
             position,
@@ -120,6 +122,98 @@ fn retained_caption_targets_keep_caption_priority_and_refusals() {
             }
         }
     }
+}
+
+#[test]
+fn a_painted_background_box_joins_the_caption_hit_region() {
+    use reshiki::document::TextboxBackground;
+    use reshiki::graphics::GraphicStyle;
+    for angle in [0., 37.] {
+        let mut doc = Document::default();
+        let pad_pt = 6.;
+        let pad = reshiki::style::DEFAULT.world(pad_pt);
+        let background = TextboxBackground {
+            style: GraphicStyle {
+                fill: Some(reshiki::palette::Color::Paper),
+                width_pt: 1.,
+                ..GraphicStyle::default()
+            },
+            padding_pt: pad_pt,
+        };
+        doc.annotations.push(Annotation {
+            background: Some(background),
+            id: 10,
+            text: "A caption".into(),
+            position: World::new(200., 100.),
+            angle,
+            format: Default::default(),
+        });
+        let (_width, height) = doc.annotations[0].size();
+        let centre = doc.annotations[0].centre();
+        // A point in the padding band beside the text, outside the layout
+        // box: inside the painted box, so the caption owns the click.
+        let point = doc.annotations[0]
+            .position
+            .offset(-pad / 2., height / 2.)
+            .turned(centre, angle);
+        assert!(!doc.annotations[0].contains(point));
+        assert_eq!(
+            hit_selection(&doc, point, 0.5),
+            vec![10],
+            "angle {angle}: the padding of a painted box hits the caption"
+        );
+        // Just outside the grown box the caption does not reach.
+        let outside = doc.annotations[0]
+            .position
+            .offset(-pad - 1., height / 2.)
+            .turned(centre, angle);
+        assert!(hit_selection(&doc, outside, 0.5).is_empty());
+    }
+}
+
+#[test]
+fn a_transparent_background_captures_nothing_beside_the_text() {
+    use reshiki::document::TextboxBackground;
+    let mut doc = Document::default();
+    let pad_pt = 6.;
+    let pad = reshiki::style::DEFAULT.world(pad_pt);
+    // Padding alone draws nothing, and a plain style never paints, so the
+    // padded band stays outside the caption's clickable area.
+    doc.annotations.push(Annotation {
+        background: Some(TextboxBackground {
+            padding_pt: pad_pt,
+            ..Default::default()
+        }),
+        id: 10,
+        text: "A caption".into(),
+        position: World::new(200., 100.),
+        angle: 0.,
+        format: Default::default(),
+    });
+    // Artwork under the padded band stays selectable there.
+    let rect = reshiki::graphics::Graphic::dragged(
+        20,
+        reshiki::graphics::GraphicKind::Rectangle,
+        World::new(180., 90.),
+        World::new(320., 130.),
+        reshiki::graphics::GraphicStyle {
+            // A fill keeps the rectangle's inside hittable, as the sampler
+            // shapes in the color-pick tests do.
+            fill: Some(reshiki::palette::Color::Paper),
+            ..reshiki::graphics::GraphicStyle::default()
+        },
+        reshiki::graphics::BracketSides::Both,
+        false,
+    );
+    doc.graphics.push(rect);
+    let point = doc.annotations[0]
+        .position
+        .offset(-pad / 2., doc.annotations[0].size().1 / 2.);
+    assert_eq!(
+        hit_selection(&doc, point, 0.5),
+        vec![20],
+        "the artwork under a transparent caption's padding stays selectable"
+    );
 }
 
 #[test]

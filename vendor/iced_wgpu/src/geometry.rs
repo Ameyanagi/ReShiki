@@ -436,12 +436,17 @@ impl geometry::frame::Backend for Frame {
     fn draw_image(&mut self, bounds: Rectangle, image: impl Into<core::Image>) {
         let mut image = image.into();
 
-        let (bounds, external_rotation) =
-            self.transforms.current.transform_rectangle(bounds);
-
-        image.rotation += external_rotation;
-        image.border_radius =
-            image.border_radius * self.transforms.current.scale().0;
+        // Keep axis-aligned tiles on their exact shared edge. Rebuilding
+        // their rectangles from corners can round the two edges apart.
+        let transform = &self.transforms.current;
+        let bounds = if image.rotation.0 == 0.0 && transform.is_identity() {
+            bounds
+        } else {
+            let (bounds, rotation) = transform.transform_rectangle(bounds);
+            image.rotation += rotation;
+            image.border_radius = image.border_radius * transform.scale().0;
+            bounds
+        };
 
         self.images.push(Image::Raster {
             image,
@@ -782,4 +787,23 @@ pub(super) fn dashed(path: &Path, line_dash: LineDash<'_>) -> Path {
             },
         );
     })
+}
+
+#[test]
+fn unrotated_image_tiles_share_their_exact_edge() {
+    use geometry::frame::Backend as _;
+
+    let mut frame = Frame::new(Rectangle::with_size(Size::new(960.0, 700.0)));
+    let handle = core::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+    let side = 512.0 * 0.502_381_9;
+    let edge = 270.5 + 1.0 / 512.0;
+    for y in [edge - side, edge] {
+        let tile =
+            Rectangle::new(Point::new(159.167_51, y), Size::new(side, side));
+        frame.draw_image(tile, core::Image::new(handle.clone()));
+        let Some(Image::Raster { bounds, .. }) = frame.images.last() else {
+            panic!("missing image");
+        };
+        assert_eq!(*bounds, tile);
+    }
 }

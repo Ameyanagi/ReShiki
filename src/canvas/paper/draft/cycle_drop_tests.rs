@@ -4,6 +4,7 @@ use reshiki::document::{Annotation, Document};
 fn text(doc: &mut Document, at: World, text: &str) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id,
         position: at,
         text: text.into(),

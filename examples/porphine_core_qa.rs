@@ -121,6 +121,7 @@ fn gallery(cases: &[(&str, Document)]) -> Document {
             ),
         );
         doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: doc.next_id(),
             position: center.offset(-165., 160.),

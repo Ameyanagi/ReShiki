@@ -14,7 +14,7 @@ use super::structure::{
     Atom3, ElementGeometry, ElementPlacement, FragmentKind, FragmentPlan, Lattice,
     RenderSceneOptions, Structure, add3, cross3, dot3, len3, scale3, sub3,
 };
-pub(super) use draw::group_thumbnail;
+pub(super) use draw::{group_thumbnail, neb_preview};
 use iced::mouse;
 use iced::time::Instant;
 use iced::widget::canvas::{self, Action as CanvasAction, Geometry};
@@ -165,6 +165,24 @@ impl LabelMode {
     }
 }
 
+pub(super) const STACK_HUD_BELOW: f32 = 760.;
+
+/// Local canvas space clear of the display and camera controls. Reserve a
+/// second card on compact canvases and a wrapped row on narrow ones. Ease
+/// the insets out as the inspector shrinks. They never depend on the pose,
+/// selection or tool, so dragging and rotating cannot change the framing.
+pub(super) fn fit_area(size: Size) -> Rectangle {
+    let stacked = (STACK_HUD_BELOW + 40. - size.width).clamp(0., 40.);
+    let wrapped = (520. - size.width).clamp(0., 24.);
+    let top = 48. + stacked + wrapped;
+    Rectangle {
+        x: 36.,
+        y: top,
+        width: (size.width - 72.).max(1.),
+        height: (size.height - top - 48.).max(1.),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Camera3d {
     /// Unit quaternion `[w, x, y, z]`.
@@ -272,15 +290,16 @@ impl Camera3d {
                 occ_min_y = occ_min_y.min(r[1]);
                 occ_max_y = occ_max_y.max(r[1]);
             }
-            let vw = f64::from(viewport.width.max(480.0));
-            let vh = f64::from(viewport.height.max(360.0));
-            let avail = (vw - 72.0).min(vh - 96.0).max(160.0);
-            // Match `models3d` base fit scale (`0.44 * avail / reach` px per Å).
+            let area = fit_area(viewport);
+            let vw = f64::from(area.width);
+            let vh = f64::from(area.height);
+            let avail = vw.min(vh);
+            // Estimate `models3d` base fit scale (`0.44 * avail / reach` px per Å).
             let base_px_per_ang = (0.44 * avail / reach).max(1.0);
             let span_x = (max_x - min_x).max(1.0);
             let span_y = (max_y - min_y).max(1.0);
-            let zoom_w = (vw - 96.0) / (span_x * base_px_per_ang);
-            let zoom_h = (vh - 106.0) / (span_y * base_px_per_ang);
+            let zoom_w = (vw - 24.0) / (span_x * base_px_per_ang);
+            let zoom_h = (vh - 10.0) / (span_y * base_px_per_ang);
             let zoom = zoom_w.min(zoom_h).clamp(1.0, 1.52);
             let px_per_ang = base_px_per_ang * zoom;
             // Bias toward centering the occupied slab and adsorbate while keeping the top cell edge
@@ -291,8 +310,8 @@ impl Camera3d {
                 (min_y + max_y) * 0.5
             };
             let ideal_pan_y = desired_cy_ang * px_per_ang;
-            let min_pan_y = 62.0 - vh * 0.5 + max_y * px_per_ang;
-            let max_pan_y = (vh - 44.0) - vh * 0.5 + min_y * px_per_ang;
+            let min_pan_y = 5.0 - vh * 0.5 + max_y * px_per_ang;
+            let max_pan_y = vh * 0.5 - 5.0 + min_y * px_per_ang;
             let pan_y = if min_pan_y <= max_pan_y {
                 ideal_pan_y.clamp(min_pan_y, max_pan_y)
             } else {
@@ -480,9 +499,8 @@ impl Projection {
     fn new(scene: Arc<CachedNativeScene>, bounds: Rectangle, camera: Camera3d) -> Self {
         let span_x = (scene.hi.x - scene.lo.x).max(1.0);
         let span_y = (scene.hi.y - scene.lo.y).max(1.0);
-        let avail_w = (bounds.width - 72.0).max(80.0);
-        let avail_h = (bounds.height - 96.0).max(80.0);
-        let mut base_fit = (avail_w / span_x).min(avail_h / span_y);
+        let area = fit_area(bounds.size());
+        let mut base_fit = (area.width / span_x).min(area.height / span_y);
         let mut focus = Point::new(span_x * 0.5, span_y * 0.5);
         if scene.units_per_angstrom > 0.01 {
             // Leave space to build around small molecules.
@@ -491,7 +509,7 @@ impl Projection {
             // before the first redraw after a tab switch or window resize.
             if let Some(frame) = camera.preview_fit {
                 let w = (bounds.width - 40.).max(2.);
-                let h = (bounds.height - 128.).max(2.);
+                let h = (area.height - 32.).max(2.);
                 base_fit = base_fit.min(w / frame.width).min(h / frame.height);
                 // Pan only as far as needed. Crossing the fit threshold
                 // during a resize should not snap the model to a new center.
@@ -508,8 +526,8 @@ impl Projection {
         // tiles bound raster work independently of the projection.
         let px_per_unit = base_fit * camera.zoom;
         let origin = Point::new(
-            bounds.width * 0.5 + camera.pan[0] - focus.x * px_per_unit,
-            bounds.height * 0.5 + camera.pan[1] - focus.y * px_per_unit,
+            area.center_x() + camera.pan[0] - focus.x * px_per_unit,
+            area.center_y() + camera.pan[1] - focus.y * px_per_unit,
         );
         Self {
             scene,
@@ -620,9 +638,12 @@ pub(super) struct Viewport<'a> {
     pub scope: (u64, u64),
     pub placement_depth: &'a std::cell::Cell<Option<(u64, f64)>>,
     pub compute_result_rev: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub orbital: Option<&'a super::orbital::OrbitalSurface>,
     pub preview_frame_id: Option<usize>,
     pub preview_coords: Option<&'a [[f64; 3]]>,
     pub animating: bool,
+    pub mode_index: usize,
     pub mode_displacement: Option<(&'a [[f64; 3]], f64)>,
     pub preview_cell: Option<Lattice>,
     pub camera: Camera3d,
@@ -704,6 +725,22 @@ impl Viewport<'_> {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn displayed_orbital(&self) -> Option<&super::orbital::OrbitalSurface> {
+        self.orbital.filter(|_| {
+            self.render_style != RenderStyle::Wireframe
+                && self.active_cell().is_none()
+                && !self.animating
+                && self.mode_displacement.is_none()
+        })
+    }
+
+    // Mode and amplitude change the pose, never the underlying calculation.
+    fn displacement_key(&self) -> Option<(usize, u64)> {
+        self.mode_displacement
+            .map(|(_, a)| (self.mode_index, a.to_bits()))
+    }
+
     fn scene_key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         // Iced reuses the same canvas state across tabs. Revisions are local to each Studio.
@@ -714,11 +751,20 @@ impl Viewport<'_> {
         self.structure.atoms.len().hash(&mut h);
         self.structure.bonds.len().hash(&mut h);
         self.compute_result_rev.hash(&mut h);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(surface) = self.displayed_orbital() {
+            // Changing the look can reuse the same world-space mesh.
+            let look = surface.figure.look;
+            surface.id.hash(&mut h);
+            (look.fill as u8, look.mesh, look.opacity, look.phase_colors).hash(&mut h);
+        }
         self.preview_frame_id.hash(&mut h);
         self.preview_coords.is_some().hash(&mut h);
         // During playback project displacement vectors against a fixed equilibrium
         // frame. Pausing lets the camera fit the displaced coordinates.
-        (!self.animating && self.mode_displacement.is_some()).hash(&mut h);
+        self.displacement_key()
+            .filter(|_| !self.animating)
+            .hash(&mut h);
         self.preview_cell.is_some().hash(&mut h);
         self.camera.perspective.to_bits().hash(&mut h);
         (self.render_style as u8).hash(&mut h);
@@ -740,10 +786,13 @@ impl Viewport<'_> {
         }
         let key = self.scene_key();
         if let Some(cached) = state.scene_cache.borrow().as_ref()
-            // A drag changes only the camera or coordinates. Hold the press-time
-            // scale and topology until release, including periodic copies.
+            // Rotation leaves the key unchanged. During atom edits keep
+            // the press-time topology only after dropping any stale orbital.
             && (cached.key == key
-                || (turning && cached.owner == self.image_owner))
+                || (turning
+                    && matches!(state.drag, Some(DragMode::MoveAtom(_)))
+                    && cached.owner == self.image_owner
+                    && cached.doc.models.first()?.surface.is_none()))
         {
             return Some(cached.clone());
         }
@@ -772,11 +821,29 @@ impl Viewport<'_> {
             color_theme: self.color_theme,
         };
         let doc = self.structure.to_reshiki_document(opts);
+        // The transient model already has all atoms in calculation order,
+        // including generated H. Hiding them only changes site visibility.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (doc, meshes) = if let Some(surface) = self.displayed_orbital() {
+            let mut doc = doc;
+            doc.models.first_mut()?.surface = Some(surface.figure.clone());
+            (doc, Some(surface.meshes.0.clone()))
+        } else {
+            (doc, None)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let meshes = None;
         let model = doc.models.first()?;
-        let mut geometry = models3d::interaction_geometry(&doc, model)?;
-        if let Some(frame) = self.interaction_frame {
-            geometry.set_frame(frame);
-        }
+        let geometry = if let Some(meshes) = meshes {
+            // A frame retained from an earlier atom edit may clip a lobe.
+            models3d::interaction_geometry_with_surface(&doc, model, meshes)?
+        } else {
+            let mut geometry = models3d::interaction_geometry(&doc, model)?;
+            if let Some(frame) = self.interaction_frame {
+                geometry.set_frame(frame);
+            }
+            geometry
+        };
         let (lo, hi) = geometry.bounds;
         let built = Arc::new(CachedNativeScene {
             key,
@@ -794,21 +861,25 @@ impl Viewport<'_> {
     }
 
     // Hit tests use the cheap projection alone. Only paint a new pose on a
-    // redraw, and reuse it across pointer hover, pan, zoom and orbit release.
+    // redraw and reuse it across pointer hover, pan and zoom. Only orbital
+    // views switch from the coarse mesh to the resting mesh on release.
     fn shaded_pose(&self, state: &ViewportState, scene: &CachedNativeScene) -> Option<ShadedPose> {
+        let model = scene.doc.models.first()?;
+        let turning =
+            model.surface.is_some() && state.moved && matches!(state.drag, Some(DragMode::Orbit));
         let mut h = DefaultHasher::new();
         scene.key.hash(&mut h);
+        turning.hash(&mut h);
         self.state_id.hash(&mut h);
         self.camera.rotation.map(f32::to_bits).hash(&mut h);
-        self.mode_displacement
-            .map(|(_, a)| a.to_bits())
-            .hash(&mut h);
+        self.displacement_key().hash(&mut h);
         let key = h.finish();
         if let Some(pose) = state.pose.borrow().as_ref().filter(|p| p.key == key) {
             return Some(pose.clone());
         }
-        let mut model = scene.doc.models.first()?.clone();
+        let mut model = model.clone();
         model.rotation = self.camera.rotation;
+        model.turning = turning;
         for (i, atom) in model.atoms.iter_mut().enumerate() {
             atom.xyz = self.atom_xyz(i)?.map(|v| v as f32);
         }
@@ -868,7 +939,7 @@ impl Viewport<'_> {
             crate::canvas::ModelImage::studio(prims, image_lo, image_hi, key, self.image_owner);
         let pose = ShadedPose {
             key,
-            image,
+            image: if turning { image.turning() } else { image },
             lo: image_lo,
         };
         *state.pose.borrow_mut() = Some(pose.clone());
@@ -882,7 +953,7 @@ impl Viewport<'_> {
         let Some(projection) = self.projection(&ViewportState::default(), bounds, false) else {
             return self.camera;
         };
-        let center = bounds.center();
+        let center = fit_area(size).center();
         let mut lo = center;
         let mut hi = center;
         let preview = positions
@@ -922,17 +993,26 @@ impl Viewport<'_> {
             self.structure.atoms.len()
         };
         for site in sites.iter().take(count) {
-            let xyz = add3(self.atom_xyz(site.source)?, site.offset.map(f64::from));
-            let (p, z) = projection.project_world(xyz);
-            let radius = if self.render_style == RenderStyle::Wireframe {
-                0.25
-            } else {
-                site.radius
-            };
-            let r = radius * projection.pixels_per_angstrom(f64::from(z)) as f32;
-            projection.sites.push((p, r.max(3.5), z));
+            let point = self.project_site(&projection, site)?;
+            projection.sites.push(point);
         }
         Some(projection)
+    }
+
+    fn project_site(
+        &self,
+        projection: &Projection,
+        site: &models3d::InteractionSite,
+    ) -> Option<(Point, f32, f32)> {
+        let xyz = add3(self.atom_xyz(site.source)?, site.offset.map(f64::from));
+        let (p, z) = projection.project_world(xyz);
+        let radius = if self.render_style == RenderStyle::Wireframe {
+            0.25
+        } else {
+            site.radius
+        };
+        let r = radius * projection.pixels_per_angstrom(f64::from(z)) as f32;
+        Some((p, r.max(3.5), z))
     }
 
     fn visible_atoms(&self, projection: &Projection) -> impl Iterator<Item = ProjectedAtom<'_>> {
@@ -1284,7 +1364,8 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     return Some(CanvasAction::request_redraw().and_capture());
                 }
                 let factor = (1.0 + dy).clamp(0.75, 1.35);
-                let offset = [pos.x - bounds.width * 0.5, pos.y - bounds.height * 0.5];
+                let center = fit_area(bounds.size()).center();
+                let offset = [pos.x - center.x, pos.y - center.y];
                 Some(CanvasAction::publish(ViewportEvent::Zoom { factor, offset }).and_capture())
             }
             mouse::Event::ButtonPressed(
@@ -1710,32 +1791,82 @@ mod tests {
             [2, 2, 1],
         );
         studio.page = InspectorPage::Cell;
-        for size in [Size::new(596., 510.), Size::new(848., 690.)] {
+        studio.copy_opacity = 0.14;
+        for size in [
+            Size::new(596., 510.),
+            Size::new(848., 690.),
+            Size::new(1012., 770.),
+        ] {
             studio.viewport_size = size;
             handle_studio_local_action(&mut studio, Action::LookAlong(ViewDirection::SlabSide));
             for position in [SlabPosition::Center, SlabPosition::Bottom] {
                 handle_studio_local_action(&mut studio, Action::PositionSlab(position));
+                let state = ViewportState::default();
+                let bounds = Rectangle::with_size(size);
                 let vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
-                let projection = vp
-                    .projection(&ViewportState::default(), Rectangle::with_size(size), false)
-                    .unwrap();
+                let projection = vp.projection(&state, bounds, false).unwrap();
+                // With atom labels off, Select only needs the original atoms.
+                // Independently project all the displayed copies as a check.
+                assert_eq!(projection.sites.len(), studio.structure.atoms.len());
+                let mut labelled =
+                    view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+                labelled.label_mode = LabelMode::Elements;
+                let full = labelled.projection(&state, bounds, false).unwrap();
+                let shown: Vec<_> = labelled.visible_atoms(&full).collect();
+                assert!(
+                    shown
+                        .iter()
+                        .any(|a| a.index >= projection.sites.len() && a.atom.element == "O")
+                );
                 let (_, base, tag) = vp.adsorbate_preview.as_ref().unwrap();
                 let base = projection.project_world(*base).0;
                 let mut measurement = None;
                 for _ in 0..2 {
-                    let pos = draw::site_tag_position(base, tag, size, &projection, measurement);
+                    let pos =
+                        draw::site_tag_position(&vp, base, tag, size, &projection, measurement);
                     let area = draw::ghost_tag_bounds(pos, tag);
                     assert!(!measurement.is_some_and(|m| area.intersects(&m)));
                     assert!(
-                        projection
-                            .sites
-                            .iter()
-                            .all(|&(p, r, _)| !area.expand(r).contains(p)),
-                        "covered atom at {size:?} in {area:?}"
+                        area.x >= 0.
+                            && area.y >= 0.
+                            && area.x + area.width <= size.width
+                            && area.y + area.height <= size.height
                     );
+                    for atom in &shown {
+                        assert!(
+                            !area.expand(atom.radius).contains(atom.center),
+                            "covered {} site {} at {size:?} in {area:?}",
+                            atom.atom.element,
+                            atom.index
+                        );
+                    }
                     measurement = Some(area);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn site_tag_only_moves_for_drawn_periodic_images() {
+        let mut structure = Structure::empty();
+        structure.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+        structure.add_atom("O", [5.; 3], None);
+        let studio = Studio::new(None, structure, None, None, [2, 1, 1]);
+        let mut vp = view::viewport(&studio, CanvasTheme::Light, ColorTheme::default());
+        vp.camera.rotation = [1., 0., 0., 0.];
+        let state = ViewportState::default();
+        let size = Size::new(800., 640.);
+        for (repeat, opacity, visible) in [(2, 0.14, true), (1, 0.14, false), (2, 0., false)] {
+            vp.repeat = [repeat, 1, 1];
+            vp.copy_opacity = opacity;
+            let projection = vp
+                .projection(&state, Rectangle::with_size(size), false)
+                .unwrap();
+            // Put the preferred tag rectangle over the +a oxygen position.
+            let copy = projection.project_world([15., 5., 5.]).0;
+            let base = Point::new(copy.x + 30., copy.y + 16.);
+            let pos = draw::site_tag_position(&vp, base, "Top", size, &projection, None);
+            assert_eq!(draw::ghost_tag_bounds(pos, "Top").contains(copy), !visible);
         }
     }
 
@@ -2467,6 +2598,17 @@ mod tests {
         let paused = vp.projection(&state, bounds, false).unwrap();
         assert!(!Arc::ptr_eq(&during.scene, &paused.scene));
         assert!(vp.shaded_pose(&state, &paused.scene).is_some());
+        vp.mode_displacement = Some((&vectors, 0.5));
+        let quieter = vp.projection(&state, bounds, false).unwrap();
+        assert!(!Arc::ptr_eq(&paused.scene, &quieter.scene));
+        assert_ne!(paused.sites[0], quieter.sites[0]);
+        let mut other = vectors.clone();
+        other[0] = [0., 0.4, 0.];
+        vp.mode_index = 1;
+        vp.mode_displacement = Some((&other, 0.5));
+        let switched = vp.projection(&state, bounds, false).unwrap();
+        assert!(!Arc::ptr_eq(&quieter.scene, &switched.scene));
+        assert_ne!(quieter.sites[0], switched.sites[0]);
     }
 
     #[test]

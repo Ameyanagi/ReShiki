@@ -10,11 +10,17 @@ impl Studio {
     pub(super) fn cancel_move(&mut self, before: StudioSnapshot) {
         self.restore_snapshot(before);
         if let Some(held) = self.suspended_calculation.take() {
-            self.compute_result = Some(held.result);
-            self.compute_source_state_id = held.source_state_id;
-            self.pre_apply_structure = held.pre_apply_structure;
-            self.active_mode = held.active_mode;
-            self.bump_compute_rev();
+            if let Some(result) = held.result {
+                self.compute_result = Some(result);
+                self.compute_source_state_id = held.source_state_id;
+                self.pre_apply_structure = held.pre_apply_structure;
+                self.active_mode = held.active_mode;
+                self.bump_compute_rev();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(orbitals) = held.orbitals {
+                self.restore_move_orbitals(orbitals);
+            }
         }
         self.sync_selection_inputs();
     }
@@ -323,9 +329,16 @@ impl Studio {
                     }
                 }
                 if moved {
-                    if let Some(result) = self.compute_result.take() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let orbitals = self.suspend_move_orbitals();
+                    let has_results = self.compute_result.is_some();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let has_results = has_results || orbitals.is_some();
+                    if has_results {
                         self.suspended_calculation = Some(Box::new(super::SuspendedCalculation {
-                            result,
+                            result: self.compute_result.take(),
+                            #[cfg(not(target_arch = "wasm32"))]
+                            orbitals,
                             source_state_id: self.compute_source_state_id,
                             pre_apply_structure: self.pre_apply_structure.take(),
                             active_mode: self.active_mode,

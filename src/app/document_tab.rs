@@ -8,7 +8,7 @@ use super::{
 use crate::canvas::Camera;
 use crate::session::Binding;
 use reshiki::{
-    document::{Document, History, Point},
+    document::{Document, History, Point, TextboxBackground},
     engine::Analysis,
     graphics::{BracketSides, GraphicStyle},
     recovery::Recovery,
@@ -146,6 +146,10 @@ pub(super) struct DocumentTab {
     pub(super) graphic_stroke_input: String,
     pub(super) graphic_fill_input: String,
     pub(super) graphic_color_errors: super::graphics::ColorErrors,
+    /// The armed style-panel eyedropper: the pane and the stroke, fill, or
+    /// stroke-settings target waiting for the next click on the drawing to
+    /// sample from it.
+    pub(super) color_pick: Option<super::color_pick::Pick>,
     pub(super) bracket_sides: BracketSides,
     pub(super) bracket_superscript: graphics::Superscript,
     pub(super) bracket_superscript_input: String,
@@ -165,6 +169,18 @@ pub(super) struct DocumentTab {
     pub(super) text_color_input: String,
     pub(super) color_scope: typography::ColorScope,
     pub(super) text_width_input: String,
+    // The text panel's background box: the first selected caption's current
+    // background, with the controls' typed drafts beside it.
+    pub(super) text_background: TextboxBackground,
+    pub(super) text_background_width_input: String,
+    pub(super) text_background_stroke_input: String,
+    pub(super) text_background_fill_input: String,
+    pub(super) text_background_padding_input: String,
+    pub(super) text_background_opacity_input: String,
+    pub(super) text_background_gradient_input: String,
+    pub(super) text_background_angle_input: String,
+    pub(super) text_background_corner_input: String,
+    pub(super) text_background_color_errors: graphics::ColorErrors,
     pub(super) arrow_label_gap_input: String,
     pub(super) arrow_label_gap_edited: bool,
     pub(super) bond_color_input: String,
@@ -293,6 +309,7 @@ impl DocumentTab {
             chain_angle_input: "120".into(),
             arc_editor: arcs::Editor::default(),
             graphic_style: GraphicStyle::default(),
+            color_pick: None,
             path_point: None,
             orbital_phase: Default::default(),
             phase_flipped: false,
@@ -329,6 +346,16 @@ impl DocumentTab {
             text_color_input: "#000000".into(),
             color_scope: Default::default(),
             text_width_input: String::new(),
+            text_background: Default::default(),
+            text_background_width_input: "0".into(),
+            text_background_stroke_input: String::new(),
+            text_background_fill_input: String::new(),
+            text_background_padding_input: "0".into(),
+            text_background_opacity_input: "100".into(),
+            text_background_gradient_input: "#FFFFFF".into(),
+            text_background_angle_input: "90".into(),
+            text_background_corner_input: String::new(),
+            text_background_color_errors: graphics::ColorErrors::default(),
             arrow_label_gap_input: String::new(),
             arrow_label_gap_edited: false,
             bond_color_input: "#000000".into(),

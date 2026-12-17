@@ -440,6 +440,7 @@ fn warm_caption_entering_a_stationary_arrows_label_slot_uses_the_draft() {
     let mut doc = Document::default();
     let caption = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id: caption,
         position: World::new(40., -240.),
         text: "reagent".into(),

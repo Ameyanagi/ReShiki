@@ -488,6 +488,15 @@ pub(crate) fn for_each_canvas_color_mut(doc: &mut Document, mut visit: impl FnMu
         for span in &mut text.format.spans {
             visit(&mut span.style.color);
         }
+        if let Some(background) = &mut text.background {
+            visit(&mut background.style.stroke);
+            if let Some(fill) = &mut background.style.fill {
+                visit(fill);
+            }
+            if let Some(gradient) = &mut background.style.effects.gradient {
+                visit(&mut gradient.from);
+            }
+        }
     }
     for arrow in &mut doc.arrows {
         if let Some(style) = &mut arrow.style {
@@ -553,7 +562,13 @@ pub fn any_color(doc: &Document, test: impl Fn(Color) -> bool) -> bool {
             .chain(b.highlight)
     });
     let texts = doc.annotations.iter().flat_map(|t| {
-        std::iter::once(t.format.style.color).chain(t.format.spans.iter().map(|s| s.style.color))
+        std::iter::once(t.format.style.color)
+            .chain(t.format.spans.iter().map(|s| s.style.color))
+            .chain(t.background.iter().flat_map(|b| {
+                std::iter::once(b.style.stroke)
+                    .chain(b.style.fill)
+                    .chain(b.style.effects.gradient.map(|g| g.from))
+            }))
     });
     let arrows = doc
         .arrows

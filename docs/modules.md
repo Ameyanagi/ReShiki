@@ -58,6 +58,7 @@ explains how the crates and modules fit together.
 - `src/app/cleanup.rs`
 - `src/app/clipboard.rs`
 - `src/app/clipboard/latency_qa.rs`: Opt-in phase measurements; native recordings establish presented-frame timing.
+- `src/app/color_pick.rs`: The style panels' eyedropper
 - `src/app/color_popover.rs`: Style bar menus
 - `src/app/command_palette.rs`: The command palette
 - `src/app/command_palette/catalog.rs`: The palette's commands
@@ -130,6 +131,7 @@ explains how the crates and modules fit together.
 - `src/app/graphics/heads.rs`
 - `src/app/graphics/path.rs`: Contextual pen authoring and node edits.
 - `src/app/graphics/path_cleanup.rs`: Selection-wide path commands share one document transaction with curved arrows.
+- `src/app/graphics/style_controls.rs`: The graphic pane's style rows as one reusable widget set
 - `src/app/help.rs`: The Keys filter
 - `src/app/help/examples.rs`: Before/after drawings for Help, made by running the shortcut's own edit on a small fixture, so the preview cannot drift from the behavior.
 - `src/app/help/registry.rs`: The one list of shortcuts that Help searches and shows.
@@ -241,6 +243,8 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/jobs.rs`: Run Studio calculations and geometry cleanup, and route results to the originating tab.
 - `src/app/studio3d/mod.rs`: Studio tabs, undo history and action dispatch for molecular and crystal editing.
+- `src/app/studio3d/orbital.rs`: A tab-local GFN2 single point and transient isosurfaces.
+- `src/app/studio3d/orbital/field.rs`: Build one signed molecular orbital on Studio's native background worker.
 - `src/app/studio3d/particles.rs`: Per-tab nanoparticle inputs.
 - `src/app/studio3d/persistence.rs`: Studio document ownership, recovery, coordinate imports and input file exports.
 - `src/app/studio3d/polymer.rs`: 3D Polymer Builder (homopolymers, block copolymers, alternating copolymers, and random copolymers with isotactic, syndiotactic, and atactic stereochemistry).
@@ -271,6 +275,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/view/cell/particles.rs`: Nanoparticle controls and fixed, small examples for the shape gallery.
 - `src/app/studio3d/view/clusters.rs`: Studio's cross-tab atom clipboard and rigid transforms.
 - `src/app/studio3d/view/compute.rs`: Compute inspector for calculation settings, execution and results.
+- `src/app/studio3d/view/compute/orbitals.rs`: A separate single point for the currently displayed molecular geometry.
 - `src/app/studio3d/view/input.rs`: Input inspector for file formats, calculation parameters and generated file previews.
 - `src/app/studio3d/viewport.rs`: Camera, scene cache and pointer interaction for the Studio 3D viewport.
 - `src/app/studio3d/viewport/draw.rs`: The native model image and Studio overlays share one screen projection.
@@ -287,6 +292,7 @@ explains how the crates and modules fit together.
 - `src/app/tlc/view.rs`: TLC lanes and spots, with plate settings one click away.
 - `src/app/tool_button.rs`: Direct selection with a delayed flyout and an explicit corner target.
 - `src/app/typography.rs`
+- `src/app/typography/background.rs`: The text panel's background section
 - `src/app/updates.rs`
 - `src/app/view_settings.rs`: Window, camera and view-aid preferences.
 - `src/app/wayland_qa.rs`: Observation only
@@ -1470,6 +1476,7 @@ explains how the crates and modules fit together.
 - `native/windows/src/ole/object.rs`
 - `native/windows/src/ole/storage.rs`
 - `native/windows/src/printing.rs`
+- `native/windows/src/printing/office_lines.rs`: One-pixel underlays for the classic GDI half of our Office recordings.
 - `native/windows/src/recovery.rs`: Recovery copies must be recycled, never silently permanently deleted.
 - `native/windows/src/stdio.rs`: Keeps this process's standard handles out of the processes it starts.
 - `native/windows/src/window.rs`: Physical monitor/window measurements.

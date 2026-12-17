@@ -30,6 +30,7 @@ fn geometry() -> Document {
         atom.display.highlight = Some(Color::Custom([240, 225, 190]));
     }
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: doc.next_id(),
         position: Point::new(-20., 90.),
@@ -726,6 +727,7 @@ fn labelled_arrows_translated_together_match_one_translate_per_unit() {
         });
         let caption = doc.next_id();
         doc.annotations.push(Annotation {
+            background: None,
             angle: 0.,
             id: caption,
             position: Point::new(60., y - 30.),
@@ -854,6 +856,7 @@ fn distributing_part_of_a_reaction_moves_only_the_selection() {
         .map(|x| {
             let id = doc.next_id();
             doc.annotations.push(Annotation {
+                background: None,
                 angle: 0.,
                 id,
                 position: Point::new(x, 400.),

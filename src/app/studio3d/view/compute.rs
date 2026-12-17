@@ -1,4 +1,7 @@
 //! Compute inspector for calculation settings, execution and results.
+#[cfg(not(target_arch = "wasm32"))]
+mod orbitals;
+
 use super::super::compute::{
     BackendFamily, ComputeResult, ComputeTask, ConvergenceChart, Device, ForceFieldKind, MlipModel,
     Pressure, XtbMethod, has_frozen_internal, mlip_protocol_preview,
@@ -317,7 +320,19 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
     let cfg = &studio.compute;
     let is_periodic = studio.structure.cell.is_some();
     let input = studio.engine_input();
-    let unavailable = cfg.unavailability_for_input(&studio.structure, false, input);
+    let neb_error = if cfg.task == ComputeTask::Neb {
+        studio.neb_setup().err()
+    } else {
+        None
+    };
+    // A valid pair has the working composition, charge and periodicity. The
+    // constraints used for the calculation belong to the captured reactant.
+    let run_structure = if cfg.task == ComputeTask::Neb && neb_error.is_none() {
+        studio.neb_reactant.as_ref().unwrap_or(&studio.structure)
+    } else {
+        &studio.structure
+    };
+    let unavailable = cfg.unavailability_for_input(run_structure, false, input);
 
     let mut col = column![].spacing(10);
 
@@ -565,86 +580,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             );
         }
         ComputeTask::Neb => {
-            let r_label = match &studio.neb_reactant {
-                Some(r) => format!("Reactant: {} atoms", r.atoms.len()),
-                None => "Reactant: not set".into(),
-            };
-            let p_label = match &studio.neb_product {
-                Some(p) => format!("Product: {} atoms", p.atoms.len()),
-                None => "Product: not set".into(),
-            };
-            let ready = studio.has_neb_endpoints();
-            let neb_box = container(
-                column![
-                    row![
-                        text(r_label)
-                            .size(10.5)
-                            .style(muted_text)
-                            .width(Length::Fill),
-                        button(text("Set R").size(10.5))
-                            .padding([3, 8])
-                            .style(secondary)
-                            .on_press_maybe(
-                                (studio.structure.atoms.len() >= 2)
-                                    .then_some(Action::SetNebReactant)
-                            ),
-                        button(text("From 2D TS").size(10.5))
-                            .padding([3, 8])
-                            .style(secondary)
-                            .on_press(Action::Import2dTsResult),
-                    ]
-                    .align_y(Alignment::Center)
-                    .spacing(6),
-                    row![
-                        text(p_label)
-                            .size(10.5)
-                            .style(muted_text)
-                            .width(Length::Fill),
-                        button(text("Set P").size(10.5))
-                            .padding([3, 8])
-                            .style(secondary)
-                            .on_press_maybe(
-                                (studio.structure.atoms.len() >= 2)
-                                    .then_some(Action::SetNebProduct)
-                            ),
-                        button(text("Load P…").size(10.5))
-                            .padding([3, 8])
-                            .style(secondary)
-                            .on_press(Action::ImportNebProduct),
-                    ]
-                    .align_y(Alignment::Center)
-                    .spacing(5),
-                    row![
-                        container(labeled_input(
-                            "Images",
-                            &studio.neb_images_input,
-                            Action::SetNebImages
-                        ))
-                        .width(68),
-                        full_button("IDPP preview", 11.0, [5, 8])
-                            .style(secondary)
-                            .on_press_maybe(ready.then_some(Action::PreviewNebIdpp)),
-                        button(text("Swap").size(10.5))
-                            .padding([5, 7])
-                            .style(secondary)
-                            .on_press_maybe(ready.then_some(Action::SwapNebEndpoints)),
-                        button(text("Clear").size(10.5))
-                            .padding([5, 7])
-                            .style(secondary)
-                            .on_press_maybe(
-                                (studio.neb_reactant.is_some() || studio.neb_product.is_some())
-                                    .then_some(Action::ClearNebEndpoints)
-                            ),
-                    ]
-                    .align_y(Alignment::End)
-                    .spacing(5),
-                ]
-                .spacing(6),
-            )
-            .width(Length::Fill)
-            .padding([7, 9])
-            .style(notice_surface);
-            engine_card = engine_card.push(neb_box);
+            engine_card = engine_card.push(neb_controls(studio, neb_error.as_deref()))
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -671,6 +607,9 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 .style(muted_text),
         );
     }
+    // Keep engine settings visible while withholding every launch option for an incomplete path.
+    let settings = engine_card;
+    engine_card = column![].spacing(7);
     let has_unapplied_traj = studio
         .compute_result
         .as_ref()
@@ -725,6 +664,11 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             .on_press_maybe(unavailable.is_none().then_some(action)),
         );
     }
+    engine_card = if neb_error.is_some() && !studio.compute_job.running() {
+        settings
+    } else {
+        settings.push(engine_card)
+    };
     #[cfg(not(target_arch = "wasm32"))]
     for (i, constraint) in studio.structure.constraints.iter().enumerate() {
         if let Some((steps, increment)) = constraint.scan {
@@ -757,6 +701,12 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         }
     }
     col = col.push(section_card(studio, "Potential & Task", engine_card.into()));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        col = col.push(super::section_card_lazy(studio, "Orbitals", || {
+            orbitals::panel(studio)
+        }));
+    }
 
     if let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
@@ -836,16 +786,24 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                     let label = if let Some(n) = &studio.neb_summary {
                         if n.is_idpp_only {
                             format!("IDPP path preview · {count} images")
+                        } else if n.energies_kcal.is_empty() {
+                            format!("2D TS · {count} images · Geometry only")
+                        } else if n.barriers_kcal().is_some() {
+                            format!("{} · TS estimate", n.target_label())
                         } else {
-                            format!(
-                                "CI-NEB · ΔE‡ {:.1} kcal/mol (TS #{})",
-                                n.forward_barrier_kcal, n.ts_image
-                            )
+                            format!("{} · No barrier estimate", n.target_label())
                         }
                     } else {
                         format!("NEB reaction path · {count} images")
                     };
-                    (label, res.executed_backend.clone())
+                    let detail = if studio.neb_summary.as_ref().is_some_and(|n| n.is_idpp_only) {
+                        "Geometry only. Run NEB / TS for energies.".to_owned()
+                    } else if !res.converged && studio.neb_summary.is_some() {
+                        format!("Not converged · {}", res.executed_backend)
+                    } else {
+                        res.executed_backend.clone()
+                    };
+                    (label, detail)
                 }
                 ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
                     let fmax_part = match final_criterion {
@@ -887,8 +845,8 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         } else {
             amber_notice_surface
         };
-        let frame_tag = if res.active_frame < max_frame {
-            format!("frame {}", res.active_frame)
+        let frame_tag = if res.task == ComputeTask::Neb || res.active_frame < max_frame {
+            res.frame_label(res.active_frame)
         } else {
             "final".into()
         };
@@ -900,7 +858,11 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             };
             (label.to_owned(), energy)
         } else {
-            (format!("ΔE ({frame_tag})"), frame.energy_change_label(3))
+            let energy = studio.neb_summary.as_ref().map_or_else(
+                || frame.energy_change_label(3),
+                |neb| neb.energy_label(res.active_frame, 3),
+            );
+            (format!("ΔE ({frame_tag})"), energy)
         };
         let fmax_row_label = if res.uses_projected_force() {
             format!("Projected max |Fα| ({frame_tag})")
@@ -925,6 +887,9 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             .width(Length::Fill)
             .padding([6, 8])
             .style(banner_style),
+        ]
+        .spacing(5);
+        let metrics = column![
             row![
                 text(energy_label).size(11.5).style(muted_text),
                 Space::new().width(Length::Fill),
@@ -937,12 +902,25 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
             ],
         ]
         .spacing(5);
-
-        if res.frames.len() >= 2
-            && res.active_frame > 0
-            && let Some(first) = res.frames.first()
-            && let Some((rms, max)) = frame.displacements_from(first)
+        if studio
+            .neb_summary
+            .as_ref()
+            .is_none_or(|neb| !neb.energies_kcal.is_empty())
         {
+            res_col = res_col.push(metrics);
+        }
+
+        // Keep the scrubber in place when stepping off the reference image.
+        if max_frame > 0
+            && let Some(first) = res.frames.first()
+        {
+            let displacement = if res.active_frame == 0 {
+                "Reference".into()
+            } else if let Some((rms, max)) = frame.displacements_from(first) {
+                format!("{rms:.3} Å (max {max:.2} Å)")
+            } else {
+                "—".into()
+            };
             res_col = res_col.push(row![
                 text(if is_periodic {
                     "RMS shift (PBC)"
@@ -952,9 +930,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
                 .size(11.5)
                 .style(muted_text),
                 Space::new().width(Length::Fill),
-                text(format!("{rms:.3} Å (max {max:.2} Å)"))
-                    .size(11.5)
-                    .font(Font::MONOSPACE),
+                text(displacement).size(11.5).font(Font::MONOSPACE),
             ]);
         }
 
@@ -1020,11 +996,7 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         }
 
         if let Some(neb) = &studio.neb_summary {
-            res_col = res_col.push(neb_results_block(
-                neb,
-                res.active_frame,
-                studio.has_neb_endpoints(),
-            ));
+            res_col = res_col.push(neb_results_block(studio, neb, res.active_frame));
         } else if let Some(ens) = &studio.conformer_ensemble {
             res_col = res_col.push(conformer_ensemble_block(ens, res.active_frame));
         } else if show_convergence_chart(res) {
@@ -1041,71 +1013,103 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
         let has_forces = !frame.forces.is_empty();
         let forces_active = cfg.show_force_vectors && has_forces;
         if max_frame > 0 {
+            let can_edit = !studio.compute_job.running();
             let is_applied = res.applied_frame == Some(res.active_frame);
+            let (unit, position) = if res.task == ComputeTask::Neb {
+                (
+                    "image",
+                    format!("Image {} of {}", res.active_frame + 1, res.frames.len()),
+                )
+            } else {
+                (
+                    "frame",
+                    format!("Frame {} / {}", res.active_frame, max_frame),
+                )
+            };
+            let step = |key, direction, glyph: &'static str, target: Option<usize>| {
+                result_button(
+                    studio,
+                    key,
+                    format!("{direction} {unit}"),
+                    text(glyph).size(15).center(),
+                    target.map(Action::ScrubTrajectory),
+                )
+                .value(position.clone())
+                .width(26)
+                .height(24)
+                .padding([1, 0])
+                .style(secondary)
+            };
             let scrubber = row![
-                button(text("‹").size(15).center())
-                    .width(26)
-                    .height(24)
-                    .padding([1, 0])
-                    .style(secondary)
-                    .on_press_maybe(
-                        (res.active_frame > 0)
-                            .then(|| Action::ScrubTrajectory(res.active_frame - 1)),
-                    ),
+                step("previous", "Previous", "‹", res.active_frame.checked_sub(1)),
                 slider(0.0_f32..=(max_frame as f32), res.active_frame as f32, |v| {
                     Action::ScrubTrajectory(v.round() as usize)
                 },)
                 .step(1.0_f32),
-                button(text("›").size(15).center())
-                    .width(26)
-                    .height(24)
-                    .padding([1, 0])
-                    .style(secondary)
-                    .on_press_maybe(
-                        (res.active_frame < max_frame)
-                            .then(|| Action::ScrubTrajectory(res.active_frame + 1)),
-                    ),
+                step(
+                    "next",
+                    "Next",
+                    "›",
+                    (res.active_frame < max_frame).then_some(res.active_frame + 1)
+                ),
             ]
             .spacing(4)
             .align_y(Alignment::Center);
 
+            let apply = if is_applied { "Applied" } else { "Apply" };
             let mut action_row = row![
-                text(format!("Frame {} / {}", res.active_frame, max_frame))
-                    .size(11)
-                    .font(Font::MONOSPACE),
+                text(position.clone()).size(11).font(Font::MONOSPACE),
                 Space::new().width(Length::Fill),
-                button(text("Forces").size(11))
-                    .padding([4, 8])
-                    .style(toggle_button(forces_active))
-                    .on_press_maybe(has_forces.then_some(Action::ToggleForceVectors)),
-                button(
-                    text(if is_applied { "Applied" } else { "Apply" })
-                        .size(11)
-                        .wrapping(text::Wrapping::None),
+                result_button(
+                    studio,
+                    "forces",
+                    "Force vectors",
+                    text("Forces").size(11),
+                    has_forces.then_some(Action::ToggleForceVectors)
                 )
+                .checked(forces_active)
+                .padding([4, 8])
+                .style(toggle_button(forces_active)),
+                result_button(
+                    studio,
+                    "apply",
+                    format!("{apply} {unit}"),
+                    text(apply).size(11).wrapping(text::Wrapping::None),
+                    (can_edit && !is_applied).then_some(Action::ApplyTrajectoryFrame)
+                )
+                .value(position)
                 .padding([4, 10])
-                .style(if is_applied { secondary } else { primary })
-                .on_press_maybe((!is_applied).then_some(Action::ApplyTrajectoryFrame)),
+                .style(if is_applied { secondary } else { primary }),
             ]
             .spacing(5)
             .align_y(Alignment::Center);
             let has_frozen = studio.structure.atoms.iter().any(|a| a.frozen);
             if !is_periodic && !has_frozen && res.active_frame > 0 {
                 action_row = action_row.push(studio_hint(
-                    button(text("Align").size(11).wrapping(text::Wrapping::None))
-                        .padding([4, 8])
-                        .style(secondary)
-                        .on_press(Action::AlignFrameToStart),
-                    "Kabsch-align this frame and forces onto starting orientation",
+                    result_button(
+                        studio,
+                        "align",
+                        format!("Align {unit} to starting orientation"),
+                        text("Align").size(11).wrapping(text::Wrapping::None),
+                        can_edit.then_some(Action::AlignFrameToStart),
+                    )
+                    .padding([4, 8])
+                    .style(secondary),
+                    "Kabsch-align the current geometry and forces to the start",
                     tooltip::Position::Top,
                 ));
             }
             if studio.pre_apply_structure.is_some() {
                 action_row = action_row.push(
-                    button(text("Revert").size(11).wrapping(text::Wrapping::None))
-                        .padding([4, 8])
-                        .style(secondary)
-                        .on_press(Action::RevertTrajectory),
+                    result_button(
+                        studio,
+                        "revert",
+                        format!("Revert applied {unit}"),
+                        text("Revert").size(11).wrapping(text::Wrapping::None),
+                        can_edit.then_some(Action::RevertTrajectory),
+                    )
+                    .padding([4, 8])
+                    .style(secondary),
                 );
             }
             res_col = res_col.push(action_row);
@@ -1135,6 +1139,18 @@ pub(super) fn compute_page<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Eleme
     }
 
     col.into()
+}
+
+// Native activation reads the local action directly, bypassing Element::map.
+fn result_button(
+    studio: &Studio,
+    key: &str,
+    name: impl Into<String>,
+    content: impl Into<Element<'static, Action>>,
+    action: Option<Action>,
+) -> reshiki::accessibility::Button<'static, Action> {
+    reshiki::accessibility::button(studio.result_control_id(key), name, content)
+        .on_press_maybe(action.map(|a| Action::ResultInput(studio.viewport_scope(), Box::new(a))))
 }
 
 pub(super) fn show_convergence_chart(res: &ComputeResult) -> bool {
@@ -1295,13 +1311,289 @@ fn conformer_ensemble_block<'a>(
     .into()
 }
 
+// Native activation reads the button's local action before Element::map.
+// Keep the receiving Studio visit separate from any source tab in the action.
+fn compute_button<'a>(
+    studio: &Studio,
+    id: impl Into<String>,
+    name: impl Into<String>,
+    content: impl Into<Element<'a, Action>>,
+    action: Option<Action>,
+) -> reshiki::accessibility::Button<'a, Action> {
+    reshiki::accessibility::button(id, name, content)
+        .owner(studio.image_owner)
+        .on_press_maybe(
+            action.map(|input| Action::CellInput(studio.viewport_scope(), Box::new(input))),
+        )
+}
+
+pub(super) fn neb_source_picker(
+    studio: &Studio,
+    sources: Vec<super::super::NebSource>,
+) -> Element<'static, Action> {
+    use super::super::{NebEndpoint, NebSource};
+    let mut choices = column![
+        compute_button(
+            studio,
+            "studio3d-neb-sources-back",
+            "Back to NEB",
+            text("‹ Back to NEB").size(11),
+            Some(Action::ToggleNebSources)
+        )
+        .style(secondary)
+        .padding([5, 8]),
+        text("From another tab").size(12).font(semibold()),
+        text(if sources.is_empty() {
+            "Open a Studio tab with at least two atoms or a drawing with a transition state result."
+        } else {
+            "Capture a whole Studio structure or open a saved 2D path in its own tab."
+        })
+        .size(11)
+        .style(muted_text)
+    ]
+    .spacing(8);
+    for source in sources {
+        let (id, title) = match source {
+            NebSource::Studio(id, title) => (id, title),
+            NebSource::Drawing(id, row, title) => {
+                choices = choices.push(
+                    compute_button(
+                        studio,
+                        format!("studio3d-neb-path-{}-{row}", id.0),
+                        format!("Open {title} in a new tab"),
+                        row![
+                            text(title).size(11).width(Length::Fill),
+                            text("Open in new tab").size(10.5)
+                        ]
+                        .spacing(5)
+                        .align_y(Alignment::Center),
+                        Some(Action::Import2dTsResult(id, row)),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 7])
+                    .style(secondary),
+                );
+                continue;
+            }
+        };
+        let use_as = |endpoint: NebEndpoint| {
+            let name = endpoint.label();
+            compute_button(
+                studio,
+                format!("studio3d-neb-{name}-{}", id.0),
+                format!("Use {title} as {name}"),
+                text(name).size(10.5),
+                Some(Action::CaptureNebTab(id, endpoint)),
+            )
+            .padding([4, 7])
+            .style(secondary)
+        };
+        choices = choices.push(
+            row![
+                text(title.clone()).size(11).width(Length::Fill),
+                use_as(NebEndpoint::Reactant),
+                use_as(NebEndpoint::Product),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        );
+    }
+    choices.into()
+}
+
+fn neb_controls<'a>(studio: &'a Studio, error: Option<&str>) -> Element<'a, Action> {
+    let pair = studio.has_neb_endpoints();
+    let any = studio.neb_reactant.is_some() || studio.neb_product.is_some();
+    let caption = |title: &'static str, endpoint: Option<&super::super::Structure>| {
+        let mut header = row![text(title).size(11.5).font(semibold())]
+            .spacing(5)
+            .align_y(Alignment::Center);
+        if let Some(endpoint) = endpoint {
+            header = header.push(
+                text(format!("{} atoms", endpoint.atoms.len()))
+                    .size(10.0)
+                    .style(muted_text),
+            );
+        }
+        header.width(Length::Fill)
+    };
+    let capture = |id: &'static str, role: &'static str, action| {
+        compute_button(
+            studio,
+            id,
+            format!("Use current structure as {role}"),
+            text("Use current").size(11).width(Length::Fill).center(),
+            (studio.structure.atoms.len() >= 2).then_some(action),
+        )
+        .width(Length::Fill)
+        .padding([4, 5])
+        .style(secondary)
+    };
+    let mut setup = column![
+        row![
+            caption("Reactant", studio.neb_reactant.as_ref()),
+            caption("Product", studio.neb_product.as_ref())
+        ]
+        .spacing(8),
+        super::super::viewport::neb_preview(
+            studio.neb_reactant.as_ref(),
+            studio.neb_product.as_ref(),
+            studio.image_owner,
+            studio.neb_revision
+        ),
+        row![
+            capture("studio3d-neb-reactant", "reactant", Action::SetNebReactant),
+            capture("studio3d-neb-product", "product", Action::SetNebProduct)
+        ]
+        .spacing(8),
+    ]
+    .spacing(5);
+
+    if studio.neb_reactant.is_some() {
+        let (id, label, action) = if pair {
+            (
+                "studio3d-neb-open-pair",
+                "Open pair in a new tab",
+                Action::OpenNebPair,
+            )
+        } else {
+            (
+                "studio3d-neb-copy",
+                "Edit a copy in a new tab",
+                Action::CreateNebProductTab,
+            )
+        };
+        setup = setup.push(
+            compute_button(
+                studio,
+                id,
+                label,
+                text(label).size(11).center().width(Length::Fill),
+                Some(action),
+            )
+            .width(Length::Fill)
+            .padding([4, 7])
+            .style(secondary),
+        );
+    }
+    setup = setup.push(
+        text("Atoms match by number. Check the order of identical elements in both structures.")
+            .size(10.5)
+            .style(muted_text),
+    );
+    setup = setup.push(
+        compute_button(
+            studio,
+            "studio3d-neb-sources",
+            "Choose a Studio endpoint or a 2D path",
+            row![
+                text("From another tab or 2D path")
+                    .size(11)
+                    .width(Length::Fill),
+                text("›").size(11)
+            ],
+            Some(Action::ToggleNebSources),
+        )
+        .width(Length::Fill)
+        .padding([4, 7])
+        .style(secondary),
+    );
+    setup = setup.push(
+        row![
+            compute_button(
+                studio,
+                "studio3d-neb-load-product",
+                "Load product file",
+                text("Load product…")
+                    .size(10.5)
+                    .center()
+                    .width(Length::Fill),
+                Some(Action::ImportNebProduct)
+            )
+            .width(Length::Fill)
+            .padding([4, 4])
+            .style(secondary),
+            compute_button(
+                studio,
+                "studio3d-neb-swap",
+                "Swap endpoints",
+                text("Swap").size(10.5),
+                pair.then_some(Action::SwapNebEndpoints)
+            )
+            .padding([4, 6])
+            .style(secondary),
+            compute_button(
+                studio,
+                "studio3d-neb-clear",
+                "Clear endpoints",
+                text("Clear").size(10.5),
+                any.then_some(Action::ClearNebEndpoints)
+            )
+            .padding([4, 6])
+            .style(secondary),
+        ]
+        .spacing(4),
+    );
+    if let Some(reason) = error {
+        setup = setup.push(text(reason.to_owned()).size(11).style(if pair {
+            error_text
+        } else {
+            muted_text
+        }));
+    }
+    let scope = studio.viewport_scope();
+    let images: Element<'_, Action> = column![
+        text("Images (5–19)").size(10.5).style(muted_text),
+        reshiki::accessibility::text_input(
+            "studio3d-neb-images",
+            "Images (5–19)",
+            "",
+            &studio.neb_images_input
+        )
+        .owner(studio.image_owner)
+        .on_input(Action::SetNebImages)
+        .style(crate::appearance::input_style)
+        .size(11.5)
+        .padding(5),
+    ]
+    .spacing(3)
+    .width(90)
+    .into();
+    setup = setup.push(
+        row![
+            images.map(move |input| Action::CellInput(scope, Box::new(input))),
+            compute_button(
+                studio,
+                "studio3d-neb-preview",
+                "Preview IDPP path without energies",
+                text("Preview path · IDPP")
+                    .size(11)
+                    .center()
+                    .width(Length::Fill),
+                (error.is_none() && !studio.compute_job.running())
+                    .then_some(Action::PreviewNebIdpp)
+            )
+            .width(Length::Fill)
+            .padding([5, 6])
+            .style(secondary),
+        ]
+        .spacing(6)
+        .align_y(Alignment::End),
+    );
+    container(setup)
+        .width(Length::Fill)
+        .padding([8, 9])
+        .style(notice_surface)
+        .into()
+}
+
 fn neb_results_block(
+    studio: &Studio,
     neb: &NebPathSummary,
     active_frame: usize,
-    has_endpoints: bool,
-) -> Element<'_, Action> {
+) -> Element<'static, Action> {
     let mut col = column![].spacing(6);
-    if !neb.is_idpp_only {
+    if !neb.energies_kcal.is_empty() {
         col = col.push(
             canvas(NebBarrierChart {
                 summary: neb.clone(),
@@ -1310,26 +1602,35 @@ fn neb_results_block(
             .width(Length::Fill)
             .height(126),
         );
+        let (caption, forward, reverse) = match neb.barriers_kcal() {
+            Some((f, r)) => (
+                "Barrier estimates and ΔE (kcal/mol)",
+                format!("{f:.2}"),
+                format!("{r:.2}"),
+            ),
+            None => (
+                "Marked image is not above both endpoints. ΔE in kcal/mol.",
+                "—".into(),
+                "—".into(),
+            ),
+        };
+        col = col.push(text(caption).size(11).style(muted_text));
         col = col.push(
             container(
                 row![
                     column![
-                        text("ΔE‡ fwd").size(10.0).style(muted_text),
-                        text(format!("{:.2} kcal", neb.forward_barrier_kcal))
-                            .size(11.5)
-                            .font(semibold()),
+                        text("Forward").size(10.0).style(muted_text),
+                        text(forward).size(11.5).font(semibold()),
                     ]
                     .width(Length::Fill),
                     column![
-                        text("ΔE‡ rev").size(10.0).style(muted_text),
-                        text(format!("{:.2} kcal", neb.reverse_barrier_kcal))
-                            .size(11.5)
-                            .font(semibold()),
+                        text("Reverse").size(10.0).style(muted_text),
+                        text(reverse).size(11.5).font(semibold()),
                     ]
                     .width(Length::Fill),
                     column![
-                        text("ΔE rxn").size(10.0).style(muted_text),
-                        text(format!("{:+.2} kcal", neb.reaction_energy_kcal))
+                        text("Reaction").size(10.0).style(muted_text),
+                        text(format!("{:+.2}", neb.reaction_energy_kcal))
                             .size(11.5)
                             .font(semibold()),
                     ]
@@ -1342,22 +1643,35 @@ fn neb_results_block(
             .style(notice_surface),
         );
     }
+    let (jump, name) = if neb.is_idpp_only {
+        ("Midpoint", "Midpoint")
+    } else if neb.has_ts_guess() {
+        ("TS candidate", "Jump to TS candidate")
+    } else {
+        ("Inspect image", "Jump to marked image")
+    };
+    let command = |key, label: &'static str, name: &'static str, action| {
+        result_button(
+            studio,
+            key,
+            name,
+            text(label).size(11).width(Length::Fill).center(),
+            action,
+        )
+        .width(Length::Fill)
+        .padding([5, 8])
+        .style(secondary)
+    };
     col = col.push(
         row![
-            full_button(
-                if neb.is_idpp_only {
-                    "Midpoint"
-                } else {
-                    "Jump to TS"
-                },
-                11.0,
-                [5, 8]
-            )
-            .style(secondary)
-            .on_press(Action::JumpToNebTs),
-            full_button("QST2 / NEB Input", 11.0, [5, 8])
-                .style(secondary)
-                .on_press_maybe(has_endpoints.then_some(Action::OpenNebInInput)),
+            command("jump", jump, name, Some(Action::JumpToNebTs))
+                .value(format!("Image {}", neb.ts_image + 1)),
+            command(
+                "input",
+                "QST2 / NEB Input",
+                "QST2 / NEB Input",
+                studio.has_neb_endpoints().then_some(Action::OpenNebInInput)
+            ),
         ]
         .spacing(6),
     );
@@ -1409,14 +1723,14 @@ impl<Message> iced::widget::canvas::Program<Message> for NebBarrierChart {
         let ph = (bounds.height - pad_t - pad_b).max(20.0);
 
         frame.fill_text(Text {
-            content: "● NEB Barrier (kcal/mol)".into(),
+            content: "● ΔE (kcal/mol)".into(),
             position: Point::new(8.0, 4.0),
             color: teal,
             size: iced::Pixels(10.0),
             ..Text::default()
         });
         frame.fill_text(Text {
-            content: format!("• TS #{}", self.summary.ts_image),
+            content: format!("• Image {}", self.summary.ts_image + 1),
             position: Point::new(bounds.width - 8.0, 4.0),
             color: amber,
             size: iced::Pixels(10.0),

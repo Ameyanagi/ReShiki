@@ -182,6 +182,7 @@ async fn linked_mo_drag_release_keeps_both_diagrams_visible() {
 fn caption(doc: &mut Document, text: &str, position: Point) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id,
         position,

@@ -73,6 +73,7 @@ impl App {
         self.changed(before);
     }
     pub(super) fn choose_element(&mut self, element: String) {
+        self.cancel_color_pick();
         self.element = element;
         self.tool = Tool::Atom;
     }
@@ -80,8 +81,7 @@ impl App {
         let symbol = self.custom_element.trim();
         self.custom_element_invalid = !reshiki::editing::ELEMENTS.contains(&symbol);
         if !self.custom_element_invalid {
-            self.element = symbol.into();
-            self.tool = Tool::Atom;
+            self.choose_element(symbol.into());
             self.status = format!("Place {} atoms", self.element);
             self.error = false;
         }

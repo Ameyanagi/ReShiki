@@ -500,6 +500,7 @@ fn style_roundtrip_preserves_coordinates_and_explicit_overrides()
         ..Default::default()
     });
     doc.annotations.push(Annotation {
+        background: None,
         angle: 0.,
         id: 3,
         position: Point::new(40., 90.),

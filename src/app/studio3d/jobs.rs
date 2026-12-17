@@ -53,7 +53,7 @@ impl Job {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn background<T: Send + 'static>(
+pub(super) async fn background<T: Send + 'static>(
     name: &'static str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -110,13 +110,12 @@ impl App {
         let is_scan = scan.is_some();
         #[cfg(target_arch = "wasm32")]
         let is_scan = false;
-        if !is_scan
-            && matches!(
-                studio.compute.task,
-                ComputeTask::Conformers | ComputeTask::Neb
-            )
-        {
-            return self.run_studio3d_ensemble_or_neb(force_local);
+        if !is_scan {
+            match studio.compute.task {
+                ComputeTask::Neb => return self.run_studio_neb(false, force_local),
+                ComputeTask::Conformers => return self.run_studio3d_conformers(force_local),
+                _ => {}
+            }
         }
         if !is_scan
             && let Some(reason) = studio
@@ -147,7 +146,6 @@ impl App {
             studio.status = "Engine unavailable. Choose another model.".into();
             return Task::none();
         }
-        studio.pre_apply_structure = None;
         studio.active_slider = None;
         let tab_id = self.tab.id;
         studio.cancel_compute_if_running("Replaced by newer run");
@@ -156,7 +154,6 @@ impl App {
         studio.compute_running_task = Some(studio.compute.task);
         studio.compute_is_scan = is_scan;
         studio.compute_is_worker = use_worker;
-        studio.compute_source_state_id = Some(source_geom_id);
         studio.mode_animating = false;
         studio.mode_last_tick = None;
         if is_scan {
@@ -239,14 +236,105 @@ impl App {
         })
     }
 
-    pub(super) fn run_studio3d_ensemble_or_neb(&mut self, force_local: bool) -> Task<Message> {
+    pub(super) fn run_studio_neb(&mut self, preview: bool, force_local: bool) -> Task<Message> {
+        let tab_id = self.tab.id;
+        let Some(studio) = self.tab.studio3d.as_ref() else {
+            return Task::none();
+        };
+        let n_images = match studio.neb_setup() {
+            Ok(n) => n,
+            Err(reason) => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.status = reason;
+                }
+                return Task::none();
+            }
+        };
+        let (Some(reactant), Some(product)) =
+            (studio.neb_reactant.clone(), studio.neb_product.clone())
+        else {
+            return Task::none();
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let config = self.studio3d_job_settings(studio.compute.clone());
+        let Some(studio) = self.tab.studio3d.as_mut() else {
+            return Task::none();
+        };
+        if !preview
+            && let Some(reason) = studio
+                .compute
+                .unavailability_for_structure(&reactant, force_local)
+        {
+            studio.status = reason.into();
+            return Task::none();
+        }
+        let source_geom_id = studio.geometry_state_id;
+        studio.cancel_compute_if_running("Replaced by newer run");
+        let cancel = studio.compute_job.start();
+        let job_id = studio.compute_job.id;
+        studio.compute_running_task = Some(ComputeTask::Neb);
+        studio.compute_is_scan = false;
+        studio.compute_is_worker = false;
+        studio.reset_mode_animation();
+        studio.status = if preview {
+            format!("Interpolating {n_images} images with IDPP…")
+        } else {
+            format!("Running {n_images}-image CI-NEB…")
+        };
+        let calculate = move || {
+            let (res, summary) = if preview {
+                super::ensemble::build_idpp_preview(
+                    &reactant,
+                    &product,
+                    n_images,
+                    Some(&cancel.flag),
+                )?
+            } else {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let neb_cfg = super::ensemble::NebConfig {
+                        num_images: n_images,
+                        ..Default::default()
+                    };
+                    compute::run_neb_cancellable(
+                        &reactant,
+                        &product,
+                        &config,
+                        neb_cfg,
+                        force_local,
+                        &cancel.xtb,
+                        &cancel.flag,
+                    )?
+                }
+                #[cfg(target_arch = "wasm32")]
+                return Err("CI-NEB runs in the desktop app.".into());
+            };
+            Ok((res, None, Some(summary)))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let future = background("NEB", calculate);
+        #[cfg(target_arch = "wasm32")]
+        let future = async move { calculate() };
+        Task::perform(future, move |res| {
+            Message::Tab(
+                tab_id,
+                Box::new(Message::Studio3d(Action::EnsembleFinished(
+                    tab_id,
+                    job_id,
+                    source_geom_id,
+                    res,
+                ))),
+            )
+        })
+    }
+
+    fn run_studio3d_conformers(&mut self, force_local: bool) -> Task<Message> {
         let tab_id = self.tab.id;
         #[cfg(not(target_arch = "wasm32"))]
         let (low_memory, threads) = (self.appearance.mlip.low_memory, self.xtb.settings.threads());
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
-        let task = studio.compute.task;
         if let Some(reason) = studio
             .compute
             .unavailability_for_structure(&studio.structure, force_local)
@@ -262,80 +350,6 @@ impl App {
         {
             config.low_memory = low_memory;
             config.threads = threads;
-        }
-
-        if task == ComputeTask::Neb {
-            let (Some(reactant), Some(product)) =
-                (studio.neb_reactant.clone(), studio.neb_product.clone())
-            else {
-                studio.status = "Set both Reactant and Product before running CI-NEB.".into();
-                return Task::none();
-            };
-            if let Err(err) = super::ensemble::validate_and_align_endpoints(&reactant, &product)
-                .and_then(|_| {
-                    super::ensemble::validate_endpoints_match_working(&studio.structure, &reactant)
-                })
-            {
-                studio.status = err;
-                return Task::none();
-            }
-            let n_images = studio
-                .neb_images_input
-                .trim()
-                .parse::<usize>()
-                .unwrap_or(9)
-                .clamp(5, 19);
-            let neb_cfg = super::ensemble::NebConfig {
-                num_images: n_images,
-                ..super::ensemble::NebConfig::default()
-            };
-            studio.cancel_compute_if_running("Replaced by newer run");
-            let cancel = studio.compute_job.start();
-            let job_id = studio.compute_job.id;
-            studio.compute_is_scan = false;
-            studio.compute_is_worker = false;
-            studio.compute_source_state_id = Some(source_geom_id);
-            studio.mode_animating = false;
-            studio.status = format!("Running {n_images}-image CI-NEB…");
-
-            #[cfg(not(target_arch = "wasm32"))]
-            let future = background("NEB", move || {
-                let (res, summary) = compute::run_neb_cancellable(
-                    &reactant,
-                    &product,
-                    &config,
-                    neb_cfg,
-                    force_local,
-                    &cancel.xtb,
-                    &cancel.flag,
-                )?;
-                Ok((res, None, Some(summary)))
-            });
-
-            #[cfg(target_arch = "wasm32")]
-            let future = async move {
-                let _ = (reactant, product, config, neb_cfg, force_local, cancel);
-                Err::<
-                    (
-                        ComputeResult,
-                        Option<super::ensemble::ConformerEnsemble>,
-                        Option<super::ensemble::NebPathSummary>,
-                    ),
-                    String,
-                >("CI-NEB runs in the desktop app.".into())
-            };
-
-            return Task::perform(future, move |res| {
-                Message::Tab(
-                    tab_id,
-                    Box::new(Message::Studio3d(Action::EnsembleFinished(
-                        tab_id,
-                        job_id,
-                        source_geom_id,
-                        res,
-                    ))),
-                )
-            });
         }
 
         // Conformer search
@@ -372,7 +386,6 @@ impl App {
         studio.compute_running_task = Some(studio.compute.task);
         studio.compute_is_scan = false;
         studio.compute_is_worker = false;
-        studio.compute_source_state_id = Some(source_geom_id);
         studio.mode_animating = false;
         studio.status = format!("Running conformer search ({num_starts} starts)…");
 
@@ -575,11 +588,11 @@ impl Studio {
                 self.status = res.completion_status();
                 self.reset_mode_animation();
                 self.compute_source_state_id = Some(source_geom_id);
+                self.pre_apply_structure = None;
                 self.compute_result = Some(res);
                 self.bump_compute_rev();
             }
             Err(err) => {
-                self.compute_source_state_id = None;
                 if is_worker {
                     self.compute.worker_status = format!("Worker error: {err}");
                     self.status = format!("Worker failed: {err}");

@@ -405,6 +405,7 @@ fn cases() -> Vec<Case> {
                 app.tab.doc = Document::default();
                 app.tab.doc.annotations = vec![
                     Annotation {
+                        background: None,
                         angle: 0.,
                         id: 1,
                         position: World::new(20., 30.),
@@ -416,6 +417,7 @@ fn cases() -> Vec<Case> {
                         },
                     },
                     Annotation {
+                        background: None,
                         angle: 0.,
                         id: 2,
                         position: World::new(200., 30.),

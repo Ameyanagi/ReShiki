@@ -19,6 +19,9 @@ mod view;
 mod viewport;
 mod zmatrix;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod orbital;
+
 use super::document_tab::TabId;
 use super::{App, Message};
 pub use analyze::TrajectoryPlotMode;
@@ -116,6 +119,26 @@ pub enum InputField {
     Multiplicity,
     Encut,
     Kspacing,
+}
+
+enum NebSource {
+    Studio(TabId, String),
+    Drawing(TabId, u64, String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NebEndpoint {
+    Reactant,
+    Product,
+}
+
+impl NebEndpoint {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reactant => "Reactant",
+            Self::Product => "Product",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,6 +347,7 @@ pub enum Action {
     CopyWorkerCmd,
     ToggleProtocolPreview,
     ToggleForceVectors,
+    ResultInput((u64, u64), Box<Action>),
     ScrubTrajectory(usize),
     ApplyTrajectoryFrame,
     RevertTrajectory,
@@ -336,6 +360,18 @@ pub enum Action {
     ToggleModeAnimation,
     SetModeAmplitude(f32),
     ModeTick(TabId, Instant),
+    #[cfg(not(target_arch = "wasm32"))]
+    RunOrbitals,
+    #[cfg(not(target_arch = "wasm32"))]
+    SelectOrbital(usize, usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    SetOrbitalIsovalue(usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    ToggleOrbital,
+    #[cfg(not(target_arch = "wasm32"))]
+    CancelOrbitals,
+    #[cfg(not(target_arch = "wasm32"))]
+    OrbitalFinished(TabId, u64, Result<Arc<orbital::Preview>, String>),
     RunLocalPreview,
     CancelCompute,
     ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
@@ -379,10 +415,14 @@ pub enum Action {
     SetConformerWindow(String),
     CompareConformerToBest,
     ExportConformersXyz,
+    ToggleNebSources,
+    CaptureNebTab(TabId, NebEndpoint),
+    CreateNebProductTab,
+    OpenNebPair,
     SetNebReactant,
     SetNebProduct,
     ImportNebProduct,
-    Import2dTsResult,
+    Import2dTsResult(TabId, u64),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedNebProduct(TabId, Result<Option<persistence::StudioImport>, String>),
     SwapNebEndpoints,
@@ -524,10 +564,12 @@ struct StudioSnapshot {
     geometry_state_id: u64,
 }
 
-// The original trajectory belongs to the unedited structure. Keep it out
-// of the visible preview and the undo stack while the pointer is down.
+// Keep completed results for the unedited structure out of the visible
+// preview and the undo stack while atoms move.
 struct SuspendedCalculation {
-    result: ComputeResult,
+    result: Option<ComputeResult>,
+    #[cfg(not(target_arch = "wasm32"))]
+    orbitals: Option<orbital::State>,
     source_state_id: Option<u64>,
     pre_apply_structure: Option<Structure>,
     active_mode: usize,
@@ -664,7 +706,10 @@ pub(super) struct Studio {
     mlip_models_open: bool,
     worker_focused: std::cell::Cell<bool>,
     compute_result: Option<ComputeResult>,
+    // Preview caches key on active_frame separately. Navigation leaves the result intact.
     compute_result_rev: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    orbitals: orbital::State,
     compute_job: jobs::Job,
     compute_running_task: Option<ComputeTask>,
     clean_job: jobs::Job,
@@ -675,6 +720,8 @@ pub(super) struct Studio {
     mode_phase: f64,
     mode_last_tick: Option<Instant>,
     compute_is_worker: bool,
+    // These belong to the displayed result, even while another run is in flight.
+    // Each job carries its own starting geometry ID in the completion message.
     compute_source_state_id: Option<u64>,
     pre_apply_structure: Option<Structure>,
     saved_path: Option<PathBuf>,
@@ -694,6 +741,8 @@ pub(super) struct Studio {
     conformer_starts_input: String,
     conformer_window_input: String,
     conformer_ensemble: Option<ensemble::ConformerEnsemble>,
+    neb_revision: u64,
+    neb_sources_open: bool,
     neb_reactant: Option<Structure>,
     neb_product: Option<Structure>,
     neb_images_input: String,
@@ -804,30 +853,111 @@ impl Studio {
         (!res.modes.is_empty()).then_some(self.active_mode)
     }
 
+    fn choosing_neb_source(&self) -> bool {
+        self.neb_sources_open
+            && self.page == InspectorPage::Compute
+            && self.compute.task == ComputeTask::Neb
+    }
+
+    fn neb_snapshot(&self) -> Structure {
+        // Capture exactly the frame inspected on Compute. Other pages show the working geometry.
+        if self.page == InspectorPage::Compute
+            && let Some(frame) = self
+                .compute_result
+                .as_ref()
+                .and_then(|result| result.current_frame())
+        {
+            let source = self.pre_apply_structure.as_ref().unwrap_or(&self.structure);
+            let mut structure = source.clone();
+            structure.apply_frame(&frame.coords, frame.cell);
+            structure.retire_changed_symmetry(source);
+            return structure;
+        }
+        self.structure.clone()
+    }
+
+    fn capture_neb_endpoint(&mut self, endpoint: NebEndpoint, structure: Structure) {
+        let atoms = structure.atoms.len();
+        if atoms < 2 {
+            self.status = "An NEB endpoint needs at least two atoms.".into();
+            return;
+        }
+        self.status = format!(
+            "Captured {} from {} ({atoms} atoms)",
+            endpoint.label(),
+            structure.name
+        );
+        match endpoint {
+            NebEndpoint::Reactant => self.neb_reactant = Some(structure),
+            NebEndpoint::Product => self.neb_product = Some(structure),
+        }
+        self.neb_sources_open = false;
+        self.invalidate_neb_path();
+    }
+
+    fn neb_setup(&self) -> Result<usize, String> {
+        let (r, p) = match (&self.neb_reactant, &self.neb_product) {
+            (None, None) => {
+                return Err(
+                    "Set the reactant, then choose a product with the same atom order.".into(),
+                );
+            }
+            (None, Some(_)) => {
+                return Err("Choose a reactant with the same atom order as the product.".into());
+            }
+            (Some(_), None) => {
+                return Err("Reactant captured. Set the product from another tab, a file or edited coordinates.".into());
+            }
+            (Some(r), Some(p)) => (r, p),
+        };
+        self.neb_geometry_check(r, p)?;
+        self.neb_images_input
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (5..=19).contains(n))
+            .ok_or_else(|| "Use 5–19 images including both endpoints.".into())
+    }
+
+    fn showing_neb_images(&self) -> bool {
+        self.compute_result
+            .as_ref()
+            .is_some_and(|result| result.task == ComputeTask::Neb)
+    }
+
+    fn first_frame_label(&self) -> &'static str {
+        if self.showing_neb_images() {
+            "Image #1"
+        } else {
+            "Frame #0"
+        }
+    }
+
     pub(super) fn has_neb_endpoints(&self) -> bool {
         self.neb_reactant.is_some() && self.neb_product.is_some()
     }
 
+    fn input_endpoints(&self) -> Option<(&Structure, &Structure)> {
+        if self.neb_input_mode {
+            self.neb_reactant.as_ref().zip(self.neb_product.as_ref())
+        } else {
+            None
+        }
+    }
+
     fn generated_input_files(&self) -> Result<Vec<input::GeneratedFile>, String> {
-        if self.neb_input_mode
-            && let (Some(r), Some(p)) = (self.neb_reactant.as_ref(), self.neb_product.as_ref())
-        {
+        if let Some((r, p)) = self.input_endpoints() {
             let ts_guess = self
                 .neb_summary
                 .as_ref()
-                .filter(|s| !s.is_idpp_only)
+                .filter(|s| s.has_ts_guess())
                 .and_then(|s| {
                     self.compute_result
                         .as_ref()
                         .and_then(|res| res.frames.get(s.ts_image))
                         .map(|f| f.coords.as_slice())
                 });
-            let n_images = self
-                .neb_images_input
-                .trim()
-                .parse::<usize>()
-                .unwrap_or(9)
-                .clamp(5, 19);
+            let n_images = self.neb_setup()?;
             return input::generate_neb_files(r, p, ts_guess, &self.input, n_images);
         }
         input::generate_files(&self.structure, &self.input, &self.compute)
@@ -962,6 +1092,8 @@ impl Studio {
             compute,
             compute_result: None,
             compute_result_rev: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            orbitals: orbital::State::default(),
             compute_job: jobs::Job::default(),
             mlip_models_open: false,
             worker_focused: Default::default(),
@@ -993,6 +1125,8 @@ impl Studio {
             conformer_starts_input: "12".into(),
             conformer_window_input: "10.0".into(),
             conformer_ensemble: None,
+            neb_revision: 0,
+            neb_sources_open: false,
             neb_reactant: None,
             neb_product: None,
             neb_images_input: "9".into(),
@@ -1038,6 +1172,10 @@ impl Studio {
                 _ => Action::CellInput(scope, Box::new(input)),
             })
         }
+    }
+
+    fn result_control_id(&self, control: &str) -> String {
+        format!("studio3d-result-{control}-{}", self.image_owner)
     }
 
     fn snapshot(&self) -> StudioSnapshot {
@@ -1119,6 +1257,8 @@ impl Studio {
             self.pending_cluster = None;
             self.bond_anchor = None;
             self.geometry_state_id = self.state_id;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.orbitals.clear();
             if self.dragging_snapshot.is_none() {
                 self.interaction_frame = None;
             }
@@ -1146,6 +1286,7 @@ impl Studio {
     }
 
     pub(super) fn invalidate_neb_path(&mut self) {
+        self.neb_revision = self.neb_revision.wrapping_add(1);
         self.neb_summary = None;
         if !self.has_neb_endpoints() {
             self.neb_input_mode = false;
@@ -1155,11 +1296,12 @@ impl Studio {
             .as_ref()
             .is_some_and(|r| r.task == ComputeTask::Neb)
         {
+            self.compute_source_state_id = None;
             self.compute_result = None;
-            self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
+            self.bump_compute_rev();
             self.pre_apply_structure = None;
         }
-        if self.compute_running_task == Some(ComputeTask::Neb) {
+        if !self.compute_is_scan && self.compute_running_task == Some(ComputeTask::Neb) {
             self.cancel_compute_if_running("NEB endpoints changed");
         }
     }
@@ -1175,6 +1317,8 @@ impl Studio {
 
     fn bump_compute_rev(&mut self) {
         self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.discard_stale_orbitals();
     }
 
     fn reset_mode_animation(&mut self) {
@@ -1185,6 +1329,8 @@ impl Studio {
     }
 
     fn invalidate_compute(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.orbitals.clear();
         self.reset_mode_animation();
         self.cancel_compute_if_running("Canceled (structure edited)");
         self.clean_job.cancel();
@@ -1490,6 +1636,11 @@ impl App {
 
     pub(super) fn studio3d_body(&self) -> Option<Element<'_, Message>> {
         let studio = self.tab.studio3d.as_ref()?;
+        let sources = if studio.choosing_neb_source() {
+            self.neb_sources()
+        } else {
+            Vec::new()
+        };
         Some(
             view::view(
                 studio,
@@ -1504,6 +1655,7 @@ impl App {
                 self.studio_group.as_ref(),
                 self.studio_cluster.as_ref().map(|c| c.0.atoms.len()),
                 &self.appearance.input_templates,
+                sources,
             )
             .map(Message::Studio3d),
         )
@@ -1858,9 +2010,80 @@ impl App {
             Action::ExportAnimationGif => self.export_studio3d_animation_gif(),
             Action::ExportAnimationPngs => self.export_studio3d_animation_pngs(),
             Action::ExportConformersXyz => self.export_conformers_multixyz(),
+            Action::PreviewNebIdpp => self.run_studio_neb(true, false),
+            Action::CaptureNebTab(id, endpoint) => {
+                let snapshot = self
+                    .strip()
+                    .find(|tab| tab.id == id)
+                    .and_then(|tab| tab.studio3d.as_deref())
+                    .map(Studio::neb_snapshot);
+                if let Some(studio) = self.tab.studio3d.as_mut() {
+                    if let Some(structure) = snapshot {
+                        studio.capture_neb_endpoint(endpoint, structure);
+                    } else {
+                        studio.status = "The source Studio tab was closed.".into();
+                    }
+                }
+                Task::none()
+            }
+            Action::CreateNebProductTab | Action::OpenNebPair => {
+                let Some(source) = self.tab.studio3d.as_deref() else {
+                    return Task::none();
+                };
+                let Some(mut reactant) = source.neb_reactant.clone() else {
+                    return Task::none();
+                };
+                let mut product = if matches!(action, Action::OpenNebPair) {
+                    let Some(p) = source.neb_product.as_ref() else {
+                        return Task::none();
+                    };
+                    if let Err(reason) = ensemble::validate_and_align_endpoints(&reactant, p) {
+                        if let Some(studio) = &mut self.tab.studio3d {
+                            studio.status = reason;
+                        }
+                        return Task::none();
+                    }
+                    Some(p.clone())
+                } else {
+                    None
+                };
+                // The new tab has no link back to either drawing or original file.
+                for atom in reactant
+                    .atoms
+                    .iter_mut()
+                    .chain(product.iter_mut().flat_map(|p| &mut p.atoms))
+                {
+                    atom.source = None;
+                    atom.drawing_input = None;
+                    atom.was_drawn_hydrogen = false;
+                }
+                let mut structure = reactant.clone();
+                let role = if product.is_some() { "NEB" } else { "Product" };
+                structure.name = format!("{role} · {}", structure.name);
+                let mut path = Studio::new(
+                    None,
+                    structure,
+                    None,
+                    Some(source.camera.rotation),
+                    source.repeat,
+                );
+                path.compute = source.compute.clone();
+                path.compute.sync_for_structure(&path.structure);
+                path.neb_images_input.clone_from(&source.neb_images_input);
+                path.neb_reactant = Some(reactant);
+                path.neb_product = product;
+                if path.has_neb_endpoints() {
+                    path.status = "Opened both endpoints on a copy of the reactant.".into();
+                } else {
+                    path.tool = Tool::Move;
+                    path.status = "Move atoms, then choose Use current under Product.".into();
+                }
+                self.open_neb_tab(path);
+                Task::none()
+            }
             Action::ImportNebProduct => self.pick_neb_product_import(),
-            Action::Import2dTsResult => {
-                self.import_2d_ts_result_into_studio();
+            Action::Import2dTsResult(tab, row) => {
+                self.import_2d_ts_result_into_studio(tab, row);
                 Task::none()
             }
             Action::ImportedNebProduct(tab_id, result) => {
@@ -1868,6 +2091,8 @@ impl App {
                 Task::none()
             }
             Action::EnsembleFinished(tab_id, job_id, source_geom_id, result) => {
+                let visible =
+                    self.tabs.temporary_depth == 0 && self.tab.id == tab_id && self.inspector_open;
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.compute_job.finish(job_id)
                 {
@@ -1883,20 +2108,47 @@ impl App {
                                         ens.backend_label
                                     )
                                 } else if let Some(n) = &neb {
-                                    format!(
-                                        "CI-NEB finished: ΔE‡ fwd {:.1} kcal/mol, ΔE rxn {:+.1} kcal/mol (TS image #{})",
-                                        n.forward_barrier_kcal, n.reaction_energy_kcal, n.ts_image
-                                    )
+                                    if n.is_idpp_only {
+                                        format!(
+                                            "IDPP preview · {} images · No energies calculated",
+                                            comp.frames.len()
+                                        )
+                                    } else {
+                                        format!(
+                                            "CI-NEB · {} · {} · {}",
+                                            if comp.converged {
+                                                "Converged"
+                                            } else {
+                                                "Not converged"
+                                            },
+                                            n.target_label(),
+                                            n.barrier_label()
+                                        )
+                                    }
                                 } else {
                                     "Calculation finished".into()
                                 };
                                 studio.conformer_ensemble = ensemble;
                                 studio.neb_summary = neb;
+                                studio.compute_source_state_id = Some(source_geom_id);
                                 studio.compute_result = Some(comp);
-                                studio.compute_result_rev =
-                                    studio.compute_result_rev.wrapping_add(1);
+                                studio.bump_compute_rev();
                                 studio.pre_apply_structure = None;
                                 studio.status = status_msg;
+                                // The expanded endpoint picker can fill the entire inspector.
+                                // Reveal only the band the user is still waiting for here.
+                                if visible
+                                    && studio.page == InspectorPage::Compute
+                                    && studio.compute.task == ComputeTask::Neb
+                                    && studio.showing_neb_images()
+                                    && !studio.choosing_neb_source()
+                                {
+                                    studio.collapsed_sections.remove("Calculation Results");
+                                    return iced::widget::operation::snap_to(
+                                        INSPECTOR_SCROLL_ID,
+                                        iced::widget::operation::RelativeOffset::END,
+                                    );
+                                }
                             }
                         }
                         Err(err) => {
@@ -2218,6 +2470,17 @@ impl App {
             Action::SavedStudioDoc(tab_id, saved_state_id, result) => {
                 self.finish_studio3d_save(tab_id, saved_state_id, result)
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::RunOrbitals | Action::SelectOrbital(..) | Action::SetOrbitalIsovalue(..) => {
+                self.studio_orbital(action)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::OrbitalFinished(tab, id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab) {
+                    studio.finish_orbital(id, result);
+                }
+                Task::none()
+            }
             Action::RunCompute => self.run_studio3d_compute(false, None),
             #[cfg(not(target_arch = "wasm32"))]
             Action::RunScan(index) => self.run_studio3d_compute(false, Some(index)),
@@ -2288,7 +2551,6 @@ impl App {
                         "Calculation canceled"
                     };
                     studio.cancel_compute_if_running(label);
-                    studio.compute_source_state_id = None;
                     studio.status = label.into();
                 }
                 Task::none()
@@ -2416,6 +2678,29 @@ impl App {
                     }
                     _ => None,
                 };
+                // A retained button can publish Enter after a tab shortcut in the same batch.
+                // When the action disables or removes its button, keep focus in the result.
+                let mut result_focus = None;
+                let other = if let Action::ResultInput(scope, input) = other {
+                    let Some(res) = studio
+                        .compute_result
+                        .as_ref()
+                        .filter(|_| studio.viewport_scope() == scope)
+                    else {
+                        return Task::none();
+                    };
+                    result_focus = match *input {
+                        Action::ScrubTrajectory(0) => Some("next"),
+                        Action::ScrubTrajectory(i) if i + 1 == res.frames.len() => Some("previous"),
+                        Action::ApplyTrajectoryFrame => Some("revert"),
+                        Action::RevertTrajectory => Some("apply"),
+                        _ => None,
+                    }
+                    .map(|key| studio.result_control_id(key));
+                    *input
+                } else {
+                    other
+                };
                 let opener = studio.periodic_picker_opener;
                 handle_studio_local_action(studio, other);
                 let focus = match (opener, studio.periodic_picker_opener) {
@@ -2426,7 +2711,7 @@ impl App {
                         Some(format!("studio3d-tab-{:?}", studio.page))
                     }
                     (Some(id), None) => Some(id.to_owned()),
-                    _ => None,
+                    _ => result_focus,
                 };
                 let changed = studio.state_id != before;
                 let relax = studio.relax_after_edit && (released || changed);
@@ -2464,47 +2749,87 @@ impl App {
         }
     }
 
-    fn import_2d_ts_result_into_studio(&mut self) {
-        fn latest_ts(doc: &reshiki::document::Document) -> Option<&reshiki::qcdata::CalcResult> {
-            doc.science
-                .results
-                .iter()
-                .rev()
-                .find(|stored| stored.result.task == reshiki::qcdata::Task::TransitionState)
-                .map(|stored| stored.result.as_ref())
+    fn neb_sources(&self) -> Vec<NebSource> {
+        let mut sources = Vec::new();
+        for (index, tab) in self.strip().enumerate() {
+            if tab.id == self.tab.id {
+                continue;
+            }
+            let number = index + 1;
+            if let Some(s) = &tab.studio3d {
+                if s.structure.atoms.len() >= 2 {
+                    let title = tab.label();
+                    let mut label = format!("{number} · {title}");
+                    // XYZ imports keep their filename as an unsaved drawing's name.
+                    // Resolve it live so Save As and replacement tabs stay distinct.
+                    if let Some(origin) = &s.origin
+                        && let Some(drawing_index) = self.studio_drawing_index(origin)
+                        && let Some(drawing) = self.strip().nth(drawing_index)
+                        && (drawing.path.is_some() || drawing.untitled_name.is_some())
+                    {
+                        let name = drawing.name();
+                        if name != title {
+                            label.push_str(" · ");
+                            label.push_str(&name);
+                        }
+                    }
+                    if s.page == InspectorPage::Compute
+                        && let Some(res) = &s.compute_result
+                    {
+                        if res.task == ComputeTask::Neb {
+                            label.push_str(&format!(" · image {}", res.active_frame + 1));
+                        } else {
+                            label.push_str(&format!(" · frame {}", res.active_frame));
+                        }
+                    }
+                    sources.push(NebSource::Studio(tab.id, label));
+                }
+            } else {
+                for (i, stored) in tab.doc.science.results.iter().enumerate().rev() {
+                    if stored.result.task == reshiki::qcdata::Task::TransitionState {
+                        sources.push(NebSource::Drawing(
+                            tab.id,
+                            stored.row,
+                            format!("{number} · {} · 2D TS #{}", tab.label(), i + 1),
+                        ));
+                    }
+                }
+            }
         }
+        sources
+    }
 
-        let origin_tab = self
-            .tab
-            .studio3d
-            .as_ref()
-            .and_then(|s| s.origin.as_ref())
-            .map(|o| o.tab);
+    fn open_neb_tab(&mut self, mut path: Studio) {
+        path.page = InspectorPage::Compute;
+        path.compute.task = ComputeTask::Neb;
+        self.add_tab();
+        self.tab.studio3d = Some(Box::new(path));
+        self.inspector_open = true;
+    }
 
-        // Prefer the linked 2D drawing tab, otherwise check any open 2D tab.
-        let found = origin_tab
-            .and_then(|tab_id| self.tabs.background.iter().find(|t| t.id == tab_id))
-            .and_then(|t| latest_ts(&t.doc).map(|calc| (&t.doc, calc)))
-            .or_else(|| {
-                self.tabs
-                    .background
+    fn import_2d_ts_result_into_studio(&mut self, tab: TabId, row: u64) {
+        let found = self
+            .strip()
+            .find(|t| t.id == tab && t.studio3d.is_none())
+            .and_then(|t| {
+                t.doc
+                    .science
+                    .results
                     .iter()
-                    .filter(|t| t.studio3d.is_none())
-                    .find_map(|t| latest_ts(&t.doc).map(|calc| (&t.doc, calc)))
+                    .find(|s| {
+                        s.row == row && s.result.task == reshiki::qcdata::Task::TransitionState
+                    })
+                    .map(|s| (&t.doc, s.result.as_ref()))
             });
-
         let Some((doc, calc)) = found else {
             if let Some(studio) = self.tab.studio3d.as_deref_mut() {
-                studio.status = "No 2D transition-state search result found in open tabs".into();
+                studio.status =
+                    "That 2D path is no longer available. Choose another result.".into();
             }
             return;
         };
 
-        let imported = ensemble::import_from_2d_ts_result(doc, calc);
-        let Some(studio) = self.tab.studio3d.as_deref_mut() else {
-            return;
-        };
-        match imported {
+        match ensemble::import_from_2d_ts_result(doc, calc) {
             Ok((reactant, product, comp, summary)) => {
                 let ts_coords = comp
                     .frames
@@ -2512,44 +2837,31 @@ impl App {
                     .map(|f| f.coords.clone())
                     .unwrap_or_else(|| reactant.atoms.iter().map(|a| a.xyz).collect());
                 let mut saddle = reactant.clone();
-                saddle.name = "2D Transition State".into();
+                saddle.name = if summary.has_ts_guess() {
+                    "2D Transition State"
+                } else {
+                    "2D path image"
+                }
+                .into();
                 for (atom, &xyz) in saddle.atoms.iter_mut().zip(&ts_coords) {
                     atom.xyz = xyz;
                 }
                 saddle.detect_bonds();
                 let frames = comp.frames.len();
-                let fwd = summary.forward_barrier_kcal;
-                studio.invalidate_neb_path();
-                studio.push_undo();
-                studio.structure = saddle;
-                studio.active_preset = None;
-                studio.selection.clear();
-                studio.bond_anchor = None;
-                studio.repeat = [1, 1, 1];
-                studio.show_polyhedra = studio.structure.has_polyhedra();
-                studio.atom_table_fractional = false;
-                studio.sync_cell_inputs();
-                studio.sync_selection_inputs();
-                studio.input.sync_from_structure(&studio.structure);
-                studio.compute.sync_for_structure(&studio.structure);
-                studio.neb_reactant = Some(reactant);
-                studio.neb_product = Some(product);
-                studio.conformer_ensemble = None;
-                studio.neb_summary = Some(summary);
-                studio.compute.task = ComputeTask::Neb;
-                studio.compute_result = Some(comp);
-                studio.compute_result_rev = studio.compute_result_rev.wrapping_add(1);
-                studio.compute_source_state_id = Some(studio.geometry_state_id);
-                studio.pre_apply_structure = None;
-                studio.active_mode = 0;
-                studio.mode_animating = false;
-                studio.camera = Camera3d::for_structure(&studio.structure);
-                studio.fit_camera();
-                studio.status =
-                    format!("Loaded 2D TS path ({frames} frames, ΔE‡ {fwd:.1} kcal/mol)");
+                let detail = summary.barrier_label();
+                let mut path = Studio::new(None, saddle, None, None, [1; 3]);
+                path.neb_reactant = Some(reactant);
+                path.neb_product = Some(product);
+                path.neb_summary = Some(summary);
+                path.compute_result = Some(comp);
+                path.compute_source_state_id = Some(path.geometry_state_id);
+                path.status = format!("Loaded 2D TS path ({frames} images, {detail})");
+                self.open_neb_tab(path);
             }
             Err(err) => {
-                studio.status = err;
+                if let Some(studio) = self.tab.studio3d.as_deref_mut() {
+                    studio.status = err;
+                }
             }
         }
     }
@@ -2586,6 +2898,10 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             | Action::BakeSupercell
     );
     apply_local_action(studio, action);
+    // Local path previews and TS jumps can replace the displayed frame
+    // without editing the structure or starting a new calculation.
+    #[cfg(not(target_arch = "wasm32"))]
+    studio.discard_stale_orbitals();
     if studio
         .periodic_picker_opener
         .is_some_and(|id| !studio.picker_available(id))
@@ -3653,13 +3969,17 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 }
             }
         }
+        // Scrubbing is safe, but editing the previous result could silently
+        // invalidate the solver's starting geometry.
+        Action::ApplyTrajectoryFrame | Action::RevertTrajectory | Action::AlignFrameToStart
+            if studio.compute_job.running() => {}
         Action::AlignFrameToStart => {
             if studio.structure.atoms.iter().any(|a| a.frozen) {
                 studio.status = "Align is disabled when atoms are frozen".into();
                 return;
             }
             let aligned_info = if let Some(res) = &mut studio.compute_result
-                && res.frames.len() >= 2
+                && res.active_frame > 0
                 && let (Some(first), Some(active)) = (
                     res.frames.first().cloned(),
                     res.frames.get(res.active_frame).cloned(),
@@ -3669,6 +3989,10 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             {
                 let frame_idx = res.active_frame;
                 if let Some(frame_mut) = res.frames.get_mut(frame_idx) {
+                    // Only the preview moves. Keep the working geometry and Revert snapshot.
+                    if res.applied_frame == Some(frame_idx) && frame_mut.coords != aligned.aligned {
+                        res.applied_frame = None;
+                    }
                     let r = aligned.rotation;
                     frame_mut.coords = aligned.aligned;
                     for f in &mut frame_mut.forces {
@@ -3679,15 +4003,18 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                         ];
                     }
                 }
-                Some((frame_idx, aligned.rmsd_ang, aligned.max_deviation_ang))
+                Some((
+                    res.frame_label(frame_idx),
+                    aligned.rmsd_ang,
+                    aligned.max_deviation_ang,
+                ))
             } else {
                 None
             };
-            if let Some((frame_idx, rmsd, max_dev)) = aligned_info {
+            if let Some((label, rmsd, max_dev)) = aligned_info {
                 studio.bump_compute_rev();
-                studio.status = format!(
-                    "Aligned frame {frame_idx} to start (RMSD {rmsd:.3} Å · max {max_dev:.3} Å)"
-                );
+                studio.status =
+                    format!("Aligned {label} to start (RMSD {rmsd:.3} Å · max {max_dev:.3} Å)");
             }
         }
         Action::SetDopeFrom(v) => studio.dope_from_input = v,
@@ -3851,11 +4178,14 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             if let Some(res) = &mut studio.compute_result {
                 let max_idx = res.frames.len().saturating_sub(1);
                 res.active_frame = frame_idx.min(max_idx);
+                let (kind, current, separator, end) = if res.task == ComputeTask::Neb {
+                    ("image", res.active_frame + 1, "of", res.frames.len())
+                } else {
+                    ("frame", res.active_frame, "/", max_idx)
+                };
                 studio.status = format!(
-                    "Previewing frame {} / {} (read-only until Apply)",
-                    res.active_frame, max_idx
+                    "Previewing {kind} {current} {separator} {end} (read-only until Apply)"
                 );
-                studio.bump_compute_rev();
             }
         }
         Action::ApplyTrajectoryFrame => {
@@ -3869,6 +4199,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 && frame.coords.len() == studio.structure.atoms.len()
             {
                 let idx = res.active_frame;
+                let neb = res.task == ComputeTask::Neb;
                 let before = studio.snapshot();
                 // Both image indices and symmetry refer to the run's starting
                 // structure, even when the previous frame is on the undo stack.
@@ -3884,7 +4215,11 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     res.applied_frame = Some(idx);
                 }
                 studio.finish_trajectory_edit(before);
-                studio.status = format!("Applied trajectory frame {idx} to working structure");
+                studio.status = if neb {
+                    format!("Applied image {} to working structure", idx + 1)
+                } else {
+                    format!("Applied trajectory frame {idx} to working structure")
+                };
             }
         }
         Action::RevertTrajectory => {
@@ -3896,11 +4231,13 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     res.active_frame = 0;
                 }
                 studio.finish_trajectory_edit(before);
-                studio.status = "Reverted applied frame back to pre-run structure".into();
+                studio.status = "Restored the pre-run structure".into();
             } else if let Some(res) = &mut studio.compute_result {
                 res.active_frame = 0;
-                studio.bump_compute_rev();
-                studio.status = "Previewing initial frame 0 (working structure unchanged)".into();
+                studio.status = format!(
+                    "Previewing initial {} (working structure unchanged)",
+                    res.frame_label(0)
+                );
             }
         }
         Action::SelectMode(index) => {
@@ -3915,7 +4252,6 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if mode.displacements.is_empty() {
                     studio.mode_animating = false;
                 }
-                studio.bump_compute_rev();
             }
         }
         Action::ToggleModeAnimation => {
@@ -3929,12 +4265,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.mode_last_tick = None;
             }
         }
-        Action::SetModeAmplitude(amplitude) => {
-            studio.mode_amplitude = amplitude;
-            if !studio.mode_animating {
-                studio.bump_compute_rev();
-            }
-        }
+        Action::SetModeAmplitude(amplitude) => studio.mode_amplitude = amplitude,
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::ToggleOrbital => studio.toggle_orbital(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::CancelOrbitals => studio.cancel_orbital(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::RunOrbitals
+        | Action::SelectOrbital(..)
+        | Action::SetOrbitalIsovalue(..)
+        | Action::OrbitalFinished(..) => {}
         #[cfg(not(target_arch = "wasm32"))]
         Action::RunScan(_) | Action::DownloadMlip(_) => {}
         Action::ModeTick(..)
@@ -4031,12 +4371,13 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 if let Some(cell) = frame0.cell {
                     ref_struct.cell = Some(cell);
                 }
+                let label = studio.first_frame_label();
                 studio.set_reference_overlay(Some(analyze::ReferenceOverlay {
-                    label: "Frame #0".into(),
+                    label: label.into(),
                     structure: ref_struct,
                 }));
                 studio.show_reference_overlay = true;
-                studio.status = "Set Frame #0 as overlay reference".into();
+                studio.status = format!("Set {label} as overlay reference");
             }
         }
         Action::ClearReferenceOverlay => {
@@ -4103,21 +4444,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Set Conformer #1 as overlay reference".into();
             }
         }
+        Action::ToggleNebSources => studio.neb_sources_open = !studio.neb_sources_open,
         Action::SetNebReactant => {
-            if studio.structure.atoms.len() >= 2 {
-                let n = studio.structure.atoms.len();
-                studio.neb_reactant = Some(studio.structure.clone());
-                studio.invalidate_neb_path();
-                studio.status = format!("Captured current structure as NEB Reactant ({n} atoms)");
-            }
+            studio.capture_neb_endpoint(NebEndpoint::Reactant, studio.neb_snapshot());
         }
         Action::SetNebProduct => {
-            if studio.structure.atoms.len() >= 2 {
-                let n = studio.structure.atoms.len();
-                studio.neb_product = Some(studio.structure.clone());
-                studio.invalidate_neb_path();
-                studio.status = format!("Captured current structure as NEB Product ({n} atoms)");
-            }
+            studio.capture_neb_endpoint(NebEndpoint::Product, studio.neb_snapshot());
         }
         Action::SwapNebEndpoints => {
             std::mem::swap(&mut studio.neb_reactant, &mut studio.neb_product);
@@ -4130,36 +4462,19 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
             studio.invalidate_neb_path();
             studio.status = "Cleared NEB endpoints".into();
         }
-        Action::SetNebImages(v) => studio.neb_images_input = v,
-        Action::PreviewNebIdpp => {
-            if let (Some(r), Some(p)) = (studio.neb_reactant.as_ref(), studio.neb_product.as_ref())
-            {
-                if let Err(err) = ensemble::validate_endpoints_match_working(&studio.structure, r) {
-                    studio.status = err;
-                    return;
-                }
-                let n_img = studio
-                    .neb_images_input
-                    .trim()
-                    .parse::<usize>()
-                    .unwrap_or(9)
-                    .clamp(5, 19);
-                match ensemble::build_idpp_preview(r, p, n_img) {
-                    Ok((res, summary)) => {
-                        let count = res.frames.len();
-                        studio.conformer_ensemble = None;
-                        studio.neb_summary = Some(summary);
-                        studio.compute_result = Some(res);
-                        studio.compute_result_rev = studio.compute_result_rev.wrapping_add(1);
-                        studio.compute_source_state_id = Some(studio.geometry_state_id);
-                        studio.pre_apply_structure = None;
-                        studio.status =
-                            format!("Generated {count}-image IDPP reaction path preview");
+        Action::SetNebImages(v) => {
+            if studio.neb_images_input != v {
+                studio.neb_images_input = v;
+                let was_running = studio.compute_job.running();
+                studio.invalidate_neb_path();
+                if !studio.compute_job.running() {
+                    studio.status = if was_running {
+                        "NEB canceled because the image count changed."
+                    } else {
+                        "NEB image count changed."
                     }
-                    Err(err) => studio.status = err,
+                    .into();
                 }
-            } else {
-                studio.status = "Set both Reactant and Product first.".into();
             }
         }
         Action::JumpToNebTs => {
@@ -4167,7 +4482,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 (studio.neb_summary.as_ref(), studio.compute_result.as_mut())
             {
                 res.active_frame = summary.ts_image.min(res.frames.len().saturating_sub(1));
-                studio.status = format!("Inspecting NEB TS image #{}", res.active_frame);
+                studio.status = summary.target_label();
             }
         }
         Action::OpenNebInInput => {
@@ -4580,8 +4895,13 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                     });
                     added += 1;
                 }
+                let kind = if res.task == ComputeTask::Neb {
+                    "images"
+                } else {
+                    "frames"
+                };
                 studio.status = format!(
-                    "Queued {added} frames ({} total in batch)",
+                    "Queued {added} {kind} ({} total in batch)",
                     studio.batch_queue.len()
                 );
             }
@@ -4628,6 +4948,7 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ViewportInput(..)
         | Action::CellInput(..)
         | Action::MlipInput(..)
+        | Action::ResultInput(..)
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
         | Action::ViewportSize(..)
@@ -4639,8 +4960,12 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
         | Action::ExportAnimationPngs
         | Action::ExportedAnimation(..)
         | Action::ExportConformersXyz
+        | Action::PreviewNebIdpp
+        | Action::CaptureNebTab(..)
+        | Action::CreateNebProductTab
+        | Action::OpenNebPair
         | Action::ImportNebProduct
-        | Action::Import2dTsResult
+        | Action::Import2dTsResult(..)
         | Action::ImportedNebProduct(..)
         | Action::EnsembleFinished(..)
         | Action::CopyActiveInput

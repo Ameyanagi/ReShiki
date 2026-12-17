@@ -245,7 +245,14 @@ async fn studio_hud_controls_fit_and_respond_after_resizing_the_inspector() {
             &mut renderer,
         );
         // Relayout the same widgets before Studio receives the sensor update.
-        for (window, inspector) in [(1024., 360.), (1280., 360.), (1280., 640.), (1280., 0.)] {
+        for (window, inspector) in [
+            (1024., 360.),
+            (1280., 360.),
+            (1280., 640.),
+            (1280., 0.),
+            (1188., 360.),
+            (1187., 360.),
+        ] {
             let size = Size::new(window - 68. - inspector, 480.);
             ui = ui.relayout(size, &mut renderer);
             let mut labels = HudText::default();
@@ -266,6 +273,29 @@ async fn studio_hud_controls_fit_and_respond_after_resizing_the_inspector() {
             };
             let formula = bounds(&studio.analysis().formula);
             let style = bounds("Ball & stick");
+            // Include button and card padding around the measured text.
+            let area = super::super::viewport::fit_area(size);
+            assert!(
+                style.y + style.height + 8. <= area.y,
+                "{style:?} at {size:?}"
+            );
+            if studio.structure.cell.is_some() {
+                let metadata = labels
+                    .0
+                    .iter()
+                    .find(|(label, _)| label.ends_with('…'))
+                    .expect("long space group is shortened");
+                for rect in [
+                    formula,
+                    metadata.1,
+                    bounds("Rotate"),
+                    bounds("1 frozen"),
+                    bounds("Labels: Hetero"),
+                ] {
+                    assert!(rect.y + rect.height + 8. <= area.y, "{rect:?} at {size:?}");
+                }
+            }
+            assert!(area.y + area.height <= bounds("Fit").y - 8.);
             if inspector == 0. {
                 assert!((style.center_y() - formula.center_y()).abs() < 12.);
             } else if window == 1024. {

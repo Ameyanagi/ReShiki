@@ -1919,6 +1919,7 @@ mod result_label_tests {
         let mut doc = Document::default();
         doc.add_atom("O", camera.world(Point::new(100., 174.), bounds));
         doc.annotations.push(reshiki::document::Annotation {
+            background: None,
             id: 100,
             position: camera.world(Point::new(120., 164.), bounds),
             text: "Another molecule".into(),

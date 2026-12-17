@@ -97,6 +97,7 @@ fn everything() -> (Document, Ids) {
     );
     let caption = doc.next_id();
     doc.annotations.push(crate::document::Annotation {
+        background: None,
         angle: 0.,
         id: caption,
         position: Point::new(100., -20.),

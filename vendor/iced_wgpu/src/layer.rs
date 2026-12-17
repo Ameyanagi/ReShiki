@@ -166,6 +166,10 @@ impl Layer {
         clip_bounds: Rectangle,
         transformation: Transformation,
     ) {
+        // Transform the source corner itself. Adding the scaled width to
+        // the translated origin can disagree with the next tile's origin.
+        let end = (bounds.position() + core::Vector::from(bounds.size()))
+            * transformation;
         let image = Image::Raster {
             image: core::Image {
                 border_radius: image.border_radius
@@ -176,7 +180,7 @@ impl Layer {
             clip_bounds: clip_bounds * transformation,
         };
 
-        self.images.push(image);
+        self.images.push((image, end));
     }
 
     pub fn draw_svg(
@@ -192,7 +196,8 @@ impl Layer {
             clip_bounds: clip_bounds * transformation,
         };
 
-        self.images.push(svg);
+        // SVG images are snapped and always use their rotation center.
+        self.images.push((svg, Point::ORIGIN));
     }
 
     pub fn draw_mesh(
@@ -402,4 +407,35 @@ impl Default for Layer {
             pending_text: Vec::new(),
         }
     }
+}
+
+#[cfg(feature = "image")]
+#[test]
+fn translating_tiles_preserves_the_shared_corner() {
+    let mut layer = Layer::default();
+    let translation = Transformation::translate(71., 71.);
+    let handle = core::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 128]);
+    let start = 191.501_97_f32;
+    let side = 235.000_02_f32;
+    for origin in [start, start + side] {
+        layer.draw_raster(
+            core::Image::new(handle.clone()),
+            Rectangle::new(
+                Point::new(origin, origin),
+                core::Size::new(side, side),
+            ),
+            Rectangle::with_size(core::Size::new(960., 700.)),
+            translation,
+        );
+    }
+    let [
+        (Image::Raster { bounds: a, .. }, end),
+        (Image::Raster { bounds: b, .. }, _),
+    ] = layer.images.as_slice()
+    else {
+        panic!("expected two rasters");
+    };
+    // Rebuilding the corner after translation would separate both axes.
+    assert_ne!(a.position() + core::Vector::from(a.size()), b.position());
+    assert_eq!(*end, b.position());
 }

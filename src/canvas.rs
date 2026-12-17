@@ -89,7 +89,7 @@ mod transform_shortcut_tests;
 
 use grid::GridCache;
 pub(crate) use hit::{
-    atom_label_at, nearest_atom, nearest_bond, selected_bond_at, selected_model_at,
+    Probe, atom_label_at, nearest_atom, nearest_bond, probe_at, selected_bond_at, selected_model_at,
 };
 pub use hit::{bond_text_at, hit_object};
 use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
@@ -273,6 +273,11 @@ pub enum Edit {
     },
     /// The pending click remained a single click, so Properties can open.
     RevealSelection(World),
+    /// An armed eyedropper sampled this point; the app resolves the color
+    /// under it and applies it to the pane that armed the pick.
+    SampleColor(World, f32),
+    /// A right-click ended color picking without changing anything.
+    StopColorPick,
     /// Select the shown model independently of its linked 2D drawing.
     SelectModelView(u64),
     /// Move the shown model in drawing units, leaving its atoms in place.
@@ -971,6 +976,9 @@ pub struct MoleculeCanvas<'a> {
     /// Frames of placed orbital diagrams whose path result no longer matches.
     pub(crate) outdated_figures: Vec<u64>,
     pub joining: Option<(&'a reshiki::joining::Prepared, reshiki::templates::Anchor)>,
+    /// An armed style-panel eyedropper: presses sample colors instead of
+    /// editing, so no tool gesture starts while it waits.
+    pub color_pick: bool,
     pub hidden_annotation: Option<u64>,
     pub bond_drawing: BondDrawing,
     pub chain_drawing: ChainDrawing,
@@ -1056,6 +1064,7 @@ impl<'a> MoleculeCanvas<'a> {
             outdated_models: vec![],
             outdated_figures: vec![],
             joining: None,
+            color_pick: false,
             hidden_annotation: None,
             bond_drawing: styles.bond_drawing,
             chain_drawing: styles.chain_drawing,

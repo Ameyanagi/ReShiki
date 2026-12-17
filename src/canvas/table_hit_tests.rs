@@ -14,6 +14,7 @@ fn drawing() -> (Document, u64, u64, u64) {
     doc.add_bond(visible, hidden, 1, "plain");
     let text = doc.next_id();
     doc.annotations.push(Annotation {
+        background: None,
         id: text,
         position: World::new(5., 5.),
         text: "alpha beta gamma delta".into(),

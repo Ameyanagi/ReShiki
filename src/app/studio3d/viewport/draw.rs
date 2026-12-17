@@ -249,7 +249,8 @@ impl Viewport<'_> {
                     None
                 };
             let preview_bounds = preview_label.map(|(base, tag)| {
-                let pos = site_tag_position(base, tag, frame.size(), &projection, measurement);
+                let pos =
+                    site_tag_position(self, base, tag, frame.size(), &projection, measurement);
                 draw_ghost_tag(&mut frame, pos, tag, dark)
             });
 
@@ -1188,6 +1189,7 @@ fn draw_placement_ghost(
 /// A side view can put the next site directly beside an existing adsorbate.
 /// Try the other side or the next line before covering a site or a measurement.
 pub(super) fn site_tag_position(
+    vp: &Viewport,
     base: Point,
     tag: &str,
     size: Size,
@@ -1196,7 +1198,8 @@ pub(super) fn site_tag_position(
 ) -> Point {
     let width = ghost_tag_width(tag);
     let left = base.x - width - 12.;
-    for offset in [-16., -40., 16., 40.] {
+    let mut candidates = Vec::with_capacity(12);
+    for offset in [-16., -40., 16., 40., -64., -88.] {
         for x in [left, base.x + 12.] {
             let pos = Point::new(x, base.y + offset);
             let area = Rectangle::new(Point::new(x, pos.y - 10.), Size::new(width, 20.));
@@ -1205,14 +1208,27 @@ pub(super) fn site_tag_position(
                 && x + width <= size.width
                 && area.y + area.height <= size.height
                 && !measurement.is_some_and(|rect| rect.intersects(&area))
-                && !projection
-                    .sites
-                    .iter()
-                    .any(|&(center, radius, _)| area.expand(radius + 2.).contains(center))
             {
-                return pos;
+                candidates.push(area);
             }
         }
+    }
+    // Picking usually projects only originals. Check the actual visible
+    // images from the renderer, projecting each missing copy at most once.
+    for (index, site) in projection.scene.geometry.sites.iter().enumerate() {
+        if candidates.is_empty() {
+            break;
+        }
+        if site.visible
+            && let Some((center, radius, _)) = projection
+                .atom_screen(index)
+                .or_else(|| vp.project_site(projection, site))
+        {
+            candidates.retain(|area| !area.expand(radius + 2.).contains(center));
+        }
+    }
+    if let Some(area) = candidates.first() {
+        return Point::new(area.x, area.center_y());
     }
     // A crowded model may leave no clear rectangle. Keep measurements readable.
     let mut pos = Point::new(left, base.y - 16.);
@@ -1789,4 +1805,145 @@ fn draw_sterimol_overlay(
         b1_color,
         &format!("B1 {:.2} Å", sterimol.b1_ang),
     );
+}
+
+pub(in super::super) fn neb_preview<'a>(
+    reactant: Option<&'a Structure>,
+    product: Option<&'a Structure>,
+    image_owner: u64,
+    neb_revision: u64,
+) -> iced::Element<'a, super::super::Action> {
+    iced::widget::canvas(NebPreview {
+        reactant,
+        product,
+        image_owner,
+        neb_revision,
+    })
+    .width(iced::Length::Fill)
+    .height(82.)
+    .into()
+}
+
+struct NebPreview<'a> {
+    reactant: Option<&'a Structure>,
+    product: Option<&'a Structure>,
+    image_owner: u64,
+    neb_revision: u64,
+}
+
+#[derive(Default)]
+struct NebPreviewState {
+    cache: canvas::Cache,
+    key: std::cell::Cell<Option<(u64, u64, bool, Color)>>,
+}
+
+impl canvas::Program<super::super::Action> for NebPreview<'_> {
+    type State = NebPreviewState;
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        use super::{CanvasTheme, ColorTheme};
+        let dark = crate::appearance::is_dark(theme);
+        let accent = theme.palette().primary;
+        let key = Some((self.image_owner, self.neb_revision, dark, accent));
+        if state.key.replace(key) != key {
+            state.cache.clear();
+        }
+        vec![state.cache.draw(renderer, bounds.size(), |frame| {
+            let camera = self
+                .reactant
+                .or(self.product)
+                .map(Camera3d::for_structure)
+                .unwrap_or_default();
+            let aligned = self
+                .reactant
+                .zip(self.product)
+                .and_then(|(r, p)| super::super::ensemble::validate_and_align_endpoints(r, p).ok());
+            let mut panes = [
+                (self.reactant, None),
+                (self.product, aligned.as_ref().map(|(_, p)| p)),
+            ]
+            .map(|(model, coords)| {
+                let model = model?;
+                let points: Vec<_> = model
+                    .atoms
+                    .iter()
+                    .enumerate()
+                    .map(|(i, atom)| {
+                        let xyz = coords.and_then(|p| p.get(i)).copied().unwrap_or(atom.xyz);
+                        let [x, y, _] = camera.rotate_vec(xyz);
+                        Point::new(x as f32, -y as f32)
+                    })
+                    .collect();
+                let extent = points
+                    .iter()
+                    .map(|&p| Rectangle::new(p, Size::ZERO))
+                    .reduce(|a, b| a.union(&b))?;
+                Some((model, points, extent))
+            });
+
+            // A common origin keeps stationary sites in place across the pair.
+            // Incompatible files may have unrelated origins, so center them separately.
+            if aligned.is_some()
+                && let [Some((_, _, r)), Some((_, _, p))] = &mut panes
+            {
+                *r = r.union(p);
+                *p = *r;
+            }
+            let width = (frame.width() - 8.) * 0.5;
+            let size = Size::new(width - 1., frame.height() - 1.);
+            let scale = panes
+                .iter()
+                .flatten()
+                .fold(30_f32, |scale, (_, _, extent)| {
+                    scale
+                        .min((width - 20.) / extent.width.max(0.1))
+                        .min((size.height - 20.) / extent.height.max(0.1))
+                });
+            let canvas = if dark {
+                CanvasTheme::Dark
+            } else {
+                CanvasTheme::Light
+            };
+            let ink = theme.palette().text;
+            for (pane, x) in panes.into_iter().zip([0.5, width + 8.5]) {
+                let rect = Rectangle::new(Point::new(x, 0.5), size);
+                let tile = Path::rounded_rectangle(rect.position(), size, 6.0.into());
+                let border = Color { a: 0.20, ..ink };
+                let Some((model, mut points, extent)) = pane else {
+                    frame.stroke(&tile, dashed_stroke(border, 1., &[4., 3.]));
+                    frame.fill_text(Text {
+                        content: "Not set".into(),
+                        position: rect.center(),
+                        color: Color { a: 0.65, ..ink },
+                        size: 11.0.into(),
+                        align_x: iced::alignment::Horizontal::Center.into(),
+                        align_y: iced::alignment::Vertical::Center,
+                        ..Text::default()
+                    });
+                    continue;
+                };
+                frame.fill(&tile, Color { a: 0.055, ..accent });
+                frame.stroke(&tile, Stroke::default().with_color(border).with_width(1.));
+                for point in &mut points {
+                    *point = rect.center() + (*point - extent.center()) * scale;
+                }
+                draw_group_atoms(
+                    frame,
+                    (ColorTheme::Presentation, canvas),
+                    &points,
+                    model.atoms.iter().map(|a| a.element.as_str()),
+                    model.bonds.iter().map(|b| (b.a, b.b, b.order)),
+                    accent,
+                    (scale * 0.32).clamp(1.3, 6.),
+                );
+            }
+        })]
+    }
 }

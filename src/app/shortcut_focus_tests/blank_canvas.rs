@@ -118,6 +118,124 @@ async fn empty_canvas_keeps_drawing_tabs_and_drop_feedback_without_startup_widge
     }
 }
 
+#[tokio::test]
+async fn table_tool_takes_the_first_drag_after_arming_the_caption_fill_picker() {
+    use crate::app::{color_pick::Field, typography::background::Action};
+    use reshiki::document::{Annotation, Point};
+    use reshiki::graphics::GraphicKind;
+
+    let mut ui = Ui::with_backend(Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(ui.viewport.size()));
+    app.tab.fit_to_view = false;
+    app.tab.camera.zoom = 1.;
+    app.tab.doc.annotations.push(Annotation {
+        id: 1,
+        position: Point::new(-150., -100.),
+        text: "Caption".into(),
+        format: Default::default(),
+        angle: 0.,
+        background: None,
+    });
+    app.set_selection(vec![1]);
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Pick(Field::Fill)));
+    assert!(app.tab.color_pick.is_some());
+
+    let table = Tool::Graphic(GraphicKind::Table);
+    let button = ui.bounds(&app, &format!("tool-{table:?}")).center();
+    ui.click(&mut app, button);
+    assert_eq!(app.tool, table);
+    let mut canvas = CanvasBounds(None);
+    ui.inspect(&app, &mut canvas);
+    let from = app.guides.paper(canvas.0.unwrap()).center();
+    let to = from + iced::Vector::new(200., 120.);
+    ui.drag(&mut app, from, to).await;
+    assert_eq!(app.tab.doc.graphics.len(), 1, "{}", app.status);
+    assert!(app.tab.doc.graphics[0].table.is_some());
+    assert_eq!(app.tab.doc.annotations, before.annotations);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[tokio::test]
+async fn select_all_before_a_queued_atom_pick_cannot_recolor_both_captions() {
+    use crate::app::{color_pick::Field, typography::background::Action};
+    use crate::canvas::Edit;
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use reshiki::{
+        canvas_theme::ColorTheme,
+        document::{Annotation, Point},
+    };
+
+    let mut ui = Ui::with_backend(Some("tiny-skia")).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.fit_to_view = false;
+    let _ = app.update(Message::WindowSize(ui.viewport.size()));
+    app.tab.doc.color_theme = ColorTheme::Jmol;
+    let atom = app.tab.doc.add_atom("N", Point::default());
+    for (id, x) in [(2, -160.), (3, 160.)] {
+        app.tab.doc.annotations.push(Annotation {
+            id,
+            position: Point::new(x, 0.),
+            text: format!("Label {id}"),
+            format: Default::default(),
+            angle: 0.,
+            background: None,
+        });
+    }
+    app.set_selection(vec![2]);
+    let before = app.tab.doc.clone();
+    let _ = app.update(Message::TextBackground(Action::Pick(Field::Stroke)));
+    assert!(app.tab.color_pick.is_some());
+    let mut bounds = CanvasBounds(None);
+    ui.inspect(&app, &mut bounds);
+    let paper = app.guides.paper(bounds.0.unwrap());
+    let point =
+        app.tab.camera.screen(Point::default(), paper) + iced::Vector::new(paper.x, paper.y);
+    let mut tree = UserInterface::build(
+        app.view(),
+        ui.viewport.size(),
+        Cache::new(),
+        &mut ui.renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = tree.update(
+        &[
+            press(
+                Key::Character("a".into()),
+                Code::KeyA,
+                Modifiers::COMMAND,
+                None,
+            ),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ],
+        mouse::Cursor::Available(point),
+        &mut ui.renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    drop(tree);
+    let [
+        Message::SelectAll,
+        Message::CanvasInput(_, Edit::SampleColor(at, radius)),
+    ] = messages.as_slice()
+    else {
+        panic!("expected Select All followed by an eyedropper click, got {messages:?}");
+    };
+    assert_eq!(
+        crate::canvas::probe_at(&app.tab.doc, *at, *radius),
+        crate::canvas::Probe::Atom(atom)
+    );
+    apply(&mut app, messages);
+    assert_eq!(app.tab.selected, app.tab.doc.all_ids());
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+    assert!(app.tab.color_pick.is_none());
+}
+
 fn send_mouse(ui: &mut Ui, app: &mut App, point: iced::Point, event: mouse::Event) {
     let (_, messages) = ui.event(app, Event::Mouse(event), mouse::Cursor::Available(point));
     apply(app, messages);

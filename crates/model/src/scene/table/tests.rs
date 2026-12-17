@@ -391,6 +391,7 @@ fn scene_keeps_owned_bonds_curves_and_full_wrapped_text_inside_one_clip() {
     doc.add_bond(a, b, 1, "plain");
     let text = "complete cell text keeps every word after wrapping";
     doc.annotations.push(Annotation {
+        background: None,
         id: 40,
         position: Point::new(5., 4.),
         text: text.into(),
@@ -591,6 +592,7 @@ fn narrow_native_cells_wrap_inside_a_word_without_losing_text_or_rich_spans() {
     use crate::typography::{TextFormat, TextSpan, TextStyle};
     let mut doc = Document::default();
     doc.annotations.push(Annotation {
+        background: None,
         id: 1,
         position: Point::new(5., 5.),
         text: "Crosses".into(),
@@ -689,6 +691,7 @@ fn transparent_cell_halo_knocks_out_previous_ink_only_inside_its_affine_clip() {
 fn public_cell_annotation_layout_matches_native_hard_wrapped_scene_runs() {
     let mut doc = Document::default();
     doc.annotations.push(Annotation {
+        background: None,
         id: 1,
         position: Point::new(5., 5.),
         text: "CompleteUnbrokenCaption".into(),
