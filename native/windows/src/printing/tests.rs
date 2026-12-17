@@ -633,7 +633,9 @@ fn office_bonds_keep_their_color_at_small_sizes_and_their_original_emf_plus_ink(
     for x in [12, 27] {
         assert!(
             pixels
-                .chunks_exact(49 * 4)
+                .as_chunks::<{ 49 * 4 }>()
+                .0
+                .iter()
                 .skip(18)
                 .any(|row| row[x * 4..x * 4 + 3] == [56, 34, 12])
         );
