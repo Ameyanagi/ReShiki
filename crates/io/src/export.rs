@@ -550,9 +550,9 @@ pub fn office_frame_points(doc: &Document) -> [f32; 2] {
     [(hi.x - lo.x) * scale, (hi.y - lo.y) * scale]
 }
 
-/// A numbered copy can have extra margins to fit its existing Word frame.
-/// Compare the frame with the drawing *before* editing. A change of shape
-/// during an ordinary Office edit must not turn it into a fixed-size figure.
+/// A placed figure can have extra margins with or without compound numbers.
+/// Check the frame against the drawing before editing so ordinary tight
+/// pastes can still resize when the molecule changes.
 #[cfg(windows)]
 pub fn office_edit_preview(
     previous: &[u8],
@@ -573,12 +573,7 @@ pub fn office_edit_preview(
         if original == edited || original.current() == edited {
             return Ok(None);
         }
-        // Removing the last number is still an edit of the placed figure.
-        // Once unnumbered, keep the margin across view-only saves above,
-        // then resume normal fitting when the drawing itself changes.
-        if !original.compound_numbers.is_empty() {
-            return office_preview_in_frame(&edited, background, dpi, frame).map(Some);
-        }
+        return office_preview_in_frame(&edited, background, dpi, frame).map(Some);
     }
     office_preview(&edited, background, dpi).map(Some)
 }

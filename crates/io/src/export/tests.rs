@@ -958,16 +958,54 @@ fn office_edit_preview_keeps_numbered_padding_through_view_saves_and_updates_ink
         .unwrap();
     assert_eq!(frame(&ordinary), frame(&tight));
 
-    // Editing the unnumbered molecule itself resumes ordinary fitting.
+    // The next chemistry edit must update the picture without changing
+    // the placed frame, even when no numbers remain in either drawing.
     doc.atom_mut(b).unwrap().position.y += 42.;
     let changed = doc.file_json().unwrap();
-    let refitted = office_edit_preview(&zoomed, &changed, Some(placed), paper, 144)
+    let redrawn = office_edit_preview(&zoomed, &changed, Some(placed), paper, 144)
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame(&redrawn), placed);
+    assert_ne!(removed.png, redrawn.png);
+    assert_ne!(removed.metafile, redrawn.metafile);
+    assert_eq!(
+        redrawn.png,
+        office_preview_in_frame(&doc, paper, 144, placed)
+            .unwrap()
+            .png
+    );
+
+    // The same edit to the tightly cropped copy follows the new bounds.
+    let refitted = office_edit_preview(&zoomed, &changed, Some(frame(&tight)), paper, 144)
         .unwrap()
         .unwrap();
     assert_ne!(frame(&refitted), placed);
     assert_eq!(
         frame(&refitted),
         frame(&office_preview(&doc, paper, 144).unwrap())
+    );
+
+    // Extra space can also predate numbering. A margin on one axis is
+    // enough. Editing and reopening twice must keep that original frame.
+    let mut padded = frame(&tight);
+    padded[0] += 18.;
+    let placed = frame(&office_preview_in_frame(&opened, paper, 144, padded).unwrap());
+    let first = office_edit_preview(&plain, &changed, Some(placed), paper, 144)
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame(&first), placed);
+    let mut reopened = Document::from_native_file(&changed).unwrap();
+    reopened.atom_mut(b).unwrap().element = "O".into();
+    let modified = reopened.file_json().unwrap();
+    let second = office_edit_preview(&changed, &modified, Some(frame(&first)), paper, 144)
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame(&second), placed);
+    assert_ne!(first.png, second.png);
+    assert!(
+        office_edit_preview(&modified, &modified, Some(frame(&second)), paper, 144)
+            .unwrap()
+            .is_none()
     );
 }
 
