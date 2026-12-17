@@ -37,10 +37,10 @@ index 0000000..f1148e2
 +CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 diff --git b/UPSTREAM.json b/UPSTREAM.json
 new file mode 100644
-index 0000000..6b27c91
+index 0000000..a3d7061
 --- /dev/null
 +++ b/UPSTREAM.json
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,33 @@
 +{
 +  "upstream": "https://github.com/iced-rs/iced/tree/3997291f318a8bc06fa522f5579836fb3feb94df/wgpu",
 +  "version": "0.14.0",
@@ -55,7 +55,9 @@ index 0000000..6b27c91
 +    "src/image/cache.rs": "825aa022d61bbd679bc6ea63b9f010b569a016f2cbd8c703f9059c49770a3b03",
 +    "src/image/mod.rs": "9d95459954e0e901f1755a8e8525d999fd1a33853287337ae17fb70434734b83",
 +    "src/image/raster.rs": "5a477223977f8b2769d9d49c52dfee08697c39dc4bca13899cad6225220db7ea",
-+    "src/image/vector.rs": "434f1afd1e5688d477f7d077a25a047357e3e1631684cd7116c0b7a8afd2c019"
++    "src/image/vector.rs": "434f1afd1e5688d477f7d077a25a047357e3e1631684cd7116c0b7a8afd2c019",
++    "src/geometry.rs": "57cdcad6b837722021627da243f32ebeaa365512279f8b03f91b3923409d6d3c",
++    "src/shader/image.wgsl": "2eb4b3bb31095330b3a04b5736ad18b05ed9e9c5634a87a041136e80220227af"
 +  },
 +  "purpose": "Clip MSAA compositing to the drawn layer, preserve visible meshes when neighbors are clipped, and reclaim unused graphics resources.",
 +  "local_changes": [
@@ -67,8 +69,61 @@ index 0000000..6b27c91
 +    "src/image/{raster,vector}.rs: skip retention scans when every cached entry was used; exclude raster misses from hit counts and test idle eviction after missing/stale lookups",
 +    "src/image/atlas.rs: recreate an unreferenced empty atlas at its backend baseline",
 +    "src/image/{tests.rs,atlas/tests.rs} (added): regression checks for image cache aging, active resources, and GPU operations recorded before an idle reset",
++    "src/geometry.rs: preserve unrotated raster image bounds under the identity transform so tiles share an exact edge",
++    "src/shader/image.wgsl: keep shared tile edges filled at fractional positions and retain the atlas mask for rotated images",
 +    "LICENSE (added): Iced's MIT license, which the crate package does not include; the same text as licenses/iced/LICENSE"
 +  ]
++}
+diff --git a/src/geometry.rs b/src/geometry.rs
+index c1433c4..f218db0 100644
+--- a/src/geometry.rs
++++ b/src/geometry.rs
+@@ -436,12 +436,17 @@ impl geometry::frame::Backend for Frame {
+     fn draw_image(&mut self, bounds: Rectangle, image: impl Into<core::Image>) {
+         let mut image = image.into();
+ 
+-        let (bounds, external_rotation) =
+-            self.transforms.current.transform_rectangle(bounds);
+-
+-        image.rotation += external_rotation;
+-        image.border_radius =
+-            image.border_radius * self.transforms.current.scale().0;
++        // Keep axis-aligned tiles on their exact shared edge. Rebuilding
++        // their rectangles from corners can round the two edges apart.
++        let transform = &self.transforms.current;
++        let bounds = if image.rotation.0 == 0.0 && transform.is_identity() {
++            bounds
++        } else {
++            let (bounds, rotation) = transform.transform_rectangle(bounds);
++            image.rotation += rotation;
++            image.border_radius = image.border_radius * transform.scale().0;
++            bounds
++        };
+ 
+         self.images.push(Image::Raster {
+             image,
+@@ -783,3 +788,22 @@ pub(super) fn dashed(path: &Path, line_dash: LineDash<'_>) -> Path {
+         );
+     })
+ }
++
++#[test]
++fn unrotated_image_tiles_share_their_exact_edge() {
++    use geometry::frame::Backend as _;
++
++    let mut frame = Frame::new(Rectangle::with_size(Size::new(960.0, 700.0)));
++    let handle = core::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
++    let side = 512.0 * 0.502_381_9;
++    let edge = 270.5 + 1.0 / 512.0;
++    for y in [edge - side, edge] {
++        let tile =
++            Rectangle::new(Point::new(159.167_51, y), Size::new(side, side));
++        frame.draw_image(tile, core::Image::new(handle.clone()));
++        let Some(Image::Raster { bounds, .. }) = frame.images.last() else {
++            panic!("missing image");
++        };
++        assert_eq!(*bounds, tile);
++    }
 +}
 diff --git b/src/image/atlas/tests.rs b/src/image/atlas/tests.rs
 new file mode 100644
@@ -780,6 +835,43 @@ index 0704a96..5a6302f 100644
 +        assert!(cache.svgs.is_empty());
 +    }
 +}
+diff --git a/src/shader/image.wgsl b/src/shader/image.wgsl
+index 3a237c3..eef00bd 100644
+--- a/src/shader/image.wgsl
++++ b/src/shader/image.wgsl
+@@ -29,6 +29,7 @@ struct VertexOutput {
+     @location(3) @interpolate(flat) layer: i32,
+     @location(4) @interpolate(flat) opacity: f32,
+     @location(5) uv: vec2<f32>,
++    @location(6) @interpolate(flat) rotation: f32,
+ }
+ 
+ @vertex
+@@ -99,6 +100,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
+     out.atlas = vec4(input.atlas_pos, input.atlas_pos + input.atlas_scale);
+     out.layer = input.layer;
+     out.opacity = input.opacity;
++    out.rotation = input.rotation;
+ 
+     return out;
+ }
+@@ -116,9 +118,14 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+     ) / 2.0;
+ 
+     let antialias: f32 = clamp(1.0 - d, 0.0, 1.0);
+-    let inside = all(input.uv >= input.atlas.xy) && all(input.uv <= input.atlas.zw);
+ 
+-    return textureSample(u_texture, u_sampler, input.uv, input.layer) * vec4<f32>(1.0, 1.0, 1.0, antialias * input.opacity * f32(inside));
++    // The rasterizer already clips an unrotated tile. At a shared edge,
++    // interpolated UVs can round outside the atlas allocation and discard
++    // an entire covered row. Only rotated bounding boxes need a UV mask.
++    let uv = clamp(input.uv, input.atlas.xy, input.atlas.zw);
++    let inside = input.rotation == 0.0 || all(uv == input.uv);
++
++    return textureSample(u_texture, u_sampler, uv, input.layer) * vec4<f32>(1.0, 1.0, 1.0, antialias * input.opacity * f32(inside));
+ }
+ 
+ fn rounded_box_sdf(p: vec2<f32>, size: vec2<f32>, corners: vec4<f32>) -> f32 {
 diff --git a/src/triangle/msaa.rs b/src/triangle/msaa.rs
 index 8ca4946..2caa4d6 100644
 --- a/src/triangle/msaa.rs

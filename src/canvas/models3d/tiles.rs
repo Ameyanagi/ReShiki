@@ -132,6 +132,28 @@ pub(crate) fn model_images_of(owner: u64) -> usize {
     MODEL_IMAGES.with_borrow(|cache| cache.tiles.values().filter(|t| t.3 == owner).count())
 }
 
+/// Raster interval, logical start and logical size for each visible tile.
+/// Use the actual rounded end of each rectangle as the next start. Adding
+/// the tile size to a fractional origin and locating its neighbor from
+/// the raster grid independently can leave a one-pixel gap after sampling.
+fn image_tile_spans(
+    visible: std::ops::Range<u32>,
+    full: u32,
+    origin: f32,
+    ratio: f32,
+) -> impl Iterator<Item = (u32, u32, f32, f32)> + Clone {
+    let side = TILE as u32;
+    let first = visible.start / side * side;
+    let mut edge = origin + first as f32 * ratio;
+    (first..visible.end).step_by(side as usize).map(move |lo| {
+        let hi = lo.saturating_add(side).min(full);
+        let start = edge;
+        let size = origin + hi as f32 * ratio - start;
+        edge += size;
+        (lo, hi, start, size)
+    })
+}
+
 impl ModelImage {
     fn paint_region(
         &self,
@@ -357,32 +379,19 @@ impl ModelImage {
             return;
         }
 
-        let tile_side = TILE as u32;
-        let first_tx = vis_x0 / tile_side;
-        let last_tx = (vis_x1 - 1) / tile_side;
-        let first_ty = vis_y0 / tile_side;
-        let last_ty = (vis_y1 - 1) / tile_side;
-
+        let columns = image_tile_spans(vis_x0..vis_x1, full_w, anchor.x, draw_ratio);
+        let rows = image_tile_spans(vis_y0..vis_y1, full_h, anchor.y, draw_ratio);
         let mut specs = Vec::new();
         let mut miss_x0 = u32::MAX;
         let mut miss_y0 = u32::MAX;
         let mut miss_x1 = 0_u32;
         let mut miss_y1 = 0_u32;
 
-        for ty in first_ty..=last_ty {
-            let py0 = ty * tile_side;
-            let py1 = ((ty + 1) * tile_side).min(full_h);
-            let th = py1.saturating_sub(py0);
-            if th == 0 {
-                continue;
-            }
-            for tx in first_tx..=last_tx {
-                let px0 = tx * tile_side;
-                let px1 = ((tx + 1) * tile_side).min(full_w);
-                let tw = px1.saturating_sub(px0);
-                if tw == 0 {
-                    continue;
-                }
+        for (py0, py1, y, height) in rows {
+            let th = py1 - py0;
+            for (px0, px1, x, width) in columns.clone() {
+                let tw = px1 - px0;
+                let rect = Rectangle::new(Point::new(x, y), Size::new(width, height));
                 let mut hasher = DefaultHasher::new();
                 "tiled model transparent".hash(&mut hasher);
                 self.key.hash(&mut hasher);
@@ -401,7 +410,7 @@ impl ModelImage {
                     miss_x1 = miss_x1.max(px1);
                     miss_y1 = miss_y1.max(py1);
                 }
-                specs.push((tile_key, px0, py0, tw, th, cached));
+                specs.push((tile_key, px0, py0, tw, th, rect, cached));
             }
         }
 
@@ -423,7 +432,7 @@ impl ModelImage {
             .then(render_missing)
             .flatten();
 
-        for (tile_key, px0, py0, tw, th, cached) in specs {
+        for (tile_key, px0, py0, tw, th, rect, cached) in specs {
             let handle = if let Some(h) = cached {
                 h
             } else if let Some(pixels) = &missing {
@@ -460,16 +469,7 @@ impl ModelImage {
                 continue;
             };
 
-            frame.draw_image(
-                Rectangle::new(
-                    Point::new(
-                        anchor.x + px0 as f32 * draw_ratio,
-                        anchor.y + py0 as f32 * draw_ratio,
-                    ),
-                    Size::new(tw as f32 * draw_ratio, th as f32 * draw_ratio),
-                ),
-                canvas::Image::new(handle),
-            );
+            frame.draw_image(rect, canvas::Image::new(handle));
         }
     }
 
