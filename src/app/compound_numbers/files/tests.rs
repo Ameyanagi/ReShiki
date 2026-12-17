@@ -270,3 +270,76 @@ fn one_number_replaces_only_the_reference_inside_each_figure() {
     assert_eq!(load(&parent).annotations[0].text, "(3a), 93%");
     assert!(!output.join("parent.rsk").exists());
 }
+
+#[test]
+fn preview_keeps_the_live_number_inside_long_unicode_captions() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("product.rsk");
+    let mut doc = drawing("O", None);
+    let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
+    // Both numbers also appear in the note. Neither is the live field.
+    let before = format!("From 12 and 3 in series {} #", "e\u{301}".repeat(30));
+    let after = format!(" (81%) {}", "👩‍🔬".repeat(20));
+    compound_numbers::set_reference(
+        &mut doc,
+        &ids,
+        TextFormat::default(),
+        CompoundReference {
+            label: "12".into(),
+            before: before.clone(),
+            after: after.clone(),
+            automatic: true,
+            local: false,
+        },
+    )
+    .unwrap();
+    save(&file, &doc);
+    let plan = batch(vec![file.clone()], SeriesScope::Existing);
+    assert_eq!(plan.summary.updated, 1);
+    let example = plan.details[0].rsplit(" · ").next().unwrap();
+    let (old, new) = example.split_once(" → ").unwrap();
+    for (excerpt, number) in [(old, "#12 (81%)"), (new, "#3 (81%)")] {
+        assert!(excerpt.contains(number), "{excerpt}");
+        assert!(excerpt.starts_with("…e\u{301}"));
+        assert!(excerpt.ends_with("👩‍🔬…"));
+        assert!(excerpt.graphemes(true).count() <= 24);
+    }
+    let copy = Document::from_json(plan.files[0].output.as_ref().unwrap()).unwrap();
+    assert_eq!(copy.annotations[0].text, format!("{before}3{after}"));
+    assert_eq!(
+        load(&file).annotations[0].text,
+        format!("{before}12{after}")
+    );
+}
+
+#[test]
+fn preview_distinguishes_long_captions_when_the_number_is_unchanged() {
+    let mut doc = drawing("O", Some("3a"));
+    let link = &mut doc.compound_numbers[0];
+    let note = " (isolated product after purification, ";
+    let reference = link.reference.as_mut().unwrap();
+    reference.after = format!("){note}92%)");
+    link.text = reference.text();
+    let old = format!("(3a){note}81%)");
+    let example = changed_caption(&old, number_span(link).as_ref(), link);
+    assert!(example.contains("81%) → …"), "{example}");
+    assert!(example.ends_with("92%)"), "{example}");
+}
+
+#[test]
+fn preview_keeps_short_and_legacy_link_examples() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("legacy.rsk");
+    save(&file, &drawing("O", Some("")));
+    let plan = prepare(
+        vec![file],
+        CompoundSeries::new(1).unwrap(),
+        SeriesScope::Existing,
+        TextFormat::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert!(plan.details[0].ends_with(" · linked 1"));
+    assert_eq!(excerpt("Product (3a), 93%", None), "Product (3a), 93%");
+    assert!(excerpt(&"x".repeat(25), None).ends_with('…'));
+}
