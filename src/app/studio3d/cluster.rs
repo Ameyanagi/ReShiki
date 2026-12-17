@@ -151,7 +151,7 @@ impl Studio {
         change(pending);
         pending.positions = pending.preview(&self.structure);
         self.status = match &pending.positions {
-            Ok(_) => "Cluster preview · Apply to place or Esc to cancel".into(),
+            Ok(_) => "Cluster preview · Choose Apply or Cancel".into(),
             Err(reason) => reason.clone(),
         };
     }

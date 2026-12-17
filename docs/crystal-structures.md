@@ -635,9 +635,11 @@ Inserting an interstitial preserves edited bonds between existing atoms.
 4. Set **Height** from the site to the lowest atom center. Change
    **Tilt** to lean the structure and **Azimuth** to turn it around
    the surface normal. Use **Fit** to inspect the whole preview.
-5. Choose **Apply** to place the group or press **Escape** to cancel.
-   The pasted atoms stay selected. Use **Normal** with **+ Move** to
-   lift the group away from the surface. Each change has its own Undo step.
+5. Choose **Apply** to place the group or **Cancel** to discard the preview.
+   When editing a field, press **Escape** once to leave the field and again
+   to cancel the preview. The pasted atoms stay selected. Use **Normal**
+   with **+ Move** to lift them away from the surface. Each change has
+   its own Undo step.
 
 ![Lu₁₃ above a hollow site on Pt(111) after a 30° turn](images/studio-cluster-placement/lu13-turned.png)
 
@@ -657,6 +659,11 @@ that lie entirely within the selection. It leaves cut bonds open and adds
 no bonds to the surface. For a network extending through the cell, select
 a finite piece or use **Extract shell**. Use **Copy group** instead when
 you want to replace a terminal H or CH₃ through a particular bond.
+
+**Wrap** keeps bonded fragments together across cell boundaries. If
+separate adsorbate fragments would shift into different cells, Studio
+skips the wrap. This also applies to fragments pasted separately. Move
+them inside the cell first.
 
 ### Check the point group of a cluster
 

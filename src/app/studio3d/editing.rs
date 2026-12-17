@@ -293,7 +293,7 @@ impl Studio {
                         .iter()
                         .any(|&i| self.structure.atoms.get(i).is_some_and(|a| a.frozen))
                 {
-                    self.status = "Group contains frozen atoms. Unfreeze them to move it.".into();
+                    self.status = "Unfreeze the selected frozen atoms before moving them.".into();
                     return;
                 }
                 // The press picks the atom. A click or Escape keeps that pick

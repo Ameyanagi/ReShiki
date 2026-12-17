@@ -134,7 +134,7 @@ impl Structure {
     }
 
     pub(in super::super) fn adsorbate_group(&self, selected: &[usize]) -> bool {
-        selected.len() > 1
+        !selected.is_empty()
             && selected
                 .iter()
                 .all(|&i| self.atoms.get(i).is_some_and(|a| a.adsorbate))

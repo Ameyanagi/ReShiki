@@ -843,6 +843,92 @@ fn trajectory_symmetry_follows_the_original_structure_across_applies() {
 }
 
 #[test]
+fn a_single_pasted_atom_respects_surface_clearance_and_next_slab_on_move_and_drag() {
+    use super::super::TransformAxis;
+    for (element, height, dz, message) in [
+        ("C", 1.91, -0.45_f64, "overlap"),
+        ("O", 3.10, 10.5, "next slab"),
+    ] {
+        let mut slab = Structure::preset(super::Preset::Pt111Slab);
+        slab.delete_atoms(&[12, 13]);
+        let mut atom = Structure::empty();
+        atom.add_atom(element, [0.; 3], None);
+        let mut base = slab.atoms[8].xyz;
+        base[2] += height;
+        let selected = slab
+            .place_cluster_at_position(&atom.copy_surface_cluster(&[]).unwrap(), base, 0., 0.)
+            .unwrap();
+        let mut tab = super::Studio::new(None, slab.clone(), None, None, [1; 3]);
+        tab.selection = selected;
+        handle_studio_local_action(&mut tab, Action::SetTransformAxis(TransformAxis::Normal));
+        handle_studio_local_action(&mut tab, Action::SetTransformStep(dz.abs().to_string()));
+        handle_studio_local_action(&mut tab, Action::MoveSelection(dz > 0.));
+        assert!(tab.status.contains(message), "{}", tab.status);
+        assert_eq!(tab.structure, slab);
+        drag_group(&mut tab, 12, dz);
+        assert!(tab.status.contains(message), "{}", tab.status);
+        assert_eq!(tab.structure, slab);
+        assert!(!tab.can_undo() && !tab.is_dirty());
+        drag_group(&mut tab, 12, 0.3);
+        assert!(tab.can_undo());
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure, slab);
+    }
+}
+
+#[test]
+fn wrapping_disconnected_adsorbates_uses_one_anchor_per_bonded_component() {
+    let cell = Lattice::from_parameters(12., 20., 18., 90., 90., 90.).unwrap();
+    // The first site of each component anchors it for rotation and copy.
+    // A non-anchor may wrap independently because its bond tracks the image.
+    for second_molecule in [false, true] {
+        let mut slab = Structure::empty();
+        slab.add_atom("Pt", [13., 5., 0.], None);
+        slab.cell = Some(cell);
+        let mut donor = Structure::empty();
+        donor.add_atom("C", [-0.6, 5., 2.5], None);
+        donor.add_atom("O", [0.6, 5., 2.5], Some(0));
+        donor.add_atom("Pt", [4.5, 5., 2.5], None);
+        if second_molecule {
+            donor.add_atom("O", [4.5, 5., 4.4], Some(2));
+        }
+        let group = donor.copy_surface_cluster(&[]).unwrap();
+        let positions = group.atoms.iter().map(|a| a.xyz).collect();
+        let selected = slab.insert_cluster(&group, positions, true).unwrap();
+        let before = slab.clone();
+        assert!(slab.wrap_into_cell(cell).is_err());
+        assert_eq!(slab, before);
+
+        slab.atoms[1].xyz[0] = 0.6;
+        slab.atoms[2].xyz[0] = -0.6;
+        let original = slab.copy_surface_cluster(&selected).unwrap();
+        slab.wrap_into_cell(cell).unwrap();
+        assert_eq!(slab.crossings.as_ref().unwrap().len(), 1);
+        let copied = slab.copy_surface_cluster(&selected).unwrap();
+        // A crossing is enumerated after the direct bonds.
+        assert_eq!(copied.bonds.len(), original.bonds.len());
+        for bond in &original.bonds {
+            assert!(copied.bonds.contains(bond));
+        }
+        assert_eq!(copied.atoms.len(), original.atoms.len());
+        for (a, b) in copied.atoms.iter().zip(&original.atoms) {
+            assert_eq!(a.element, b.element);
+            for (x, y) in a.xyz.into_iter().zip(b.xyz) {
+                assert!((x - y).abs() < 1e-8);
+            }
+        }
+
+        // Existing image bonds must also connect the fragment on the next wrap.
+        for atom in &mut slab.atoms[3..] {
+            atom.xyz[0] += 12.;
+        }
+        let before = slab.clone();
+        assert!(slab.wrap_into_cell(cell).is_err());
+        assert_eq!(slab, before);
+    }
+}
+
+#[test]
 fn wrap_preserves_a_pasted_unbonded_particle_and_allows_bonded_images() {
     let cell = Lattice::from_parameters(12., 20., 18., 90., 90., 90.).unwrap();
     let mut slab = Structure::empty();
