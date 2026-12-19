@@ -1714,7 +1714,7 @@ async fn properties_preview_controls_fit_scroll_and_keep_canvas_toolbar_height()
 
 #[test]
 fn a_generation_answered_in_uff_keeps_the_session_on_uff() {
-    // MMFF cannot type O=O, so the worker answers MMFF94s generation in UFF.
+    // Strict generation can need both a field switch and an approximate UFF type.
     let (mut app, _, _, _) = drawing();
     let _ = app.optimization_action(Action::Begin);
     let session = app.tab.optimization.as_ref().unwrap();
@@ -1722,8 +1722,10 @@ fn a_generation_answered_in_uff_keeps_the_session_on_uff() {
     let key = session.flight.as_ref().unwrap().key;
     let mut computed = result(session);
     computed.force_field = ForceField::Uff;
-    computed.approximations =
-        vec!["UFF used: MMFF94s parameters are unavailable for this molecule".into()];
+    computed.approximations = vec![
+        "UFF used: MMFF94s parameters are unavailable for this molecule".into(),
+        "UFF type B_2 (trigonal planar) for B".into(),
+    ];
     let _ = app.optimization_action(Action::WorkerDone(key, Ok(Arc::new(computed))));
     let session = app.tab.optimization.as_ref().unwrap();
     assert_eq!(session.field, ForceField::Uff);
@@ -1731,5 +1733,10 @@ fn a_generation_answered_in_uff_keeps_the_session_on_uff() {
         session.field_note.as_deref(),
         Some("UFF used: MMFF94s parameters are unavailable for this molecule"),
         "MMFF stays offered after it failed"
+    );
+    assert_eq!(session.mode, Mode::Strict);
+    assert_eq!(
+        session.approximations,
+        ["UFF type B_2 (trigonal planar) for B"]
     );
 }

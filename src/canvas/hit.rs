@@ -21,7 +21,13 @@ pub(super) fn region_selection(
     mods: iced::keyboard::Modifiers,
 ) -> Vec<u64> {
     let hits = doc.expand_groups(&reshiki::selection_region::objects(doc, polygon));
-    reshiki::selection_region::combine(selected, &hits, mods.shift(), mods.alt())
+    if mods.alt() {
+        reshiki::selection_region::combine(selected, &hits, false, true)
+    } else if mods.shift() {
+        reshiki::selection_region::toggle(selected, &hits)
+    } else {
+        hits
+    }
 }
 
 /// Bonds are manipulated through their two endpoint atoms; they have no separate ID.

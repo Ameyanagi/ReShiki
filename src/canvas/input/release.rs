@@ -17,6 +17,12 @@ use std::ops::ControlFlow;
 
 const DOUBLE_CLICK_SLOP_PX: f32 = 4.;
 
+// A click acts on one target. Complete a partial target or remove a complete one.
+fn toggle_click(selected: &[u64], target: &[u64]) -> Vec<u64> {
+    let remove = target.iter().all(|id| selected.contains(id));
+    reshiki::selection_region::combine(selected, target, true, remove)
+}
+
 impl MoleculeCanvas<'_> {
     pub(super) fn button_released(
         &self,
@@ -26,17 +32,33 @@ impl MoleculeCanvas<'_> {
         inside: bool,
     ) -> Option<Action<Edit>> {
         let gesture = state.end_gesture()?;
-        let spectrum_click = match (state.selection_press, point) {
-            (Some((SelectionTarget::Spectrum { curve, .. }, start)), Some(end))
-                if inside
-                    && matches!(gesture, Gesture::Select { .. } | Gesture::Lasso { .. })
-                    && start.distance(Point::new(bounds.x + end.x, bounds.y + end.y))
-                        < CLICK_SLOP_PX =>
-            {
-                Some(curve)
-            }
-            _ => None,
-        };
+        // An unselected spectrum interior starts a region until release. A
+        // click there and a click on the selected figure form the same pair.
+        if let (Some((target @ SelectionTarget::Spectrum { curve, .. }, start)), Some(end)) =
+            (state.selection_press, point)
+            && inside
+            && matches!(gesture, Gesture::Select { .. } | Gesture::Lasso { .. })
+            && start.distance(Point::new(bounds.x + end.x, bounds.y + end.y)) < CLICK_SLOP_PX
+        {
+            state.selection_press = None;
+            let ids = self.doc.expand_groups(&[curve]);
+            let selection = if state.modifiers.shift() && !state.modifiers.alt() {
+                match self.release_shift_click(state, target, start, &ids) {
+                    ControlFlow::Continue(selected) => selected,
+                    ControlFlow::Break(action) => return Some(action),
+                }
+            } else {
+                state.shift_click = None;
+                reshiki::selection_region::combine(
+                    self.drawing_selected(),
+                    &ids,
+                    false,
+                    state.modifiers.alt(),
+                )
+            };
+            let edit = self.pointer_selection(selection, self.camera.world(end, bounds));
+            return Some(Action::publish(edit).and_capture());
+        }
         if !matches!(gesture, Gesture::Move { .. }) || point.is_none() {
             state.selection_press = None;
             state.shift_click = None;
@@ -247,17 +269,6 @@ impl MoleculeCanvas<'_> {
                     ControlFlow::Continue(edit) => edit,
                     ControlFlow::Break(action) => return Some(action),
                 }
-            }
-            Gesture::Select { .. } | Gesture::Lasso { .. } if spectrum_click.is_some() => {
-                let ids = self
-                    .doc
-                    .expand_groups(&spectrum_click.into_iter().collect::<Vec<_>>());
-                Edit::Select(reshiki::selection_region::combine(
-                    self.drawing_selected(),
-                    &ids,
-                    state.modifiers.shift(),
-                    state.modifiers.alt(),
-                ))
             }
             Gesture::Select { start } => {
                 let polygon = vec![start, World::new(p.x, start.y), p, World::new(start.x, p.y)];
@@ -588,7 +599,7 @@ impl MoleculeCanvas<'_> {
             && let Some((target, position)) = press
         {
             state.last_click = None;
-            let edit = self.release_shift_click(state, target, position, &clicked)?;
+            let edit = Edit::Select(self.release_shift_click(state, target, position, &clicked)?);
             let double = state
                 .shift_click
                 .as_ref()
@@ -661,10 +672,7 @@ impl MoleculeCanvas<'_> {
                 state.last_click = Some((now, atom));
             }
             if state.modifiers.shift() {
-                let remove = clicked.iter().all(|id| selected.contains(id));
-                Edit::Select(reshiki::selection_region::combine(
-                    selected, &clicked, true, remove,
-                ))
+                Edit::Select(toggle_click(selected, &clicked))
             } else if !state.modifiers.alt()
                 && selected.len() >= 2
                 && !clicked.is_empty()
@@ -744,9 +752,7 @@ impl MoleculeCanvas<'_> {
         target: SelectionTarget,
         position: Point,
         clicked: &[u64],
-    ) -> ControlFlow<Action<Edit>, Edit> {
-        use reshiki::selection_region::combine;
-
+    ) -> ControlFlow<Action<Edit>, Vec<u64>> {
         let now = iced::time::Instant::now();
         let selected = self.drawing_selected();
         if let Some(mut first) = state.shift_click.take()
@@ -762,7 +768,9 @@ impl MoleculeCanvas<'_> {
             };
             let expanded = if let Some(atom) = target.fragment_atom(self.doc) {
                 self.connected_group(atom)
-            } else if let SelectionTarget::Item(id) = target {
+            } else if let SelectionTarget::Item(id) | SelectionTarget::Spectrum { curve: id, .. } =
+                target
+            {
                 Some(
                     self.doc
                         .expand_groups(&reshiki::shape_text::with_holders(self.doc, &[id])),
@@ -770,17 +778,16 @@ impl MoleculeCanvas<'_> {
             } else {
                 None
             };
-            let after = combine(&before, expanded.as_deref().unwrap_or(clicked), true, false);
+            let after = toggle_click(&before, expanded.as_deref().unwrap_or(clicked));
             first.at = now;
             first.target = target;
             first.position = position;
             first.after = after.clone();
             state.shift_click = Some(first);
-            return ControlFlow::Continue(Edit::Select(after));
+            return ControlFlow::Continue(after);
         }
 
-        let remove = clicked.iter().all(|id| selected.contains(id));
-        let after = combine(selected, clicked, true, remove);
+        let after = toggle_click(selected, clicked);
         state.shift_click = Some(ShiftClick {
             at: now,
             target,
@@ -788,7 +795,7 @@ impl MoleculeCanvas<'_> {
             before: Some(selected.to_vec()),
             after: after.clone(),
         });
-        ControlFlow::Continue(Edit::Select(after))
+        ControlFlow::Continue(after)
     }
 
     fn connected_group(&self, atom: u64) -> Option<Vec<u64>> {

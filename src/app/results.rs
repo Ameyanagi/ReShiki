@@ -331,6 +331,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::DrawingFocus(..)
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)
+                | Action::Model3dMethod(..)
                 | Action::CopyBackground(..)
                 | Action::ExportBackground(..)
                 | Action::Custom(..)

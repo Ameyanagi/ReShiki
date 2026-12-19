@@ -1,6 +1,7 @@
 //! Interface preferences and defaults for new drawings. Existing drawings keep their page colors.
 use iced::advanced::{Clipboard, Layout, Shell, layout, overlay, renderer, widget};
 use iced::{Color, Theme};
+pub use reshiki::calculation_model::stages::Model3dMethod;
 pub use reshiki::graphics::EnergyUnit;
 use serde::{Deserialize, Serialize};
 
@@ -339,6 +340,8 @@ pub struct Settings {
     /// Units of the canvas rulers, coordinate readout and arrow label gap.
     pub ruler_unit: crate::canvas::guides::Unit,
     pub energy_unit: EnergyUnit,
+    /// Default calculation method used when generating a 3D model ("Show as 3D" / "Show as 2D and 3D").
+    pub model_3d_method: Model3dMethod,
     pub(crate) playback_mode: crate::app::animation::PlaybackMode,
     pub(crate) playback_speed: crate::app::animation::PlaybackSpeed,
     pub(crate) profile_motion: crate::app::profile_animation::Motion,
@@ -382,6 +385,7 @@ impl Default for Settings {
             drawing_style_unit: Default::default(),
             ruler_unit: Default::default(),
             energy_unit: Default::default(),
+            model_3d_method: Default::default(),
             playback_mode: Default::default(),
             playback_speed: Default::default(),
             profile_motion: Default::default(),
@@ -433,6 +437,10 @@ impl Settings {
             && let Some(dark) = legacy.get("dark").and_then(|v| v.as_bool())
         {
             settings.mode = if dark { Mode::Dark } else { Mode::Light };
+        }
+        // A preference saved by an xTB build may be unavailable here.
+        if !Model3dMethod::ALL.contains(&settings.model_3d_method) {
+            settings.model_3d_method = Model3dMethod::Auto;
         }
         Some(settings)
     }

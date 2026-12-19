@@ -13,6 +13,13 @@ and `Cargo.lock`. COSMolKit's persistent force field owns its prepared
 contributions and coordinates; ETKDG and cage admission use the sanitized
 calculation graph, while each MMFF field prepares its own MMFF aromaticity.
 
+If MMFF lacks parameters during generation, the worker tries UFF. When the
+exact UFF type is unavailable, the worker can change the hybridization on
+its working copy, for example to use trigonal planar boron in an alternating
+B–N ring. It checks the full molecule again and reports each approximate
+type. Connectivity and the original stereo checks are retained. Relaxation
+and energy evaluation stay in the requested force field.
+
 COSMolKit's parameter-source reference is RDKit **2026.03.1**, revision
 `351f8f378f8ad6bbd517980c38896e66bf907af8`. Its crates embed the MMFF, UFF,
 torsion-preference and periodic-table data as tables compiled into the

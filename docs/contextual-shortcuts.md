@@ -114,7 +114,7 @@ In Help, choose **Open shortcut examples**. This opens **one editable drawing** 
 [Download the shortcut examples (.rsk)](../assets/examples/shortcut-examples.rsk). This is a single document, not a template collection. Open it with **Open**, or double-click the downloaded file. The gallery uses the normal unbounded canvas, without print pages or a page-navigation panel.
 
 1. Scroll vertically or sideways to pan. **Cmd/Ctrl+scroll** zooms at the pointer; +/− and **Fit** also work.
-2. Double-click a structure to select its molecule. Its caption stays separate. Shift-double-click another molecule’s atom, bond or ring to add that molecule.
+2. Double-click a structure to select its molecule. Its caption stays separate. Shift-double-click an atom, bond or ring to toggle its whole molecule in the selection.
 3. **Cmd/Ctrl+C**, switch to your drawing, then **Cmd/Ctrl+V**.
 4. Edit the pasted atoms and bonds normally. **Save as** keeps your own copy of the reference.
 
@@ -456,8 +456,10 @@ With nothing selected, these keys format the whole label. Chemical abbreviations
 | Delete or Backspace                        | Delete the selection, or the hovered atom/bond; [heteroatoms first become carbon](#at-an-atom) |
 | Arrow / Shift+arrow (keyboard drawing off) | Nudge 1 / 10 drawing units; nudges never snap                                                  |
 | Double-click an atom                       | Select its molecule                                                                            |
-| Shift-double-click an atom, bond or ring   | Add its whole molecule to the selection                                                        |
-| Shift-click                                | Add to or toggle the selection                                                                 |
+| Shift-double-click an atom, bond or ring   | Toggle its whole molecule or group in the selection                                            |
+| Shift-click                                | Toggle one object or group                                                                     |
+| Shift-drag from blank space                | Toggle each item inside the box or lasso                                                       |
+| Option/Alt-drag from blank space           | Remove the enclosed items from the selection                                                   |
 | Side handle / corner handle                | Resize one axis / resize proportionally                                                        |
 
 **Cmd/Ctrl+Shift+Right** completes partial atom/bond selections to whole molecules, preserves selected groups and their captions, and selects the product copy. Each press creates a new forward arrow with explicit reactant/product assignments in one Undo step. Repeating the shortcut extends the scheme from the new product. Select molecular objects without existing arrows; make room on the right if another molecule, caption, arrow or foreground graphic occupies the destination. Background graphics remain in place and do not block the shortcut.

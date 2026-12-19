@@ -75,6 +75,22 @@ fn assert_model_visible(app: &App, atoms: &[u64]) {
 }
 
 #[test]
+fn a_new_3d_display_uses_the_uff_preference_at_start() {
+    for display in [Display::ThreeD, Display::Both] {
+        let (mut app, _, _) = drawing();
+        app.appearance.model_3d_method = Model3dMethod::Uff;
+        show(&mut app, display);
+        let (key, result) = generated(&app);
+        assert_eq!(result.force_field, ForceField::Uff);
+        app.appearance.model_3d_method = Model3dMethod::Auto;
+        let _ = app.update(Message::Models3d(Action::Generated(key, Ok(result))));
+        assert!(app.tab.model_job.is_none());
+        assert_eq!(displays(&app.tab.doc), [display]);
+        assert_eq!(app.tab.doc.models[0].force_field, models3d::ForceField::Uff);
+    }
+}
+
+#[test]
 fn showing_a_stored_model_reveals_clipped_bounds_and_preserves_fitting_camera() {
     for rulers in [false, true] {
         let (mut app, atoms) = with_model(Display::ThreeD);

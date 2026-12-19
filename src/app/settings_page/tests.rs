@@ -1767,3 +1767,54 @@ fn typing_drawing_mode_does_not_start_a_hardware_probe() {
         assert!(!app.settings.mlip.probing_hardware, "{query}");
     }
 }
+
+#[test]
+fn model_3d_method_updates_searches_and_restores_in_calculations() {
+    let mut app = app();
+    assert_eq!(app.appearance.model_3d_method, Model3dMethod::Auto);
+    assert!(app.at_defaults(Section::Calculations));
+
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+    assert_eq!(
+        Model3dMethod::ALL,
+        [Model3dMethod::Auto, Model3dMethod::Uff]
+    );
+    for method in Model3dMethod::ALL {
+        let _ = app.update(Message::Settings(Action::Model3dMethod(method)));
+        assert_eq!(app.appearance.model_3d_method, method);
+        let saved = serde_json::to_vec(&app.appearance).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Settings>(&saved)
+                .unwrap()
+                .model_3d_method,
+            method
+        );
+        assert!(!app.error, "{}", app.status);
+    }
+
+    let _ = app.update(Message::Settings(Action::Model3dMethod(Model3dMethod::Uff)));
+    assert!(!app.at_defaults(Section::Calculations));
+
+    let found_names: Vec<_> = app
+        .settings_groups(Section::Calculations)
+        .into_iter()
+        .flat_map(|(title, items)| {
+            items
+                .into_iter()
+                .filter(move |item| {
+                    found(
+                        &["3d".into(), "model".into(), "method".into()],
+                        Section::Calculations,
+                        title,
+                        item,
+                    )
+                })
+                .map(|item| item.name)
+        })
+        .collect();
+    assert_eq!(found_names, ["3D model method"]);
+
+    let _ = app.update(Message::Settings(Action::Restore(Section::Calculations)));
+    assert_eq!(app.appearance.model_3d_method, Model3dMethod::Auto);
+    assert!(app.at_defaults(Section::Calculations));
+}

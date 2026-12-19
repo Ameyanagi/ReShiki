@@ -1063,14 +1063,26 @@ pub fn transform_about(doc: &mut Document, ids: &[u64], pivot: Point, scale: f32
         return;
     }
     let fitted = crate::cycles::has_fits(doc).then(|| doc.clone());
-    for atom in &mut doc.atoms {
-        if ids.contains(&atom.id) {
-            atom.depth *= scale;
+    if scale != 1. {
+        // A bond's opposite corner can be its fixed endpoint. Scale about
+        // that site in XYZ so resizing a substituent keeps its ring planar.
+        let pivot_z = match ids {
+            [a, b] if doc.bond_between(*a, *b).is_some() => ids
+                .iter()
+                .filter_map(|id| doc.atom(*id))
+                .find(|atom| atom.position == pivot)
+                .map_or(0., |atom| atom.depth),
+            _ => 0.,
+        };
+        for atom in &mut doc.atoms {
+            if ids.contains(&atom.id) {
+                atom.depth = pivot_z + (atom.depth - pivot_z) * scale;
+            }
         }
-    }
-    for graphic in &mut doc.graphics {
-        if ids.contains(&graphic.id) {
-            graphic.depth = graphic.depth.map(|z| z * scale);
+        for graphic in &mut doc.graphics {
+            if ids.contains(&graphic.id) {
+                graphic.depth = graphic.depth.map(|z| z * scale);
+            }
         }
     }
     let (s, c) = degrees.to_radians().sin_cos();

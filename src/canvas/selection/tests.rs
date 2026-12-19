@@ -204,6 +204,47 @@ fn centroid_only_selection_keeps_handles_without_an_independent_rotation_site() 
 }
 
 #[test]
+fn resizing_a_tilted_cp_substituent_from_its_grip_only_moves_the_tip() {
+    let doc =
+        Document::from_json(include_bytes!("../../../tests/fixtures/cp-bond-resize.rsk")).unwrap();
+    let camera = Camera {
+        zoom: 1.92,
+        ..Camera::default()
+    };
+    let bounds = Rectangle::with_size(Size::new(860., 680.));
+    let ids = [8, 9];
+    let selection = SelectionBox::new(&doc, &ids, camera, bounds).unwrap();
+    let grip = selection.grips()[1];
+    let handle = selection.hit(grip).unwrap();
+    let start = camera.world(grip, bounds);
+    let anchor = doc.atom(8).unwrap().position;
+    let tip = doc.atom(9).unwrap().position;
+    for factor in [0.16, 1.5] {
+        let drag = TransformDrag::new(selection, handle, start, &ids);
+        let target = anchor.lerp(tip, factor);
+        let end = start.offset(target.x - tip.x, target.y - tip.y);
+        let mut preview = doc.clone();
+        drag.apply(&mut preview, end, false);
+        assert!(preview.atom(9).unwrap().position.distance(target) < 0.001);
+        for atom in doc.atoms.iter().filter(|a| a.id != 9) {
+            assert_eq!(preview.atom(atom.id), Some(atom));
+        }
+        let super::super::Edit::Transform {
+            ids,
+            pivot,
+            scale,
+            rotation,
+        } = drag.into_edit(end, false)
+        else {
+            panic!("Expected a proportional resize");
+        };
+        let mut committed = doc.clone();
+        rotate(&mut committed, &ids, pivot, scale, rotation);
+        assert_eq!(preview, committed);
+    }
+}
+
+#[test]
 fn side_handles_stretch_one_axis_and_match_committed_geometry() -> Result<(), String> {
     let mut doc = Document::default();
     let a = doc.add_atom("C", World::new(-20., -10.));
