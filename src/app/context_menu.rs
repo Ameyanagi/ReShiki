@@ -788,6 +788,11 @@ impl App {
                 reshiki::compound_numbers::label(&self.tab.doc, &target).is_none(),
             ));
             entries.push(command(
+                "Isotope envelope",
+                Message::Inspector(InspectorTab::IsotopeEnvelope),
+                true,
+            ));
+            entries.push(command(
                 "MS Scissors",
                 Message::Tool(Tool::MsScissors),
                 true,

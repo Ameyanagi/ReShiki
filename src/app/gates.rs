@@ -591,6 +591,8 @@ impl App {
                 )
             {
                 self.close_inspector_page()
+            } else if self.inspector_open && self.inspector_tab == InspectorTab::IsotopeEnvelope {
+                self.update(Message::Inspector(InspectorTab::Properties))
             } else if self.inspector_open
                 && self.inspector_tab == InspectorTab::Properties
                 && self.requested_molecular_properties()

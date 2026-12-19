@@ -225,17 +225,50 @@ async fn ms_scissors_on_the_original_canvas() {
                 .and_then(|n| n.visible_bounds)
                 .unwrap();
             assert_eq!(button.size(), eraser.size());
+            let envelope = snapshot
+                .nodes
+                .iter()
+                .find(|n| n.id == "isotope-envelope-open")
+                .and_then(|n| n.visible_bounds)
+                .unwrap();
+            assert_eq!(button.size(), envelope.size());
+            assert_eq!(button.y, envelope.y);
+            assert!(button.x + button.width <= envelope.x);
             let bounds = canvas_bounds(layout, app.viewport).unwrap();
             drop(view);
             for message in messages {
                 let _ = app.update(message);
             }
-            (button.center(), bounds)
+            if app.inspector_tab == InspectorTab::IsotopeEnvelope
+                && matches!(event, Event::Mouse(mouse::Event::ButtonReleased(_)))
+            {
+                pass(
+                    app,
+                    &mut renderer,
+                    &mut tree,
+                    size,
+                    Some(&output.join(format!("intact-{name}.png"))),
+                );
+            }
+            (button.center(), bounds, envelope.center())
         };
         use iced::keyboard::{Event::ModifiersChanged, Modifiers};
         use mouse::Button::Left;
         use mouse::Event::{ButtonPressed, ButtonReleased, CursorLeft, CursorMoved};
-        let (button, _) = send(&mut app, Event::Mouse(CursorLeft), iced::Point::ORIGIN);
+        let (button, _, envelope) = send(&mut app, Event::Mouse(CursorLeft), iced::Point::ORIGIN);
+        if matches!(name, "chlorine" | "chlorine-compact") {
+            send(
+                &mut app,
+                Event::Mouse(CursorMoved { position: envelope }),
+                envelope,
+            );
+            send(&mut app, Event::Mouse(ButtonPressed(Left)), envelope);
+            send(&mut app, Event::Mouse(ButtonReleased(Left)), envelope);
+            assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+            assert_eq!(app.tool, Tool::Select);
+            assert!(app.tab.selected.is_empty());
+            let _ = app.update(Message::Inspector(InspectorTab::Properties));
+        }
         send(
             &mut app,
             Event::Mouse(CursorMoved { position: button }),
@@ -244,7 +277,7 @@ async fn ms_scissors_on_the_original_canvas() {
         send(&mut app, Event::Mouse(ButtonPressed(Left)), button);
         send(&mut app, Event::Mouse(ButtonReleased(Left)), button);
         assert_eq!(app.tool, Tool::MsScissors);
-        let (_, canvas) = send(&mut app, Event::Mouse(CursorLeft), button);
+        let (_, canvas, _) = send(&mut app, Event::Mouse(CursorLeft), button);
         let paper = app.guides.paper(canvas);
         let camera = app.tab.camera;
         let screen = |p| camera.screen(p, paper) + Vector::new(paper.x, paper.y);
@@ -391,6 +424,60 @@ async fn ms_scissors_on_the_original_canvas() {
                 size,
                 Some(&output.join("canvas-chlorine-25.png")),
             );
+            let _ = app.update(Message::Inspector(InspectorTab::IsotopeEnvelope));
+            assert_eq!(app.tool, Tool::MsScissors);
+            pass(
+                &app,
+                &mut renderer,
+                &mut tree,
+                size,
+                Some(&output.join("isotope-comparison.png")),
+            );
+            let mut view = app.view();
+            let node =
+                view.as_widget_mut()
+                    .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+            let mut collect = Collect::new(viewport);
+            view.as_widget_mut().operate(
+                &mut tree,
+                Layout::new(&node),
+                &renderer,
+                &mut operation::black_box(&mut collect),
+            );
+            assert!(collect.snapshot().duplicate_ids.is_empty());
+            let nodes = &collect.snapshot().nodes;
+            let copy = nodes
+                .iter()
+                .find(|n| n.id == "identity-copy-isotope-peaks")
+                .unwrap();
+            let visible = copy
+                .visible_bounds
+                .expect("Copy peaks should be above the fold");
+            // Intersecting translated f32 bounds can round a fractional pixel.
+            assert!(
+                (visible.height - copy.bounds.height).abs() < 0.01
+                    && (visible.width - copy.bounds.width).abs() < 0.01,
+                "Copy peaks clipped: {visible:?} of {:?}",
+                copy.bounds
+            );
+
+            assert!(nodes.iter().any(|n| n.id == "isotope-envelope-plot"
+                && n.name.contains("C₁₂H₅Cl₅")
+                && n.name.contains("323.883389 Da")));
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|n| n.id.starts_with("ms-fragment-"))
+                    .count(),
+                2
+            );
+            for id in ["isotope-envelope-threshold", "ms-scissors-threshold"] {
+                assert!(
+                    nodes
+                        .iter()
+                        .any(|n| n.id == id && n.value.as_deref() == Some("25%"))
+                );
+            }
         }
         assert_eq!(app.tab.doc, original);
         assert_eq!(app.tab.selected, selected);

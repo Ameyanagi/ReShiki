@@ -1,7 +1,100 @@
-//! A linear mass scale with ticks independent of the fragment's isotope peaks.
-use super::{Color, Frame, MUTED, Path, Peak, Point, Rectangle, Size, TEXT, centered, stroke};
+//! A linear mass scale shared by compact cards and the molecular inspector.
+use super::{layered::Frame, overlay::ACCENT};
+use iced::{
+    Color, Event, Point, Rectangle, Renderer, Size, Theme, alignment, mouse,
+    widget::canvas::{self, LineCap, Path, Stroke, Text},
+};
+use reshiki_chemistry::isotopes::Peak;
+use std::sync::Arc;
+
+const TEXT: Color = Color::from_rgb8(26, 38, 51);
+const MUTED: Color = Color::from_rgb8(80, 96, 110);
+
+#[derive(Clone, Copy)]
+struct Style {
+    header: f32,
+    left: f32,
+    font: f32,
+    percentages: &'static [(f32, &'static str)],
+}
+
+const CARD: Style = Style {
+    header: 45.,
+    left: 34.,
+    font: 9.,
+    percentages: &[(1., "100%"), (0., "0")],
+};
+
+const INSPECTOR: Style = Style {
+    header: 0.,
+    left: 39.,
+    font: 11.,
+    percentages: &[(1., "100%"), (0.5, "50%"), (0., "0")],
+};
+
+fn centered(content: impl Into<String>, position: Point, size: f32, color: Color) -> Text {
+    Text {
+        content: content.into(),
+        position,
+        size: size.into(),
+        color,
+        align_x: alignment::Horizontal::Center.into(),
+        align_y: alignment::Vertical::Center,
+        ..Default::default()
+    }
+}
+
+pub(crate) struct Plot {
+    pub(crate) peaks: Arc<[Peak]>,
+    pub(crate) threshold: u8,
+}
+
+impl<M> canvas::Program<M> for Plot {
+    type State = bool;
+
+    fn update(
+        &self,
+        inside: &mut bool,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<M>> {
+        // The scrollable inspector supplies a translated cursor. Redraw on
+        // motion over the plot and once on leaving it to clear the readout.
+        let over = match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => cursor.is_over(bounds),
+            Event::Mouse(mouse::Event::CursorLeft) => false,
+            _ => return None,
+        };
+        let redraw = over || *inside;
+        *inside = over;
+        redraw.then(canvas::Action::request_redraw)
+    }
+
+    fn draw(
+        &self,
+        _: &bool,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size()).with_theme(theme);
+        paint(
+            &mut frame,
+            &self.peaks,
+            Rectangle::with_size(bounds.size()),
+            ACCENT,
+            cursor.position_in(bounds),
+            self.threshold,
+            INSPECTOR,
+        );
+        frame.finish()
+    }
+}
 
 struct Axis {
+    style: Style,
     plot: Rectangle,
     origin: f64,
     pixels_per_da: f64,
@@ -11,14 +104,14 @@ struct Axis {
 }
 
 impl Axis {
-    fn new(rect: Rectangle, first: f64, last: f64) -> Self {
-        let width = (rect.width - 44.).max(1.);
+    fn new(rect: Rectangle, first: f64, last: f64, style: Style) -> Self {
+        let width = (rect.width - (style.left + 10.)).max(1.);
         // Leave air beyond the outer sticks. Keep a single isotope centred.
         let padding = (2. - (last - first) / 2.).max(1.);
         let origin = first - padding;
         let end = last + padding;
         let pixels_per_da = f64::from(width) / (end - origin);
-        let label_width = f64::from(crate::app::text_width(&format!("{end:.0}"), 9.) + 4.);
+        let label_width = f64::from(crate::app::text_width(&format!("{end:.0}"), style.font) + 4.);
         // Each long tick must clear the neighbouring first-row labels.
         let step = [1, 2, 5, 10, 20, 50, 100]
             .into_iter()
@@ -28,10 +121,16 @@ impl Axis {
         let margin = label_width / (2. * pixels_per_da);
         let start = ((origin + margin).max(0.) / step as f64).ceil() as i32 * step as i32;
         let ticks = start..=(end - margin).floor() as i32;
-        let top = rect.y + 73.;
-        let base = rect.y + rect.height - if stagger { 30. } else { 19. };
-        let plot = Rectangle::new(Point::new(rect.x + 34., top), Size::new(width, base - top));
+        // Two lines for the tallest peak, plus one or two rows of ticks.
+        let row = style.font + 2.;
+        let top = rect.y + (style.header + 2. * row + 6.);
+        let base = rect.y + rect.height - (8. + if stagger { 2. * row } else { row });
+        let plot = Rectangle::new(
+            Point::new(rect.x + style.left, top),
+            Size::new(width, base - top),
+        );
         Self {
+            style,
             plot,
             origin,
             pixels_per_da,
@@ -66,6 +165,7 @@ fn labels(
     rect: Rectangle,
     threshold: u8,
 ) -> Vec<(Rectangle, String, String)> {
+    let font = axis.style.font;
     let mut major: Vec<_> = peaks
         .iter()
         .filter(|p| p.relative >= f64::from(threshold))
@@ -86,13 +186,18 @@ fn labels(
         } else {
             format!("{:.1}%", peak.relative)
         };
-        let width =
-            crate::app::text_width(&mass, 9.5).max(crate::app::text_width(&intensity, 9.)) + 3.;
+        let width = crate::app::text_width(&mass, font + 0.5)
+            .max(crate::app::text_width(&intensity, font))
+            + 3.;
         let stick = axis.stick(peak);
         let left = (stick.center_x() - width / 2.)
             .min(rect.x + rect.width - width - 3.)
             .max(axis.plot.x + 1.);
-        let bounds = Rectangle::new(Point::new(left, stick.y - 24.), Size::new(width, 22.));
+        let height = 2. * (font + 2.);
+        let bounds = Rectangle::new(
+            Point::new(left, stick.y - height - 2.),
+            Size::new(width, height),
+        );
         if bounds.is_within(&rect) && !occupied.iter().any(|r| r.intersects(&bounds)) {
             occupied.push(bounds);
             result.push((bounds, mass, intensity));
@@ -109,32 +214,58 @@ pub(super) fn envelope(
     cursor: Option<Point>,
     threshold: u8,
 ) {
+    paint(frame, peaks, rect, color, cursor, threshold, CARD);
+}
+
+fn paint(
+    frame: &mut Frame<'_>,
+    peaks: &[Peak],
+    rect: Rectangle,
+    color: Color,
+    cursor: Option<Point>,
+    threshold: u8,
+    style: Style,
+) {
+    let font = style.font;
     let (Some(first), Some(last)) = (peaks.first(), peaks.last()) else {
         return;
     };
-    let axis = Axis::new(rect, first.mass, last.mass);
+    let axis = Axis::new(rect, first.mass, last.mass, style);
     let plot = axis.plot;
     let base = plot.y + plot.height;
-    let line = |frame: &mut Frame<'_>, a, b| frame.stroke(&Path::line(a, b), stroke(MUTED, 0.9));
+    let line = |frame: &mut Frame<'_>, a, b| {
+        frame.stroke(
+            &Path::line(a, b),
+            Stroke::default()
+                .with_color(MUTED)
+                .with_width(0.9)
+                .with_line_cap(LineCap::Round),
+        )
+    };
     line(frame, plot.position(), Point::new(plot.x, base));
     line(
         frame,
         Point::new(plot.x, base),
         Point::new(plot.x + plot.width, base),
     );
-    for (y, label) in [(plot.y, "100%"), (base, "0")] {
+    for &(fraction, label) in style.percentages {
+        let y = base - fraction * plot.height;
         line(frame, Point::new(plot.x - 3., y), Point::new(plot.x, y));
-        let x = plot.x - 6. - crate::app::text_width(label, 9.) / 2.;
-        frame.fill_text(centered(label, Point::new(x, y), 9., MUTED));
+        let x = plot.x - 6. - crate::app::text_width(label, font) / 2.;
+        frame.fill_text(centered(label, Point::new(x, y), font, MUTED));
     }
     for (i, tick) in axis.ticks.clone().step_by(axis.step).enumerate() {
         let x = axis.x(f64::from(tick));
-        let drop = if axis.stagger && i % 2 == 1 { 11. } else { 0. };
+        let drop = if axis.stagger && i % 2 == 1 {
+            font + 2.
+        } else {
+            0.
+        };
         line(frame, Point::new(x, base), Point::new(x, base + 3. + drop));
         frame.fill_text(centered(
             tick.to_string(),
-            Point::new(x, base + 10. + drop),
-            9.,
+            Point::new(x, base + (font + 1.) + drop),
+            font,
             TEXT,
         ));
     }
@@ -143,7 +274,7 @@ pub(super) fn envelope(
         frame.fill_rectangle(stick.position(), stick.size(), color);
     }
     let hovered = cursor
-        .filter(|&p| rect.contains(p) && p.y > rect.y + 45.)
+        .filter(|&p| rect.contains(p) && p.y > rect.y + style.header)
         .and_then(|p| {
             let distance = |peak: &Peak| (axis.x(peak.mass) - p.x).abs();
             peaks
@@ -155,8 +286,8 @@ pub(super) fn envelope(
         let info = format!("{:.6} Da   {:.3}%", peak.mass, peak.relative);
         frame.fill_text(centered(
             info,
-            Point::new(rect.center_x(), rect.y + 57.),
-            10.,
+            Point::new(rect.center_x(), rect.y + (style.header + font + 3.)),
+            font + 1.,
             TEXT,
         ));
         let stick = axis.stick(peak);
@@ -168,14 +299,14 @@ pub(super) fn envelope(
         for (bounds, mass, intensity) in labels(&axis, peaks, rect, threshold) {
             frame.fill_text(centered(
                 mass,
-                Point::new(bounds.center_x(), bounds.y + 5.5),
-                9.5,
+                Point::new(bounds.center_x(), bounds.y + bounds.height * 0.25),
+                font + 0.5,
                 TEXT,
             ));
             frame.fill_text(centered(
                 intensity,
-                Point::new(bounds.center_x(), bounds.y + 16.5),
-                9.,
+                Point::new(bounds.center_x(), bounds.y + bounds.height * 0.75),
+                font,
                 MUTED,
             ));
         }
@@ -190,11 +321,11 @@ mod tests {
     fn axis_uses_mass_defects_and_centres_a_single_isotope() {
         let rect = Rectangle::new(Point::new(50., 10.), Size::new(188., 148.));
         let heavy = 13.003_354_84;
-        let axis = Axis::new(rect, 12., 14.003_241_99);
+        let axis = Axis::new(rect, 12., 14.003_241_99, CARD);
         assert_eq!(axis.step, 1);
         assert!(axis.x(heavy) > axis.x(13.));
         assert!((axis.x(14.) - axis.x(13.) - (axis.x(13.) - axis.x(12.))).abs() < 0.001);
-        let single = Axis::new(rect, heavy, heavy);
+        let single = Axis::new(rect, heavy, heavy, CARD);
         assert_eq!(single.x(heavy), single.plot.center_x());
     }
 
@@ -214,7 +345,7 @@ mod tests {
             atoms.extend((0..chlorine).map(|_| atom(17)));
             let peaks = isotopes::envelope(&atoms).unwrap();
             let rect = Rectangle::new(Point::ORIGIN, Size::new(244., 148.));
-            let axis = Axis::new(rect, peaks[0].mass, peaks.last().unwrap().mass);
+            let axis = Axis::new(rect, peaks[0].mass, peaks.last().unwrap().mass, CARD);
             let major = labels(&axis, &peaks, rect, 50);
             assert_eq!(major.len(), 2);
             assert_eq!(major[0].1, format!("{:.3}", peaks[0].mass));
@@ -232,6 +363,63 @@ mod tests {
     }
 
     #[test]
+    fn inspector_uses_the_card_header_space_and_clears_the_axes_at_each_width() {
+        let peaks: Vec<_> = [100., 6., 75., 4., 22., 1., 0.2]
+            .into_iter()
+            .enumerate()
+            .map(|(i, relative)| Peak {
+                offset: i as i32,
+                mass: 144.961 + i as f64,
+                relative,
+            })
+            .collect();
+        for width in [210., 275., 550.] {
+            let rect = Rectangle::with_size(Size::new(width, 176.));
+            let axis = Axis::new(rect, peaks[0].mass, peaks[6].mass, INSPECTOR);
+            let major = labels(&axis, &peaks, rect, 50);
+            assert_eq!(major.len(), 2);
+            assert!(major[0].0.y < CARD.header);
+            assert!(axis.plot.height >= 110.);
+            assert_eq!(axis.step, 1);
+            assert!(!major[0].0.intersects(&major[1].0));
+            for (bounds, _, _) in major {
+                assert!(bounds.is_within(&rect));
+                assert!(bounds.x > axis.plot.x);
+                assert!(peaks.iter().all(|p| !bounds.intersects(&axis.stick(p))));
+            }
+            let spacing = axis.pixels_per_da * if axis.stagger { 2. } else { 1. };
+            for tick in axis.ticks.clone() {
+                assert!(
+                    spacing > f64::from(crate::app::text_width(&tick.to_string(), INSPECTOR.font))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inspector_hover_redraws_on_motion_and_once_on_exit() {
+        let plot = Plot {
+            peaks: Arc::from([]),
+            threshold: 50,
+        };
+        let bounds = Rectangle::new(Point::new(37., 82.), Size::new(275., 176.));
+        let mut inside = false;
+        let mut redraw = |cursor| {
+            // The raw event position can be outside a scrolled inspector.
+            let event = Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::ORIGIN,
+            });
+            <Plot as canvas::Program<()>>::update(&plot, &mut inside, &event, bounds, cursor)
+                .is_some()
+        };
+        assert!(!redraw(mouse::Cursor::Unavailable));
+        assert!(redraw(mouse::Cursor::Available(bounds.center())));
+        assert!(redraw(mouse::Cursor::Available(Point::new(68., 117.))));
+        assert!(redraw(mouse::Cursor::Unavailable));
+        assert!(!redraw(mouse::Cursor::Unavailable));
+    }
+
+    #[test]
     fn compact_ticks_and_major_labels_do_not_overlap_at_the_cutoff() {
         let rect = Rectangle::new(Point::ORIGIN, Size::new(138., 124.));
         let peaks: Vec<_> = [100., 50., 49.99, 5., 1., 0.2, 0.1]
@@ -243,7 +431,7 @@ mod tests {
                 relative,
             })
             .collect();
-        let axis = Axis::new(rect, 178.9, 184.9);
+        let axis = Axis::new(rect, 178.9, 184.9, CARD);
         let spacing = axis.pixels_per_da * axis.step as f64;
         let rows = if axis.stagger { 2. } else { 1. };
         for tick in axis.ticks.clone().step_by(axis.step) {
@@ -253,7 +441,7 @@ mod tests {
         assert_eq!(labelled.len(), 1);
         assert_eq!(labelled[0].2, "100%");
         let wide = Rectangle::new(Point::ORIGIN, Size::new(244., 148.));
-        let spread = Axis::new(wide, 178.9, 180.9);
+        let spread = Axis::new(wide, 178.9, 180.9, CARD);
         let labelled = labels(&spread, &peaks[..3], wide, 50);
         assert_eq!(labelled.len(), 2);
         assert_eq!(labelled[1].2, "50.0%");

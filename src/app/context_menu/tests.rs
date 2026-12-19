@@ -457,6 +457,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Chemical names…",
             "Compound labels…",
             "Number compound",
+            "Isotope envelope",
             "MS Scissors",
             "Show formula & masses below",
             "Show properties",
@@ -493,6 +494,15 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
         )
         .collect::<Vec<_>>()
     );
+    assert!(app.context_entries(Page::Main).iter().any(|entry| matches!(
+        entry,
+        Entry::Item {
+            label: "Isotope envelope",
+            action: Action::Run(message),
+            enabled: true,
+            ..
+        } if matches!(message.as_ref(), Message::Inspector(InspectorTab::IsotopeEnvelope))
+    )));
     assert!(app.context_entries(Page::Main).iter().any(|entry| matches!(
         entry,
         Entry::Item {

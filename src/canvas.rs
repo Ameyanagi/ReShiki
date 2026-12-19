@@ -32,6 +32,7 @@ mod grid;
 pub mod guides;
 mod hit;
 mod input;
+pub(crate) mod isotope_envelope;
 pub mod layered;
 mod markers;
 mod models3d;

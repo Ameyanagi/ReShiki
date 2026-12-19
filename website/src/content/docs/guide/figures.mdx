@@ -90,6 +90,14 @@ The lines update with every edit to the molecule, in the same Undo step. A salt'
 
 CDXML and CDX files keep the caption as ChemDraw linked property text, so ChemDraw updates it too. A caption with **cLogP** or **TPSA** is saved as plain text. ChemDraw files with linked property text open with the link. Text that covers more than one molecule, such as both ions of a salt, opens as plain text. Other formats save the text.
 
+### View an isotope envelope
+
+Choose the spectrum icon beside the scissors on the left, or right-click a molecule and choose **Isotope envelope**. With one molecule on the canvas, the plot appears immediately. With several, click an atom or bond to choose one. The plot uses the entire molecule and preserves its isotope labels and formal charge.
+
+Hover over a peak for its mass in Da and relative intensity. The tallest peak is 100%. **Label peaks ≥** starts at 50% and changes only the labels. **Copy peaks** copies the mass and intensity columns as tab-separated text, including peaks below the label cutoff. The plot groups isotopes of equal nominal mass at their abundance-weighted mean and shows up to 12 peaks.
+
+Keep the panel open while using **MS Scissors** to compare the intact molecule with the fragments.
+
 ### Measure fragments with MS Scissors
 
 Choose the scissors icon above the bond tools in the left toolbar. Drag a red dotted line across one or more bonds. Each fragment has a matching color and number on its card. Hover over either one to highlight the pair.

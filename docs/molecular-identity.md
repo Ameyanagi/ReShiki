@@ -22,6 +22,24 @@ calculated properties in a collapsed card.
    unpaired electrons, molecular classes, **Predict NMR…**, and **Recalculate**.
    The existing property pins and caption decimal-place choices stay available.
 
+## Isotope envelope
+
+Choose the spectrum icon beside the scissors in the left toolbar, or
+right-click a molecule and choose **Isotope envelope**. A drawing with one
+molecule needs no selection. If there are several, click an atom or bond
+in one of them. The panel always uses that entire molecule, including
+any explicit isotope labels and formal charges.
+
+The horizontal axis is mass in Da. The tallest peak is 100% and can be
+heavier than the exact mass shown above the plot. Hover over a peak to
+read its mass and relative intensity. **Copy peaks** copies the two columns
+as tab-separated text. The preview shows up to 12 of the strongest peaks,
+grouping isotopes of equal nominal mass at their abundance-weighted mean.
+
+Keep the panel open while using **MS Scissors** to compare the intact
+molecule with the fragments. Both views use **Label peaks ≥**. Changing it
+affects only the annotations, so the plotted peaks and copied data stay the same.
+
 ## MS Scissors
 
 Choose the scissors icon above the bond tools in the left toolbar. Drag a

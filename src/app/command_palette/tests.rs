@@ -238,6 +238,30 @@ fn partial_charge_symbols_are_searchable_by_delta() {
 }
 
 #[test]
+fn isotope_envelope_opens_without_scissors_and_keeps_the_drawing() {
+    use crate::app::InspectorTab;
+    let mut app = app();
+    let (atom, _) = ethane(&mut app);
+    let original = app.tab.doc.clone();
+    app.inspector_open = false;
+    search(&mut app, "isotope envelope");
+    assert_eq!(top(&app).name, "Isotope envelope");
+    assert_eq!(app.command_unavailable(top(&app)), None);
+    let _ = app.update(Message::Commands(Action::Submit));
+    assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+    assert!(app.inspector_open);
+    assert_eq!(app.tool, Tool::Select);
+    assert!(app.tab.selected.is_empty());
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![atom])));
+    assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+    let _ = app.update(Message::Escape);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.tab.selected, vec![atom]);
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[test]
 fn ms_scissors_needs_no_selection_and_preserves_an_existing_one() {
     for selected in [false, true] {
         let mut app = app();

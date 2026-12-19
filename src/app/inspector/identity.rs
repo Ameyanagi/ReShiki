@@ -14,6 +14,7 @@ pub enum IdentityField {
     Inchi,
     InchiKey,
     Analysis,
+    IsotopePeaks,
 }
 impl IdentityField {
     fn label(self) -> &'static str {
@@ -26,6 +27,7 @@ impl IdentityField {
             Self::Inchi => "InChI",
             Self::InchiKey => "InChIKey",
             Self::Analysis => "Elemental analysis",
+            Self::IsotopePeaks => "Isotope peak list",
         }
     }
     fn id(self) -> &'static str {
@@ -38,6 +40,7 @@ impl IdentityField {
             Self::Inchi => "identity-copy-inchi",
             Self::InchiKey => "identity-copy-inchikey",
             Self::Analysis => "identity-copy-analysis",
+            Self::IsotopePeaks => "identity-copy-isotope-peaks",
         }
     }
 }
@@ -193,6 +196,9 @@ impl App {
     }
 
     fn identity_text(&self, field: IdentityField) -> Option<String> {
+        if field == IdentityField::IsotopePeaks {
+            return self.isotope_peak_list();
+        }
         if self.special_molecular_scope() {
             return None;
         }
@@ -220,7 +226,9 @@ impl App {
                     _ => c,
                 })
                 .collect(),
-            IdentityField::Name | IdentityField::SystematicName => return None,
+            IdentityField::Name | IdentityField::SystematicName | IdentityField::IsotopePeaks => {
+                return None;
+            }
         };
         (!text.is_empty()).then_some(text)
     }

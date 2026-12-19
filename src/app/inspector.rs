@@ -55,6 +55,7 @@ const PIN: f32 = 20.;
 
 mod context;
 mod identity;
+mod isotope_envelope;
 pub use identity::{IdentityCopyKey, IdentityField};
 
 /// Decimal places, shown as the pattern they write, such as 0.0000.
@@ -408,6 +409,7 @@ pub(super) struct State {
     classes: RefCell<ClassCache>,
     composition: RefCell<CompositionCache>,
     identity_scope: RefCell<identity::ScopeCache>,
+    isotope_envelope: RefCell<Option<isotope_envelope::Cache>>,
     arrow_hints: Option<(u64, u64, Vec<reshiki::reactions::ArrowSemanticsHint>)>,
 }
 impl State {
@@ -1768,6 +1770,20 @@ impl App {
     fn molecular_actions(&self) -> Element<'_, Message> {
         let key = self.property_key();
         column![]
+            .push(
+                reshiki::accessibility::button(
+                    "identity-isotope-envelope",
+                    "Isotope envelope of the intact molecule",
+                    text("Isotope envelope")
+                        .size(12)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .on_press(Message::Inspector(InspectorTab::IsotopeEnvelope))
+                .style(crate::appearance::secondary),
+            )
             .push((!self.drawing_focus()).then(|| {
                 reshiki::accessibility::button(
                     "nmr.open",
@@ -3400,6 +3416,12 @@ impl App {
     /// Returns the Import tab's focus task. `None` lets update_inner's
     /// inspector reveal apply.
     pub(super) fn show_inspector_tab(&mut self, tab: InspectorTab) -> Option<Task<Message>> {
+        if tab == InspectorTab::IsotopeEnvelope
+            && !self.tool.selects()
+            && self.tool != Tool::MsScissors
+        {
+            self.select_tool(Tool::Select);
+        }
         let opening_names =
             tab == InspectorTab::Names && (!self.inspector_open || self.inspector_tab != tab);
         self.enter_inspector_page(tab);

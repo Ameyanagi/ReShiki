@@ -1579,6 +1579,13 @@ fn analysis(app: &App) -> Vec<Command> {
             "stereo wedges hashes redraw iupac",
             vec![Message::Stereo(super::super::stereo::Action::Redraw)],
         ),
+        Command::new(
+            "Isotope envelope",
+            Analyze,
+            "View the intact molecule’s isotope masses and relative abundances",
+            "mass spectrum natural isotopic distribution pattern exact mass abundance",
+            Run::Send(vec![Message::Inspector(InspectorTab::IsotopeEnvelope)]),
+        ),
         molecule(
             "Predict NMR",
             "Predict ¹H or ¹³C NMR shifts for the selected molecule",

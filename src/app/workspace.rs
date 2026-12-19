@@ -1017,14 +1017,40 @@ impl App {
         let eraser = self.tool_palette_button(Tool::Erase, "Eraser");
         let scissors =
             self.tool_palette_button(Tool::MsScissors, "MS Scissors · Drag across bonds");
-        let mut grid = column![selection].spacing(TOOL_GAP);
-        if self.show_tilt() {
-            grid = grid
-                .push(row![eraser, self.tool_palette_button(Tool::Tilt, "3D tilt")].spacing(4))
-                .push(scissors);
-        } else {
-            grid = grid.push(row![eraser, scissors].spacing(4));
-        }
+        let active = self.inspector_open && self.inspector_tab == InspectorTab::IsotopeEnvelope;
+        let hint = "Isotope envelope · Intact molecule";
+        let spectrum = hover_hint(
+            reshiki::accessibility::button(
+                "isotope-envelope-open",
+                hint,
+                container(
+                    iced::widget::canvas(Glyph(Icon::IsotopeEnvelope, true))
+                        .width(24)
+                        .height(24),
+                )
+                .center(Length::Fill),
+            )
+            .padding(0)
+            .width(TOOL_BUTTON_WIDTH)
+            .height(self.tool_button_height())
+            .checked(active)
+            .style(control(active))
+            .on_press(Message::Inspector(if active {
+                InspectorTab::Properties
+            } else {
+                InspectorTab::IsotopeEnvelope
+            })),
+            hint,
+            tooltip::Position::Right,
+        );
+        let editing = row![eraser]
+            .extend(
+                self.show_tilt()
+                    .then(|| self.tool_palette_button(Tool::Tilt, "3D tilt")),
+            )
+            .spacing(4);
+        let mut grid =
+            column![selection, editing, row![scissors, spectrum].spacing(4)].spacing(TOOL_GAP);
         let tools = [
             (Tool::Bond(1), single.as_str()),
             (Tool::Bond(2), double.as_str()),
@@ -1117,13 +1143,42 @@ impl App {
             .into()
     }
 
-    fn tool_palette_button(&self, tool: Tool, hint: &str) -> Element<'_, Message> {
-        let family = super::palettes::family(tool);
-        let height = if self.window_size.height < 760. {
+    pub(super) fn isotope_label_cutoff(&self, scope: &'static str) -> Element<'_, Message> {
+        #[derive(Clone, Copy, PartialEq)]
+        struct Percent(u8);
+        impl std::fmt::Display for Percent {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}%", self.0)
+            }
+        }
+        tool_choice(
+            scope,
+            "threshold",
+            "Minimum relative abundance for peak labels",
+            vec![
+                Percent(0),
+                Percent(10),
+                Percent(25),
+                Percent(50),
+                Percent(75),
+                Percent(100),
+            ],
+            Some(Percent(self.toolbar.ms_label_threshold)),
+            |p| Message::MsLabelThreshold(p.0),
+        )
+    }
+
+    fn tool_button_height(&self) -> f32 {
+        if self.window_size.height < 760. {
             25.
         } else {
             TOOL_BUTTON_HEIGHT
-        };
+        }
+    }
+
+    fn tool_palette_button(&self, tool: Tool, hint: &str) -> Element<'_, Message> {
+        let family = super::palettes::family(tool);
+        let height = self.tool_button_height();
         let icon = if tool == Tool::Ring {
             Icon::Ring(self.ring_size, self.aromatic_ring)
         } else if tool == Tool::Arrow {
@@ -1668,13 +1723,6 @@ impl App {
             return context_frame(self.join_bar());
         }
         if self.tool == Tool::MsScissors {
-            #[derive(Clone, Copy, PartialEq)]
-            struct Percent(u8);
-            impl std::fmt::Display for Percent {
-                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    write!(f, "{}%", self.0)
-                }
-            }
             return context_frame(
                 row![
                     hover_hint(
@@ -1697,21 +1745,7 @@ impl App {
                         "Minimum relative abundance for peak labels. All peaks remain visible.",
                         tooltip::Position::Bottom,
                     ),
-                    tool_choice(
-                        "ms-scissors",
-                        "threshold",
-                        "Minimum relative abundance for peak labels",
-                        vec![
-                            Percent(0),
-                            Percent(10),
-                            Percent(25),
-                            Percent(50),
-                            Percent(75),
-                            Percent(100)
-                        ],
-                        Some(Percent(self.toolbar.ms_label_threshold)),
-                        |p| Message::MsLabelThreshold(p.0),
-                    ),
+                    self.isotope_label_cutoff("ms-scissors"),
                     accessible_command("ms-scissors-done", "Exit MS Scissors", "Done")
                         .on_press(Message::Tool(Tool::Select)),
                 ]
@@ -2615,6 +2649,7 @@ impl App {
             InspectorTab::ThemeGenerator => self.theme_generator_panel(),
             InspectorTab::Properties if self.tab.joining.is_some() => self.join_panel(),
             InspectorTab::Properties => self.properties_panel(),
+            InspectorTab::IsotopeEnvelope => self.isotope_envelope_panel(),
             InspectorTab::Predict => {
                 let (body, transport) = self.predict_inspector_parts();
                 pinned = transport;

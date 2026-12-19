@@ -680,6 +680,13 @@ pub(crate) fn entries() -> Vec<Entry> {
             &["mass", "MW", "rounding", "decimals", "inspector"],
         ),
         entry(
+            "Left toolbar → Isotope envelope",
+            "Isotope envelope",
+            "Choose the spectrum icon beside MS Scissors to see the intact molecule. On a drawing with several molecules, click an atom or bond to choose one. Hover over a peak for its mass and relative abundance. Copy peaks copies the list as tab-separated text. The label cutoff also applies to MS Scissors.",
+            Anywhere,
+            &["isotopic distribution", "mass spectrum", "exact mass", "abundance"],
+        ),
+        entry(
             "Left toolbar → MS Scissors",
             "MS Scissors",
             "Drag the red dotted line across bonds to see each fragment’s formula, exact radical mass and isotope pattern. Shift-drag adds another cut. Match the colors and numbers to the cards. Label peaks ≥ sets the minimum relative abundance for labels. Hover for precise masses. Click empty space to clear or press Esc to exit.",

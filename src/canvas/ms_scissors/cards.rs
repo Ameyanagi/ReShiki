@@ -1,6 +1,7 @@
 //! Screen-sized callouts, attached to the original atoms. Keep them outside
 //! the drawing, the cutter and the other readouts whenever space permits.
-use super::{Analysis, Frame, Line, Peak, Piece, World};
+use super::{Analysis, Frame, Line, Piece, World};
+use crate::canvas::isotope_envelope;
 use crate::canvas::overlay::{nearest_point, padded, segment_crosses};
 use iced::{
     Color, Font, Point, Rectangle, Size, Vector, alignment,
@@ -10,7 +11,6 @@ use iced::{
 const TEXT: Color = Color::from_rgb8(26, 38, 51);
 const MUTED: Color = Color::from_rgb8(80, 96, 110);
 const RED: Color = Color::from_rgb8(213, 39, 54);
-mod axis;
 
 fn stroke(color: Color, width: f32) -> Stroke<'static> {
     Stroke::default()
@@ -295,7 +295,7 @@ fn draw_card(
         ..text(mass, at(10., 38.), 14.5, TEXT)
     });
     match &piece.peaks {
-        Ok(peaks) => axis::envelope(frame, peaks, r, ink, cursor, threshold),
+        Ok(peaks) => isotope_envelope::envelope(frame, peaks, r, ink, cursor, threshold),
         Err(_) => frame.fill_text(text("No isotope data", at(10., 66.), 11., MUTED)),
     }
 }
