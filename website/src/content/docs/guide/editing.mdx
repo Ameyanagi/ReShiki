@@ -70,7 +70,7 @@ Select a whole molecule. Right-click and choose **Show as**, or open **Propertie
 
 Choose **Settings → Calculations → 3D model method** to set how ReShiki builds a new model for **3D** or **Both**. **Auto** starts with ETKDG and MMFF94s and tries UFF when MMFF94s lacks parameters. Choose **UFF** to start with UFF directly. Later switches reuse the stored model. Changing this setting leaves existing models, the force-field preview and separate calculations alone.
 
-Desktop builds with xTB also offer **GFN-FF**, **GFN2-xTB**, **g-xTB** and **MLIP** for refinement. If no compatible default ML potential is available, ReShiki uses GFN2-xTB or g-xTB. A radical may start from its closed-shell parent with the extra hydrogens removed. Check the model notes for the method used and any UFF atom type approximations. **Cancel** stops refinement. If the build fails, look for the marked atom or use **Properties → Structure → Open a 3D file…** to supply coordinates.
+Desktop builds with xTB also offer **GFN-FF**, **GFN2-xTB**, **g-xTB** and **MLIP** for refinement. If no compatible default ML potential is available, ReShiki uses GFN2-xTB or g-xTB. A radical may start from its closed-shell parent with the extra hydrogens removed. The model stores the force field. Its notes report any refinement and approximate UFF atom types. **Cancel** stops refinement. If the build fails, look for the marked atom or use **Properties → Structure → Open a 3D file…** to supply coordinates.
 
 When the model appears, the atoms move from the drawing into 3D and the hydrogens grow out of their atoms. Each switch is one Undo step. The chemistry, atom IDs and your 2D layout stay intact.
 

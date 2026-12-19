@@ -29,9 +29,9 @@ MMFF94s, then tries UFF if MMFF94s lacks parameters. Choose **UFF** to start
 with UFF directly. Desktop builds with xTB also offer **GFN-FF**,
 **GFN2-xTB**, **g-xTB** and **MLIP** for refinement. MLIP uses the default
 compatible conservative potential. If none is available, ReShiki uses
-GFN2-xTB or g-xTB. The model notes record the method and any UFF type
-approximations. Explicit calculations and the force-field preview keep their
-own settings.
+GFN2-xTB or g-xTB. The model stores the force field. Its notes record any
+refinement and UFF type approximations. Explicit calculations and the
+force-field preview keep their own settings.
 
 Generation runs in the background. ReShiki discards a result if the drawing
 changes while it runs. Later switches reuse the stored model, even after you
