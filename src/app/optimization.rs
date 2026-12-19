@@ -852,7 +852,12 @@ impl App {
                         result.force_field, flight.field
                     ));
                 }
-                session.approximations = result.approximations.clone();
+                session.approximations = result
+                    .approximations
+                    .iter()
+                    .filter(|note| Some(*note) != session.field_note.as_ref())
+                    .cloned()
+                    .collect();
                 session.initialization = result.diagnostics.iter().rev().find_map(|diagnostic| {
                     if diagnostic.starts_with("initialization=existing-3d") {
                         Some("Existing 3D geometry")
@@ -1336,41 +1341,34 @@ impl App {
                     .style(super::workspace::muted_text),
             );
         }
-        if session.mode == Mode::Relaxed {
-            let notes = session
-                .prepared
-                .skipped_checks()
-                .iter()
-                .chain(
-                    session
-                        .approximations
-                        .iter()
-                        .filter(|note| Some(*note) != session.field_note.as_ref()),
-                )
-                .fold(column![].spacing(2), |notes, note| {
-                    notes.push(
-                        text(format!("· {note}"))
-                            .size(11)
-                            .style(super::workspace::muted_text),
-                    )
-                });
+        let skipped = if session.mode == Mode::Relaxed {
             panel = panel.push(
                 column![
                     warning("Relaxed: chemistry not validated".into()),
                     text(format!("Force field: {}", session.field))
                         .size(11)
                         .style(super::workspace::muted_text),
-                    notes
                 ]
                 .spacing(3),
             );
-        }
-        if let Some(note) = &session.field_note {
-            panel = panel.push(
-                text(format!("· {note}"))
-                    .size(11)
-                    .style(super::workspace::muted_text),
-            );
+            session.prepared.skipped_checks()
+        } else {
+            &[]
+        };
+        // UFF may need an approximate atom type even after strict validation.
+        let mut notes = skipped
+            .iter()
+            .chain(&session.field_note)
+            .chain(&session.approximations)
+            .peekable();
+        if notes.peek().is_some() {
+            panel = panel.push(notes.fold(column![].spacing(2), |notes, note| {
+                notes.push(
+                    text(format!("· {note}"))
+                        .size(11)
+                        .style(super::workspace::muted_text),
+                )
+            }));
         }
         if session.phase == Phase::Preparing {
             panel = panel.push(

@@ -4,6 +4,7 @@ use super::*;
 use reshiki::document::Point;
 use reshiki::geometry::Point3;
 use reshiki_xtb_jobs::{Failure as XtbFailure, run};
+use reshiki_xtb_worker::protocol::Method;
 
 const START: [[f64; 3]; 4] = [
     [0., 0., 0.],
@@ -365,6 +366,7 @@ fn regenerating_a_saved_uff_model_starts_refinement_again() {
     assert_eq!(model.force_field, models3d::ForceField::Uff);
     let before = app.tab.doc.clone();
 
+    app.appearance.model_3d_method = Model3dMethod::Uff;
     let _ = app.update(Message::Models3d(Action::Regenerate));
     assert_eq!(
         app.tab.model_job.as_ref().unwrap().force_field,
@@ -627,6 +629,7 @@ fn ferrocene_drawn_with_j_hotkey_builds_3d_centroid_model_and_cancels_cleanly() 
     app.tab.selected = vec![fe];
     app.tab.saved = app.tab.doc.clone();
 
+    app.appearance.model_3d_method = Model3dMethod::GfnFf;
     show(&mut app);
     assert!(!app.error, "{}", app.status);
     assert!(
@@ -635,6 +638,7 @@ fn ferrocene_drawn_with_j_hotkey_builds_3d_centroid_model_and_cancels_cleanly() 
         app.status
     );
     let job = app.tab.seeded_model_job.as_ref().expect("seeded job");
+    assert_eq!(job.worker_method, Method::Gfnff);
     let key = job.key;
     assert_eq!(app.pending(&[fe]), Some(Display::Both));
 
@@ -644,8 +648,10 @@ fn ferrocene_drawn_with_j_hotkey_builds_3d_centroid_model_and_cancels_cleanly() 
     assert_eq!(app.status, "3D model canceled · Drawing unchanged");
 
     // Re-trigger and inject a converged refinement report.
+    app.appearance.model_3d_method = Model3dMethod::Auto;
     show(&mut app);
     let job = app.tab.seeded_model_job.as_ref().expect("seeded job");
+    assert_eq!(job.worker_method, Method::Gfn2);
     let key2 = job.key;
     assert_ne!(key, key2);
     let seeded_positions = {
@@ -697,7 +703,7 @@ fn choose_refiner_uses_compatible_default_mlip_and_respects_charge_spin_and_fblo
     // Without MLIP weights installed, defaults to GFN2-xTB / g-xTB.
     let ferrocene = make_frame(vec![26, 6, 6, 1], 0, 1);
     assert_eq!(
-        super::refine::choose_refiner(&app, &ferrocene).0,
+        super::refine::choose_refiner(&app, &ferrocene, Model3dMethod::Auto).0,
         XtbMethod::Gfn2Xtb
     );
 
@@ -715,23 +721,25 @@ fn choose_refiner_uses_compatible_default_mlip_and_respects_charge_spin_and_fblo
     app.appearance.mlip.default_model = Some("orbmol-v2-fp16".into());
 
     // Neutral closed-shell AND charged open-shell ferrocenium both use OrbMol-v2!
-    let (m, open, label) = super::refine::choose_refiner(&app, &ferrocene);
+    let (m, open, label) = super::refine::choose_refiner(&app, &ferrocene, Model3dMethod::Auto);
     assert_eq!(m, XtbMethod::Mlip);
     assert!(open.is_some());
     assert_eq!(label, "OrbMol-v2");
 
     let ferrocenium = make_frame(vec![26, 6, 6, 1], 1, 2);
     assert_eq!(
-        super::refine::choose_refiner(&app, &ferrocenium).0,
+        super::refine::choose_refiner(&app, &ferrocenium, Model3dMethod::Auto).0,
         XtbMethod::Mlip
     );
 
     // Lanthanides/actinides still route to g-xTB!
     let cef3 = make_frame(vec![58, 9, 9, 9], 0, 2);
-    assert_eq!(
-        super::refine::choose_refiner(&app, &cef3).0,
-        XtbMethod::GXtb
-    );
+    for preference in Model3dMethod::ALL {
+        assert_eq!(
+            super::refine::choose_refiner(&app, &cef3, preference).0,
+            XtbMethod::GXtb
+        );
+    }
 
     // Direct (non-conservative) models are skipped for geometry refinement.
     app.appearance.mlip.models.clear();
@@ -747,7 +755,7 @@ fn choose_refiner_uses_compatible_default_mlip_and_respects_charge_spin_and_fblo
     });
     app.appearance.mlip.default_model = Some("orbmol-v1-direct".into());
     assert_eq!(
-        super::refine::choose_refiner(&app, &ferrocene).0,
+        super::refine::choose_refiner(&app, &ferrocene, Model3dMethod::Auto).0,
         XtbMethod::Gfn2Xtb
     );
 
@@ -765,11 +773,11 @@ fn choose_refiner_uses_compatible_default_mlip_and_respects_charge_spin_and_fblo
     });
     app.appearance.mlip.default_model = Some("orb-v3-conservative-omol".into());
     assert_eq!(
-        super::refine::choose_refiner(&app, &ferrocene).0,
+        super::refine::choose_refiner(&app, &ferrocene, Model3dMethod::Auto).0,
         XtbMethod::Mlip
     );
     assert_eq!(
-        super::refine::choose_refiner(&app, &ferrocenium).0,
+        super::refine::choose_refiner(&app, &ferrocenium, Model3dMethod::Auto).0,
         XtbMethod::Gfn2Xtb
     );
 }
@@ -823,4 +831,88 @@ fn seeded_frame_uses_new_seed_even_when_old_or_stale_model_exists() {
     assert!(
         (frame_stale.positions_angstrom[0][0] - f64::from(fresh_seed.atoms[0].xyz[0])).abs() < 1e-4
     );
+}
+
+#[test]
+fn default_model_3d_method_controls_forced_refinement_even_after_settings_change() {
+    for (preference, expected) in [
+        (Model3dMethod::GfnFf, Method::Gfnff),
+        (Model3dMethod::Gfn2Xtb, Method::Gfn2),
+        (Model3dMethod::GXtb, Method::Gxtb),
+        // No MLIP weights installed.
+        (Model3dMethod::Mlip, Method::Gfn2),
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.selected = vec![app.tab.doc.add_atom("O", Point::default())];
+        app.appearance.model_3d_method = preference;
+        show(&mut app);
+        app.appearance.model_3d_method = Model3dMethod::Uff;
+        let _ = app.finish_model(
+            WATER.map(|[x, y, z]| Point3 { x, y, z }).to_vec(),
+            vec![0, 0],
+        );
+
+        let job = app.tab.model_job.as_ref().expect("refinement in flight");
+        assert_eq!(job.force_field, ForceField::Mmff94s);
+        assert_eq!(
+            job.refining.as_ref().unwrap().worker_method,
+            expected,
+            "{preference:?}"
+        );
+        assert!(app.tab.doc.models.is_empty());
+        if expected == Method::Gfnff {
+            let key = job.key;
+            refined(
+                &mut app,
+                key,
+                Err(XtbFailure::Other("injected error".into())),
+            );
+            assert!(
+                app.status.contains("GFN-FF refinement failed"),
+                "{}",
+                app.status
+            );
+        }
+    }
+}
+
+#[test]
+fn calculations_and_reactions_keep_automatic_refinement_despite_display_preference() {
+    for reaction in [None, Some(1)] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let oxygen = app.tab.doc.add_atom("O", Point::default());
+        app.tab.selected = vec![oxygen];
+        app.appearance.model_3d_method = Model3dMethod::GXtb;
+        if reaction.is_some() {
+            let generation = ModelGeneration {
+                force_field: ForceField::Mmff94,
+                ..Default::default()
+            };
+            let _ = app.generate_model(vec![oxygen], Display::Both, generation, reaction);
+        } else {
+            let _ = app.update(Message::Xtb(xtb::Action::Run));
+        }
+        let job = app
+            .tab
+            .model_job
+            .as_ref()
+            .expect("generating a calculation start");
+        assert_eq!(
+            job.force_field,
+            if reaction.is_some() {
+                ForceField::Mmff94
+            } else {
+                ForceField::Mmff94s
+            }
+        );
+        generated(&mut app, &WATER, vec![0, 0], false);
+        let job = app
+            .tab
+            .model_job
+            .as_ref()
+            .expect("refining the UFF fallback");
+        assert_eq!(job.refining.as_ref().unwrap().worker_method, Method::Gfn2);
+    }
 }

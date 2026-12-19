@@ -1,5 +1,8 @@
 //! Prepare a gas-phase refinement and check its coordinates against the drawing.
-use super::element_name;
+use super::{
+    element_name,
+    stages::{Build, Model3dMethod},
+};
 use crate::{
     document::Document,
     geometry::{AtomProblem, Error, ForceField, Optimized, Prepared},
@@ -54,18 +57,17 @@ pub fn prepare(prepared: Prepared, rough: &mut Option<Rough>) -> Result<Prepared
 }
 
 /// Whether a generated conformer needs refinement before use.
-pub fn needed(
-    prepared: &Prepared,
-    rough: Option<&Rough>,
-    requested: ForceField,
-    field: ForceField,
-    strict_error: Option<&Error>,
-) -> bool {
-    rough.is_some()
-        || requested == ForceField::Uff
-        || field != requested
-        || strict_error.is_some()
-        || !prepared.radicals().is_empty()
+pub(super) fn needed(build: &Build, field: ForceField) -> bool {
+    build.rough.is_some()
+        || build.relaxed()
+        || !build.prepared.radicals().is_empty()
+        || match build.method {
+            Model3dMethod::Auto => {
+                build.force_field == ForceField::Uff || field != build.force_field
+            }
+            Model3dMethod::Uff => false,
+            _ => true,
+        }
 }
 
 /// GFN2-xTB ends at Rn and keeps lanthanide f electrons in the core, so it
@@ -174,6 +176,10 @@ impl Refinement {
         self.method
     }
 
+    pub fn set_method(&mut self, method: XtbMethod) {
+        self.method = method;
+    }
+
     pub fn frame(&self) -> &Frame {
         &self.frame
     }
@@ -273,7 +279,14 @@ impl Refinement {
                         ),
                     });
                 }
-                format!("xTB refinement {reason}; showing the {} model", self.field)
+                let method = match self.method {
+                    XtbMethod::Gfn2Xtb | XtbMethod::GXtb => "xTB",
+                    XtbMethod::GfnFf | XtbMethod::Mlip => self.method.label(),
+                };
+                format!(
+                    "{method} refinement {reason}; showing the {} model",
+                    self.field
+                )
             }
         };
         Ok(Refined {

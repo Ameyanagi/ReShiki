@@ -317,3 +317,89 @@ fn build_notes_always_pass_model_validation() {
     assert!(note.len() <= 512, "{}", note.len());
     assert!(note.starts_with("worker said: heap limit C1"));
 }
+
+#[test]
+fn alternating_double_bond_borazine_build_falls_back_to_uff_and_queues_refinement() {
+    let mut doc = Document::default();
+    let radius = 42.0_f32;
+    let elements = ["B", "N", "B", "N", "B", "N"];
+    let atoms: Vec<_> = elements
+        .iter()
+        .enumerate()
+        .map(|(i, element)| {
+            let angle = std::f32::consts::TAU * i as f32 / 6.0;
+            doc.add_atom(
+                element,
+                Point::new(radius * angle.cos(), radius * angle.sin()),
+            )
+        })
+        .collect();
+    for i in 0..6 {
+        let order = if i % 2 == 0 { 2 } else { 1 };
+        doc.add_bond(atoms[i], atoms[(i + 1) % 6], order, "plain");
+    }
+
+    // Shared build pipeline used by both Show as 3D and xTB Calculations.
+    let build = stages::Build::prepare(&doc, &atoms, Default::default()).unwrap();
+    assert!(!build.relaxed());
+    assert_eq!(build.force_field, crate::geometry::ForceField::Mmff94s);
+
+    let positions: Vec<_> = (0..6)
+        .map(|i| {
+            let angle = std::f64::consts::TAU * i as f64 / 6.0;
+            crate::geometry::Point3 {
+                x: 1.44 * angle.cos(),
+                y: 1.44 * angle.sin(),
+                z: 0.0,
+            }
+        })
+        .collect();
+    let optimized = crate::geometry::Optimized {
+        conformer: crate::geometry::Conformer {
+            positions,
+            original_atom_count: 6,
+            hydrogen_parents: Vec::new(),
+        },
+        ensemble: Vec::new(),
+        initial_energy: 1.0,
+        energy: 0.5,
+        gradient: None,
+        converged: true,
+        iterations: 10,
+        force_field: crate::geometry::ForceField::Uff,
+        diagnostics: Vec::new(),
+        approximations: vec![
+            "UFF used: MMFF94s parameters are unavailable for this molecule".into(),
+            "UFF type B_2 (trigonal planar) for B".into(),
+        ],
+    };
+
+    let generated = build.generated(&doc, &optimized).unwrap();
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    assert!(matches!(generated, stages::Generated::Refine(Some(_))));
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+    assert!(matches!(generated, stages::Generated::Model(_)));
+
+    let direct = stages::Build::prepare_with_method(
+        &doc,
+        &atoms,
+        Default::default(),
+        stages::Model3dMethod::Uff,
+    )
+    .unwrap();
+    assert_eq!(direct.force_field, crate::geometry::ForceField::Uff);
+    let mut model = match direct.generated(&doc, &optimized).unwrap() {
+        stages::Generated::Model(model) => model,
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        stages::Generated::Refine(_) => panic!("Explicit UFF should finish directly"),
+    };
+    direct.finish(&mut model, optimized.force_field, None);
+    model.display = Display::Both;
+    assert!(direct.stage(&doc, model).apply(&mut doc));
+    let saved = serde_json::to_vec(&doc).unwrap();
+    let reopened = Document::from_json(&saved).unwrap();
+    assert_eq!(
+        reopened.models[0].notes,
+        ["UFF type B_2 (trigonal planar) for B"]
+    );
+}

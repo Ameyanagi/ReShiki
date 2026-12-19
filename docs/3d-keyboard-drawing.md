@@ -21,10 +21,21 @@ Select one molecule, right-click it and choose **Show as → 2D drawing**,
 chooser stays in those controls. **3D** draws the molecule as a
 model (ball & stick unless **Properties → 3D model controls…** picks another style) in
 place of its drawing, **Both** puts the model one bond length to its right, and
-**2D** shows the drawing again. The first switch generates the conformer in the
-background with the same worker as 3D optimize (fresh ETKDG conformers, then
-MMFF94s); a result for a drawing that changed meanwhile is discarded. Later
-switches reuse the stored model, and each switch is one Undo step. When a model
+**2D** shows the drawing again.
+
+Choose **Settings → Calculations → 3D model method** to set how the first
+switch to **3D** or **Both** builds a model. **Auto** starts with ETKDG and
+MMFF94s, then tries UFF if MMFF94s lacks parameters. Choose **UFF** to start
+with UFF directly. Desktop builds with xTB also offer **GFN-FF**,
+**GFN2-xTB**, **g-xTB** and **MLIP** for refinement. MLIP uses the default
+compatible conservative potential. If none is available, ReShiki uses
+GFN2-xTB or g-xTB. The model notes record the method and any UFF type
+approximations. Explicit calculations and the force-field preview keep their
+own settings.
+
+Generation runs in the background. ReShiki discards a result if the drawing
+changes while it runs. Later switches reuse the stored model, even after you
+change the default. Each switch is one Undo step. When a model
 first appears (2D → 3D or 2D → Both), a 0.75 s morph moves the atoms from the
 drawing into 3D while the hydrogens grow out of their atoms. It only redraws
 the canvas and never delays input; ReShiki has no reduced-motion setting yet.
@@ -41,8 +52,8 @@ bonds the wrong shape.", that atom flashes and keeps a ring until the drawing
 changes, and **Properties → Structure** repeats the message with **Open a 3D
 file…** to use geometry from a file instead.
 
-In desktop builds with xTB, a start the force field can't be trusted
-for is refined with xTB as part of building the model: a molecule MMFF can't
+In desktop builds with xTB, **Auto** can refine a starting geometry when
+the force field alone is unreliable. Examples include a molecule MMFF can't
 type (O₂, CO, UF₆), a metal complex built with relaxed checks, a radical, a
 saved UFF model being regenerated, and the shapes UFF gets wrong. For those
 (CeF₃, ThCl₄, XeF₄), ReShiki builds a rough start with the centre's ligands
@@ -238,8 +249,11 @@ controls if the panel is hidden or showing another tab.
    default is **MMFF94s**. If generation fails,
    choose another field to regenerate, or use **Generate 3D** to retry the current
    field. When MMFF has no parameters for the molecule (O₂, CO, any metal),
-   generation uses UFF instead, selects it and shows the note "UFF used: …";
-   relaxing or evaluating never changes the chosen field. ReShiki refuses to
+   generation tries UFF, selects it on success and shows the note "UFF used: …".
+   If a UFF atom type is missing, ReShiki tries a type compatible with
+   the drawn bonds and lists the approximation. It keeps your drawing and
+   stereo assignments intact. Relaxing or evaluating never changes the
+   chosen field. ReShiki refuses to
    build shapes UFF gets wrong: a lanthanide or actinide drawn with three or
    four bonds (CeF₃, ThCl₄) and any noble-gas compound (XeF₂), with a message
    that names the atom.

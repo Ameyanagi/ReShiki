@@ -70,7 +70,14 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
         atom.set_explicit_hydrogens(hydrogens as u8);
         atom.set_no_implicit(true);
     }
-    let prepared = rebuilt(mol, topology, operations())?;
+    let mut prepared = rebuilt(mol, topology, operations())?;
+    apply_uff_type_fallback(&mut prepared)?;
+    Ok(prepared)
+}
+
+/// Change only the working copy used for UFF, retaining the original graph
+/// and the type flags that describe approximations in the response.
+pub(super) fn apply_uff_type_fallback(prepared: &mut Molecule) -> Result<bool> {
     let metadata = prepared
         .atom_metadata(false)
         .map_err(|error| error.to_string())?;
@@ -95,12 +102,13 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
                 .map_err(|error| error.to_string())?;
             changed = true;
         }
-        if atom_has_parameters(atom, total_valence, conjugated(&prepared, index))? {
+        if atom_has_parameters(atom, total_valence, conjugated(prepared, index))? {
             continue;
         }
-        // Some metal electron counts imply a hybridization absent from UFF's
-        // finite table (notably Pt(II) -> Pt6+2). Prefer the geometry associated
-        // with its drawn coordination number, then the nearest available type.
+        // Some electron counts imply a hybridization absent from UFF's finite
+        // table (e.g. Pt(II) -> Pt6+2, sp boron -> B_1, selone -> Se2+2,
+        // octahedral sulfur -> S_6+6). Prefer the geometry associated with its
+        // drawn coordination number, then the nearest available type.
         let degree = prepared.topology().adjacency.neighbors_of(index).len();
         let max_order = prepared
             .topology()
@@ -109,7 +117,7 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
             .iter()
             .map(|neighbor| prepared.bonds()[neighbor.bond.index()].order())
             .map(|order| match order {
-                BondOrder::Double => 2,
+                BondOrder::Double | BondOrder::Aromatic => 2,
                 BondOrder::Triple | BondOrder::Quadruple => 3,
                 _ => 1,
             })
@@ -138,7 +146,7 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
             Hybridization::S,
         ] {
             atom.set_hybridization(hybridization);
-            if atom_has_parameters(atom, total_valence, conjugated(&prepared, index))? {
+            if atom_has_parameters(atom, total_valence, conjugated(prepared, index))? {
                 selected = Some(hybridization);
                 break;
             }
@@ -156,10 +164,9 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
         // Preserve the selected UFF geometry while reinstalling rings and the
         // nonstrict cache for the otherwise unchanged calculation topology.
         let ops = Ops::SYMM_RINGS | Ops::KEKULIZE | Ops::SET_AROMATICITY | Ops::SET_CONJUGATION;
-        rebuilt(&prepared, topology, ops)
-    } else {
-        Ok(prepared)
+        *prepared = rebuilt(prepared, topology, ops)?;
     }
+    Ok(changed)
 }
 
 fn conjugated(mol: &Molecule, index: usize) -> bool {
@@ -173,8 +180,8 @@ fn conjugated(mol: &Molecule, index: usize) -> bool {
 fn atom_has_parameters(atom: &Atom, total_valence: i32, conjugated: bool) -> Result<bool> {
     // A singleton preserves exactly the inputs read by the UFF typer: element,
     // total valence, formal charge, hybridization, aromatic/conjugated state.
-    // This is used only for a metal fallback or a missing-parameter diagnostic;
-    // the full molecule is always independently admitted by the real query.
+    // This is used only for a type fallback or a missing-parameter diagnostic.
+    // The full molecule still has to pass the parameter check.
     let mut builder = MoleculeBuilder::new();
     builder.add_atom(
         AtomSpec::new(atom.element())
@@ -448,7 +455,7 @@ pub(super) fn relax_hydrogens(
     let positioned = mol
         .with_only_3d_conformer(rows(&centered))
         .map_err(|error| error.to_string())?;
-    let mut field = request_force_field(&positioned, request)?;
+    let mut field = force_field(&positioned, request.field)?;
     let fixed: Vec<_> = (0..original_count).map(AtomId::new).collect();
     field
         .set_fixed_atoms_(&fixed)

@@ -33,7 +33,7 @@ To start from the drawing, right-click the molecule and choose **Calculate → E
 
 ### Starting geometry
 
-**Run** uses the molecule’s current 3D model when available. For an ordinary molecule without a current model, ReShiki generates one with MMFF94s and keeps the 2D drawing in place. For [supported diruthenium hydride drawings](#metal-complexes-and-bridging-hydrides), it builds starting coordinates from the metal–ring and metal–hydride attachments. Other metal complexes may require an imported 3D structure.
+**Run** uses the molecule’s current 3D model when available. For an ordinary molecule without a current model, ReShiki starts with MMFF94s and tries UFF if parameters are missing. It keeps the 2D drawing in place. The [3D model method](/guide/editing/#work-with-3d-molecules) preference applies to new **Show as** views. **Run** uses the settings in the calculation card. For [supported diruthenium hydride drawings](#metal-complexes-and-bridging-hydrides), ReShiki builds starting coordinates from the metal–ring and metal–hydride attachments. Other metal complexes may require an imported 3D structure.
 
 While it runs, the card shows the step, the energy change and the time, for example `Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s`, and the 3D model follows the optimization. **Cancel** stops the run. A [conformer search](/guide/calculation-conformers/) keeps the conformers already finished. A model generated with MMFF94s has its own Undo step. A starting model built from drawn metal coordination is saved with the completed calculation.
 

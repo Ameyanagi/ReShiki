@@ -221,7 +221,11 @@ fn variant(field: ForceField) -> MmffVariant {
 // (MMFF 100, UFF 10), while this solver keeps every interaction.
 fn force_field(mol: &Molecule, field: ForceField) -> Result<MolecularForceField> {
     if field == ForceField::UFF {
-        mol.uff_force_field_with_params(&UffForceFieldParams::new(None, f64::INFINITY, true))
+        // Requests already contain one connected component. Keeping all pairs
+        // therefore changes no physical interactions, and avoids UFF's optional
+        // getMolFrags path which would strictly sanitize a detached copy again
+        // and discard relaxed or fallback UFF hybridizations.
+        mol.uff_force_field_with_params(&UffForceFieldParams::new(None, f64::INFINITY, false))
             .map_err(|error| format!("UFF force field is unavailable for this molecule: {error}"))
     } else {
         mol.mmff_force_field_with_params(&MmffForceFieldParams::new(
@@ -231,18 +235,6 @@ fn force_field(mol: &Molecule, field: ForceField) -> Result<MolecularForceField>
             true,
         ))
         .map_err(|error| format!("MMFF force field is unavailable for this molecule: {error}"))
-    }
-}
-
-fn request_force_field(mol: &Molecule, request: &Request) -> Result<MolecularForceField> {
-    if request.relaxed && request.field == ForceField::UFF {
-        // Requests already contain one connected component. Keeping all pairs
-        // therefore changes no physical interactions, and avoids UFF's optional
-        // getMolFrags path which would strictly sanitize a detached copy again.
-        mol.uff_force_field_with_params(&UffForceFieldParams::new(None, f64::INFINITY, false))
-            .map_err(|error| format!("UFF force field is unavailable for this molecule: {error}"))
-    } else {
-        force_field(mol, request.field)
     }
 }
 
@@ -767,7 +759,7 @@ fn embedded_candidate(
     let positioned = mol
         .with_only_3d_conformer(rows(coordinates))
         .map_err(|error| error.to_string())?;
-    let field = request_force_field(&positioned, request)?;
+    let field = force_field(&positioned, request.field)?;
     let energy = energy(&field)?;
     Ok(Candidate {
         coordinates: coordinates.to_vec(),
@@ -790,7 +782,7 @@ fn minimized(
     let positioned = mol
         .with_only_3d_conformer(rows(coordinates))
         .map_err(|error| error.to_string())?;
-    let mut field = request_force_field(&positioned, request)?;
+    let mut field = force_field(&positioned, request.field)?;
     let fixed: Vec<_> = request
         .fixed_atoms
         .iter()
@@ -900,23 +892,33 @@ pub(super) fn solve_with_threads(
     heap_bytes: usize,
 ) -> Result<Response> {
     let original = molecule(request)?;
-    let mol = with_hydrogens(&original, request.atoms.len(), false)?;
+    let mut mol = with_hydrogens(&original, request.atoms.len(), false)?;
     let expected = StereoExpectation::new(&mol)?;
     // MMFF types none of these elements, so this is the UFF that generation
     // would fall back to; refuse before typing, which may fail for Og first.
     if request.operation == Operation::Generate && !request.rough {
         refuse_shapes_uff_gets_wrong(request)?;
     }
-    let check = |field| {
+    let mut uff_type_fallback = false;
+    let mut check = |field| {
         if request.relaxed {
-            relaxed::check_field(&mol, field)
-        } else {
-            check_field_parameters(&mol, field)
+            return relaxed::check_field(&mol, field);
+        }
+        match check_field_parameters(&mol, field) {
+            Err(error) if field == ForceField::UFF => {
+                // Strict sanitization can assign a geometry UFF has no type for.
+                // Keep the validated connectivity and retry only the UFF typing.
+                uff_type_fallback = relaxed::apply_uff_type_fallback(&mut mol)?;
+                if !uff_type_fallback {
+                    return Err(error);
+                }
+                check_field_parameters(&mol, field)
+            }
+            result => result,
         }
     };
-    // MMFF cannot type metals or some small molecules (O2, O3, CO, SF6).
-    // Generation then uses UFF and says so. Relax and Evaluate continue a
-    // geometry in the caller's field, so they keep refusing.
+    // Generation may switch from MMFF to UFF. Relaxation and evaluation
+    // stay in the requested field so their energies remain comparable.
     let fallback = match check(request.field) {
         Ok(()) => None,
         Err(error)
@@ -953,7 +955,7 @@ pub(super) fn solve_with_threads(
         ensemble: Vec::new(),
         approximations: field_note
             .into_iter()
-            .chain(if request.relaxed {
+            .chain(if request.relaxed || uff_type_fallback {
                 relaxed::approximations(&mol)?
             } else {
                 Vec::new()
@@ -1106,24 +1108,13 @@ pub(super) fn solve_with_threads(
                     .ok_or("embedding lost a conformer")
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        // Embedding supplies coordinates. Keep the atom types validated above,
+        // including any UFF overrides that its own sanitization can discard.
         let evaluate_candidate = |coordinates: &[[f64; 3]]| {
             if request.ensemble == Some(Ensemble::Embedded) {
-                embedded_candidate(
-                    &embedded.molecule,
-                    coordinates,
-                    &expected,
-                    cage.as_ref(),
-                    request,
-                )
+                embedded_candidate(&mol, coordinates, &expected, cage.as_ref(), request)
             } else {
-                minimized(
-                    &embedded.molecule,
-                    coordinates,
-                    &expected,
-                    cage.as_ref(),
-                    request,
-                    None,
-                )
+                minimized(&mol, coordinates, &expected, cage.as_ref(), request, None)
             }
         };
         let mut record_candidate = |candidate: Result<Candidate>| match candidate {
@@ -1239,7 +1230,7 @@ pub(super) fn solve_with_threads(
         let positioned = mol
             .with_only_3d_conformer(rows(&request.coordinates))
             .map_err(|error| error.to_string())?;
-        let field = request_force_field(&positioned, request)?;
+        let field = force_field(&positioned, request.field)?;
         response.energy = energy(&field)?;
         response.initial_energy = response.energy;
         response.coordinates = field.positions();

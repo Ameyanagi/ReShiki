@@ -127,7 +127,52 @@ pub fn source(
     Ok(Some((atoms, model.display)))
 }
 
+/// Default calculation method used when generating a 3D model ("Show as 3D" / "Show as 2D and 3D").
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Model3dMethod {
+    /// MMFF94s for ordinary organic molecules; automatically falls back to UFF and MLIP/xTB refinement when needed.
+    #[default]
+    Auto,
+    /// Use UFF directly unless the structure requires further refinement.
+    Uff,
+    /// Refine the 3D start with GFN-FF.
+    GfnFf,
+    /// Refine the 3D start with GFN2-xTB (uses g-xTB for lanthanides/actinides > Rn).
+    Gfn2Xtb,
+    /// Refine the 3D start with g-xTB.
+    GXtb,
+    /// Refine the 3D start with the default ★ ML potential (falls back to GFN2-xTB / g-xTB when unavailable or incompatible).
+    Mlip,
+}
+
+impl Model3dMethod {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Uff,
+        Self::GfnFf,
+        Self::Gfn2Xtb,
+        Self::GXtb,
+        Self::Mlip,
+    ];
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+    pub const ALL: [Self; 2] = [Self::Auto, Self::Uff];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Uff => "UFF",
+            Self::GfnFf => "GFN-FF",
+            Self::Gfn2Xtb => "GFN2-xTB",
+            Self::GXtb => "g-xTB",
+            Self::Mlip => "MLIP",
+        }
+    }
+}
+
 pub struct Build {
+    pub method: Model3dMethod,
     pub target: Option<usize>,
     pub force_field: ForceField,
     pub seed: i32,
@@ -150,6 +195,15 @@ impl Build {
         atoms: &[u64],
         settings: ModelGeneration,
     ) -> Result<Self, Failure> {
+        Self::prepare_with_method(doc, atoms, settings, Model3dMethod::Auto)
+    }
+
+    pub fn prepare_with_method(
+        doc: &Document,
+        atoms: &[u64],
+        settings: ModelGeneration,
+        method: Model3dMethod,
+    ) -> Result<Self, Failure> {
         let (prepared, strict_error) = match Prepared::starting(doc, atoms, geometry::Mode::Strict)
         {
             Ok(prepared) => (prepared, None),
@@ -167,7 +221,12 @@ impl Build {
         Ok(Self {
             prepared: prepared.without_retained_depth(),
             target: settings.target,
-            force_field: settings.force_field,
+            method,
+            force_field: if method == Model3dMethod::Uff {
+                ForceField::Uff
+            } else {
+                settings.force_field
+            },
             seed: settings.seed,
             strict_error,
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -186,15 +245,21 @@ impl Build {
     }
 
     pub fn generated(&self, _doc: &Document, optimized: &Optimized) -> Result<Generated, Failure> {
-        let model = self.prepared.model(optimized).map_err(build_failure)?;
+        let mut model = self.prepared.model(optimized).map_err(build_failure)?;
+        // Keep solver approximations with the displayed model. The field switch
+        // and rough start already have their own summary in the build notes.
+        model.notes = optimized
+            .approximations
+            .iter()
+            .filter(|note| {
+                !note.starts_with("UFF used:")
+                    && !note.starts_with("Rough start for an xTB refinement:")
+            })
+            .take(16)
+            .map(|note| model_note(note))
+            .collect();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        if refine::needed(
-            &self.prepared,
-            self.rough.as_ref(),
-            self.force_field,
-            optimized.force_field,
-            self.strict_error.as_ref(),
-        ) {
+        if refine::needed(self, optimized.force_field) {
             return Ok(Generated::Refine(Refinement::new(
                 _doc,
                 &self.prepared,
@@ -216,6 +281,7 @@ impl Build {
             .chain(refinement)
             .chain(radical)
             .map(|note| model_note(&note))
+            .chain(std::mem::take(&mut model.notes))
             .take(16)
             .collect();
     }
