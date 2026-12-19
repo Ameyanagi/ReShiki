@@ -7,6 +7,7 @@
 use super::icons::{Glyph, Icon};
 use super::workspace::{accessible_command, control, error_text, muted_text};
 use super::{App, Message, document_tab::TabId, inspector::Section};
+use crate::appearance::Model3dMethod;
 use crate::canvas::Edit;
 use iced::widget::{Space, canvas, column, row, slider, text};
 use iced::{Alignment, Element, Length, Task};
@@ -650,7 +651,13 @@ impl App {
             }
             return Task::none();
         }
-        self.generate_model(atoms, display, ModelGeneration::default(), None)
+        self.start_model_generation(
+            atoms,
+            display,
+            ModelGeneration::default(),
+            None,
+            self.appearance.model_3d_method,
+        )
     }
 
     fn regenerate_model(&mut self, fresh: bool) -> Task<Message> {
@@ -666,12 +673,24 @@ impl App {
         self.generate_model(atoms, Display::Both, generation, None)
     }
 
+    /// Calculations and regeneration use their own field and automatic refinement.
     pub(super) fn generate_model(
         &mut self,
         atoms: Vec<u64>,
         display: Display,
         generation: ModelGeneration,
         reaction: Option<u64>,
+    ) -> Task<Message> {
+        self.start_model_generation(atoms, display, generation, reaction, Model3dMethod::Auto)
+    }
+
+    fn start_model_generation(
+        &mut self,
+        atoms: Vec<u64>,
+        display: Display,
+        generation: ModelGeneration,
+        reaction: Option<u64>,
+        method: Model3dMethod,
     ) -> Task<Message> {
         let (atoms, display) = match stages::source(&self.tab.doc, atoms, display, generation) {
             Ok(Some(source)) => source,
@@ -693,7 +712,7 @@ impl App {
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 if super::xtb::available() || self.appearance.mlip.active_model(None).is_some() {
                     return self.start_seeded_model_refinement(
-                        atoms, model, display, generation, reaction,
+                        atoms, model, display, generation, reaction, method,
                     );
                 }
                 model.seed = generation.seed;
@@ -717,7 +736,7 @@ impl App {
                 };
             }
         }
-        let build = match Build::prepare(&self.tab.doc, &atoms, generation) {
+        let build = match Build::prepare_with_method(&self.tab.doc, &atoms, generation, method) {
             Ok(build) => Arc::new(build),
             Err(failure) => {
                 self.record_model_failure(atoms, failure);

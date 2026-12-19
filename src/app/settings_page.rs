@@ -6,7 +6,7 @@ use super::{
     widgets::{Fit, Segment, segmented, track},
     workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment},
 };
-use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Settings};
+use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Model3dMethod, Settings};
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{
     Space, canvas, column, container, image, row, scrollable, stack, text, tooltip,
@@ -99,6 +99,7 @@ pub enum Action {
     DrawingFocus(bool),
     DrawingUnit(Unit),
     EnergyUnit(EnergyUnit),
+    Model3dMethod(Model3dMethod),
     CopyBackground(Background),
     ExportBackground(Background),
     /// Copy pictures on this saved color, as Custom.
@@ -302,6 +303,7 @@ fn restored(section: Section, a: &Settings) -> Settings {
         }
         Section::Calculations => {
             a.energy_unit = d.energy_unit;
+            a.model_3d_method = d.model_3d_method;
             a.mlip.device = d.mlip.device;
             a.mlip.low_memory = d.mlip.low_memory;
             a.mlip.electronic_properties = d.mlip.electronic_properties;
@@ -461,6 +463,10 @@ impl App {
                 }
                 self.appearance.energy_unit = unit;
                 self.save_preference(Section::Calculations, "energy unit");
+            }
+            Action::Model3dMethod(method) => {
+                self.appearance.model_3d_method = method;
+                self.save_preference(Section::Calculations, "3D model method");
             }
             Action::CopyBackground(background) => {
                 self.appearance.copy_background = background;
@@ -953,16 +959,29 @@ impl App {
                 #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
                 let mut groups = vec![(
                     None,
-                    vec![Item::choice(
-                        "Energy unit",
-                        "Relative energies in calculation results and exports.",
-                        choices(
-                            "settings-energy-unit",
-                            &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
-                            a.energy_unit,
-                            |unit| Message::Settings(Action::EnergyUnit(unit)),
+                    vec![
+                        Item::choice(
+                            "Energy unit",
+                            "Relative energies in calculation results and exports.",
+                            choices(
+                                "settings-energy-unit",
+                                &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
+                                a.energy_unit,
+                                |unit| Message::Settings(Action::EnergyUnit(unit)),
+                            ),
                         ),
-                    )],
+                        Item::choice(
+                            "3D model method",
+                            "For new models shown as 3D or Both. Auto starts with MMFF94s and falls back to UFF when needed.",
+                            choices(
+                                "settings-model-3d-method",
+                                &Model3dMethod::ALL
+                                    .map(|method| (method, method.label().to_owned())),
+                                a.model_3d_method,
+                                |method| Message::Settings(Action::Model3dMethod(method)),
+                            ),
+                        ),
+                    ],
                 )];
                 #[cfg(not(target_arch = "wasm32"))]
                 {

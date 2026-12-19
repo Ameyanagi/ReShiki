@@ -1581,4 +1581,59 @@ fn links_outside_the_molecule_do_not_stop_a_model() {
     ));
 }
 
+#[test]
+fn alternating_double_bond_borazine_strict_generation_falls_back_to_uff() {
+    let mut doc = Document::default();
+    let radius = 42.0_f32;
+    let elements = ["B", "N", "B", "N", "B", "N"];
+    let atoms: Vec<_> = elements
+        .iter()
+        .enumerate()
+        .map(|(i, element)| {
+            let angle = std::f32::consts::TAU * i as f32 / 6.0;
+            doc.add_atom(
+                element,
+                Point::new(radius * angle.cos(), radius * angle.sin()),
+            )
+        })
+        .collect();
+    for i in 0..6 {
+        let order = if i % 2 == 0 { 2 } else { 1 };
+        doc.add_bond(atoms[i], atoms[(i + 1) % 6], order, "plain");
+    }
+    let prepared = Prepared::starting(&doc, &atoms, Mode::Strict).unwrap();
+    let request = prepared
+        .generation_request(ForceField::Mmff94s, DEFAULT_SEED)
+        .unwrap();
+    assert!(!request.relaxed);
+    let response = reshiki_geometry::solve(&request).unwrap();
+    assert_eq!(response.field, reshiki_geometry::ForceField::UFF);
+    assert_eq!(response.original_count, 6);
+    assert_eq!(response.coordinates.len(), 6);
+    assert!(response.coordinates.iter().flatten().all(|v| v.is_finite()));
+    let optimized = Optimized {
+        conformer: Conformer {
+            positions: response
+                .coordinates
+                .into_iter()
+                .map(|[x, y, z]| Point3 { x, y, z })
+                .collect(),
+            original_atom_count: response.original_count,
+            hydrogen_parents: response.hydrogen_parents,
+        },
+        ensemble: Vec::new(),
+        initial_energy: response.initial_energy,
+        energy: response.energy,
+        gradient: None,
+        converged: response.converged,
+        iterations: 0,
+        force_field: ForceField::from_native(response.field),
+        diagnostics: response.diagnostics,
+        approximations: response.approximations,
+    };
+    let model = prepared.model(&optimized).unwrap();
+    assert_eq!(model.atoms.len(), 6);
+    assert_eq!(model.force_field, crate::models3d::ForceField::Uff);
+}
+
 mod relaxed;

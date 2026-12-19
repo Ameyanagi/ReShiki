@@ -2225,6 +2225,207 @@ fn freeform_selection_tracks_events_adds_subtracts_and_cancels() {
 }
 
 #[test]
+fn shift_box_and_lasso_toggle_and_alt_subtracts_only() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", World::new(-60., 0.));
+    let b = doc.add_atom("O", World::new(0., 0.));
+    let c = doc.add_atom("N", World::new(60., 0.));
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(400., 300.));
+    let drag_region = |tool, selected: &[u64], mods, from: World, to: World| {
+        let canvas = MoleculeCanvas {
+            selected,
+            tool,
+            ..chain_canvas(&doc, ChainMode::Straight)
+        };
+        let p0 = canvas.camera.screen(from, bounds);
+        let p1 = canvas.camera.screen(World::new(to.x, from.y), bounds);
+        let p2 = canvas.camera.screen(to, bounds);
+        let p3 = canvas.camera.screen(World::new(from.x, to.y), bounds);
+        let mut state = State {
+            modifiers: mods,
+            ..Default::default()
+        };
+        canvas.update(
+            &mut state,
+            &Event::Mouse(mouse::Event::CursorMoved { position: p0 }),
+            bounds,
+            mouse::Cursor::Available(p0),
+        );
+        canvas.update(
+            &mut state,
+            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            bounds,
+            mouse::Cursor::Available(p0),
+        );
+        let path: &[Point] = match tool {
+            Tool::Select => &[p2],
+            Tool::Lasso => &[p1, p2, p3, p0],
+            _ => unreachable!(),
+        };
+        for p in path {
+            canvas.update(
+                &mut state,
+                &Event::Mouse(mouse::Event::CursorMoved { position: *p }),
+                bounds,
+                mouse::Cursor::Available(*p),
+            );
+        }
+        let preview = canvas.region_preview(&state, bounds);
+        let last = *path.last().unwrap();
+        let Edit::Select(ids) = canvas
+            .update(
+                &mut state,
+                &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+                bounds,
+                mouse::Cursor::Available(last),
+            )
+            .unwrap()
+            .into_inner()
+            .0
+            .unwrap()
+        else {
+            panic!("expected region selection")
+        };
+        assert_eq!(preview, Some(ids.clone()));
+        ids
+    };
+
+    for tool in [Tool::Select, Tool::Lasso] {
+        // Shift adds unselected items.
+        assert_eq!(
+            drag_region(
+                tool,
+                &[c],
+                iced::keyboard::Modifiers::SHIFT,
+                World::new(-90., -40.),
+                World::new(-30., 40.),
+            ),
+            vec![c, a]
+        );
+        // Shift deselects already-selected items.
+        assert_eq!(
+            drag_region(
+                tool,
+                &[a, b, c],
+                iced::keyboard::Modifiers::SHIFT,
+                World::new(-30., -40.),
+                World::new(30., 40.),
+            ),
+            vec![a, c]
+        );
+        // Shift XORs a mixed region (b deselected, a added, c outside kept).
+        assert_eq!(
+            drag_region(
+                tool,
+                &[b, c],
+                iced::keyboard::Modifiers::SHIFT,
+                World::new(-90., -40.),
+                World::new(30., 40.),
+            ),
+            vec![c, a]
+        );
+        // Alt subtracts only on a mixed region (b removed, unselected a NOT added).
+        for mods in [
+            iced::keyboard::Modifiers::ALT,
+            iced::keyboard::Modifiers::ALT | iced::keyboard::Modifiers::SHIFT,
+        ] {
+            assert_eq!(
+                drag_region(
+                    tool,
+                    &[b, c],
+                    mods,
+                    World::new(-90., -40.),
+                    World::new(30., 40.),
+                ),
+                vec![c]
+            );
+        }
+    }
+}
+
+#[test]
+fn shift_box_starting_inside_active_selection_box_deselects_one_molecule() {
+    let mut doc = Document::default();
+    let m1a = doc.add_atom("C", World::new(-120., -15.));
+    let m1b = doc.add_atom("C", World::new(-80., 15.));
+    doc.add_bond(m1a, m1b, 1, "plain");
+    let m2a = doc.add_atom("C", World::new(-20., -15.));
+    let m2b = doc.add_atom("C", World::new(20., 15.));
+    doc.add_bond(m2a, m2b, 1, "plain");
+    let m3a = doc.add_atom("C", World::new(80., -15.));
+    let m3b = doc.add_atom("C", World::new(120., 15.));
+    doc.add_bond(m3a, m3b, 1, "plain");
+
+    let all = [m1a, m1b, m2a, m2b, m3a, m3b];
+    let bounds = Rectangle::new(Point::ORIGIN, iced::Size::new(500., 300.));
+    let canvas = MoleculeCanvas {
+        selected: &all,
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    // Empty space inside the active 3-molecule selection box, just left of molecule 2.
+    let start_world = World::new(-45., -25.);
+    let end_world = World::new(45., 25.);
+    let start = canvas.camera.screen(start_world, bounds);
+    let end = canvas.camera.screen(end_world, bounds);
+
+    // Confirm start is actually inside the active selection box and hits no object.
+    assert!(hit_selection(&doc, start_world, pick::PICK_RADIUS_PX).is_empty());
+    let mut check_state = State::default();
+    assert!(
+        check_state
+            .scene
+            .get_mut()
+            .selection(&doc, &all, canvas.camera, bounds)
+            .is_some_and(|selection| selection.contains(start))
+    );
+
+    let mut state = State {
+        modifiers: iced::keyboard::Modifiers::SHIFT,
+        ..Default::default()
+    };
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::CursorMoved { position: start }),
+        bounds,
+        mouse::Cursor::Available(start),
+    );
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        bounds,
+        mouse::Cursor::Available(start),
+    );
+    assert!(matches!(state.gesture, Some(Gesture::Select { .. })));
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::CursorMoved { position: end }),
+        bounds,
+        mouse::Cursor::Available(end),
+    );
+    assert_eq!(
+        canvas.region_preview(&state, bounds),
+        Some(vec![m1a, m1b, m3a, m3b])
+    );
+
+    let Edit::Select(ids) = canvas
+        .update(
+            &mut state,
+            &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            bounds,
+            mouse::Cursor::Available(end),
+        )
+        .unwrap()
+        .into_inner()
+        .0
+        .unwrap()
+    else {
+        panic!("expected region selection")
+    };
+    assert_eq!(ids, vec![m1a, m1b, m3a, m3b]);
+}
+
+#[test]
 fn group_clicks_move_all_members_and_alt_selects_a_member() {
     let mut doc = Document::default();
     doc.add_atom("C", World::new(-50., 0.));

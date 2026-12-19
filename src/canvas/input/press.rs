@@ -499,7 +499,7 @@ impl MoleculeCanvas<'_> {
             hit = ring;
         }
         // An empty spot inside the drawn box can grab the selection. Keep
-        // Shift and Alt available for adding or subtracting selection regions.
+        // Shift and Alt available for toggling or subtracting selection regions.
         let grab_selection = hit.is_empty()
             && self.tool.selects()
             && !self.reviewing_pair

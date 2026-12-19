@@ -1,5 +1,5 @@
 //! Drive a starting-geometry refinement and keep its progress attached to the model job.
-use super::{Failure, Job, Key, radical_subject};
+use super::{Failure, Job, Key, Model3dMethod, radical_subject};
 use crate::app::{App, Message, xtb};
 use iced::{Task, time::Instant};
 use reshiki::{
@@ -17,6 +17,8 @@ use reshiki_xtb_worker::{client::Cancel, protocol::MlipOpen};
 pub(super) struct Refining {
     refinement: Refinement,
     method_label: String,
+    #[cfg(test)]
+    pub(super) worker_method: reshiki_xtb_worker::protocol::Method,
     /// Step index and its energy in Hartree, when the optimizer reports one.
     last_step: Option<(usize, f64)>,
     started: Instant,
@@ -35,6 +37,8 @@ pub(crate) struct SeededJob {
     target: Option<usize>,
     seed: i32,
     method_label: String,
+    #[cfg(test)]
+    pub(super) worker_method: reshiki_xtb_worker::protocol::Method,
     model: Model3d,
     frame: Frame,
     last_step: Option<(usize, f64)>,
@@ -62,28 +66,30 @@ impl SeededJob {
     }
 }
 
-/// Select an installed conservative ★ default MLIP checkpoint when compatible
-/// with the molecule's elements, charge and spin, falling back to GFN2-xTB / g-xTB.
-pub(super) fn choose_refiner(app: &App, frame: &Frame) -> (XtbMethod, Option<MlipOpen>, String) {
-    let elements_ok = frame
-        .numbers
-        .iter()
-        .all(|&z| (1..=86).contains(&z) && !(57..=71).contains(&z));
-    if elements_ok && let Some(model) = app.appearance.mlip.active_model(None) {
-        let id = model.id.to_ascii_lowercase();
-        let conservative = !id.contains("direct");
-        let neutral_closed_shell = frame.charge == 0 && frame.multiplicity == 1;
-        if conservative
-            && (neutral_closed_shell || model.charge_spin_aware)
-            && let Some(open) = app.appearance.mlip.to_worker_open(
-                None,
-                reshiki::calculation_result::MlipElectronicOverride::Disabled,
-            )
-        {
-            return (XtbMethod::Mlip, Some(open), model.name.clone());
-        }
+/// Use the requested refiner when compatible with the elements and electronic state.
+pub(super) fn choose_refiner(
+    app: &App,
+    frame: &Frame,
+    preference: Model3dMethod,
+) -> (XtbMethod, Option<MlipOpen>, String) {
+    let fallback = refine_method(&frame.numbers);
+    if matches!(preference, Model3dMethod::Auto | Model3dMethod::Mlip)
+        && fallback == XtbMethod::Gfn2Xtb
+        && let Some(model) = app.appearance.mlip.active_model(None)
+        && !model.id.to_ascii_lowercase().contains("direct")
+        && ((frame.charge == 0 && frame.multiplicity == 1) || model.charge_spin_aware)
+        && let Some(open) = app.appearance.mlip.to_worker_open(
+            None,
+            reshiki::calculation_result::MlipElectronicOverride::Disabled,
+        )
+    {
+        return (XtbMethod::Mlip, Some(open), model.name.clone());
     }
-    let method = refine_method(&frame.numbers);
+    let method = match preference {
+        Model3dMethod::GfnFf if fallback == XtbMethod::Gfn2Xtb => XtbMethod::GfnFf,
+        Model3dMethod::GXtb => XtbMethod::GXtb,
+        _ => fallback,
+    };
     (method, None, method.label().to_owned())
 }
 
@@ -128,20 +134,19 @@ impl App {
     pub(super) fn start_model_refinement(
         &mut self,
         mut model_job: Job,
-        refinement: Refinement,
+        mut refinement: Refinement,
     ) -> Task<Message> {
-        let (method, mlip_open, method_label) = choose_refiner(self, refinement.frame());
+        let (method, mlip_open, method_label) =
+            choose_refiner(self, refinement.frame(), model_job.method);
+        refinement.set_method(method);
         let mut job = refinement.job(self.xtb.settings.threads());
-        if method == XtbMethod::Mlip
-            && let Some(open) = mlip_open
-        {
-            job.method = reshiki_xtb_worker::protocol::Method::Mlip;
-            job.mlip = Some(open);
-        }
+        job.mlip = mlip_open;
         let cancel = Cancel::default();
         let worker_cancel = cancel.clone();
         let key = model_job.key;
         use iced::futures::{StreamExt, stream};
+        #[cfg(test)]
+        let worker_method = job.method;
         let events = stream::once(async move { xtb::run::start(job, worker_cancel) }).flatten();
         let (task, handle) = Task::run(events, move |event| {
             Message::Models3d(super::Action::Refined(key, event))
@@ -150,6 +155,8 @@ impl App {
         let mut refining = Refining {
             refinement,
             method_label,
+            #[cfg(test)]
+            worker_method,
             last_step: None,
             started: Instant::now(),
             status: String::new(),
@@ -175,6 +182,7 @@ impl App {
         display: Display,
         generation: ModelGeneration,
         reaction: Option<u64>,
+        preference: Model3dMethod,
     ) -> Task<Message> {
         let Some(mut frame) = seeded_frame(&self.tab.doc, &model) else {
             return self.apply_seeded_model(model, display, generation, reaction, vec![]);
@@ -185,7 +193,7 @@ impl App {
                 *coordinate += nudge(index, axis);
             }
         }
-        let (method, mlip_open, method_label) = choose_refiner(self, &frame);
+        let (method, mlip_open, method_label) = choose_refiner(self, &frame, preference);
         let config = xtb::state::Config {
             task: xtb::state::Task::Optimize,
             method,
@@ -216,6 +224,8 @@ impl App {
         let cancel = Cancel::default();
         let worker_cancel = cancel.clone();
         use iced::futures::{StreamExt, stream};
+        #[cfg(test)]
+        let worker_method = job.method;
         let events = stream::once(async move { xtb::run::start(job, worker_cancel) }).flatten();
         let (task, handle) = Task::run(events, move |event| {
             Message::Models3d(super::Action::SeededRefined(key, event))
@@ -230,6 +240,8 @@ impl App {
             target: generation.target,
             seed: generation.seed,
             method_label,
+            #[cfg(test)]
+            worker_method,
             model,
             frame,
             last_step: None,

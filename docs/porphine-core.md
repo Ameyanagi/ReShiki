@@ -20,7 +20,7 @@ after **Flip vertical**, **Flip horizontal** or a 90° rotation.
 ### Build the scaffold yourself
 
 1. Start with one regular carbon five-ring and one meso arm.
-2. Use **Reference: align / stretch** to set the arm to 14.4 pt along its own
+2. Use **Reference bond and edge** to set the arm to 14.4 pt along its own
    axis, then align the outer ring edge horizontally. Pin the common point.
 3. Copy the original at 90°, 180° and 270° around that point with **Copy +
    rotate**.
