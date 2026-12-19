@@ -457,7 +457,9 @@ With nothing selected, these keys format the whole label. Chemical abbreviations
 | Arrow / Shift+arrow (keyboard drawing off) | Nudge 1 / 10 drawing units; nudges never snap                                                  |
 | Double-click an atom                       | Select its molecule                                                                            |
 | Shift-double-click an atom, bond or ring   | Toggle its whole molecule or group in the selection                                            |
-| Shift-click                                | Add to or toggle the selection                                                                 |
+| Shift-click                                | Toggle one object or group                                                                     |
+| Shift-drag from blank space                | Toggle each item inside the box or lasso                                                       |
+| Option/Alt-drag from blank space           | Remove the enclosed items from the selection                                                   |
 | Side handle / corner handle                | Resize one axis / resize proportionally                                                        |
 
 **Cmd/Ctrl+Shift+Right** completes partial atom/bond selections to whole molecules, preserves selected groups and their captions, and selects the product copy. Each press creates a new forward arrow with explicit reactant/product assignments in one Undo step. Repeating the shortcut extends the scheme from the new product. Select molecular objects without existing arrows; make room on the right if another molecule, caption, arrow or foreground graphic occupies the destination. Background graphics remain in place and do not block the shortcut.

@@ -33,6 +33,10 @@ produced the same small circle. Scaling depth about the fixed endpoint
 moves only atom 9. In both saved results, the SVG paths of both ring
 interiors match the original paths exactly.
 
+Repeating both drags in the optimized Apple Silicon build based on
+`91ea91a7e` produced the same two saved drawings byte for byte. Undo
+followed by Save restored the initial file byte for byte as well.
+
 The [model test](../../crates/model/src/aromatic/projection_tests.rs) checks
 both endpoint orders and the projected ellipse. The [canvas test](../../src/canvas/selection/tests.rs)
 uses the upper-right grip and compares the preview with the committed edit.

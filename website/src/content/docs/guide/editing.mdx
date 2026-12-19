@@ -7,16 +7,18 @@ import Screenshot from "../../../components/Screenshot.astro";
 
 ## Select what to change
 
-| Task                   | Gesture                                       |
-| ---------------------- | --------------------------------------------- |
-| Select a molecule      | Double-click an atom                          |
-| Toggle a molecule      | **Shift-double-click** its atom, bond or ring |
-| Select a bond          | Click its middle with **Select**              |
-| Select a region        | Drag with **Select** or **Lasso**             |
-| Toggle a region        | **Shift-drag** with **Select** or **Lasso**   |
-| Add / toggle an object | **Shift-click**                               |
-| Remove a region        | **Alt-drag** around it                        |
-| Select everything      | **⌘/Ctrl+A**                                  |
+| Task                      | Gesture                                       |
+| ------------------------- | --------------------------------------------- |
+| Select a molecule         | Double-click an atom                          |
+| Toggle a molecule         | **Shift-double-click** its atom, bond or ring |
+| Select a bond             | Click its middle with **Select**              |
+| Select a region           | Drag with **Select** or **Lasso**             |
+| Toggle a region           | **Shift-drag** with **Select** or **Lasso**   |
+| Toggle an object or group | **Shift-click**                               |
+| Remove a region           | **Option/Alt-drag** around it                 |
+| Select everything         | **⌘/Ctrl+A**                                  |
+
+Start a **Shift-drag** in blank space. If your box or lasso encloses one selected atom and one unselected atom, they swap selection states. To select the rest of a partially selected molecule, **Shift-double-click** it. Repeat to remove the whole molecule while keeping other selections.
 
 <Screenshot
   src="/manual/workspace.webp"
