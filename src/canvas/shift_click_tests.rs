@@ -71,7 +71,7 @@ fn shift() -> State {
 }
 
 #[test]
-fn shift_double_click_unions_fragment_from_atom_or_bond() {
+fn shift_double_click_toggles_fragment_from_atom_or_bond() {
     let (doc, [a, b, c], other) = drawing();
     for tool in [Tool::Select, Tool::Lasso] {
         for (at, target) in [
@@ -107,9 +107,15 @@ fn shift_double_click_unions_fragment_from_atom_or_bond() {
 
                     canvas.selected = &first;
                     let mut second = selected(click(&canvas, &mut state, at), keyboard);
-                    let mut expected = vec![a, b, c];
+                    let whole_selected = [a, b, c].iter().all(|id| baseline.contains(id));
+                    let mut expected = if whole_selected {
+                        vec![]
+                    } else {
+                        vec![a, b, c]
+                    };
                     expected.extend(baseline.contains(&other).then_some(other));
                     second.sort_unstable();
+                    expected.sort_unstable();
                     assert_eq!(second, expected, "pair on {target:?} from {baseline:?}");
                 }
             }
@@ -144,10 +150,18 @@ fn shift_double_click_keeps_property_captions_added_after_grouping() {
     assert_eq!(first, [other, a, b, c, caption]);
     canvas.selected = &first;
     assert_eq!(selected(click(&canvas, &mut state, at), None), first);
+
+    // When the grouped molecule and its caption are already selected, Shift-double-click deselects all of them.
+    let mut state = shift();
+    canvas.selected = &first;
+    let deselected = selected(click(&canvas, &mut state, at), None);
+    assert_eq!(deselected, [other]);
+    canvas.selected = &deselected;
+    assert_eq!(selected(click(&canvas, &mut state, at), None), [other]);
 }
 
 #[test]
-fn shift_double_click_adds_text_and_arrow_without_editing_them() {
+fn shift_double_click_toggles_text_and_arrow_without_editing_them() {
     let mut doc = Document::default();
     let [a, c, other] = [-42., 42., 100.].map(|x| doc.add_atom("C", World::new(x, 0.)));
     let text_at = World::new(-85., -60.);
@@ -174,8 +188,13 @@ fn shift_double_click_adds_text_and_arrow_without_editing_them() {
     for tool in [Tool::Select, Tool::Lasso] {
         for (at, group) in [(text_at, [a, text]), (arrow_at, [c, arrow])] {
             let unrelated = [other];
+            let partial = [other, group[0]];
             let complete = [other, group[0], group[1]];
-            for (baseline, toggled) in [(&unrelated[..], &complete[..]), (&complete, &unrelated)] {
+            for (baseline, expected_first, expected_second) in [
+                (&unrelated[..], &complete[..], &complete[..]),
+                (&partial[..], &complete[..], &complete[..]),
+                (&complete[..], &unrelated[..], &unrelated[..]),
+            ] {
                 let mut canvas = MoleculeCanvas {
                     tool,
                     selected: baseline,
@@ -183,9 +202,12 @@ fn shift_double_click_adds_text_and_arrow_without_editing_them() {
                 };
                 let mut state = shift();
                 let first = selected(click(&canvas, &mut state, at), None);
-                assert_eq!(first, toggled);
+                assert_eq!(first, expected_first);
                 canvas.selected = &first;
-                assert_eq!(selected(click(&canvas, &mut state, at), None), complete);
+                assert_eq!(
+                    selected(click(&canvas, &mut state, at), None),
+                    expected_second
+                );
             }
         }
     }
@@ -316,7 +338,7 @@ fn a_repeating_non_modifier_key_cancels_the_click_pair() {
 }
 
 #[test]
-fn shift_double_click_in_a_ring_interior_adds_the_fragment() {
+fn shift_double_click_in_a_ring_interior_toggles_the_fragment() {
     let mut doc = reshiki::rings::Preset::Benzene.document(42., false);
     let first_atom = doc.atoms[0].id;
     let substituent = doc.add_atom("C", doc.atoms[0].position.offset(0., -42.));
@@ -325,22 +347,59 @@ fn shift_double_click_in_a_ring_interior_adds_the_fragment() {
     let at = World::default();
     assert!(hit::hit_selection(&doc, at, pick::PICK_RADIUS_PX).is_empty());
     let ring = hit::ring_at(&doc, at).unwrap();
-    let baseline = [other];
+    let mut ring_and_other = ring.clone();
+    ring_and_other.push(other);
+    let all = doc.all_ids();
+
     for tool in [Tool::Select, Tool::Lasso] {
-        let mut canvas = MoleculeCanvas {
-            tool,
-            selected: &baseline,
-            ..tests::chain_canvas(&doc, ChainMode::Straight)
-        };
-        let mut state = shift();
-        let first = selected(click(&canvas, &mut state, at), None);
-        assert_eq!(first.len(), ring.len() + 1);
-        assert!(ring.iter().all(|id| first.contains(id)));
-        assert!(first.contains(&other));
-        canvas.selected = &first;
-        let mut second = selected(click(&canvas, &mut state, at), None);
-        second.sort_unstable();
-        assert_eq!(second, doc.all_ids());
+        // Unselected molecule -> adds whole molecule, keeps other.
+        {
+            let mut canvas = MoleculeCanvas {
+                tool,
+                selected: &[other],
+                ..tests::chain_canvas(&doc, ChainMode::Straight)
+            };
+            let mut state = shift();
+            let first = selected(click(&canvas, &mut state, at), None);
+            assert_eq!(first.len(), ring.len() + 1);
+            assert!(ring.iter().all(|id| first.contains(id)));
+            assert!(first.contains(&other));
+            canvas.selected = &first;
+            let mut second = selected(click(&canvas, &mut state, at), None);
+            second.sort_unstable();
+            assert_eq!(second, all);
+        }
+
+        // Partially selected molecule (only ring selected, missing substituent) -> adds whole molecule.
+        {
+            let mut canvas = MoleculeCanvas {
+                tool,
+                selected: &ring_and_other,
+                ..tests::chain_canvas(&doc, ChainMode::Straight)
+            };
+            let mut state = shift();
+            let first = selected(click(&canvas, &mut state, at), None);
+            assert_eq!(first, [other]);
+            canvas.selected = &first;
+            let mut second = selected(click(&canvas, &mut state, at), None);
+            second.sort_unstable();
+            assert_eq!(second, all);
+        }
+
+        // Already fully selected molecule -> deselects whole molecule, keeps other intact.
+        {
+            let mut canvas = MoleculeCanvas {
+                tool,
+                selected: &all,
+                ..tests::chain_canvas(&doc, ChainMode::Straight)
+            };
+            let mut state = shift();
+            let first = selected(click(&canvas, &mut state, at), None);
+            assert_eq!(first, [substituent, other]);
+            canvas.selected = &first;
+            let second = selected(click(&canvas, &mut state, at), None);
+            assert_eq!(second, [other]);
+        }
     }
 }
 
@@ -509,6 +568,35 @@ fn shift_triple_click_keeps_the_fragment_selected_until_the_pair_expires() {
     assert_eq!(
         selected(click(&canvas, &mut state, atom_at), None),
         [other, a, c]
+    );
+
+    // Triple-click after deselecting a fully selected molecule also stays a no-op until expiry.
+    let all = [other, a, b, c];
+    let mut canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selected: &all,
+        ..tests::chain_canvas(&doc, ChainMode::Straight)
+    };
+    let mut state = shift();
+    let first = selected(click(&canvas, &mut state, atom_at), None);
+    assert_eq!(first, [other, a, c]);
+    canvas.selected = &first;
+    let second = selected(click(&canvas, &mut state, atom_at), None);
+    assert_eq!(second, [other]);
+    canvas.selected = &second;
+    press(&canvas, &mut state, bond_at);
+    assert!(
+        pointer(
+            &canvas,
+            &mut state,
+            mouse::Event::ButtonReleased(mouse::Button::Left)
+        )
+        .is_none()
+    );
+    state.shift_click.as_mut().unwrap().at -= DOUBLE_CLICK_INTERVAL;
+    assert_eq!(
+        selected(click(&canvas, &mut state, atom_at), None),
+        [other, b]
     );
 }
 

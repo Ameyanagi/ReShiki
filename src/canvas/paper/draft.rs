@@ -669,6 +669,13 @@ impl MoleculeCanvas<'_> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn region_preview(&self, state: &State, bounds: Rectangle) -> Option<Vec<u64>> {
+        let mut draft = Draft::new(self.doc);
+        self.preview_region(&mut draft, state, bounds);
+        draft.ring_selection
+    }
+
     pub(super) fn preview_region(&self, draft: &mut Draft<'_>, state: &State, bounds: Rectangle) {
         let Draft { ring_selection, .. } = draft;
         if let Some(p) = state.cursor {
