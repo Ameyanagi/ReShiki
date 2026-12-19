@@ -238,6 +238,31 @@ fn partial_charge_symbols_are_searchable_by_delta() {
 }
 
 #[test]
+fn ms_scissors_needs_no_selection_and_preserves_an_existing_one() {
+    for selected in [false, true] {
+        let mut app = app();
+        let (a, _) = ethane(&mut app);
+        if selected {
+            app.set_selection(vec![a]);
+        }
+        let before = app.tab.doc.clone();
+        let selection = app.tab.selected.clone();
+        search(&mut app, "ms scissors");
+        assert_eq!(top(&app).name, "MS Scissors");
+        assert_eq!(app.command_unavailable(top(&app)), None);
+        let _ = app.update(Message::Commands(Action::Submit));
+        assert_eq!(app.tool, Tool::MsScissors);
+        assert!(!app.commands.open);
+        assert_eq!(app.tab.selected, selection);
+        let _ = app.update(Message::Escape);
+        assert_eq!(app.tool, Tool::Select);
+        assert_eq!(app.tab.selected, selection);
+        assert_eq!(app.tab.doc, before);
+        assert!(!app.tab.history.can_undo());
+    }
+}
+
+#[test]
 fn molecular_weight_precision_command_toggles_the_current_preference() {
     let mut app = app();
     let document = app.tab.doc.clone();

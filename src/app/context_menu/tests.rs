@@ -457,6 +457,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Chemical names…",
             "Compound labels…",
             "Number compound",
+            "MS Scissors",
             "Show formula & masses below",
             "Show properties",
             "Select molecule",
@@ -492,6 +493,15 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
         )
         .collect::<Vec<_>>()
     );
+    assert!(app.context_entries(Page::Main).iter().any(|entry| matches!(
+        entry,
+        Entry::Item {
+            label: "MS Scissors",
+            action: Action::Run(message),
+            enabled: true,
+            ..
+        } if matches!(message.as_ref(), Message::Tool(Tool::MsScissors))
+    )));
     // Join and Merge both stay, unavailable below their minimum selection.
     assert_eq!(
         enabled(&app, Page::Main, "Join selected atoms or bonds"),

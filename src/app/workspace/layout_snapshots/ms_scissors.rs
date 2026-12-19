@@ -1,0 +1,374 @@
+//! Exercise the real palette, viewport and canvas in a single retained tree.
+use super::*;
+use iced::advanced::widget::operation;
+use reshiki::accessibility::Collect;
+
+// The central single bond separates a three-chlorine envelope from a
+// two-chlorine one. Keep the two rings at the document's normal bond length.
+fn pentachlorobiphenyl() -> Document {
+    let mut doc = Document::default();
+    let mut ring = |side: f32, sites: &[usize]| {
+        let center = 63. * side;
+        let positions = [0., 1., 2., 3., 4., 5.].map(|i| {
+            let angle = i * std::f32::consts::FRAC_PI_3;
+            World::new(center - side * 42. * angle.cos(), 42. * angle.sin())
+        });
+        let ids = positions.map(|p| doc.add_atom("C", p));
+        for (i, (&a, &b)) in ids.iter().zip(ids.iter().cycle().skip(1)).enumerate() {
+            doc.add_bond(a, b, if i % 2 == 0 { 2 } else { 1 }, "plain");
+        }
+        for &i in sites {
+            let p = positions[i];
+            let cl = doc.add_atom("Cl", World::new(2. * p.x - center, 2. * p.y));
+            doc.add_bond(ids[i], cl, 1, "plain");
+        }
+        ids[0]
+    };
+    let left = ring(-1., &[2, 3, 4]);
+    let right = ring(1., &[2, 4]);
+    doc.add_bond(left, right, 1, "plain");
+    doc
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer and mouse checks. Set RESHIKI_UI_QA_DIR"]
+async fn ms_scissors_on_the_original_canvas() {
+    use crate::appearance::Mode;
+    let output = std::path::PathBuf::from(std::env::var_os("RESHIKI_UI_QA_DIR").unwrap());
+    std::fs::create_dir_all(&output).unwrap();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let chain = |elements: &[&str]| {
+        let mut doc = Document::default();
+        let mut previous = None;
+        for (i, element) in elements.iter().enumerate() {
+            let x = (i as f32 - (elements.len() - 1) as f32 * 0.5) * 36.4;
+            let id = doc.add_atom(
+                element,
+                World::new(x, if i % 2 == 0 { -10.5 } else { 10.5 }),
+            );
+            if let Some(from) = previous {
+                doc.add_bond(from, id, 1, "plain");
+            }
+            previous = Some(id);
+        }
+        doc
+    };
+    let example = chain(&["Br", "C", "C", "C", "Cl"]);
+    std::fs::write(
+        output.join("halogens.rsk"),
+        serde_json::to_string_pretty(&example).unwrap(),
+    )
+    .unwrap();
+    let main = Size::new(1240., 810.);
+    let chlorine = pentachlorobiphenyl();
+    std::fs::write(
+        output.join("pentachlorobiphenyl.rsk"),
+        serde_json::to_string_pretty(&chlorine).unwrap(),
+    )
+    .unwrap();
+    let mut cases = vec![
+        (
+            "multi",
+            chlorine.clone(),
+            main,
+            Mode::Light,
+            1.35,
+            World::new(-11., -45.),
+            World::new(11., 45.),
+        ),
+        (
+            "chlorine",
+            chlorine,
+            main,
+            Mode::Light,
+            1.55,
+            World::new(-11., -45.),
+            World::new(11., 45.),
+        ),
+        (
+            "two",
+            example.clone(),
+            main,
+            Mode::Light,
+            2.5,
+            World::new(-27., -38.),
+            World::new(-9., 38.),
+        ),
+        (
+            "three",
+            example.clone(),
+            main,
+            Mode::Light,
+            2.5,
+            World::new(-34., 0.),
+            World::new(34., 0.),
+        ),
+        (
+            "dark",
+            example,
+            crate::MIN_DESKTOP_SIZE,
+            Mode::Dark,
+            1.,
+            World::new(-34., 0.),
+            World::new(34., 0.),
+        ),
+        (
+            "long",
+            chain(&["C"; 13]),
+            main,
+            Mode::Light,
+            1.,
+            World::new(-90., -55.),
+            World::new(-12., 55.),
+        ),
+        (
+            "dense",
+            chain(&["C"; 13]),
+            main,
+            Mode::Light,
+            1.,
+            World::new(-216., 0.),
+            World::new(216., 0.),
+        ),
+    ];
+    if let Some(path) = std::env::var_os("RESHIKI_MS_BETA_SAMPLE") {
+        let beta = Document::from_json(&std::fs::read(path).unwrap()).unwrap();
+        cases.push((
+            "beta",
+            beta,
+            main,
+            Mode::Light,
+            2.35,
+            World::new(-24., -21.),
+            World::new(-1., 27.),
+        ));
+    }
+    for (name, doc, size, mode, zoom, from, to) in cases {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        open(&mut app, doc.clone());
+        app.appearance.mode = mode;
+        app.window_size = size;
+        app.tab.camera.zoom = zoom;
+        app.tab.camera.center = World::default();
+        app.tab.fit_to_view = false;
+        app.tab.doc.canvas_theme = if name == "dark" {
+            reshiki::canvas_theme::CanvasTheme::Dark
+        } else {
+            reshiki::canvas_theme::CanvasTheme::Light
+        };
+        app.tab.saved = app.tab.doc.clone();
+        let original = app.tab.doc.clone();
+        if name == "long" {
+            select_all(&mut app);
+        }
+        let selected = app.tab.selected.clone();
+        let mut tree = Tree::empty();
+        for _ in 0..3 {
+            for message in pass(&app, &mut renderer, &mut tree, size, None) {
+                let _ = app.update(message);
+            }
+        }
+        let viewport = Rectangle::with_size(size);
+        let mut send = |app: &mut App, event, point| {
+            let mut messages = vec![];
+            let mut view = app.view();
+            tree.diff(view.as_widget());
+            let layout =
+                view.as_widget_mut()
+                    .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+            let layout = Layout::new(&layout);
+            view.as_widget_mut().update(
+                &mut tree,
+                &event,
+                layout,
+                mouse::Cursor::Available(point),
+                &renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut iced::advanced::Shell::new(&mut messages),
+                &viewport,
+            );
+            let mut collect = Collect::new(viewport);
+            view.as_widget_mut().operate(
+                &mut tree,
+                layout,
+                &renderer,
+                &mut operation::black_box(&mut collect),
+            );
+            let snapshot = collect.snapshot();
+            let button = snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == "tool-MsScissors")
+                .and_then(|n| n.visible_bounds)
+                .unwrap();
+            let eraser = snapshot
+                .nodes
+                .iter()
+                .find(|n| n.id == "tool-Erase")
+                .and_then(|n| n.visible_bounds)
+                .unwrap();
+            assert_eq!(button.size(), eraser.size());
+            let bounds = canvas_bounds(layout, app.viewport).unwrap();
+            drop(view);
+            for message in messages {
+                let _ = app.update(message);
+            }
+            (button.center(), bounds)
+        };
+        use iced::keyboard::{Event::ModifiersChanged, Modifiers};
+        use mouse::Button::Left;
+        use mouse::Event::{ButtonPressed, ButtonReleased, CursorLeft, CursorMoved};
+        let (button, _) = send(&mut app, Event::Mouse(CursorLeft), iced::Point::ORIGIN);
+        send(
+            &mut app,
+            Event::Mouse(CursorMoved { position: button }),
+            button,
+        );
+        send(&mut app, Event::Mouse(ButtonPressed(Left)), button);
+        send(&mut app, Event::Mouse(ButtonReleased(Left)), button);
+        assert_eq!(app.tool, Tool::MsScissors);
+        let (_, canvas) = send(&mut app, Event::Mouse(CursorLeft), button);
+        let paper = app.guides.paper(canvas);
+        let camera = app.tab.camera;
+        let screen = |p| camera.screen(p, paper) + Vector::new(paper.x, paper.y);
+        let mut cuts = vec![(from, to)];
+        if name == "multi" {
+            cuts.push((World::new(-126., -22.), World::new(-126., 22.)));
+        }
+        for (index, (from, to)) in cuts.into_iter().enumerate() {
+            let (a, b) = (screen(from), screen(to));
+            if index != 0 {
+                send(
+                    &mut app,
+                    Event::Keyboard(ModifiersChanged(Modifiers::SHIFT)),
+                    a,
+                );
+            }
+            send(&mut app, Event::Mouse(CursorMoved { position: a }), a);
+            send(&mut app, Event::Mouse(ButtonPressed(Left)), a);
+            send(&mut app, Event::Mouse(CursorMoved { position: b }), b);
+            send(&mut app, Event::Mouse(ButtonReleased(Left)), b);
+        }
+        if name == "long" {
+            use iced::keyboard::{self, Key, key};
+            let mut press = |key: Key, code, modifiers| {
+                let event = keyboard::Event::KeyPressed {
+                    modified_key: key.clone(),
+                    key,
+                    physical_key: key::Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                };
+                send(&mut app, Event::Keyboard(event), screen(to));
+            };
+            // The original chain is selected. Clear the measurement and
+            // exercise both ends of its local history, then restore the cut.
+            press(
+                Key::Named(key::Named::ArrowRight),
+                key::Code::ArrowRight,
+                Modifiers::empty(),
+            );
+            press(
+                Key::Named(key::Named::Delete),
+                key::Code::Delete,
+                Modifiers::empty(),
+            );
+            let undo = Modifiers::COMMAND;
+            let redo = undo | Modifiers::SHIFT;
+            for modifiers in [undo, undo, undo, redo, redo, redo, undo] {
+                press(Key::Character("z".into()), key::Code::KeyZ, modifiers);
+            }
+        }
+        pass(
+            &app,
+            &mut renderer,
+            &mut tree,
+            size,
+            Some(&output.join(format!("canvas-{name}.png"))),
+        );
+        let mut view = app.view();
+        let node =
+            view.as_widget_mut()
+                .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+        let mut collect = Collect::new(viewport);
+        view.as_widget_mut().operate(
+            &mut tree,
+            Layout::new(&node),
+            &renderer,
+            &mut operation::black_box(&mut collect),
+        );
+        let snapshot = collect.snapshot();
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .any(|node| node.id == "ms-scissors-threshold"
+                    && node.value.as_deref() == Some("50%"))
+        );
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .any(|node| node.id == "ms-scissors-done"
+                    && node.visible_bounds.is_some_and(|r| r.width > 30.)),
+            "{name} Done button clipped"
+        );
+        let cards: Vec<_> = snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.id.starts_with("ms-fragment-"))
+            .collect();
+        let count = match name {
+            "multi" | "three" | "dark" => 3,
+            "dense" => 13,
+            _ => 2,
+        };
+        assert_eq!(cards.len(), count, "{name}");
+        for (i, node) in cards.iter().enumerate() {
+            assert!(node.name.contains("Da. Isotope envelope."));
+            let area = node.visible_bounds.unwrap();
+            assert!(area.is_within(&paper), "{name}");
+            assert!(
+                cards
+                    .iter()
+                    .take(i)
+                    .all(|other| !area.intersects(&other.bounds))
+            );
+        }
+        if name == "chlorine" {
+            assert!(
+                cards
+                    .iter()
+                    .any(|node| node.name.contains("C₆H₂Cl₃, Radical, 178.922208 Da"))
+            );
+            assert!(
+                cards
+                    .iter()
+                    .any(|node| node.name.contains("C₆H₃Cl₂, Radical, 144.961180 Da"))
+            );
+            drop(view);
+            let _ = app.update(Message::MsLabelThreshold(25));
+            assert_eq!(app.toolbar.ms_label_threshold, 25);
+            pass(
+                &app,
+                &mut renderer,
+                &mut tree,
+                size,
+                Some(&output.join("canvas-chlorine-25.png")),
+            );
+        }
+        assert_eq!(app.tab.doc, original);
+        assert_eq!(app.tab.selected, selected);
+        assert!(!app.tab.history.can_undo());
+    }
+}

@@ -176,6 +176,7 @@ impl App {
             Message::OpenScanExample(example) => return Some(self.open_scan_example(example)),
             Message::Viewport(size) => self.set_viewport(size),
             Message::Tool(tool) => self.select_tool(tool),
+            Message::MsLabelThreshold(percent) => self.toolbar.ms_label_threshold = percent,
             Message::Element(e) => self.choose_element(e),
             Message::CaptionAction(action) => {
                 // Selection and formatting stay in Properties. A text edit

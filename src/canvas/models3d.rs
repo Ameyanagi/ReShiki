@@ -65,7 +65,7 @@ impl Turn {
 
 impl MoleculeCanvas<'_> {
     pub(super) fn drawing_selected(&self) -> &[u64] {
-        if self.selected_model_view.is_some() {
+        if self.selected_model_view.is_some() || self.tool == super::Tool::MsScissors {
             &[]
         } else {
             self.selected

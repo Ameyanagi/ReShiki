@@ -220,6 +220,7 @@ impl MoleculeCanvas<'_> {
         cursor: mouse::Cursor,
     ) {
         self.draw_background(frame, state, bounds);
+        let scissors = self.scissors_preview(state);
         let base = self.joining.map(|(j, _)| &j.base).unwrap_or(self.doc);
         let inputs = memo::Inputs::new(self, state, bounds);
         // The test reference draws each complete preview from scratch.
@@ -526,7 +527,10 @@ impl MoleculeCanvas<'_> {
                         hidden,
                         self.key_object,
                     ),
-                    None => cache.render(self.doc, selected, self.key_object),
+                    None => {
+                        let (markers, original) = cache.render(self.doc, selected, self.key_object);
+                        (markers, scissors.unwrap_or(original))
+                    }
                 }
             };
             self.reserve_result_label_ink(frame, &scene, camera, bounds);

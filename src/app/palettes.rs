@@ -100,6 +100,7 @@ impl GraphicOption {
     }
 }
 pub(super) struct Memory {
+    pub ms_label_threshold: u8,
     pub bond: Tool,
     pub ring: Tool,
     pub rectangle: GraphicOption,
@@ -111,6 +112,7 @@ pub(super) struct Memory {
 impl Default for Memory {
     fn default() -> Self {
         Self {
+            ms_label_threshold: 50,
             bond: Tool::Wedge,
             ring: Tool::Ring,
             rectangle: GraphicOption::new(GraphicKind::Rectangle),

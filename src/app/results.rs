@@ -1345,6 +1345,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::CanvasInput(..)
         | Message::Canvas(..)
         | Message::Tool(..)
+        | Message::MsLabelThreshold(..)
         | Message::Element(..)
         | Message::CaptionAction(..)
         | Message::TextStyle(..)

@@ -555,6 +555,9 @@ impl App {
         }
         if matches!(message, Message::Escape) {
             self.tab.keyboard_drawing.set_chain_start(None);
+            if self.tool == Tool::MsScissors {
+                return Break(self.update(Message::Tool(Tool::Select)));
+            }
             return Break(if self.tab.inline_text.is_some() {
                 self.inline_action(inline_text::Action::Finish(false))
             } else if self.connecting().is_some() {

@@ -10,6 +10,7 @@ use std::path::Path;
 
 mod context_status;
 pub(super) mod features;
+mod ms_scissors;
 mod property_continuity;
 mod tool_focus;
 mod xtb_palette;

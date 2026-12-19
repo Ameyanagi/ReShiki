@@ -100,12 +100,12 @@ impl MoleculeCanvas<'_> {
             }
             state.modifiers = *modifiers;
         }
-        let bend_release = state.tube_bend_capture.is_some()
+        let drag_release = (state.tube_bend_capture.is_some() || state.scissors.dragging())
             && matches!(
                 event,
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
             );
-        let position = if bend_release {
+        let position = if drag_release {
             // A button-up can carry a new cursor even when no motion packet
             // preceded it. Do not substitute an old off-canvas position.
             cursor
@@ -114,7 +114,7 @@ impl MoleculeCanvas<'_> {
         } else {
             state.cursor.or(cursor.position())
         };
-        if bend_release {
+        if drag_release {
             state.cursor = position;
         }
         let point = position.map(|p| Point::new(p.x - bounds.x, p.y - bounds.y));
@@ -135,6 +135,62 @@ impl MoleculeCanvas<'_> {
                 .or_else(|| state.touch.deadline().map(Action::request_redraw_at));
         }
         state.relaxation = None;
+        if self.tool == Tool::MsScissors && state.gesture.is_none() {
+            match event {
+                Event::Mouse(mouse::Event::CursorMoved { .. }) if state.scissors.dragging() => {
+                    state.scissors.track(self.camera.world(point?, bounds));
+                    return Some(Action::request_redraw().and_capture());
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                    if state.scissors.dragging() =>
+                {
+                    state.scissors.finish(
+                        self.doc,
+                        self.camera,
+                        point.map(|p| self.camera.world(p, bounds)),
+                        &mut state.scene.get_mut().scissors,
+                    );
+                    return Some(Action::request_redraw().and_capture());
+                }
+                Event::Mouse(mouse::Event::CursorMoved { .. }) if inside || was_inside => {
+                    return Some(Action::request_redraw());
+                }
+                // The selection is still present, but hidden during a measurement.
+                // Never let these keys fall through to its document shortcuts.
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Delete | Named::Backspace),
+                    ..
+                }) => {
+                    state.scissors.clear();
+                    return Some(Action::request_redraw().and_capture());
+                }
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key:
+                        Key::Named(
+                            Named::ArrowLeft
+                            | Named::ArrowRight
+                            | Named::ArrowUp
+                            | Named::ArrowDown,
+                        ),
+                    ..
+                }) => return Some(Action::capture()),
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Character(c),
+                    modifiers,
+                    ..
+                }) if modifiers.command()
+                    && !modifiers.alt()
+                    && (c.eq_ignore_ascii_case("z")
+                        || (crate::platform::windows() && c.eq_ignore_ascii_case("y"))) =>
+                {
+                    state
+                        .scissors
+                        .step_history(modifiers.shift() || c.eq_ignore_ascii_case("y"));
+                    return Some(Action::request_redraw().and_capture());
+                }
+                _ => {}
+            }
+        }
         if matches!(
             event,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -307,6 +363,13 @@ impl MoleculeCanvas<'_> {
         // until the sample lands.
         if self.color_pick {
             return mouse::Interaction::Crosshair;
+        }
+        if self.tool == Tool::MsScissors
+            && let Some(point) = cursor.position_in(bounds)
+        {
+            return state
+                .scissors
+                .cursor(self.camera.world(point, bounds), self.camera);
         }
         if let Some(bend) = self.tube_bend {
             if matches!(state.gesture, Some(Gesture::Pan { .. }))

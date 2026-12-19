@@ -680,6 +680,13 @@ pub(crate) fn entries() -> Vec<Entry> {
             &["mass", "MW", "rounding", "decimals", "inspector"],
         ),
         entry(
+            "Left toolbar → MS Scissors",
+            "MS Scissors",
+            "Drag the red dotted line across bonds to see each fragment’s formula, exact radical mass and isotope pattern. Shift-drag adds another cut. Match the colors and numbers to the cards. Label peaks ≥ sets the minimum relative abundance for labels. Hover for precise masses. Click empty space to clear or press Esc to exit.",
+            Anywhere,
+            &["mass spec", "mass spectrometry", "radical", "fragment", "isotope envelope"],
+        ),
+        entry(
             "Right-click → Show formula & masses below",
             "Formula and masses below a molecule",
             "Formula, Mol. Wt. and Exact Mass under the molecule; set each mass's decimal places beside its pin in Properties",

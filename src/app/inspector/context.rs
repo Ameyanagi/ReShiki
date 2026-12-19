@@ -238,6 +238,7 @@ impl App {
             Tool::Equipment => "Next equipment",
             Tool::Icons => "Next icon",
             Tool::Tilt => "Tilt",
+            Tool::MsScissors => "MS Scissors",
             Tool::StretchBond { .. } => "Stretch bond",
             Tool::EditPoints => "Edit points",
             Tool::Erase => "Erase",

@@ -329,6 +329,7 @@ pub enum Message {
     CanvasInput((u64, u64), Edit),
     Canvas(Edit),
     Tool(Tool),
+    MsLabelThreshold(u8),
     Element(String),
     CaptionAction(iced::widget::text_editor::Action),
     TextStyle(reshiki::typography::StyleChange),

@@ -2505,6 +2505,13 @@ fn tools() -> Vec<Command> {
         tool("Select tool", "pointer arrow pick", Tool::Select).keys("v"),
         tool("Lasso tool", "freehand select", Tool::Lasso).keys("l"),
         tool("Tilt tool", "3d rotate perspective", Tool::Tilt),
+        send(
+            "MS Scissors",
+            T,
+            "Drag across bonds to preview exact radical masses and isotope patterns",
+            "mass spec spectrometry fragment scissors cut isotope envelope homolysis",
+            Message::Tool(Tool::MsScissors),
+        ),
         tool(
             "Straight chain tool",
             "alkyl zigzag carbon chain",

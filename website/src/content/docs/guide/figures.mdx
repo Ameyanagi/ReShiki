@@ -90,6 +90,21 @@ The lines update with every edit to the molecule, in the same Undo step. A salt'
 
 CDXML and CDX files keep the caption as ChemDraw linked property text, so ChemDraw updates it too. A caption with **cLogP** or **TPSA** is saved as plain text. ChemDraw files with linked property text open with the link. Text that covers more than one molecule, such as both ions of a salt, opens as plain text. Other formats save the text.
 
+### Measure fragments with MS Scissors
+
+Choose the scissors icon above the bond tools in the left toolbar. Drag a red dotted line across one or more bonds. Each fragment has a matching color and number on its card. Hover over either one to highlight the pair.
+
+Drag either endpoint to adjust the cut. **Shift-drag** adds another line. A plain drag starts over. Click blank paper to clear the preview, or press **Esc** to return to Select. The drawing stays unchanged.
+
+Read exact mass in Da above the spectrum and along its horizontal axis. **Label peaks ≥** shows the mass and relative abundance of signals at or above **50%** by default. Each fragment’s tallest signal is 100%. Lower the cutoff to label weaker peaks. Hover over any stick to read its mass to six decimal places and its relative abundance.
+
+The [radical calculation](/developer/molecular-identity/#ms-scissors) keeps the original hydrogen counts. Cutting one bond in a ring can leave one connected fragment.
+
+<Screenshot
+  src="/doc-images/ms-scissors/three-fragments.png"
+  alt="A red dotted line crosses two carbon bonds. The three fragments have separate exact masses and isotope envelopes."
+/>
+
 ### Draw a pen path
 
 1. Choose **Pen path** in the tools palette and drag the first segment.

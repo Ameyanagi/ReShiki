@@ -127,7 +127,9 @@ impl MoleculeCanvas<'_> {
                     .position(|(finger, _)| *finger == id)?;
                 let mut events = Vec::new();
                 if matches!(event, touch::Event::FingerLost { .. })
-                    && (state.equipment_trial.is_some() || state.tube_bend_capture.is_some())
+                    && (state.equipment_trial.is_some()
+                        || state.tube_bend_capture.is_some()
+                        || state.scissors.dragging())
                 {
                     let action = Self::cancel_touch_edit(state);
                     state.touch.fingers.remove(index);
@@ -183,6 +185,7 @@ impl MoleculeCanvas<'_> {
     }
 
     fn cancel_touch_edit(state: &mut State) -> Action<Edit> {
+        state.scissors.cancel();
         let bend = state
             .tube_bend_capture
             .take()

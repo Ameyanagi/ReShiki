@@ -125,6 +125,13 @@ impl MoleculeCanvas<'_> {
                 Action::request_redraw().and_capture()
             });
         }
+        if self.tool == Tool::MsScissors {
+            state.last_click = None;
+            state
+                .scissors
+                .start(p, self.camera, state.modifiers.shift());
+            return Some(Action::request_redraw().and_capture());
+        }
         if self.tool == Tool::Erase {
             state.gesture = Some(Gesture::Erase { last: p });
             return Some(Action::publish(Edit::EraseStart(p)).and_capture());

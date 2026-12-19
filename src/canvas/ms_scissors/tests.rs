@@ -1,0 +1,241 @@
+use super::*;
+use crate::canvas::{ChainMode, Tool, tests::chain_canvas};
+use iced::keyboard::{self, Event::ModifiersChanged, Modifiers, key};
+use iced::mouse::Event::{ButtonPressed, ButtonReleased};
+use iced::mouse::{Button::Left, Cursor};
+use iced::{Event, touch, widget::canvas::Program};
+
+fn bounds() -> Rectangle {
+    Rectangle::new(Point::new(120., 63.), iced::Size::new(900., 520.))
+}
+
+fn chain() -> Document {
+    let mut doc = Document::default();
+    let mut last = None;
+    for (i, element) in ["Br", "C", "C", "C", "Cl"].into_iter().enumerate() {
+        let at = World::new((i as f32 - 2.) * 36., if i % 2 == 0 { -10. } else { 10. });
+        let id = doc.add_atom(element, at);
+        if let Some(other) = last {
+            doc.add_bond(other, id, 1, "plain");
+        }
+        last = Some(id);
+    }
+    doc
+}
+
+struct Paper<'a> {
+    view: MoleculeCanvas<'a>,
+    state: State,
+    analysis: Analysis,
+}
+
+impl<'a> Paper<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let mut view = chain_canvas(doc, ChainMode::Straight);
+        view.tool = Tool::MsScissors;
+        Self {
+            view,
+            state: State::default(),
+            analysis: Analysis::new(doc),
+        }
+    }
+
+    fn screen(&self, at: World) -> Point {
+        let paper = self.view.guides.paper(bounds());
+        self.view.camera.screen(at, paper) + iced::Vector::new(paper.x, paper.y)
+    }
+
+    fn send(&mut self, event: Event) {
+        let edit = self
+            .view
+            .update(&mut self.state, &event, bounds(), Cursor::Unavailable)
+            .and_then(|action| action.into_inner().0);
+        assert!(edit.is_none_or(|edit| edit.is_hover()));
+        self.analysis
+            .refresh(self.view.doc, &self.state.scissors.lines);
+    }
+
+    fn move_to(&mut self, at: World) {
+        self.send(Event::Mouse(mouse::Event::CursorMoved {
+            position: self.screen(at),
+        }));
+    }
+
+    fn press(&mut self, at: World) {
+        self.move_to(at);
+        self.send(Event::Mouse(ButtonPressed(Left)));
+    }
+
+    fn release(&mut self) {
+        self.send(Event::Mouse(ButtonReleased(Left)));
+    }
+
+    fn drag(&mut self, from: World, to: World) {
+        self.press(from);
+        self.move_to(to);
+        self.release();
+    }
+}
+
+#[test]
+fn finite_line_grows_and_retracts_without_editing_the_chain() {
+    let doc = chain();
+    let before = doc.clone();
+    let mut paper = Paper::new(&doc);
+    paper.press(World::new(-34., 0.));
+    for (x, hits) in [(-26., 0), (0., 1), (34., 2), (0., 1), (34., 2)] {
+        paper.move_to(World::new(x, 0.));
+        assert_eq!(paper.analysis.cuts.len(), hits);
+        let pieces = &paper.analysis.pieces;
+        assert_eq!(pieces.len(), if hits == 0 { 0 } else { hits + 1 });
+        assert!(paper.state.scissors.history.is_empty());
+        if hits > 0 {
+            let total: f64 = pieces.iter().map(|p| p.fragment.exact_mass).sum();
+            assert!((total - 155.934139972).abs() < 1e-8);
+        }
+    }
+    paper.release();
+    assert_eq!(paper.state.scissors.history.len(), 1);
+    let pieces = &paper.analysis.pieces;
+    for (piece, (formula, radicals, mass)) in pieces.iter().zip([
+        ("CH₂Br", 1, 92.933987164),
+        ("CH₂", 2, 14.015650064),
+        ("CH₂Cl", 1, 48.984502744),
+    ]) {
+        assert_eq!(piece.fragment.formula, formula);
+        assert_eq!(piece.fragment.radicals, radicals);
+        assert!((piece.fragment.exact_mass - mass).abs() < 1e-8);
+    }
+    let m2 = |i: usize| {
+        let peaks = pieces[i].peaks.as_ref().unwrap();
+        peaks.iter().find(|peak| peak.offset == 2).unwrap().relative
+    };
+    assert!((96.0..99.0).contains(&m2(0)));
+    assert!((31.0..33.0).contains(&m2(2)));
+    assert_eq!(doc, before);
+}
+
+#[test]
+fn endpoint_adjustment_survives_zoom_and_rulers_and_undo_stays_local() {
+    let doc = chain();
+    let mut paper = Paper::new(&doc);
+    let (left, middle, right) = (-34., 0., 34.);
+    let at = |x| World::new(x, 0.);
+    paper.drag(at(left), at(middle));
+    paper.view.guides.rulers = true;
+    paper.view.camera = Camera {
+        center: World::new(19., -12.),
+        zoom: 2.5,
+    };
+    paper.drag(at(middle), at(right));
+    assert_eq!(paper.state.scissors.lines.len(), 1);
+    assert_eq!(paper.state.scissors.lines[0].a, at(left));
+    assert_eq!(paper.analysis.cuts.len(), 2);
+
+    paper.drag(at(middle), at(right));
+    assert_eq!(paper.analysis.cuts.len(), 1);
+    paper.send(Event::Keyboard(ModifiersChanged(Modifiers::SHIFT)));
+    paper.drag(at(left), at(-5.));
+    assert_eq!(paper.state.scissors.lines.len(), 2);
+    assert_eq!(paper.analysis.cuts.len(), 2);
+    paper.send(Event::Keyboard(ModifiersChanged(Modifiers::empty())));
+    let blank = World::new(110., 50.);
+    paper.drag(blank, blank);
+    assert!(paper.state.scissors.lines.is_empty());
+    assert!(paper.analysis.pieces.is_empty());
+    paper.send(Event::Keyboard(keyboard::Event::KeyPressed {
+        key: keyboard::Key::Character("z".into()),
+        modified_key: keyboard::Key::Character("z".into()),
+        physical_key: key::Physical::Code(key::Code::KeyZ),
+        location: keyboard::Location::Standard,
+        modifiers: Modifiers::COMMAND,
+        text: None,
+        repeat: false,
+    }));
+    assert_eq!(paper.state.scissors.lines.len(), 2);
+    assert_eq!(paper.analysis.pieces.len(), 3);
+    paper.view.tool = Tool::Select;
+    paper.view.sync_pointer(&mut paper.state);
+    assert!(paper.state.scissors.lines.is_empty());
+    assert!(paper.state.scissors.history.is_empty());
+}
+
+#[test]
+fn clicking_one_ring_bond_opens_it_without_splitting_or_capping() {
+    let mut doc = Document::default();
+    reshiki::editing::ring(&mut doc, World::default(), 6, false, 5.);
+    let mut paper = Paper::new(&doc);
+    let (pair, bond) = paper.analysis.bonds[0];
+    let mid = bond.a.lerp(bond.b, 0.5);
+    paper.drag(mid, mid);
+    assert_eq!(paper.analysis.cuts, [pair]);
+    assert_eq!(paper.analysis.pieces.len(), 1);
+    let fragment = &paper.analysis.pieces[0].fragment;
+    assert_eq!(fragment.formula, "C₆H₁₂");
+    assert_eq!(fragment.radicals, 2);
+    assert!((fragment.exact_mass - 84.093900384).abs() < 1e-8);
+}
+
+#[test]
+fn lost_touch_and_unfocus_restore_the_previous_cut() {
+    let doc = chain();
+    let mut paper = Paper::new(&doc);
+    paper.drag(World::new(-34., 0.), World::new(-7., 0.));
+    let saved = paper.analysis.cuts.clone();
+    assert_eq!(saved.len(), 1);
+    let from = World::new(6., 0.);
+    let to = World::new(34., 0.);
+    let id = touch::Finger(2);
+    let position = paper.screen(to);
+    paper.send(Event::Touch(touch::Event::FingerPressed {
+        id,
+        position: paper.screen(from),
+    }));
+    paper.send(Event::Touch(touch::Event::FingerMoved { id, position }));
+    assert_ne!(paper.analysis.cuts, saved);
+    paper.send(Event::Touch(touch::Event::FingerLost { id, position }));
+    assert_eq!(paper.analysis.cuts, saved);
+    assert!(!paper.state.pressed());
+    paper.press(from);
+    paper.move_to(to);
+    assert_ne!(paper.analysis.cuts, saved);
+    paper.send(Event::Window(iced::window::Event::Unfocused));
+    assert_eq!(paper.analysis.cuts, saved);
+    assert!(!paper.state.pressed());
+    assert_eq!(paper.state.scissors.history.len(), 1);
+}
+
+#[test]
+fn crossing_a_two_sided_label_cuts_the_actual_exit_bond() -> Result<(), String> {
+    let mut doc = chain();
+    let ids = doc.all_ids();
+    doc.contract(&ids[1..4], "Bridge", "")?;
+    let mut paper = Paper::new(&doc);
+    // The hidden exit starts at x=36. Only the visible bond crosses x=28.
+    paper.drag(World::new(28., -22.), World::new(28., 22.));
+    assert_eq!(paper.analysis.cuts, [(ids[3], ids[4])]);
+    assert_eq!(paper.analysis.pieces[1].fragment.formula, "Cl");
+    Ok(())
+}
+
+#[test]
+fn a_click_only_cuts_the_chosen_bond_even_near_another_molecule() {
+    let mut doc = Document::default();
+    let mut pairs = vec![];
+    for y in [0., 18.] {
+        let a = doc.add_atom("C", World::new(-21., y));
+        let b = doc.add_atom("C", World::new(21., y));
+        doc.add_bond(a, b, 1, "plain");
+        pairs.push((a, b));
+    }
+    for zoom in [1., 2.] {
+        let mut paper = Paper::new(&doc);
+        paper.view.camera.zoom = zoom;
+        paper.drag(World::default(), World::default());
+        assert_eq!(paper.analysis.cuts, [pairs[0]]);
+        assert_eq!(paper.analysis.pieces.len(), 2);
+        paper.drag(World::new(10., -29.), World::new(10., 28.));
+        assert_eq!(paper.analysis.cuts, pairs);
+        assert_eq!(paper.analysis.pieces.len(), 4);
+    }
+}

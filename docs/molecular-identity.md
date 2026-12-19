@@ -22,11 +22,43 @@ calculated properties in a collapsed card.
    unpaired electrons, molecular classes, **Predict NMR…**, and **Recalculate**.
    The existing property pins and caption decimal-place choices stay available.
 
+## MS Scissors
+
+Choose the scissors icon above the bond tools in the left toolbar. Drag a
+red dotted line across one or more bonds. Match each fragment to its card
+by color and number. Hover over the structure or card to highlight the pair.
+
+- Drag either endpoint to adjust a cut. Click a bond for a short cut.
+- **Shift-drag** adds another line. A plain drag starts over.
+- Click blank paper or press **Delete** to clear all lines. The Undo and
+  Redo shortcuts step through cuts while the tool is active.
+- **Done** or **Esc** returns to Select. The measurements stay out of
+  saved drawings and exports.
+
+Each card shows the formula, radical count, exact mass in Da and isotope
+envelope. Hover over the mass for six decimal places. The horizontal axis
+shows absolute mass in Da. The tallest peak in each fragment is 100%.
+**Label peaks ≥** starts at **50%**. Changing it affects only the labels.
+If two labels would overlap, the stronger peak gets priority. Hover over
+any stick for its mass and relative abundance.
+
+The calculation uses [homolytic cleavage](https://goldbook.iupac.org/terms/view/H02851).
+Each end keeps one electron per broken bond pair and its original hydrogen
+count. Cutting a single bond in a ring can leave one connected diradical.
+The counts use one Kekulé form for aromatic circles. Formal charges and
+explicit isotope labels carry through to the fragment. Charged fragments
+include the electron mass correction, and the readout remains in Da.
+
+The preview groups isotopes of equal nominal mass at their
+abundance-weighted mean mass. It shows up to 12 peaks and approximates
+very broad envelopes. The cards describe the cuts you draw. They cannot
+predict which fragments an instrument will produce or their relative yields.
+
 ## Limits
 
-- A partial selection keeps its fragment formula and identifiers, including
-  recalculated implicit hydrogens at cut bonds. Generate a name or place a name
-  only after selecting a complete supported molecule.
+- In **Properties → Identity**, a partial selection shows its formula and
+  identifiers with recalculated implicit hydrogens at cut bonds. Generate a
+  name or place a name only after selecting a complete supported molecule.
 - Attachment points and crystals retain their composition notices. Identity
   does not present ordinary molecular identifiers for those scopes.
 - Unavailable identifiers cannot be copied. Clipboard access can be refused;

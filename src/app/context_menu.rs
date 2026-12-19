@@ -788,6 +788,11 @@ impl App {
                 reshiki::compound_numbers::label(&self.tab.doc, &target).is_none(),
             ));
             entries.push(command(
+                "MS Scissors",
+                Message::Tool(Tool::MsScissors),
+                true,
+            ));
+            entries.push(command(
                 "Show formula & masses below",
                 Message::ShowMasses(target),
                 missing,
