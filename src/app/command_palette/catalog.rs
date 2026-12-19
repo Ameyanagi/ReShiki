@@ -1582,8 +1582,8 @@ fn analysis(app: &App) -> Vec<Command> {
         Command::new(
             "Isotope envelope",
             Analyze,
-            "View the intact molecule’s isotope masses and relative abundances",
-            "mass spectrum natural isotopic distribution pattern exact mass abundance",
+            "View isotope masses and insert a peak table or spectrum below a molecule",
+            "mass spectrum natural isotopic distribution pattern exact mass abundance insert table fragments",
             Run::Send(vec![Message::Inspector(InspectorTab::IsotopeEnvelope)]),
         ),
         molecule(

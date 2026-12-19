@@ -40,7 +40,7 @@ mod models3d;
 pub(crate) use models3d::model_images_of;
 pub(crate) use models3d::{ModelImage, forget_model_images};
 mod movement;
-mod ms_scissors;
+pub(crate) mod ms_scissors;
 pub(crate) mod nmr;
 pub(crate) mod optimization;
 pub(crate) mod overlay;
@@ -157,6 +157,8 @@ pub enum TransformField {
 
 #[derive(Debug, Clone)]
 pub enum Edit {
+    /// Retain a completed measurement without editing the drawing. Empty clears it.
+    MsFragments(Vec<ms_scissors::FragmentReadout>),
     /// A disposable tube-bend handle updates the app-owned preview only.
     TubeBendDrag {
         token: (u64, u64),

@@ -403,6 +403,7 @@ async fn ms_scissors_on_the_original_canvas() {
                     .all(|other| !area.intersects(&other.bounds))
             );
         }
+        drop(view);
         if name == "chlorine" {
             assert!(
                 cards
@@ -414,7 +415,6 @@ async fn ms_scissors_on_the_original_canvas() {
                     .iter()
                     .any(|node| node.name.contains("C₆H₃Cl₂, Radical, 144.961180 Da"))
             );
-            drop(view);
             let _ = app.update(Message::MsLabelThreshold(25));
             assert_eq!(app.toolbar.ms_label_threshold, 25);
             pass(
@@ -482,5 +482,91 @@ async fn ms_scissors_on_the_original_canvas() {
         assert_eq!(app.tab.doc, original);
         assert_eq!(app.tab.selected, selected);
         assert!(!app.tab.history.can_undo());
+        if matches!(name, "chlorine" | "chlorine-compact" | "three") {
+            use crate::app::inspector::{
+                Action,
+                isotope_envelope::{InsertKind, IsotopeAction, Source},
+            };
+            let _ = app.update(Message::Tool(Tool::Select));
+            let _ = app.update(Message::Inspector(InspectorTab::Properties));
+            let _ = pass(
+                &app,
+                &mut renderer,
+                &mut tree,
+                size,
+                Some(&output.join(format!("retained-{name}.png"))),
+            );
+            let send_action = |app: &mut App, a| {
+                let _ = app.update(Message::InspectorAction(Action::Isotope(a)));
+                assert!(!app.error, "{}", app.status);
+            };
+            send_action(&mut app, IsotopeAction::Inspect(Source::Fragment(0)));
+            assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+            assert_eq!(app.tool, Tool::Select);
+            if name == "chlorine-compact" {
+                send_action(&mut app, IsotopeAction::Format(InsertKind::Both));
+            }
+            let _ = pass(
+                &app,
+                &mut renderer,
+                &mut tree,
+                size,
+                Some(&output.join(format!("fragment-{name}.png"))),
+            );
+            send_action(&mut app, IsotopeAction::InsertAll);
+            assert_eq!(app.tab.doc.groups.len(), count);
+            if name == "chlorine-compact" {
+                let labels = app
+                    .tab
+                    .doc
+                    .annotations
+                    .iter()
+                    .filter(|a| a.text.contains('\n'))
+                    .map(|a| a.text.as_str())
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    labels,
+                    [
+                        "178.922\n100.0%",
+                        "180.919\n96.1%",
+                        "144.961\n100.0%",
+                        "146.958\n64.1%"
+                    ]
+                );
+            }
+            assert_eq!(
+                app.tab
+                    .doc
+                    .graphics
+                    .iter()
+                    .filter(|g| g.table.is_some())
+                    .count(),
+                count
+            );
+            assert!(!app.tab.selected.is_empty());
+            assert_eq!(app.tab.doc.bonds, original.bonds);
+            assert_eq!(app.tab.doc.atoms, original.atoms);
+            std::fs::write(
+                output.join(format!("inserted-{name}.rsk")),
+                app.tab.doc.file_json().unwrap(),
+            )
+            .unwrap();
+            super::snapshot(
+                &mut app,
+                &mut renderer,
+                size,
+                &output.join(format!("selected-{name}.png")),
+            );
+            app.set_selection(Vec::new());
+            super::snapshot(
+                &mut app,
+                &mut renderer,
+                size,
+                &output.join(format!("inserted-{name}.png")),
+            );
+            let _ = app.update(Message::Undo);
+            assert_eq!(app.tab.doc, original);
+            assert!(!app.tab.history.can_undo());
+        }
     }
 }

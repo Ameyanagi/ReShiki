@@ -1561,6 +1561,16 @@ impl App {
                     .context_menu
                     .as_ref()
                     .is_some_and(|menu| self.context_has_model_menu(menu.page));
+                // A secondary click inside a multi-selection preserves it. For the
+                // isotope envelope, the clicked molecule identifies the spectrum.
+                if matches!(
+                    message.as_ref(),
+                    Message::Inspector(InspectorTab::IsotopeEnvelope)
+                ) && let Some(target) = self.context_property_target()
+                    && self.property_target(&[]).as_ref() != Some(&target)
+                {
+                    self.set_selection(target);
+                }
                 self.context_menu = None;
                 let task = self.update(*message);
                 return if model {

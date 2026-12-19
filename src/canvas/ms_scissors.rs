@@ -11,7 +11,7 @@ use iced::{Rectangle, mouse};
 use reshiki::{palette::Color as Paint, scene::Primitive};
 use reshiki_chemistry::isotopes::{self, Peak};
 use reshiki_model::ms_scissors::{self, Fragment, Molecule};
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 const COLORS: [[u8; 3]; 6] = [
     [23, 102, 175],
@@ -25,6 +25,16 @@ const COLORS: [[u8; 3]; 6] = [
 mod cards;
 #[cfg(test)]
 mod tests;
+
+/// A finished measurement independent of the temporary canvas overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FragmentReadout {
+    pub ids: Vec<u64>,
+    pub formula: String,
+    pub kind: String,
+    pub exact_mass: f64,
+    pub peaks: Arc<[Peak]>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Line {
@@ -123,7 +133,7 @@ impl Session {
             );
             if let Ok(peaks) = &piece.peaks {
                 name.push_str(" Isotope envelope.");
-                for peak in peaks {
+                for peak in peaks.iter() {
                     let _ = write!(name, " {:.6} Da at {:.3}%.", peak.mass, peak.relative);
                 }
             } else {
@@ -193,16 +203,18 @@ impl Session {
         camera: Camera,
         point: Option<World>,
         cache: &mut Option<Box<Analysis>>,
-    ) {
+    ) -> bool {
         let Some(end) = point else {
             self.cancel();
-            return;
+            return false;
         };
-        let Some(drag) = self.drag.take() else { return };
+        let Some(drag) = self.drag.take() else {
+            return false;
+        };
         if drag.press.distance(end) < camera.world_len(DRAG_SLOP_PX) {
             if drag.adjusting {
                 self.lines = drag.before;
-                return;
+                return false;
             }
             self.lines.pop();
             self.lines
@@ -214,6 +226,7 @@ impl Session {
             self.history.push(drag.before);
             self.redo.clear();
         }
+        true
     }
 
     pub(super) fn cancel(&mut self) {
@@ -230,19 +243,43 @@ impl Session {
         }
     }
 
-    pub(super) fn step_history(&mut self, redo: bool) {
+    pub(super) fn step_history(&mut self, redo: bool) -> bool {
         if self.dragging() {
             self.cancel();
-            return;
+            return false;
         }
         let (from, to) = if redo {
             (&mut self.redo, &mut self.history)
         } else {
             (&mut self.history, &mut self.redo)
         };
-        if let Some(next) = from.pop() {
-            to.push(std::mem::replace(&mut self.lines, next));
+        let Some(next) = from.pop() else { return false };
+        to.push(std::mem::replace(&mut self.lines, next));
+        true
+    }
+
+    pub(super) fn readouts(
+        &self,
+        doc: &Document,
+        cache: &mut Option<Box<Analysis>>,
+    ) -> Vec<FragmentReadout> {
+        if self.lines.is_empty() {
+            return vec![];
         }
+        // Button-up can change the final endpoint before the next redraw.
+        let analysis = cache.get_or_insert_with(|| Box::new(Analysis::new(doc)));
+        analysis.refresh(doc, &self.lines);
+        analysis
+            .pieces
+            .iter()
+            .map(|piece| FragmentReadout {
+                ids: piece.fragment.ids.clone(),
+                formula: piece.fragment.formula.clone(),
+                kind: piece.kind(),
+                exact_mass: piece.fragment.exact_mass,
+                peaks: piece.peaks.as_ref().cloned().unwrap_or_default(),
+            })
+            .collect()
     }
 }
 
@@ -250,7 +287,7 @@ type Bond = (u64, u64);
 
 struct Piece {
     fragment: Fragment,
-    peaks: Result<Vec<Peak>, String>,
+    peaks: Result<Arc<[Peak]>, String>,
     points: Vec<World>,
     bonds: Vec<Line>,
 }
@@ -395,7 +432,7 @@ impl Analysis {
                             .filter_map(|id| self.points.get(id).copied())
                             .collect(),
                         bonds: vec![],
-                        peaks: isotopes::envelope(&fragment.atoms),
+                        peaks: isotopes::envelope(&fragment.atoms).map(Arc::from),
                         fragment,
                     }
                 })),

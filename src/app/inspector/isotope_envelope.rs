@@ -1,18 +1,70 @@
-//! The intact molecule stays independent of temporary MS Scissors cuts.
-use super::*;
-use crate::{app::workspace::hairline, canvas::isotope_envelope::Plot};
-use iced::widget::column;
-use reshiki::chemistry::{
-    self,
-    isotopes::{self, Peak},
-};
-use std::{fmt::Write, sync::Arc};
+//! Inspect an intact molecule or the last MS Scissors result for this drawing.
+mod figure;
+mod insert;
 
-#[derive(Clone)]
-struct Spectrum {
-    formula: String,
-    exact_mass: f64,
-    peaks: Arc<[Peak]>,
+use super::*;
+use crate::{
+    app::workspace::{hairline, tool_choice},
+    canvas::{isotope_envelope::Plot, ms_scissors::FragmentReadout as Spectrum},
+};
+use iced::widget::column;
+use reshiki::chemistry::{self, isotopes};
+use std::fmt::{self, Write};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum InsertKind {
+    #[default]
+    Table,
+    Spectrum,
+    Both,
+}
+
+impl fmt::Display for InsertKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Table => "Table",
+            Self::Spectrum => "Spectrum",
+            Self::Both => "Both",
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    Intact,
+    Fragment(usize),
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Intact => f.write_str("Intact molecule"),
+            Self::Fragment(index) => write!(f, "Fragment {}", index + 1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum IsotopeAction {
+    Inspect(Source),
+    Format(InsertKind),
+    Insert,
+    InsertAll,
+    ForgetCut,
+}
+
+impl IsotopeAction {
+    fn message(self) -> Message {
+        Message::InspectorAction(Action::Isotope(self))
+    }
+}
+
+pub(super) struct Measurement {
+    pub(super) epoch: u64,
+    pub(super) revision: u64,
+    pieces: Vec<Spectrum>,
+    shown: Source,
 }
 
 pub(super) struct Cache {
@@ -21,8 +73,48 @@ pub(super) struct Cache {
 }
 
 impl App {
+    pub(in crate::app) fn record_ms_fragments(&mut self, pieces: Vec<Spectrum>) {
+        self.tab.inspector_ui.ms_measurement = (!pieces.is_empty()).then_some(Measurement {
+            epoch: self.tab.file_epoch,
+            revision: self.tab.revision,
+            pieces,
+            shown: Source::Intact,
+        });
+    }
+
+    fn measurement(&self) -> Option<&Measurement> {
+        self.tab
+            .inspector_ui
+            .ms_measurement
+            .as_ref()
+            .filter(|m| m.epoch == self.tab.file_epoch && m.revision == self.tab.revision)
+    }
+
+    pub(in crate::app) fn inspect_intact_molecule(&mut self) {
+        if let Some(cut) = &mut self.tab.inspector_ui.ms_measurement {
+            cut.shown = Source::Intact;
+        }
+    }
+
+    fn shown_spectrum(&self) -> Result<Spectrum, String> {
+        if let Some(m) = self.measurement()
+            && let Source::Fragment(index) = m.shown
+        {
+            return m
+                .pieces
+                .get(index)
+                .cloned()
+                .ok_or_else(|| "Select a fragment from the last cut.".into());
+        }
+        self.intact_spectrum()
+    }
+
     fn intact_spectrum(&self) -> Result<Spectrum, String> {
-        let key = self.property_request_key();
+        let mut key = self.property_request_key();
+        if key.atoms.is_empty() {
+            // A selected figure has no atoms. A lone molecule is still unambiguous.
+            key = self.whole_property_key();
+        }
         let mut entry = self.tab.inspector_ui.isotope_envelope.borrow_mut();
         if let Some(saved) = entry.as_ref().filter(|saved| saved.key == key) {
             return saved.result.clone();
@@ -64,6 +156,8 @@ impl App {
         let values = chemistry::properties(&facts)?;
         let peaks = isotopes::envelope(&facts)?;
         Ok(Spectrum {
+            ids: ids.clone(),
+            kind: "Intact molecule".into(),
             formula: values.display_formula,
             exact_mass: values.exact_mass,
             peaks: peaks.into(),
@@ -71,7 +165,10 @@ impl App {
     }
 
     pub(super) fn isotope_peak_list(&self) -> Option<String> {
-        let spectrum = self.intact_spectrum().ok()?;
+        let spectrum = self.shown_spectrum().ok()?;
+        if spectrum.peaks.is_empty() {
+            return None;
+        }
         let mut list = String::from("Mass (Da)\tRelative intensity (%)\n");
         for peak in &*spectrum.peaks {
             let _ = writeln!(list, "{:.6}\t{:.3}", peak.mass, peak.relative);
@@ -88,16 +185,50 @@ impl App {
         ]
         .align_y(Alignment::Center)
         .spacing(5);
-        let body = column![title].spacing(7);
-        let spectrum = match self.intact_spectrum() {
+        let mut body = column![title].spacing(7);
+        let mut source = Source::Intact;
+        if let Some(cut) = self.measurement() {
+            source = cut.shown;
+            let choices = std::iter::once(Source::Intact)
+                .chain((0..cut.pieces.len()).map(Source::Fragment))
+                .collect();
+            body = body.push(
+                row![
+                    text("Source").size(12).style(muted_text),
+                    tool_choice(
+                        "isotope-envelope",
+                        "source",
+                        "Intact molecule or last cut fragment",
+                        choices,
+                        Some(source),
+                        |s| IsotopeAction::Inspect(s).message()
+                    ),
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+            );
+        } else {
+            body = body.push(section("Intact molecule"));
+        }
+        let spectrum = match self.shown_spectrum() {
             Ok(spectrum) => spectrum,
             Err(problem) => {
-                return body.push(text(problem).size(13).style(muted_text)).into();
+                return body
+                    .push(text(problem).size(13).style(muted_text))
+                    .extend(self.measurement().map(|_| self.insert_controls(true)))
+                    .into();
             }
         };
         let formula = self.shown_formula(&spectrum.formula);
+        let mut heading = row![text(formula.clone()).size(20)]
+            .align_y(Alignment::Center)
+            .spacing(8);
+        if source != Source::Intact {
+            heading = heading.push(text(spectrum.kind).size(12).style(muted_text));
+        }
+        body = body.push(heading);
         let mut description = format!(
-            "Intact molecule {formula}. Exact mass {:.6} Da. Isotope envelope.",
+            "{source} {formula}. Exact mass {:.6} Da. Isotope envelope.",
             spectrum.exact_mass
         );
         let mut rows = column![].spacing(4);
@@ -127,6 +258,7 @@ impl App {
                     .size(12),
             ]);
         }
+        let has_peaks = !spectrum.peaks.is_empty();
         let plot = iced::widget::canvas(Plot {
             peaks: spectrum.peaks,
             threshold: self.toolbar.ms_label_threshold,
@@ -169,9 +301,18 @@ impl App {
             Space::new().width(Length::Fill),
             section("Rel. intensity"),
         ];
-        body.push(section("Intact molecule"))
-            .push(text(formula).size(20))
-            .push(mass)
+        body = body.push(mass);
+        if !has_peaks {
+            return body
+                .push(
+                    text("Isotope data unavailable for this fragment.")
+                        .size(12)
+                        .style(muted_text),
+                )
+                .into();
+        }
+        body.push(self.insert_controls(false))
+            .extend(self.insert_all_button())
             .push(hairline())
             .push(controls)
             .push(reshiki::accessibility::image("isotope-envelope-plot", description, plot))
@@ -187,6 +328,7 @@ impl App {
 mod tests {
     use super::*;
     use reshiki::document::Point;
+    use std::sync::Arc;
 
     #[test]
     fn choosing_one_atom_shows_its_intact_molecule_and_switches_without_an_edit()

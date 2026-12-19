@@ -136,7 +136,7 @@ impl MoleculeCanvas<'_> {
         }
         state.relaxation = None;
         if self.tool == Tool::MsScissors && state.gesture.is_none() {
-            match event {
+            let completed = match event {
                 Event::Mouse(mouse::Event::CursorMoved { .. }) if state.scissors.dragging() => {
                     state.scissors.track(self.camera.world(point?, bounds));
                     return Some(Action::request_redraw().and_capture());
@@ -144,13 +144,13 @@ impl MoleculeCanvas<'_> {
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
                     if state.scissors.dragging() =>
                 {
-                    state.scissors.finish(
+                    let _frame = super::cache::Frame::begin(&state.scene, self.doc);
+                    Some(state.scissors.finish(
                         self.doc,
                         self.camera,
                         point.map(|p| self.camera.world(p, bounds)),
-                        &mut state.scene.get_mut().scissors,
-                    );
-                    return Some(Action::request_redraw().and_capture());
+                        &mut state.scene.borrow_mut().scissors,
+                    ))
                 }
                 Event::Mouse(mouse::Event::CursorMoved { .. }) if inside || was_inside => {
                     return Some(Action::request_redraw());
@@ -162,7 +162,7 @@ impl MoleculeCanvas<'_> {
                     ..
                 }) => {
                     state.scissors.clear();
-                    return Some(Action::request_redraw().and_capture());
+                    Some(true)
                 }
                 Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key:
@@ -183,12 +183,25 @@ impl MoleculeCanvas<'_> {
                     && (c.eq_ignore_ascii_case("z")
                         || (crate::platform::windows() && c.eq_ignore_ascii_case("y"))) =>
                 {
-                    state
-                        .scissors
-                        .step_history(modifiers.shift() || c.eq_ignore_ascii_case("y"));
-                    return Some(Action::request_redraw().and_capture());
+                    let _frame = super::cache::Frame::begin(&state.scene, self.doc);
+                    Some(
+                        state
+                            .scissors
+                            .step_history(modifiers.shift() || c.eq_ignore_ascii_case("y")),
+                    )
                 }
-                _ => {}
+                _ => None,
+            };
+            if let Some(completed) = completed {
+                let action = if completed {
+                    let fragments = state
+                        .scissors
+                        .readouts(self.doc, &mut state.scene.get_mut().scissors);
+                    Action::publish(Edit::MsFragments(fragments))
+                } else {
+                    Action::request_redraw()
+                };
+                return Some(action.and_capture());
             }
         }
         if matches!(

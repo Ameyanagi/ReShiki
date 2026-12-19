@@ -1,5 +1,5 @@
 use super::*;
-use crate::canvas::{ChainMode, Tool, tests::chain_canvas};
+use crate::canvas::{ChainMode, Edit, Tool, tests::chain_canvas};
 use iced::keyboard::{self, Event::ModifiersChanged, Modifiers, key};
 use iced::mouse::Event::{ButtonPressed, ButtonReleased};
 use iced::mouse::{Button::Left, Cursor};
@@ -27,6 +27,7 @@ struct Paper<'a> {
     view: MoleculeCanvas<'a>,
     state: State,
     analysis: Analysis,
+    publications: Vec<Vec<FragmentReadout>>,
 }
 
 impl<'a> Paper<'a> {
@@ -37,6 +38,7 @@ impl<'a> Paper<'a> {
             view,
             state: State::default(),
             analysis: Analysis::new(doc),
+            publications: vec![],
         }
     }
 
@@ -50,7 +52,10 @@ impl<'a> Paper<'a> {
             .view
             .update(&mut self.state, &event, bounds(), Cursor::Unavailable)
             .and_then(|action| action.into_inner().0);
-        assert!(edit.is_none_or(|edit| edit.is_hover()));
+        match edit {
+            Some(Edit::MsFragments(fragments)) => self.publications.push(fragments),
+            other => assert!(other.is_none_or(|edit| edit.is_hover())),
+        }
         self.analysis
             .refresh(self.view.doc, &self.state.scissors.lines);
     }
@@ -94,10 +99,14 @@ fn finite_line_grows_and_retracts_without_editing_the_chain() {
             assert!((total - 155.934139972).abs() < 1e-8);
         }
     }
+    assert!(paper.publications.is_empty());
     paper.release();
+    assert_eq!(paper.publications.len(), 1);
+    let published = &paper.publications[0];
+    assert_eq!(published.len(), 3);
     assert_eq!(paper.state.scissors.history.len(), 1);
     let pieces = &paper.analysis.pieces;
-    for (piece, (formula, radicals, mass)) in pieces.iter().zip([
+    for ((piece, result), (formula, radicals, mass)) in pieces.iter().zip(published).zip([
         ("CH₂Br", 1, 92.933987164),
         ("CH₂", 2, 14.015650064),
         ("CH₂Cl", 1, 48.984502744),
@@ -105,6 +114,18 @@ fn finite_line_grows_and_retracts_without_editing_the_chain() {
         assert_eq!(piece.fragment.formula, formula);
         assert_eq!(piece.fragment.radicals, radicals);
         assert!((piece.fragment.exact_mass - mass).abs() < 1e-8);
+        assert_eq!(result.ids, piece.fragment.ids);
+        assert_eq!(
+            result.kind,
+            if radicals == 2 {
+                "Diradical"
+            } else {
+                "Radical"
+            }
+        );
+        assert_eq!(result.formula, formula);
+        assert_eq!(result.exact_mass, piece.fragment.exact_mass);
+        assert_eq!(&result.peaks, piece.peaks.as_ref().unwrap());
     }
     let m2 = |i: usize| {
         let peaks = pieces[i].peaks.as_ref().unwrap();
@@ -143,21 +164,34 @@ fn endpoint_adjustment_survives_zoom_and_rulers_and_undo_stays_local() {
     paper.drag(blank, blank);
     assert!(paper.state.scissors.lines.is_empty());
     assert!(paper.analysis.pieces.is_empty());
-    paper.send(Event::Keyboard(keyboard::Event::KeyPressed {
-        key: keyboard::Key::Character("z".into()),
-        modified_key: keyboard::Key::Character("z".into()),
-        physical_key: key::Physical::Code(key::Code::KeyZ),
-        location: keyboard::Location::Standard,
-        modifiers: Modifiers::COMMAND,
-        text: None,
-        repeat: false,
-    }));
+    assert!(paper.publications.last().unwrap().is_empty());
+    let history = |modifiers| {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character("z".into()),
+            modified_key: keyboard::Key::Character("z".into()),
+            physical_key: key::Physical::Code(key::Code::KeyZ),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    };
+    paper.send(history(Modifiers::COMMAND));
     assert_eq!(paper.state.scissors.lines.len(), 2);
     assert_eq!(paper.analysis.pieces.len(), 3);
+    paper.send(history(Modifiers::COMMAND | Modifiers::SHIFT));
+    assert!(paper.state.scissors.lines.is_empty());
+    paper.send(history(Modifiers::COMMAND));
+    assert_eq!(
+        paper.publications.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 3, 2, 3, 0, 3, 0, 3]
+    );
+    assert_eq!(paper.publications[3], paper.publications[7]);
     paper.view.tool = Tool::Select;
     paper.view.sync_pointer(&mut paper.state);
     assert!(paper.state.scissors.lines.is_empty());
     assert!(paper.state.scissors.history.is_empty());
+    assert_eq!(paper.publications.last().unwrap().len(), 3);
 }
 
 #[test]
@@ -174,6 +208,8 @@ fn clicking_one_ring_bond_opens_it_without_splitting_or_capping() {
     assert_eq!(fragment.formula, "C₆H₁₂");
     assert_eq!(fragment.radicals, 2);
     assert!((fragment.exact_mass - 84.093900384).abs() < 1e-8);
+    assert_eq!(paper.publications.len(), 1);
+    assert_eq!(paper.publications[0][0].kind, "Diradical");
 }
 
 #[test]
@@ -203,6 +239,7 @@ fn lost_touch_and_unfocus_restore_the_previous_cut() {
     assert_eq!(paper.analysis.cuts, saved);
     assert!(!paper.state.pressed());
     assert_eq!(paper.state.scissors.history.len(), 1);
+    assert_eq!(paper.publications.len(), 1);
 }
 
 #[test]
@@ -215,7 +252,38 @@ fn crossing_a_two_sided_label_cuts_the_actual_exit_bond() -> Result<(), String> 
     paper.drag(World::new(28., -22.), World::new(28., 22.));
     assert_eq!(paper.analysis.cuts, [(ids[3], ids[4])]);
     assert_eq!(paper.analysis.pieces[1].fragment.formula, "Cl");
+    assert_eq!(paper.publications[0][0].ids, ids[..4]);
+    assert_eq!(paper.publications[0][1].ids, ids[4..]);
     Ok(())
+}
+
+#[test]
+fn release_uses_the_final_cursor_and_keeps_fragments_without_isotope_data() {
+    let mut doc = Document::default();
+    let tc = doc.add_atom("Tc", World::new(-21., 0.));
+    let cl = doc.add_atom("Cl", World::new(21., 0.));
+    doc.add_bond(tc, cl, 1, "plain");
+    let mut paper = Paper::new(&doc);
+    paper.press(World::new(0., -25.));
+    let cursor = Cursor::Available(paper.screen(World::new(0., 25.)));
+    let action = paper
+        .view
+        .update(
+            &mut paper.state,
+            &Event::Mouse(ButtonReleased(Left)),
+            bounds(),
+            cursor,
+        )
+        .unwrap();
+    let Some(Edit::MsFragments(results)) = action.into_inner().0 else {
+        panic!("missing measurement")
+    };
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].ids, [tc]);
+    assert!(results[0].exact_mass > 0.);
+    assert!(results[0].peaks.is_empty());
+    assert_eq!(results[1].ids, [cl]);
+    assert!(!results[1].peaks.is_empty());
 }
 
 #[test]

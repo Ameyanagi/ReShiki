@@ -73,7 +73,7 @@ impl Tool {
             Self::Select => "Double-click selects a molecule · Shift toggles".into(),
             Self::Lasso => format!("Draw around objects · Shift toggles · {alt}-drag removes"),
             Self::Tilt => "Drag a ring or selection to tilt · Shift snaps to 15°".into(),
-            Self::MsScissors => "Drag across bonds to preview radical masses and isotope patterns · Shift-drag adds a cut · Click empty space to clear · Esc exits".into(),
+            Self::MsScissors => "Drag across bonds to preview radical masses and isotope patterns · Shift-drag adds a cut · Click empty space to clear · Esc exits · Open Isotope envelope to insert the last results".into(),
             Self::StretchBond { .. } => {
                 "Drag the moving branch along the bond · Esc cancels".into()
             }

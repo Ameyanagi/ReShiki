@@ -1018,7 +1018,7 @@ impl App {
         let scissors =
             self.tool_palette_button(Tool::MsScissors, "MS Scissors · Drag across bonds");
         let active = self.inspector_open && self.inspector_tab == InspectorTab::IsotopeEnvelope;
-        let hint = "Isotope envelope · Intact molecule";
+        let hint = "Isotope envelope · View or insert a table or spectrum";
         let spectrum = hover_hint(
             reshiki::accessibility::button(
                 "isotope-envelope-open",
@@ -4222,7 +4222,7 @@ pub(super) fn accessible_unit_field<'a>(
 
 /// The context row and Properties share values/actions, but each visible
 /// instance needs its own native identity and keyboard focus target.
-fn tool_choice<'a, T: ToString + PartialEq + Clone + 'a>(
+pub(super) fn tool_choice<'a, T: ToString + PartialEq + Clone + 'a>(
     scope: &'static str,
     key: &'static str,
     name: &'static str,

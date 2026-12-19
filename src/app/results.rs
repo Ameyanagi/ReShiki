@@ -370,6 +370,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::BackPage
                 | Action::DismissMolecule
                 | Action::CopyIdentity(_)
+                | Action::Isotope(_)
                 | Action::NameIdentity
                 | Action::AddIdentityName
                 | Action::ModelControls(_)

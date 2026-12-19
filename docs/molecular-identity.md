@@ -27,7 +27,7 @@ calculated properties in a collapsed card.
 Choose the spectrum icon beside the scissors in the left toolbar, or
 right-click a molecule and choose **Isotope envelope**. A drawing with one
 molecule needs no selection. If there are several, click an atom or bond
-in one of them. The panel always uses that entire molecule, including
+in one of them. The intact view uses that entire molecule, including
 any explicit isotope labels and formal charges.
 
 The horizontal axis is mass in Da. The tallest peak is 100% and can be
@@ -40,6 +40,22 @@ Keep the panel open while using **MS Scissors** to compare the intact
 molecule with the fragments. Both views use **Label peaks ≥**. Changing it
 affects only the annotations, so the plotted peaks and copied data stay the same.
 
+### Insert results below a molecule
+
+Choose **Table**, **Spectrum** or **Both** and click **Insert below**.
+The table includes every displayed peak, even when the label cutoff hides
+its value on the plot. A new figure starts below the molecule and any
+captions in the way. Drag the selection to move it.
+
+After a cut, use **Source** to choose the intact molecule or a numbered
+fragment. You can also insert all fragments together. Each gets its own
+group, and one Undo removes the entire insertion. With nothing selected,
+**Properties → Last cut** offers the same fragment results after **Done**.
+
+An inserted result is an editable snapshot. It saves and exports with
+the drawing and keeps its original values when you edit the molecule.
+Insert a new result to reflect a changed structure.
+
 ## MS Scissors
 
 Choose the scissors icon above the bond tools in the left toolbar. Drag a
@@ -50,8 +66,10 @@ by color and number. Hover over the structure or card to highlight the pair.
 - **Shift-drag** adds another line. A plain drag starts over.
 - Click blank paper or press **Delete** to clear all lines. The Undo and
   Redo shortcuts step through cuts while the tool is active.
-- **Done** or **Esc** returns to Select. The measurements stay out of
-  saved drawings and exports.
+- **Done** or **Esc** returns to Select. The preview lines disappear.
+  **Isotope envelope** retains the last cut for this tab until you
+  clear it, change the structure or close the drawing. Only results you
+  explicitly insert appear in saved drawings and exports.
 
 Each card shows the formula, radical count, exact mass in Da and isotope
 envelope. Hover over the mass for six decimal places. The horizontal axis

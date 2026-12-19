@@ -144,6 +144,7 @@ impl App {
         }
         let mut body = column![
             text("Nothing selected").size(14),
+            self.ms_fragment_controls(),
             super::super::workspace::section("Drawing"),
             self.inspector_section_lazy(
                 Section::Chemistry,
@@ -250,6 +251,11 @@ impl App {
             body = body.push(card(container(column(options).spacing(8)).padding(12)));
         }
         match self.tool {
+            Tool::MsScissors => {
+                if let Some(results) = self.ms_fragment_controls() {
+                    body = body.push(results);
+                }
+            }
             Tool::Graphic(reshiki::graphics::GraphicKind::Table) => {
                 if let Some(table) = self.table_card() {
                     body = body.push(card(container(table).padding(12)));

@@ -1,5 +1,6 @@
 use super::super::plan::{RestingState, sum_energy};
 use super::*;
+use crate::app::xtb::ts::profile;
 use crate::app::xtb::ts::scheme::{
     self as scheme, State,
     run::{SpeciesValue, StepOptions, StepValue},
