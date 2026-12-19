@@ -485,12 +485,15 @@ impl MoleculeCanvas<'_> {
             return;
         };
         let screen = |at| self.camera.screen(at, bounds);
+        // Only the callouts move when the inspector covers part of the paper.
+        let mut visible = bounds.size();
+        visible.width = (visible.width - self.inspector_overlay_width).max(0.);
         analysis.cards = cards::draw(
             frame,
             analysis,
             &session.lines,
             screen,
-            bounds.size(),
+            visible,
             cursor.position_in(bounds),
             self.ms_label_threshold,
         );

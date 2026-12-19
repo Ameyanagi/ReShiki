@@ -423,6 +423,7 @@ impl App {
         canvas(MoleculeCanvas {
             pointer: Some(&self.canvas_pointer),
             selection_scope: self.canvas_scope(),
+            inspector_overlay_width: self.inspector_overlay_width(),
             selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
                 self.inspector_preferred_width
                     .min(self.max_inspector_width())

@@ -85,10 +85,19 @@ async fn ms_scissors_on_the_original_canvas() {
         ),
         (
             "chlorine",
-            chlorine,
+            chlorine.clone(),
             main,
             Mode::Light,
             1.55,
+            World::new(-11., -45.),
+            World::new(11., 45.),
+        ),
+        (
+            "chlorine-compact",
+            chlorine,
+            crate::MIN_DESKTOP_SIZE,
+            Mode::Dark,
+            1.,
             World::new(-11., -45.),
             World::new(11., 45.),
         ),
@@ -145,9 +154,9 @@ async fn ms_scissors_on_the_original_canvas() {
             beta,
             main,
             Mode::Light,
-            2.35,
-            World::new(-24., -21.),
-            World::new(-1., 27.),
+            0.8,
+            World::new(-70., -61.),
+            World::new(-3., 79.),
         ));
     }
     for (name, doc, size, mode, zoom, from, to) in cases {
@@ -159,7 +168,7 @@ async fn ms_scissors_on_the_original_canvas() {
         app.tab.camera.zoom = zoom;
         app.tab.camera.center = World::default();
         app.tab.fit_to_view = false;
-        app.tab.doc.canvas_theme = if name == "dark" {
+        app.tab.doc.canvas_theme = if matches!(mode, Mode::Dark) {
             reshiki::canvas_theme::CanvasTheme::Dark
         } else {
             reshiki::canvas_theme::CanvasTheme::Light
@@ -334,10 +343,26 @@ async fn ms_scissors_on_the_original_canvas() {
             _ => 2,
         };
         assert_eq!(cards.len(), count, "{name}");
+        let visible = Rectangle {
+            width: app.uncovered_paper_width(paper.width),
+            ..paper
+        };
         for (i, node) in cards.iter().enumerate() {
             assert!(node.name.contains("Da. Isotope envelope."));
             let area = node.visible_bounds.unwrap();
-            assert!(area.is_within(&paper), "{name}");
+            assert!(
+                area.is_within(&visible),
+                "{name} {area:?} outside {visible:?}"
+            );
+            if name == "chlorine-compact" {
+                // Each spectrum can sit above or below its own ring even
+                // with the inspector open at the minimum desktop size.
+                let ring = screen(World::new(if i == 0 { -63. } else { 63. }, 0.));
+                assert!(
+                    (area.x..=area.x + area.width).contains(&ring.x),
+                    "{name} {area:?}"
+                );
+            }
             assert!(
                 cards
                     .iter()

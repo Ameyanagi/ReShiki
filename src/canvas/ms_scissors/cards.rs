@@ -104,7 +104,13 @@ fn place(
             })
             .min(290.)
             .min((size.width - 16.).max(1.));
-        let h = if compact { 124. } else { 148. };
+        // Keep the card by its own fragment on short canvases. Reserve the
+        // outer margin and the gap for the numbered badge before sizing the plot.
+        let h = if compact {
+            124.
+        } else {
+            (lo.y.max(size.height - hi.y) - 8. - 38.).clamp(124., 148.)
+        };
         let half = Vector::new(w / 2., h / 2.);
         // Give a comb of closely spaced fragments alternating rows. Distribute
         // the outer rows between neighbours, keeping their order on the paper.

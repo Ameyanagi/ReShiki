@@ -954,6 +954,8 @@ pub struct MoleculeCanvas<'a> {
     pub(crate) selection_scope: (u64, u64),
     /// Width to keep clear when opening a compact inspector, including its reveal margin.
     pub(crate) selection_inspector_inset: f32,
+    /// Paper currently hidden under the compact inspector on the right.
+    pub(crate) inspector_overlay_width: f32,
     pub(crate) nmr: Option<nmr::Context<'a>>,
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
@@ -1056,6 +1058,7 @@ impl<'a> MoleculeCanvas<'a> {
             pointer: None,
             selection_scope: (0, 0),
             selection_inspector_inset: 0.,
+            inspector_overlay_width: 0.,
             nmr: None,
             locant_highlight: &[],
             ms_label_threshold: 50,
