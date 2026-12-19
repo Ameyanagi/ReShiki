@@ -388,10 +388,8 @@ fn alternating_double_bond_borazine_build_falls_back_to_uff_and_queues_refinemen
     )
     .unwrap();
     assert_eq!(direct.force_field, crate::geometry::ForceField::Uff);
-    let mut model = match direct.generated(&doc, &optimized).unwrap() {
-        stages::Generated::Model(model) => model,
-        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        stages::Generated::Refine(_) => panic!("Explicit UFF should finish directly"),
+    let Ok(stages::Generated::Model(mut model)) = direct.generated(&doc, &optimized) else {
+        panic!("Explicit UFF should finish directly");
     };
     direct.finish(&mut model, optimized.force_field, None);
     model.display = Display::Both;

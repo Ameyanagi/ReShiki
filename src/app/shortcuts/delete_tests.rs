@@ -395,8 +395,7 @@ fn shift_double_click_on_a_bond_leaves_an_ordinary_delete_selection() {
         zoom: 1.,
     };
     let cursor = mouse::Cursor::Available(bounds.center());
-    let mut state = State::default();
-    for expected in [&[][..], &[a, b]] {
+    let mut shift_click = |state: &mut State, expected: &[u64]| {
         let mut canvas = MoleculeCanvas::preview(
             &app.tab.doc,
             &app.tab.selected,
@@ -416,11 +415,11 @@ fn shift_double_click_on_a_bond_leaves_an_ordinary_delete_selection() {
             Event::Keyboard(iced::keyboard::Event::ModifiersChanged(Modifiers::SHIFT)),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
         ] {
-            canvas.update(&mut state, &event, bounds, cursor);
+            canvas.update(state, &event, bounds, cursor);
         }
         let edit = canvas
             .update(
-                &mut state,
+                state,
                 &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
                 bounds,
                 cursor,
@@ -432,8 +431,18 @@ fn shift_double_click_on_a_bond_leaves_an_ordinary_delete_selection() {
         assert!(matches!(&edit, Edit::SelectAt(ids, point) if ids == expected && *point == at));
         let _ = app.update(Message::Canvas(edit));
         assert_eq!(app.tab.selected, expected);
-    }
-    assert!(app.tab.selected_bond.is_none());
+        assert!(app.tab.selected_bond.is_none());
+    };
+    // Both endpoints were already selected. The second click must keep
+    // the molecule deselected, even with a keyboard target on the bond.
+    let mut remove = State::default();
+    shift_click(&mut remove, &[]);
+    shift_click(&mut remove, &[]);
+
+    // A fresh pair selects the molecule as atoms, so Delete removes both.
+    let mut select = State::default();
+    shift_click(&mut select, &[a, b]);
+    shift_click(&mut select, &[a, b]);
     delete_key(&mut app, Named::Delete);
     assert!(app.tab.doc.atoms.is_empty());
 }
