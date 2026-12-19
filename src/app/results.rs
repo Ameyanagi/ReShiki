@@ -343,7 +343,13 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ExportDpi(..)
                 | Action::ChemDrawFormat(..)
                 | Action::Restore(..)
-                | Action::Mlip(..) => None,
+                | Action::Mlip(..)
+                | Action::DefaultJournalPreset(..)
+                | Action::DefaultColorTheme(..)
+                | Action::ImportJournalStyle
+                | Action::JournalStyleLoaded(..)
+                | Action::ImportColorTheme
+                | Action::ColorThemeLoaded(..) => None,
             }
         }
         Message::Accessibility(action) => {

@@ -893,6 +893,10 @@ impl App {
             app.abbreviations.catalog_warning = Some(message);
         }
         app.sync_ruler_unit();
+        let style = app.resolved_default_drawing_style();
+        let color = app.resolved_default_color_theme();
+        let custom = app.resolved_default_custom_theme();
+        app.tab.apply_defaults(style.as_ref(), color, custom);
         let data_warning = startup.data_warning.clone();
         let task = app.open_startup(startup);
         // After startup's own messages, such as the shortcut examples'.
@@ -1300,6 +1304,50 @@ impl App {
     }
     /// A new drawing in a new tab, or in the tab in front if it is an unchanged
     /// empty Untitled drawing.
+    /// Resolve the default journal preset into a concrete DrawingStyle.
+    pub(super) fn resolved_default_drawing_style(&self) -> Option<reshiki::style::DrawingStyle> {
+        use crate::appearance::JournalPresetDefault;
+        match &self.appearance.default_journal_preset {
+            None => None,
+            Some(JournalPresetDefault::Builtin(preset)) => Some(preset.style()),
+            Some(JournalPresetDefault::Custom(name)) => self
+                .appearance
+                .custom_journal_styles
+                .iter()
+                .find(|s| s.name == *name)
+                .cloned(),
+        }
+    }
+
+    /// Resolve the default color theme into a concrete ColorTheme.
+    pub(super) fn resolved_default_color_theme(&self) -> Option<reshiki::canvas_theme::ColorTheme> {
+        use crate::appearance::ColorThemeDefault;
+        match &self.appearance.default_color_theme {
+            None => None,
+            Some(ColorThemeDefault::Builtin(theme)) => Some(*theme),
+            Some(ColorThemeDefault::Library { id, .. }) => self
+                .theme_library
+                .themes()
+                .iter()
+                .find(|t| t.id == *id)
+                .map(|t| t.base),
+        }
+    }
+
+    /// Resolve the default custom theme (library theme) for new documents.
+    pub(super) fn resolved_default_custom_theme(&self) -> Option<reshiki::theme_files::ThemeFile> {
+        use crate::appearance::ColorThemeDefault;
+        match &self.appearance.default_color_theme {
+            Some(ColorThemeDefault::Library { id, .. }) => self
+                .theme_library
+                .themes()
+                .iter()
+                .find(|t| t.id == *id)
+                .cloned(),
+            _ => None,
+        }
+    }
+
     fn new_document(&mut self) -> Task<Message> {
         if self.tab.reusable() {
             self.reset_tab();

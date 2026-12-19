@@ -123,6 +123,18 @@ pub enum Action {
     /// Machine learning potential model setup, download, and device preferences.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Mlip(super::mlip::Action),
+    /// Default journal preset for new blank drawings.
+    DefaultJournalPreset(Option<crate::appearance::JournalPresetDefault>),
+    /// Default color theme for new blank drawings.
+    DefaultColorTheme(Option<crate::appearance::ColorThemeDefault>),
+    /// Open a file picker to import a journal style.
+    ImportJournalStyle,
+    /// A journal style file was imported (None = user cancelled).
+    JournalStyleLoaded(Box<Result<Option<reshiki::style::DrawingStyle>, String>>),
+    /// Open a file picker to import a color theme.
+    ImportColorTheme,
+    /// A color theme file was imported (None = user cancelled).
+    ColorThemeLoaded(Box<Result<Option<reshiki::theme_files::ThemeFile>, String>>),
 }
 
 /// A drawing at a revision: its tab, file epoch, revision and label
@@ -277,6 +289,9 @@ fn restored(section: Section, a: &Settings) -> Settings {
         Section::Appearance => {
             a.mode = d.mode;
             a.canvas_theme = d.canvas_theme;
+            a.default_journal_preset = None;
+            a.custom_journal_styles.clear();
+            a.default_color_theme = None;
         }
         Section::Drawing => {
             a.drawing_focus = d.drawing_focus;
@@ -522,6 +537,125 @@ impl App {
                     settings.close_ups = Some((key, tiles));
                 }
             }
+            Action::DefaultJournalPreset(choice) => {
+                self.appearance.default_journal_preset = choice;
+                self.save_preference(Section::Appearance, "default journal preset");
+            }
+            Action::DefaultColorTheme(choice) => {
+                self.appearance.default_color_theme = choice;
+                self.save_preference(Section::Appearance, "default color theme");
+            }
+            Action::ImportJournalStyle => {
+                return Task::perform(
+                    async {
+                        let filter = (
+                            "Drawing style",
+                            &[
+                                "reshiki-style",
+                                "moruno-style",
+                                "json",
+                                "cds",
+                                "cdxml",
+                                "cdx",
+                            ][..],
+                        );
+                        let Some(file) =
+                            super::files::pick("Import drawing style", Some(filter), false, |_| {
+                                reshiki::exchange::LIMIT as u64
+                            })
+                            .await?
+                            .pop()
+                        else {
+                            return Ok(None);
+                        };
+                        reshiki::task::spawn_blocking(move || {
+                            reshiki::document_styles::load_bytes(&file.path, file.contents)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map(Some)
+                    },
+                    |result| Message::Settings(Action::JournalStyleLoaded(Box::new(result))),
+                );
+            }
+            Action::JournalStyleLoaded(result) => match *result {
+                Ok(Some(style)) => {
+                    let name = style.name.clone();
+                    // Replace same-name entry instead of appending
+                    self.appearance
+                        .custom_journal_styles
+                        .retain(|s| s.name != name);
+                    self.appearance.custom_journal_styles.push(style);
+                    self.appearance.default_journal_preset = Some(
+                        crate::appearance::JournalPresetDefault::Custom(name.clone()),
+                    );
+                    // Only show success if save_preference succeeds
+                    self.save_preference(Section::Appearance, "default journal preset");
+                    if self.settings.save_error.is_none() {
+                        self.status = format!("{name} imported and set as default");
+                        self.error = false;
+                    }
+                }
+                Ok(None) => {
+                    // User cancelled, do nothing
+                }
+                Err(error) => {
+                    self.status = error;
+                    self.error = true;
+                }
+            },
+            Action::ImportColorTheme => {
+                return Task::perform(
+                    async {
+                        let filter = ("ReShiki theme", &["reshiki-theme", "json"][..]);
+                        let Some(file) =
+                            super::files::pick("Import color theme", Some(filter), false, |_| {
+                                reshiki::theme_files::LIMIT as u64
+                            })
+                            .await?
+                            .pop()
+                        else {
+                            return Ok(None);
+                        };
+                        reshiki::task::spawn_blocking(move || {
+                            reshiki::theme_files::from_bytes(&file.contents)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map(Some)
+                    },
+                    |result| Message::Settings(Action::ColorThemeLoaded(Box::new(result))),
+                );
+            }
+            Action::ColorThemeLoaded(result) => match *result {
+                Ok(Some(theme)) => {
+                    let id = theme.id.clone();
+                    let name = theme.name.clone();
+                    if let Err(error) = self.theme_library.persist(theme) {
+                        self.status = error;
+                        self.error = true;
+                    } else {
+                        self.appearance.default_color_theme =
+                            Some(crate::appearance::ColorThemeDefault::Library {
+                                id,
+                                name: name.clone(),
+                            });
+                        // Only show success if save_preference succeeds
+                        self.save_preference(Section::Appearance, "default color theme");
+                        if self.settings.save_error.is_none() {
+                            self.status = format!("{name} imported and set as default");
+                            self.error = false;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    // User cancelled, do nothing
+                }
+                Err(error) => {
+                    self.status = error;
+                    self.error = true;
+                }
+            },
             Action::Restore(section) => return self.restore_defaults(section),
         }
         Task::none()
@@ -876,31 +1010,129 @@ impl App {
         use super::{object_toolbar, stereo, view_settings::Action as View};
         let a = &self.appearance;
         match section {
-            Section::Appearance => vec![(
-                None,
-                vec![
-                    Item::choice(
-                        "Interface",
-                        "Match canvas follows each drawing's canvas.",
-                        choices(
-                            "settings-interface",
-                            &crate::appearance::Mode::ALL.map(|mode| (mode, mode.to_string())),
-                            a.mode,
-                            Message::Appearance,
-                        ),
+            Section::Appearance => {
+                use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
+                #[derive(Clone, PartialEq)]
+                struct JournalOption(Option<JournalPresetDefault>);
+                impl std::fmt::Display for JournalOption {
+                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        match &self.0 {
+                            None => f.write_str("ReShiki default"),
+                            Some(preset) => preset.fmt(f),
+                        }
+                    }
+                }
+                let journal_options: Vec<JournalOption> = std::iter::once(JournalOption(None))
+                    .chain(
+                        reshiki::document_styles::Preset::ALL
+                            .into_iter()
+                            .map(|preset| {
+                                JournalOption(Some(JournalPresetDefault::Builtin(preset)))
+                            }),
+                    )
+                    .chain(a.custom_journal_styles.iter().map(|style| {
+                        JournalOption(Some(JournalPresetDefault::Custom(style.name.clone())))
+                    }))
+                    .collect();
+                let journal_selected = JournalOption(a.default_journal_preset.clone());
+                let journal_control = row![
+                    crate::appearance::close_on_escape(
+                        crate::appearance::pick_list(
+                            journal_options,
+                            Some(journal_selected),
+                            |opt| Message::Settings(Action::DefaultJournalPreset(opt.0)),
+                        )
+                        .text_size(12)
+                        .padding([6, 10])
+                        .width(220),
                     ),
-                    Item::choice(
-                        "Canvas for new drawings",
-                        "Each drawing keeps its own canvas once made.",
-                        choices(
-                            "settings-new-canvas",
-                            &CanvasTheme::ALL.map(|theme| (theme, theme.to_string())),
-                            a.canvas_theme,
-                            |theme| Message::Settings(Action::NewCanvas(theme)),
-                        ),
+                    text_button(
+                        "settings-import-journal-style",
+                        "Import styles",
+                        "Import styles…",
+                        Some(Message::Settings(Action::ImportJournalStyle)),
                     ),
-                ],
-            )],
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                #[derive(Clone, PartialEq)]
+                struct ThemeOption(Option<ColorThemeDefault>);
+                impl std::fmt::Display for ThemeOption {
+                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        match &self.0 {
+                            None => f.write_str("ReShiki default"),
+                            Some(theme) => theme.fmt(f),
+                        }
+                    }
+                }
+                let theme_options: Vec<ThemeOption> = std::iter::once(ThemeOption(None))
+                    .chain(
+                        reshiki::canvas_theme::ColorTheme::ALL
+                            .into_iter()
+                            .map(|theme| ThemeOption(Some(ColorThemeDefault::Builtin(theme)))),
+                    )
+                    .chain(self.theme_library.themes().iter().map(|theme| {
+                        ThemeOption(Some(ColorThemeDefault::Library {
+                            id: theme.id.clone(),
+                            name: theme.name.clone(),
+                        }))
+                    }))
+                    .collect();
+                let theme_selected = ThemeOption(a.default_color_theme.clone());
+                let theme_control = row![
+                    crate::appearance::close_on_escape(
+                        crate::appearance::pick_list(theme_options, Some(theme_selected), |opt| {
+                            Message::Settings(Action::DefaultColorTheme(opt.0))
+                        },)
+                        .text_size(12)
+                        .padding([6, 10])
+                        .width(220),
+                    ),
+                    text_button(
+                        "settings-import-color-theme",
+                        "Import color theme",
+                        "Import theme…",
+                        Some(Message::Settings(Action::ImportColorTheme)),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                vec![(
+                    None,
+                    vec![
+                        Item::choice(
+                            "Interface",
+                            "Match canvas follows each drawing's canvas.",
+                            choices(
+                                "settings-interface",
+                                &crate::appearance::Mode::ALL.map(|mode| (mode, mode.to_string())),
+                                a.mode,
+                                Message::Appearance,
+                            ),
+                        ),
+                        Item::choice(
+                            "Canvas for new drawings",
+                            "Each drawing keeps its own canvas once made.",
+                            choices(
+                                "settings-new-canvas",
+                                &CanvasTheme::ALL.map(|theme| (theme, theme.to_string())),
+                                a.canvas_theme,
+                                |theme| Message::Settings(Action::NewCanvas(theme)),
+                            ),
+                        ),
+                        Item::choice(
+                            "Default journal preset",
+                            "The journal preset used for new blank drawings.",
+                            journal_control,
+                        ),
+                        Item::choice(
+                            "Default color theme",
+                            "The color theme used for new blank drawings.",
+                            theme_control,
+                        ),
+                    ],
+                )]
+            }
             Section::Drawing => vec![(
                 None,
                 vec![

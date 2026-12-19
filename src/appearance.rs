@@ -309,6 +309,40 @@ impl MlipPrefs {
     }
 }
 
+/// Default journal preset or imported style for new blank documents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalPresetDefault {
+    Builtin(reshiki::document_styles::Preset),
+    Custom(String),
+}
+
+impl std::fmt::Display for JournalPresetDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(preset) => preset.fmt(f),
+            Self::Custom(name) => f.write_str(name),
+        }
+    }
+}
+
+/// Default color theme for new blank documents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorThemeDefault {
+    Builtin(reshiki::canvas_theme::ColorTheme),
+    Library { id: String, name: String },
+}
+
+impl std::fmt::Display for ColorThemeDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(theme) => theme.fmt(f),
+            Self::Library { name, .. } => f.write_str(name),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -362,6 +396,12 @@ pub struct Settings {
     pub recent_symbols: Vec<String>,
     /// The user's templates for Export input for Gaussian, ORCA and GAMESS.
     pub input_templates: Vec<reshiki::qc_input::Template>,
+    /// Default journal preset for new blank drawings.
+    pub default_journal_preset: Option<JournalPresetDefault>,
+    /// Custom imported journal styles available as defaults.
+    pub custom_journal_styles: Vec<reshiki::style::DrawingStyle>,
+    /// Default color theme for new blank drawings.
+    pub default_color_theme: Option<ColorThemeDefault>,
     /// Machine learning interatomic potential models, default ★, device & xTB electronic fallback.
     pub mlip: MlipPrefs,
 }
@@ -395,6 +435,9 @@ impl Default for Settings {
             chemdraw_format: ChemDrawFormat::Cdxml,
             recent_symbols: Vec::new(),
             input_templates: Vec::new(),
+            default_journal_preset: None,
+            custom_journal_styles: Vec::new(),
+            default_color_theme: None,
             mlip: MlipPrefs::default(),
         }
     }

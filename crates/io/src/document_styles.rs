@@ -1,5 +1,6 @@
 //! Transactional document formatting, independent of chemistry and the interface.
 use crate::{document::Document, editing, style::DrawingStyle, typography::TextStyle};
+use serde::{Deserialize, Serialize};
 
 pub fn load(path: &std::path::Path) -> Result<DrawingStyle, String> {
     use std::io::Read;
@@ -142,7 +143,7 @@ fn from_chemdraw_xml(xml: &str, name: &str) -> Result<DrawingStyle, String> {
 }
 
 /// Publisher drawing recommendations. Canvas colors and interface appearance are independent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Preset {
     Jacs,
     /// ChemDraw's bundled ACS Document 1996 stationery, at its stored precision.
