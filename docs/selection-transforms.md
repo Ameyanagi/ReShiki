@@ -4,6 +4,10 @@ With Select active, selected structures have a teal bounding box with four squar
 
 Drag a corner to resize proportionally about the opposite corner. Crossing the opposite corner clamps to a small positive scale instead of reflecting the molecule. Drag the circular handle to rotate freely about the selection center; hold Shift to snap to 15° increments. Alt/Option does not change the drag, which is already free. While dragging, a readout beside the pointer shows the angle being applied (positive is clockwise, as in the numeric Rotate field) and the step keys: Shift for 15° steps, Alt/Option+Left/Right to rotate by 1°, and Alt/Option+Up/Down by 15°. Plain arrow keys still move the selection. The rotation box follows the live preview and returns to an axis-aligned bound on release. Escape or window focus loss cancels the drag. Completed drags create one Undo step, and clicking a handle without moving creates none.
 
+To resize a single bond leading out of a tilted ring, select the bond and drag the corner nearest its free end. When the opposite corner coincides with the ring atom, that atom stays fixed in depth as well as on the page. The ring keeps its inner ellipse. To move an entire branch with the free end, use [Drag to stretch](reference-geometry.md#stretch-one-bond).
+
+To move just the terminal atom on the page, click empty space to clear the selection, then drag that atom with Select. **Length** and **Angles** can snap the bond back to the drawing length and angle grid. Hold **Option/Alt** until you release the atom to move freely for that drag. This keeps the depth of both endpoints unchanged.
+
 To rotate by an exact angle without opening the inspector, type it in the
 **°** field after Rotate 180° at the right end of the Select context row and
 press Enter. The field shares its draft with **Properties → Transform →
