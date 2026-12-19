@@ -237,6 +237,7 @@ export default defineConfig({
           items: [
             { label: "Install ReShiki", slug: "guide/install" },
             { label: "Draw your first molecule", slug: "guide/first-molecule" },
+            { label: "Video tutorial · Ibuprofen", slug: "guide/ibuprofen" },
             { label: "Why I’m building ReShiki", slug: "why" },
           ],
         },

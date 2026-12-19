@@ -106,6 +106,18 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run docs:check
       - run: bun run docs:build
+      # Keep the movie and editable examples out of Git. Only Pages needs the bundle.
+      - name: Add the English ibuprofen tutorial
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=dfa7403bd9554060fde19d716521c9a2d9d9faebbb1791dcdab0a926b95aab4f
+          bundle="ibuprofen-en-${sha:0:12}.tar.gz"
+          gh release download web-demo -R Ameyanagi/ReShiki -p "$bundle" -D "$RUNNER_TEMP"
+          echo "$sha  $RUNNER_TEMP/$bundle" | sha256sum --check
+          mkdir -p website/dist/media/ibuprofen
+          tar -xzf "$RUNNER_TEMP/$bundle" -C website/dist/media/ibuprofen
       # The browser editor demo is built by release.yml, not here: it needs the
       # Rust toolchain. Without a web-demo release the site has no /demo/.
       - name: Add the browser editor demo
