@@ -1,17 +1,17 @@
 ---
 title: Build with templates
-description: Find a structure, choose its attachment point, and reuse your own fragments.
+description: Save a drawing or selection, import template libraries, and place reusable structures.
 ---
 
 import Screenshot from "../../../components/Screenshot.astro";
 
 ## Find a structure
 
-Open **Add**. Pick a category or type in **Name, SMILES or template**. Hover a thumbnail to see its name, then click it to choose a template and its attachment point.
+Open **Add**. Pick a category or type in **Name, SMILES or template**. Choose **My templates** to see your saved drawings, newest first, or **Favorites** to find starred templates. Click a thumbnail to choose the template and its attachment point.
 
 To insert a separate molecule, enter a name such as `ethanol` or a SMILES string such as `CCO` and press **Enter**. The **Insert** row shows whether ReShiki will read the text as a name or as SMILES. Use **⋯ → More import options…** for a preview or other formats.
 
-Search matches names, IUPAC aliases, glycan symbols and SMILES. Searching inside an open category shows **In [category]**; choose **Search all** to search the whole library with the same query. **← Categories** and your mouse's Back and Forward buttons move between the preview, a category and the category list.
+Search matches names, IUPAC aliases, glycan symbols and SMILES. Searching inside an open category shows **In [category]**. Choose **Search all** to keep your query and search the whole library. Use **← Back** or your mouse's Back and Forward buttons to return to a previous view.
 
 <Screenshot src="/manual/template-categories.webp" alt="Template categories beside the drawing." />
 
@@ -76,7 +76,7 @@ With the **Benzene** toolbar tool, click an aromatic carbon to connect a phenyl 
 
 The **Benzene** toolbar tool, six-membered **Aromatic circle** tool (including Cmd/Ctrl placement), and aromatic templates use the same fusion rules. They can share multiple edges when closing a fused-ring bay, including adding only the missing bond when all six ring atoms already exist, and can rearrange eligible double bonds in the affected aromatic region. Existing atoms keep their positions. Incompatible elements, protected attachment atoms, and attachments that exceed valence are rejected without changing the drawing. A circle is shown only when the resulting six-membered ring is conjugated; a constrained closure containing a methylene carbon keeps its valid alternating-bond drawing. Nonaromatic templates retain their ordinary attachment rules.
 
-**Keep placing** is on by default. Click successive atoms or bonds to attach more copies, including fused rings, without reselecting the template. Each placement is one Undo step. **Escape** ends placement; turn off **Keep placing** for a single insertion. Use **Browse templates** or your mouse's Back button to return to the library.
+**Keep placing** is on by default. Click successive atoms or bonds to attach more copies, including fused rings, without reselecting the template. Each placement is one Undo step. **Escape** ends placement. Turn off **Keep placing** for a single insertion. Use the arrow above the preview or your mouse's Back button to return to the library.
 
 <Screenshot
   src="/manual/template-repeat.webp"
@@ -85,22 +85,44 @@ The **Benzene** toolbar tool, six-membered **Aromatic circle** tool (including C
 
 ## Keep a fragment for later
 
-1. Select the structure, including any captions or arrows you want.
-2. In **Add**, open **⋯** beside the search box and choose **Save selection as template…**. Give it a name and collection, then **Save**.
-3. In its preview, choose an attachment point and **Remember anchor**.
+1. Select the structure, captions and arrows you want to reuse. To save the whole drawing, clear the selection.
+2. Choose **Add → + New template**. Check that the preview shows the part you want.
+3. Enter a **Template name** and a **Collection**, then choose **Save template**. For example, save [benzofuran](/examples/benzofuran.rsk) in a collection called **Scaffolds**.
+
+<Screenshot
+  src="/doc-images/template-library/new.webp"
+  alt="The New template form previews the whole benzofuran drawing and shows its name and collection."
+/>
+
+You can also right-click a selection and choose **Save selection as template…**. Right-click an unselected molecule to save it with **Save molecule as template…**.
+
+After saving, select an attachment point in the preview and choose **Remember anchor** if you want to reuse it. Choose **← My templates** to see the new entry at the top of your list.
 
 <Screenshot
   src="/manual/custom-template.webp"
   alt="A saved Benzofuran template with attachment, Favorite, and editing controls."
 />
 
-Use **Favorite** for quick access. Custom templates also have **Edit** for the name and collection, **Replace from selection** to swap in a revised drawing, and **Remove template**. **Undo library change** restores the last library edit. Changing the library never changes structures already in your drawing. Built-in templates can't be edited: place one and save it to make your own copy.
+Use **Favorite** for quick access. Custom templates also have **Edit** for the name and collection, **Replace from selection** to swap in a revised drawing, and **Remove template**. Changing the library leaves existing drawings untouched. To customize a built-in template, place it and save your own copy.
 
-Open **Add → ⋯** and choose **Export template library…** or **Import template library…** to share a `.reshiki-templates` collection.
+## Import drawings or a shared library
+
+1. Choose **Add → Import templates…** and select one or more `.rsk`, `.cdx`, `.cdxml` or `.reshiki-templates` files.
+2. Review the thumbnails and any warnings. Each drawing becomes one template named after its file. You can rename a single drawing and choose a collection for all the drawings. Shared libraries keep their own collections and attachment points.
+3. Choose **Import**. Open **My templates** to place a new entry. **Undo library change** reverses the batch in one step.
+
+<Screenshot
+  src="/doc-images/template-library/added.webp"
+  alt="My templates lists two imported drawings in Lab examples above the saved Benzofuran template."
+/>
+
+ReShiki skips identical entries and keeps edited versions separately. If a file fails to open, the entire batch stays out of the library. For a ChemDraw sheet with several structures or pages, open the drawing and save individual selections if you want separate templates.
+
+To share your templates and favorites, choose **Add → ⋯ → Export template library…**. The resulting `.reshiki-templates` file can be imported on another computer.
+
+## Reuse a fragment on the canvas
 
 Already have the fragment on the canvas? Select it and choose **Move & attach…** above the canvas.
-
-[Open the benzofuran example](/examples/benzofuran.rsk).
 
 <Screenshot
   src="/manual/move-attach.webp"

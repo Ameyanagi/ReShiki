@@ -287,10 +287,11 @@ fn cases() -> Vec<Case> {
             assert!(app.templates.can_forward());
         }),
         templates("new", |app| {
-            app.templates.editing = true;
-            app.templates.draft = Some(benzene());
+            app.templates.begin_draft(benzene(), false);
         }),
-        templates("edit", |app| app.templates.editing = true),
+        templates("edit", |app| {
+            let _ = app.template_action(T::EditDetails);
+        }),
         templates("notice", |app| {
             app.templates.notice = Some("The template library could not be saved".into());
         }),

@@ -2615,42 +2615,13 @@ impl App {
         let action = Message::Templates;
         let state = &self.templates;
         let mut body = column![].spacing(8);
-        body = self.template_browse_controls(body);
         if let Some(error) = &state.notice {
-            body = body.push(
-                text(error)
-                    .size(11)
-                    .style(crate::appearance::text_color(Color::from_rgb8(182, 66, 61))),
-            );
+            body = body.push(text(error).size(12).style(error_text));
         }
-        if state.editing {
-            body = body
-                .push(section(if state.draft.is_some() {
-                    "New template"
-                } else {
-                    "Edit template"
-                }))
-                .push(
-                    crate::appearance::text_input("Template name", &state.name)
-                        .on_input(|s| Message::Templates(A::Name(s)))
-                        .size(12)
-                        .padding(7),
-                )
-                .push(
-                    crate::appearance::text_input("Collection", &state.category)
-                        .on_input(|s| Message::Templates(A::Category(s)))
-                        .size(12)
-                        .padding(7),
-                )
-                .push(
-                    row![
-                        panel_action("Save", action(A::SaveDetails))
-                            .style(crate::appearance::primary),
-                        panel_action("Cancel", action(A::CancelDetails))
-                    ]
-                    .spacing(6),
-                );
+        if let Some(editor) = &state.editor {
+            return body.push(self.template_editor(editor)).into();
         }
+        body = self.template_browse_controls(body);
         if state.active
             && let Some(t) = state.library.get(self.template_index)
         {
@@ -2659,7 +2630,7 @@ impl App {
         if state.undo.is_some() {
             body = body.push(panel_action("Undo library change", action(A::Restore)));
         }
-        if !state.active && !state.editing {
+        if !state.active {
             body = self.template_library_browser(body);
         }
         body.into()
@@ -2688,34 +2659,62 @@ impl App {
                     .align_y(Alignment::Center),
                 );
             }
-            body = body
-                .push(
-                    search.extend(self.add_from_calculations()).push(
-                        crate::appearance::pick_list(
-                            [Filter::All, Filter::Mine, Filter::Favorites],
-                            Some(state.filter),
-                            |f| Message::Templates(A::Filter(f)),
-                        )
-                        .text_size(12)
-                        .padding(6)
-                        .width(Length::Fill),
-                    ),
-                )
-                .push(
-                    row![
-                        command("← Categories", action(A::Browse)).on_press_maybe(
-                            (state.collection != "All collections"
-                                || !state.query.is_empty()
-                                || state.filter != Filter::All)
-                                .then(|| action(A::Browse)),
-                        ),
-                        command("Forward →", action(A::Forward))
-                            .on_press_maybe(state.can_forward().then(|| action(A::Forward))),
+            let empty = self.tab.doc.object_ids().next().is_none();
+            let source = if empty {
+                "Draw a structure or import a file to get started."
+            } else if self.tab.selected.is_empty() {
+                "Create a template from the whole drawing"
+            } else {
+                "Create a template from the selection"
+            };
+            let create =
+                accessible_panel_action("add-save-template", "New template", "+ New template")
+                    .style(crate::appearance::primary)
+                    .on_press_maybe((!empty && !state.pending()).then(|| action(A::BeginSave)));
+            let import = accessible_panel_action(
+                "add-import-library",
+                "Import templates",
+                "Import templates…",
+            )
+            .on_press_maybe((!state.pending()).then(|| action(A::Import)));
+            let tools = column![
+                row![
+                    hover_hint(create, source, tooltip::Position::Bottom),
+                    hover_hint(
+                        import,
+                        "Choose ReShiki drawings, ChemDraw files or template libraries",
+                        tooltip::Position::Bottom
+                    )
+                ]
+                .spacing(6),
+                empty.then(|| text(source).size(11).style(muted_text)),
+                inspector_tabs(
+                    [
+                        (Filter::All, "All"),
+                        (Filter::Mine, "My templates"),
+                        (Filter::Favorites, "Favorites"),
                     ]
-                    .spacing(3),
-                );
+                    .map(|(filter, label)| (
+                        format!("template-filter-{filter:?}"),
+                        label,
+                        state.filter == filter,
+                        action(A::Filter(filter)),
+                    ))
+                ),
+            ]
+            .spacing(8);
+            body = body
+                .push(search.extend(self.add_from_calculations()))
+                .push(tools);
         } else {
-            body = body.push(command("← Browse templates", action(A::Browse)));
+            let label = match state.filter {
+                Filter::Mine => "← My templates",
+                Filter::Favorites => "← Favorites",
+                Filter::All => "← Browse templates",
+            };
+            body = body.push(
+                accessible_command("template-browse", label, label).on_press(action(A::Browse)),
+            );
         }
         body
     }
@@ -2738,6 +2737,9 @@ impl App {
             .height(145)
             .into();
         body = body.push(horizontal_line()).push(text(&t.name).size(14));
+        if self.template_index >= reshiki::templates::LIBRARY.len() {
+            body = body.push(text(&t.group).size(12).style(muted_text));
+        }
         if t.is_layout() {
             // A whole figure: no atom to attach, placed once.
             return body
@@ -2854,10 +2856,26 @@ impl App {
         use super::template_library::{Action as A, Filter};
         let action = Message::Templates;
         let state = &self.templates;
-        if state.collection == "All collections"
+        let categories = state.collection == "All collections"
             && state.query.trim().is_empty()
-            && state.filter == Filter::All
-        {
+            && state.filter == Filter::All;
+        let mut navigation = row![].spacing(5).align_y(Alignment::Center);
+        if categories {
+            navigation = navigation.push(section("Categories"));
+        } else if state.collection != "All collections" || !state.query.trim().is_empty() {
+            navigation = navigation.push(
+                accessible_command("template-back", "Back to previous templates", "← Back")
+                    .on_press(action(A::Browse)),
+            );
+        }
+        navigation = navigation.push(Space::new().width(Length::Fill));
+        if state.can_forward() {
+            navigation = navigation.push(
+                accessible_command("template-forward", "Forward in templates", "Forward →")
+                    .on_press(action(A::Forward)),
+            );
+        }
+        if categories {
             let mut categories =
                 std::collections::BTreeMap::<&str, &reshiki::templates::Template>::new();
             for template in state.library.iter() {
@@ -2865,7 +2883,7 @@ impl App {
                     categories.entry(name).or_insert(template);
                 }
             }
-            body = body.push(horizontal_line()).push(section("Categories"));
+            body = body.push(navigation);
             let entries: Vec<_> = categories.into_iter().collect();
             for tiles in entries.chunks(3) {
                 let mut line = row![].spacing(6);
@@ -2887,46 +2905,52 @@ impl App {
             .enumerate()
             .filter(|(i, t)| state.matches(*i, t))
             .collect();
-        matches.sort_by_key(|(_, t)| state.search_rank(t));
+        if state.filter == Filter::Mine && state.query.trim().is_empty() {
+            // Show additions immediately, even in a long personal library.
+            matches.reverse();
+        } else {
+            matches.sort_by_key(|(_, t)| state.search_rank(t));
+        }
         let empty = matches.is_empty();
-        body = body.push(horizontal_line()).push(
-            text(format!(
-                "{} · {} {}",
-                if state.collection == "All collections" {
-                    "Results"
-                } else {
-                    &state.collection
-                },
-                matches.len(),
-                if matches.len() == 1 {
-                    "template"
-                } else {
-                    "templates"
-                }
-            ))
-            .size(11)
-            .style(muted_text),
+        body = body.push(
+            navigation.push(
+                text(format!(
+                    "{} · {} {}",
+                    if state.collection == "All collections" {
+                        match state.filter {
+                            Filter::All => "Results",
+                            Filter::Mine => "My templates",
+                            Filter::Favorites => "Favorites",
+                        }
+                    } else {
+                        &state.collection
+                    },
+                    matches.len(),
+                    if matches.len() == 1 {
+                        "template"
+                    } else {
+                        "templates"
+                    }
+                ))
+                .size(11)
+                .style(muted_text),
+            ),
         );
-        // Layouts look alike at tile size: list them with their names, before
-        // any other match.
-        let (layouts, matches): (Vec<_>, Vec<_>) =
-            matches.into_iter().partition(|(_, t)| t.is_layout());
-        for (index, template) in &layouts {
+        // Longer custom names and collection labels need more room than a tile.
+        let (named, matches): (Vec<_>, Vec<_>) = matches
+            .into_iter()
+            .partition(|(index, t)| *index >= reshiki::templates::LIBRARY.len() || t.is_layout());
+        for (index, template) in named {
             body = body.push(
-                button(
-                    row![
-                        canvas(crate::canvas::TemplateThumbnail(&template.document, None))
-                            .width(64)
-                            .height(44),
-                        text(template.name.as_str()).size(12).width(Length::Fill),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                reshiki::accessibility::button(
+                    format!("template-tile-{}", template.id),
+                    format!("{} · {}", template.name, template.group),
+                    template_row(&template.document, &template.name, &template.group),
                 )
                 .padding(4)
                 .width(Length::Fill)
-                .style(control(state.active && self.template_index == *index))
-                .on_press(Message::InsertTemplate(*index)),
+                .style(control(false))
+                .on_press(Message::InsertTemplate(index)),
             );
         }
         for tiles in matches.chunks(3) {
@@ -2943,7 +2967,13 @@ impl App {
         }
         if empty {
             body = body.push(
-                text("No matching templates. Try another search or save a selection.")
+                text(if !state.query.trim().is_empty() || state.collection != "All collections" {
+                    "No matching templates. Try a different name or search all categories."
+                } else if state.filter == Filter::Mine {
+                    "Save a selection or a whole drawing with New template. You can also import .rsk, .cdx, .cdxml and .reshiki-templates files."
+                } else {
+                    "Open a template and choose ☆ Favorite to keep it here."
+                })
                     .size(12)
                     .style(muted_text),
             );
@@ -3729,6 +3759,23 @@ impl App {
     }
 }
 
+pub(super) fn template_row<'a>(
+    drawing: &'a reshiki::document::Document,
+    name: &'a str,
+    group: &'a str,
+) -> iced::widget::Row<'a, Message> {
+    row![
+        canvas(crate::canvas::TemplateThumbnail(drawing, None))
+            .width(64)
+            .height(44),
+        column![text(name).size(12), text(group).size(11).style(muted_text)]
+            .spacing(3)
+            .width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+}
+
 fn template_tile<'a>(
     id: String,
     title: &'a str,
@@ -4188,6 +4235,17 @@ pub(super) fn panel_action(label: &str, message: Message) -> button::Button<'_, 
         .padding([6, 8])
         .width(Length::Fill)
         .on_press(message)
+        .style(crate::appearance::secondary)
+}
+
+pub(super) fn accessible_panel_action<'a>(
+    id: &'static str,
+    name: &'static str,
+    label: &'a str,
+) -> reshiki::accessibility::Button<'a, Message> {
+    reshiki::accessibility::button(id, name, text(label).size(12).width(Length::Fill).center())
+        .padding([6, 8])
+        .width(Length::Fill)
         .style(crate::appearance::secondary)
 }
 

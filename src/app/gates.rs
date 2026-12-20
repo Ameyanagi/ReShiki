@@ -437,6 +437,15 @@ impl App {
             self.templates.add_menu_open = false;
             return Break(Task::none());
         }
+        if self.inspector_open
+            && self.inspector_tab == InspectorTab::Templates
+            && self.templates.editor.is_some()
+            && self.tab.inline_text.is_none()
+            && self.tab.atom_text.is_none()
+            && matches!(message, Message::Escape)
+        {
+            return Break(self.template_message(template_library::Action::CancelDetails));
+        }
         if (self.imports.menu || self.imports.examples_menu) && matches!(message, Message::Escape) {
             self.imports.menu = false;
             self.imports.examples_menu = false;

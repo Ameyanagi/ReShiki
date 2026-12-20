@@ -142,8 +142,7 @@ fn update_discards_expansion_under_each_blocking_state_and_allows_retry() {
                 let mut fragment = Document::default();
                 fragment.add_atom("O", Point::default());
                 app.templates.path = Some(directory.path().join("templates.json"));
-                app.templates.draft = Some(fragment);
-                app.templates.editing = true;
+                app.templates.begin_draft(fragment, false);
                 app.templates.name = "Hydroxyl".into();
                 let task = app.template_message(template_library::Action::SaveDetails);
                 assert!(task.units() > 0 && app.templates.pending());

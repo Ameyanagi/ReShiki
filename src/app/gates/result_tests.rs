@@ -183,8 +183,7 @@ async fn pending_message(app: &mut App, row: ResultRow, directory: &tempfile::Te
             let mut fragment = Document::default();
             fragment.add_atom("O", Point::default());
             app.templates.path = Some(directory.path().join("templates.json"));
-            app.templates.draft = Some(fragment);
-            app.templates.editing = true;
+            app.templates.begin_draft(fragment, false);
             app.templates.name = "Hydroxyl".into();
             let task = app.template_message(template_library::Action::SaveDetails);
             assert!(
