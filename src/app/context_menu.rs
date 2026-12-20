@@ -1,7 +1,7 @@
 //! Commands for the object under a secondary click, or the current selection.
 use super::object_toolbar::Command;
 use super::workspace::horizontal_line;
-use super::{App, InspectorTab, Message, inspector};
+use super::{App, InspectorTab, Message, inspector, template_library};
 use crate::canvas::Tool;
 use iced::widget::{button, column, container, rich_text, row, scrollable, text};
 use iced::{Color, Element, Length, Point, Task, keyboard::key::Named};
@@ -95,6 +95,7 @@ pub enum Action {
     Key(Named),
     FocusedKey(usize, usize, Named),
     Run(Box<Message>),
+    SaveMoleculeTemplate,
     Properties(bool),
     /// Open the xTB settings in Predict.
     XtbSettings,
@@ -106,6 +107,8 @@ pub(super) struct State {
     pub page: Page,
     /// Raw hit IDs; `None` denotes a menu opened from the context toolbar.
     pub hit: Option<Vec<u64>>,
+    /// The click picked part of a molecule, without an explicit fragment selection.
+    pub picked_fragment: bool,
     /// Source atom of the clicked frame, independent of group selection.
     pub model_hit: Option<u64>,
     /// The exact secondary-click position on the drawing, before group expansion.
@@ -127,6 +130,7 @@ impl State {
             position,
             page,
             hit: None,
+            picked_fragment: false,
             model_hit: None,
             at: None,
             children: vec![],
@@ -304,6 +308,7 @@ impl App {
                     command("Copy", Message::Copy(false), true),
                     submenu("Copy as", Page::CopyAs),
                     self.export_selection_entry(),
+                    self.save_template_entry(),
                     Entry::Item {
                         label: "Properties…",
                         action: Action::Properties(false),
@@ -471,7 +476,10 @@ impl App {
         [
             first,
             self.atom_entries(atoms),
-            self.molecule_entries(atoms),
+            self.molecule_entries(atoms)
+                .into_iter()
+                .chain([self.save_template_entry()])
+                .collect(),
             self.structure_entries(atoms, bonds, tilt),
             self.generic_entries(),
             if let &[id] = self.tab.selected.as_slice()
@@ -1158,6 +1166,28 @@ impl App {
         )
     }
 
+    fn save_template_entry(&self) -> Entry {
+        let enabled = self.templates.editor.is_none() && !self.templates.pending();
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| menu.picked_fragment)
+        {
+            Entry::Item {
+                label: "Save molecule as template…",
+                action: Action::SaveMoleculeTemplate,
+                enabled,
+                swatch: None,
+            }
+        } else {
+            Entry::command(
+                "Save selection as template…",
+                Message::Templates(template_library::Action::BeginSave),
+                enabled,
+            )
+        }
+    }
+
     /// Copy image on ›, where a native clipboard can hold pictures.
     fn copy_image_on_entry(&self) -> Option<Entry> {
         reshiki::clipboard::available().then(|| Entry::page("Copy image on", Page::CopyImageOn))
@@ -1578,6 +1608,11 @@ impl App {
                 } else {
                     task
                 };
+            }
+            Action::SaveMoleculeTemplate => {
+                self.context_menu = None;
+                self.set_selection(self.tab.doc.complete_selection(&self.tab.selected));
+                return self.update(Message::Templates(template_library::Action::BeginSave));
             }
             Action::XtbSettings => {
                 self.context_menu = None;

@@ -21,7 +21,7 @@ explains how the crates and modules fit together.
 - `src/app.rs`
 - `src/app/abbreviations.rs`
 - `src/app/accessibility.rs`: Window lifecycle and a bounded, generation-checked native action queue.
-- `src/app/add_panel.rs`: Shared search for templates, chemical names and SMILES in the Add tab.
+- `src/app/add_panel.rs`: Search, save and import drawing templates in the Add tab.
 - `src/app/agent.rs`: Answers attached agents' requests on the UI thread.
 - `src/app/agent/view.rs`: The attached agent's status-bar pill, consent banner and access list.
 - `src/app/animation.rs`: Frame-by-frame playback and reaction-coordinate readouts.
@@ -288,6 +288,7 @@ explains how the crates and modules fit together.
 - `src/app/tables.rs`: Native table creation and explicit cell editing.
 - `src/app/tabs.rs`: Document tabs
 - `src/app/template_library.rs`
+- `src/app/template_library/import.rs`: Stage chosen files for review without touching the editor or the saved library.
 - `src/app/template_style_evidence.rs`: Opt-in renderer snapshots through the real editor dispatch, usable on baseline too.
 - `src/app/theme_files.rs`: Theme picker and portable library, independent of journal drawing styles.
 - `src/app/theme_generator.rs`: A draft-only theme workbench

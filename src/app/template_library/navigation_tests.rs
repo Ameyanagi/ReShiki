@@ -1,13 +1,143 @@
 use super::*;
 
+#[test]
+fn creating_from_the_whole_drawing_returns_to_my_templates_after_save() {
+    let (mut app, _) = App::new();
+    app.tab.doc.add_atom("O", Default::default());
+    app.tab
+        .doc
+        .add_atom("Cl", reshiki::document::Point::new(80., 0.));
+    let original = app.tab.doc.clone();
+    let _ = app.update(Message::Templates(Action::Collection("Aromatics".into())));
+    let _ = app.update(Message::Templates(Action::BeginSave));
+    assert!(matches!(
+        app.templates.editor,
+        Some(Editor::New { whole: true, .. })
+    ));
+    assert_eq!(app.templates.preview().unwrap().atoms.len(), 2);
+    let _ = app.update(Message::Templates(Action::Name("Pair".into())));
+    let _ = app.update(Message::Templates(Action::Category("Examples".into())));
+    let _ = app.update(Message::Templates(Action::SaveDetails));
+    let _ = app.update(Message::Templates(Action::Browse));
+    let state = &app.templates;
+    assert_eq!(state.filter, Filter::Mine);
+    assert!(!state.active && state.editor.is_none());
+    let entry = &state.library.templates[0];
+    assert_eq!((&*entry.name, &*entry.group), ("Pair", "Examples"));
+    assert!(state.matches(LIBRARY.len(), entry));
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[test]
+fn drawing_import_waits_for_confirmation_and_keeps_library_entries_separate() -> Result<(), String>
+{
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::Inspector(InspectorTab::Templates));
+    let original = app.tab.doc.clone();
+    let mut doc = Document::default();
+    doc.add_atom("N", Default::default());
+    let mut library = Library::default();
+    library.add("Ammonia", "Stock", doc.clone(), Anchor::Auto)?;
+    library.add("Draft", "My templates", doc, Anchor::Auto)?;
+    let incoming = Action::Imported(Ok(Some(Box::new(Batch {
+        library,
+        drawings: 1..2,
+        warnings: vec![],
+    }))));
+    let _ = app.update(Message::Templates(incoming.clone()));
+    assert!(app.templates.editor.is_some());
+    assert_eq!(app.templates.name, "Draft");
+    assert!(app.templates.library.templates.is_empty());
+    let _ = app.update(Message::Escape);
+    assert!(app.templates.editor.is_none());
+    assert!(app.templates.library.templates.is_empty());
+    for message in [
+        incoming,
+        Action::Name("Ammonia copy".into()),
+        Action::Category("Lab".into()),
+        Action::SaveDetails,
+    ] {
+        let _ = app.update(Message::Templates(message));
+    }
+    let state = &app.templates;
+    assert!(state.editor.is_none() && !state.active);
+    assert_eq!(state.filter, Filter::Mine);
+    let items = &state.library.templates;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].group, "Stock");
+    assert_eq!(items[1].group, "Lab");
+    assert_eq!(items[1].name, "Ammonia copy");
+    let _ = app.update(Message::Templates(Action::Restore));
+    assert!(app.templates.library.templates.is_empty());
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+    Ok(())
+}
+
+#[test]
+fn placing_another_template_does_not_retarget_the_open_editor() -> Result<(), String> {
+    let (mut app, _) = App::new();
+    let mut original = Document::default();
+    original.add_atom("O", Default::default());
+    let mut other = Document::default();
+    other.add_atom("Cl", Default::default());
+    let a = app
+        .templates
+        .library
+        .add("Water", "Lab", original, Anchor::Auto)?;
+    let b = app
+        .templates
+        .library
+        .add("Chloride", "Lab", other, Anchor::Auto)?;
+    app.insert_template(a);
+    let _ = app.update(Message::Templates(Action::EditDetails));
+    let _ = app.update(Message::Templates(Action::Name("Water sample".into())));
+    app.insert_template(b);
+    assert_eq!(
+        app.templates.preview(),
+        Some(&app.templates.library.templates[0].document)
+    );
+    let _ = app.update(Message::Templates(Action::SaveDetails));
+    assert_eq!(app.templates.library.templates[0].name, "Water sample");
+    assert_eq!(app.templates.library.templates[1].name, "Chloride");
+    assert_eq!(app.template_index, b);
+    Ok(())
+}
+
+#[test]
+fn reimporting_the_same_file_preserves_the_last_undo_and_favorites_are_visible() {
+    let (mut app, _) = App::new();
+    let id = LIBRARY[0].id.clone();
+    let batch = Batch {
+        library: Library {
+            favorites: vec![id.clone()],
+            ..Library::default()
+        },
+        drawings: 0..0,
+        warnings: vec![],
+    };
+    for _ in 0..2 {
+        let _ = app.update(Message::Templates(Action::Imported(Ok(Some(Box::new(
+            batch.clone(),
+        ))))));
+        let _ = app.update(Message::Templates(Action::SaveDetails));
+        assert_eq!(app.templates.filter, Filter::Favorites);
+        assert!(app.templates.library.favorite(&id));
+        assert!(app.templates.undo.is_some());
+    }
+    assert_eq!(app.status, "Already in your template library");
+    let _ = app.update(Message::Templates(Action::Restore));
+    assert!(!app.templates.library.favorite(&id));
+}
+
 fn persisted_app() -> (App, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = App::new();
     app.templates.path = Some(dir.path().join("templates.json"));
     let mut fragment = Document::default();
     fragment.add_atom("O", Default::default());
-    app.templates.draft = Some(fragment);
-    app.templates.editing = true;
+    app.templates.begin_draft(fragment, false);
     app.templates.name = "Hydroxyl".into();
     (app, dir)
 }
@@ -61,7 +191,7 @@ fn committed_library_warning_waits_for_ack_before_close_or_restart_without_retry
         assert_eq!(app.templates.library, committed);
         assert_eq!(Library::load(&path).unwrap(), committed);
         assert_eq!(app.templates.notice, warning);
-        assert!(app.templates.draft.is_none() && !app.templates.editing);
+        assert!(app.templates.editor.is_none());
         assert!(!app.error);
         assert_eq!(app.status, "Template saved to your library");
         assert_eq!(app.start_autosave().units(), 0);
@@ -374,7 +504,7 @@ fn checked_worker_save_preserves_draft_until_success_and_rejects_competing_write
     let task = app.update(Message::Templates(Action::SaveDetails));
     assert!(task.units() > 0 && app.templates.pending());
     assert!(app.templates.library.templates.is_empty());
-    assert!(app.templates.draft.is_some());
+    assert!(app.templates.preview().is_some());
     assert!(!app.templates.path.as_ref().unwrap().exists());
     let serial = app.templates.pending.unwrap();
     let _ = app.update(Message::Templates(Action::Reload));
@@ -384,7 +514,7 @@ fn checked_worker_save_preserves_draft_until_success_and_rejects_competing_write
         .add(
             "Other window",
             "Mine",
-            app.templates.draft.clone().unwrap(),
+            app.templates.preview().unwrap().clone(),
             Anchor::Auto,
         )
         .unwrap();
@@ -400,7 +530,7 @@ fn checked_worker_save_preserves_draft_until_success_and_rejects_competing_write
     );
     let _ = app.update(Message::Templates(Action::Finished(serial, failure)));
     assert!(!app.templates.pending());
-    assert!(app.templates.draft.is_some());
+    assert!(app.templates.preview().is_some());
     assert!(app.templates.library.templates.is_empty());
     assert_eq!(
         Library::load(app.templates.path.as_ref().unwrap()).unwrap(),
@@ -427,6 +557,10 @@ fn stale_library_completion_updates_storage_without_switching_new_drawing_tools(
     assert_eq!(app.tab.doc, original);
     assert_eq!(app.tool, tool);
     assert_eq!(app.status, "New drawing is active");
+    assert!(
+        app.templates.editor.is_none(),
+        "The committed draft cannot be submitted twice"
+    );
     assert_eq!(app.templates.library.templates.len(), 1);
     assert_eq!(
         app.templates.notice.as_deref(),

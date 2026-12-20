@@ -67,6 +67,79 @@ fn the_selection_context_menu_exports_with_the_picture_panel_settings() {
 }
 
 #[test]
+fn template_command_keeps_the_mixed_selection_and_protects_the_open_draft() -> Result<(), String> {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let caption = add_caption(&mut app.tab.doc, "Catalyst");
+    let selected = app.tab.doc.all_ids();
+    app.tab.doc.add_atom("O", World::new(300., 0.));
+    let before = app.tab.doc.clone();
+    app.set_selection(selected.clone());
+    app.inspector_open = false;
+    app.templates.active = true;
+    app.tool = Tool::Template;
+    let _ = app.update(Message::Canvas(Edit::ContextMenu {
+        at: World::new(150., 100.),
+        position: Point::ORIGIN,
+        selected: selected.clone(),
+        hit: vec![caption],
+    }));
+    let label = "Save selection as template…";
+    run_item(&mut app, Page::Main, label)?;
+    assert!(app.context_menu.is_none());
+    assert!(app.inspector_open && app.inspector_tab == InspectorTab::Templates);
+    assert!(app.templates.editor.is_some());
+    assert_eq!(app.tool, Tool::Select);
+    assert_eq!(app.tab.selected, selected);
+    assert_eq!(app.templates.preview().unwrap().all_ids(), selected);
+    assert_eq!(app.tab.doc, before);
+    assert!(!app.tab.history.can_undo());
+
+    app.edit(Edit::ContextMenu {
+        at: World::default(),
+        position: Point::ORIGIN,
+        selected: vec![caption],
+        hit: vec![caption],
+    });
+    assert_eq!(enabled(&app, Page::Main, label), Some(false));
+    Ok(())
+}
+
+#[test]
+fn template_command_expands_only_a_newly_picked_fragment() -> Result<(), String> {
+    for already_selected in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+        let molecule = app.tab.doc.all_ids();
+        let fragment = molecule[..2].to_vec();
+        let other = add_caption(&mut app.tab.doc, "Other selection");
+        app.set_selection(if already_selected {
+            fragment.clone()
+        } else {
+            vec![other]
+        });
+        app.edit(Edit::ContextMenu {
+            at: World::default(),
+            position: Point::ORIGIN,
+            selected: fragment.clone(),
+            hit: fragment.clone(),
+        });
+        assert_eq!(app.tab.selected, fragment);
+        let (label, expected) = if already_selected {
+            ("Save selection as template…", fragment)
+        } else {
+            ("Save molecule as template…", molecule)
+        };
+        run_item(&mut app, Page::Main, label)?;
+        assert_eq!(app.tab.selected, expected);
+        assert_eq!(app.templates.preview().unwrap().all_ids(), expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn reaction_calculate_command_uses_the_clicked_arrow_and_respects_xtb_availability() {
     use crate::app::xtb::{self, ts};
     use reshiki::purpose::Purpose;
@@ -484,6 +557,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Show properties",
             "Select molecule",
             "Purpose",
+            "Save molecule as template…",
             "—",
             "Join selected atoms or bonds",
             "Merge selected atoms",

@@ -352,3 +352,16 @@ fn exported_library_bytes_are_the_saved_file() {
     library.save(&path).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
+
+#[test]
+fn an_oversized_save_leaves_the_readable_library_in_place() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("templates.json");
+    let original = super::Library::default();
+    original.save(&path).unwrap();
+    let mut enlarged = original.clone();
+    enlarged.favorites.push("x".repeat(super::MAX_BYTES));
+    let error = enlarged.save_checked(&path, &original).unwrap_err();
+    assert!(error.contains("32 MB"));
+    assert_eq!(super::Library::load(&path).unwrap(), original);
+}

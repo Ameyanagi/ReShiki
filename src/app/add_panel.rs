@@ -1,12 +1,15 @@
-//! Shared search for templates, chemical names and SMILES in the Add tab.
+//! Search, save and import drawing templates in the Add tab.
 use super::engine_jobs::InsertPlacement;
 use super::icons::{Glyph, Icon};
 use super::naming;
-use super::template_library::Action;
-use super::workspace::{accessible_checkbox, accessible_command, control, muted_text, section};
+use super::template_library::{Action, Editor};
+use super::workspace::{
+    accessible_checkbox, accessible_command, accessible_panel_action, control, error_text,
+    muted_text, section, template_row,
+};
 use super::{App, InspectorTab, Job, Message};
 use iced::advanced::widget::{Id, Operation, operation::Focusable};
-use iced::widget::{column, row, text};
+use iced::widget::{column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Rectangle, Task};
 use reshiki::engine::Request;
 
@@ -69,10 +72,162 @@ impl<'a> StructureQuery<'a> {
 }
 
 impl App {
+    pub(super) fn template_editor<'a>(&'a self, editor: &'a Editor) -> Element<'a, Message> {
+        use crate::canvas::{TemplateThumbnail, layered::canvas};
+        use reshiki::{
+            accessibility::text_input,
+            template_library::{MAX_GROUP_CHARS, MAX_NAME_CHARS},
+        };
+        let state = &self.templates;
+        let (title, confirm, summary) = match editor {
+            Editor::New { whole, .. } => (
+                "New template",
+                "Save template",
+                if *whole {
+                    "Whole drawing"
+                } else {
+                    "Current selection"
+                }
+                .to_owned(),
+            ),
+            Editor::Details(_) => ("Edit template", "Save changes", String::new()),
+            Editor::Import(batch) => {
+                let count = batch.library.templates.len();
+                let favorites = batch.library.favorites.len();
+                let summary = match (count, favorites) {
+                    (0, 0) => "This library is empty.".into(),
+                    (0, _) => format!("Favorites ({favorites})"),
+                    (1, 0) => "1 template".into(),
+                    (_, 0) => format!("{count} templates"),
+                    _ => format!("Templates ({count}) · Favorites ({favorites})"),
+                };
+                ("Import templates", "Import", summary)
+            }
+        };
+        let mut body = column![text(title).size(16)].spacing(8);
+        if !summary.is_empty() {
+            body = body.push(text(summary).size(12).style(muted_text));
+        }
+        if let Some(drawing) = state.preview() {
+            body = body.push(
+                canvas(TemplateThumbnail(drawing, None))
+                    .width(Length::Fill)
+                    .height(122),
+            );
+        }
+        let mut show_name = true;
+        let mut collection = Some("Collection");
+        let mut valid = !state.pending();
+        if let Editor::Import(batch) = editor {
+            let entries = &batch.library.templates;
+            show_name = batch.drawings.len() == 1;
+            collection = match (batch.drawings.is_empty(), batch.drawings.start) {
+                (true, _) => None,
+                (false, 0) => Some("Collection"),
+                _ => Some("Collection for drawings"),
+            };
+            valid &= !entries.is_empty() || !batch.library.favorites.is_empty();
+            if let [entry] = entries.as_slice() {
+                if !show_name {
+                    body = body.push(text(format!("{} · {}", entry.name, entry.group)).size(12));
+                }
+            } else if !entries.is_empty() {
+                let mut items = column![].spacing(6);
+                for (i, entry) in entries.iter().enumerate() {
+                    let drawing = batch.drawings.contains(&i);
+                    let name = if drawing && show_name {
+                        &state.name
+                    } else {
+                        &entry.name
+                    };
+                    let group = if drawing {
+                        &state.category
+                    } else {
+                        &entry.group
+                    };
+                    items = items.push(template_row(&entry.document, name, group));
+                }
+                body = body.push(container(scrollable(items)).max_height(170));
+            }
+            if !entries.is_empty() {
+                body = body.push(
+                    text("Identical templates are skipped. Existing entries stay intact.")
+                        .size(11)
+                        .style(muted_text),
+                );
+            }
+            for warning in &batch.warnings {
+                body = body.push(text(warning).size(12));
+            }
+        }
+
+        let fields = [
+            (
+                "template-name",
+                show_name.then_some("Template name"),
+                "Name your template",
+                &state.name,
+                MAX_NAME_CHARS,
+                Action::Name as fn(String) -> Action,
+            ),
+            (
+                "template-collection",
+                collection,
+                "Collection name",
+                &state.category,
+                MAX_GROUP_CHARS,
+                Action::Category,
+            ),
+        ];
+        let valid = valid
+            && fields.iter().all(|(_, label, _, value, max, _)| {
+                label.is_none() || (1..=*max).contains(&value.trim().chars().count())
+            });
+        let save = valid.then_some(Message::Templates(Action::SaveDetails));
+        for (id, label, hint, value, limit, change) in fields {
+            let Some(label) = label else { continue };
+            body = body.push(text(label).size(12)).push(
+                text_input(id, label, hint, value)
+                    .on_input(move |value| Message::Templates(change(value)))
+                    .on_submit_maybe(save.clone())
+                    .size(13)
+                    .padding(7)
+                    .style(crate::appearance::input_style),
+            );
+            if value.trim().chars().count() > limit {
+                body = body.push(
+                    text(format!("Use at most {limit} characters."))
+                        .size(12)
+                        .style(error_text),
+                );
+            }
+        }
+        body.push(
+            row![
+                accessible_panel_action("template-cancel", "Cancel", "Cancel").on_press_maybe(
+                    (!state.pending()).then_some(Message::Templates(Action::CancelDetails))
+                ),
+                accessible_panel_action(
+                    "template-save",
+                    confirm,
+                    if state.pending() {
+                        "Saving…"
+                    } else {
+                        confirm
+                    }
+                )
+                .style(crate::appearance::primary)
+                .on_press_maybe(save),
+            ]
+            .spacing(6),
+        )
+        .into()
+    }
+
     fn can_insert_add_query(&self) -> bool {
         self.inspector_open
             && !self.templates.active
-            && !self.templates.editing
+            && self.templates.editor.is_none()
             && !self.tab.busy
             && !self.tab.naming.is_pending()
             && self.naming_can_edit()
@@ -108,16 +263,6 @@ impl App {
                 "add-advanced-import",
                 "More import options…",
                 Message::Inspector(InspectorTab::Import),
-            ),
-            (!self.tab.selected.is_empty()).then(|| action(
-                "add-save-template",
-                "Save selection as template…",
-                Message::Templates(Action::BeginSave),
-            )),
-            action(
-                "add-import-library",
-                "Import template library…",
-                Message::Templates(Action::Import),
             ),
             action(
                 "add-export-library",

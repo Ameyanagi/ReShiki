@@ -152,12 +152,13 @@ impl App {
                 hit,
             } => {
                 self.tab.arrows.cancel_source();
+                let kept_selection = selected == self.tab.selected;
                 let closed_inspector = (!self.inspector_open).then_some(self.inspector_tab);
                 self.tool = Tool::Select;
                 let model_hit =
                     crate::canvas::selected_model_at(&self.tab.doc, at, 10. / self.tab.camera.zoom)
                         .or_else(|| {
-                            (hit.is_empty() && selected == self.tab.selected)
+                            (hit.is_empty() && kept_selection)
                                 .then(|| self.selected_model_view())
                                 .flatten()
                         });
@@ -171,7 +172,7 @@ impl App {
                     )
                     .filter(|(x, y)| (*x == *a && *y == *b) || (*x == *b && *y == *a))
                     .or_else(|| {
-                        (hit.is_empty() && selected == self.tab.selected)
+                        (hit.is_empty() && kept_selection)
                             .then(|| self.selected_bond())
                             .flatten()
                     }),
@@ -196,6 +197,11 @@ impl App {
                     self.inspector_tab = tab;
                 }
                 let mut menu = context_menu::State::new(position, Default::default());
+                menu.picked_fragment = !kept_selection
+                    && self.tab.selected_model_view.is_none()
+                    && self.tab.doc.bonds.iter().any(|bond| {
+                        self.tab.selected.contains(&bond.a) != self.tab.selected.contains(&bond.b)
+                    });
                 menu.model_hit = model_hit;
                 menu.hit = Some(hit);
                 menu.at = Some(at);

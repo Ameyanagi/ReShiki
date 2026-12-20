@@ -12,6 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod import;
+pub use import::Batch;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
@@ -53,7 +56,7 @@ pub enum Action {
     RememberAnchor,
     Repeat(bool),
     Import,
-    Imported(Result<Option<Library>, String>),
+    Imported(Result<Option<Box<Batch>>, String>),
     Export,
     Reload,
     Finished(u64, Result<Box<Transaction>, String>),
@@ -127,6 +130,15 @@ pub(super) fn anchor_label(template: &reshiki::templates::Template, anchor: Anch
     .unwrap_or_else(|| anchor.to_string())
 }
 
+/// A draft stays bound to its drawing or library entry even if another
+/// template is placed from the command palette while the panel is open.
+#[derive(Clone)]
+pub(super) enum Editor {
+    New { drawing: Box<Document>, whole: bool },
+    Details(String),
+    Import(Box<Batch>),
+}
+
 pub struct State {
     back: VecDeque<Location>,
     forward: VecDeque<Location>,
@@ -143,8 +155,7 @@ pub struct State {
     pub repeat: bool,
     pub name: String,
     pub category: String,
-    pub draft: Option<Document>,
-    pub editing: bool,
+    pub(super) editor: Option<Editor>,
     pub notice: Option<String>,
     pub undo: Option<Library>,
     pending: Option<u64>,
@@ -174,8 +185,7 @@ impl Default for State {
             repeat: true,
             name: String::new(),
             category: "My templates".into(),
-            draft: None,
-            editing: false,
+            editor: None,
             notice: None,
             undo: None,
             pending: None,
@@ -193,6 +203,38 @@ impl State {
     }
     pub(super) fn pending(&self) -> bool {
         self.pending.is_some() || self.pending_warning.is_some() || self.importing
+    }
+    pub(super) fn begin_draft(&mut self, drawing: Document, whole: bool) {
+        self.editor = Some(Editor::New {
+            drawing: Box::new(drawing),
+            whole,
+        });
+        self.name.clear();
+        self.category = "My templates".into();
+    }
+    pub(super) fn preview(&self) -> Option<&Document> {
+        match self.editor.as_ref()? {
+            Editor::New { drawing, .. } => Some(drawing),
+            Editor::Details(id) => self
+                .library
+                .templates
+                .iter()
+                .find(|t| t.id == *id)
+                .map(|t| &t.document),
+            Editor::Import(batch) => match batch.library.templates.as_slice() {
+                [entry] => Some(&entry.document),
+                _ => None,
+            },
+        }
+    }
+    fn show_list(&mut self, filter: Filter) {
+        self.editor = None;
+        self.active = false;
+        self.forward.clear();
+        self.query.clear();
+        self.filter = filter;
+        self.collection = "All collections".into();
+        self.scroll = 0.;
     }
     fn location(&self, index: usize) -> Location {
         Location {
@@ -230,8 +272,7 @@ impl State {
         if let Some(found) = found {
             *index = found;
         }
-        self.editing = false;
-        self.draft = None;
+        self.editor = None;
         if self.collection != "All collections"
             && !self
                 .library
@@ -311,7 +352,7 @@ enum Effect {
     Updated { remove: bool, replace: bool },
     Restored,
     Favorite,
-    Imported(usize),
+    Imported { count: usize, changed: bool },
     Reloaded,
 }
 #[derive(Debug, Clone, Copy)]
@@ -350,14 +391,13 @@ struct Operation {
 }
 enum Edit {
     Save {
-        index: usize,
+        editor: Editor,
         name: String,
         category: String,
-        draft: Option<Document>,
     },
     Replace {
         index: usize,
-        drawing: Document,
+        drawing: Box<Document>,
     },
     Anchor {
         index: usize,
@@ -366,7 +406,6 @@ enum Edit {
     Remove(usize),
     Restore(Library),
     Favorite(String),
-    Import(Library),
     Reload,
 }
 impl Operation {
@@ -379,7 +418,6 @@ impl Operation {
                 | Action::Remove
                 | Action::Restore
                 | Action::Favorite(_)
-                | Action::Imported(_)
                 | Action::Reload
         )
     }
@@ -394,15 +432,19 @@ impl Operation {
                 })
         };
         let edit = match action {
-            Action::SaveDetails => Edit::Save {
-                index: app.template_index,
-                name: state.name.clone(),
-                category: state.category.clone(),
-                draft: state.draft.clone(),
-            },
+            Action::SaveDetails => {
+                let Some(editor) = state.editor.clone() else {
+                    return Ok(None);
+                };
+                Edit::Save {
+                    editor,
+                    name: state.name.trim().to_owned(),
+                    category: state.category.trim().to_owned(),
+                }
+            }
             Action::Replace => Edit::Replace {
                 index: custom_index()?,
-                drawing: editing::selection(&app.tab.doc, &app.tab.selected),
+                drawing: Box::new(editing::selection(&app.tab.doc, &app.tab.selected)),
             },
             Action::RememberAnchor => Edit::Anchor {
                 index: custom_index()?,
@@ -421,10 +463,6 @@ impl Operation {
                     .id
                     .clone(),
             ),
-            Action::Imported(result) => match result? {
-                Some(library) => Edit::Import(library),
-                None => return Ok(None),
-            },
             Action::Reload => Edit::Reload,
             _ => return Ok(None),
         };
@@ -447,28 +485,46 @@ impl Operation {
         let mut undo = None;
         let effect = match self.edit {
             Edit::Save {
-                index,
+                editor,
                 name,
                 category,
-                draft,
-            } => {
-                let saved_index = if let Some(drawing) = draft {
-                    Some(library.add(&name, &category, drawing, Anchor::Auto)?)
-                } else {
+            } => match editor {
+                Editor::New { drawing, .. } => Effect::Saved(Some(library.add(
+                    &name,
+                    &category,
+                    *drawing,
+                    Anchor::Auto,
+                )?)),
+                Editor::Details(id) => {
                     let template = library
                         .templates
-                        .get_mut(
-                            index
-                                .checked_sub(LIBRARY.len())
-                                .ok_or("Save a copy of a built-in template to edit it")?,
-                        )
-                        .ok_or("Choose a custom template")?;
-                    template.name = name.trim().into();
-                    template.group = category.trim().into();
-                    None
-                };
-                Effect::Saved(saved_index)
-            }
+                        .iter_mut()
+                        .find(|t| t.id == id)
+                        .ok_or("That template is no longer in the library")?;
+                    template.name = name;
+                    template.group = category;
+                    Effect::Saved(None)
+                }
+                Editor::Import(mut batch) => {
+                    for drawing in batch
+                        .library
+                        .templates
+                        .iter_mut()
+                        .skip(batch.drawings.start)
+                    {
+                        if batch.drawings.len() == 1 {
+                            drawing.name.clone_from(&name);
+                        }
+                        drawing.group.clone_from(&category);
+                    }
+                    let count = library.merge(batch.library)?;
+                    let changed = count > 0 || library.favorites != self.previous.favorites;
+                    if changed {
+                        undo = Some(self.previous.clone());
+                    }
+                    Effect::Imported { count, changed }
+                }
+            },
             Edit::Replace { index, drawing } => {
                 if drawing.all_ids().is_empty() {
                     return Err("Select the revised drawing to replace this template.".into());
@@ -477,7 +533,7 @@ impl Operation {
                     .templates
                     .get_mut(index)
                     .ok_or("Choose a custom template")?;
-                template.document = drawing;
+                template.document = *drawing;
                 template.smiles.clear();
                 template.locants.clear();
                 template.anchor = Anchor::Auto;
@@ -526,7 +582,6 @@ impl Operation {
                 }
                 Effect::Favorite
             }
-            Edit::Import(incoming) => Effect::Imported(library.merge(incoming)?),
             Edit::Reload => {
                 library = Library::load(
                     self.path
@@ -542,7 +597,9 @@ impl Operation {
                 });
             }
         };
-        let release_warning = if let Some(path) = self.path {
+        let release_warning = if matches!(effect, Effect::Imported { changed: false, .. }) {
+            None
+        } else if let Some(path) = self.path {
             save(&library, &path, &self.previous)?.release_warning
         } else if cfg!(test) {
             library.validate()?;
@@ -570,7 +627,10 @@ impl App {
             .map(|t| t.id.clone());
         let state = &mut self.templates;
         state.library = transaction.library;
-        state.undo = transaction.undo;
+        // Reopening the same file must not consume the last library undo.
+        if !matches!(transaction.effect, Effect::Imported { changed: false, .. }) {
+            state.undo = transaction.undo;
+        }
         // A cleanup warning follows the committed shared library, even when
         // its originating drawing is no longer the active editing context.
         if let Some(warning) = &transaction.release_warning
@@ -580,6 +640,12 @@ impl App {
         }
         state.notice = transaction.release_warning;
         if !current {
+            if matches!(
+                transaction.effect,
+                Effect::Saved(_) | Effect::Imported { .. }
+            ) {
+                state.editor = None;
+            }
             // The library is shared across drawings, but a completed write must
             // not select a template or change tools in a newer editing context.
             if let Some(index) =
@@ -606,15 +672,16 @@ impl App {
         match transaction.effect {
             Effect::Saved(index) => {
                 if let Some(index) = index {
+                    state.show_list(Filter::Mine);
+                    // Back from a new template should show the entry just saved,
+                    // even when creation started inside a built-in category.
+                    state.remember(self.template_index);
                     self.template_index = index;
                     state.anchor = Anchor::Auto;
                     state.active = true;
-                    state.query.clear();
-                    state.filter = Filter::Mine;
-                    state.collection = "All collections".into();
+                } else {
+                    state.editor = None;
                 }
-                state.editing = false;
-                state.draft = None;
                 self.status = "Template saved to your library".into();
                 self.error = false;
             }
@@ -623,7 +690,7 @@ impl App {
                     state.active = false;
                     self.template_index = 0;
                     self.tool = Tool::Select;
-                    state.editing = false;
+                    state.editor = None;
                 }
                 if replace {
                     state.anchor = Anchor::Auto;
@@ -636,19 +703,23 @@ impl App {
                 self.template_index = 0;
                 self.tool = Tool::Select;
                 if matches!(transaction.effect, Effect::Reloaded) {
-                    state.editing = false;
-                    state.draft = None;
+                    state.editor = None;
                 }
             }
             Effect::Favorite => {}
-            Effect::Imported(count) => {
-                state.query.clear();
-                state.filter = Filter::Mine;
-                state.collection = "All collections".into();
-                self.status = format!(
-                    "Imported {count} new {}",
-                    if count == 1 { "template" } else { "templates" }
-                );
+            Effect::Imported { count, changed } => {
+                let favorites_only = matches!(&state.editor, Some(Editor::Import(batch)) if batch.library.templates.is_empty());
+                state.show_list(if favorites_only || (changed && count == 0) {
+                    Filter::Favorites
+                } else {
+                    Filter::Mine
+                });
+                self.status = match count {
+                    0 if !changed => "Already in your template library".into(),
+                    0 => "Template favorites imported".into(),
+                    1 => "Imported 1 new template".into(),
+                    _ => format!("Imported {count} new templates"),
+                };
                 self.error = false;
             }
         }
@@ -659,8 +730,14 @@ impl App {
         }
         let navigation = matches!(
             &action,
-            Action::Browse | Action::Forward | Action::Collection(_) | Action::SearchAll
+            Action::Browse
+                | Action::Forward
+                | Action::Collection(_)
+                | Action::SearchAll
+                | Action::Filter(_)
         );
+        let focus_name = matches!(action, Action::BeginSave | Action::EditDetails)
+            || matches!(&action, Action::Imported(Ok(Some(batch))) if batch.drawings.len() == 1);
         let previous_query = (navigation || matches!(action, Action::Search(_)))
             .then(|| self.templates.query.clone());
         let reveal = matches!(
@@ -675,7 +752,7 @@ impl App {
                 | Action::CancelDetails
                 | Action::Remove
                 | Action::Restore
-                | Action::Imported(_)
+                | Action::Imported(Ok(Some(_)) | Err(_))
         );
         if let Err(error) = self.change_library(action) {
             self.templates.notice = Some(error.clone());
@@ -697,11 +774,16 @@ impl App {
                     y: Some(self.templates.scroll),
                 },
             )
-        } else if reveal {
-            iced::widget::operation::snap_to(
+        } else if reveal && self.inspector_open && self.inspector_tab == InspectorTab::Templates {
+            let scroll = iced::widget::operation::snap_to(
                 "inspector-content",
                 iced::widget::operation::RelativeOffset::START,
-            )
+            );
+            if focus_name && self.templates.editor.is_some() {
+                scroll.chain(iced::widget::operation::focus("template-name"))
+            } else {
+                scroll
+            }
         } else {
             Task::none()
         }
@@ -770,7 +852,7 @@ impl App {
                 self.cancel_close();
             }
         } else if self.templates.importing {
-            self.status = "A template collection is being opened".into();
+            self.status = "Opening templates…".into();
             return Some(Task::none());
         }
         if self.templates.pending.is_some() {
@@ -808,24 +890,9 @@ impl App {
         match action {
             Action::Import => {
                 self.templates.importing = true;
-                Some(Task::perform(
-                    async {
-                        let title = "Import a ReShiki template collection";
-                        let Some(file) =
-                            super::files::pick(title, None, false, super::files::unlimited)
-                                .await?
-                                .pop()
-                        else {
-                            return Ok(None);
-                        };
-                        reshiki::task::spawn_blocking(move || {
-                            Library::from_bytes(&file.contents).map(Some)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                    },
-                    |r| Message::Templates(Action::Imported(r)),
-                ))
+                Some(Task::perform(import::pick(self.engine.clone()), |r| {
+                    Message::Templates(Action::Imported(r))
+                }))
             }
             Action::Export => {
                 let library = self.templates.library.clone();
@@ -871,8 +938,7 @@ impl App {
                     state.restore_location(previous, &mut self.template_index);
                 } else if state.active {
                     state.active = false;
-                    state.editing = false;
-                    state.draft = None;
+                    state.editor = None;
                 } else {
                     state.query.clear();
                     state.collection = "All collections".into();
@@ -908,8 +974,12 @@ impl App {
                 self.tool = Tool::Select;
             }
             Action::Filter(f) => {
+                if state.filter == f {
+                    return Ok(());
+                }
                 state.remember(self.template_index);
                 state.filter = f;
+                state.collection = "All collections".into();
             }
             Action::Collection(s) => {
                 state.remember(self.template_index);
@@ -954,19 +1024,20 @@ impl App {
                 }
             }
             Action::BeginSave => {
-                let doc = editing::selection(&self.tab.doc, &self.tab.selected);
+                let whole = self.tab.selected.is_empty();
+                let doc = if whole {
+                    editing::selection(&self.tab.doc, &self.tab.doc.all_ids())
+                } else {
+                    editing::selection(&self.tab.doc, &self.tab.selected)
+                };
                 if doc.all_ids().is_empty() {
                     return Err(
                         "Select a fragment, caption or graphic to save as a template.".into(),
                     );
                 }
                 doc.validate()?;
-                state.draft = Some(doc);
-                state.editing = true;
-                state.name.clear();
-                state.category = "My templates".into();
-                self.inspector_open = true;
-                self.inspector_tab = InspectorTab::Templates;
+                state.begin_draft(doc, whole);
+                let _ = self.show_inspector_tab(InspectorTab::Templates);
             }
             Action::EditDetails => {
                 let t = state
@@ -975,12 +1046,21 @@ impl App {
                     .ok_or("Choose a template")?;
                 state.name = t.name.clone();
                 state.category = t.group.clone();
-                state.draft = None;
-                state.editing = true;
+                state.editor = Some(Editor::Details(t.id.clone()));
             }
             Action::CancelDetails => {
-                state.editing = false;
-                state.draft = None;
+                state.editor = None;
+            }
+            Action::Imported(result) => {
+                if let Some(batch) = result? {
+                    state.notice = None;
+                    state.name = match batch.library.templates.get(batch.drawings.clone()) {
+                        Some([drawing]) => drawing.name.clone(),
+                        _ => String::new(),
+                    };
+                    state.category = "My templates".into();
+                    state.editor = Some(Editor::Import(batch));
+                }
             }
             Action::SaveDetails
             | Action::Replace
@@ -988,7 +1068,6 @@ impl App {
             | Action::Remove
             | Action::Restore
             | Action::Favorite(_)
-            | Action::Imported(_)
             | Action::Reload => {
                 if let Some(operation) = Operation::capture(self, action)? {
                     let transaction = operation.execute()?;
@@ -1007,6 +1086,13 @@ impl App {
     }
     pub(super) fn navigate_templates(&mut self, forward: bool) -> Task<Message> {
         if self.inspector_open && self.inspector_tab == InspectorTab::Templates {
+            if self.templates.editor.is_some() {
+                return if forward {
+                    Task::none()
+                } else {
+                    self.template_message(Action::CancelDetails)
+                };
+            }
             return self.template_action(if forward {
                 Action::Forward
             } else {

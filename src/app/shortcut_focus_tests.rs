@@ -1023,6 +1023,32 @@ async fn first_escape_cancels_focused_atom_label_without_applying_the_draft() {
 
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
+async fn first_escape_cancels_a_focused_template_form_without_changing_the_drawing() {
+    use super::template_library::Action;
+    let mut ui = Ui::new().await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
+    let original = app.tab.doc.clone();
+    let task = app.update(Message::Templates(Action::BeginSave));
+    ui.run_task(&mut app, task).await;
+    assert!(ui.input(&app, "template-name").1);
+    ui.key(
+        &mut app,
+        Key::Named(Named::Escape),
+        Code::Escape,
+        Modifiers::empty(),
+        None,
+    )
+    .await;
+    assert!(app.templates.editor.is_none());
+    assert!(app.templates.library.templates.is_empty());
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer input check"]
 async fn first_escape_cancels_focused_partial_style_without_changing_either_document() {
     use super::document_styles::{Action, Field};
     use reshiki::style::units::Unit;

@@ -2074,6 +2074,8 @@ impl App {
                             && self.tab.styles.editor.is_some())
                         || (self.inspector_tab == InspectorTab::Properties
                             && self.requested_molecular_properties())
+                        || (self.inspector_tab == InspectorTab::Templates
+                            && self.templates.editor.is_some())
                         || self.inspector_tab == InspectorTab::Icons)
                     && self.tab.inline_text.is_none()
                     && self.context_menu.is_none()

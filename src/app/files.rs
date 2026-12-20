@@ -568,11 +568,6 @@ pub(crate) fn read_length(size: u64, limit: u64) -> u64 {
     size.min(limit.saturating_add(1))
 }
 
-/// No limit, for loaders that take a file of any size.
-pub(super) fn unlimited(_: &std::path::Path) -> u64 {
-    u64::MAX
-}
-
 /// Files the user chooses, read up to `limit`. An empty list when they
 /// cancel. `filter` names a kind of file and its extensions; the dialog then
 /// offers just those.
