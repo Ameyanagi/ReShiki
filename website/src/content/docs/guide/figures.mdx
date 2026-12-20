@@ -7,7 +7,11 @@ import Screenshot from "../../../components/Screenshot.astro";
 
 ## Set the drawing style
 
-New documents use **JACS / ACS**. Open the combined preset and color theme button in the status bar, such as **JACS · Publication**. Its **Journal preset** list offers **JACS / ACS**, **ACS Document 1996**, **Nature**, **RSC**, **Angewandte**, and **SYNLETT / SYNTHESIS**. **JACS / ACS** is the ACS 1996 style with the values ACS publishes. **ACS Document 1996** uses ChemDraw's stationery values, which differ by less than 0.02 pt. These presets follow publisher instructions or official stationery; the editor links to each publisher. Direct selection updates matching text/strokes and scales the geometry in one Undo step. [Settings and publisher sources](/developer/journal-drawing-presets/).
+Your first drawing uses **JACS / ACS** and **Publication**. New drawings remember the last style and color theme you applied, even after you restart ReShiki. Opening a saved drawing keeps its own settings and leaves your remembered choices alone.
+
+In **Settings → Appearance**, choose a fixed **Default journal preset** or **Default color theme**, or leave either one at **Remember last used**. You can also import a style or theme here to set it as the default. **Restore defaults** keeps your imports.
+
+Open the combined preset and color theme button in the status bar, such as **JACS · Publication**. Its **Journal preset** list offers **JACS / ACS**, **ACS Document 1996**, **Nature**, **RSC**, **Angewandte**, and **SYNLETT / SYNTHESIS**. **JACS / ACS** is the ACS 1996 style with the values ACS publishes. **ACS Document 1996** uses ChemDraw's stationery values, which differ by less than 0.02 pt. These presets follow publisher instructions or official stationery; the editor links to each publisher. Direct selection updates matching text/strokes and scales the geometry in one Undo step. [Settings and publisher sources](/developer/journal-drawing-presets/).
 
 Choose **Manage styles…** to edit fonts, label size, bond length and stroke settings with a live sample preview. The fixed footer has **Import**, **Export**, and **Save** icons. Save applies the draft; returning to Properties leaves it unapplied. Export offers a native `.reshiki-style` file or ChemDraw `.cds`. Import accepts those files plus document settings from `.cdx` and `.cdxml`; template artwork and page layout are not imported. **Scale layout with bond length** is off by default in this editor; enable it when existing geometry should resize.
 
@@ -16,7 +20,7 @@ Choose **Manage styles…** to edit fonts, label size, bond length and stroke se
   alt="Drawing style shows a live preview, font, bond length, line width and the Import, Export and Save controls."
 />
 
-**Crossing clearance** under **Advanced stroke settings** controls the gap where one bond passes behind another. New drawings and built-in presets use 0.8 pt. Existing files use their saved clearance, or 1.1 pt if the file omitted it.
+**Crossing clearance** under **Advanced stroke settings** controls the gap where one bond passes behind another. Built-in presets use 0.8 pt. Existing files use their saved clearance, or 1.1 pt if the file omitted it.
 
 **Dimension units** remembers `pt`, `mm`, or `cm` for bond length, line width, bold width, label margin, and hash spacing. Bare numbers use the displayed unit; add a suffix to override it (`0.5 cm` and `5mm` are equivalent). Use a decimal point, without grouping separators. Label size stays in points and bond spacing stays a percentage. Switching units preserves exact stored sizes and does not edit the drawing or add Undo history. Enter validates the current draft field; Save applies the whole draft. Incomplete or invalid dimensions must be corrected before changing units or saving. A pending draft in another tab retains its original units while an entry is incomplete. The preference persists after cancelling the draft or restarting; other tools retain their labeled units.
 

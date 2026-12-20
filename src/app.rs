@@ -750,6 +750,18 @@ impl App {
     }
 
     pub fn with_startup(startup: crate::session::Arguments) -> (Self, Task<Message>) {
+        Self::with_preferences(
+            startup,
+            crate::appearance::Settings::load(),
+            theme_files::State::load(),
+        )
+    }
+
+    fn with_preferences(
+        startup: crate::session::Arguments,
+        appearance: crate::appearance::Settings,
+        theme_library: theme_files::State,
+    ) -> (Self, Task<Message>) {
         let recovery = if cfg!(test) {
             None
         } else {
@@ -759,7 +771,6 @@ impl App {
         let recovery_root = recovery
             .as_ref()
             .and_then(|r| r.session.parent().map(PathBuf::from));
-        let appearance = crate::appearance::Settings::load();
         #[cfg(not(target_arch = "wasm32"))]
         agent::install();
         // Until Settings › Agents has its switch, the listener starts only
@@ -781,7 +792,7 @@ impl App {
             star: star_prompt::State::load(),
             #[cfg(not(target_arch = "wasm32"))]
             github: github::State::new(),
-            theme_library: theme_files::State::load(),
+            theme_library,
             palette: None,
             toolbar: palettes::Memory::default(),
             assistant: assistant::State::new(),
@@ -879,10 +890,8 @@ impl App {
             app.abbreviations.catalog_warning = Some(message);
         }
         app.sync_ruler_unit();
-        let style = app.resolved_default_drawing_style();
-        let color = app.resolved_default_color_theme();
-        let custom = app.resolved_default_custom_theme();
-        app.tab.apply_defaults(style.as_ref(), color, custom);
+        app.sync_theme_preferences();
+        app.initialize_blank_drawing();
         let data_warning = startup.data_warning.clone();
         let task = app.open_startup(startup);
         // After startup's own messages, such as the shortcut examples'.
@@ -1290,50 +1299,6 @@ impl App {
     }
     /// A new drawing in a new tab, or in the tab in front if it is an unchanged
     /// empty Untitled drawing.
-    /// Resolve the default journal preset into a concrete DrawingStyle.
-    pub(super) fn resolved_default_drawing_style(&self) -> Option<reshiki::style::DrawingStyle> {
-        use crate::appearance::JournalPresetDefault;
-        match &self.appearance.default_journal_preset {
-            None => None,
-            Some(JournalPresetDefault::Builtin(preset)) => Some(preset.style()),
-            Some(JournalPresetDefault::Custom(name)) => self
-                .appearance
-                .custom_journal_styles
-                .iter()
-                .find(|s| s.name == *name)
-                .cloned(),
-        }
-    }
-
-    /// Resolve the default color theme into a concrete ColorTheme.
-    pub(super) fn resolved_default_color_theme(&self) -> Option<reshiki::canvas_theme::ColorTheme> {
-        use crate::appearance::ColorThemeDefault;
-        match &self.appearance.default_color_theme {
-            None => None,
-            Some(ColorThemeDefault::Builtin(theme)) => Some(*theme),
-            Some(ColorThemeDefault::Library { id, .. }) => self
-                .theme_library
-                .themes()
-                .iter()
-                .find(|t| t.id == *id)
-                .map(|t| t.base),
-        }
-    }
-
-    /// Resolve the default custom theme (library theme) for new documents.
-    pub(super) fn resolved_default_custom_theme(&self) -> Option<reshiki::theme_files::ThemeFile> {
-        use crate::appearance::ColorThemeDefault;
-        match &self.appearance.default_color_theme {
-            Some(ColorThemeDefault::Library { id, .. }) => self
-                .theme_library
-                .themes()
-                .iter()
-                .find(|t| t.id == *id)
-                .cloned(),
-            _ => None,
-        }
-    }
-
     fn new_document(&mut self) -> Task<Message> {
         if self.tab.reusable() {
             self.reset_tab();

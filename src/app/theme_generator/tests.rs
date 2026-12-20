@@ -167,13 +167,24 @@ fn manager_protects_defaults_updates_customs_and_deletes_without_recoloring() {
     let _ = app.theme_generator_action(Action::Apply);
     let saved = app.theme_library.themes()[0].clone();
     assert_ne!(saved.id, "presentation");
+    app.appearance.default_color_theme = app.appearance.last_color_theme.clone();
     let _ = app.theme_generator_action(Action::Name("Renamed custom".into()));
     let _ = app.theme_generator_action(Action::Apply);
     assert_eq!(app.theme_library.themes().len(), 1);
     assert_eq!(app.theme_library.themes()[0].id, saved.id);
     assert_eq!(app.theme_library.themes()[0].name, "Renamed custom");
+    assert_eq!(
+        app.appearance
+            .default_color_theme
+            .as_ref()
+            .unwrap()
+            .to_string(),
+        "Renamed custom"
+    );
     let themed = app.tab.doc.clone();
     let _ = app.theme_generator_action(Action::Delete);
+    assert!(app.appearance.last_color_theme.is_none());
+    assert!(app.appearance.default_color_theme.is_none());
     assert!(app.theme_library.themes().is_empty());
     assert_eq!(app.tab.doc, themed);
     let (choices, _) = app.theme_choices();

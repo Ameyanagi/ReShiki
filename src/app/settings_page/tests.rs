@@ -75,6 +75,147 @@ fn rows_change_the_same_preferences_as_the_existing_controls() {
 }
 
 #[test]
+fn blank_drawings_sync_tools_at_startup_new_and_last_tab_close() {
+    use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let settings = Settings {
+        default_journal_preset: Some(JournalPresetDefault::Builtin(Preset::Nature)),
+        default_color_theme: Some(ColorThemeDefault::Builtin(ColorTheme::Pastel)),
+        ..Default::default()
+    };
+    let (mut app, _) = App::with_preferences(Default::default(), settings, Default::default());
+    let check = |app: &App| {
+        let tab = &app.tab;
+        let style = Preset::Nature.style();
+        assert_eq!(tab.doc.drawing_style, style);
+        assert_eq!(tab.doc.color_theme, ColorTheme::Pastel);
+        assert_eq!(tab.bond_drawing.length, style.bond_length_world);
+        assert_eq!(tab.drawing_length_input, style.bond_length_pt.to_string());
+        assert_eq!(tab.caption_format.style, style.text_style());
+        assert_eq!(tab.font_size_input, style.font_size_pt.to_string());
+        assert_eq!(tab.graphic_style.width_pt, style.line_width_pt);
+        assert_eq!(tab.arrows.style.width_pt, style.line_width_pt);
+        assert_eq!(tab.doc, tab.saved);
+        assert!(tab.reusable());
+        assert!(!tab.history.can_undo());
+    };
+    check(&app);
+    let first = app.tab.id;
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.id, first);
+    check(&app);
+    let _ = app.close_active_tab();
+    assert_ne!(app.tab.id, first);
+    check(&app);
+    app.show_opened(Document::default(), Some("original.rsk".into()));
+    let opened = app.tab.id;
+    let _ = app.update(Message::New);
+    assert_ne!(app.tab.id, opened);
+    check(&app);
+    let _ = app.close_active_tab();
+    assert_eq!(app.tab.id, opened);
+    assert_eq!(app.tab.doc, Document::default());
+}
+
+#[test]
+fn blank_drawings_remember_explicit_choices_across_restart_and_ignore_history_and_files() {
+    use crate::app::document_styles::Choice;
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let mut app = app();
+    assert_eq!(app.tab.doc.drawing_style, Preset::Jacs.style());
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Publication);
+    let _ = app.update(Message::QuickDrawingStyle(Choice::Journal(Preset::Nature)));
+    let _ = app.update(Message::ColorTheme(ColorTheme::Jmol));
+    let _ = app.update(Message::Undo);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Publication);
+    assert_eq!(app.tab.doc.drawing_style, Preset::Jacs.style());
+    app.show_opened(Document::default(), Some("original.rsk".into()));
+    let settings = serde_json::from_slice(&serde_json::to_vec(&app.appearance).unwrap()).unwrap();
+    let (mut app, _) = App::with_preferences(Default::default(), settings, Default::default());
+    assert_eq!(app.tab.doc.drawing_style, Preset::Nature.style());
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Jmol);
+    assert!(app.tab.reusable());
+    let _ = app.settings_action(Action::DefaultJournalPreset(Some(
+        crate::appearance::JournalPresetDefault::Builtin(Preset::Rsc),
+    )));
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, Preset::Rsc.style());
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Jmol);
+    let _ = app.settings_action(Action::DefaultJournalPreset(None));
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, Preset::Nature.style());
+}
+
+#[test]
+fn blank_drawings_keep_imports_and_remember_explicit_edits_while_defaults_are_fixed() {
+    use crate::app::document_styles::Action as Style;
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let mut app = app();
+    let mut style = Preset::Nature.style();
+    style.name = "Lab".into();
+    let _ = app.settings_action(Action::JournalStyleLoaded(Box::new(Ok(Some(
+        style.clone(),
+    )))));
+    style.font_size_pt = 13.;
+    let _ = app.settings_action(Action::JournalStyleLoaded(Box::new(Ok(Some(
+        style.clone(),
+    )))));
+    let theme = reshiki::theme_files::bundled().unwrap().remove(0);
+    let _ = app.settings_action(Action::ColorThemeLoaded(Box::new(Ok(Some(theme.clone())))));
+    assert_eq!(app.tab.doc, Document::default());
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, style);
+    assert_eq!(app.tab.doc.custom_theme.as_ref().unwrap().id, theme.id);
+    assert!(app.tab.reusable());
+    for action in [
+        Style::Open,
+        Style::Font("Times New Roman".into()),
+        Style::Apply,
+    ] {
+        let _ = app.update(Message::DrawingStyle(action));
+    }
+    let edited = app.tab.doc.drawing_style.clone();
+    assert_eq!(edited.font_family, "Times New Roman");
+    let _ = app.update(Message::ColorTheme(ColorTheme::Vesta));
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, style);
+    assert_eq!(app.tab.doc.custom_theme.as_ref().unwrap().id, theme.id);
+    let _ = app.settings_action(Action::Restore(Section::Appearance));
+    assert_eq!(app.appearance.custom_journal_styles, [style]);
+    assert_eq!(app.theme_library.themes(), &[theme]);
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, edited);
+    assert_eq!(app.tab.doc.color_theme, ColorTheme::Vesta);
+    assert!(app.tab.doc.custom_theme.is_none());
+    assert!(app.tab.reusable());
+}
+
+#[test]
+fn blank_drawings_remember_reselected_values_after_an_error() {
+    use crate::app::document_styles::Choice;
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let mut app = app();
+    let opened = Document {
+        drawing_style: Preset::Nature.style(),
+        color_theme: ColorTheme::Pastel,
+        ..Document::default()
+    };
+    app.show_opened(opened.clone(), Some("article.rsk".into()));
+    assert!(app.appearance.last_drawing_style.is_none());
+    assert!(app.appearance.last_color_theme.is_none());
+    app.error = true;
+    let _ = app.update(Message::QuickDrawingStyle(Choice::Journal(Preset::Nature)));
+    assert!(!app.error);
+    app.error = true;
+    let _ = app.update(Message::ColorTheme(ColorTheme::Pastel));
+    assert!(!app.error);
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, opened.drawing_style);
+    assert_eq!(app.tab.doc.color_theme, opened.color_theme);
+}
+
+#[test]
 fn search_filters_settings_by_name_across_sections() {
     let mut app = app();
     let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));

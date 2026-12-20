@@ -277,6 +277,46 @@ impl App {
         }
     }
 
+    /// Initialize only a newly created blank drawing. Switching tabs and
+    /// opening files must preserve the drawing and its tool settings.
+    pub(super) fn initialize_blank_drawing(&mut self) {
+        use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
+        let prefs = &self.appearance;
+        let doc = &mut self.tab.doc;
+        doc.drawing_style = match &prefs.default_journal_preset {
+            Some(JournalPresetDefault::Builtin(preset)) => preset.style(),
+            Some(JournalPresetDefault::Custom(name)) => prefs
+                .custom_journal_styles
+                .iter()
+                .find(|style| style.name == *name)
+                .cloned()
+                .unwrap_or_default(),
+            None => prefs.last_drawing_style.clone().unwrap_or_default(),
+        };
+        match prefs
+            .default_color_theme
+            .as_ref()
+            .or(prefs.last_color_theme.as_ref())
+        {
+            Some(ColorThemeDefault::Builtin(theme)) => theme.apply(doc),
+            Some(ColorThemeDefault::Library { id, .. }) => {
+                if let Some(theme) = self
+                    .theme_library
+                    .themes()
+                    .iter()
+                    .find(|theme| theme.id == *id)
+                    && let Err(error) = theme.clone().apply(doc)
+                {
+                    self.status = error;
+                    self.error = true;
+                }
+            }
+            None => {}
+        }
+        self.tab.saved = doc.clone();
+        self.sync_drawing_defaults();
+    }
+
     /// A new empty tab with its own draft file, not yet in the strip.
     pub(super) fn fresh_tab(&mut self) -> DocumentTab {
         let recovery = self
@@ -285,10 +325,6 @@ impl App {
             .as_deref()
             .and_then(|root| reshiki::recovery::Recovery::in_directory(root).ok());
         let mut tab = DocumentTab::new(recovery, self.appearance.canvas_theme);
-        let style = self.resolved_default_drawing_style();
-        let color = self.resolved_default_color_theme();
-        let custom = self.resolved_default_custom_theme();
-        tab.apply_defaults(style.as_ref(), color, custom);
         self.tabs.next += 1;
         tab.id = TabId(self.tabs.next);
         tab.file_epoch = self.next_epoch();
@@ -302,7 +338,7 @@ impl App {
         let tab = self.fresh_tab();
         self.tabs.background.push(tab);
         self.select_tab(self.tabs.background.len());
-        self.sync_drawing_defaults();
+        self.initialize_blank_drawing();
     }
 
     /// Opening a drawing takes over the front tab if it is an unchanged empty
@@ -333,15 +369,11 @@ impl App {
         self.retire_assistant(self.tab.id);
         #[cfg(not(target_arch = "wasm32"))]
         self.agent_forget_tab(self.tab.id);
-        let style = self.resolved_default_drawing_style();
-        let color = self.resolved_default_color_theme();
-        let custom = self.resolved_default_custom_theme();
         let old = std::mem::replace(
             &mut self.tab,
             DocumentTab::new(None, self.appearance.canvas_theme),
         );
-        self.tab.apply_defaults(style.as_ref(), color, custom);
-        self.sync_drawing_defaults();
+        self.initialize_blank_drawing();
         self.tab.id = old.id;
         self.tab.recovery = old.recovery;
         self.tab.autosave = old.autosave;
@@ -445,6 +477,7 @@ impl App {
         self.sync_drawing_panel_context();
         self.leave_tab();
         let active = self.tabs.active;
+        let last = self.tabs.background.is_empty();
         let next = if active < self.tabs.background.len() {
             self.tabs.background.remove(active)
         } else if active > 0 {
@@ -454,6 +487,9 @@ impl App {
             self.fresh_tab()
         };
         let closed = self.replace_front(next);
+        if last {
+            self.initialize_blank_drawing();
+        }
         self.enter_tab();
         closed
     }

@@ -1,6 +1,10 @@
 # Document drawing styles
 
-Click the combined preset and color theme button in the status bar, such as **JACS · Publication**, to open both selectors. Choose a **Journal preset** to apply its dimensions. Choose **Manage styles…** below the lists, or **Properties → Edit drawing style…**, to open the detailed editor. New documents always start with **JACS / ACS**. Changing one document does not change the defaults for another.
+Click the combined preset and color theme button in the status bar, such as **JACS · Publication**, to open both selectors. Choose a **Journal preset** to apply its dimensions. Choose **Manage styles…** below the lists, or **Properties → Edit drawing style…**, to open the detailed editor.
+
+Under **Settings → Appearance**, **Default journal preset** and **Default color theme** each start at **Remember last used**. The first blank drawing uses **JACS / ACS** and **Publication**. After you apply a style or theme, new drawings use that choice even after a restart. Opening a drawing, switching tabs, and using Undo or Redo leave the remembered choices alone.
+
+To always start with a particular style or theme, choose it in the corresponding dropdown or import it there. For example, you can fix the journal preset at **Nature** while continuing to remember the last color theme. **Restore defaults** returns both settings to **Remember last used** and keeps imported styles and themes.
 
 Choose **JACS / ACS**, **ACS Document 1996**, **Nature**, **RSC**, **Angewandte**, or **SYNLETT / SYNTHESIS**. Each journal choice follows publisher instructions or an official download and has a **Publisher instructions ↗** link in the panel. See [journal settings and publisher sources](journal-drawing-presets.md).
 
@@ -12,7 +16,7 @@ The editor keeps the current draft’s dimensions so you can edit and export a r
 
 The main controls set the label font, label size, nominal bond length, and line width. **Advanced stroke settings** exposes bold/wedge width, label margin, hash spacing, multiple-bond spacing as a percentage of nominal bond length, and crossing clearance. Physical dimensions are independent of screen zoom. [PNG file export](figure-export.md) uses up to 1200 dpi, reducing resolution for large drawings while retaining physical size.
 
-**Crossing clearance** is the extra white space around a front stroke where a rear bond or aromatic ring curve passes behind it, on top of both strokes' half-widths. It applies to single and multiple bonds, wedges and ring circles or curves, and follows the existing **In front** / **Behind** order and 3D depth. New drawings and all built-in presets use 0.8 pt. You can set the clearance as low as 0 pt for dense 3D or projected structures. Very small values still leave room for round line ends, hash bars and wavy bonds. A shallow crossing interrupts the rear bond over a longer stretch than the clearance itself. **Label margin** is separate and sets only the space between atom labels and bonds. The sample preview includes a crossing so you can judge the gap before saving.
+**Crossing clearance** is the extra white space around a front stroke where a rear bond or aromatic ring curve passes behind it, on top of both strokes' half-widths. It applies to single and multiple bonds, wedges and ring circles or curves, and follows the existing **In front** / **Behind** order and 3D depth. All built-in presets use 0.8 pt. You can set the clearance as low as 0 pt for dense 3D or projected structures. Very small values still leave room for round line ends, hash bars and wavy bonds. A shallow crossing interrupts the rear bond over a longer stretch than the clearance itself. **Label margin** is separate and sets only the space between atom labels and bonds. The sample preview includes a crossing so you can judge the gap before saving.
 
 Native documents, `.reshiki-style` files and ReShiki CDXML keep the saved clearance. Files without a stored value open with 1.1 pt. This includes binary ChemDraw CDX and CDS, which have no crossing-clearance property.
 

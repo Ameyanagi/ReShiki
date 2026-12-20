@@ -74,7 +74,7 @@ impl Section {
 
     fn summary(self) -> &'static str {
         match self {
-            Self::Appearance => "The interface, and the canvas that new drawings start with.",
+            Self::Appearance => "Choose the interface and how new drawings look.",
             Self::Drawing => "Guides and controls while you draw.",
             Self::CopyExport => {
                 "Pictures and ChemDraw files that Copy, Copy image, Copy as and file export write."
@@ -280,8 +280,8 @@ fn render_once<K: Copy + PartialEq + Send + 'static, T: Send + 'static>(
     )
 }
 
-/// `a` with the section's preferences back to the built-in ones. Saved
-/// colors and the Custom color stay.
+/// Reset the section's choices while keeping saved colors, imports, and
+/// the last style and theme applied to a drawing.
 fn restored(section: Section, a: &Settings) -> Settings {
     let d = Settings::default();
     let mut a = a.clone();
@@ -290,7 +290,6 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.mode = d.mode;
             a.canvas_theme = d.canvas_theme;
             a.default_journal_preset = None;
-            a.custom_journal_styles.clear();
             a.default_color_theme = None;
         }
         Section::Drawing => {
@@ -546,37 +545,9 @@ impl App {
                 self.save_preference(Section::Appearance, "default color theme");
             }
             Action::ImportJournalStyle => {
-                return Task::perform(
-                    async {
-                        let filter = (
-                            "Drawing style",
-                            &[
-                                "reshiki-style",
-                                "moruno-style",
-                                "json",
-                                "cds",
-                                "cdxml",
-                                "cdx",
-                            ][..],
-                        );
-                        let Some(file) =
-                            super::files::pick("Import drawing style", Some(filter), false, |_| {
-                                reshiki::exchange::LIMIT as u64
-                            })
-                            .await?
-                            .pop()
-                        else {
-                            return Ok(None);
-                        };
-                        reshiki::task::spawn_blocking(move || {
-                            reshiki::document_styles::load_bytes(&file.path, file.contents)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map(Some)
-                    },
-                    |result| Message::Settings(Action::JournalStyleLoaded(Box::new(result))),
-                );
+                return Task::perform(super::document_styles::pick_import(), |result| {
+                    Message::Settings(Action::JournalStyleLoaded(Box::new(result)))
+                });
             }
             Action::JournalStyleLoaded(result) => match *result {
                 Ok(Some(style)) => {
@@ -589,43 +560,22 @@ impl App {
                     self.appearance.default_journal_preset = Some(
                         crate::appearance::JournalPresetDefault::Custom(name.clone()),
                     );
-                    // Only show success if save_preference succeeds
                     self.save_preference(Section::Appearance, "default journal preset");
                     if self.settings.save_error.is_none() {
                         self.status = format!("{name} imported and set as default");
                         self.error = false;
                     }
                 }
-                Ok(None) => {
-                    // User cancelled, do nothing
-                }
+                Ok(None) => {}
                 Err(error) => {
                     self.status = error;
                     self.error = true;
                 }
             },
             Action::ImportColorTheme => {
-                return Task::perform(
-                    async {
-                        let filter = ("ReShiki theme", &["reshiki-theme", "json"][..]);
-                        let Some(file) =
-                            super::files::pick("Import color theme", Some(filter), false, |_| {
-                                reshiki::theme_files::LIMIT as u64
-                            })
-                            .await?
-                            .pop()
-                        else {
-                            return Ok(None);
-                        };
-                        reshiki::task::spawn_blocking(move || {
-                            reshiki::theme_files::from_bytes(&file.contents)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map(Some)
-                    },
-                    |result| Message::Settings(Action::ColorThemeLoaded(Box::new(result))),
-                );
+                return Task::perform(super::theme_files::pick_import(), |result| {
+                    Message::Settings(Action::ColorThemeLoaded(Box::new(result)))
+                });
             }
             Action::ColorThemeLoaded(result) => match *result {
                 Ok(Some(theme)) => {
@@ -640,7 +590,6 @@ impl App {
                                 id,
                                 name: name.clone(),
                             });
-                        // Only show success if save_preference succeeds
                         self.save_preference(Section::Appearance, "default color theme");
                         if self.settings.save_error.is_none() {
                             self.status = format!("{name} imported and set as default");
@@ -648,9 +597,7 @@ impl App {
                         }
                     }
                 }
-                Ok(None) => {
-                    // User cancelled, do nothing
-                }
+                Ok(None) => {}
                 Err(error) => {
                     self.status = error;
                     self.error = true;
@@ -1012,91 +959,23 @@ impl App {
         match section {
             Section::Appearance => {
                 use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
-                #[derive(Clone, PartialEq)]
-                struct JournalOption(Option<JournalPresetDefault>);
-                impl std::fmt::Display for JournalOption {
-                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                        match &self.0 {
-                            None => f.write_str("ReShiki default"),
-                            Some(preset) => preset.fmt(f),
-                        }
-                    }
-                }
-                let journal_options: Vec<JournalOption> = std::iter::once(JournalOption(None))
+                let journal_options = reshiki::document_styles::Preset::ALL
+                    .into_iter()
+                    .map(JournalPresetDefault::Builtin)
                     .chain(
-                        reshiki::document_styles::Preset::ALL
-                            .into_iter()
-                            .map(|preset| {
-                                JournalOption(Some(JournalPresetDefault::Builtin(preset)))
-                            }),
-                    )
-                    .chain(a.custom_journal_styles.iter().map(|style| {
-                        JournalOption(Some(JournalPresetDefault::Custom(style.name.clone())))
-                    }))
-                    .collect();
-                let journal_selected = JournalOption(a.default_journal_preset.clone());
-                let journal_control = row![
-                    crate::appearance::close_on_escape(
-                        crate::appearance::pick_list(
-                            journal_options,
-                            Some(journal_selected),
-                            |opt| Message::Settings(Action::DefaultJournalPreset(opt.0)),
-                        )
-                        .text_size(12)
-                        .padding([6, 10])
-                        .width(220),
-                    ),
-                    text_button(
-                        "settings-import-journal-style",
-                        "Import styles",
-                        "Import styles…",
-                        Some(Message::Settings(Action::ImportJournalStyle)),
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center);
-                #[derive(Clone, PartialEq)]
-                struct ThemeOption(Option<ColorThemeDefault>);
-                impl std::fmt::Display for ThemeOption {
-                    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                        match &self.0 {
-                            None => f.write_str("ReShiki default"),
-                            Some(theme) => theme.fmt(f),
-                        }
-                    }
-                }
-                let theme_options: Vec<ThemeOption> = std::iter::once(ThemeOption(None))
-                    .chain(
-                        reshiki::canvas_theme::ColorTheme::ALL
-                            .into_iter()
-                            .map(|theme| ThemeOption(Some(ColorThemeDefault::Builtin(theme)))),
-                    )
+                        a.custom_journal_styles
+                            .iter()
+                            .map(|style| JournalPresetDefault::Custom(style.name.clone())),
+                    );
+                let theme_options = reshiki::canvas_theme::ColorTheme::ALL
+                    .into_iter()
+                    .map(ColorThemeDefault::Builtin)
                     .chain(self.theme_library.themes().iter().map(|theme| {
-                        ThemeOption(Some(ColorThemeDefault::Library {
+                        ColorThemeDefault::Library {
                             id: theme.id.clone(),
                             name: theme.name.clone(),
-                        }))
-                    }))
-                    .collect();
-                let theme_selected = ThemeOption(a.default_color_theme.clone());
-                let theme_control = row![
-                    crate::appearance::close_on_escape(
-                        crate::appearance::pick_list(theme_options, Some(theme_selected), |opt| {
-                            Message::Settings(Action::DefaultColorTheme(opt.0))
-                        },)
-                        .text_size(12)
-                        .padding([6, 10])
-                        .width(220),
-                    ),
-                    text_button(
-                        "settings-import-color-theme",
-                        "Import color theme",
-                        "Import theme…",
-                        Some(Message::Settings(Action::ImportColorTheme)),
-                    ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center);
+                        }
+                    }));
                 vec![(
                     None,
                     vec![
@@ -1122,13 +1001,27 @@ impl App {
                         ),
                         Item::choice(
                             "Default journal preset",
-                            "The journal preset used for new blank drawings.",
-                            journal_control,
+                            "New drawings use the last style you applied or a fixed preset.",
+                            drawing_default(
+                                journal_options,
+                                a.default_journal_preset.clone(),
+                                Action::DefaultJournalPreset,
+                                "settings-import-journal-style",
+                                "Import styles…",
+                                Action::ImportJournalStyle,
+                            ),
                         ),
                         Item::choice(
                             "Default color theme",
-                            "The color theme used for new blank drawings.",
-                            theme_control,
+                            "New drawings use the last theme you applied or a fixed theme.",
+                            drawing_default(
+                                theme_options,
+                                a.default_color_theme.clone(),
+                                Action::DefaultColorTheme,
+                                "settings-import-color-theme",
+                                "Import theme…",
+                                Action::ImportColorTheme,
+                            ),
                         ),
                     ],
                 )]
@@ -1917,6 +1810,51 @@ pub(super) fn text_button<'a>(
         .style(crate::appearance::secondary)
         .on_press_maybe(message)
         .into()
+}
+
+/// A fixed starting choice, or the last value explicitly applied to a drawing.
+#[derive(Clone, PartialEq)]
+struct DrawingDefault<T>(Option<T>);
+
+impl<T: std::fmt::Display> std::fmt::Display for DrawingDefault<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            None => f.write_str("Remember last used"),
+            Some(choice) => choice.fmt(f),
+        }
+    }
+}
+
+fn drawing_default<'a, T: Clone + PartialEq + std::fmt::Display + 'a>(
+    options: impl Iterator<Item = T>,
+    selected: Option<T>,
+    select: fn(Option<T>) -> Action,
+    import_id: &'static str,
+    import_label: &'static str,
+    import: Action,
+) -> Element<'a, Message> {
+    let options = std::iter::once(DrawingDefault(None))
+        .chain(options.map(|choice| DrawingDefault(Some(choice))))
+        .collect::<Vec<_>>();
+    row![
+        crate::appearance::close_on_escape(
+            crate::appearance::pick_list(options, Some(DrawingDefault(selected)), move |choice| {
+                Message::Settings(select(choice.0))
+            })
+            .text_size(12)
+            .padding([6, 10])
+            .width(220),
+        ),
+        text_button(
+            import_id,
+            import_label,
+            import_label,
+            Some(Message::Settings(import))
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// A segmented choice between labeled values.
