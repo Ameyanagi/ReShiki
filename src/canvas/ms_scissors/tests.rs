@@ -334,7 +334,7 @@ fn a_click_only_cuts_the_chosen_bond_even_near_another_molecule() {
 }
 
 #[test]
-fn fixed_bottom_slots_survive_trial_cuts_even_when_a_middle_fragment_appears() {
+fn slots_below_the_molecule_survive_trial_cuts_even_when_a_middle_fragment_appears() {
     let doc = chain();
     let mut paper = Paper::new(&doc);
     let size = bounds().size();
@@ -355,13 +355,31 @@ fn fixed_bottom_slots_survive_trial_cuts_even_when_a_middle_fragment_appears() {
         let first = cards[0].rect;
         let last = cards.last().unwrap().rect;
         assert_eq!(first.x, size.width - last.x - last.width);
-        assert_eq!(first.y + first.height, size.height - 8.);
+        assert_eq!(first.y, screen(World::new(0., 10.)).y + 42.);
         assert_eq!(first.y, last.y);
         assert_eq!(*ends.get_or_insert((first, last)), (first, last));
         if cards.len() == 3 {
             assert_eq!(cards[1].rect.center_x(), size.width / 2.);
             assert_eq!(cards[1].rect.y, first.y);
         }
+    }
+}
+
+#[test]
+fn previews_follow_a_high_off_center_molecule_instead_of_the_window_edge() {
+    let doc = chain();
+    let mut paper = Paper::new(&doc);
+    paper.drag(World::new(-18., -30.), World::new(-18., 30.));
+    let screen = |p: World| Point::new(262. + 2. * p.x, 212. + p.y);
+    for height in [676., 1030.] {
+        let size = iced::Size::new(856., height);
+        let cards = cards::place(&paper.analysis, &[], screen, size, &[]);
+        assert_eq!(cards.len(), 2);
+        let (left, right) = (cards[0].rect, cards[1].rect);
+        assert_eq!(left.y, 222. + 42.);
+        assert_eq!(right.y, left.y);
+        assert_eq!(right.x - left.x - left.width, 10.);
+        assert!(((left.center_x() + right.center_x()) / 2. - 262.).abs() < 10.);
     }
 }
 
@@ -377,7 +395,7 @@ fn compact_slots_follow_screen_order_and_only_the_obstructed_column_moves() {
     assert_eq!(slots.len(), 2);
     let (right, left) = (slots[0].rect, slots[1].rect);
     assert!(right.x > left.x + left.width);
-    assert_eq!(right.y + right.height, 488.);
+    assert_eq!(right.y, 258. + 42.);
     assert_eq!(left.y, right.y);
     let obstacle = Rectangle::new(right.center(), iced::Size::new(15., 15.));
     for blocked in [
@@ -457,7 +475,7 @@ fn a_cut_tail_crossing_the_row_keeps_its_slots_and_a_full_canvas_keeps_its_cards
     assert_eq!(tail.len(), 3);
     for (a, b) in slots.iter().zip(&tail) {
         assert_eq!(a.rect, b.rect);
-        assert_eq!(a.rect.y + a.rect.height, 488.);
+        assert_eq!(a.rect.y, 278. + 42.);
     }
     let endpoint = slots[1].rect.center();
     let blocked = cards::place(

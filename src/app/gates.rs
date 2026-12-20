@@ -11,6 +11,21 @@ use std::ops::ControlFlow::{self, Break, Continue};
 pub(super) type Gate = ControlFlow<Task<Message>, Message>;
 
 impl App {
+    /// The canvas owns the cut history. Drawing commands from menus and
+    /// buttons must not act on the selection hidden behind the preview.
+    pub(super) fn scissors_blocked_edit(&self, message: &Message) -> Option<&'static str> {
+        (self.tool == Tool::MsScissors
+            && matches!(
+                message,
+                Message::Undo
+                    | Message::Redo
+                    | Message::Delete
+                    | Message::Shortcut(super::shortcuts::Action::DeleteKey)
+                    | Message::Copy(true)
+            ))
+        .then_some("Finish MS Scissors with Done or Esc to edit the drawing")
+    }
+
     pub(super) fn gate(&mut self, message: Message) -> Gate {
         if matches!(message, Message::Canvas(Edit::RevealSelection(_))) && self.modal_dialog_open()
         {
@@ -124,6 +139,11 @@ impl App {
         let message = self.inline_text_routing_gate(message)?;
         let message = self.escape_gate(message)?;
         let message = self.inline_text_gate(message)?;
+        if let Some(reason) = self.scissors_blocked_edit(&message) {
+            self.status = reason.into();
+            self.error = false;
+            return Break(Task::none());
+        }
         let message = self.palette_assistant_gate(message)?;
         self.abbreviation_member_gate(message)
     }

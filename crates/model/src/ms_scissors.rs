@@ -48,6 +48,19 @@ pub fn validate_mass_atoms(parent: &Document) -> Result<(), String> {
     Ok(())
 }
 
+/// Check the original drawing before extracting a component. A bonded
+/// ring centre and its ring belong to separate components in the bond graph.
+pub fn validate_mass_contacts(doc: &Document, members: &HashSet<u64>) -> Result<(), String> {
+    if doc.atoms.iter().any(|a| {
+        !a.centroid.is_empty()
+            && (members.contains(&a.id) || a.centroid.iter().any(|id| members.contains(id)))
+            && doc.bonds.iter().any(|b| b.a == a.id || b.b == a.id)
+    }) {
+        return Err("Mass previews require explicit bonds instead of ring-centre contacts.".into());
+    }
+    Ok(())
+}
+
 /// Capture one complete molecule in drawing order before the cut line moves.
 pub fn prepare(doc: &Document, atom_id: u64) -> Result<Molecule, String> {
     let ids = crate::molecule_names::component(doc, atom_id);
@@ -61,14 +74,7 @@ pub fn prepare(doc: &Document, atom_id: u64) -> Result<Molecule, String> {
         return Err(chemistry::document::Error::DistanceBonds.to_string());
     }
     let members: HashSet<_> = ids.iter().copied().collect();
-    // Ring-centre contacts are not component edges. Don't report the ring
-    // as a free ligand when the drawing connects its centre to a metal.
-    if doc.atoms.iter().any(|a| {
-        a.centroid.iter().any(|id| members.contains(id))
-            && doc.bonds.iter().any(|b| b.a == a.id || b.b == a.id)
-    }) {
-        return Err("MS Scissors requires explicit bonds instead of ring-centre contacts".into());
-    }
+    validate_mass_contacts(doc, &members)?;
     let mut parent = Document {
         version: doc.version,
         atoms: doc

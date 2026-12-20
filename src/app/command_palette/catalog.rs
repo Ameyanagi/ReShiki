@@ -457,6 +457,15 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     }));
     list.extend(view(app));
     list.extend(tools());
+    if app.tool == Tool::MsScissors {
+        for command in &mut list {
+            if let Run::Send(messages) = &command.run
+                && let Some(reason) = messages.iter().find_map(|m| app.scissors_blocked_edit(m))
+            {
+                command.need = Need::Blocked(reason);
+            }
+        }
+    }
     let mut hidden = Vec::new();
     if app.drawing_focus() {
         let structure = app.structure_controls().is_some();

@@ -67,6 +67,25 @@ async fn ms_scissors_on_the_original_canvas() {
     )
     .unwrap();
     let main = Size::new(1240., 810.);
+    // Three rings drawn high and to the left on a mostly empty page.
+    let mut high = Document::default();
+    let mut hexagon = |x: f32, y: f32, aromatic: bool| {
+        let ids = [0., 1., 2., 3., 4., 5.].map(|i| {
+            let a = i * std::f32::consts::FRAC_PI_3;
+            high.add_atom("C", World::new(x + 42. * a.sin(), y - 42. * a.cos()))
+        });
+        for (i, (&a, &b)) in ids.iter().zip(ids.iter().cycle().skip(1)).enumerate() {
+            high.add_bond(a, b, if aromatic && i % 2 == 0 { 2 } else { 1 }, "plain");
+        }
+        ids
+    };
+    let dx = 63. * 3_f32.sqrt();
+    let left = hexagon(-146. - dx, -215., false);
+    let middle = hexagon(-146., -152., true);
+    let right = hexagon(-146. + dx, -215., true);
+    high.add_bond(left[2], middle[5], 1, "plain");
+    high.add_bond(middle[1], right[4], 1, "plain");
+    std::fs::write(output.join("high-rings.rsk"), high.file_json().unwrap()).unwrap();
     let chlorine = pentachlorobiphenyl();
     std::fs::write(
         output.join("pentachlorobiphenyl.rsk"),
@@ -74,6 +93,15 @@ async fn ms_scissors_on_the_original_canvas() {
     )
     .unwrap();
     let mut cases = vec![
+        (
+            "high-rings",
+            high,
+            main,
+            Mode::Light,
+            1.,
+            World::new(-194., -210.),
+            World::new(25., -215.),
+        ),
         (
             "multi",
             chlorine.clone(),
@@ -378,14 +406,22 @@ async fn ms_scissors_on_the_original_canvas() {
                 "{name} {area:?} outside {visible:?}"
             );
             if matches!(name, "chlorine" | "chlorine-compact") {
-                // A clear bottom edge holds a stable row, even in a compact window.
+                // Anchor to the bottom chlorine atoms, with room for the badges.
+                let lowest = screen(World::new(0., 42. * 3_f32.sqrt())).y;
                 assert!(
-                    (visible.y + visible.height - area.y - area.height - 8.).abs() < 1.,
-                    "{name} {area:?} in {visible:?}"
+                    (area.y - lowest - 42.).abs() < 1.,
+                    "{name} {area:?} below {lowest}"
                 );
                 if i > 0 {
                     assert!(cards[i - 1].bounds.x < area.x);
                 }
+            }
+            if name == "high-rings" {
+                let lowest = screen(World::new(-146., -110.)).y;
+                assert!(
+                    (area.y - lowest - 42.).abs() < 1.,
+                    "{area:?} below {lowest}"
+                );
             }
             assert!(
                 cards

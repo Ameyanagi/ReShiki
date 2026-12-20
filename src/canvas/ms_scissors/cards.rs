@@ -54,8 +54,8 @@ pub(super) fn place(
     size: Size,
     reserved: &[Rectangle],
 ) -> Vec<Card> {
-    // Lay out fixed screen slots first. Neither a new formula, a change in the
-    // number of isotope peaks nor a moving cut should pull a card along with it.
+    // Anchor the row to the whole parent. A different cut of the same molecule
+    // changes the pieces, but their combined bounds stay in the same place.
     let mut order = Vec::new();
     let colors = super::COLORS.into_iter().cycle().map(crate::canvas::rgb);
     for ((index, piece), color) in data.pieces.iter().enumerate().zip(colors) {
@@ -66,14 +66,22 @@ pub(super) fn place(
             .map(|p| Rectangle::new(screen(p), Size::ZERO))
             .reduce(|a, b| a.union(&b));
         if let Some(bounds) = bounds {
-            order.push((bounds.center(), index, piece, color));
+            order.push((bounds, index, piece, color));
         }
     }
     let count = order.len();
-    if count == 0 {
+    let Some(parent) = order
+        .iter()
+        .map(|(rect, ..)| *rect)
+        .reduce(|a, b| a.union(&b))
+    else {
         return vec![];
-    }
-    order.sort_by(|(a, ..), (b, ..)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    };
+    order.sort_by(|(a, ..), (b, ..)| {
+        a.center_x()
+            .total_cmp(&b.center_x())
+            .then(a.center_y().total_cmp(&b.center_y()))
+    });
     let labels: Vec<_> = data
         .obstacles
         .iter()
@@ -115,10 +123,23 @@ pub(super) fn place(
     } else {
         columns
     };
-    let left = (size.width - (span as f32 * pitch - GAP)) * 0.5;
+    let row_width = span as f32 * pitch - GAP;
+    let left = (parent.center_x() - row_width / 2.)
+        .max(EDGE)
+        .min(size.width - EDGE - row_width);
+    // When the molecule is off to one side, keep the two adjacent cards
+    // closest to it and leave the far slot for a possible third fragment.
+    let offset = parent.center_x() - (left + row_width / 2.);
+    let spare_column = if offset < -pitch / 4. {
+        2
+    } else if offset > pitch / 4. {
+        0
+    } else {
+        1
+    };
     let bottom = size.height - EDGE - height;
-    // Fill from the bottom, then from the top to leave the drawing clear.
-    // A cut tail can cross a card. Keep its draggable endpoints accessible.
+    // Leave space for the numbered badges between the molecule and its cards.
+    // Large sets use the outer edges to keep the centre clear for the drawing.
     let capacity_at =
         |top: f32| ((size.height - EDGE - top + GAP) / (height + GAP)).floor() as usize;
     let top = if !data.notices.is_empty() || capacity_at(EDGE) * span < count {
@@ -126,18 +147,28 @@ pub(super) fn place(
     } else {
         EDGE
     };
-    let rows = capacity_at(top);
+    let single_row = count <= columns;
+    let positions = if single_row {
+        let below = (parent.y + parent.height + 42.).min(bottom).max(top);
+        let above = (parent.y - 42. - height).max(top).min(bottom);
+        vec![below, bottom, above, top]
+    } else {
+        (0..capacity_at(top))
+            .map(|row| {
+                let depth = (row / 2) as f32 * (height + GAP);
+                if row % 2 == 0 {
+                    bottom - depth
+                } else {
+                    top + depth
+                }
+            })
+            .collect()
+    };
     let mut candidates = Vec::new();
     for col in 0..span {
         let x = left + col as f32 * pitch;
         let mut column = Vec::new();
-        for row in 0..rows {
-            let depth = (row / 2) as f32 * (height + GAP);
-            let y = if row % 2 == 0 {
-                bottom - depth
-            } else {
-                top + depth
-            };
+        for (row, &y) in positions.iter().enumerate() {
             let rect = Rectangle::new(Point::new(x, y), Size::new(width, height));
             let margin = padded(rect, EDGE);
             let handles = lines
@@ -157,8 +188,11 @@ pub(super) fn place(
         // Keep all results visible at high zoom even if every slot has
         // some ink in it. Prefer the least obstructed slots in that case.
         column.sort_by_key(|&(handles, overlap, ..)| (handles, overlap));
+        if single_row {
+            column.truncate(1);
+        }
         for (rank, (handles, overlap, row, rect)) in column.into_iter().enumerate() {
-            let spare = span != columns && col == 1;
+            let spare = span != columns && col == spare_column;
             candidates.push(((handles, overlap, rank, row, spare), rect));
         }
     }
@@ -172,7 +206,7 @@ pub(super) fn place(
 
     // Keep the molecule and card numbering in drawing order even if the
     // structure was drawn from right to left. Badges stay close to the atom.
-    let mid_y = order.iter().map(|(center, ..)| center.y).sum::<f32>() / count as f32;
+    let mid_y = parent.center_y();
     let mut placed = Vec::<Card>::new();
     for (&rect, (_, index, piece, color)) in slots.iter().zip(order) {
         let Some(anchor) = piece.points.iter().copied().map(screen).min_by(|a, b| {
@@ -187,11 +221,13 @@ pub(super) fn place(
         // not cover adjacent atoms or pass through the cut to reach a card.
         let vertical = Vector::new(0., if dense { anchor.y - mid_y } else { delta.y }.signum());
         let toward = delta * (1. / length);
+        // Try the outside of a ring before putting a badge over its inner bonds.
+        let outward = Vector::new((anchor.x - parent.center_x()).signum(), 0.);
         let badge = [
             if dense { vertical } else { toward },
             if dense { toward } else { vertical },
-            Vector::new(-1., 0.),
-            Vector::new(1., 0.),
+            outward,
+            -outward,
             -vertical,
         ]
         .into_iter()

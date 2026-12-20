@@ -839,7 +839,7 @@ impl App {
                     studio.can_undo().then_some(Message::Undo)
                 } else {
                     self.text_history_available(false)
-                        .unwrap_or_else(|| self.tab.history.can_undo())
+                        .unwrap_or_else(|| self.tool != Tool::MsScissors && self.tab.history.can_undo())
                         .then_some(Message::Undo)
                 },
                 false
@@ -851,7 +851,7 @@ impl App {
                     studio.can_redo().then_some(Message::Redo)
                 } else {
                     self.text_history_available(true)
-                        .unwrap_or_else(|| self.tab.history.can_redo())
+                        .unwrap_or_else(|| self.tool != Tool::MsScissors && self.tab.history.can_redo())
                         .then_some(Message::Redo)
                 },
                 false
@@ -1718,7 +1718,14 @@ impl App {
                     .size(11)
                     .style(muted_text),
                     Space::new().width(Length::Fill),
-                    (width >= 550.).then(|| text("Ion").size(12)),
+                    (width >= 550.).then(|| {
+                        text(if width >= 700. {
+                            "Ion / adduct"
+                        } else {
+                            "Adduct"
+                        })
+                        .size(12)
+                    }),
                     self.isotope_ion_choice("ms-scissors"),
                     hover_hint(
                         text(if width < 550. {

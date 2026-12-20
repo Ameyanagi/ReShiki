@@ -159,6 +159,7 @@ impl App {
                 "Choose a molecule with explicit bonds to see its isotope envelope.".into(),
             );
         }
+        reshiki_model::ms_scissors::validate_mass_contacts(doc, &ids.iter().copied().collect())?;
         let parent = self.property_fragment(ids);
         reshiki_model::ms_scissors::validate_mass_atoms(&parent)?;
         let prepared = chemistry::document::prepare(&parent).map_err(|error| error.to_string())?;
@@ -422,6 +423,34 @@ mod tests {
         assert!(app.isotope_peak_list().is_none());
         assert_eq!(app.tab.doc, original);
         assert!(!app.tab.history.can_undo());
+        Ok(())
+    }
+
+    #[test]
+    fn bonded_ring_centre_blocks_intact_peaks_from_either_side_only() -> Result<(), String> {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let doc = &mut app.tab.doc;
+        let ring = reshiki::editing::ring(doc, Point::default(), 6, true, 42.);
+        let centre = reshiki::projection::add_centroid(doc, &ring)?;
+        let metal = doc.add_atom("Fe", Point::new(0., 60.));
+        doc.add_bond(metal, centre, reshiki::bonds::DATIVE, "plain");
+        let other = doc.add_atom("C", Point::new(300., 0.));
+        let original = doc.clone();
+
+        for id in [ring[0], metal] {
+            app.set_selection(vec![id]);
+            let problem = app.shown_spectrum().unwrap_err();
+            assert!(problem.contains("ring-centre"));
+            assert!(app.isotope_peak_list().is_none());
+            let _ = app.update(IsotopeAction::Insert.message());
+            assert_eq!(app.status, problem);
+            assert_eq!(app.tab.doc, original);
+            assert!(!app.tab.history.can_undo());
+        }
+        app.set_selection(vec![other]);
+        assert_eq!(app.shown_spectrum()?.formula, "CH₄");
+        assert!(app.isotope_peak_list().is_some());
         Ok(())
     }
 

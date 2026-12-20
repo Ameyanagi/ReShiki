@@ -46,7 +46,8 @@ affects only the annotations, so the plotted peaks and copied data stay the same
 
 ### Preview an ion
 
-Use **Ion / adduct** to choose **[M+H]⁺**, **[M+NH₄]⁺**, **[M+Na]⁺**,
+Open **As drawn** next to **Ion / adduct** in the MS Scissors bar or the
+Isotope envelope panel. Choose **[M+H]⁺**, **[M+NH₄]⁺**, **[M+Na]⁺**,
 **[M+K]⁺** or **[M−H]⁻**. These [common MS ions](https://support.waters.com/KB_Chem/Other/WKB67428_What_are_common_adducts_in_ESI_Mass_Spectrometry)
 use a neutral molecule or fragment as M. The ion choice applies to the
 intact molecule and the fragments in this tab. The drawing stays unchanged.
@@ -89,14 +90,16 @@ Insert a new result to reflect a changed structure.
 ## MS Scissors
 
 Choose the scissors icon above the bond tools in the left toolbar. Drag a
-red dotted line across one or more bonds. The previews stay along the
-bottom of the canvas when space allows. Match each fragment to its card
+red dotted line across one or more bonds. The previews stay just below
+the whole molecule as you adjust the cut. A card can move to clear a
+handle or make room for more fragments. Match each fragment to its card
 by color and number. Hover over the structure or card to highlight the pair.
 
 - Drag either endpoint to adjust a cut. Click a bond for a short cut.
 - **Shift-drag** adds another line. A plain drag starts over.
 - Click blank paper or press **Delete** to clear all lines. The Undo and
-  Redo shortcuts step through cuts while the tool is active.
+  Redo shortcuts step through cuts while the tool is active. Finish with
+  **Done** or **Esc** before using the Edit menu to change the drawing.
 - **Done** or **Esc** returns to Select. The preview lines disappear.
   **Isotope envelope** retains the last cut for this tab until you
   clear it, change the structure or close the drawing. Only results you
@@ -123,6 +126,9 @@ predict which fragments an instrument will produce or their relative yields.
 
 ## Limits
 
+- A metal bonded through a ring centre can fall outside the ring's bond
+  graph. The intact and fragment previews flag these contacts so you
+  don't get a mass for only part of the complex.
 - In **Properties → Identity**, a partial selection shows its formula and
   identifiers with recalculated implicit hydrogens at cut bonds. Generate a
   name or place a name only after selecting a complete supported molecule.

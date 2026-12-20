@@ -1194,7 +1194,10 @@ impl App {
                 body = body.push(self.molecular_section(opened));
             }
             return body
-                .push(panel_action("Hide 3D view", Message::Delete).width(Length::Fill))
+                .push(
+                    (self.tool != Tool::MsScissors)
+                        .then(|| panel_action("Hide 3D view", Message::Delete)),
+                )
                 .into();
         }
         let mut body = column![text(self.properties_selection_summary()).size(14)].spacing(10);
@@ -1399,7 +1402,7 @@ impl App {
             .padding([6, 8])
             .width(Length::Fill)
             .style(crate::appearance::secondary)
-            .on_press(Message::Delete),
+            .on_press_maybe((self.tool != Tool::MsScissors).then_some(Message::Delete)),
         )
         .into()
     }

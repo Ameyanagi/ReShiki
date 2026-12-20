@@ -152,6 +152,9 @@ explains how the crates and modules fit together.
 - `src/app/inspector.rs`: Selection-focused properties and task-based export controls.
 - `src/app/inspector/context.rs`: Properties follows the selection; an idle canvas shows drawing settings, while a drawing tool shows the same defaults as its context row.
 - `src/app/inspector/identity.rs`: One-click molecular identity, using the Properties analysis and naming caches.
+- `src/app/inspector/isotope_envelope.rs`: Inspect an intact molecule or the last MS Scissors result for this drawing.
+- `src/app/inspector/isotope_envelope/figure.rs`: Editable isotope results.
+- `src/app/inspector/isotope_envelope/insert.rs`: Insert a snapshot as ordinary drawing objects in one document edit.
 - `src/app/inspector_pages.rs`: Chemical names and Assistant are pages within the ordinary inspector tabs.
 - `src/app/ir_figure.rs`: Properties for an infrared figure placed as a group of drawing objects.
 - `src/app/ir_figure/view.rs`: Properties for a placed IR figure; every edit applies as it is made.
@@ -304,6 +307,7 @@ explains how the crates and modules fit together.
 - `src/app/workspace/layout_snapshots.rs`: Opt-in headless snapshots of key UI states at the default and minimum window sizes.
 - `src/app/workspace/layout_snapshots/context_status.rs`: Snapshots of the context row in keyboard drawing, the Check drawing findings and the status bar at the minimum and default window sizes.
 - `src/app/workspace/layout_snapshots/features.rs`: Snapshot scenes for the UI surfaces added after the maintainability refactor (40c8d82a)
+- `src/app/workspace/layout_snapshots/ms_scissors.rs`: Exercise the real palette, viewport and canvas in a single retained tree.
 - `src/app/workspace/layout_snapshots/property_continuity.rs`: Matched real renderer fixtures for molecular Properties continuity.
 - `src/app/workspace/layout_snapshots/tool_focus.rs`: Focus rings on both columns of the tool palette must fit its scroll viewport.
 - `src/app/workspace/layout_snapshots/xtb_palette.rs`: The actual bottom dock, including chrome, at the minimum window size.
@@ -430,15 +434,18 @@ explains how the crates and modules fit together.
 - `src/canvas/input/release.rs`: Pointer releases
 - `src/canvas/input/touch.rs`: Touch ownership and gestures, using the ordinary mouse paths for editing.
 - `src/canvas/input/tube_bend.rs`: Pointer ownership only while the rotating leg is being dragged.
+- `src/canvas/isotope_envelope.rs`: A linear mass scale shared by compact cards and the molecular inspector.
 - `src/canvas/layered.rs`: Retain the canvas program's geometry order across vector and raster layers.
 - `src/canvas/markers.rs`: Selection decorations in world coordinates, retained with the current scene.
 - `src/canvas/models3d.rs`: 3D models on the paper (#386)
 - `src/canvas/models3d/tiles.rs`: 3D model images on the canvas (#386).
 - `src/canvas/models3d/tiles/raster.rs`: Paint the common model shapes with resvg's rasterizer, bypassing SVG serialization and parsing.
 - `src/canvas/movement.rs`: A shared constraint for the drag preview and the committed movement.
+- `src/canvas/ms_scissors.rs`: Temporary MS measurements live on the paper, outside the document and its edit history.
+- `src/canvas/ms_scissors/cards.rs`: Screen-sized callouts, attached to the original atoms.
 - `src/canvas/nmr.rs`: Session-only NMR assignments.
 - `src/canvas/optimization.rs`: Pointer interaction for a detached optimization preview.
-- `src/canvas/overlay.rs`: Shared colors for editor overlays.
+- `src/canvas/overlay.rs`: Shared colors and placement geometry for editor overlays.
 - `src/canvas/pages.rs`
 - `src/canvas/paper.rs`: The drawing paper, layer by layer
 - `src/canvas/paper/bond_text.rs`: Preview a caption bond against the ink that remains visible during the drag.
@@ -724,7 +731,9 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/inchi/validation.rs`: Structural checks for serialized molecules, without chemical preparation.
 - `crates/chemistry/src/inchi/wire.rs`: Shared, bounded, versioned process protocol.
 - `crates/chemistry/src/inchi/worker.rs`: One bounded, cancellable InChI operation using the pure Rust Cargo dependency.
-- `crates/chemistry/src/isotopes.rs`: Mass-number entry and nuclide hints for atom editing.
+- `crates/chemistry/src/isotopes.rs`: Mass-number entry, nuclide hints and isotope envelope previews.
+- `crates/chemistry/src/isotopes/adduct.rs`
+- `crates/chemistry/src/isotopes/envelope.rs`
 - `crates/chemistry/src/kekulize.rs`: Bounded Kekulé bond assignment from RDKit Kekulize.cpp (2026.03.6).
 - `crates/chemistry/src/kekulize/search.rs`: Iterative search and dummy-atom backtracking from RDKit Kekulize.cpp.
 - `crates/chemistry/src/lib.rs`: Molecular preparation, drawing reconstruction and properties in safe Rust.
@@ -1192,6 +1201,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
 - `crates/model/src/molecule_names/identity_parity.rs`: Keep the app's chemistry copy and the standalone kernel identity in agreement.
 - `crates/model/src/molecule_names/ir.rs`: Direct preparation of naming IR, preserving its atom and bond identities.
+- `crates/model/src/ms_scissors.rs`: Homolytic bond cuts for the MS Scissors preview.
 - `crates/model/src/orbital_levels.rs`: Molecular-orbital levels
 - `crates/model/src/pages.rs`: Physical publication pages, independent of viewport zoom and molecular scale.
 - `crates/model/src/palette.rs`: Theme palettes

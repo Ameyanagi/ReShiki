@@ -3694,3 +3694,24 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
 }
+
+#[test]
+fn ms_scissors_disables_drawing_history_and_removal_commands_until_done() {
+    let mut app = app();
+    let (atom, _) = ethane(&mut app);
+    app.set_selection(vec![atom]);
+    for tool in [Tool::MsScissors, Tool::Select] {
+        let _ = app.update(Message::Tool(tool));
+        for name in ["Undo", "Redo", "Delete", "Cut"] {
+            search(&mut app, name);
+            let command = &app.commands.items[row(&app, name)];
+            let reason = app.command_unavailable(command);
+            if tool == Tool::MsScissors {
+                assert!(reason.is_some_and(|s| s.contains("MS Scissors")), "{name}");
+            } else {
+                assert_eq!(reason, None, "{name}");
+            }
+            let _ = app.update(Message::Commands(Action::Close));
+        }
+    }
+}

@@ -168,8 +168,11 @@ fn ring_with_a_metal_contact_is_not_a_free_ligand() -> Result<(), String> {
     prepare(&doc, ids[0])?;
     let metal = doc.add_atom("Fe", Point::new(0., 60.));
     doc.add_bond(center, metal, crate::bonds::DATIVE, "plain");
-    assert!(prepare(&doc, ids[0]).is_err());
-    assert!(prepare(&doc, metal).is_err());
+    for id in [ids[0], metal] {
+        assert!(prepare(&doc, id).unwrap_err().contains("ring-centre"));
+    }
+    let other = doc.add_atom("C", Point::new(300., 0.));
+    prepare(&doc, other)?;
     Ok(())
 }
 

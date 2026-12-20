@@ -211,3 +211,60 @@ fn menu_actions_update_app_state_through_standard_messages() {
         Dispatch::Messages(ref msgs) if matches!(msgs.as_slice(), [Message::ObjectToolbar(crate::app::object_toolbar::Action::Layer(false))])
     ));
 }
+
+#[tokio::test]
+async fn ms_scissors_protects_the_hidden_selection_and_drawing_history_until_done() {
+    use crate::{app::drawing_polish_qa::Ui, canvas::Tool};
+    use reshiki::document::Point;
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let before = app.tab.doc.clone();
+    let atom = app.tab.doc.add_atom("C", Point::default());
+    app.changed(before);
+    let before = app.tab.doc.clone();
+    app.tab.doc.add_atom("O", Point::new(60., 0.));
+    app.changed(before);
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.history.can_undo() && app.tab.history.can_redo());
+    app.set_selection(vec![atom]);
+    app.inspector_open = true;
+    app.inspector_tab = InspectorTab::Properties;
+    let original = app.tab.doc.clone();
+    let revision = app.tab.revision;
+    let mut ui = Ui::new(iced::Size::new(1280., 820.), false).await;
+    let edit = |app: &mut App, command| {
+        let Dispatch::Messages(messages) = resolve(app, command) else {
+            panic!()
+        };
+        for message in messages {
+            let _ = app.update(message);
+        }
+    };
+    for tool in [Tool::MsScissors, Tool::Select] {
+        let _ = app.update(Message::Tool(tool));
+        let snapshot = ui.semantics(&app);
+        for id in ["header-undo", "header-redo", "selection-delete"] {
+            let node = snapshot.nodes.iter().find(|n| n.id == id).expect(id);
+            assert_eq!(node.enabled, tool == Tool::Select, "{id}");
+        }
+        if tool == Tool::MsScissors {
+            for command in [Command::Undo, Command::Redo, Command::Delete, Command::Cut] {
+                edit(&mut app, command);
+                assert_eq!(app.tab.revision, revision, "{command:?}");
+                assert_eq!(app.tab.doc, original);
+                assert_eq!(app.tab.selected, [atom]);
+                assert!(!app.tab.clipboard_busy);
+            }
+            let _ = app.update(Message::Shortcut(shortcuts::Action::DeleteKey));
+            assert_eq!(app.tab.doc, original);
+            assert_eq!(app.tab.selected, [atom]);
+        }
+    }
+    edit(&mut app, Command::Redo);
+    assert_eq!(app.tab.doc.atoms.len(), 2);
+    edit(&mut app, Command::Undo);
+    assert_eq!(app.tab.doc.atoms.len(), 1);
+    edit(&mut app, Command::Delete);
+    assert!(app.tab.doc.atoms.is_empty());
+}
