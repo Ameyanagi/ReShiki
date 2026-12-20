@@ -482,6 +482,18 @@ impl Settings {
         settings.last_drawing_style = settings
             .last_drawing_style
             .filter(|style| style.validate().is_ok());
+        settings.default_journal_preset =
+            settings
+                .default_journal_preset
+                .filter(|choice| match choice {
+                    JournalPresetDefault::Custom(name) => settings
+                        .custom_journal_styles
+                        .iter()
+                        .any(|style| style.name == *name),
+                    JournalPresetDefault::Builtin(preset) => {
+                        reshiki::document_styles::Preset::ALL.contains(preset)
+                    }
+                });
         let legacy: serde_json::Value = serde_json::from_slice(bytes).ok()?;
         if legacy.get("mode").is_none()
             && let Some(dark) = legacy.get("dark").and_then(|v| v.as_bool())

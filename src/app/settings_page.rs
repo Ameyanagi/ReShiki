@@ -590,6 +590,7 @@ impl App {
                                 id,
                                 name: name.clone(),
                             });
+                        self.sync_theme_preferences();
                         self.save_preference(Section::Appearance, "default color theme");
                         if self.settings.save_error.is_none() {
                             self.status = format!("{name} imported and set as default");

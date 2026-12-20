@@ -1657,6 +1657,8 @@ impl App {
             Message::Settings(
                 action @ (settings_page::Action::Preview(..)
                 | settings_page::Action::CloseUps(..)
+                | settings_page::Action::JournalStyleLoaded(..)
+                | settings_page::Action::ColorThemeLoaded(..)
                 | settings_page::Action::Mlip(
                     mlip::Action::DownloadProgress { .. }
                     | mlip::Action::DownloadFinished { .. }
@@ -2207,6 +2209,9 @@ fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Message::Orca(..) | Message::SaveAsPicked(..) => message,
+        Message::Settings(..) if results::async_result(&message) == Some(results::Owner::App) => {
+            message
+        }
         Message::Recovery(action) if recovery_manager::completion(&action) => {
             Message::Recovery(action)
         }

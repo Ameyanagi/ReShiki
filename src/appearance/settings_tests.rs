@@ -105,6 +105,14 @@ fn remembered_and_fixed_drawing_preferences_survive_file_reload_independently() 
     });
     settings.save_to(&path).unwrap();
     assert!(Settings::load_from(&path) == settings);
+
+    settings.custom_journal_styles[0].bond_length_pt = -1.;
+    settings.save_to(&path).unwrap();
+    let loaded = Settings::load_from(&path);
+    assert!(loaded.custom_journal_styles.is_empty());
+    assert!(loaded.default_journal_preset.is_none());
+    assert_eq!(loaded.last_drawing_style, settings.last_drawing_style);
+    assert_eq!(loaded.mode, Mode::Dark);
 }
 
 #[test]

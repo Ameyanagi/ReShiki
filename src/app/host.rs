@@ -71,6 +71,7 @@ impl App {
         match key {
             "appearance.json" => {
                 self.appearance = crate::appearance::Settings::load();
+                self.sync_theme_preferences();
                 self.sync_ruler_unit();
             }
             "abbreviations.json" => {
@@ -80,7 +81,10 @@ impl App {
                 let reload = super::template_library::Action::Reload;
                 return Task::done(Message::Templates(reload));
             }
-            key if key.starts_with("themes/") => self.theme_library.reload(),
+            key if key.starts_with("themes/") => {
+                self.theme_library.reload();
+                self.sync_theme_preferences();
+            }
             _ => {}
         }
         Task::none()
