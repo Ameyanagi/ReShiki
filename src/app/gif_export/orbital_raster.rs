@@ -147,7 +147,9 @@ fn renderer_for_sequence<'a>(
         .iter()
         .zip(&slots)
         .map(|(panel, slot)| {
-            let prepared = placed::prepare_artwork(&panel.path, sequence, work)?;
+            let mut prepared = placed::prepare_artwork(&panel.path, sequence, work)?;
+            // Fit the orbital surface first. Labels and panel clipping stay fixed.
+            prepared.reach /= source.zoom;
             let show_orbital = panel.path.has_orbital() && panel.path.animation.orbital.is_some();
             Ok(placed::artwork_prepared(
                 &panel.path,

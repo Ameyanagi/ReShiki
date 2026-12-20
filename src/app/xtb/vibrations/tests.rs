@@ -2596,6 +2596,10 @@ fn export_offers_the_selected_mode_after_the_inspector_switches_to_export() {
     app.xtb_reveal_results_dock();
     vibrations(&mut app, Action::Mode(1));
     assert!(app.xtb_vibration_preview().is_some());
+    use crate::app::xtb::ts::irc::viewer::Action as Camera;
+    app.xtb_irc_viewer_action(Camera::Turn(30., 10.));
+    app.xtb_irc_viewer_action(Camera::Zoom(1.5));
+    let view = app.xtb_vibration_box_viewer().unwrap().view;
     let _ = app.update(Message::Inspector(InspectorTab::Export));
     assert!(
         app.xtb_vibration_preview().is_none(),
@@ -2605,6 +2609,17 @@ fn export_offers_the_selected_mode_after_the_inspector_switches_to_export() {
     assert!(matches!(animation, Some(Message::GifExport(Gif::OpenMode))));
     let source = app.xtb_vibration_gif_source().expect("the selected mode");
     assert!(source.name.ends_with("-mode-2"), "{}", source.name);
+    assert_eq!(source.zoom, 1.5);
+    assert_eq!(source.doc.models[source.model].rotation, view.rotation);
+    assert_eq!(source.doc.models[source.model].perspective, 0.);
+    app.xtb.dock.inspector = false;
+    let canvas = app.xtb_vibration_gif_source().unwrap();
+    assert_eq!(canvas.zoom, 1.);
+    assert_eq!(
+        canvas.doc.models[canvas.model].rotation,
+        app.tab.doc.models[0].rotation
+    );
+    app.xtb.dock.inspector = true;
 
     // A changed molecule offers nothing to animate, here or in the command.
     let before = app.tab.doc.clone();
