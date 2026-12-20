@@ -2,6 +2,7 @@
 //! its edit history. Pointer geometry stays in world space across pan and zoom.
 use super::{
     Camera, Document, MoleculeCanvas, State, World, hit,
+    isotope_envelope::Signal,
     layered::Frame,
     pick::{DRAG_SLOP_PX, HANDLE_PICK_PX, PICK_RADIUS_PX},
 };
@@ -9,7 +10,7 @@ use super::{
 use iced::Point;
 use iced::{Rectangle, mouse};
 use reshiki::{palette::Color as Paint, scene::Primitive};
-use reshiki_chemistry::isotopes::{self, Peak};
+use reshiki_chemistry::{AtomFacts, isotopes::Ion};
 use reshiki_model::ms_scissors::{self, Fragment, Molecule};
 use std::{collections::HashMap, rc::Rc, sync::Arc};
 
@@ -33,7 +34,9 @@ pub struct FragmentReadout {
     pub formula: String,
     pub kind: String,
     pub exact_mass: f64,
-    pub peaks: Arc<[Peak]>,
+    /// Keep the radical mass and composition independent of the chosen adduct.
+    pub atoms: Arc<[AtomFacts]>,
+    pub signal: Result<Signal, String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,13 +134,24 @@ impl Session {
                 piece.kind(),
                 piece.fragment.exact_mass
             );
-            if let Ok(peaks) = &piece.peaks {
-                name.push_str(" Isotope envelope.");
-                for peak in peaks.iter() {
-                    let _ = write!(name, " {:.6} Da at {:.3}%.", peak.mass, peak.relative);
+            match &piece.signal {
+                Ok(signal) => {
+                    if signal.ion != Ion::AsDrawn {
+                        let _ = write!(name, " {} m/z {:.6}.", signal.ion, signal.mass);
+                    }
+                    name.push_str(" Isotope envelope.");
+                    for peak in &*signal.peaks {
+                        let _ = write!(
+                            name,
+                            " {} at {:.3}%.",
+                            signal.value(peak.mass),
+                            peak.relative
+                        );
+                    }
                 }
-            } else {
-                name.push_str(" No isotope data.");
+                Err(problem) => {
+                    let _ = write!(name, " {problem}");
+                }
             }
             let area = card.rect + iced::Vector::new(paper.x, paper.y);
             describe(format!("ms-fragment-{number}"), name, area);
@@ -262,13 +276,14 @@ impl Session {
         &self,
         doc: &Document,
         cache: &mut Option<Box<Analysis>>,
+        ion: Ion,
     ) -> Vec<FragmentReadout> {
         if self.lines.is_empty() {
             return vec![];
         }
         // Button-up can change the final endpoint before the next redraw.
         let analysis = cache.get_or_insert_with(|| Box::new(Analysis::new(doc)));
-        analysis.refresh(doc, &self.lines);
+        analysis.refresh(doc, &self.lines, ion);
         analysis
             .pieces
             .iter()
@@ -277,7 +292,8 @@ impl Session {
                 formula: piece.fragment.formula.clone(),
                 kind: piece.kind(),
                 exact_mass: piece.fragment.exact_mass,
-                peaks: piece.peaks.as_ref().cloned().unwrap_or_default(),
+                atoms: piece.fragment.atoms.clone().into(),
+                signal: piece.signal.clone(),
             })
             .collect()
     }
@@ -287,7 +303,7 @@ type Bond = (u64, u64);
 
 struct Piece {
     fragment: Fragment,
-    peaks: Result<Arc<[Peak]>, String>,
+    signal: Result<Signal, String>,
     points: Vec<World>,
     bonds: Vec<Line>,
 }
@@ -314,6 +330,7 @@ pub(super) struct Analysis {
     bonds: Vec<(Bond, Line)>,
     molecules: Vec<Molecule>,
     cuts: Vec<Bond>,
+    ion: Ion,
     hits: Vec<World>,
     ink: Option<Rc<[Primitive]>>,
     cards: Vec<cards::Card>,
@@ -363,6 +380,7 @@ impl Analysis {
             bonds,
             molecules: vec![],
             cuts: vec![],
+            ion: Ion::AsDrawn,
             hits: vec![],
             ink: None,
             cards: vec![],
@@ -371,7 +389,7 @@ impl Analysis {
         }
     }
 
-    fn refresh(&mut self, doc: &Document, lines: &[Line]) {
+    fn refresh(&mut self, doc: &Document, lines: &[Line], ion: Ion) {
         let (cuts, hits): (Vec<_>, Vec<_>) = self
             .bonds
             .iter()
@@ -381,9 +399,10 @@ impl Analysis {
             })
             .unzip();
         self.hits = hits;
-        if cuts == self.cuts {
+        if cuts == self.cuts && ion == self.ion {
             return;
         }
+        self.ion = ion;
         self.cuts = cuts;
         self.cards.clear();
         self.ink = None;
@@ -432,7 +451,7 @@ impl Analysis {
                             .filter_map(|id| self.points.get(id).copied())
                             .collect(),
                         bonds: vec![],
-                        peaks: isotopes::envelope(&fragment.atoms).map(Arc::from),
+                        signal: Signal::measure(ion, &fragment.atoms, fragment.exact_mass),
                         fragment,
                     }
                 })),
@@ -502,7 +521,7 @@ impl MoleculeCanvas<'_> {
         let analysis = scene
             .scissors
             .get_or_insert_with(|| Box::new(Analysis::new(self.doc)));
-        analysis.refresh(self.doc, &state.scissors.lines);
+        analysis.refresh(self.doc, &state.scissors.lines, self.ms_ion);
         analysis.ink.clone()
     }
 

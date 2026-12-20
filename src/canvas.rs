@@ -963,6 +963,7 @@ pub struct MoleculeCanvas<'a> {
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
     pub(crate) ms_label_threshold: u8,
+    pub(crate) ms_ion: reshiki_chemistry::isotopes::Ion,
     /// Drawing points ringed the same way: a hovered localized orbital's
     /// atoms on its 3D model.
     pub(crate) point_highlight: Vec<reshiki::document::Point>,
@@ -1065,6 +1066,7 @@ impl<'a> MoleculeCanvas<'a> {
             nmr: None,
             locant_highlight: &[],
             ms_label_threshold: 50,
+            ms_ion: Default::default(),
             point_highlight: vec![],
             problem_atom: None,
             reaction_preview: None,

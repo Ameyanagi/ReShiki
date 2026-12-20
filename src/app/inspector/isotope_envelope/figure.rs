@@ -1,5 +1,5 @@
 //! Editable isotope results. Each insertion is one ordinary drawing group.
-use super::InsertKind;
+use super::{InsertKind, Ion, Signal};
 use reshiki::{
     document::{Document, Point},
     graphics::{
@@ -49,11 +49,11 @@ pub(super) fn insert(
     doc: &mut Document,
     top_left: Point,
     title: &str,
-    exact_mass: f64,
-    peaks: &[Peak],
+    signal: &Signal,
     threshold: u8,
     mode: InsertKind,
 ) -> Result<Vec<u64>, String> {
+    let peaks = &*signal.peaks;
     if peaks.is_empty() {
         return Err("There are no isotope peaks to insert.".into());
     }
@@ -70,7 +70,11 @@ pub(super) fn insert(
     for (text, format, y) in [
         (title.to_owned(), font(doc, 9., true), 5.5),
         (
-            format!("Exact mass  {exact_mass:.6} Da"),
+            if signal.ion == Ion::AsDrawn {
+                format!("Exact mass  {:.6} Da", signal.mass)
+            } else {
+                format!("{}  m/z {:.6}", signal.ion, signal.mass)
+            },
             font(doc, 8., false),
             17.,
         ),
@@ -86,11 +90,11 @@ pub(super) fn insert(
 
     let mut at = origin.offset(0., HEADER_PT * unit);
     if mode != InsertKind::Table {
-        spectrum(doc, &mut id, at, width, peaks, threshold);
+        spectrum(doc, &mut id, at, width, signal, threshold);
         at = at.offset(0., PLOT_PT * unit);
     }
     if mode != InsertKind::Spectrum {
-        peak_table(doc, &mut id, at, width, peaks)?;
+        peak_table(doc, &mut id, at, width, signal)?;
     }
     doc.group_selection(&(first..next).collect::<Vec<_>>())
 }
@@ -100,8 +104,9 @@ fn peak_table(
     id: &mut impl FnMut() -> u64,
     at: Point,
     width: f32,
-    peaks: &[Peak],
+    signal: &Signal,
 ) -> Result<(), String> {
+    let peaks = &*signal.peaks;
     let height = doc.drawing_style.world(ROW_PT) * (peaks.len() + 1) as f32;
     let mut graphic = table::editor::dragged(
         id(),
@@ -114,7 +119,7 @@ fn peak_table(
         .table
         .take()
         .ok_or("Could not create the isotope table.")?;
-    let header = ["Peak", "Mass (Da)", "Intensity (%)"].map(str::to_owned);
+    let header = ["Peak", signal.column(), "Intensity (%)"].map(str::to_owned);
     let rows = std::iter::once(header).chain(peaks.iter().map(|peak| {
         [
             if peak.offset == 0 {
@@ -164,9 +169,10 @@ fn spectrum(
     id: &mut impl FnMut() -> u64,
     at: Point,
     width: f32,
-    peaks: &[Peak],
+    signal: &Signal,
     threshold: u8,
 ) {
+    let peaks = &*signal.peaks;
     let (Some(first), Some(last)) = (peaks.first(), peaks.last()) else {
         return;
     };
@@ -237,7 +243,12 @@ fn spectrum(
     }
     doc.annotations.push(annotation(
         id(),
-        "Da".into(),
+        if signal.ion == Ion::AsDrawn {
+            "Da"
+        } else {
+            "m/z"
+        }
+        .into(),
         tick,
         at.offset(width - pt(5.), base + pt(8.)),
         0.,

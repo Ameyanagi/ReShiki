@@ -413,6 +413,7 @@ pub(super) struct State {
     isotope_envelope: RefCell<Option<isotope_envelope::Cache>>,
     ms_measurement: Option<isotope_envelope::Measurement>,
     isotope_format: isotope_envelope::InsertKind,
+    pub(super) isotope_ion: reshiki_chemistry::isotopes::Ion,
     arrow_hints: Option<(u64, u64, Vec<reshiki::reactions::ArrowSemanticsHint>)>,
 }
 impl State {
@@ -443,6 +444,10 @@ impl State {
         {
             self.pending_revision = after;
         }
+    }
+
+    pub(super) fn clear_ms_measurement(&mut self) {
+        self.ms_measurement = None;
     }
 
     pub(super) fn clear_requested_molecule(&mut self) {

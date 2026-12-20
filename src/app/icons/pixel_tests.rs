@@ -44,7 +44,6 @@ fn family(icon: Icon) -> &'static str {
         Icon::ChevronDown => "chevron-down",
         Icon::Close => "close",
         Icon::Keyboard => "keyboard",
-        Icon::IsotopeEnvelope => "isotope-envelope",
         Icon::Settings => "settings",
         Icon::More => "more",
         Icon::Lock(_) => "lock",
@@ -117,7 +116,6 @@ fn all_icons() -> Vec<(String, Icon)> {
         Icon::ChevronDown,
         Icon::Close,
         Icon::Keyboard,
-        Icon::IsotopeEnvelope,
         Icon::Settings,
         Icon::More,
         Icon::Cloud,
@@ -254,7 +252,6 @@ fn expected_counts() -> BTreeMap<&'static str, usize> {
         "chevron-down",
         "close",
         "keyboard",
-        "isotope-envelope",
         "more",
         "cloud",
         "history",
@@ -321,7 +318,7 @@ fn icon_fixtures_cover_every_variant() {
         *counts.entry(family(*icon)).or_insert(0) += 1;
     }
     assert_eq!(counts, expected_counts());
-    assert_eq!(icons.len(), 170);
+    assert_eq!(icons.len(), 169);
 }
 
 fn render(

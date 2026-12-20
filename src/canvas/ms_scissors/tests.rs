@@ -57,7 +57,7 @@ impl<'a> Paper<'a> {
             other => assert!(other.is_none_or(|edit| edit.is_hover())),
         }
         self.analysis
-            .refresh(self.view.doc, &self.state.scissors.lines);
+            .refresh(self.view.doc, &self.state.scissors.lines, self.view.ms_ion);
     }
 
     fn move_to(&mut self, at: World) {
@@ -79,6 +79,31 @@ impl<'a> Paper<'a> {
         self.press(from);
         self.move_to(to);
         self.release();
+    }
+}
+
+#[test]
+fn switching_the_ion_replots_the_same_stroke_and_preserves_the_radical_mass() {
+    let doc = chain();
+    let mut paper = Paper::new(&doc);
+    paper.drag(World::new(-18., -24.), World::new(-18., 24.));
+    let cut = &paper.state.scissors.lines;
+    let original = &paper.publications[0];
+    assert_eq!(original.len(), 2);
+    for ion in [Ion::Ammonium, Ion::Potassium, Ion::AsDrawn] {
+        paper.analysis.refresh(&doc, cut, ion);
+        for (piece, base) in paper.analysis.pieces.iter().zip(original) {
+            let signal = piece.signal.as_ref().unwrap();
+            assert_eq!(signal.ion, ion);
+            assert_eq!(piece.fragment.ids, base.ids);
+            assert_eq!(piece.fragment.exact_mass, base.exact_mass);
+            if ion == Ion::AsDrawn {
+                assert_eq!(piece.signal, base.signal);
+            } else {
+                assert!(signal.mass > base.exact_mass);
+                assert_ne!(signal.peaks, base.signal.as_ref().unwrap().peaks);
+            }
+        }
     }
 }
 
@@ -125,10 +150,10 @@ fn finite_line_grows_and_retracts_without_editing_the_chain() {
         );
         assert_eq!(result.formula, formula);
         assert_eq!(result.exact_mass, piece.fragment.exact_mass);
-        assert_eq!(&result.peaks, piece.peaks.as_ref().unwrap());
+        assert_eq!(result.signal, piece.signal);
     }
     let m2 = |i: usize| {
-        let peaks = pieces[i].peaks.as_ref().unwrap();
+        let peaks = &pieces[i].signal.as_ref().unwrap().peaks;
         peaks.iter().find(|peak| peak.offset == 2).unwrap().relative
     };
     assert!((96.0..99.0).contains(&m2(0)));
@@ -281,9 +306,9 @@ fn release_uses_the_final_cursor_and_keeps_fragments_without_isotope_data() {
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].ids, [tc]);
     assert!(results[0].exact_mass > 0.);
-    assert!(results[0].peaks.is_empty());
+    assert!(results[0].signal.is_err());
     assert_eq!(results[1].ids, [cl]);
-    assert!(!results[1].peaks.is_empty());
+    assert!(results[1].signal.is_ok());
 }
 
 #[test]

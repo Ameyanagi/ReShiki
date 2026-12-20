@@ -186,6 +186,20 @@ async fn ms_scissors_on_the_original_canvas() {
             }
         }
         let viewport = Rectangle::with_size(size);
+        if matches!(name, "chlorine" | "chlorine-compact") {
+            let _ = app.update(Message::Inspector(InspectorTab::IsotopeEnvelope));
+            assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+            assert_eq!(app.tool, Tool::Select);
+            assert!(app.tab.selected.is_empty());
+            pass(
+                &app,
+                &mut renderer,
+                &mut tree,
+                size,
+                Some(&output.join(format!("intact-{name}.png"))),
+            );
+            let _ = app.update(Message::Inspector(InspectorTab::Properties));
+        }
         let mut send = |app: &mut App, event, point| {
             let mut messages = vec![];
             let mut view = app.view();
@@ -225,50 +239,23 @@ async fn ms_scissors_on_the_original_canvas() {
                 .and_then(|n| n.visible_bounds)
                 .unwrap();
             assert_eq!(button.size(), eraser.size());
-            let envelope = snapshot
-                .nodes
-                .iter()
-                .find(|n| n.id == "isotope-envelope-open")
-                .and_then(|n| n.visible_bounds)
-                .unwrap();
-            assert_eq!(button.size(), envelope.size());
-            assert_eq!(button.y, envelope.y);
-            assert!(button.x + button.width <= envelope.x);
+            assert!(
+                !snapshot
+                    .nodes
+                    .iter()
+                    .any(|n| n.id == "isotope-envelope-open")
+            );
             let bounds = canvas_bounds(layout, app.viewport).unwrap();
             drop(view);
             for message in messages {
                 let _ = app.update(message);
             }
-            if app.inspector_tab == InspectorTab::IsotopeEnvelope
-                && matches!(event, Event::Mouse(mouse::Event::ButtonReleased(_)))
-            {
-                pass(
-                    app,
-                    &mut renderer,
-                    &mut tree,
-                    size,
-                    Some(&output.join(format!("intact-{name}.png"))),
-                );
-            }
-            (button.center(), bounds, envelope.center())
+            (button.center(), bounds)
         };
         use iced::keyboard::{Event::ModifiersChanged, Modifiers};
         use mouse::Button::Left;
         use mouse::Event::{ButtonPressed, ButtonReleased, CursorLeft, CursorMoved};
-        let (button, _, envelope) = send(&mut app, Event::Mouse(CursorLeft), iced::Point::ORIGIN);
-        if matches!(name, "chlorine" | "chlorine-compact") {
-            send(
-                &mut app,
-                Event::Mouse(CursorMoved { position: envelope }),
-                envelope,
-            );
-            send(&mut app, Event::Mouse(ButtonPressed(Left)), envelope);
-            send(&mut app, Event::Mouse(ButtonReleased(Left)), envelope);
-            assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
-            assert_eq!(app.tool, Tool::Select);
-            assert!(app.tab.selected.is_empty());
-            let _ = app.update(Message::Inspector(InspectorTab::Properties));
-        }
+        let (button, _) = send(&mut app, Event::Mouse(CursorLeft), iced::Point::ORIGIN);
         send(
             &mut app,
             Event::Mouse(CursorMoved { position: button }),
@@ -277,7 +264,7 @@ async fn ms_scissors_on_the_original_canvas() {
         send(&mut app, Event::Mouse(ButtonPressed(Left)), button);
         send(&mut app, Event::Mouse(ButtonReleased(Left)), button);
         assert_eq!(app.tool, Tool::MsScissors);
-        let (_, canvas, _) = send(&mut app, Event::Mouse(CursorLeft), button);
+        let (_, canvas) = send(&mut app, Event::Mouse(CursorLeft), button);
         let paper = app.guides.paper(canvas);
         let camera = app.tab.camera;
         let screen = |p| camera.screen(p, paper) + Vector::new(paper.x, paper.y);
@@ -365,6 +352,9 @@ async fn ms_scissors_on_the_original_canvas() {
                     && node.visible_bounds.is_some_and(|r| r.width > 30.)),
             "{name} Done button clipped"
         );
+        assert!(snapshot.nodes.iter().any(|n| n.id == "ms-scissors-ion"
+            && n.value.as_deref() == Some("As drawn")
+            && n.visible_bounds.is_some_and(|r| r.width > 60.)));
         let cards: Vec<_> = snapshot
             .nodes
             .iter()
@@ -478,6 +468,48 @@ async fn ms_scissors_on_the_original_canvas() {
                         .any(|n| n.id == id && n.value.as_deref() == Some("25%"))
                 );
             }
+        }
+        if matches!(name, "chlorine" | "chlorine-compact") {
+            use crate::app::inspector::{Action, isotope_envelope::IsotopeAction};
+            use reshiki_chemistry::isotopes::Ion;
+            let choose = |ion| Message::InspectorAction(Action::Isotope(IsotopeAction::Ion(ion)));
+            let _ = app.update(choose(Ion::Ammonium));
+            pass(
+                &app,
+                &mut renderer,
+                &mut tree,
+                size,
+                Some(&output.join(format!("ammonium-{name}.png"))),
+            );
+            let mut view = app.view();
+            let node =
+                view.as_widget_mut()
+                    .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+            let mut collect = Collect::new(viewport);
+            view.as_widget_mut().operate(
+                &mut tree,
+                Layout::new(&node),
+                &renderer,
+                &mut operation::black_box(&mut collect),
+            );
+            let snap = collect.snapshot();
+            assert!(snap.duplicate_ids.is_empty());
+            let ions: Vec<_> = snap
+                .nodes
+                .iter()
+                .filter(|n| n.id.starts_with("ms-fragment-"))
+                .collect();
+            assert_eq!(ions.len(), 2);
+            for ion in ions {
+                assert!(ion.name.contains("Da. [M+NH₄]⁺ m/z"), "{}", ion.name);
+                assert!(ion.visible_bounds.unwrap().is_within(&visible));
+            }
+            if name == "chlorine" {
+                assert!(snap.nodes.iter().any(|n| n.id == "isotope-envelope-plot"
+                    && n.name.contains("[M+NH₄]⁺ m/z 341.917214")));
+            }
+            drop(view);
+            let _ = app.update(choose(Ion::AsDrawn));
         }
         assert_eq!(app.tab.doc, original);
         assert_eq!(app.tab.selected, selected);

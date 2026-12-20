@@ -467,6 +467,7 @@ impl App {
             bond_drawing: self.tab.bond_drawing,
             chain_drawing: self.tab.chain_drawing,
             ms_label_threshold: self.toolbar.ms_label_threshold,
+            ms_ion: self.tab.inspector_ui.isotope_ion,
             graphics: GraphicOptions {
                 table_grid: self.tab.table_inputs.grid,
                 table_cell: self.active_table_cell(),
@@ -1017,40 +1018,14 @@ impl App {
         let eraser = self.tool_palette_button(Tool::Erase, "Eraser");
         let scissors =
             self.tool_palette_button(Tool::MsScissors, "MS Scissors · Drag across bonds");
-        let active = self.inspector_open && self.inspector_tab == InspectorTab::IsotopeEnvelope;
-        let hint = "Isotope envelope · View or insert a table or spectrum";
-        let spectrum = hover_hint(
-            reshiki::accessibility::button(
-                "isotope-envelope-open",
-                hint,
-                container(
-                    iced::widget::canvas(Glyph(Icon::IsotopeEnvelope, true))
-                        .width(24)
-                        .height(24),
-                )
-                .center(Length::Fill),
-            )
-            .padding(0)
-            .width(TOOL_BUTTON_WIDTH)
-            .height(self.tool_button_height())
-            .checked(active)
-            .style(control(active))
-            .on_press(Message::Inspector(if active {
-                InspectorTab::Properties
-            } else {
-                InspectorTab::IsotopeEnvelope
-            })),
-            hint,
-            tooltip::Position::Right,
-        );
-        let editing = row![eraser]
-            .extend(
-                self.show_tilt()
-                    .then(|| self.tool_palette_button(Tool::Tilt, "3D tilt")),
-            )
-            .spacing(4);
-        let mut grid =
-            column![selection, editing, row![scissors, spectrum].spacing(4)].spacing(TOOL_GAP);
+        let mut grid = column![selection].spacing(TOOL_GAP);
+        if self.show_tilt() {
+            grid = grid
+                .push(row![eraser, self.tool_palette_button(Tool::Tilt, "3D tilt")].spacing(4))
+                .push(scissors);
+        } else {
+            grid = grid.push(row![eraser, scissors].spacing(4));
+        }
         let tools = [
             (Tool::Bond(1), single.as_str()),
             (Tool::Bond(2), double.as_str()),
@@ -1723,6 +1698,7 @@ impl App {
             return context_frame(self.join_bar());
         }
         if self.tool == Tool::MsScissors {
+            let width = self.canvas_column_width();
             return context_frame(
                 row![
                     hover_hint(
@@ -1730,9 +1706,11 @@ impl App {
                         self.tool.hint(),
                         tooltip::Position::Bottom,
                     ),
-                    text(if self.canvas_column_width() < 525. {
+                    text(if width < 500. {
+                        ""
+                    } else if width < 640. {
                         "Shift-drag to add"
-                    } else if self.canvas_column_width() < 735. {
+                    } else if width < 865. {
                         "Drag to cut · Shift-drag to add"
                     } else {
                         "Drag across bonds · Shift-drag to add · Click blank space to clear"
@@ -1740,8 +1718,15 @@ impl App {
                     .size(11)
                     .style(muted_text),
                     Space::new().width(Length::Fill),
+                    (width >= 550.).then(|| text("Ion").size(12)),
+                    self.isotope_ion_choice("ms-scissors"),
                     hover_hint(
-                        text("Label peaks ≥").size(12),
+                        text(if width < 550. {
+                            "Label ≥"
+                        } else {
+                            "Label peaks ≥"
+                        })
+                        .size(12),
                         "Minimum relative abundance for peak labels. All peaks remain visible.",
                         tooltip::Position::Bottom,
                     ),

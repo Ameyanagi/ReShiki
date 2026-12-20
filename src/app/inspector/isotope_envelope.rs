@@ -5,10 +5,13 @@ mod insert;
 use super::*;
 use crate::{
     app::workspace::{hairline, tool_choice},
-    canvas::{isotope_envelope::Plot, ms_scissors::FragmentReadout as Spectrum},
+    canvas::{
+        isotope_envelope::{Plot, Signal},
+        ms_scissors::FragmentReadout as Spectrum,
+    },
 };
 use iced::widget::column;
-use reshiki::chemistry::{self, isotopes};
+use reshiki::chemistry::{self, isotopes::Ion};
 use std::fmt::{self, Write};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +51,7 @@ impl fmt::Display for Source {
 #[derive(Debug, Clone, Copy)]
 pub enum IsotopeAction {
     Inspect(Source),
+    Ion(Ion),
     Format(InsertKind),
     Insert,
     InsertAll,
@@ -69,6 +73,7 @@ pub(super) struct Measurement {
 
 pub(super) struct Cache {
     key: PropertyKey,
+    ion: Ion,
     result: Result<Spectrum, String>,
 }
 
@@ -115,13 +120,18 @@ impl App {
             // A selected figure has no atoms. A lone molecule is still unambiguous.
             key = self.whole_property_key();
         }
+        let ion = self.tab.inspector_ui.isotope_ion;
         let mut entry = self.tab.inspector_ui.isotope_envelope.borrow_mut();
-        if let Some(saved) = entry.as_ref().filter(|saved| saved.key == key) {
+        if let Some(saved) = entry
+            .as_ref()
+            .filter(|saved| saved.key == key && saved.ion == ion)
+        {
             return saved.result.clone();
         }
         let result = self.calculate_intact_spectrum(&key.atoms);
         *entry = Some(Cache {
             key,
+            ion,
             result: result.clone(),
         });
         result
@@ -148,32 +158,44 @@ impl App {
             );
         }
         let parent = self.property_fragment(ids);
-        if parent.atoms.iter().any(|atom| !atom.purpose.is_chemical()) {
-            return Err("Choose a Chemistry or Reference molecule.".into());
-        }
+        reshiki_model::ms_scissors::validate_mass_atoms(&parent)?;
         let prepared = chemistry::document::prepare(&parent).map_err(|error| error.to_string())?;
         let facts = prepared.state.graph.atom_facts()?;
         let values = chemistry::properties(&facts)?;
-        let peaks = isotopes::envelope(&facts)?;
+        let signal = Signal::measure(self.tab.inspector_ui.isotope_ion, &facts, values.exact_mass);
         Ok(Spectrum {
             ids: ids.clone(),
             kind: "Intact molecule".into(),
             formula: values.display_formula,
             exact_mass: values.exact_mass,
-            peaks: peaks.into(),
+            signal,
+            atoms: facts.into(),
         })
     }
 
     pub(super) fn isotope_peak_list(&self) -> Option<String> {
         let spectrum = self.shown_spectrum().ok()?;
-        if spectrum.peaks.is_empty() {
-            return None;
-        }
-        let mut list = String::from("Mass (Da)\tRelative intensity (%)\n");
-        for peak in &*spectrum.peaks {
+        let signal = spectrum.signal.ok()?;
+        let mut list = if signal.ion == Ion::AsDrawn {
+            String::from("Mass (Da)\tRelative intensity (%)\n")
+        } else {
+            format!("m/z ({})\tRelative intensity (%)\n", signal.ion)
+        };
+        for peak in &*signal.peaks {
             let _ = writeln!(list, "{:.6}\t{:.3}", peak.mass, peak.relative);
         }
         Some(list)
+    }
+
+    pub(in crate::app) fn isotope_ion_choice(&self, scope: &'static str) -> Element<'_, Message> {
+        tool_choice(
+            scope,
+            "ion",
+            "Ion or adduct for the intact molecule and fragment previews",
+            Ion::ALL.to_vec(),
+            Some(self.tab.inspector_ui.isotope_ion),
+            |ion| IsotopeAction::Ion(ion).message(),
+        )
     }
 
     pub(in crate::app) fn isotope_envelope_panel(&self) -> Element<'_, Message> {
@@ -210,6 +232,14 @@ impl App {
         } else {
             body = body.push(section("Intact molecule"));
         }
+        body = body.push(
+            row![
+                text("Ion / adduct").size(12).style(muted_text),
+                self.isotope_ion_choice("isotope-envelope")
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8),
+        );
         let spectrum = match self.shown_spectrum() {
             Ok(spectrum) => spectrum,
             Err(problem) => {
@@ -226,13 +256,33 @@ impl App {
         if source != Source::Intact {
             heading = heading.push(text(spectrum.kind).size(12).style(muted_text));
         }
-        body = body.push(heading);
+        let mass = row![
+            text("Exact mass").size(12).style(muted_text),
+            Space::new().width(Length::Fill),
+            text(format!("{:.6} Da", spectrum.exact_mass))
+                .size(13)
+                .font(iced::Font::MONOSPACE),
+        ]
+        .align_y(Alignment::Center);
+        body = body.push(heading).push(mass);
+        let signal = match spectrum.signal {
+            Ok(signal) => signal,
+            Err(problem) => {
+                return body
+                    .push(text(problem).size(13).style(muted_text))
+                    .extend(self.insert_all_button())
+                    .into();
+            }
+        };
         let mut description = format!(
             "{source} {formula}. Exact mass {:.6} Da. Isotope envelope.",
             spectrum.exact_mass
         );
+        if signal.ion != Ion::AsDrawn {
+            let _ = write!(description, " {} m/z {:.6}.", signal.ion, signal.mass);
+        }
         let mut rows = column![].spacing(4);
-        for peak in &*spectrum.peaks {
+        for peak in &*signal.peaks {
             let label = if peak.offset == 0 {
                 String::from("M")
             } else {
@@ -240,8 +290,9 @@ impl App {
             };
             let _ = write!(
                 description,
-                " {label}, {:.6} Da at {:.3}%.",
-                peak.mass, peak.relative
+                " {label}, {} at {:.3}%.",
+                signal.value(peak.mass),
+                peak.relative
             );
             rows = rows.push(row![
                 text(label)
@@ -258,9 +309,8 @@ impl App {
                     .size(12),
             ]);
         }
-        let has_peaks = !spectrum.peaks.is_empty();
         let plot = iced::widget::canvas(Plot {
-            peaks: spectrum.peaks,
+            signal: signal.clone(),
             threshold: self.toolbar.ms_label_threshold,
         })
         .width(Length::Fill)
@@ -268,7 +318,7 @@ impl App {
         let copy =
             accessible_command(
                 "identity-copy-isotope-peaks",
-                "Copy isotope masses and relative intensities as tab-separated text",
+                "Copy isotope peak positions and relative intensities as tab-separated text",
                 "Copy peaks",
             )
             .on_press_maybe((!self.clipboard_working()).then_some(
@@ -287,29 +337,27 @@ impl App {
         ]
         .align_y(Alignment::Center)
         .spacing(5);
-        let mass = row![
-            text("Exact mass").size(12).style(muted_text),
-            Space::new().width(Length::Fill),
-            text(format!("{:.6} Da", spectrum.exact_mass))
-                .size(13)
-                .font(iced::Font::MONOSPACE),
-        ]
-        .align_y(Alignment::Center);
         let columns = row![
             section("Peak").width(44),
-            section("Mass (Da)"),
+            if signal.ion == Ion::AsDrawn {
+                section(signal.column())
+            } else {
+                text("m/z").size(11).style(muted_text)
+            },
             Space::new().width(Length::Fill),
             section("Rel. intensity"),
         ];
-        body = body.push(mass);
-        if !has_peaks {
-            return body
-                .push(
-                    text("Isotope data unavailable for this fragment.")
-                        .size(12)
-                        .style(muted_text),
-                )
-                .into();
+        if signal.ion != Ion::AsDrawn {
+            body = body.push(
+                row![
+                    text(format!("{}  m/z", signal.ion)).size(12),
+                    Space::new().width(Length::Fill),
+                    text(format!("{:.6}", signal.mass))
+                        .size(14)
+                        .font(iced::Font::MONOSPACE)
+                ]
+                .align_y(Alignment::Center),
+            );
         }
         body.push(self.insert_controls(false))
             .extend(self.insert_all_button())
@@ -346,12 +394,21 @@ mod tests {
         let first = app.intact_spectrum()?;
         assert_eq!(first.formula, "CH₃Cl");
         assert!((first.exact_mass - 49.992327776).abs() < 1e-8);
-        assert!(Arc::ptr_eq(&first.peaks, &app.intact_spectrum()?.peaks));
+        assert!(Arc::ptr_eq(
+            &first.signal?.peaks,
+            &app.intact_spectrum()?.signal?.peaks
+        ));
         app.set_selection(vec![br]);
         let ion = app.intact_spectrum()?;
-        assert_eq!(ion.peaks.len(), 2);
+        assert_eq!(ion.signal.as_ref().unwrap().peaks.len(), 2);
         assert!((ion.exact_mass - (78.9183371 + 0.00054857991)).abs() < 1e-9);
-        assert_eq!(ion.exact_mass, ion.peaks[0].mass);
+        assert_eq!(ion.exact_mass, ion.signal?.peaks[0].mass);
+        let _ = app.update(IsotopeAction::Ion(Ion::Protonated).message());
+        let charged = app.intact_spectrum()?;
+        assert_eq!(charged.exact_mass, ion.exact_mass);
+        assert!(charged.signal.unwrap_err().contains("already charged"));
+        assert!(app.isotope_peak_list().is_none());
+        let _ = app.update(IsotopeAction::Ion(Ion::AsDrawn).message());
         app.set_selection(vec![c, br]);
         assert!(app.isotope_peak_list().is_none());
         assert_eq!(app.tab.doc, original);
@@ -366,11 +423,11 @@ mod tests {
         let id = app.tab.doc.add_atom("Cl", Point::default());
         app.tab.doc.atoms[0].charge = -1;
         let natural = app.intact_spectrum()?;
-        assert_eq!(natural.peaks.len(), 2);
+        assert_eq!(natural.signal.as_ref().unwrap().peaks.len(), 2);
         app.tab.doc.atoms[0].isotope = 37;
         app.tab.revision += 1;
         let labelled = app.intact_spectrum()?;
-        assert_eq!(labelled.peaks.len(), 1);
+        assert_eq!(labelled.signal.as_ref().unwrap().peaks.len(), 1);
         assert!((labelled.exact_mass - 36.96645116991).abs() < 1e-9);
         app.tab.doc.atoms[0].isotope = 300;
         app.tab.file_epoch += 1;

@@ -10,6 +10,16 @@ impl App {
         action: IsotopeAction,
     ) -> Task<Message> {
         match action {
+            IsotopeAction::Ion(ion) => {
+                let ui = &mut self.tab.inspector_ui;
+                ui.isotope_ion = ion;
+                if let Some(cut) = &mut ui.ms_measurement {
+                    for fragment in &mut cut.pieces {
+                        fragment.signal =
+                            Signal::measure(ion, &fragment.atoms, fragment.exact_mass);
+                    }
+                }
+            }
             IsotopeAction::Inspect(source) => {
                 let Some(cut) = self.measurement() else {
                     return Task::none();
@@ -31,7 +41,7 @@ impl App {
                 }
                 return task.unwrap_or_else(focus_drawing);
             }
-            IsotopeAction::ForgetCut => self.tab.inspector_ui.ms_measurement = None,
+            IsotopeAction::ForgetCut => self.tab.inspector_ui.clear_ms_measurement(),
             IsotopeAction::Format(mode) => self.tab.inspector_ui.isotope_format = mode,
             IsotopeAction::Insert | IsotopeAction::InsertAll => {
                 if self.tab.busy
@@ -64,19 +74,41 @@ impl App {
                 .on_press(IsotopeAction::ForgetCut.message()),
             );
         }
-        let mut controls = column![heading, self.insert_controls(true)].spacing(7);
+        let mut controls = column![heading].spacing(7);
+        if self.tool != Tool::MsScissors {
+            controls = controls.push(
+                row![
+                    text("Ion / adduct").size(12).style(muted_text),
+                    self.isotope_ion_choice("last-cut")
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+            );
+        }
+        controls = controls.push(self.insert_controls(true));
         for (i, piece) in cut.pieces.iter().enumerate() {
             let name = format!("{} · {}", i + 1, self.shown_formula(&piece.formula));
+            let (label, value) = match &piece.signal {
+                Ok(signal) if signal.ion != Ion::AsDrawn => (
+                    format!(
+                        "Inspect fragment {name} as {} at m/z {:.6}",
+                        signal.ion, signal.mass
+                    ),
+                    format!("m/z {:.4}", signal.mass),
+                ),
+                _ => (
+                    format!("Inspect fragment {name} at {:.6} Da", piece.exact_mass),
+                    format!("{:.4} Da", piece.exact_mass),
+                ),
+            };
             controls = controls.push(
                 reshiki::accessibility::button(
                     format!("isotope-view-fragment-{i}"),
-                    format!("Inspect fragment {name} at {:.6} Da", piece.exact_mass),
+                    label,
                     row![
                         text(name).size(12),
                         Space::new().width(Length::Fill),
-                        text(format!("{:.4}", piece.exact_mass))
-                            .size(12)
-                            .font(iced::Font::MONOSPACE)
+                        text(value).size(12).font(iced::Font::MONOSPACE)
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -116,11 +148,12 @@ impl App {
             )
         };
         let enabled = !self.tab.busy
+            && self.selected_model_view().is_none()
             && !self.tab.drawing_edit_active()
             && (!all
                 || self
                     .measurement()
-                    .is_some_and(|cut| cut.pieces.iter().all(|p| !p.peaks.is_empty())));
+                    .is_some_and(|cut| cut.pieces.iter().all(|p| p.signal.is_ok())));
         row![
             choice,
             Space::new().width(Length::Fill),
@@ -141,8 +174,9 @@ impl App {
             count => format!("Insert all {count} fragments below"),
         };
         let enabled = !self.tab.busy
+            && self.selected_model_view().is_none()
             && !self.tab.drawing_edit_active()
-            && pieces.iter().all(|p| !p.peaks.is_empty());
+            && pieces.iter().all(|p| p.signal.is_ok());
         Some(
             reshiki::accessibility::button(
                 "isotope-insert-all",
@@ -193,10 +227,11 @@ impl App {
                     Source::Intact => formula,
                     Source::Fragment(i) => format!("{}  ·  {formula}  ·  {}", i + 1, spectrum.kind),
                 };
-                let (width, height) = figure::size(doc, &title, &spectrum.peaks, mode);
-                (title, spectrum, width, height)
+                let signal = spectrum.signal.as_ref().map_err(Clone::clone)?;
+                let (width, height) = figure::size(doc, &title, &signal.peaks, mode);
+                Ok((title, signal, width, height))
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         let columns = (entries.len() as f32).sqrt().ceil() as usize;
         let gap = doc.drawing_style.bond_length_world;
         let mut size = Point::default();
@@ -215,13 +250,12 @@ impl App {
         let mut members = Vec::new();
         for (row, width, y) in rows {
             let mut x = (size.x - width) / 2.;
-            for (title, spectrum, width, _) in row {
+            for (title, signal, width, _) in row {
                 members.extend(figure::insert(
                     &mut placed,
                     origin.offset(x, y),
                     title,
-                    spectrum.exact_mass,
-                    &spectrum.peaks,
+                    signal,
                     self.toolbar.ms_label_threshold,
                     mode,
                 )?);
@@ -273,13 +307,99 @@ mod tests {
                 formula: p.formula,
                 kind: "Radical".into(),
                 exact_mass: p.exact_mass,
-                peaks: isotopes::envelope(&p.atoms).unwrap().into(),
+                signal: Signal::measure(Ion::AsDrawn, &p.atoms, p.exact_mass),
+                atoms: p.atoms.into(),
             })
             .collect();
         let _ = app.update(Message::Canvas(Edit::MsFragments(fragments)));
         let _ = app.update(Message::Tool(Tool::Select));
         assert_eq!(app.tool, Tool::Select);
         assert!(!app.tab.history.can_undo());
+    }
+
+    #[test]
+    fn adduct_changes_the_intact_envelope_and_both_inserted_axes_without_editing_atoms()
+    -> Result<(), String> {
+        let (mut app, _, _) = molecule();
+        let original = app.tab.doc.clone();
+        let _ = app.update(Message::Inspector(InspectorTab::IsotopeEnvelope));
+        let neutral = app.shown_spectrum()?.signal?;
+        assert_eq!(neutral.ion, Ion::AsDrawn);
+        let _ = app.update(IsotopeAction::Ion(Ion::Ammonium).message());
+        let ion = app.shown_spectrum()?;
+        assert_eq!(ion.formula, "CH₃Cl");
+        assert_eq!(ion.exact_mass, neutral.mass);
+        let signal = ion.signal?;
+        assert!((signal.mass - 68.02615332409).abs() < 1e-8);
+        assert_eq!(signal.peaks[0].mass, signal.mass);
+        assert!(signal.peaks[1].relative > neutral.peaks[1].relative);
+        assert!(
+            app.isotope_peak_list()
+                .unwrap()
+                .starts_with("m/z ([M+NH₄]⁺)\tRelative intensity (%)\n68.026153\t100.000")
+        );
+        assert_eq!(app.tab.doc, original);
+        assert!(!app.tab.history.can_undo());
+        let _ = app.update(IsotopeAction::Format(InsertKind::Both).message());
+        let _ = app.update(IsotopeAction::Insert.message());
+        assert!(!app.error, "{}", app.status);
+        let drawing = app.tab.doc.clone();
+        assert_eq!(drawing.atoms, original.atoms);
+        assert_eq!(drawing.bonds, original.bonds);
+        let text: Vec<_> = drawing
+            .annotations
+            .iter()
+            .map(|a| a.text.as_str())
+            .collect();
+        assert!(text.contains(&"[M+NH₄]⁺  m/z 68.026153"));
+        assert_eq!(text.iter().filter(|&&s| s == "m/z").count(), 2);
+        assert!(text.contains(&"68.026153"));
+        assert!(!text.contains(&"Mass (Da)"));
+        let _ = app.update(IsotopeAction::Ion(Ion::AsDrawn).message());
+        assert_eq!(app.tab.doc, drawing);
+        assert_eq!(app.shown_spectrum()?.signal?, neutral);
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, original);
+        Ok(())
+    }
+
+    #[test]
+    fn change_ions_after_a_cut_without_capping_radicals_or_partially_inserting_invalid_results()
+    -> Result<(), String> {
+        let (mut app, c, cl) = molecule();
+        let original = app.tab.doc.clone();
+        cut(&mut app, c, cl);
+        let _ = app.update(IsotopeAction::Inspect(Source::Fragment(0)).message());
+        let radical = app.shown_spectrum()?;
+        let _ = app.update(IsotopeAction::Ion(Ion::Protonated).message());
+        let added = app.shown_spectrum()?;
+        assert_eq!(added.exact_mass, radical.exact_mass);
+        assert_eq!(added.formula, "CH₃");
+        assert!((added.signal?.mass - radical.exact_mass - 1.00727645209).abs() < 1e-8);
+        let _ = app.update(IsotopeAction::Ion(Ion::Deprotonated).message());
+        assert!(
+            (app.shown_spectrum()?.signal?.mass - radical.exact_mass + 1.00727645209).abs() < 1e-8
+        );
+        let _ = app.update(IsotopeAction::Inspect(Source::Fragment(1)).message());
+        assert!(app.isotope_peak_list().is_none());
+        assert!(app.place_isotopes(true).unwrap_err().contains("hydrogen"));
+        assert_eq!(app.tab.doc, original);
+        assert!(!app.tab.history.can_undo());
+        let _ = app.update(IsotopeAction::Ion(Ion::Potassium).message());
+        app.place_isotopes(true)?;
+        assert_eq!(app.tab.doc.groups.len(), 2);
+        assert_eq!(
+            app.tab
+                .doc
+                .annotations
+                .iter()
+                .filter(|a| a.text.starts_with("[M+K]⁺  m/z "))
+                .count(),
+            2
+        );
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc, original);
+        Ok(())
     }
 
     #[test]
@@ -392,6 +512,25 @@ mod tests {
         let _ = app.update(Message::Inspector(InspectorTab::IsotopeEnvelope));
         assert_eq!(app.shown_spectrum().unwrap().ids, [br]);
         assert_eq!(app.measurement().unwrap().pieces.len(), 2);
+    }
+
+    #[test]
+    fn chemistry_changes_clear_the_active_scissors_overlay_and_retained_cut_together() {
+        let (mut app, c, cl) = molecule();
+        cut(&mut app, c, cl);
+        let _ = app.update(Message::Tool(Tool::MsScissors));
+        let scope = app.canvas_scope();
+        assert!(app.measurement().is_some());
+        let before = app.tab.doc.clone();
+        app.tab.doc.atom_mut(c).unwrap().isotope = 13;
+        app.changed(before);
+        assert_eq!(app.tool, Tool::MsScissors);
+        assert_ne!(app.canvas_scope(), scope);
+        assert!(app.measurement().is_none());
+        assert!(
+            app.resolve_canvas_input(Message::CanvasInput(scope, Edit::MsFragments(vec![])))
+                .is_none()
+        );
     }
 
     #[test]

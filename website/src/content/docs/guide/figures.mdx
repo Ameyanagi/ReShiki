@@ -92,11 +92,18 @@ CDXML and CDX files keep the caption as ChemDraw linked property text, so ChemDr
 
 ### View an isotope envelope
 
-Choose the spectrum icon beside the scissors on the left, or right-click a molecule and choose **Isotope envelope**. With one molecule on the canvas, the plot appears immediately. With several, click an atom or bond to choose one. The plot uses the entire molecule and preserves its isotope labels and formal charge.
+Right-click a molecule and choose **Isotope envelope**, or press `:` and search for **mass spec**. With one molecule on the canvas, the plot appears immediately. With several, click an atom or bond to choose one. The plot uses the entire molecule and preserves its isotope labels and formal charge.
 
-Hover over a peak for its mass in Da and relative intensity. The tallest peak is 100%. **Label peaks ≥** starts at 50% and changes only the labels. **Copy peaks** copies the mass and intensity columns as tab-separated text, including peaks below the label cutoff. The plot groups isotopes of equal nominal mass at their abundance-weighted mean and shows up to 12 peaks.
+With **As drawn**, hover over a peak for its mass in Da and relative intensity. The tallest peak is 100%. **Label peaks ≥** starts at 50% and changes only the labels. **Copy peaks** copies both columns as tab-separated text, including peaks below the label cutoff. The plot groups isotopes of equal nominal mass at their abundance-weighted mean and shows up to 12 peaks.
 
-Keep the panel open while using **MS Scissors** to compare the intact molecule with the fragments.
+Use **Ion / adduct** to preview **[M+H]⁺**, **[M+NH₄]⁺**, **[M+Na]⁺**, **[M+K]⁺** or **[M−H]⁻**. The plot and peak list switch to **m/z** and include the ion’s isotope pattern. The original exact mass stays visible. Choose **As drawn** for a charged molecule. **[M−H]⁻** requires an unlabelled hydrogen.
+
+Keep the panel open while using **MS Scissors** to compare the intact molecule with the fragments. Choosing an ion updates both previews. The formula and radical mass still describe the original fragment.
+
+<Screenshot
+  src="/doc-images/ms-scissors/ammonium.png"
+  alt="The ammonium adduct of pentachlorobiphenyl has m/z 341.917214. Each fragment card shows its radical mass and ammonium adduct."
+/>
 
 ### Insert a peak table or spectrum
 
@@ -104,7 +111,7 @@ Keep the panel open while using **MS Scissors** to compare the intact molecule w
 2. Drag the selected result to position it. The table includes all peaks in the preview, including those below the label cutoff.
 3. To reuse a cut after leaving **MS Scissors**, choose a fragment under **Source** or insert all fragments together. You can also use **Properties → Last cut** with nothing selected.
 
-Each result is a separate, editable group. One Undo removes the whole insertion. Saved and exported figures keep the values from the time you inserted them. If you change the structure, insert a fresh result.
+Each result is a separate, editable group. One Undo removes the whole insertion. Saved and exported figures keep the ion and values from the time you inserted them. If you change the structure, insert a fresh result.
 
 ### Measure fragments with MS Scissors
 
@@ -112,7 +119,7 @@ Choose the scissors icon above the bond tools in the left toolbar. Drag a red do
 
 Drag either endpoint to adjust the cut. **Shift-drag** adds another line. A plain drag starts over. Click blank paper to clear the preview, or press **Esc** to return to Select and keep the last cut available. The preview leaves the drawing unchanged.
 
-Read exact mass in Da above the spectrum and along its horizontal axis. **Label peaks ≥** shows the mass and relative abundance of signals at or above **50%** by default. Each fragment’s tallest signal is 100%. Lower the cutoff to label weaker peaks. Hover over any stick to read its mass to six decimal places and its relative abundance.
+Read the exact mass in Da above the spectrum. The horizontal axis shows mass in Da by default and m/z when you select an ion. **Label peaks ≥** shows the mass and relative abundance of signals at or above **50%** by default. Each fragment’s tallest signal is 100%. Lower the cutoff to label weaker peaks. Hover over any stick to read its mass to six decimal places and its relative abundance.
 
 The [radical calculation](/developer/molecular-identity/#ms-scissors) keeps the original hydrogen counts. Cutting one bond in a ring can leave one connected fragment.
 

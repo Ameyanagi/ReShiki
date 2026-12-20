@@ -24,13 +24,12 @@ calculated properties in a collapsed card.
 
 ## Isotope envelope
 
-Choose the spectrum icon beside the scissors in the left toolbar, or
-right-click a molecule and choose **Isotope envelope**. A drawing with one
-molecule needs no selection. If there are several, click an atom or bond
-in one of them. The intact view uses that entire molecule, including
+Right-click a molecule and choose **Isotope envelope**, or press `:`
+and search for **mass spec**. A drawing with one molecule needs no
+selection. If there are several, click an atom or bond in one of them. The intact view uses that entire molecule, including
 any explicit isotope labels and formal charges.
 
-The horizontal axis is mass in Da. The tallest peak is 100% and can be
+With **As drawn**, the horizontal axis is mass in Da. The tallest peak is 100% and can be
 heavier than the exact mass shown above the plot. Hover over a peak to
 read its mass and relative intensity. **Copy peaks** copies the two columns
 as tab-separated text. The preview shows up to 12 of the strongest peaks,
@@ -39,6 +38,26 @@ grouping isotopes of equal nominal mass at their abundance-weighted mean.
 Keep the panel open while using **MS Scissors** to compare the intact
 molecule with the fragments. Both views use **Label peaks ≥**. Changing it
 affects only the annotations, so the plotted peaks and copied data stay the same.
+
+### Preview an ion
+
+Use **Ion / adduct** to choose **[M+H]⁺**, **[M+NH₄]⁺**, **[M+Na]⁺**,
+**[M+K]⁺** or **[M−H]⁻**. These [common MS ions](https://support.waters.com/KB_Chem/Other/WKB67428_What_are_common_adducts_in_ESI_Mass_Spectrometry)
+use a neutral molecule or fragment as M. The ion choice applies to the
+intact molecule and the fragments in this tab. The drawing stays unchanged.
+
+The original exact mass remains visible. The plot, copied peak list and
+inserted results use **m/z** for the selected ion. ReShiki adjusts the
+element counts and electron mass for the ion and recalculates the isotope
+abundances. For example, potassium adds its own isotope peaks. The preview
+does not predict whether an ion will form.
+
+For **[M−H]⁻** the molecule or fragment must have an unlabelled hydrogen.
+Explicit isotope labels stay in place. Use **As drawn** for a structure
+that already has a net charge. If one fragment cannot form the selected
+composition, choose another ion or insert the valid fragments individually.
+
+![Pentachlorobiphenyl and its two radical fragments with ammonium adducts.](images/ms-scissors/ammonium.png)
 
 ### Insert results below a molecule
 
@@ -73,7 +92,7 @@ by color and number. Hover over the structure or card to highlight the pair.
 
 Each card shows the formula, radical count, exact mass in Da and isotope
 envelope. Hover over the mass for six decimal places. The horizontal axis
-shows absolute mass in Da. The tallest peak in each fragment is 100%.
+shows mass in Da by default and m/z when you choose an ion. The tallest peak in each fragment is 100%.
 **Label peaks ≥** starts at **50%**. Changing it affects only the labels.
 If two labels would overlap, the stronger peak gets priority. Hover over
 any stick for its mass and relative abundance.

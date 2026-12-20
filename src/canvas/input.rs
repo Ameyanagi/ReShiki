@@ -194,9 +194,11 @@ impl MoleculeCanvas<'_> {
             };
             if let Some(completed) = completed {
                 let action = if completed {
-                    let fragments = state
-                        .scissors
-                        .readouts(self.doc, &mut state.scene.get_mut().scissors);
+                    let fragments = state.scissors.readouts(
+                        self.doc,
+                        &mut state.scene.get_mut().scissors,
+                        self.ms_ion,
+                    );
                     Action::publish(Edit::MsFragments(fragments))
                 } else {
                     Action::request_redraw()

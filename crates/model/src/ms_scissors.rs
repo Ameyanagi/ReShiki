@@ -27,6 +27,27 @@ pub struct Fragment {
     pub atoms: Vec<AtomFacts>,
 }
 
+/// An unavailable isotope pattern can still leave a valid exact mass. Reject
+/// missing masses before displaying either a whole molecule or a cut.
+pub fn validate_mass_atoms(parent: &Document) -> Result<(), String> {
+    for atom in &parent.atoms {
+        if !atom.purpose.is_chemical() {
+            return Err("Choose a Chemistry or Reference molecule.".into());
+        }
+        if atom.element == "*" {
+            return Err("An exact mass requires an element at every atom".into());
+        }
+        if atom.isotope != 0 && !chemistry::isotopes::is_known_nuclide(&atom.element, atom.isotope)
+        {
+            return Err(format!(
+                "No exact mass for {}{}",
+                atom.isotope, atom.element
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Capture one complete molecule in drawing order before the cut line moves.
 pub fn prepare(doc: &Document, atom_id: u64) -> Result<Molecule, String> {
     let ids = crate::molecule_names::component(doc, atom_id);
@@ -65,21 +86,7 @@ pub fn prepare(doc: &Document, atom_id: u64) -> Result<Molecule, String> {
         ..Document::default()
     };
     crate::atom_labels::clear_computed(&mut parent);
-    for atom in &parent.atoms {
-        if !atom.purpose.is_chemical() {
-            return Err("Choose a Chemistry or Reference molecule for MS Scissors".into());
-        }
-        if atom.element == "*" {
-            return Err("An exact mass requires an element at every atom".into());
-        }
-        if atom.isotope != 0 && !chemistry::isotopes::is_known_nuclide(&atom.element, atom.isotope)
-        {
-            return Err(format!(
-                "No exact mass for {}{}",
-                atom.isotope, atom.element
-            ));
-        }
-    }
+    validate_mass_atoms(&parent)?;
     let mut prepared = chemistry::document::prepare(&parent).map_err(|e| e.to_string())?;
     let atoms = prepared.state.graph.atom_facts()?;
 

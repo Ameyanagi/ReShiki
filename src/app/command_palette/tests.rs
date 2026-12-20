@@ -238,6 +238,31 @@ fn partial_charge_symbols_are_searchable_by_delta() {
 }
 
 #[test]
+fn mass_spec_searches_open_the_molecular_property_and_scissors_stays_a_tool() {
+    let mut app = app();
+    let (a, _) = ethane(&mut app);
+    for selected in [false, true] {
+        if selected {
+            app.set_selection(vec![a]);
+        }
+        for (query, expected) in [
+            ("mass spec", "Isotope envelope"),
+            ("mass spectrum", "Isotope envelope"),
+            ("mass spectrometry", "Isotope envelope"),
+            ("adduct", "Isotope envelope"),
+            ("isotope pattern", "Isotope envelope"),
+            ("isotope envelope", "Isotope envelope"),
+            ("scissors", "MS Scissors"),
+            ("ms scissors", "MS Scissors"),
+        ] {
+            search(&mut app, query);
+            assert_eq!(top(&app).name, expected, "{query}, selected={selected}");
+            let _ = app.update(Message::Commands(Action::Close));
+        }
+    }
+}
+
+#[test]
 fn isotope_envelope_opens_without_scissors_and_keeps_the_drawing() {
     use crate::app::InspectorTab;
     let mut app = app();

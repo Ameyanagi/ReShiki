@@ -1582,8 +1582,8 @@ fn analysis(app: &App) -> Vec<Command> {
         Command::new(
             "Isotope envelope",
             Analyze,
-            "View isotope masses and insert a peak table or spectrum below a molecule",
-            "mass spectrum natural isotopic distribution pattern exact mass abundance insert table fragments",
+            "Preview isotope peaks or ion adducts and insert a table or spectrum below a molecule",
+            "mass spec mass spectrum mass spectrometry isotope pattern natural isotopic distribution exact mass abundance insert table fragments adduct ammonium sodium potassium protonated deprotonated m/z",
             Run::Send(vec![Message::Inspector(InspectorTab::IsotopeEnvelope)]),
         ),
         molecule(
@@ -2516,7 +2516,7 @@ fn tools() -> Vec<Command> {
             "MS Scissors",
             T,
             "Drag across bonds to preview exact radical masses and isotope patterns",
-            "mass spec spectrometry fragment scissors cut isotope envelope homolysis",
+            "fragment scissors cut homolysis radical cleavage",
             Message::Tool(Tool::MsScissors),
         ),
         tool(

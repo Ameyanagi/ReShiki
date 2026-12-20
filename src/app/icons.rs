@@ -16,7 +16,6 @@ pub(super) enum Icon {
     TextAlign(reshiki::typography::TextAlign),
     LabelAlign(reshiki::abbreviations::LabelAlignment),
     Tool(Tool),
-    IsotopeEnvelope,
     Ring(u8, bool),
     Arrow(reshiki::arrows::Preset),
     New,
@@ -145,20 +144,6 @@ impl Glyph {
             Icon::Tool(Tool::Select) => tools::select(f, ink),
             Icon::Tool(Tool::Lasso) => tools::lasso(f, ink),
             Icon::Tool(Tool::Tilt) => tools::tilt(f, ink),
-            Icon::IsotopeEnvelope => {
-                let axis = Path::new(|path| {
-                    path.move_to(Point::new(2.5, 3.));
-                    path.line_to(Point::new(2.5, 20.5));
-                    path.line_to(Point::new(22., 20.5));
-                });
-                f.stroke(&axis, Stroke::default().with_color(ink).with_width(1.5));
-                for (x, top) in [(6.5, 11.), (10., 3.5), (13.5, 15.), (17., 7.), (20.5, 16.5)] {
-                    f.stroke(
-                        &Path::line(Point::new(x, top), Point::new(x, 19.5)),
-                        Stroke::default().with_color(ink).with_width(1.8),
-                    );
-                }
-            }
             Icon::Tool(Tool::MsScissors) => {
                 for center in [Point::new(4.5, 13.5), Point::new(10.5, 19.5)] {
                     f.stroke(

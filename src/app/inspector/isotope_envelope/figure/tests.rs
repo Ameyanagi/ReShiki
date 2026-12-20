@@ -19,6 +19,14 @@ const PEAKS: &[Peak] = &[
     },
 ];
 
+fn signal() -> Signal {
+    Signal {
+        ion: Ion::AsDrawn,
+        mass: PEAKS[1].mass,
+        peaks: PEAKS.into(),
+    }
+}
+
 #[test]
 fn native_table_keeps_all_peaks_and_round_trips_with_the_plot() {
     let mut doc = Document::default();
@@ -27,8 +35,7 @@ fn native_table_keeps_all_peaks_and_round_trips_with_the_plot() {
         &mut doc,
         Point::default(),
         title,
-        184.922222,
-        PEAKS,
+        &signal(),
         50,
         InsertKind::Both,
     )
@@ -90,8 +97,7 @@ fn cutoff_only_affects_stick_labels_and_includes_the_boundary() {
         &mut doc,
         Point::default(),
         "Fragment",
-        PEAKS[1].mass,
-        PEAKS,
+        &signal(),
         50,
         InsertKind::Spectrum,
     )
@@ -124,7 +130,7 @@ fn successive_results_move_independently_and_fit_their_allocated_space() {
     for mode in [InsertKind::Table, InsertKind::Spectrum, InsertKind::Both] {
         let title = "C₁₂H₅Cl₅";
         let (width, height) = size(&doc, title, PEAKS, mode);
-        let ids = insert(&mut doc, start, title, PEAKS[1].mass, PEAKS, 50, mode).unwrap();
+        let ids = insert(&mut doc, start, title, &signal(), 50, mode).unwrap();
         assert!(!ids.contains(&molecule));
         assert_eq!(doc.expand_groups(&[ids[0]]), ids);
         let (lo, hi) = scene::selection_bounds(&doc, &ids).unwrap();

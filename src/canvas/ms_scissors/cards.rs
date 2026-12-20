@@ -1,6 +1,6 @@
 //! Screen-sized callouts, attached to the original atoms. Keep them outside
 //! the drawing, the cutter and the other readouts whenever space permits.
-use super::{Analysis, Frame, Line, Piece, World};
+use super::{Analysis, Frame, Ion, Line, Piece, World};
 use crate::canvas::isotope_envelope;
 use crate::canvas::overlay::{nearest_point, padded, segment_crosses};
 use iced::{
@@ -97,7 +97,9 @@ fn place(
             + 54.)
             .max(if compact {
                 138.
-            } else if data.pieces.len() <= 3 && piece.peaks.as_ref().is_ok_and(|p| p.len() > 6) {
+            } else if data.pieces.len() <= 3
+                && piece.signal.as_ref().is_ok_and(|s| s.peaks.len() > 6)
+            {
                 244.
             } else {
                 188.
@@ -111,6 +113,7 @@ fn place(
         } else {
             (lo.y.max(size.height - hi.y) - 8. - 38.).clamp(124., 148.)
         };
+        let h = h + isotope_envelope::ion_row(data.ion, w);
         let half = Vector::new(w / 2., h / 2.);
         // Give a comb of closely spaced fragments alternating rows. Distribute
         // the outer rows between neighbours, keeping their order on the paper.
@@ -285,18 +288,50 @@ fn draw_card(
         align_x: alignment::Horizontal::Right.into(),
         ..text(kind, at(r.width - 9., 17.), 11., ink)
     });
-    let mass = if cursor.is_some_and(|p| r.contains(p) && p.y <= r.y + 45.) {
+    let hover = cursor.is_some_and(|p| r.contains(p) && p.y <= r.y + 45.);
+    let mass = if hover {
         format!("{:.6} Da", f.exact_mass)
     } else {
         format!("{:.4} Da", f.exact_mass)
     };
+    let adduct = piece.signal.as_ref().ok().filter(|s| s.ion != Ion::AsDrawn);
     frame.fill_text(Text {
         font: Font::MONOSPACE,
-        ..text(mass, at(10., 38.), 14.5, TEXT)
+        ..text(
+            mass,
+            at(10., 38.),
+            if adduct.is_some() { 12. } else { 14.5 },
+            TEXT,
+        )
     });
-    match &piece.peaks {
-        Ok(peaks) => isotope_envelope::envelope(frame, peaks, r, ink, cursor, threshold),
-        Err(_) => frame.fill_text(text("No isotope data", at(10., 66.), 11., MUTED)),
+    if let Some(signal) = adduct {
+        let label = format!("{}  m/z {:.4}", signal.ion, signal.mass);
+        let extra = isotope_envelope::ion_row(signal.ion, r.width);
+        let left = if extra == 0. { 112. } else { 10. };
+        let size = 12. * ((r.width - left - 10.) / crate::app::text_width(&label, 12.)).min(1.);
+        frame.fill_text(text(label, at(left, 38. + extra), size, ink));
+    }
+    match &piece.signal {
+        Ok(signal) => isotope_envelope::envelope(frame, signal, r, ink, cursor, threshold),
+        Err(problem) => {
+            let mut line = String::new();
+            let mut y = 64.;
+            for word in problem.split_whitespace() {
+                let next = if line.is_empty() {
+                    word.to_owned()
+                } else {
+                    format!("{line} {word}")
+                };
+                if crate::app::text_width(&next, 11.) > r.width - 20. && !line.is_empty() {
+                    frame.fill_text(text(line, at(10., y), 11., MUTED));
+                    y += 14.;
+                    line = word.to_owned();
+                } else {
+                    line = next;
+                }
+            }
+            frame.fill_text(text(line, at(10., y), 11., MUTED));
+        }
     }
 }
 

@@ -4,7 +4,11 @@ use iced::{
     Color, Event, Point, Rectangle, Renderer, Size, Theme, alignment, mouse,
     widget::canvas::{self, LineCap, Path, Stroke, Text},
 };
-use reshiki_chemistry::isotopes::Peak;
+use reshiki_chemistry::{
+    AtomFacts,
+    isotopes::{self, Ion, Peak},
+    properties,
+};
 use std::sync::Arc;
 
 const TEXT: Color = Color::from_rgb8(26, 38, 51);
@@ -44,8 +48,52 @@ fn centered(content: impl Into<String>, position: Point, size: f32, color: Color
     }
 }
 
+/// The mass, plotted peaks and units always describe the same composition.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Signal {
+    pub ion: Ion,
+    pub mass: f64,
+    pub peaks: Arc<[Peak]>,
+}
+
+impl Signal {
+    pub fn measure(ion: Ion, atoms: &[AtomFacts], drawn_mass: f64) -> Result<Self, String> {
+        let adjusted;
+        let (atoms, mass) = if ion == Ion::AsDrawn {
+            (atoms, drawn_mass)
+        } else {
+            // The presets produce singly charged ions of neutral inputs.
+            // Use the new atom counts for abundances as well as the m/z.
+            adjusted = ion.apply(atoms)?;
+            let mass = properties(&adjusted)?.exact_mass;
+            (adjusted.as_slice(), mass)
+        };
+        Ok(Self {
+            ion,
+            mass,
+            peaks: isotopes::envelope(atoms)?.into(),
+        })
+    }
+
+    pub fn column(&self) -> &'static str {
+        if self.ion == Ion::AsDrawn {
+            "Mass (Da)"
+        } else {
+            "m/z"
+        }
+    }
+
+    pub fn value(&self, mass: f64) -> String {
+        if self.ion == Ion::AsDrawn {
+            format!("{mass:.6} Da")
+        } else {
+            format!("m/z {mass:.6}")
+        }
+    }
+}
+
 pub(crate) struct Plot {
-    pub(crate) peaks: Arc<[Peak]>,
+    pub(crate) signal: Signal,
     pub(crate) threshold: u8,
 }
 
@@ -82,7 +130,7 @@ impl<M> canvas::Program<M> for Plot {
         let mut frame = Frame::new(renderer, bounds.size()).with_theme(theme);
         paint(
             &mut frame,
-            &self.peaks,
+            &self.signal,
             Rectangle::with_size(bounds.size()),
             ACCENT,
             cursor.position_in(bounds),
@@ -206,26 +254,41 @@ fn labels(
     result
 }
 
+/// Wide cards fit both measurements on one line. Narrow cards keep the
+/// adduct above the plot without squeezing the original radical mass.
+pub(super) fn ion_row(ion: Ion, width: f32) -> f32 {
+    if ion != Ion::AsDrawn && width < 238. {
+        16.
+    } else {
+        0.
+    }
+}
+
 pub(super) fn envelope(
     frame: &mut Frame<'_>,
-    peaks: &[Peak],
+    signal: &Signal,
     rect: Rectangle,
     color: Color,
     cursor: Option<Point>,
     threshold: u8,
 ) {
-    paint(frame, peaks, rect, color, cursor, threshold, CARD);
+    let style = Style {
+        header: CARD.header + ion_row(signal.ion, rect.width),
+        ..CARD
+    };
+    paint(frame, signal, rect, color, cursor, threshold, style);
 }
 
 fn paint(
     frame: &mut Frame<'_>,
-    peaks: &[Peak],
+    signal: &Signal,
     rect: Rectangle,
     color: Color,
     cursor: Option<Point>,
     threshold: u8,
     style: Style,
 ) {
+    let peaks = &*signal.peaks;
     let font = style.font;
     let (Some(first), Some(last)) = (peaks.first(), peaks.last()) else {
         return;
@@ -283,7 +346,7 @@ fn paint(
                 .filter(|peak| distance(peak) <= 9.)
         });
     if let Some(peak) = hovered {
-        let info = format!("{:.6} Da   {:.3}%", peak.mass, peak.relative);
+        let info = format!("{}   {:.3}%", signal.value(peak.mass), peak.relative);
         frame.fill_text(centered(
             info,
             Point::new(rect.center_x(), rect.y + (style.header + font + 3.)),
@@ -399,7 +462,11 @@ mod tests {
     #[test]
     fn inspector_hover_redraws_on_motion_and_once_on_exit() {
         let plot = Plot {
-            peaks: Arc::from([]),
+            signal: Signal {
+                ion: Ion::AsDrawn,
+                mass: 0.,
+                peaks: Arc::from([]),
+            },
             threshold: 50,
         };
         let bounds = Rectangle::new(Point::new(37., 82.), Size::new(275., 176.));
