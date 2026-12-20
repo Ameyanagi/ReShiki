@@ -74,7 +74,7 @@ impl Section {
 
     fn summary(self) -> &'static str {
         match self {
-            Self::Appearance => "The interface, and the canvas that new drawings start with.",
+            Self::Appearance => "Choose the interface and how new drawings look.",
             Self::Drawing => "Guides and controls while you draw.",
             Self::CopyExport => {
                 "Pictures and ChemDraw files that Copy, Copy image, Copy as and file export write."
@@ -124,6 +124,18 @@ pub enum Action {
     /// Machine learning potential model setup, download, and device preferences.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Mlip(super::mlip::Action),
+    /// Default journal preset for new blank drawings.
+    DefaultJournalPreset(Option<crate::appearance::JournalPresetDefault>),
+    /// Default color theme for new blank drawings.
+    DefaultColorTheme(Option<crate::appearance::ColorThemeDefault>),
+    /// Open a file picker to import a journal style.
+    ImportJournalStyle,
+    /// A journal style file was imported (None = user cancelled).
+    JournalStyleLoaded(Box<Result<Option<reshiki::style::DrawingStyle>, String>>),
+    /// Open a file picker to import a color theme.
+    ImportColorTheme,
+    /// A color theme file was imported (None = user cancelled).
+    ColorThemeLoaded(Box<Result<Option<reshiki::theme_files::ThemeFile>, String>>),
 }
 
 /// A drawing at a revision: its tab, file epoch, revision and label
@@ -269,8 +281,8 @@ fn render_once<K: Copy + PartialEq + Send + 'static, T: Send + 'static>(
     )
 }
 
-/// `a` with the section's preferences back to the built-in ones. Saved
-/// colors and the Custom color stay.
+/// Reset the section's choices while keeping saved colors, imports, and
+/// the last style and theme applied to a drawing.
 fn restored(section: Section, a: &Settings) -> Settings {
     let d = Settings::default();
     let mut a = a.clone();
@@ -278,6 +290,8 @@ fn restored(section: Section, a: &Settings) -> Settings {
         Section::Appearance => {
             a.mode = d.mode;
             a.canvas_theme = d.canvas_theme;
+            a.default_journal_preset = None;
+            a.default_color_theme = None;
         }
         Section::Drawing => {
             a.drawing_focus = d.drawing_focus;
@@ -528,6 +542,74 @@ impl App {
                     settings.close_ups = Some((key, tiles));
                 }
             }
+            Action::DefaultJournalPreset(choice) => {
+                self.appearance.default_journal_preset = choice;
+                self.save_preference(Section::Appearance, "default journal preset");
+            }
+            Action::DefaultColorTheme(choice) => {
+                self.appearance.default_color_theme = choice;
+                self.save_preference(Section::Appearance, "default color theme");
+            }
+            Action::ImportJournalStyle => {
+                return Task::perform(super::document_styles::pick_import(), |result| {
+                    Message::Settings(Action::JournalStyleLoaded(Box::new(result)))
+                });
+            }
+            Action::JournalStyleLoaded(result) => match *result {
+                Ok(Some(style)) => {
+                    let name = style.name.clone();
+                    // Replace same-name entry instead of appending
+                    self.appearance
+                        .custom_journal_styles
+                        .retain(|s| s.name != name);
+                    self.appearance.custom_journal_styles.push(style);
+                    self.appearance.default_journal_preset = Some(
+                        crate::appearance::JournalPresetDefault::Custom(name.clone()),
+                    );
+                    self.save_preference(Section::Appearance, "default journal preset");
+                    if self.settings.save_error.is_none() {
+                        self.status = format!("{name} imported and set as default");
+                        self.error = false;
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.status = error;
+                    self.error = true;
+                }
+            },
+            Action::ImportColorTheme => {
+                return Task::perform(super::theme_files::pick_import(), |result| {
+                    Message::Settings(Action::ColorThemeLoaded(Box::new(result)))
+                });
+            }
+            Action::ColorThemeLoaded(result) => match *result {
+                Ok(Some(theme)) => {
+                    let id = theme.id.clone();
+                    let name = theme.name.clone();
+                    if let Err(error) = self.theme_library.persist(theme) {
+                        self.status = error;
+                        self.error = true;
+                    } else {
+                        self.appearance.default_color_theme =
+                            Some(crate::appearance::ColorThemeDefault::Library {
+                                id,
+                                name: name.clone(),
+                            });
+                        self.sync_theme_preferences();
+                        self.save_preference(Section::Appearance, "default color theme");
+                        if self.settings.save_error.is_none() {
+                            self.status = format!("{name} imported and set as default");
+                            self.error = false;
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.status = error;
+                    self.error = true;
+                }
+            },
             Action::Restore(section) => return self.restore_defaults(section),
         }
         Task::none()
@@ -882,31 +964,75 @@ impl App {
         use super::{object_toolbar, stereo, view_settings::Action as View};
         let a = &self.appearance;
         match section {
-            Section::Appearance => vec![(
-                None,
-                vec![
-                    Item::choice(
-                        "Interface",
-                        "Match canvas follows each drawing's canvas.",
-                        choices(
-                            "settings-interface",
-                            &crate::appearance::Mode::ALL.map(|mode| (mode, mode.to_string())),
-                            a.mode,
-                            Message::Appearance,
+            Section::Appearance => {
+                use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
+                let journal_options = reshiki::document_styles::Preset::ALL
+                    .into_iter()
+                    .map(JournalPresetDefault::Builtin)
+                    .chain(
+                        a.custom_journal_styles
+                            .iter()
+                            .map(|style| JournalPresetDefault::Custom(style.name.clone())),
+                    );
+                let theme_options = reshiki::canvas_theme::ColorTheme::ALL
+                    .into_iter()
+                    .map(ColorThemeDefault::Builtin)
+                    .chain(self.theme_library.themes().iter().map(|theme| {
+                        ColorThemeDefault::Library {
+                            id: theme.id.clone(),
+                            name: theme.name.clone(),
+                        }
+                    }));
+                vec![(
+                    None,
+                    vec![
+                        Item::choice(
+                            "Interface",
+                            "Match canvas follows each drawing's canvas.",
+                            choices(
+                                "settings-interface",
+                                &crate::appearance::Mode::ALL.map(|mode| (mode, mode.to_string())),
+                                a.mode,
+                                Message::Appearance,
+                            ),
                         ),
-                    ),
-                    Item::choice(
-                        "Canvas for new drawings",
-                        "Each drawing keeps its own canvas once made.",
-                        choices(
-                            "settings-new-canvas",
-                            &CanvasTheme::ALL.map(|theme| (theme, theme.to_string())),
-                            a.canvas_theme,
-                            |theme| Message::Settings(Action::NewCanvas(theme)),
+                        Item::choice(
+                            "Canvas for new drawings",
+                            "Each drawing keeps its own canvas once made.",
+                            choices(
+                                "settings-new-canvas",
+                                &CanvasTheme::ALL.map(|theme| (theme, theme.to_string())),
+                                a.canvas_theme,
+                                |theme| Message::Settings(Action::NewCanvas(theme)),
+                            ),
                         ),
-                    ),
-                ],
-            )],
+                        Item::choice(
+                            "Default journal preset",
+                            "New drawings use the last style you applied or a fixed preset.",
+                            drawing_default(
+                                journal_options,
+                                a.default_journal_preset.clone(),
+                                Action::DefaultJournalPreset,
+                                "settings-import-journal-style",
+                                "Import styles…",
+                                Action::ImportJournalStyle,
+                            ),
+                        ),
+                        Item::choice(
+                            "Default color theme",
+                            "New drawings use the last theme you applied or a fixed theme.",
+                            drawing_default(
+                                theme_options,
+                                a.default_color_theme.clone(),
+                                Action::DefaultColorTheme,
+                                "settings-import-color-theme",
+                                "Import theme…",
+                                Action::ImportColorTheme,
+                            ),
+                        ),
+                    ],
+                )]
+            }
             Section::Drawing => vec![(
                 None,
                 vec![
@@ -1704,6 +1830,51 @@ pub(super) fn text_button<'a>(
         .style(crate::appearance::secondary)
         .on_press_maybe(message)
         .into()
+}
+
+/// A fixed starting choice, or the last value explicitly applied to a drawing.
+#[derive(Clone, PartialEq)]
+struct DrawingDefault<T>(Option<T>);
+
+impl<T: std::fmt::Display> std::fmt::Display for DrawingDefault<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            None => f.write_str("Remember last used"),
+            Some(choice) => choice.fmt(f),
+        }
+    }
+}
+
+fn drawing_default<'a, T: Clone + PartialEq + std::fmt::Display + 'a>(
+    options: impl Iterator<Item = T>,
+    selected: Option<T>,
+    select: fn(Option<T>) -> Action,
+    import_id: &'static str,
+    import_label: &'static str,
+    import: Action,
+) -> Element<'a, Message> {
+    let options = std::iter::once(DrawingDefault(None))
+        .chain(options.map(|choice| DrawingDefault(Some(choice))))
+        .collect::<Vec<_>>();
+    row![
+        crate::appearance::close_on_escape(
+            crate::appearance::pick_list(options, Some(DrawingDefault(selected)), move |choice| {
+                Message::Settings(select(choice.0))
+            })
+            .text_size(12)
+            .padding([6, 10])
+            .width(220),
+        ),
+        text_button(
+            import_id,
+            import_label,
+            import_label,
+            Some(Message::Settings(import))
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 /// A segmented choice between labeled values.

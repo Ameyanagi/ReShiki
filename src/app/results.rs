@@ -95,8 +95,8 @@ enum Completion {
     Accessibility,
     /// Recovery(Finished), delivered before tab routing and modal gates.
     Recovery,
-    /// Settings(Preview), delivered before tab routing and modal gates.
-    PngPreview,
+    /// Settings previews and imports, delivered before tab routing and modal gates.
+    Settings,
     /// Desktop(Ready | Finished | Office).
     #[cfg(any(windows, target_os = "linux"))]
     Desktop,
@@ -146,7 +146,7 @@ impl Completion {
             | Self::Accessibility
             | Self::Recovery
             | Self::CubeMesh
-            | Self::PngPreview => Owner::App,
+            | Self::Settings => Owner::App,
             #[cfg(not(target_arch = "wasm32"))]
             Self::GifExport => Owner::App,
             #[cfg(any(windows, target_os = "linux"))]
@@ -265,7 +265,7 @@ fn admission(completion: Completion) -> Admission {
         | Completion::Accessibility
         | Completion::Recovery
         | Completion::CubeMesh
-        | Completion::PngPreview => NOWHERE,
+        | Completion::Settings => NOWHERE,
         #[cfg(not(target_arch = "wasm32"))]
         Completion::GifExport => NOWHERE,
         #[cfg(any(windows, target_os = "linux"))]
@@ -321,7 +321,10 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Settings(action) => {
             use super::settings_page::Action;
             match action {
-                Action::Preview(..) | Action::CloseUps(..) => Some(Completion::PngPreview),
+                Action::Preview(..)
+                | Action::CloseUps(..)
+                | Action::JournalStyleLoaded(..)
+                | Action::ColorThemeLoaded(..) => Some(Completion::Settings),
                 Action::Open(..)
                 | Action::Close
                 | Action::Section(..)
@@ -344,7 +347,11 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ExportDpi(..)
                 | Action::ChemDrawFormat(..)
                 | Action::Restore(..)
-                | Action::Mlip(..) => None,
+                | Action::Mlip(..)
+                | Action::DefaultJournalPreset(..)
+                | Action::DefaultColorTheme(..)
+                | Action::ImportJournalStyle
+                | Action::ImportColorTheme => None,
             }
         }
         Message::Accessibility(action) => {

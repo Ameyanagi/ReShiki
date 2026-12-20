@@ -310,6 +310,40 @@ impl MlipPrefs {
     }
 }
 
+/// Default journal preset or imported style for new blank documents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalPresetDefault {
+    Builtin(reshiki::document_styles::Preset),
+    Custom(String),
+}
+
+impl std::fmt::Display for JournalPresetDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(preset) => preset.fmt(f),
+            Self::Custom(name) => write!(f, "{name} (imported)"),
+        }
+    }
+}
+
+/// Default color theme for new blank documents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorThemeDefault {
+    Builtin(reshiki::canvas_theme::ColorTheme),
+    Library { id: String, name: String },
+}
+
+impl std::fmt::Display for ColorThemeDefault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Builtin(theme) => theme.fmt(f),
+            Self::Library { name, .. } => f.write_str(name),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -365,6 +399,15 @@ pub struct Settings {
     pub recent_symbols: Vec<String>,
     /// The user's templates for Export input for Gaussian, ORCA and GAMESS.
     pub input_templates: Vec<reshiki::qc_input::Template>,
+    /// Explicit drawing choices survive switching between fixed and remembered defaults.
+    pub last_drawing_style: Option<reshiki::style::DrawingStyle>,
+    pub last_color_theme: Option<ColorThemeDefault>,
+    /// A fixed preset overrides the last applied style for new blank drawings.
+    pub default_journal_preset: Option<JournalPresetDefault>,
+    /// Custom imported journal styles available as defaults.
+    pub custom_journal_styles: Vec<reshiki::style::DrawingStyle>,
+    /// A fixed theme overrides the last applied colors for new blank drawings.
+    pub default_color_theme: Option<ColorThemeDefault>,
     /// Machine learning interatomic potential models, default ★, device & xTB electronic fallback.
     pub mlip: MlipPrefs,
 }
@@ -399,6 +442,11 @@ impl Default for Settings {
             chemdraw_format: ChemDrawFormat::Cdxml,
             recent_symbols: Vec::new(),
             input_templates: Vec::new(),
+            last_drawing_style: None,
+            last_color_theme: None,
+            default_journal_preset: None,
+            custom_journal_styles: Vec::new(),
+            default_color_theme: None,
             mlip: MlipPrefs::default(),
         }
     }
@@ -432,6 +480,24 @@ impl Settings {
     /// `None` for a file this build cannot read, such as a newer build's.
     fn parse(bytes: &[u8]) -> Option<Self> {
         let mut settings: Self = serde_json::from_slice(bytes).ok()?;
+        settings
+            .custom_journal_styles
+            .retain(|style| style.validate().is_ok());
+        settings.last_drawing_style = settings
+            .last_drawing_style
+            .filter(|style| style.validate().is_ok());
+        settings.default_journal_preset =
+            settings
+                .default_journal_preset
+                .filter(|choice| match choice {
+                    JournalPresetDefault::Custom(name) => settings
+                        .custom_journal_styles
+                        .iter()
+                        .any(|style| style.name == *name),
+                    JournalPresetDefault::Builtin(preset) => {
+                        reshiki::document_styles::Preset::ALL.contains(preset)
+                    }
+                });
         let legacy: serde_json::Value = serde_json::from_slice(bytes).ok()?;
         if legacy.get("mode").is_none()
             && let Some(dark) = legacy.get("dark").and_then(|v| v.as_bool())

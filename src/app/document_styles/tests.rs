@@ -550,9 +550,11 @@ fn preview_cancel_apply_and_history_preserve_the_document() {
     assert_eq!(app.tab.doc, after);
     assert!(app.error);
     let _ = app.update(Message::New);
-    assert!(app.tab.doc.drawing_style.is_default());
-    assert_eq!(app.tab.caption_format.style.size_pt, 10.);
-    assert_eq!(app.tab.drawing_length_input, "14.4");
+    // The rejected JACS draft must not replace the last successfully applied style.
+    assert_eq!(app.tab.doc.drawing_style, after.drawing_style);
+    assert_eq!(app.tab.caption_format.style.size_pt, 16.);
+    assert_eq!(app.tab.drawing_length_input, "24");
+    assert!(app.tab.reusable());
     send(&mut app, Action::Open);
     let editor = app.tab.styles.editor.as_ref().unwrap();
     assert_eq!(

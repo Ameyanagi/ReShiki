@@ -85,6 +85,37 @@ fn appearance_preferences_survive_file_reload_independently() {
 }
 
 #[test]
+fn remembered_and_fixed_drawing_preferences_survive_file_reload_independently() {
+    use reshiki::{canvas_theme::ColorTheme, document_styles::Preset};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("appearance.json");
+    std::fs::write(&path, r#"{"mode":"dark"}"#).unwrap();
+    let mut settings = Settings::load_from(&path);
+    assert!(settings.default_journal_preset.is_none());
+    assert!(settings.default_color_theme.is_none());
+    let mut imported = Preset::Nature.style();
+    imported.name = "Lab".into();
+    settings.default_journal_preset = Some(JournalPresetDefault::Custom(imported.name.clone()));
+    settings.custom_journal_styles.push(imported);
+    settings.last_drawing_style = Some(Preset::Rsc.style());
+    settings.default_color_theme = Some(ColorThemeDefault::Builtin(ColorTheme::Jmol));
+    settings.last_color_theme = Some(ColorThemeDefault::Library {
+        id: "soft-jmol".into(),
+        name: "Soft Jmol".into(),
+    });
+    settings.save_to(&path).unwrap();
+    assert!(Settings::load_from(&path) == settings);
+
+    settings.custom_journal_styles[0].bond_length_pt = -1.;
+    settings.save_to(&path).unwrap();
+    let loaded = Settings::load_from(&path);
+    assert!(loaded.custom_journal_styles.is_empty());
+    assert!(loaded.default_journal_preset.is_none());
+    assert_eq!(loaded.last_drawing_style, settings.last_drawing_style);
+    assert_eq!(loaded.mode, Mode::Dark);
+}
+
+#[test]
 fn molecular_weight_precision_defaults_to_three_decimals_and_survives_reload() {
     assert!(!Settings::default().two_decimal_weight);
     let dir = tempfile::tempdir().unwrap();

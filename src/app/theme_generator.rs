@@ -510,6 +510,12 @@ impl App {
                     let _ = self.theme_generator_action(Action::Select(Selection::New));
                     self.status = "Theme removed · Drawings keep their colors".into();
                     self.error = false;
+                    if self.sync_theme_preferences() {
+                        self.save_preference(
+                            super::settings_page::Section::Appearance,
+                            "color theme",
+                        );
+                    }
                 }
             }
             Action::Apply | Action::Export => {
@@ -583,8 +589,9 @@ impl App {
                         );
                         editor.original = original;
                     }
-                    self.status = "Theme saved and applied".into();
-                    self.error = false;
+                    if !self.error {
+                        self.status = "Theme saved and applied".into();
+                    }
                 }
             }
 

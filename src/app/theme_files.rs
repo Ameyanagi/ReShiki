@@ -1,5 +1,6 @@
 //! Theme picker and portable library, independent of journal drawing styles.
 use super::{App, Message};
+use crate::appearance::ColorThemeDefault;
 use iced::Task;
 use reshiki::{
     canvas_theme::{CanvasTheme, ColorTheme},
@@ -135,7 +136,41 @@ impl State {
             .sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     }
 }
+pub(super) async fn pick_import() -> Result<Option<ThemeFile>, String> {
+    let filter = ("ReShiki theme", &["reshiki-theme", "json"][..]);
+    let Some(file) = super::files::pick("Import color theme", Some(filter), false, |_| {
+        theme_files::LIMIT as u64
+    })
+    .await?
+    .pop() else {
+        return Ok(None);
+    };
+    reshiki::task::spawn_blocking(move || theme_files::from_bytes(&file.contents))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(Some)
+}
+
 impl App {
+    /// A library choice follows renames and disappears when the theme is removed.
+    pub(super) fn sync_theme_preferences(&mut self) -> bool {
+        let mut changed = false;
+        for choice in [
+            &mut self.appearance.default_color_theme,
+            &mut self.appearance.last_color_theme,
+        ] {
+            if let Some(ColorThemeDefault::Library { id, name }) = choice {
+                match self.theme_library.themes.iter().find(|t| t.id == *id) {
+                    Some(theme) if theme.name == *name => continue,
+                    Some(theme) => name.clone_from(&theme.name),
+                    None => *choice = None,
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn theme_choices(&self) -> (Vec<Choice>, Choice) {
         let mut choices: Vec<_> = ColorTheme::ALL.into_iter().map(Choice::Builtin).collect();
         choices.extend(self.theme_library.themes.iter().map(|t| Choice::Library {
@@ -187,27 +222,13 @@ impl App {
                 }
                 self.theme_library.serial = self.theme_library.serial.wrapping_add(1);
                 let (epoch, serial) = (self.tab.file_epoch, self.theme_library.serial);
-                return Task::perform(
-                    async {
-                        let filter = ("ReShiki theme", &["reshiki-theme", "json"][..]);
-                        let Some(file) =
-                            super::files::pick("Import color theme", Some(filter), false, |_| {
-                                theme_files::LIMIT as u64
-                            })
-                            .await?
-                            .pop()
-                        else {
-                            return Ok(None);
-                        };
-                        reshiki::task::spawn_blocking(move || {
-                            theme_files::from_bytes(&file.contents)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map(|theme| Some(Box::new(theme)))
-                    },
-                    move |result| Message::ThemeFile(Action::Loaded(epoch, serial, result)),
-                );
+                return Task::perform(pick_import(), move |result| {
+                    Message::ThemeFile(Action::Loaded(
+                        epoch,
+                        serial,
+                        result.map(|theme| theme.map(Box::new)),
+                    ))
+                });
             }
             Action::Loaded(epoch, serial, result) => {
                 if epoch != self.tab.file_epoch || serial != self.theme_library.serial {
@@ -242,17 +263,23 @@ impl App {
         if !self.finish_inline(true) {
             return false;
         }
+        let id = theme.id.clone();
         let name = theme.name.clone();
         let before = self.tab.doc.clone();
         match theme.apply(&mut self.tab.doc) {
             Ok(()) => {
+                self.error = false;
                 self.changed(before);
                 self.sync_color_input();
                 if self.error {
                     return false;
                 }
                 self.status = format!("{name} theme · Light and dark palettes loaded");
-                !self.error
+                if self.theme_library.themes.iter().any(|theme| theme.id == id) {
+                    self.sync_theme_preferences();
+                    self.remember_color_theme(ColorThemeDefault::Library { id, name });
+                }
+                true
             }
             Err(e) => {
                 self.status = e;
@@ -267,9 +294,21 @@ impl App {
         }
         let before = self.tab.doc.clone();
         theme.apply(&mut self.tab.doc);
+        self.error = false;
         self.changed(before);
         self.sync_color_input();
-        self.status = format!("{theme} colors · Journal dimensions unchanged");
+        if !self.error {
+            self.status = format!("{theme} colors · Journal dimensions unchanged");
+            self.remember_color_theme(ColorThemeDefault::Builtin(theme));
+        }
+    }
+
+    fn remember_color_theme(&mut self, theme: ColorThemeDefault) {
+        self.appearance.last_color_theme = Some(theme);
+        self.save_preference(
+            super::settings_page::Section::Appearance,
+            "last color theme",
+        );
     }
     pub(super) fn set_canvas_theme(&mut self, theme: CanvasTheme) {
         if !self.finish_inline(true) {

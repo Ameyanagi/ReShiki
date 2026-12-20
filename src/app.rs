@@ -762,6 +762,18 @@ impl App {
     }
 
     pub fn with_startup(startup: crate::session::Arguments) -> (Self, Task<Message>) {
+        Self::with_preferences(
+            startup,
+            crate::appearance::Settings::load(),
+            theme_files::State::load(),
+        )
+    }
+
+    fn with_preferences(
+        startup: crate::session::Arguments,
+        appearance: crate::appearance::Settings,
+        theme_library: theme_files::State,
+    ) -> (Self, Task<Message>) {
         let recovery = if cfg!(test) {
             None
         } else {
@@ -771,7 +783,6 @@ impl App {
         let recovery_root = recovery
             .as_ref()
             .and_then(|r| r.session.parent().map(PathBuf::from));
-        let appearance = crate::appearance::Settings::load();
         #[cfg(not(target_arch = "wasm32"))]
         agent::install();
         // Until Settings › Agents has its switch, the listener starts only
@@ -793,7 +804,7 @@ impl App {
             star: star_prompt::State::load(),
             #[cfg(not(target_arch = "wasm32"))]
             github: github::State::new(),
-            theme_library: theme_files::State::load(),
+            theme_library,
             palette: None,
             toolbar: palettes::Memory::default(),
             assistant: assistant::State::new(),
@@ -895,6 +906,8 @@ impl App {
             app.abbreviations.catalog_warning = Some(message);
         }
         app.sync_ruler_unit();
+        app.sync_theme_preferences();
+        app.initialize_blank_drawing();
         let data_warning = startup.data_warning.clone();
         let task = app.open_startup(startup);
         // After startup's own messages, such as the shortcut examples'.
@@ -1681,6 +1694,8 @@ impl App {
             Message::Settings(
                 action @ (settings_page::Action::Preview(..)
                 | settings_page::Action::CloseUps(..)
+                | settings_page::Action::JournalStyleLoaded(..)
+                | settings_page::Action::ColorThemeLoaded(..)
                 | settings_page::Action::Mlip(
                     mlip::Action::DownloadProgress { .. }
                     | mlip::Action::DownloadFinished { .. }
@@ -2254,6 +2269,9 @@ fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
         }
         #[cfg(not(target_arch = "wasm32"))]
         Message::Orca(..) | Message::SaveAsPicked(..) => message,
+        Message::Settings(..) if results::async_result(&message) == Some(results::Owner::App) => {
+            message
+        }
         Message::Recovery(action) if recovery_manager::completion(&action) => {
             Message::Recovery(action)
         }

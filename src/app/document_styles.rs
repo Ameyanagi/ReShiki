@@ -399,6 +399,33 @@ fn open_link(url: &str) -> Result<(), String> {
     crate::web::open_url(url)
 }
 
+pub(super) async fn pick_import() -> Result<Option<DrawingStyle>, String> {
+    let filter = (
+        "Drawing styles and ChemDraw stationery",
+        &[
+            "reshiki-style",
+            "moruno-style",
+            "json",
+            "cds",
+            "cdx",
+            "cdxml",
+        ][..],
+    );
+    let Some(file) = super::files::pick("Load drawing style", Some(filter), false, |_| {
+        reshiki::exchange::LIMIT as u64
+    })
+    .await?
+    .pop() else {
+        return Ok(None);
+    };
+    reshiki::task::spawn_blocking(move || {
+        reshiki::document_styles::load_bytes(&file.path, file.contents)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map(Some)
+}
+
 impl App {
     /// Hidden invalid drafts retain their original unit context. Retry only at
     /// a deliberate boundary, never halfway through typing a number.
@@ -435,6 +462,7 @@ impl App {
                     Ok(doc) => {
                         let before = self.tab.doc.clone();
                         self.tab.doc = doc;
+                        self.error = false;
                         self.changed(before);
                         self.tab.styles.editor = None;
                         if self.inspector_tab == InspectorTab::DrawingStyle {
@@ -442,6 +470,7 @@ impl App {
                         }
                         if !self.error {
                             self.status = format!("{preset} applied");
+                            self.remember_drawing_style();
                         }
                     }
                     Err(error) => {
@@ -452,6 +481,14 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    fn remember_drawing_style(&mut self) {
+        self.appearance.last_drawing_style = Some(self.tab.doc.drawing_style.clone());
+        self.save_preference(
+            super::settings_page::Section::Appearance,
+            "last drawing style",
+        );
     }
 
     pub(super) fn sync_drawing_defaults(&mut self) {
@@ -535,11 +572,13 @@ impl App {
                     Ok(Some(doc)) => {
                         let before = self.tab.doc.clone();
                         self.tab.doc = doc;
+                        self.error = false;
                         self.changed(before);
                         if !self.error {
                             self.tab.styles.editor = None;
                             self.inspector_tab = InspectorTab::Properties;
                             self.status = "Drawing style applied".into();
+                            self.remember_drawing_style();
                         }
                     }
                     Err(error) => {
@@ -572,37 +611,9 @@ impl App {
             Action::Load => {
                 let serial = self.tab.styles.serial;
                 let epoch = self.tab.file_epoch;
-                return Task::perform(
-                    async {
-                        let filter = (
-                            "Drawing styles and ChemDraw stationery",
-                            &[
-                                "reshiki-style",
-                                "moruno-style",
-                                "json",
-                                "cds",
-                                "cdx",
-                                "cdxml",
-                            ][..],
-                        );
-                        let Some(file) =
-                            super::files::pick("Load drawing style", Some(filter), false, |_| {
-                                reshiki::exchange::LIMIT as u64
-                            })
-                            .await?
-                            .pop()
-                        else {
-                            return Ok(None);
-                        };
-                        reshiki::task::spawn_blocking(move || {
-                            reshiki::document_styles::load_bytes(&file.path, file.contents)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map(Some)
-                    },
-                    move |result| Message::DrawingStyle(Action::Loaded(serial, epoch, result)),
-                );
+                return Task::perform(pick_import(), move |result| {
+                    Message::DrawingStyle(Action::Loaded(serial, epoch, result))
+                });
             }
             Action::Loaded(serial, epoch, result) => {
                 if serial != self.tab.styles.serial

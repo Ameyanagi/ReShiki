@@ -69,6 +69,18 @@ fn receipts_outside_the_matrix_preserve_predicates_and_wrapper_routing() {
             [false; 4],
         ),
         (
+            Message::Settings(crate::app::settings_page::Action::JournalStyleLoaded(
+                Box::new(Ok(None)),
+            )),
+            [false; 4],
+        ),
+        (
+            Message::Settings(crate::app::settings_page::Action::ColorThemeLoaded(
+                Box::new(Ok(None)),
+            )),
+            [false; 4],
+        ),
+        (
             Message::Settings(crate::app::settings_page::Action::Preview(
                 (
                     (crate::app::document_tab::TabId(0), 0, 0, 0),
@@ -159,4 +171,36 @@ fn assistant_help_completion_belongs_to_the_app() {
     ));
     assert_eq!(async_result(&message), Some(Owner::App));
     assert!(!tabs::document_result(&message));
+}
+
+#[tokio::test]
+async fn settings_imports_outlive_the_origin_tab_and_do_not_edit_the_new_one() {
+    use crate::app::{App, settings_page::Action, tagged};
+    use iced::{Task, futures::StreamExt};
+    use reshiki::document_styles::Preset;
+
+    let (mut app, _) = App::new();
+    let origin = app.tab.id;
+    let _ = app.close_active_tab();
+    assert_ne!(app.tab.id, origin);
+    app.updates.open = true;
+    let original = app.tab.doc.clone();
+    let theme = reshiki::theme_files::bundled().unwrap().remove(0);
+    let style = Preset::Nature.style();
+    for action in [
+        Action::JournalStyleLoaded(Box::new(Ok(Some(style.clone())))),
+        Action::ColorThemeLoaded(Box::new(Ok(Some(theme.clone())))),
+    ] {
+        let task = tagged(Task::done(Message::Settings(action)), origin);
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        let Some(iced_runtime::Action::Output(message)) = stream.next().await else {
+            panic!("expected an import result");
+        };
+        let _ = app.update(message);
+    }
+    assert_eq!(app.tab.doc, original);
+    app.updates.open = false;
+    let _ = app.update(Message::New);
+    assert_eq!(app.tab.doc.drawing_style, style);
+    assert_eq!(app.tab.doc.custom_theme.as_ref().unwrap().id, theme.id);
 }

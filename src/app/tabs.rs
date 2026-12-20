@@ -277,6 +277,46 @@ impl App {
         }
     }
 
+    /// Initialize only a newly created blank drawing. Switching tabs and
+    /// opening files must preserve the drawing and its tool settings.
+    pub(super) fn initialize_blank_drawing(&mut self) {
+        use crate::appearance::{ColorThemeDefault, JournalPresetDefault};
+        let prefs = &self.appearance;
+        let doc = &mut self.tab.doc;
+        doc.drawing_style = match &prefs.default_journal_preset {
+            Some(JournalPresetDefault::Builtin(preset)) => preset.style(),
+            Some(JournalPresetDefault::Custom(name)) => prefs
+                .custom_journal_styles
+                .iter()
+                .find(|style| style.name == *name)
+                .cloned()
+                .unwrap_or_default(),
+            None => prefs.last_drawing_style.clone().unwrap_or_default(),
+        };
+        match prefs
+            .default_color_theme
+            .as_ref()
+            .or(prefs.last_color_theme.as_ref())
+        {
+            Some(ColorThemeDefault::Builtin(theme)) => theme.apply(doc),
+            Some(ColorThemeDefault::Library { id, .. }) => {
+                if let Some(theme) = self
+                    .theme_library
+                    .themes()
+                    .iter()
+                    .find(|theme| theme.id == *id)
+                    && let Err(error) = theme.clone().apply(doc)
+                {
+                    self.status = error;
+                    self.error = true;
+                }
+            }
+            None => {}
+        }
+        self.tab.saved = doc.clone();
+        self.sync_drawing_defaults();
+    }
+
     /// A new empty tab with its own draft file, not yet in the strip.
     pub(super) fn fresh_tab(&mut self) -> DocumentTab {
         let recovery = self
@@ -298,6 +338,7 @@ impl App {
         let tab = self.fresh_tab();
         self.tabs.background.push(tab);
         self.select_tab(self.tabs.background.len());
+        self.initialize_blank_drawing();
     }
 
     /// Opening a drawing takes over the front tab if it is an unchanged empty
@@ -332,6 +373,7 @@ impl App {
             &mut self.tab,
             DocumentTab::new(None, self.appearance.canvas_theme),
         );
+        self.initialize_blank_drawing();
         self.tab.id = old.id;
         self.tab.recovery = old.recovery;
         self.tab.autosave = old.autosave;
@@ -436,6 +478,7 @@ impl App {
         self.sync_drawing_panel_context();
         self.leave_tab();
         let active = self.tabs.active;
+        let last = self.tabs.background.is_empty();
         let next = if active < self.tabs.background.len() {
             self.tabs.background.remove(active)
         } else if active > 0 {
@@ -445,6 +488,9 @@ impl App {
             self.fresh_tab()
         };
         let closed = self.replace_front(next);
+        if last {
+            self.initialize_blank_drawing();
+        }
         self.enter_tab();
         closed
     }
