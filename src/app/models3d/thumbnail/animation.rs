@@ -104,12 +104,9 @@ impl AnimationRenderer {
             self.bounds.1.x = self.bounds.1.x.max(hi.x);
             self.bounds.1.y = self.bounds.1.y.max(hi.y);
         }
-        // Zoom about the fixed center only after fitting every phase.
-        if zoom != 1. {
-            let (lo, hi) = self.bounds;
-            let center = lo.lerp(hi, 0.5);
-            self.bounds = (center.lerp(lo, 1. / zoom), center.lerp(hi, 1. / zoom));
-        }
+        // Keep the fitted viewport fixed. Magnify the geometry before the
+        // model renderer chooses stroke widths, just as the preview does.
+        self.reach /= zoom;
         Ok(())
     }
 

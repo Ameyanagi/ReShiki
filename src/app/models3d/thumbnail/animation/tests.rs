@@ -170,3 +170,32 @@ fn movie_outline_scale_is_independent_of_the_model_size_on_paper() {
         "Fitting the model on paper changed the movie"
     );
 }
+
+#[test]
+fn zoom_enlarges_atoms_without_magnifying_their_outlines() {
+    let (doc, positions) = molecule();
+    let measure = |zoom| {
+        let mut renderer = AnimationRenderer::new(&doc, 0, 480, false).unwrap();
+        renderer
+            .fit(std::slice::from_ref(&positions), zoom)
+            .unwrap();
+        renderer.positions(&positions).unwrap();
+        let (lo, hi) = renderer.bounds;
+        let scale = MODEL_SIDE / (hi.x - lo.x);
+        models3d::primitives(&renderer.doc)
+            .into_iter()
+            .find_map(|p| match p {
+                reshiki::scene::Primitive::Sphere {
+                    radius,
+                    outline: Some(line),
+                    ..
+                } => Some((radius * scale, line.width * scale)),
+                _ => None,
+            })
+            .expect("outlined atom")
+    };
+    let (radius, stroke) = measure(1.);
+    let (close_radius, close_stroke) = measure(4.);
+    assert!((close_radius / radius - 4.).abs() < 0.001);
+    assert!(stroke < 1.5 && close_stroke == stroke);
+}
