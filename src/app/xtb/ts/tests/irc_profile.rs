@@ -259,9 +259,23 @@ fn irc_gif_uses_the_current_preview_and_the_same_reactant_energy_reference() {
     let (mut app, _) = finished();
     app.appearance.energy_unit = EnergyUnit::KjPerMol;
     send(&mut app, XtbAction::Ts(Action::IrcSeek(1)));
+    let initial = app.xtb_irc_view().unwrap();
+    app.xtb_irc_viewer_action(irc::viewer::Action::Turn(30., 15.));
+    app.xtb_irc_viewer_action(irc::viewer::Action::Zoom(2.));
     let source = app.xtb_irc_gif_source().unwrap();
+    assert_eq!(source.zoom, 2.);
+    assert_ne!(source.doc.models[source.model].rotation, initial.rotation);
     assert_eq!(source.name, "allyl-vinyl-ether-irc");
-    assert_eq!(source.doc, *app.xtb_irc_preview().unwrap());
+    let mut expected = app.xtb_irc_preview().unwrap().clone();
+    let view = app.xtb_irc_view().unwrap();
+    expected.models[source.model].rotation = view.rotation;
+    expected.models[source.model].style = view.style;
+    expected.models[source.model].perspective = 0.;
+    assert_eq!(source.doc, expected);
+    app.xtb_irc_viewer_action(irc::viewer::Action::Reset);
+    let reset = app.xtb_irc_gif_source().unwrap();
+    assert_eq!(reset.zoom, 1.);
+    assert_eq!(reset.doc.models[reset.model].rotation, initial.rotation);
     let result = app.xtb_shown().unwrap().stored.result.clone();
     let path = irc::saved(&result).unwrap();
     let Motion::Irc {

@@ -83,7 +83,11 @@ impl AnimationRenderer {
 
     /// Reserve one camera envelope before rendering, so moving atoms do not
     /// make the movie zoom in and out or clip its widest phase.
-    pub(in crate::app) fn fit(&mut self, frames: &[Vec<[f32; 3]>]) -> Result<(), String> {
+    pub(in crate::app) fn fit(
+        &mut self,
+        frames: &[Vec<[f32; 3]>],
+        zoom: f32,
+    ) -> Result<(), String> {
         if frames.is_empty() {
             return Err("The animation has no frames".into());
         }
@@ -95,6 +99,12 @@ impl AnimationRenderer {
             self.bounds.0.y = self.bounds.0.y.min(lo.y);
             self.bounds.1.x = self.bounds.1.x.max(hi.x);
             self.bounds.1.y = self.bounds.1.y.max(hi.y);
+        }
+        // Zoom about the fixed center only after fitting every phase.
+        if zoom != 1. {
+            let (lo, hi) = self.bounds;
+            let center = lo.lerp(hi, 0.5);
+            self.bounds = (center.lerp(lo, 1. / zoom), center.lerp(hi, 1. / zoom));
         }
         Ok(())
     }

@@ -520,10 +520,16 @@ impl App {
         } else {
             format!("{frequency:.0} cm⁻¹")
         };
+        let mut doc = animation.doc;
+        let view = self.xtb_vibration_export_view(shown.stored.row);
+        if let Some(view) = view {
+            view.apply_to(doc.models.get_mut(animation.model)?);
+        }
         Some(Source {
+            zoom: view.map_or(1., |v| v.zoom),
             subject: format!("{name} · Mode {} ({frequency})", key.mode + 1),
             name: format!("{name}-mode-{}", animation.key.mode + 1),
-            doc: animation.doc.clone(),
+            doc,
             model: animation.model,
             motion: Motion::Mode(frames),
             mode: crate::app::animation::PlaybackMode::Loop,

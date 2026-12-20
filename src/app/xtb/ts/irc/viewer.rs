@@ -39,6 +39,16 @@ pub(crate) struct View {
     pub card: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl View {
+    pub(in crate::app::xtb) fn apply_to(self, model: &mut reshiki::models3d::Model3d) {
+        model.rotation = self.rotation;
+        model.style = self.style;
+        // The preview uses orthographic projection. Export sets its own background.
+        model.perspective = 0.;
+    }
+}
+
 const ZOOM: std::ops::RangeInclusive<f32> = 0.5..=4.;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 /// One arrow key turns as far as a 16 px drag.
@@ -226,7 +236,7 @@ impl Default for State {
 
 /// The view the drawing shows: as `model` is turned and styled, else the
 /// frame's broadest side.
-fn initial_view(
+pub(in crate::app::xtb::ts) fn initial_view(
     model: Option<&reshiki::models3d::Model3d>,
     geometry: &EnergyProfileGeometry,
 ) -> View {
@@ -338,16 +348,35 @@ impl App {
     /// The box's view of the shown path: the one chosen, else the drawing's.
     pub(in crate::app::xtb) fn xtb_irc_view(&self) -> Option<View> {
         let (frames, _) = self.xtb_irc_viewer_frames()?;
-        Some(self.xtb_box_view(frames.key, frames.initial))
+        Some(self.xtb_box_view(frames.key).unwrap_or(frames.initial))
     }
 
-    /// The view of `key`'s box now, else `initial`.
-    fn xtb_box_view(&self, key: Key, initial: View) -> View {
-        let views = &self.tab.xtb.palette.irc_viewer.views;
-        views
+    fn xtb_box_view(&self, key: Key) -> Option<View> {
+        self.tab
+            .xtb
+            .palette
+            .irc_viewer
+            .views
             .iter()
             .find(|(k, _)| *k == key)
-            .map_or(initial, |(_, camera)| camera.now)
+            .map(|(_, camera)| camera.now)
+    }
+
+    // The Export tab can open after leaving Results and dropping its frames.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::xtb) fn xtb_irc_export_view(&self, row: u64) -> Option<View> {
+        self.xtb_box_view((row, PATH))
+            .or_else(|| self.xtb_irc_view())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::xtb) fn xtb_vibration_export_view(&self, row: u64) -> Option<View> {
+        // The bottom dock plays directly on the drawing's model.
+        if self.xtb.dock.inspector {
+            self.xtb_box_view((row, VIBRATION))
+        } else {
+            None
+        }
     }
 
     /// The playing vibration's phases, while they belong to the shown result.
@@ -389,7 +418,9 @@ impl App {
                 amplitude,
             }),
             geometries: vibration.geometries.clone(),
-            view: self.xtb_box_view(vibration.key, vibration.initial),
+            view: self
+                .xtb_box_view(vibration.key)
+                .unwrap_or(vibration.initial),
             // Room for the longest arrow (Å) past the atoms, so its tip shows.
             reach: vibration.reach,
             surface: None,
@@ -440,7 +471,7 @@ impl App {
         let Some((key, initial)) = self.xtb_box_target() else {
             return;
         };
-        let current = self.xtb_box_view(key, initial);
+        let current = self.xtb_box_view(key).unwrap_or(initial);
         let next = match action {
             Action::Turn(dx, dy) => View {
                 rotation: reshiki::models3d::turn(current.rotation, dx, dy, false),

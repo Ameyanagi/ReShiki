@@ -61,9 +61,10 @@ impl App {
             .frame(ts)
             .and_then(geometry)
             .ok_or("The transition-state frame could not be read.")?;
-        let model = self.xtb_irc_model();
-        let rotation = model.map_or_else(|| opening_view(&still), |model| model.rotation);
-        let style = match model.map_or(Style::default(), |model| model.style) {
+        let view = self
+            .xtb_irc_export_view(shown.stored.row)
+            .unwrap_or_else(|| irc::viewer::initial_view(self.xtb_irc_model(), &still));
+        let style = match view.style {
             // These styles intentionally hide surfaces in the dock. An
             // orbital export needs its selected surfaces to remain visible.
             Style::Wireframe | Style::Ellipsoids => Style::BallStick,
@@ -86,7 +87,7 @@ impl App {
             reach,
             still: StillFrame::Ts,
             still_geometry: still,
-            rotation,
+            rotation: view.rotation,
             style,
             orbital: None,
             orbital_label: String::new(),
@@ -119,6 +120,7 @@ impl App {
         Ok(Source {
             subject: format!("{title} · orbitals along the path"),
             name: format!("{title} orbitals"),
+            zoom: view.zoom,
             doc: Document {
                 canvas_theme: doc.canvas_theme,
                 color_theme: doc.color_theme,
@@ -210,6 +212,7 @@ impl App {
                 subject: format!("{title} · orbitals along the path"),
                 name: format!("{title} orbitals"),
                 doc: export_doc,
+                zoom: 1.,
                 model: 0,
                 motion: Motion::Orbitals(panels),
                 speed: self.appearance.playback_speed.factor(),
@@ -241,6 +244,7 @@ impl App {
             name: "Reaction path".into(),
             // Frame drawing uses only these document preferences.
             doc: export_doc,
+            zoom: 1.,
             model: 0,
             motion: Motion::Path(Box::new(PathSource {
                 animation: animation.clone(),

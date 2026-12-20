@@ -65,6 +65,8 @@ pub(super) struct Source {
     pub(super) motion: Motion,
     pub(super) mode: PlaybackMode,
     pub(super) speed: f32,
+    /// Magnification relative to the whole movie's fit, frozen when export opens.
+    pub(super) zoom: f32,
 }
 
 pub(super) struct OrbitalPanel {
@@ -1041,7 +1043,7 @@ fn render(
         }
         Motion::Mode(frames) => {
             let mut renderer = model_renderer()?;
-            renderer.fit(frames)?;
+            renderer.fit(frames, source.zoom)?;
             encode_animation(
                 path,
                 options,
@@ -1079,7 +1081,7 @@ fn render(
             let mut renderer = model_renderer()?;
             let first = geometries.first().ok_or("The animation has no frames")?;
             renderer.set_irc_topology(&trajectory.numbers, first)?;
-            renderer.fit(&frames)?;
+            renderer.fit(&frames, source.zoom)?;
             let points: Vec<_> = samples
                 .iter()
                 .map(|sample| [sample.s, unit.convert_kcal(sample.energy_kcal)])

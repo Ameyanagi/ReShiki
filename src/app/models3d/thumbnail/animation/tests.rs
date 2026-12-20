@@ -125,7 +125,7 @@ fn offscreen_movie_frames_have_square_nonempty_pixels_and_a_moving_plot_marker()
     for side in [480, 720, 1080] {
         for transparent in [false, true] {
             let mut renderer = AnimationRenderer::new(&doc, 0, side, transparent).unwrap();
-            renderer.fit(&frames).unwrap();
+            renderer.fit(&frames, 1.).unwrap();
             let first = renderer.render(&positions, Some(&plot)).unwrap();
             assert_eq!(first.len(), side as usize * side as usize * 4);
             assert!(

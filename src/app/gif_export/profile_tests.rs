@@ -19,6 +19,7 @@ fn source() -> Source {
         },
         mode: PlaybackMode::Loop,
         speed: 1.,
+        zoom: 1.,
     }
 }
 
