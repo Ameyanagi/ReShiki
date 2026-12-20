@@ -56,7 +56,7 @@ pub use atomic_data::{ELEMENTS, ISOTOPES, RDKIT_VERSION};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AtomFacts {
     pub atomic_number: u8,

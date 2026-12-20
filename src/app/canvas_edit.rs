@@ -60,6 +60,7 @@ impl App {
             self.path_click = None;
         }
         match edit {
+            Edit::MsFragments(pieces) => return self.record_ms_fragments(pieces),
             // The armed eyedropper owns these edits: sample or cancel, then
             // nothing else about the click reaches the tools.
             Edit::SampleColor(at, radius) => return self.sample_color_pick(at, radius),
@@ -274,6 +275,7 @@ impl App {
         match edit {
             // These edits are handled by the leading match, before preview gates.
             Edit::ContextMenu { .. }
+            | Edit::MsFragments(_)
             | Edit::SampleColor(..)
             | Edit::StopColorPick
             | Edit::ArrowTarget(..)

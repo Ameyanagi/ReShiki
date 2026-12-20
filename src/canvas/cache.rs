@@ -38,6 +38,7 @@ pub(super) struct SceneCache {
     /// another selection during a drag.
     guides: Option<(Vec<u64>, Option<Rc<super::smart_guides::Layout>>)>,
     nmr: NmrCache,
+    pub(super) scissors: Option<Box<super::ms_scissors::Analysis>>,
     foreground_orbital: Option<bool>,
     ring_interiors: Option<Rc<reshiki::editing::RingInteriors>>,
     resting_state_ink: Option<Vec<super::smart_guides::Bounds>>,
@@ -190,6 +191,7 @@ impl SceneCache {
             self.copy = None;
             self.guides = None;
             self.nmr.entry = None;
+            self.scissors = None;
             self.foreground_orbital = None;
             self.ring_interiors = None;
             self.resting_state_ink = None;

@@ -75,6 +75,7 @@ impl App {
         };
         match tab {
             InspectorTab::Reactions
+            | InspectorTab::IsotopeEnvelope
             | InspectorTab::Labels
             | InspectorTab::Abbreviations
             | InspectorTab::Pages
@@ -140,6 +141,7 @@ impl App {
         let previous = self.inspector_page_target(self.inspector_pages.previous.last().copied());
         Some(match previous {
             InspectorTab::Properties => "Properties",
+            InspectorTab::IsotopeEnvelope => "Isotope envelope",
             InspectorTab::Predict => "Predict",
             InspectorTab::Templates => "Add",
             InspectorTab::Equipment => "Equipment",

@@ -144,6 +144,23 @@ impl Glyph {
             Icon::Tool(Tool::Select) => tools::select(f, ink),
             Icon::Tool(Tool::Lasso) => tools::lasso(f, ink),
             Icon::Tool(Tool::Tilt) => tools::tilt(f, ink),
+            Icon::Tool(Tool::MsScissors) => {
+                for center in [Point::new(4.5, 13.5), Point::new(10.5, 19.5)] {
+                    f.stroke(
+                        &Path::circle(center, 3.1),
+                        Stroke::default().with_color(ink).with_width(1.7),
+                    );
+                }
+                line(f, ink, &[(7.5, 12.9), (12., 12.), (22., 10.)]);
+                line(f, ink, &[(11.1, 16.5), (12., 12.), (14., 2.)]);
+                f.fill(&Path::circle(Point::new(12., 12.), 1.6), ink);
+                for x in [15., 17.5, 20., 22.5] {
+                    f.fill(
+                        &Path::circle(Point::new(x, 24. - x), 1.),
+                        Color::from_rgb8(210, 42, 48),
+                    );
+                }
+            }
             Icon::Tool(Tool::StretchBond { .. }) => {
                 line(f, ink, &[(3., 12.), (21., 12.)]);
                 line(f, ink, &[(7., 8.), (3., 12.), (7., 16.)]);

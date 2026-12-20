@@ -4683,6 +4683,7 @@ name = "reshiki-chemistry"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cosmolkit-core",
  "cosmolkit-inchi",
  "miniz_oxide 0.8.9",
  "reshiki-depict-math",

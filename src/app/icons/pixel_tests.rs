@@ -67,6 +67,7 @@ fn tool_family(tool: Tool) -> &'static str {
         Tool::Select => "tool-select",
         Tool::Lasso => "tool-lasso",
         Tool::Tilt => "tool-tilt",
+        Tool::MsScissors => "tool-ms-scissors",
         Tool::StretchBond { .. } => "tool-stretch",
         Tool::Chain(_) => "tool-chain",
         Tool::Bond(_) => "tool-bond",
@@ -169,6 +170,7 @@ fn all_icons() -> Vec<(String, Icon)> {
         Tool::Select,
         Tool::Lasso,
         Tool::Tilt,
+        Tool::MsScissors,
         Tool::StretchBond {
             fixed: 1,
             moving: 2,
@@ -263,6 +265,7 @@ fn expected_counts() -> BTreeMap<&'static str, usize> {
         "tool-select",
         "tool-lasso",
         "tool-tilt",
+        "tool-ms-scissors",
         "tool-wedge",
         "tool-hash",
         "tool-wavy",
@@ -315,7 +318,7 @@ fn icon_fixtures_cover_every_variant() {
         *counts.entry(family(*icon)).or_insert(0) += 1;
     }
     assert_eq!(counts, expected_counts());
-    assert_eq!(icons.len(), 168);
+    assert_eq!(icons.len(), 169);
 }
 
 fn render(

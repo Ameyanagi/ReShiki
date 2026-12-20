@@ -1,6 +1,6 @@
 //! Session-only NMR assignments. These labels never enter the chemical graph,
 //! persistent atom labels, the retained document scene or figure exports.
-use super::overlay::ACCENT;
+use super::overlay::{ACCENT, nearest_point, padded, segment_crosses};
 use super::{Camera, MoleculeCanvas, layered, rgb};
 use iced::widget::canvas::{Path, Stroke, Text};
 use iced::{Point, Rectangle, Size, Vector};
@@ -82,22 +82,6 @@ impl WidthMemo {
         self.widths.insert(text.to_owned(), width);
         width
     }
-}
-
-fn padded(rect: Rectangle, amount: f32) -> Rectangle {
-    Rectangle {
-        x: rect.x - amount,
-        y: rect.y - amount,
-        width: rect.width + amount * 2.,
-        height: rect.height + amount * 2.,
-    }
-}
-
-fn nearest_point(rect: Rectangle, anchor: Point) -> Point {
-    Point::new(
-        anchor.x.clamp(rect.x, rect.x + rect.width),
-        anchor.y.clamp(rect.y, rect.y + rect.height),
-    )
 }
 
 pub(crate) fn placements(
@@ -295,31 +279,6 @@ fn placements_with_width(
         }
     }
     result
-}
-
-fn segment_crosses(rect: Rectangle, a: Point, b: Point) -> bool {
-    let mut low = 0_f32;
-    let mut high = 1_f32;
-    let delta = b - a;
-    for (start, direction, min, max) in [
-        (a.x, delta.x, rect.x, rect.x + rect.width),
-        (a.y, delta.y, rect.y, rect.y + rect.height),
-    ] {
-        if direction.abs() < f32::EPSILON {
-            if start < min || start > max {
-                return false;
-            }
-        } else {
-            let first = (min - start) / direction;
-            let last = (max - start) / direction;
-            low = low.max(first.min(last));
-            high = high.min(first.max(last));
-            if low > high {
-                return false;
-            }
-        }
-    }
-    true
 }
 
 impl MoleculeCanvas<'_> {

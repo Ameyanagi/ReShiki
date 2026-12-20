@@ -54,13 +54,13 @@ impl<M, P: Program<M>> Program<M> for Shared<P> {
         self.0.mouse_interaction(state, bounds, cursor)
     }
 }
-type Describe<P> = fn(&P, Rectangle, &mut dyn Operation);
+type Describe<P, S> = fn(&P, &S, Rectangle, &mut dyn Operation);
 
 pub struct LayeredCanvas<P: Program<M>, M> {
     program: Rc<P>,
     inner: canvas::Canvas<Shared<P>, M>,
     shifts: Option<fn(&P::State) -> Shifts>,
-    describe: Option<Describe<P>>,
+    describe: Option<Describe<P, P::State>>,
     sync_state: Option<fn(&P, &mut P::State)>,
 }
 pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
@@ -84,7 +84,7 @@ impl<P: Program<M>, M> LayeredCanvas<P, M> {
         self.sync_state = Some(sync);
         self
     }
-    pub fn describe(mut self, describe: Describe<P>) -> Self {
+    pub fn describe(mut self, describe: Describe<P, P::State>) -> Self {
         self.describe = Some(describe);
         self
     }
@@ -133,7 +133,12 @@ impl<P: Program<M>, M> Widget<M, Theme, Renderer> for LayeredCanvas<P, M> {
     ) {
         self.inner.operate(tree, layout, renderer, operation);
         if let Some(describe) = self.describe {
-            describe(&self.program, layout.bounds(), operation);
+            describe(
+                &self.program,
+                tree.state.downcast_ref(),
+                layout.bounds(),
+                operation,
+            );
         }
     }
     fn update(

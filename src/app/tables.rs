@@ -154,7 +154,17 @@ impl App {
                     })
             })
             .or(owner);
-        let target = if selection_changed {
+        // Selecting a complete figure is a move/resize operation. A table
+        // inside it should not put the first cell into edit mode.
+        let grouped = direct.is_some_and(|table| {
+            self.tab.doc.groups.iter().any(|group| {
+                group.members.contains(&table.id)
+                    && group.members.iter().all(|id| selected.contains(id))
+            })
+        });
+        let target = if grouped {
+            None
+        } else if selection_changed {
             from_selection.or(self.tab.table_inputs.active)
         } else {
             self.tab.table_inputs.active.or(from_selection)

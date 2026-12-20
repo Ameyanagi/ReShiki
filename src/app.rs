@@ -204,6 +204,7 @@ pub enum InspectorTab {
     Pages,
     Abbreviations,
     Properties,
+    IsotopeEnvelope,
     /// Slow, model-based estimates that come with a report; NMR is its one
     /// section today. Instant calculated values stay in Properties.
     Predict,
@@ -329,6 +330,7 @@ pub enum Message {
     CanvasInput((u64, u64), Edit),
     Canvas(Edit),
     Tool(Tool),
+    MsLabelThreshold(u8),
     Element(String),
     CaptionAction(iced::widget::text_editor::Action),
     TextStyle(reshiki::typography::StyleChange),
@@ -1221,6 +1223,12 @@ impl App {
         let previous = self.tab.revision;
         self.tab.revision = previous.wrapping_add(1);
         if chemistry_changed {
+            // An atom edit can arrive from Properties while the cutter is
+            // active. Discard its overlay and queued releases with the cut.
+            if self.tool == Tool::MsScissors && self.tabs.temporary_depth == 0 {
+                self.cancel_canvas_gesture();
+            }
+            self.tab.inspector_ui.clear_ms_measurement();
             self.detach_deleted_studio_sources();
             self.tab.analysis = None;
             self.tab.chemistry_notice = None;

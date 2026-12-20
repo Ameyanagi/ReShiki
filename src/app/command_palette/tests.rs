@@ -238,6 +238,80 @@ fn partial_charge_symbols_are_searchable_by_delta() {
 }
 
 #[test]
+fn mass_spec_searches_open_the_molecular_property_and_scissors_stays_a_tool() {
+    let mut app = app();
+    let (a, _) = ethane(&mut app);
+    for selected in [false, true] {
+        if selected {
+            app.set_selection(vec![a]);
+        }
+        for (query, expected) in [
+            ("mass spec", "Isotope envelope"),
+            ("mass spectrum", "Isotope envelope"),
+            ("mass spectrometry", "Isotope envelope"),
+            ("adduct", "Isotope envelope"),
+            ("isotope pattern", "Isotope envelope"),
+            ("isotope envelope", "Isotope envelope"),
+            ("scissors", "MS Scissors"),
+            ("ms scissors", "MS Scissors"),
+        ] {
+            search(&mut app, query);
+            assert_eq!(top(&app).name, expected, "{query}, selected={selected}");
+            let _ = app.update(Message::Commands(Action::Close));
+        }
+    }
+}
+
+#[test]
+fn isotope_envelope_opens_without_scissors_and_keeps_the_drawing() {
+    use crate::app::InspectorTab;
+    let mut app = app();
+    let (atom, _) = ethane(&mut app);
+    let original = app.tab.doc.clone();
+    app.inspector_open = false;
+    search(&mut app, "isotope envelope");
+    assert_eq!(top(&app).name, "Isotope envelope");
+    assert_eq!(app.command_unavailable(top(&app)), None);
+    let _ = app.update(Message::Commands(Action::Submit));
+    assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+    assert!(app.inspector_open);
+    assert_eq!(app.tool, Tool::Select);
+    assert!(app.tab.selected.is_empty());
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![atom])));
+    assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+    let _ = app.update(Message::Escape);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.tab.selected, vec![atom]);
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+}
+
+#[test]
+fn ms_scissors_needs_no_selection_and_preserves_an_existing_one() {
+    for selected in [false, true] {
+        let mut app = app();
+        let (a, _) = ethane(&mut app);
+        if selected {
+            app.set_selection(vec![a]);
+        }
+        let before = app.tab.doc.clone();
+        let selection = app.tab.selected.clone();
+        search(&mut app, "ms scissors");
+        assert_eq!(top(&app).name, "MS Scissors");
+        assert_eq!(app.command_unavailable(top(&app)), None);
+        let _ = app.update(Message::Commands(Action::Submit));
+        assert_eq!(app.tool, Tool::MsScissors);
+        assert!(!app.commands.open);
+        assert_eq!(app.tab.selected, selection);
+        let _ = app.update(Message::Escape);
+        assert_eq!(app.tool, Tool::Select);
+        assert_eq!(app.tab.selected, selection);
+        assert_eq!(app.tab.doc, before);
+        assert!(!app.tab.history.can_undo());
+    }
+}
+
+#[test]
 fn molecular_weight_precision_command_toggles_the_current_preference() {
     let mut app = app();
     let document = app.tab.doc.clone();
@@ -3619,4 +3693,25 @@ fn drawing_mode_keeps_drawing_commands_and_offers_a_way_back() {
     );
     assert_eq!(app.tab.doc, before);
     assert!(!app.tab.history.can_undo());
+}
+
+#[test]
+fn ms_scissors_disables_drawing_history_and_removal_commands_until_done() {
+    let mut app = app();
+    let (atom, _) = ethane(&mut app);
+    app.set_selection(vec![atom]);
+    for tool in [Tool::MsScissors, Tool::Select] {
+        let _ = app.update(Message::Tool(tool));
+        for name in ["Undo", "Redo", "Delete", "Cut"] {
+            search(&mut app, name);
+            let command = &app.commands.items[row(&app, name)];
+            let reason = app.command_unavailable(command);
+            if tool == Tool::MsScissors {
+                assert!(reason.is_some_and(|s| s.contains("MS Scissors")), "{name}");
+            } else {
+                assert_eq!(reason, None, "{name}");
+            }
+            let _ = app.update(Message::Commands(Action::Close));
+        }
+    }
 }

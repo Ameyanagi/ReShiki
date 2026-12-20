@@ -55,6 +55,7 @@ const PIN: f32 = 20.;
 
 mod context;
 mod identity;
+pub(super) mod isotope_envelope;
 pub use identity::{IdentityCopyKey, IdentityField};
 
 /// Decimal places, shown as the pattern they write, such as 0.0000.
@@ -282,6 +283,7 @@ impl std::fmt::Display for ChemicalFormat {
 #[derive(Debug, Clone)]
 pub enum Action {
     CopyIdentity(IdentityField),
+    Isotope(isotope_envelope::IsotopeAction),
     IdentityCopied(IdentityCopyKey, Result<(), String>),
     NameIdentity,
     AddIdentityName,
@@ -408,6 +410,10 @@ pub(super) struct State {
     classes: RefCell<ClassCache>,
     composition: RefCell<CompositionCache>,
     identity_scope: RefCell<identity::ScopeCache>,
+    isotope_envelope: RefCell<Option<isotope_envelope::Cache>>,
+    ms_measurement: Option<isotope_envelope::Measurement>,
+    isotope_format: isotope_envelope::InsertKind,
+    pub(super) isotope_ion: reshiki_chemistry::isotopes::Ion,
     arrow_hints: Option<(u64, u64, Vec<reshiki::reactions::ArrowSemanticsHint>)>,
 }
 impl State {
@@ -426,12 +432,22 @@ impl State {
         {
             key.revision = after;
         }
+        if let Some(cut) = &mut self.ms_measurement
+            && cut.epoch == epoch
+            && cut.revision == before
+        {
+            cut.revision = after;
+        }
         // Keep the original receipt key while carrying its chemistry forward.
         if self.pending.as_ref().is_some_and(|key| key.epoch == epoch)
             && self.pending_revision == before
         {
             self.pending_revision = after;
         }
+    }
+
+    pub(super) fn clear_ms_measurement(&mut self) {
+        self.ms_measurement = None;
     }
 
     pub(super) fn clear_requested_molecule(&mut self) {
@@ -514,6 +530,7 @@ impl State {
             | Action::DepthBonds
             | Action::ExportEditable(_)
             | Action::CopyIdentity(_)
+            | Action::Isotope(_)
             | Action::IdentityCopied(..)
             | Action::NameIdentity
             | Action::AddIdentityName => {}
@@ -816,6 +833,7 @@ impl App {
             Action::BackPage => self.close_inspector_page(),
             Action::DismissMolecule => self.dismiss_molecular_properties(),
             Action::CopyIdentity(field) => self.copy_identity(field),
+            Action::Isotope(action) => self.isotope_action(action),
             Action::IdentityCopied(key, result) => {
                 self.identity_copied(key, result);
                 Task::none()
@@ -1176,7 +1194,10 @@ impl App {
                 body = body.push(self.molecular_section(opened));
             }
             return body
-                .push(panel_action("Hide 3D view", Message::Delete).width(Length::Fill))
+                .push(
+                    (self.tool != Tool::MsScissors)
+                        .then(|| panel_action("Hide 3D view", Message::Delete)),
+                )
                 .into();
         }
         let mut body = column![text(self.properties_selection_summary()).size(14)].spacing(10);
@@ -1195,6 +1216,11 @@ impl App {
             .iter()
             .filter(|atom| selected.contains(&atom.id))
             .count();
+        if (self.tool == Tool::MsScissors || (self.tool.selects() && selected_atoms > 0))
+            && let Some(controls) = self.ms_fragment_controls()
+        {
+            body = body.push(controls);
+        }
         let mixed_selection = !show_cycle && selected_atoms > 0 && selected_atoms < selected.len();
         let selection_cards =
             || {
@@ -1376,7 +1402,7 @@ impl App {
             .padding([6, 8])
             .width(Length::Fill)
             .style(crate::appearance::secondary)
-            .on_press(Message::Delete),
+            .on_press_maybe((self.tool != Tool::MsScissors).then_some(Message::Delete)),
         )
         .into()
     }
@@ -1768,6 +1794,20 @@ impl App {
     fn molecular_actions(&self) -> Element<'_, Message> {
         let key = self.property_key();
         column![]
+            .push(
+                reshiki::accessibility::button(
+                    "identity-isotope-envelope",
+                    "Isotope envelope of the intact molecule",
+                    text("Isotope envelope")
+                        .size(12)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                .padding([6, 8])
+                .width(Length::Fill)
+                .on_press(Message::Inspector(InspectorTab::IsotopeEnvelope))
+                .style(crate::appearance::secondary),
+            )
             .push((!self.drawing_focus()).then(|| {
                 reshiki::accessibility::button(
                     "nmr.open",
@@ -3400,6 +3440,12 @@ impl App {
     /// Returns the Import tab's focus task. `None` lets update_inner's
     /// inspector reveal apply.
     pub(super) fn show_inspector_tab(&mut self, tab: InspectorTab) -> Option<Task<Message>> {
+        if tab == InspectorTab::IsotopeEnvelope {
+            self.inspect_intact_molecule();
+            if !self.tool.selects() && self.tool != Tool::MsScissors {
+                self.select_tool(Tool::Select);
+            }
+        }
         let opening_names =
             tab == InspectorTab::Names && (!self.inspector_open || self.inspector_tab != tab);
         self.enter_inspector_page(tab);

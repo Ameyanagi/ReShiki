@@ -10,6 +10,7 @@
 //! - `input`: pointer and keyboard events, split into presses, motion and releases.
 //! - `layered`: keeps geometry order across vector and raster layers.
 //! - `markers`: selection decorations retained with the current scene.
+//! - `ms_scissors`: temporary fragment measurements and their isotope envelopes.
 //! - `movement`: the move constraint shared by the drag preview and the committed edit.
 //! - `optimization`: pointer interaction for a detached optimization preview.
 //! - `pages`: page sheets behind the drawing.
@@ -31,6 +32,7 @@ mod grid;
 pub mod guides;
 mod hit;
 mod input;
+pub(crate) mod isotope_envelope;
 pub mod layered;
 mod markers;
 mod models3d;
@@ -38,6 +40,7 @@ mod models3d;
 pub(crate) use models3d::model_images_of;
 pub(crate) use models3d::{ModelImage, forget_model_images};
 mod movement;
+pub(crate) mod ms_scissors;
 pub(crate) mod nmr;
 pub(crate) mod optimization;
 pub(crate) mod overlay;
@@ -154,6 +157,8 @@ pub enum TransformField {
 
 #[derive(Debug, Clone)]
 pub enum Edit {
+    /// Retain a completed measurement without editing the drawing. Empty clears it.
+    MsFragments(Vec<ms_scissors::FragmentReadout>),
     /// A disposable tube-bend handle updates the app-owned preview only.
     TubeBendDrag {
         token: (u64, u64),
@@ -489,6 +494,7 @@ pub struct State {
     orbit_guide: std::cell::RefCell<paper::OrbitGuideCache>,
     pointer_scope: (u64, u64),
     gesture: Option<Gesture>,
+    scissors: ms_scissors::Session,
     relaxation: Option<optimization::Drag>,
     cursor: Option<Point>,
     /// The application holds a hover point from this canvas. A context menu
@@ -522,6 +528,7 @@ impl State {
     /// finger still on the drawing.
     fn pressed(&self) -> bool {
         self.gesture.is_some()
+            || self.scissors.dragging()
             || self.relaxation.is_some()
             || self.tube_bend_capture.is_some()
             || self.equipment_trial.is_some()
@@ -531,6 +538,7 @@ impl State {
     /// Ends a gesture without its release: Escape or a lost focus. The press
     /// that started it goes too, so nothing of it is left held.
     fn cancel_gesture(&mut self) -> Option<Gesture> {
+        self.scissors.cancel();
         self.selection_press = None;
         self.end_gesture()
     }
@@ -949,9 +957,13 @@ pub struct MoleculeCanvas<'a> {
     pub(crate) selection_scope: (u64, u64),
     /// Width to keep clear when opening a compact inspector, including its reveal margin.
     pub(crate) selection_inspector_inset: f32,
+    /// Paper currently hidden under the compact inspector on the right.
+    pub(crate) inspector_overlay_width: f32,
     pub(crate) nmr: Option<nmr::Context<'a>>,
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
+    pub(crate) ms_label_threshold: u8,
+    pub(crate) ms_ion: reshiki_chemistry::isotopes::Ion,
     /// Drawing points ringed the same way: a hovered localized orbital's
     /// atoms on its 3D model.
     pub(crate) point_highlight: Vec<reshiki::document::Point>,
@@ -1018,6 +1030,9 @@ pub struct MoleculeCanvas<'a> {
 
 impl<'a> MoleculeCanvas<'a> {
     pub(crate) fn sync_pointer(&self, state: &mut State) {
+        if self.tool != Tool::MsScissors || state.pointer_scope != self.selection_scope {
+            state.scissors = Default::default();
+        }
         if state.pointer_scope != self.selection_scope {
             state.reset_pointer();
             state.hovering = false;
@@ -1047,8 +1062,11 @@ impl<'a> MoleculeCanvas<'a> {
             pointer: None,
             selection_scope: (0, 0),
             selection_inspector_inset: 0.,
+            inspector_overlay_width: 0.,
             nmr: None,
             locant_highlight: &[],
+            ms_label_threshold: 50,
+            ms_ion: Default::default(),
             point_highlight: vec![],
             problem_atom: None,
             reaction_preview: None,
@@ -1140,26 +1158,23 @@ fn rgb(c: [u8; 3]) -> Color {
 }
 
 impl MoleculeCanvas<'_> {
-    pub(crate) fn describe_energy_profiles(
+    pub(crate) fn describe_figures(
         &self,
+        state: &State,
         bounds: Rectangle,
         operation: &mut dyn iced::advanced::widget::Operation,
     ) {
         use reshiki::accessibility::{Node, Role};
         let paper = self.guides.paper(bounds);
-        for (id, (lo, hi), name) in reshiki::scene::irc_profile_descriptions(self.doc) {
-            let lo = self.camera.screen(lo, paper);
-            let hi = self.camera.screen(hi, paper);
-            let at = iced::Point::new(lo.x + paper.x, lo.y + paper.y);
-            let area = Rectangle::new(at, iced::Size::new(hi.x - lo.x, hi.y - lo.y));
+        let mut describe = |id, name, area: Rectangle| {
             let Some(bounds) = area.intersection(&paper) else {
-                continue;
+                return;
             };
             operation.custom(
                 None,
                 bounds,
                 &mut Node {
-                    id: format!("energy-profile-{id}"),
+                    id,
                     name,
                     role: Role::Image,
                     enabled: true,
@@ -1171,6 +1186,18 @@ impl MoleculeCanvas<'_> {
                     visible_bounds: Some(bounds),
                 },
             );
+        };
+        for (id, (lo, hi), name) in reshiki::scene::irc_profile_descriptions(self.doc) {
+            let lo = self.camera.screen(lo, paper);
+            let hi = self.camera.screen(hi, paper);
+            let at = iced::Point::new(lo.x + paper.x, lo.y + paper.y);
+            let area = Rectangle::new(at, iced::Size::new(hi.x - lo.x, hi.y - lo.y));
+            describe(format!("energy-profile-{id}"), name, area);
+        }
+        if self.tool == Tool::MsScissors {
+            state
+                .scissors
+                .describe(&state.scene.borrow(), paper, describe);
         }
     }
 
@@ -1388,6 +1415,9 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
             }
         }
         self.draw_irc_tip(&mut frame, state, theme, paper, cursor);
+        if self.tool == Tool::MsScissors {
+            self.draw_scissors(state, &mut frame, paper, cursor);
+        }
         let (mut layers, shifts) = frame.finish_shifted();
         *state.shifts.borrow_mut() = shifts;
         let mut frame = layered::Frame::new(renderer, bounds.size()).with_theme(theme);

@@ -434,6 +434,27 @@ fn marked_atom_menu_starts_positioning_without_changing_the_drawing() -> Result<
 }
 
 #[test]
+fn isotope_envelope_targets_the_hit_molecule_inside_a_multi_selection() -> Result<(), String> {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let a = app.tab.doc.add_atom("C", World::new(0., 0.));
+    let b = app.tab.doc.add_atom("O", World::new(110., 0.));
+    let original = app.tab.doc.clone();
+    app.edit(Edit::ContextMenu {
+        at: World::new(110., 0.),
+        position: Point::new(40., 20.),
+        selected: vec![a, b],
+        hit: vec![b],
+    });
+    run_item(&mut app, Page::Main, "Isotope envelope")?;
+    assert_eq!(app.inspector_tab, InspectorTab::IsotopeEnvelope);
+    assert_eq!(app.tab.selected, [b]);
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+    Ok(())
+}
+
+#[test]
 fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result<(), String> {
     let (mut app, _) = App::new();
     app.tab.doc = reshiki::rings::Preset::Regular.document(42., false);
@@ -457,6 +478,8 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Chemical names…",
             "Compound labels…",
             "Number compound",
+            "Isotope envelope",
+            "MS Scissors",
             "Show formula & masses below",
             "Show properties",
             "Select molecule",
@@ -492,6 +515,24 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
         )
         .collect::<Vec<_>>()
     );
+    assert!(app.context_entries(Page::Main).iter().any(|entry| matches!(
+        entry,
+        Entry::Item {
+            label: "Isotope envelope",
+            action: Action::Run(message),
+            enabled: true,
+            ..
+        } if matches!(message.as_ref(), Message::Inspector(InspectorTab::IsotopeEnvelope))
+    )));
+    assert!(app.context_entries(Page::Main).iter().any(|entry| matches!(
+        entry,
+        Entry::Item {
+            label: "MS Scissors",
+            action: Action::Run(message),
+            enabled: true,
+            ..
+        } if matches!(message.as_ref(), Message::Tool(Tool::MsScissors))
+    )));
     // Join and Merge both stay, unavailable below their minimum selection.
     assert_eq!(
         enabled(&app, Page::Main, "Join selected atoms or bonds"),

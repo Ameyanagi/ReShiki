@@ -2,10 +2,40 @@
 use super::{App, Message};
 use crate::canvas::Tool;
 use reshiki::{
-    document::Point,
+    document::{Document, Point},
     editing,
     graphics::{BracketSides, Graphic, GraphicStyle},
+    scene,
 };
+
+/// Center a figure below its source and skip any drawings or captions in the way.
+pub(super) fn figure_below(doc: &Document, ids: &[u64], size: Point) -> Option<Point> {
+    let scheme = reshiki::molecule_names::include_annotations(doc, ids);
+    let other: Vec<_> = doc.object_ids().filter(|id| !scheme.contains(id)).collect();
+    let gap = doc.drawing_style.bond_length_world;
+    let mut selections = vec![scheme];
+    selections.extend(reshiki::editing::groups(doc, &other));
+    let bounds = scene::selections_bounds(doc, &selections);
+    let [Some((lo, hi)), rest @ ..] = bounds.as_slice() else {
+        return None;
+    };
+    let x = lo.x + (hi.x - lo.x - size.x) * 0.5;
+    let mut obstacles: Vec<_> = rest
+        .iter()
+        .flatten()
+        .copied()
+        .chain(reshiki::models3d::zero_order_obstacles(doc))
+        .filter(|(lo, hi)| lo.x < x + size.x + gap && hi.x > x - gap)
+        .collect();
+    obstacles.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    let mut y = hi.y + gap;
+    for (lo, hi) in obstacles {
+        if lo.y < y + size.y + gap && hi.y + gap > y {
+            y = hi.y + gap;
+        }
+    }
+    Some(Point::new(x, y))
+}
 
 impl App {
     /// Replaces the selection and refreshes its cached inspector controls.
@@ -13,6 +43,12 @@ impl App {
         self.tab.connect = None;
         self.tab.selected_bond = None;
         self.tab.selected_model_view = None;
+        if self.inspector_tab == super::InspectorTab::IsotopeEnvelope
+            && self.tab.selected != ids
+            && ids.iter().any(|&id| self.tab.doc.atom(id).is_some())
+        {
+            self.inspect_intact_molecule();
+        }
         self.tab.selected = ids;
         // A key object that left the selection is cleared silently.
         self.tab

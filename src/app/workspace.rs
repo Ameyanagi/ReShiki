@@ -423,6 +423,7 @@ impl App {
         canvas(MoleculeCanvas {
             pointer: Some(&self.canvas_pointer),
             selection_scope: self.canvas_scope(),
+            inspector_overlay_width: self.inspector_overlay_width(),
             selection_inspector_inset: if self.compact_inspector() && !self.inspector_open {
                 self.inspector_preferred_width
                     .min(self.max_inspector_width())
@@ -465,6 +466,8 @@ impl App {
             hidden_annotation: self.inline_label_id(),
             bond_drawing: self.tab.bond_drawing,
             chain_drawing: self.tab.chain_drawing,
+            ms_label_threshold: self.toolbar.ms_label_threshold,
+            ms_ion: self.tab.inspector_ui.isotope_ion,
             graphics: GraphicOptions {
                 table_grid: self.tab.table_inputs.grid,
                 table_cell: self.active_table_cell(),
@@ -540,7 +543,7 @@ impl App {
         })
         .sync_state(MoleculeCanvas::sync_pointer)
         .shifted(crate::canvas::State::shifts)
-        .describe(MoleculeCanvas::describe_energy_profiles)
+        .describe(MoleculeCanvas::describe_figures)
         .width(Length::Fill)
         .height(Length::Fill)
         .into()
@@ -836,7 +839,7 @@ impl App {
                     studio.can_undo().then_some(Message::Undo)
                 } else {
                     self.text_history_available(false)
-                        .unwrap_or_else(|| self.tab.history.can_undo())
+                        .unwrap_or_else(|| self.tool != Tool::MsScissors && self.tab.history.can_undo())
                         .then_some(Message::Undo)
                 },
                 false
@@ -848,7 +851,7 @@ impl App {
                     studio.can_redo().then_some(Message::Redo)
                 } else {
                     self.text_history_available(true)
-                        .unwrap_or_else(|| self.tab.history.can_redo())
+                        .unwrap_or_else(|| self.tool != Tool::MsScissors && self.tab.history.can_redo())
                         .then_some(Message::Redo)
                 },
                 false
@@ -993,8 +996,8 @@ impl App {
         let symbols = graphic_hint(self.toolbar.symbol, "Chemical symbols");
         let orbitals = graphic_hint(self.toolbar.orbital, "Orbitals");
         let keyboard = self.keyboard_drawing_active();
-        let tools = [
-            (
+        let selection = row![
+            self.tool_palette_button(
                 Tool::Select,
                 if keyboard {
                     "Select / move · Esc or toolbar"
@@ -1002,7 +1005,7 @@ impl App {
                     "Select / move · v"
                 },
             ),
-            (
+            self.tool_palette_button(
                 Tool::Lasso,
                 if keyboard {
                     "Lasso select · Toolbar"
@@ -1010,8 +1013,20 @@ impl App {
                     "Lasso select · l"
                 },
             ),
-            (Tool::Erase, "Eraser"),
-            (Tool::Tilt, "3D tilt"),
+        ]
+        .spacing(4);
+        let eraser = self.tool_palette_button(Tool::Erase, "Eraser");
+        let scissors =
+            self.tool_palette_button(Tool::MsScissors, "MS Scissors · Drag across bonds");
+        let mut grid = column![selection].spacing(TOOL_GAP);
+        if self.show_tilt() {
+            grid = grid
+                .push(row![eraser, self.tool_palette_button(Tool::Tilt, "3D tilt")].spacing(4))
+                .push(scissors);
+        } else {
+            grid = grid.push(row![eraser, scissors].spacing(4));
+        }
+        let tools = [
             (Tool::Bond(1), single.as_str()),
             (Tool::Bond(2), double.as_str()),
             (Tool::Bond(3), triple.as_str()),
@@ -1041,10 +1056,7 @@ impl App {
             (Tool::Equipment, super::equipment::INSERT),
             (Tool::Icons, "Icons"),
         ];
-        let mut grid = column![].spacing(TOOL_GAP);
-        let mut tools = tools
-            .into_iter()
-            .filter(|(tool, _)| *tool != Tool::Tilt || self.show_tilt());
+        let mut tools = tools.into_iter();
         while let Some((tool, hint)) = tools.next() {
             let mut line = row![self.tool_palette_button(tool, hint)].spacing(4);
             if let Some((tool, hint)) = tools.next() {
@@ -1101,15 +1113,45 @@ impl App {
         container(palette)
             .width(PALETTE_WIDTH)
             .height(Length::Fill)
-            .padding([14, 0])
+            .padding([if self.compact_tool_palette() { 10 } else { 14 }, 0])
             .style(panel)
             .into()
     }
 
+    pub(super) fn isotope_label_cutoff(&self, scope: &'static str) -> Element<'_, Message> {
+        #[derive(Clone, Copy, PartialEq)]
+        struct Percent(u8);
+        impl std::fmt::Display for Percent {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{}%", self.0)
+            }
+        }
+        tool_choice(
+            scope,
+            "threshold",
+            "Minimum relative abundance for peak labels",
+            vec![
+                Percent(0),
+                Percent(10),
+                Percent(25),
+                Percent(50),
+                Percent(75),
+                Percent(100),
+            ],
+            Some(Percent(self.toolbar.ms_label_threshold)),
+            |p| Message::MsLabelThreshold(p.0),
+        )
+    }
+
+    // Leave the last atom row above the fade even when 3D tilt adds a row.
+    fn compact_tool_palette(&self) -> bool {
+        self.window_size.height < 760.
+    }
+
     fn tool_palette_button(&self, tool: Tool, hint: &str) -> Element<'_, Message> {
         let family = super::palettes::family(tool);
-        let height = if self.window_size.height < 760. {
-            25.
+        let height = if self.compact_tool_palette() {
+            24.
         } else {
             TOOL_BUTTON_HEIGHT
         };
@@ -1655,6 +1697,54 @@ impl App {
         }
         if self.tab.joining.is_some() {
             return context_frame(self.join_bar());
+        }
+        if self.tool == Tool::MsScissors {
+            let width = self.canvas_column_width();
+            return context_frame(
+                row![
+                    hover_hint(
+                        text(tool_name(self.tool).0).size(12),
+                        self.tool.hint(),
+                        tooltip::Position::Bottom,
+                    ),
+                    text(if width < 500. {
+                        ""
+                    } else if width < 640. {
+                        "Shift-drag to add"
+                    } else if width < 865. {
+                        "Drag to cut · Shift-drag to add"
+                    } else {
+                        "Drag across bonds · Shift-drag to add · Click blank space to clear"
+                    })
+                    .size(11)
+                    .style(muted_text),
+                    Space::new().width(Length::Fill),
+                    (width >= 550.).then(|| {
+                        text(if width >= 700. {
+                            "Ion / adduct"
+                        } else {
+                            "Adduct"
+                        })
+                        .size(12)
+                    }),
+                    self.isotope_ion_choice("ms-scissors"),
+                    hover_hint(
+                        text(if width < 550. {
+                            "Label ≥"
+                        } else {
+                            "Label peaks ≥"
+                        })
+                        .size(12),
+                        "Minimum relative abundance for peak labels. All peaks remain visible.",
+                        tooltip::Position::Bottom,
+                    ),
+                    self.isotope_label_cutoff("ms-scissors"),
+                    accessible_command("ms-scissors-done", "Exit MS Scissors", "Done")
+                        .on_press(Message::Tool(Tool::Select)),
+                ]
+                .spacing(CONTEXT_GAP)
+                .align_y(Alignment::Center),
+            );
         }
         if !self.text_style_active() {
             let commands =
@@ -2552,6 +2642,7 @@ impl App {
             InspectorTab::ThemeGenerator => self.theme_generator_panel(),
             InspectorTab::Properties if self.tab.joining.is_some() => self.join_panel(),
             InspectorTab::Properties => self.properties_panel(),
+            InspectorTab::IsotopeEnvelope => self.isotope_envelope_panel(),
             InspectorTab::Predict => {
                 let (body, transport) = self.predict_inspector_parts();
                 pinned = transport;
@@ -4124,7 +4215,7 @@ pub(super) fn accessible_unit_field<'a>(
 
 /// The context row and Properties share values/actions, but each visible
 /// instance needs its own native identity and keyboard focus target.
-fn tool_choice<'a, T: ToString + PartialEq + Clone + 'a>(
+pub(super) fn tool_choice<'a, T: ToString + PartialEq + Clone + 'a>(
     scope: &'static str,
     key: &'static str,
     name: &'static str,
@@ -4648,6 +4739,7 @@ fn tool_name(tool: Tool) -> (Cow<'static, str>, Cow<'static, str>) {
         // "Max atoms" beside it still marks the snaking mode.
         Tool::Chain(_) => return ("Snaking chain".into(), "Chain".into()),
         Tool::Tilt => "3D tilt",
+        Tool::MsScissors => "MS Scissors",
         Tool::StretchBond { .. } => "Stretch bond",
         Tool::Atom => "Atom label",
         // The bond pick list beside it names the preset.

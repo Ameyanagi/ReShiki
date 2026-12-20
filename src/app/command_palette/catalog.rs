@@ -457,6 +457,15 @@ pub(super) fn for_palette(app: &App) -> (Vec<Command>, Vec<String>) {
     }));
     list.extend(view(app));
     list.extend(tools());
+    if app.tool == Tool::MsScissors {
+        for command in &mut list {
+            if let Run::Send(messages) = &command.run
+                && let Some(reason) = messages.iter().find_map(|m| app.scissors_blocked_edit(m))
+            {
+                command.need = Need::Blocked(reason);
+            }
+        }
+    }
     let mut hidden = Vec::new();
     if app.drawing_focus() {
         let structure = app.structure_controls().is_some();
@@ -1579,6 +1588,13 @@ fn analysis(app: &App) -> Vec<Command> {
             "stereo wedges hashes redraw iupac",
             vec![Message::Stereo(super::super::stereo::Action::Redraw)],
         ),
+        Command::new(
+            "Isotope envelope",
+            Analyze,
+            "Preview isotope peaks or ion adducts and insert a table or spectrum below a molecule",
+            "mass spec mass spectrum mass spectrometry isotope pattern natural isotopic distribution exact mass abundance insert table fragments adduct ammonium sodium potassium protonated deprotonated m/z",
+            Run::Send(vec![Message::Inspector(InspectorTab::IsotopeEnvelope)]),
+        ),
         molecule(
             "Predict NMR",
             "Predict ¹H or ¹³C NMR shifts for the selected molecule",
@@ -2505,6 +2521,13 @@ fn tools() -> Vec<Command> {
         tool("Select tool", "pointer arrow pick", Tool::Select).keys("v"),
         tool("Lasso tool", "freehand select", Tool::Lasso).keys("l"),
         tool("Tilt tool", "3d rotate perspective", Tool::Tilt),
+        send(
+            "MS Scissors",
+            T,
+            "Drag across bonds to preview exact radical masses and isotope patterns",
+            "fragment scissors cut homolysis radical cleavage",
+            Message::Tool(Tool::MsScissors),
+        ),
         tool(
             "Straight chain tool",
             "alkyl zigzag carbon chain",
