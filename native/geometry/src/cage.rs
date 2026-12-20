@@ -11,7 +11,7 @@ pub(super) struct Cage {
 impl Cage {
     pub(super) fn from_molecule(mol: &Molecule) -> Option<Self> {
         if mol.num_atoms() < 20
-            || mol.atoms().iter().any(|atom| {
+            || mol.topology().atoms.iter().any(|atom| {
                 atom.atomic_number() != 6
                     || atom.formal_charge() != 0
                     || atom.hybridization() != Hybridization::Sp2

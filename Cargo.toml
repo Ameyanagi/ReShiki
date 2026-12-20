@@ -67,11 +67,11 @@ version = "0.18.0"
 
 [workspace.dependencies]
 # Pin axtb only here. The dependency audit checks the recorded copies.
-axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "648ca6fe0beea6d3c429a8f6b17f9da85d98692e" }
-nazuchem-ir = { git = "https://github.com/Ameyanagi/nazuchem", rev = "5dd39d8245b43d3437c9bb2ab881eeafca8221d7" }
-nazuchem-kernel = { git = "https://github.com/Ameyanagi/nazuchem", rev = "5dd39d8245b43d3437c9bb2ab881eeafca8221d7" }
-nazuchem-n2s = { git = "https://github.com/Ameyanagi/nazuchem", rev = "5dd39d8245b43d3437c9bb2ab881eeafca8221d7" }
-nazuchem-s2n = { git = "https://github.com/Ameyanagi/nazuchem", rev = "5dd39d8245b43d3437c9bb2ab881eeafca8221d7" }
+axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "76dd66d8b1fa447b7306873c000167b96e2fc5bd" }
+nazuchem-ir = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
+nazuchem-kernel = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
+nazuchem-n2s = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
+nazuchem-s2n = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 reshiki-macos = { path = "native/macos" }
@@ -125,7 +125,7 @@ nazuchem-n2s = { workspace = true }
 reshiki-geometry = { path = "native/geometry" }
 accesskit = "=0.24.1"
 reshiki-process-heap = { path = "crates/process-heap" }
-cosmolkit-inchi = { version = "=0.5.0", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "501f7b234031ba4d87461e14d0947c77a7d1a631" }
+cosmolkit-inchi = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "9e6e7f5467f617a8670961ad4782e741c9bdc5f7" }
 reshiki-depict-math = { path = "crates/depict-math" }
 reshiki-chemistry = { path = "crates/chemistry" }
 reshiki-model = { path = "crates/model" }
@@ -405,8 +405,8 @@ miniz_oxide = "0.8"
 # dependency's [patch], so ReShiki repeats them to
 # build what the fork validated. Only the xtb graph uses gemm. Same revision as
 # axtb-driver above.
-gemm-common = { git = "https://github.com/Ameyanagi/axtb", rev = "648ca6fe0beea6d3c429a8f6b17f9da85d98692e" }
-private-gemm-x86 = { git = "https://github.com/Ameyanagi/axtb", rev = "648ca6fe0beea6d3c429a8f6b17f9da85d98692e" }
+gemm-common = { git = "https://github.com/Ameyanagi/axtb", rev = "76dd66d8b1fa447b7306873c000167b96e2fc5bd" }
+private-gemm-x86 = { git = "https://github.com/Ameyanagi/axtb", rev = "76dd66d8b1fa447b7306873c000167b96e2fc5bd" }
 # Preserve libjpeg's small-component and edge chroma sampling semantics.
 zune-jpeg = { path = "vendor/zune-jpeg" }
 # Preserve requested variable-font weights through SVG and selectable PDF text.

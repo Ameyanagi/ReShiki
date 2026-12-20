@@ -364,7 +364,7 @@ class RustBuildTests(unittest.TestCase):
                 self.assertTrue(metadata["production"])
                 self.assertEqual(metadata["target"], target)
                 self.assertEqual(metadata["dependency"]["name"], "cosmolkit-inchi")
-                self.assertEqual(metadata["dependency"]["version"], "0.5.0")
+                self.assertEqual(metadata["dependency"]["version"], "0.6.6")
                 self.assertIn("crates/chemistry/src/inchi/kernel.rs", metadata["source_hashes"])
                 self.assertFalse(
                     any(str(arg).endswith((".c", ".cpp")) for cmd in commands for arg in cmd)

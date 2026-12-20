@@ -12,4 +12,4 @@ thiserror = "2"
 
 [dev-dependencies]
 # MMFF94 benchmark potential only; release code reaches MMFF through the geometry worker.
-cosmolkit = { version = "=0.5.0", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "501f7b234031ba4d87461e14d0947c77a7d1a631", default-features = false, features = ["cap-conformer", "cap-forcefields", "cap-hydrogens", "cap-sanitize", "cap-smiles"] }
+cosmolkit = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "9e6e7f5467f617a8670961ad4782e741c9bdc5f7", default-features = false, features = ["cap-conformer", "cap-forcefields", "cap-hydrogens", "cap-sanitize", "cap-smiles"] }

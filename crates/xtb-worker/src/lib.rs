@@ -16,7 +16,7 @@ mod worker;
 
 pub use worker::serve;
 
-pub const AXTB_REV: &str = "648ca6fe0beea6d3c429a8f6b17f9da85d98692e";
+pub const AXTB_REV: &str = "76dd66d8b1fa447b7306873c000167b96e2fc5bd";
 pub const AXTB_SOURCE: &str = "https://github.com/Ameyanagi/axtb";
 pub const AXTB_LICENSE: &str = "LGPL-3.0-or-later";
 pub const INCLUDED: bool = cfg!(feature = "engine");

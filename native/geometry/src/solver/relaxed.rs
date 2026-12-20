@@ -157,7 +157,7 @@ pub(super) fn apply_uff_type_fallback(prepared: &mut Molecule) -> Result<bool> {
                 .map_err(|error| error.to_string())?;
             changed = true;
         } else {
-            atom.set_hybridization(prepared.atoms()[index].hybridization());
+            atom.set_hybridization(prepared.topology().atoms[index].hybridization());
         }
     }
     if changed {
@@ -209,7 +209,7 @@ fn atom_has_parameters(atom: &Atom, total_valence: i32, conjugated: bool) -> Res
 pub(super) fn check_field(mol: &Molecule, field: ForceField) -> Result<()> {
     if field != ForceField::UFF {
         require(
-            !mol.atoms().iter().any(metal),
+            !mol.topology().atoms.iter().any(metal),
             "MMFF parameters are unavailable for metal-containing relaxed geometry; use UFF",
         )?;
         return check_field_parameters(mol, field).map_err(|error| format!("{error}; use UFF"));
@@ -224,7 +224,7 @@ pub(super) fn check_field(mol: &Molecule, field: ForceField) -> Result<()> {
         .atom_metadata(false)
         .map_err(|error| error.to_string())?;
     let mut missing = BTreeSet::new();
-    for (index, atom) in mol.atoms().iter().enumerate() {
+    for (index, atom) in mol.topology().atoms.iter().enumerate() {
         if !atom_has_parameters(atom, metadata[index].total_valence, conjugated(mol, index))? {
             missing.insert(symbol(atom));
         }
@@ -328,7 +328,7 @@ pub(super) fn approximations(mol: &Molecule) -> Result<Vec<String>> {
     let metadata = mol
         .atom_metadata(false)
         .map_err(|error| error.to_string())?;
-    for (index, atom) in mol.atoms().iter().enumerate() {
+    for (index, atom) in mol.topology().atoms.iter().enumerate() {
         let element = symbol(atom);
         let mut note = |category, text| notes.insert((element, category, text));
         let neighbors = mol.topology().adjacency.neighbors_of(index).len();
@@ -412,7 +412,7 @@ pub(super) fn starting_coordinates(
     }
     validate_geometry(original, &points)?;
     let positioned = original
-        .with_only_3d_conformer(rows(&points))
+        .with_only_3d_conformer(points)
         .map_err(|error| error.to_string())?;
     let expanded = with_hydrogens(&positioned, request.atoms.len(), true)?;
     require(
@@ -453,7 +453,7 @@ pub(super) fn relax_hydrogens(
         .map(|&point| sub(point, origin))
         .collect();
     let positioned = mol
-        .with_only_3d_conformer(rows(&centered))
+        .with_only_3d_conformer(centered)
         .map_err(|error| error.to_string())?;
     let mut field = force_field(&positioned, request.field)?;
     let fixed: Vec<_> = (0..original_count).map(AtomId::new).collect();
@@ -487,7 +487,7 @@ pub(super) fn relax_hydrogens(
 /// of two centres could pull a shared bridging donor apart.
 fn lift_octahedral_ligands(mol: &Molecule, points: &mut [[f64; 3]]) {
     let adjacency = &mol.topology().adjacency;
-    let mut centres = mol.atoms().iter().filter(|atom| {
+    let mut centres = mol.topology().atoms.iter().filter(|atom| {
         atom.hybridization() == Hybridization::Sp3d2
             && adjacency.neighbors_of(atom.id().index()).len() == 6
     });
@@ -516,7 +516,7 @@ fn lift_octahedral_ligands(mol: &Molecule, points: &mut [[f64; 3]]) {
 }
 
 fn misshaped_centres(mol: &Molecule) -> impl Iterator<Item = &Atom> {
-    mol.atoms().iter().filter(|atom| {
+    mol.topology().atoms.iter().filter(|atom| {
         let count = mol
             .topology()
             .adjacency

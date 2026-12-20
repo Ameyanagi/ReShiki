@@ -9,7 +9,7 @@
     "commit": "42e87ac6efb1bd9f578986f5ea7ee1faa8e93c91",
     "license": "MIT",
     "copyright": "2017 Daniel Lowe",
-    "resource_fingerprint": "8675cf5ccb7316d5249a177fe7bea60dfef520f9f65ba91a1c801dd1a76212e2",
+    "resource_fingerprint": "fadcffe2bc19fccca5003e893064fe84caba5b1d5ff992ace75a120ee84a5b4a",
     "initial_selection": {
       "version": "2.9.0",
       "commit": "b91b610af5ab07560fedb20730d7aef46bb2bca0",
@@ -26,7 +26,7 @@
       },
       {
         "path": "tests/fixtures/naming/opsin/xml/arylGroups.xml",
-        "sha256": "16b7b7c03673499fcfd6ee0bee17c7bd1583224cebf2fd9e409e6610e840a7e8"
+        "sha256": "5812a3d2d0a2470e66b1890e5d5eef4a075c9cae2dfa7c82fb39e373544fd01a"
       },
       {
         "path": "tests/fixtures/naming/opsin/xml/arylSubstituents.xml",
@@ -70,15 +70,15 @@
       },
       {
         "path": "tests/fixtures/naming/opsin/xml/simpleGroups.xml",
-        "sha256": "1c776c51de9fe2e2114042e1ee4fc7afe8906b685346d88c2a94c33fd106bd61"
+        "sha256": "f4659e5f9b5bcce8a9f4bada06993aedeb68af54ae648024e824e12988ee4061"
       },
       {
         "path": "tests/fixtures/naming/opsin/xml/simpleSubstituents.xml",
-        "sha256": "1be5a17895f332fc2351a00820b53c158217a88e9719ff3d2eacb55a0ebf80b7"
+        "sha256": "0e2308165461cd72e2214e86058e4f19a9555b0766879ddd882305c9fa0f8113"
       },
       {
         "path": "tests/fixtures/naming/opsin/xml/suffixes.xml",
-        "sha256": "983c60d02a5f89036766a35ba82fd897a090ffdf9b40d2ef70baaebd4677a620"
+        "sha256": "0f602f32b50073ce5c6939ae4bd59c6204a90274ae423f1b364dd3f6d1d381d1"
       },
       {
         "path": "tests/fixtures/naming/opsin/xml/unsaturators.xml",
@@ -123,6 +123,6 @@
   ],
   "nazuchem": {
     "repository": "https://github.com/Ameyanagi/nazuchem",
-    "rev": "5dd39d8245b43d3437c9bb2ab881eeafca8221d7"
+    "rev": "bb56c8810369458b484f8f040a17b25d2209e3af"
   }
 }

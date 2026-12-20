@@ -52,7 +52,7 @@ Dependencies retain the licenses declared by their respective projects;
 the project-level dual license does not relicense them.
 
 The naming engines come from the nazuchem git dependency, pinned at release
-v0.2.0 (5dd39d8245b43d3437c9bb2ab881eeafca8221d7). Its repository retains
+v0.3.0 (bb56c8810369458b484f8f040a17b25d2209e3af). Its repository retains
 the per-file provenance ledger and complete crate-local notices and license
 texts:
 name-to-structure is a Rust port of OPSIN by Daniel Lowe (MIT), tracking main

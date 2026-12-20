@@ -1,17 +1,16 @@
 # InChI attribution
 
-Runtime generation and import use `cosmolkit-inchi = 0.5.0`, a pure Rust source
+Runtime generation and import use `cosmolkit-inchi = 0.6.6`, a pure Rust source
 port of InChI 1.07.5 and the RDKit adapter, from the
 [Ameyanagi/COSMolKit fork](https://github.com/Ameyanagi/COSMolKit).
-Cargo.toml and Cargo.lock pin commit `501f7b234031ba4d87461e14d0947c77a7d1a631`
-and the transitive dependency graph. That commit is upstream COSMolKit v0.5.0
-(`3cb27d5`) plus one Cargo submodule setting, documented in the fork's
-`FORK.md`. The release includes the earlier hydrogen, perchlorate,
-unknown-stereo and string-buffer compatibility corrections. The COSMolKit MIT license is retained under
-`licenses/rust/` at the original source revision. COSMolKit 0.5.0 ships no
-separate RDKit notice with this crate; RDKit's BSD notice for the adapter is
-retained in `licenses/rdkit/INCHI-ADAPTER`. Release notice collection includes
-both. No InChI C source is built or linked by the application.
+Cargo.toml and Cargo.lock pin commit `9e6e7f5467f617a8670961ad4782e741c9bdc5f7`
+and the transitive dependency graph. This is upstream COSMolKit v0.6.6
+with an optional renderer in the depiction crate. InChI includes the earlier
+hydrogen, perchlorate, unknown-stereo and
+string-buffer compatibility corrections. The complete COSMolKit license at
+this revision is retained under `licenses/rust/`. The RDKit BSD notice for
+the adapter is retained in `licenses/rdkit/INCHI-ADAPTER`. Release notice
+collection includes both. No InChI C source is built or linked by the application.
 
 The remaining notes describe ReShiki's independently adapted InChIKey code and
 the older C implementation used only to capture development reference data.

@@ -5,6 +5,7 @@ licenses/name-aliases/LICENSE-CC-BY-4.0.txt whitespace=-blank-at-eof
 
 # Preserve exact inherited license, exported data, and captured evidence whitespace.
 licenses/nmrshiftdb2/DATABASE-LICENSE.txt -text whitespace=-blank-at-eof,-blank-at-eol
+licenses/rust/texts/cosmolkit-LICENSE-d30a93209ec0.txt -text whitespace=-blank-at-eol
 tests/fixtures/nmr/ethyl-acetate-carbon-desktop.tsv -text whitespace=-blank-at-eol
 tests/fixtures/nmr/ethyl-acetate-1H.tsv -text whitespace=-blank-at-eol
 tests/fixtures/nmr/paracetamol-13C.tsv -text whitespace=-blank-at-eol

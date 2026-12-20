@@ -392,7 +392,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "axtb"
 version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "axtb-base",
  "axtb-d4",
@@ -404,7 +404,7 @@ dependencies = [
 [[package]]
 name = "axtb-base"
 version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "faer",
  "rayon",
@@ -413,7 +413,7 @@ dependencies = [
 [[package]]
 name = "axtb-d4"
 version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "axtb-base",
  "rayon",
@@ -422,7 +422,7 @@ dependencies = [
 [[package]]
 name = "axtb-driver"
 version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "axtb",
  "axtb-gfnff",
@@ -434,7 +434,7 @@ dependencies = [
 [[package]]
 name = "axtb-gfnff"
 version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "axtb-base",
  "axtb-d4",
@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "axtb-gxtb"
 version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "axtb",
  "axtb-base",
@@ -456,7 +456,7 @@ dependencies = [
 [[package]]
 name = "axtb-solvation"
 version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "axtb-base",
 ]
@@ -918,8 +918,8 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-alignment",
  "cosmolkit-conformer",
@@ -928,16 +928,18 @@ dependencies = [
  "cosmolkit-io",
  "cosmolkit-macros",
  "cosmolkit-model",
+ "cosmolkit-search",
  "cosmolkit-smiles",
  "cosmolkit-stereo",
 ]
 
 [[package]]
 name = "cosmolkit-alignment"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-core",
+ "cosmolkit-macros",
  "cosmolkit-model",
  "cosmolkit-search",
  "cosmolkit-types",
@@ -946,12 +948,13 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-conformer"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-alignment",
  "cosmolkit-core",
  "cosmolkit-forcefields",
+ "cosmolkit-macros",
  "cosmolkit-model",
  "cosmolkit-search",
  "libc",
@@ -963,9 +966,10 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-core"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
+ "cosmolkit-macros",
  "cosmolkit-model",
  "cosmolkit-ringdecomposer",
  "cosmolkit-types",
@@ -975,8 +979,8 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-cx"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-core",
  "cosmolkit-model",
@@ -984,10 +988,11 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-forcefields"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-core",
+ "cosmolkit-macros",
  "cosmolkit-model",
  "cosmolkit-search",
  "thiserror 2.0.20",
@@ -995,20 +1000,23 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-inchi"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "bytemuck",
+ "cpu-time",
  "hexf-parse",
  "memchr",
+ "web-time",
 ]
 
 [[package]]
 name = "cosmolkit-io"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-core",
+ "cosmolkit-macros",
  "cosmolkit-model",
  "cosmolkit-types",
  "thiserror 2.0.20",
@@ -1016,8 +1024,8 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-macros"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1026,8 +1034,8 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-model"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-types",
  "serde_json",
@@ -1036,21 +1044,21 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-ringdecomposer"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "cosmolkit-search"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-core",
  "cosmolkit-cx",
+ "cosmolkit-macros",
  "cosmolkit-model",
- "cosmolkit-smiles",
  "cosmolkit-types",
  "serde_json",
  "thiserror 2.0.20",
@@ -1059,11 +1067,12 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-smiles"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-core",
  "cosmolkit-cx",
+ "cosmolkit-macros",
  "cosmolkit-model",
  "cosmolkit-types",
  "thiserror 2.0.20",
@@ -1071,10 +1080,11 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-stereo"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
  "cosmolkit-core",
+ "cosmolkit-macros",
  "cosmolkit-model",
  "cosmolkit-types",
  "thiserror 2.0.20",
@@ -1082,11 +1092,22 @@ dependencies = [
 
 [[package]]
 name = "cosmolkit-types"
-version = "0.5.0"
-source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=501f7b234031ba4d87461e14d0947c77a7d1a631#501f7b234031ba4d87461e14d0947c77a7d1a631"
+version = "0.6.6"
+source = "git+https://github.com/Ameyanagi/COSMolKit.git?rev=9e6e7f5467f617a8670961ad4782e741c9bdc5f7#9e6e7f5467f617a8670961ad4782e741c9bdc5f7"
 dependencies = [
+ "hashify",
  "serde",
  "thiserror 2.0.20",
+]
+
+[[package]]
+name = "cpu-time"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9e393a7668fe1fad3075085b86c781883000b4ede868f43627b34a87c8b7ded"
+dependencies = [
+ "libc",
+ "winapi",
 ]
 
 [[package]]
@@ -1852,7 +1873,7 @@ dependencies = [
 [[package]]
 name = "gemm-common"
 version = "0.18.2"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -2178,6 +2199,17 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+
+[[package]]
+name = "hashify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "04a037b1848eada162d6534c206770180e6bfc0eaa97292250c3e7179d8b1f73"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
+]
 
 [[package]]
 name = "heck"
@@ -3314,8 +3346,8 @@ dependencies = [
 
 [[package]]
 name = "nazuchem-ir"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/nazuchem?rev=5dd39d8245b43d3437c9bb2ab881eeafca8221d7#5dd39d8245b43d3437c9bb2ab881eeafca8221d7"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/nazuchem?rev=bb56c8810369458b484f8f040a17b25d2209e3af#bb56c8810369458b484f8f040a17b25d2209e3af"
 dependencies = [
  "serde",
  "serde_json",
@@ -3324,8 +3356,8 @@ dependencies = [
 
 [[package]]
 name = "nazuchem-kernel"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/nazuchem?rev=5dd39d8245b43d3437c9bb2ab881eeafca8221d7#5dd39d8245b43d3437c9bb2ab881eeafca8221d7"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/nazuchem?rev=bb56c8810369458b484f8f040a17b25d2209e3af#bb56c8810369458b484f8f040a17b25d2209e3af"
 dependencies = [
  "serde",
  "thiserror 2.0.20",
@@ -3334,8 +3366,8 @@ dependencies = [
 
 [[package]]
 name = "nazuchem-n2s"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/nazuchem?rev=5dd39d8245b43d3437c9bb2ab881eeafca8221d7#5dd39d8245b43d3437c9bb2ab881eeafca8221d7"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/nazuchem?rev=bb56c8810369458b484f8f040a17b25d2209e3af#bb56c8810369458b484f8f040a17b25d2209e3af"
 dependencies = [
  "nazuchem-ir",
  "nazuchem-kernel",
@@ -3345,8 +3377,8 @@ dependencies = [
 
 [[package]]
 name = "nazuchem-s2n"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/nazuchem?rev=5dd39d8245b43d3437c9bb2ab881eeafca8221d7#5dd39d8245b43d3437c9bb2ab881eeafca8221d7"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/nazuchem?rev=bb56c8810369458b484f8f040a17b25d2209e3af#bb56c8810369458b484f8f040a17b25d2209e3af"
 dependencies = [
  "nazuchem-ir",
  "nazuchem-kernel",
@@ -4187,7 +4219,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 [[package]]
 name = "private-gemm-x86"
 version = "0.1.22"
-source = "git+https://github.com/Ameyanagi/axtb?rev=648ca6fe0beea6d3c429a8f6b17f9da85d98692e#648ca6fe0beea6d3c429a8f6b17f9da85d98692e"
+source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
 dependencies = [
  "crossbeam",
  "defer",

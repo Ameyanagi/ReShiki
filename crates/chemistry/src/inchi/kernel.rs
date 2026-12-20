@@ -27,7 +27,7 @@ mod allene;
 mod tests;
 
 pub const VERSION: &str = "1.07.5";
-pub const CRATE_VERSION: &str = "0.5.0";
+pub const CRATE_VERSION: &str = "0.6.6";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -481,6 +481,12 @@ impl MolToInchiToolkit for Toolkit {
     }
 }
 impl InchiToMolToolkit for Toolkit {
+    fn valence_list(&self, number: u8) -> Result<&[i32], InchiToolkitError> {
+        cosmolkit_core::required_valence_list(number).map_err(error)
+    }
+    fn default_valence(&self, number: u8) -> Result<i32, InchiToolkitError> {
+        cosmolkit_core::rdkit_default_valence(number).map_err(error)
+    }
     fn atomic_number(&mut self, symbol: &[u8]) -> Result<i32, InchiToolkitError> {
         integer(
             ELEMENTS

@@ -1,12 +1,12 @@
 # Rust InChI worker
 
-The helper uses `cosmolkit-inchi = 0.5.0` (InChI 1.07.5) from
-[Ameyanagi/COSMolKit](https://github.com/Ameyanagi/COSMolKit), pinned to commit
-`501f7b234031ba4d87461e14d0947c77a7d1a631`. That commit is upstream COSMolKit v0.5.0
-(`3cb27d5`) plus one Cargo submodule setting. The release includes the
-heavy-element hydrogen table, perchlorate match ordering, RDKit's explicit
-unknown-stereo handling and string terminators for long inputs. See its
-[fork notes](https://github.com/Ameyanagi/COSMolKit/blob/501f7b234031ba4d87461e14d0947c77a7d1a631/FORK.md).
+The helper uses `cosmolkit-inchi = 0.6.6` (InChI 1.07.5) from
+[Ameyanagi/COSMolKit](https://github.com/Ameyanagi/COSMolKit), pinned to
+`9e6e7f5467f617a8670961ad4782e741c9bdc5f7`. This tracks upstream
+[v0.6.6](https://github.com/cosmol-studio/COSMolKit/tree/v0.6.6) with a [packaging change](https://github.com/Ameyanagi/COSMolKit/blob/9e6e7f5467f617a8670961ad4782e741c9bdc5f7/FORK.md)
+that makes drawing dependencies optional. The InChI crate retains
+the heavy-element hydrogen table, perchlorate match ordering, RDKit's explicit
+unknown-stereo handling and string terminators for long inputs.
 The application supplies ReShiki's existing Rust property-cache, Kekulé,
 sanitation, hydrogen-removal and stereochemistry routines through its toolkit
 traits. No InChI C source, FFI binding, native archive, RDKit installation or
