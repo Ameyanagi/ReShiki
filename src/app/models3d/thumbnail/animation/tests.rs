@@ -151,3 +151,22 @@ fn offscreen_movie_frames_have_square_nonempty_pixels_and_a_moving_plot_marker()
     let mut renderer = AnimationRenderer::new(&doc, 0, 480, true).unwrap();
     assert!(renderer.render(&positions, Some(&plot)).is_ok());
 }
+
+#[test]
+fn movie_outline_scale_is_independent_of_the_model_size_on_paper() {
+    let (mut doc, positions) = molecule();
+    let mut frame = |size| {
+        doc.models[0].size = size;
+        let mut renderer = AnimationRenderer::new(&doc, 0, 480, false).unwrap();
+        renderer
+            .fit(std::slice::from_ref(&positions), 0.85)
+            .unwrap();
+        renderer.render(&positions, None).unwrap()
+    };
+    let small = frame(16.);
+    let large = frame(480.);
+    assert!(
+        small == large,
+        "Fitting the model on paper changed the movie"
+    );
+}

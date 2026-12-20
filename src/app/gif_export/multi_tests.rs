@@ -346,7 +346,9 @@ fn preview_zoom_survives_movie_and_orbital_fitting() {
         // Exclude the label below the orbital panel.
         frame
             .buffer
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .take(480 * 375)
             .filter(|p| p[3] != 0)
             .count()
