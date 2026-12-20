@@ -31,11 +31,17 @@ fn pentachlorobiphenyl() -> Document {
 }
 
 #[tokio::test]
-#[ignore = "Opt-in renderer and mouse checks. Set RESHIKI_UI_QA_DIR"]
+#[ignore = "Opt-in renderer and mouse checks. Set RESHIKI_UI_QA_DIR to keep the captures"]
 async fn ms_scissors_on_the_original_canvas() {
     use crate::appearance::Mode;
-    let output = std::path::PathBuf::from(std::env::var_os("RESHIKI_UI_QA_DIR").unwrap());
-    std::fs::create_dir_all(&output).unwrap();
+    let scratch;
+    let output = if let Some(dir) = std::env::var_os("RESHIKI_UI_QA_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::path::PathBuf::from(dir)
+    } else {
+        scratch = tempfile::tempdir().unwrap();
+        scratch.path().to_owned()
+    };
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
         iced::Pixels(16.),

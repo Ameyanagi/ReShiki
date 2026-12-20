@@ -317,25 +317,13 @@ fn spectrum(
         let measured = layout(&text, &label);
         let w = measured.width + pt(2.);
         let h = measured.height + pt(2.);
-        // Close doublets can fit side by side if the second label shifts
-        // a little. Keep its stick under the middle two thirds of the text.
-        let cx = x(peak.mass);
-        let centered = cx - w / 2.;
-        let candidates =
-            std::iter::once(centered).chain(occupied.iter().flat_map(|r| [r.x + r.width, r.x - w]));
-        let Some(bounds) = candidates
-            .map(|pos| iced::Rectangle {
-                x: pos.clamp(left, width - w),
-                y: y(peak.relative) - h - pt(1.),
-                width: w,
-                height: h,
-            })
-            .filter(|bounds| {
-                (bounds.center_x() - cx).abs() <= w / 3.
-                    && !occupied.iter().any(|r| bounds.intersects(r))
-            })
-            .min_by(|a, b| (a.x - centered).abs().total_cmp(&(b.x - centered).abs()))
-        else {
+        let Some(bounds) = crate::canvas::isotope_envelope::peak_label_bounds(
+            iced::Point::new(x(peak.mass), y(peak.relative) - h - pt(1.)),
+            iced::Size::new(w, h),
+            left,
+            width,
+            &occupied,
+        ) else {
             continue;
         };
         occupied.push(bounds);

@@ -1113,7 +1113,7 @@ impl App {
         container(palette)
             .width(PALETTE_WIDTH)
             .height(Length::Fill)
-            .padding([14, 0])
+            .padding([if self.compact_tool_palette() { 10 } else { 14 }, 0])
             .style(panel)
             .into()
     }
@@ -1143,17 +1143,18 @@ impl App {
         )
     }
 
-    fn tool_button_height(&self) -> f32 {
-        if self.window_size.height < 760. {
-            25.
-        } else {
-            TOOL_BUTTON_HEIGHT
-        }
+    // Leave the last atom row above the fade even when 3D tilt adds a row.
+    fn compact_tool_palette(&self) -> bool {
+        self.window_size.height < 760.
     }
 
     fn tool_palette_button(&self, tool: Tool, hint: &str) -> Element<'_, Message> {
         let family = super::palettes::family(tool);
-        let height = self.tool_button_height();
+        let height = if self.compact_tool_palette() {
+            24.
+        } else {
+            TOOL_BUTTON_HEIGHT
+        };
         let icon = if tool == Tool::Ring {
             Icon::Ring(self.ring_size, self.aromatic_ring)
         } else if tool == Tool::Arrow {

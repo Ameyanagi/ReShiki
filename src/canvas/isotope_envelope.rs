@@ -232,6 +232,35 @@ impl Axis {
     }
 }
 
+/// Keep a peak's mass and intensity together above its stick. A wide font
+/// can put two labels a few pixels into each other, so try the nearest free
+/// edge while keeping the stick under the middle two thirds of its label.
+pub(crate) fn peak_label_bounds(
+    top_center: Point,
+    size: Size,
+    left: f32,
+    right: f32,
+    occupied: &[Rectangle],
+) -> Option<Rectangle> {
+    let centered = top_center.x - size.width / 2.;
+    let last = right - size.width;
+    if last < left {
+        return None;
+    }
+    std::iter::once(centered)
+        .chain(
+            occupied
+                .iter()
+                .flat_map(|r| [r.x + r.width, r.x - size.width]),
+        )
+        .map(|x| Rectangle::new(Point::new(x.clamp(left, last), top_center.y), size))
+        .filter(|bounds| {
+            (bounds.center_x() - top_center.x).abs() <= size.width / 3.
+                && !occupied.iter().any(|r| bounds.intersects(r))
+        })
+        .min_by(|a, b| (a.x - centered).abs().total_cmp(&(b.x - centered).abs()))
+}
+
 // Reserve both lines together, starting with the strongest signals. Include
 // neighbouring sticks and the y-axis numbers in the collision check.
 fn labels(
@@ -265,15 +294,15 @@ fn labels(
             .max(crate::app::text_width(&intensity, font))
             + 3.;
         let stick = axis.stick(peak);
-        let left = (stick.center_x() - width / 2.)
-            .min(rect.x + rect.width - width - 3.)
-            .max(axis.plot.x + 1.);
         let height = 2. * (font + 2.);
-        let bounds = Rectangle::new(
-            Point::new(left, stick.y - height - 2.),
+        if let Some(bounds) = peak_label_bounds(
+            Point::new(stick.center_x(), stick.y - height - 2.),
             Size::new(width, height),
-        );
-        if bounds.is_within(&rect) && !occupied.iter().any(|r| r.intersects(&bounds)) {
+            axis.plot.x + 1.,
+            rect.x + rect.width - 3.,
+            &occupied,
+        ) && bounds.is_within(&rect)
+        {
             occupied.push(bounds);
             result.push((bounds, mass, intensity));
         }
@@ -462,6 +491,18 @@ mod tests {
         assert!((axis.x(14.) - axis.x(13.) - (axis.x(13.) - axis.x(12.))).abs() < 0.001);
         let single = Axis::new(rect, heavy, heavy, CARD);
         assert_eq!(single.x(heavy), single.plot.center_x());
+    }
+
+    #[test]
+    fn wide_mass_labels_clear_their_neighbour_without_moving_to_another_peak() {
+        let size = Size::new(42., 22.);
+        let first = Rectangle::new(Point::new(35., 49.), size);
+        let place = |x| peak_label_bounds(Point::new(x, 51.), size, 35., 241., &[first]);
+        let second = place(94.).unwrap();
+        assert_eq!(second.x, first.x + first.width);
+        assert!(!first.intersects(&second));
+        assert!(place(74.).is_none());
+        assert_eq!(place(110.).unwrap().center_x(), 110.);
     }
 
     #[test]
