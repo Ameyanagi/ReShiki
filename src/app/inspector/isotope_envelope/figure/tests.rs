@@ -1,5 +1,6 @@
 use super::*;
 use reshiki::scene;
+use reshiki_chemistry::isotopes::Peak;
 
 const PEAKS: &[Peak] = &[
     Peak {
@@ -68,7 +69,7 @@ fn native_table_keeps_all_peaks_and_round_trips_with_the_plot() {
     assert_eq!(
         &entries[3..],
         [
-            "M-1",
+            "M−1",
             "183.923457",
             "0.012",
             "M",
@@ -88,6 +89,53 @@ fn native_table_keeps_all_peaks_and_round_trips_with_the_plot() {
             .iter()
             .any(|a| a.text == "Exact mass  184.922222 Da")
     );
+}
+
+#[test]
+fn the_ion_is_editable_at_the_upper_right_of_each_exported_result() {
+    let title = "2  ·  C₁₂H₅Cl₅  ·  Radical";
+    for mode in [InsertKind::Spectrum, InsertKind::Table, InsertKind::Both] {
+        let mut doc = Document::default();
+        let mut ion = signal();
+        ion.ion = Ion::Ammonium;
+        let start = Point::new(30., 42.);
+        let (width, height) = size(&doc, title, &ion, mode);
+        let ids = insert(&mut doc, start, title, &ion, 50, mode).unwrap();
+        let saved = Document::from_json(&doc.file_json().unwrap()).unwrap();
+        let (lo, hi) = scene::selection_bounds(&saved, &ids).unwrap();
+        assert!(lo.x >= start.x && lo.y >= start.y);
+        assert!(hi.x <= start.x + width && hi.y <= start.y + height);
+        let tags: Vec<_> = saved
+            .annotations
+            .iter()
+            .filter(|a| a.text == "[M+NH₄]⁺")
+            .collect();
+        assert_eq!(tags.len(), if mode == InsertKind::Both { 2 } else { 1 });
+        let heading = saved.annotations.iter().find(|a| a.text == title).unwrap();
+        assert!(heading.position.x + layout(title, &heading.format).width < tags[0].position.x);
+        let right = start.x + width - doc.drawing_style.world(PAD_PT);
+        for tag in &tags {
+            assert!(ids.contains(&tag.id));
+            assert!(tag.format.style.bold);
+            assert!((tag.position.x + layout(&tag.text, &tag.format).width - right).abs() < 0.01);
+        }
+        assert!((tags[0].position.y - heading.position.y).abs() < doc.drawing_style.world(1.));
+        if mode == InsertKind::Both {
+            let grid = saved.graphics.iter().find(|g| g.table.is_some()).unwrap();
+            assert!(tags[1].position.y > tags[0].position.y + doc.drawing_style.world(PLOT_PT));
+            assert!(tags[1].position.y < grid.origin.y);
+        }
+        let svg = scene::svg(&saved);
+        // The subscript and superscript can be separate text runs in the SVG.
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let text: String = xml
+            .descendants()
+            .filter(|node| node.has_tag_name("text"))
+            .filter_map(|node| node.text())
+            .collect();
+        assert_eq!(text.matches("[M+NH₄]⁺").count(), tags.len(), "{text}");
+        assert_eq!(text.contains(PEAK_REFERENCE), mode != InsertKind::Spectrum);
+    }
 }
 
 #[test]
@@ -129,7 +177,7 @@ fn successive_results_move_independently_and_fit_their_allocated_space() {
     let mut start = at;
     for mode in [InsertKind::Table, InsertKind::Spectrum, InsertKind::Both] {
         let title = "C₁₂H₅Cl₅";
-        let (width, height) = size(&doc, title, PEAKS, mode);
+        let (width, height) = size(&doc, title, &signal(), mode);
         let ids = insert(&mut doc, start, title, &signal(), 50, mode).unwrap();
         assert!(!ids.contains(&molecule));
         assert_eq!(doc.expand_groups(&[ids[0]]), ids);

@@ -35,6 +35,11 @@ read its mass and relative intensity. **Copy peaks** copies the two columns
 as tab-separated text. The preview shows up to 12 of the strongest peaks,
 grouping isotopes of equal nominal mass at their abundance-weighted mean.
 
+In the **Peak** column, **M** marks the base peak (100%) of the displayed
+envelope. The other labels count nominal mass units from that peak.
+For pentachlorobiphenyl, **M−2** is at 323.883389 Da and **M** is at
+325.880485 Da. A gap in the spectrum leaves a gap in the numbering.
+
 Keep the panel open while using **MS Scissors** to compare the intact
 molecule with the fragments. Both views use **Label peaks ≥**. Changing it
 affects only the annotations, so the plotted peaks and copied data stay the same.
@@ -51,6 +56,10 @@ inserted results use **m/z** for the selected ion. ReShiki adjusts the
 element counts and electron mass for the ion and recalculates the isotope
 abundances. For example, potassium adds its own isotope peaks. The preview
 does not predict whether an ion will form.
+
+The upper-right label on each spectrum and table identifies its adduct.
+In an adduct such as **[M+NH₄]⁺**, M represents the starting molecule or
+fragment. Each ion's peak table uses its own 100% peak as the reference.
 
 For **[M−H]⁻** the molecule or fragment must have an unlabelled hydrogen.
 Explicit isotope labels stay in place. Use **As drawn** for a structure
@@ -75,10 +84,13 @@ An inserted result is an editable snapshot. It saves and exports with
 the drawing and keeps its original values when you edit the molecule.
 Insert a new result to reflect a changed structure.
 
+![An inserted ammonium spectrum and table. Both carry the adduct label. The 100% peak is M and the two lighter peaks are M−2 and M−1.](images/ms-scissors/inserted-ammonium.png)
+
 ## MS Scissors
 
 Choose the scissors icon above the bond tools in the left toolbar. Drag a
-red dotted line across one or more bonds. Match each fragment to its card
+red dotted line across one or more bonds. The previews stay along the
+bottom of the canvas when space allows. Match each fragment to its card
 by color and number. Hover over the structure or card to highlight the pair.
 
 - Drag either endpoint to adjust a cut. Click a bond for a short cut.

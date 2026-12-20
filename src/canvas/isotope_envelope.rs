@@ -1,7 +1,7 @@
 //! A linear mass scale shared by compact cards and the molecular inspector.
 use super::{layered::Frame, overlay::ACCENT};
 use iced::{
-    Color, Event, Point, Rectangle, Renderer, Size, Theme, alignment, mouse,
+    Color, Event, Font, Point, Rectangle, Renderer, Size, Theme, alignment, mouse,
     widget::canvas::{self, LineCap, Path, Stroke, Text},
 };
 use reshiki_chemistry::{
@@ -83,6 +83,24 @@ impl Signal {
         }
     }
 
+    /// The table uses the base peak as M. Keep the chemistry offsets intact
+    /// so a missing nominal peak still leaves a gap in the displayed series.
+    pub fn labelled_peaks(&self) -> impl Iterator<Item = (&Peak, String)> {
+        let base = self
+            .peaks
+            .iter()
+            .min_by(|a, b| b.relative.total_cmp(&a.relative))
+            .map_or(0, |peak| peak.offset);
+        self.peaks.iter().map(move |peak| {
+            let label = match peak.offset - base {
+                0 => "M".into(),
+                delta if delta < 0 => format!("M−{}", -delta),
+                delta => format!("M+{delta}"),
+            };
+            (peak, label)
+        })
+    }
+
     pub fn value(&self, mass: f64) -> String {
         if self.ion == Ion::AsDrawn {
             format!("{mass:.6} Da")
@@ -128,6 +146,15 @@ impl<M> canvas::Program<M> for Plot {
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = Frame::new(renderer, bounds.size()).with_theme(theme);
+        let mut style = INSPECTOR;
+        if self.signal.ion != Ion::AsDrawn {
+            style.header = 19.;
+            frame.fill_text(ion_label(
+                self.signal.ion,
+                Point::new(bounds.width - 3., style.header / 2.),
+                ACCENT,
+            ));
+        }
         paint(
             &mut frame,
             &self.signal,
@@ -135,7 +162,7 @@ impl<M> canvas::Program<M> for Plot {
             ACCENT,
             cursor.position_in(bounds),
             self.threshold,
-            INSPECTOR,
+            style,
         );
         frame.finish()
     }
@@ -254,10 +281,20 @@ fn labels(
     result
 }
 
-/// Wide cards fit both measurements on one line. Narrow cards keep the
-/// adduct above the plot without squeezing the original radical mass.
+pub(super) fn ion_label(ion: Ion, position: Point, color: Color) -> Text {
+    Text {
+        font: Font {
+            weight: iced::font::Weight::Bold,
+            ..Font::DEFAULT
+        },
+        align_x: alignment::Horizontal::Right.into(),
+        ..centered(ion.to_string(), position, 14., color)
+    }
+}
+
+/// Narrow cards stack the two measurements below the formula and adduct.
 pub(super) fn ion_row(ion: Ion, width: f32) -> f32 {
-    if ion != Ion::AsDrawn && width < 238. {
+    if ion != Ion::AsDrawn && width < 210. {
         16.
     } else {
         0.
@@ -379,6 +416,41 @@ fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peak_names_follow_the_base_peak_of_each_ion_and_skip_missing_bins() {
+        let atom = |atomic_number| AtomFacts {
+            atomic_number,
+            isotope: 0,
+            charge: 0,
+            hydrogens: 0,
+            radical_electrons: 0,
+        };
+        let mut atoms = vec![atom(6); 12];
+        for carbon in &mut atoms[..5] {
+            carbon.hydrogens = 1;
+        }
+        atoms.extend([atom(17); 5]);
+        let mass = properties(&atoms).unwrap().exact_mass;
+        for ion in Ion::ALL {
+            let signal = Signal::measure(ion, &atoms, mass).unwrap();
+            let rows: Vec<_> = signal.labelled_peaks().collect();
+            assert_eq!(rows[0].1, "M−2");
+            assert_eq!(rows[1].1, "M−1");
+            assert_eq!(rows[2].1, "M");
+            assert_eq!(rows[2].0.relative, 100.);
+            assert_eq!(rows[3].1, "M+1");
+            assert_eq!(rows[0].0.mass, signal.mass);
+            if ion == Ion::AsDrawn {
+                assert_eq!(signal.value(rows[2].0.mass), "325.880485 Da");
+            }
+        }
+        let bromine = [atom(35); 2];
+        let mass = properties(&bromine).unwrap().exact_mass;
+        let br2 = Signal::measure(Ion::AsDrawn, &bromine, mass).unwrap();
+        let names: Vec<_> = br2.labelled_peaks().map(|(_, name)| name).collect();
+        assert_eq!(names, ["M−2", "M", "M+2"]);
+    }
 
     #[test]
     fn axis_uses_mass_defects_and_centres_a_single_isotope() {

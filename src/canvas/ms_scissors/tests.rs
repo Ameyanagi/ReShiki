@@ -332,3 +332,160 @@ fn a_click_only_cuts_the_chosen_bond_even_near_another_molecule() {
         assert_eq!(paper.analysis.pieces.len(), 4);
     }
 }
+
+#[test]
+fn fixed_bottom_slots_survive_trial_cuts_even_when_a_middle_fragment_appears() {
+    let doc = chain();
+    let mut paper = Paper::new(&doc);
+    let size = bounds().size();
+    let screen = |p: World| Point::new(size.width / 2. + p.x, size.height / 2. + p.y);
+    paper.press(World::new(-34., 0.));
+    let mut ends = None;
+    for x in [-5., -1., 15., 22., 34., 12.] {
+        paper.move_to(World::new(x, 0.));
+        let lines = paper
+            .state
+            .scissors
+            .lines
+            .iter()
+            .map(|l| (screen(l.a), screen(l.b)))
+            .collect::<Vec<_>>();
+        let cards = cards::place(&paper.analysis, &lines, screen, size, &[]);
+        assert_eq!(cards.len(), if x < 18. { 2 } else { 3 });
+        let first = cards[0].rect;
+        let last = cards.last().unwrap().rect;
+        assert_eq!(first.x, size.width - last.x - last.width);
+        assert_eq!(first.y + first.height, size.height - 8.);
+        assert_eq!(first.y, last.y);
+        assert_eq!(*ends.get_or_insert((first, last)), (first, last));
+        if cards.len() == 3 {
+            assert_eq!(cards[1].rect.center_x(), size.width / 2.);
+            assert_eq!(cards[1].rect.y, first.y);
+        }
+    }
+}
+
+#[test]
+fn compact_slots_follow_screen_order_and_only_the_obstructed_column_moves() {
+    let doc = chain();
+    let mut paper = Paper::new(&doc);
+    paper.drag(World::new(-18., -30.), World::new(-18., 30.));
+    let size = iced::Size::new(615., 496.);
+    // Mirror the molecule so that the first fragment belongs on the right.
+    let screen = |p: World| Point::new(405. - p.x, 248. + p.y);
+    let slots = cards::place(&paper.analysis, &[], screen, size, &[]);
+    assert_eq!(slots.len(), 2);
+    let (right, left) = (slots[0].rect, slots[1].rect);
+    assert!(right.x > left.x + left.width);
+    assert_eq!(right.y + right.height, 488.);
+    assert_eq!(left.y, right.y);
+    let obstacle = Rectangle::new(right.center(), iced::Size::new(15., 15.));
+    for blocked in [
+        cards::place(&paper.analysis, &[], screen, size, &[obstacle]),
+        cards::place(
+            &paper.analysis,
+            &[(screen(World::default()), right.center())],
+            screen,
+            size,
+            &[],
+        ),
+    ] {
+        assert_eq!(blocked.len(), 2);
+        assert_eq!(blocked[1].rect, left);
+        assert_eq!(blocked[0].rect.x, right.x);
+        assert!(blocked[0].rect.y + blocked[0].rect.height < right.y);
+        assert!(!blocked[0].rect.intersects(&obstacle));
+    }
+}
+
+#[test]
+fn dense_rows_keep_all_thirteen_fragments_clear_of_the_chain() {
+    let mut doc = Document::default();
+    let mut previous = None;
+    for i in -6..=6 {
+        let id = doc.add_atom(
+            "C",
+            World::new(i as f32 * 36., if i % 2 == 0 { -10. } else { 10. }),
+        );
+        if let Some(other) = previous {
+            doc.add_bond(other, id, 1, "plain");
+        }
+        previous = Some(id);
+    }
+    let mut paper = Paper::new(&doc);
+    let a = World::new(-216., 0.);
+    let b = World::new(216., 0.);
+    paper.drag(a, b);
+    let size = iced::Size::new(816., 666.);
+    let screen = |p: World| Point::new(408. + p.x, 333. + p.y);
+    let cards = cards::place(
+        &paper.analysis,
+        &[(screen(a), screen(b))],
+        screen,
+        size,
+        &[],
+    );
+    assert_eq!(cards.len(), 13);
+    for (i, card) in cards.iter().enumerate() {
+        assert!(card.rect.is_within(&Rectangle::with_size(size)));
+        assert!(card.rect.y > 343. || card.rect.y + card.rect.height < 323.);
+        assert!(
+            cards[..i]
+                .iter()
+                .all(|other| !other.rect.intersects(&card.rect))
+        );
+    }
+
+    // On a smaller canvas the overflow notice must not mask any card title.
+    let compact = iced::Size::new(615., 496.);
+    let tiles = cards::place(&paper.analysis, &[], screen, compact, &[]);
+    assert_eq!(tiles.len(), 12);
+    assert!(tiles.iter().all(|card| card.rect.y >= 40.));
+}
+
+#[test]
+fn a_cut_tail_crossing_the_row_keeps_its_slots_and_a_full_canvas_keeps_its_cards() {
+    let doc = chain();
+    let mut paper = Paper::new(&doc);
+    paper.drag(World::new(-34., 0.), World::new(34., 0.));
+    let size = iced::Size::new(615., 496.);
+    let screen = |p: World| Point::new(307. + p.x * 3., 248. + p.y * 3.);
+    let slots = cards::place(&paper.analysis, &[], screen, size, &[]);
+    let long = [(Point::new(20., 220.), Point::new(20., 515.))];
+    let tail = cards::place(&paper.analysis, &long, screen, size, &[]);
+    assert_eq!(slots.len(), 3);
+    assert_eq!(tail.len(), 3);
+    for (a, b) in slots.iter().zip(&tail) {
+        assert_eq!(a.rect, b.rect);
+        assert_eq!(a.rect.y + a.rect.height, 488.);
+    }
+    let endpoint = slots[1].rect.center();
+    let blocked = cards::place(
+        &paper.analysis,
+        &[(Point::new(320., 248.), endpoint)],
+        screen,
+        size,
+        &[Rectangle::with_size(size)],
+    );
+    assert_eq!(blocked.len(), 3);
+    for card in blocked {
+        assert!(!card.rect.contains(endpoint));
+    }
+}
+
+#[test]
+fn a_handle_in_a_wide_outer_slot_only_moves_that_card_into_the_bottom_gap() {
+    let doc = chain();
+    let mut paper = Paper::new(&doc);
+    paper.drag(World::new(-18., -30.), World::new(-18., 30.));
+    let size = bounds().size();
+    let screen = |p: World| Point::new(450. + p.x, 260. + p.y);
+    let base = cards::place(&paper.analysis, &[], screen, size, &[]);
+    for i in [0, 1] {
+        let cut = [(screen(World::default()), base[i].rect.center())];
+        let shifted = cards::place(&paper.analysis, &cut, screen, size, &[]);
+        assert_eq!(shifted[1 - i].rect, base[1 - i].rect);
+        assert_eq!(shifted[i].rect.center_x(), size.width / 2.);
+        assert_eq!(shifted[i].rect.y, base[i].rect.y);
+    }
+}

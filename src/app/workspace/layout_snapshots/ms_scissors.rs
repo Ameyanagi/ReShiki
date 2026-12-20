@@ -377,14 +377,15 @@ async fn ms_scissors_on_the_original_canvas() {
                 area.is_within(&visible),
                 "{name} {area:?} outside {visible:?}"
             );
-            if name == "chlorine-compact" {
-                // Each spectrum can sit above or below its own ring even
-                // with the inspector open at the minimum desktop size.
-                let ring = screen(World::new(if i == 0 { -63. } else { 63. }, 0.));
+            if matches!(name, "chlorine" | "chlorine-compact") {
+                // A clear bottom edge holds a stable row, even in a compact window.
                 assert!(
-                    (area.x..=area.x + area.width).contains(&ring.x),
-                    "{name} {area:?}"
+                    (visible.y + visible.height - area.y - area.height - 8.).abs() < 1.,
+                    "{name} {area:?} in {visible:?}"
                 );
+                if i > 0 {
+                    assert!(cards[i - 1].bounds.x < area.x);
+                }
             }
             assert!(
                 cards
@@ -599,6 +600,44 @@ async fn ms_scissors_on_the_original_canvas() {
             let _ = app.update(Message::Undo);
             assert_eq!(app.tab.doc, original);
             assert!(!app.tab.history.can_undo());
+            if name == "chlorine" {
+                use reshiki_chemistry::isotopes::Ion;
+                send_action(&mut app, IsotopeAction::Inspect(Source::Intact));
+                send_action(&mut app, IsotopeAction::Ion(Ion::Ammonium));
+                send_action(&mut app, IsotopeAction::Format(InsertKind::Both));
+                send_action(&mut app, IsotopeAction::Insert);
+                let saved = app.tab.doc.file_json().unwrap();
+                let reopened = Document::from_json(&saved).unwrap();
+                let labels: Vec<_> = reopened
+                    .annotations
+                    .iter()
+                    .map(|a| a.text.as_str())
+                    .collect();
+                assert_eq!(labels.iter().filter(|&&s| s == "[M+NH₄]⁺").count(), 2);
+                assert!(
+                    labels
+                        .windows(3)
+                        .any(|w| w == ["M−2", "341.917214", "62.252"])
+                );
+                assert!(
+                    labels
+                        .windows(3)
+                        .any(|w| w == ["M", "343.914313", "100.000"])
+                );
+                std::fs::write(output.join("ammonium-insert.rsk"), saved).unwrap();
+                std::fs::write(
+                    output.join("ammonium-insert.svg"),
+                    reshiki::scene::svg(&reopened),
+                )
+                .unwrap();
+                app.set_selection(Vec::new());
+                super::snapshot(
+                    &mut app,
+                    &mut renderer,
+                    size,
+                    &output.join("ammonium-insert.png"),
+                );
+            }
         }
     }
 }

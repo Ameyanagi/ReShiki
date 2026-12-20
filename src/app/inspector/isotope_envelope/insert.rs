@@ -228,7 +228,7 @@ impl App {
                     Source::Fragment(i) => format!("{}  ·  {formula}  ·  {}", i + 1, spectrum.kind),
                 };
                 let signal = spectrum.signal.as_ref().map_err(Clone::clone)?;
-                let (width, height) = figure::size(doc, &title, &signal.peaks, mode);
+                let (width, height) = figure::size(doc, &title, signal, mode);
                 Ok((title, signal, width, height))
             })
             .collect::<Result<_, String>>()?;
@@ -351,7 +351,8 @@ mod tests {
             .iter()
             .map(|a| a.text.as_str())
             .collect();
-        assert!(text.contains(&"[M+NH₄]⁺  m/z 68.026153"));
+        assert_eq!(text.iter().filter(|&&s| s == "[M+NH₄]⁺").count(), 2);
+        assert!(text.contains(&"m/z 68.026153"));
         assert_eq!(text.iter().filter(|&&s| s == "m/z").count(), 2);
         assert!(text.contains(&"68.026153"));
         assert!(!text.contains(&"Mass (Da)"));
@@ -393,7 +394,7 @@ mod tests {
                 .doc
                 .annotations
                 .iter()
-                .filter(|a| a.text.starts_with("[M+K]⁺  m/z "))
+                .filter(|a| a.text == "[M+K]⁺")
                 .count(),
             2
         );

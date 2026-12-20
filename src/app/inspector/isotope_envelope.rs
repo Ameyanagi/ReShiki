@@ -14,6 +14,8 @@ use iced::widget::column;
 use reshiki::chemistry::{self, isotopes::Ion};
 use std::fmt::{self, Write};
 
+const PEAK_REFERENCE: &str = "M = base peak (100%)";
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum InsertKind {
     #[default]
@@ -281,13 +283,9 @@ impl App {
         if signal.ion != Ion::AsDrawn {
             let _ = write!(description, " {} m/z {:.6}.", signal.ion, signal.mass);
         }
+        let _ = write!(description, " {PEAK_REFERENCE}.");
         let mut rows = column![].spacing(4);
-        for peak in &*signal.peaks {
-            let label = if peak.offset == 0 {
-                String::from("M")
-            } else {
-                format!("M{:+}", peak.offset)
-            };
+        for (peak, label) in signal.labelled_peaks() {
             let _ = write!(
                 description,
                 " {label}, {} at {:.3}%.",
@@ -337,6 +335,16 @@ impl App {
         ]
         .align_y(Alignment::Center)
         .spacing(5);
+        let mut reference =
+            row![text(PEAK_REFERENCE).size(11).style(muted_text)].align_y(Alignment::Center);
+        if signal.ion != Ion::AsDrawn {
+            reference = reference.push(Space::new().width(Length::Fill)).push(
+                text(signal.ion.to_string()).size(14).font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::DEFAULT
+                }),
+            );
+        }
         let columns = row![
             section("Peak").width(44),
             if signal.ion == Ion::AsDrawn {
@@ -364,6 +372,7 @@ impl App {
             .push(hairline())
             .push(controls)
             .push(reshiki::accessibility::image("isotope-envelope-plot", description, plot))
+            .push(reference)
             .push(columns)
             .push(hairline())
             .push(rows)

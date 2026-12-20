@@ -1,5 +1,5 @@
 //! Editable isotope results. Each insertion is one ordinary drawing group.
-use super::{InsertKind, Ion, Signal};
+use super::{InsertKind, Ion, PEAK_REFERENCE, Signal};
 use reshiki::{
     document::{Document, Point},
     graphics::{
@@ -10,7 +10,6 @@ use reshiki::{
     path_orbitals::figure::annotation,
     typography::{TextAlign, TextFormat, TextStyle, layout},
 };
-use reshiki_chemistry::isotopes::Peak;
 
 const HEADER_PT: f32 = 27.;
 const PLOT_PT: f32 = 94.;
@@ -30,17 +29,20 @@ fn font(doc: &Document, size_pt: f32, bold: bool) -> TextFormat {
     }
 }
 
-pub(super) fn size(doc: &Document, title: &str, peaks: &[Peak], mode: InsertKind) -> (f32, f32) {
+pub(super) fn size(doc: &Document, title: &str, signal: &Signal, mode: InsertKind) -> (f32, f32) {
     let drawing = &doc.drawing_style;
-    let width = layout(title, &font(doc, 9., true))
-        .width
-        .max(drawing.world(150.));
+    let heading = font(doc, 9., true);
+    let mut width = layout(title, &heading).width;
+    if signal.ion != Ion::AsDrawn {
+        width += drawing.world(8.) + layout(&signal.ion.to_string(), &heading).width;
+    }
+    let width = width.max(drawing.world(150.));
     let mut height_pt = HEADER_PT + 2. * PAD_PT;
     if mode != InsertKind::Table {
         height_pt += PLOT_PT;
     }
     if mode != InsertKind::Spectrum {
-        height_pt += ROW_PT * (peaks.len() + 1) as f32;
+        height_pt += ROW_PT * (signal.peaks.len() + 2) as f32;
     }
     (width + drawing.world(2. * PAD_PT), drawing.world(height_pt))
 }
@@ -53,8 +55,7 @@ pub(super) fn insert(
     threshold: u8,
     mode: InsertKind,
 ) -> Result<Vec<u64>, String> {
-    let peaks = &*signal.peaks;
-    if peaks.is_empty() {
+    if signal.peaks.is_empty() {
         return Err("There are no isotope peaks to insert.".into());
     }
     let first = doc.next_id();
@@ -65,27 +66,54 @@ pub(super) fn insert(
         current
     };
     let unit = doc.drawing_style.world(1.);
-    let width = size(doc, title, peaks, mode).0 - 2. * PAD_PT * unit;
+    let width = size(doc, title, signal, mode).0 - 2. * PAD_PT * unit;
     let origin = top_left.offset(PAD_PT * unit, PAD_PT * unit);
+    let has_ion = signal.ion != Ion::AsDrawn;
     for (text, format, y) in [
         (title.to_owned(), font(doc, 9., true), 5.5),
         (
-            if signal.ion == Ion::AsDrawn {
-                format!("Exact mass  {:.6} Da", signal.mass)
+            if has_ion {
+                signal.value(signal.mass)
             } else {
-                format!("{}  m/z {:.6}", signal.ion, signal.mass)
+                format!("Exact mass  {:.6} Da", signal.mass)
             },
             font(doc, 8., false),
             17.,
         ),
     ] {
+        let x = if has_ion {
+            layout(&text, &format).width / 2.
+        } else {
+            width / 2.
+        };
         doc.annotations.push(annotation(
             id(),
             text,
             format,
-            origin.offset(width / 2., y * unit),
+            origin.offset(x, y * unit),
             0.,
         ));
+    }
+
+    // Give each half of a combined figure an independent, editable ion label.
+    if has_ion {
+        let ion = signal.ion.to_string();
+        let bold = font(doc, 9., true);
+        let x = width - layout(&ion, &bold).width / 2.;
+        let rows: &[f32] = if mode == InsertKind::Both {
+            &[5.5, HEADER_PT + PLOT_PT + ROW_PT / 2.]
+        } else {
+            &[5.5]
+        };
+        for &y in rows {
+            doc.annotations.push(annotation(
+                id(),
+                ion.clone(),
+                bold.clone(),
+                origin.offset(x, y * unit),
+                0.,
+            ));
+        }
     }
 
     let mut at = origin.offset(0., HEADER_PT * unit);
@@ -94,7 +122,16 @@ pub(super) fn insert(
         at = at.offset(0., PLOT_PT * unit);
     }
     if mode != InsertKind::Spectrum {
-        peak_table(doc, &mut id, at, width, signal)?;
+        let caption = font(doc, 8., false);
+        let x = layout(PEAK_REFERENCE, &caption).width / 2.;
+        doc.annotations.push(annotation(
+            id(),
+            PEAK_REFERENCE.into(),
+            caption,
+            at.offset(x, ROW_PT * unit / 2.),
+            0.,
+        ));
+        peak_table(doc, &mut id, at.offset(0., ROW_PT * unit), width, signal)?;
     }
     doc.group_selection(&(first..next).collect::<Vec<_>>())
 }
@@ -120,13 +157,9 @@ fn peak_table(
         .take()
         .ok_or("Could not create the isotope table.")?;
     let header = ["Peak", signal.column(), "Intensity (%)"].map(str::to_owned);
-    let rows = std::iter::once(header).chain(peaks.iter().map(|peak| {
+    let rows = std::iter::once(header).chain(signal.labelled_peaks().map(|(peak, label)| {
         [
-            if peak.offset == 0 {
-                "M".into()
-            } else {
-                format!("M{:+}", peak.offset)
-            },
+            label,
             format!("{:.6}", peak.mass),
             format!("{:.3}", peak.relative),
         ]

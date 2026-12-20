@@ -42,16 +42,38 @@ pub(super) struct Card {
     pub(super) rect: Rectangle,
     anchor: Point,
     badge: Option<Point>,
+    leader: Option<Point>,
     color: Color,
+    ion_width: f32,
 }
 
-fn place(
+pub(super) fn place(
     data: &Analysis,
     lines: &[(Point, Point)],
     screen: impl Fn(World) -> Point + Copy,
     size: Size,
     reserved: &[Rectangle],
 ) -> Vec<Card> {
+    // Lay out fixed screen slots first. Neither a new formula, a change in the
+    // number of isotope peaks nor a moving cut should pull a card along with it.
+    let mut order = Vec::new();
+    let colors = super::COLORS.into_iter().cycle().map(crate::canvas::rgb);
+    for ((index, piece), color) in data.pieces.iter().enumerate().zip(colors) {
+        let bounds = piece
+            .points
+            .iter()
+            .copied()
+            .map(|p| Rectangle::new(screen(p), Size::ZERO))
+            .reduce(|a, b| a.union(&b));
+        if let Some(bounds) = bounds {
+            order.push((bounds.center(), index, piece, color));
+        }
+    }
+    let count = order.len();
+    if count == 0 {
+        return vec![];
+    }
+    order.sort_by(|(a, ..), (b, ..)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     let labels: Vec<_> = data
         .obstacles
         .iter()
@@ -65,187 +87,155 @@ fn place(
         .iter()
         .map(|(_, line)| (screen(line.a), screen(line.b)))
         .collect();
-    let mut placed = Vec::<Card>::new();
-    let compact = data.pieces.len() > 5;
-    let union = data
-        .pieces
-        .iter()
-        .flat_map(|piece| piece.points.iter().copied())
-        .map(|p| Rectangle::new(screen(p), Size::ZERO))
-        .reduce(|left, right| left.union(&right))
-        .unwrap_or_default();
-    for ((index, piece), color) in data
-        .pieces
-        .iter()
-        .enumerate()
-        .zip(super::COLORS.into_iter().cycle().map(crate::canvas::rgb))
-    {
-        let points: Vec<_> = piece.points.iter().copied().map(screen).collect();
-        let Some(&first) = points.first() else {
-            continue;
-        };
-        let (mut lo, mut hi) = (first, first);
-        for p in &points {
-            lo.x = lo.x.min(p.x);
-            lo.y = lo.y.min(p.y);
-            hi.x = hi.x.max(p.x);
-            hi.y = hi.y.max(p.y);
-        }
-        let center = lo + (hi - lo) * 0.5;
-        let w = (crate::app::text_width(&piece.fragment.formula, 15.)
-            + crate::app::text_width(&piece.kind(), 11.)
-            + 54.)
-            .max(if compact {
-                138.
-            } else if data.pieces.len() <= 3
-                && piece.signal.as_ref().is_ok_and(|s| s.peaks.len() > 6)
-            {
-                244.
+    const EDGE: f32 = 8.;
+    const GAP: f32 = 10.;
+    let dense = count > 5;
+    let minimum = if dense && data.ion == Ion::AsDrawn {
+        138.
+    } else {
+        184.
+    };
+    let available = size.width - 2. * EDGE + GAP;
+    let capacity = (available / (minimum + GAP)).floor().max(1.) as usize;
+    let columns = count.min(capacity);
+    let width = ((available / columns as f32).floor() - GAP).min(244.);
+    let height = if dense || size.height < 560. {
+        124.
+    } else {
+        148.
+    } + isotope_envelope::ion_row(data.ion, width);
+    if width < 100. || height > size.height - 2. * EDGE {
+        return vec![];
+    }
+    // Keep the end slots when a drag splits off a third, middle fragment.
+    // Only reserve that space if all three fit at full size.
+    let pitch = width + GAP;
+    let span = if columns == 2 && available >= 3. * pitch {
+        3
+    } else {
+        columns
+    };
+    let left = (size.width - (span as f32 * pitch - GAP)) * 0.5;
+    let bottom = size.height - EDGE - height;
+    // Fill from the bottom, then from the top to leave the drawing clear.
+    // A cut tail can cross a card. Keep its draggable endpoints accessible.
+    let capacity_at =
+        |top: f32| ((size.height - EDGE - top + GAP) / (height + GAP)).floor() as usize;
+    let top = if !data.notices.is_empty() || capacity_at(EDGE) * span < count {
+        EDGE + 32. // Keep the notice clear of the top row.
+    } else {
+        EDGE
+    };
+    let rows = capacity_at(top);
+    let mut candidates = Vec::new();
+    for col in 0..span {
+        let x = left + col as f32 * pitch;
+        let mut column = Vec::new();
+        for row in 0..rows {
+            let depth = (row / 2) as f32 * (height + GAP);
+            let y = if row % 2 == 0 {
+                bottom - depth
             } else {
-                188.
-            })
-            .min(290.)
-            .min((size.width - 16.).max(1.));
-        // Keep the card by its own fragment on short canvases. Reserve the
-        // outer margin and the gap for the numbered badge before sizing the plot.
-        let h = if compact {
-            124.
-        } else {
-            (lo.y.max(size.height - hi.y) - 8. - 38.).clamp(124., 148.)
-        };
-        let h = h + isotope_envelope::ion_row(data.ion, w);
-        let half = Vector::new(w / 2., h / 2.);
-        // Give a comb of closely spaced fragments alternating rows. Distribute
-        // the outer rows between neighbours, keeping their order on the paper.
-        let rows = data.pieces.len() >= 3 && union.width > union.height;
-        let target = if rows {
-            let side = index % 2;
-            let count = (data.pieces.len() - side).div_ceil(2);
-            let columns = ((size.width - 6.) / (w + 10.)).floor().max(1.) as usize;
-            let depth = count.div_ceil(columns);
-            let row = (index / 2) % depth;
-            let n = (count - row).div_ceil(depth) as f32;
-            let spread = n * (w + 10.) - 10.;
-            let left =
-                (union.center_x() - spread / 2.).clamp(8., (size.width - spread - 8.).max(8.));
-            let column = (index / 2) / depth;
-            let gap = 38. + half.y + row as f32 * (h + 10.);
-            Point::new(
-                left + half.x + column as f32 * (w + 10.),
-                if side == 0 {
-                    union.y - gap
-                } else {
-                    union.y + union.height + gap
-                },
-            )
-        } else {
-            center
-        };
-        let mut best = None;
-        let mut score = f32::INFINITY;
-        let mut consider = |at: Point| {
-            let pos = Point::new(
-                (at.x - half.x).clamp(8., (size.width - w - 8.).max(8.)),
-                (at.y - half.y).clamp(8., (size.height - h - 8.).max(8.)),
-            );
-            let r = Rectangle::new(pos, Size::new(w, h));
-            let margin = padded(r, 8.);
-            if placed.iter().any(|card| margin.intersects(&card.rect)) {
-                return;
-            }
-            let mut cost = r.center().distance(target);
-            if cost >= score {
-                return;
-            }
-            if labels
+                top + depth
+            };
+            let rect = Rectangle::new(Point::new(x, y), Size::new(width, height));
+            let margin = padded(rect, EDGE);
+            let handles = lines
+                .iter()
+                .any(|&(a, b)| margin.contains(a) || margin.contains(b));
+            let overlap = labels
                 .iter()
                 .chain(reserved)
-                .any(|other| margin.intersects(other))
-                || bonds.iter().any(|&(a, b)| segment_crosses(margin, a, b))
-            {
-                cost += 10000.;
-            }
-            if lines.iter().any(|&(a, b)| segment_crosses(margin, a, b)) {
-                cost += 4000.;
-            }
-            if cost < score {
-                best = Some(r);
-                score = cost;
-            }
+                .filter(|r| margin.intersects(r))
+                .count()
+                + bonds
+                    .iter()
+                    .filter(|&&(a, b)| segment_crosses(margin, a, b))
+                    .count();
+            column.push((handles, overlap, row, rect));
+        }
+        // Keep all results visible at high zoom even if every slot has
+        // some ink in it. Prefer the least obstructed slots in that case.
+        column.sort_by_key(|&(handles, overlap, ..)| (handles, overlap));
+        for (rank, (handles, overlap, row, rect)) in column.into_iter().enumerate() {
+            let spare = span != columns && col == 1;
+            candidates.push(((handles, overlap, rank, row, spare), rect));
+        }
+    }
+    candidates.sort_by_key(|&(priority, _)| priority);
+    let mut slots: Vec<_> = candidates
+        .into_iter()
+        .take(count)
+        .map(|(_, rect)| rect)
+        .collect();
+    slots.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+
+    // Keep the molecule and card numbering in drawing order even if the
+    // structure was drawn from right to left. Badges stay close to the atom.
+    let mid_y = order.iter().map(|(center, ..)| center.y).sum::<f32>() / count as f32;
+    let mut placed = Vec::<Card>::new();
+    for (&rect, (_, index, piece, color)) in slots.iter().zip(order) {
+        let Some(anchor) = piece.points.iter().copied().map(screen).min_by(|a, b| {
+            a.distance(rect.center())
+                .total_cmp(&b.distance(rect.center()))
+        }) else {
+            continue;
         };
-        if rows {
-            consider(target);
-        }
-        // Start beside this fragment; alternate sides of a chain to leave
-        // space for neighbours, then try further rows for crowded drawings.
-        for gap in [38., 62., 86., 48. + h, 58. + 2. * h] {
-            for offset in [0., -0.5, 0.5, -1., 1.] {
-                let x = center.x + offset * (w + 10.);
-                let above = Point::new(x, lo.y - gap - half.y);
-                let below = Point::new(x, hi.y + gap + half.y);
-                if index % 2 == 0 {
-                    consider(above);
-                    consider(below);
-                } else {
-                    consider(below);
-                    consider(above);
-                }
-            }
-            for y in [center.y, center.y - h - 10., center.y + h + 10.] {
-                consider(Point::new(lo.x - gap - half.x, y));
-                consider(Point::new(hi.x + gap + half.x, y));
-            }
-        }
-        // Dense, nearly collinear cuts can need every free space near an edge.
-        if data.pieces.len() > 3 {
-            let mut y = half.y + 8.;
-            while y + half.y <= size.height {
-                let mut x = half.x + 8.;
-                while x + half.x <= size.width {
-                    consider(Point::new(x, y));
-                    x += w + 10.;
-                }
-                y += h + 10.;
-            }
-        }
-        let Some(rect) = best else { continue };
-        let anchor = points
-            .into_iter()
-            .min_by(|a, b| {
-                a.distance(rect.center())
-                    .total_cmp(&b.distance(rect.center()))
-            })
-            .unwrap_or(first);
-        let mut end = nearest_point(padded(rect, -8.), anchor);
-        if rows {
-            end.x = anchor.x;
-        }
-        let delta = end - anchor;
+        let delta = nearest_point(padded(rect, -8.), anchor) - anchor;
         let length = delta.x.hypot(delta.y).max(1.);
-        let badge = (23..=95)
-            .step_by(5)
-            .map(|d| d as f32)
-            .take_while(|d| *d < length - 10.)
-            .map(|d| anchor + delta * (d / length))
-            .find(|&p| {
-                let area = padded(Rectangle::new(p, Size::ZERO), 9.);
-                !labels.iter().any(|r| r.contains(p))
-                    && !bonds
-                        .iter()
-                        .chain(lines)
-                        .any(|&(a, b)| segment_crosses(area, a, b))
-                    && !placed.iter().any(|c| {
-                        c.rect.intersects(&area) || c.badge.is_some_and(|b| b.distance(p) < 19.)
-                    })
-            });
+        // In a dense zigzag, point badges out from the chain so they do
+        // not cover adjacent atoms or pass through the cut to reach a card.
+        let vertical = Vector::new(0., if dense { anchor.y - mid_y } else { delta.y }.signum());
+        let toward = delta * (1. / length);
+        let badge = [
+            if dense { vertical } else { toward },
+            if dense { toward } else { vertical },
+            Vector::new(-1., 0.),
+            Vector::new(1., 0.),
+            -vertical,
+        ]
+        .into_iter()
+        .flat_map(|v| (23..=53).step_by(5).map(move |d| anchor + v * d as f32))
+        .find(|&p| {
+            let area = padded(Rectangle::new(p, Size::ZERO), 9.);
+            area.is_within(&Rectangle::with_size(size))
+                && !labels.iter().any(|r| r.contains(p))
+                && !reserved.iter().chain(&slots).any(|r| r.intersects(&area))
+                && !bonds
+                    .iter()
+                    .chain(lines)
+                    .any(|&(a, b)| segment_crosses(area, a, b))
+                && !placed
+                    .iter()
+                    .any(|c| c.badge.is_some_and(|b| b.distance(p) < 19.))
+        });
+        let leader = badge.and_then(|badge| {
+            let end = nearest_point(padded(rect, -8.), badge);
+            ((!dense || (end.y - badge.y) * vertical.y >= 0.)
+                && !labels
+                    .iter()
+                    .chain(reserved)
+                    .chain(&slots)
+                    .any(|&r| r != rect && segment_crosses(r, badge, end)))
+            .then_some(end)
+        });
+        let ion_width = match &piece.signal {
+            Ok(signal) if signal.ion != Ion::AsDrawn => {
+                crate::app::text_width(&signal.ion.to_string(), 14.) + 12.
+            }
+            _ => 0.,
+        };
         placed.push(Card {
             index,
             rect,
             anchor,
             badge,
+            leader,
             color,
+            ion_width,
         });
     }
+    placed.sort_by_key(|card| card.index);
     placed
 }
 
@@ -281,12 +271,12 @@ fn draw_card(
     let f = &piece.fragment;
     let kind = piece.kind();
     let width = crate::app::text_width(&f.formula, 15.);
-    let available = (r.width - 51. - crate::app::text_width(&kind, 11.)).max(1.);
+    let available = (r.width - card.ion_width - 51. - crate::app::text_width(&kind, 11.)).max(1.);
     let formula_size = 15. * (available / width).min(1.);
     frame.fill_text(text(&f.formula, at(33., 17.), formula_size, ink));
     frame.fill_text(Text {
         align_x: alignment::Horizontal::Right.into(),
-        ..text(kind, at(r.width - 9., 17.), 11., ink)
+        ..text(kind, at(r.width - 9. - card.ion_width, 17.), 11., ink)
     });
     let hover = cursor.is_some_and(|p| r.contains(p) && p.y <= r.y + 45.);
     let mass = if hover {
@@ -305,11 +295,17 @@ fn draw_card(
         )
     });
     if let Some(signal) = adduct {
-        let label = format!("{}  m/z {:.4}", signal.ion, signal.mass);
+        frame.fill_text(isotope_envelope::ion_label(
+            signal.ion,
+            at(r.width - 9., 17.),
+            ink,
+        ));
+        let label = format!("m/z {:.4}", signal.mass);
         let extra = isotope_envelope::ion_row(signal.ion, r.width);
-        let left = if extra == 0. { 112. } else { 10. };
-        let size = 12. * ((r.width - left - 10.) / crate::app::text_width(&label, 12.)).min(1.);
-        frame.fill_text(text(label, at(left, 38. + extra), size, ink));
+        frame.fill_text(Text {
+            align_x: alignment::Horizontal::Right.into(),
+            ..text(label, at(r.width - 9., 38. + extra), 12., ink)
+        });
     }
     match &piece.signal {
         Ok(signal) => isotope_envelope::envelope(frame, signal, r, ink, cursor, threshold),
@@ -408,18 +404,13 @@ pub(super) fn draw(
             }
         }
         let Some(badge) = card.badge else { continue };
-        let p = nearest_point(padded(card.rect, -8.), badge);
         let delta = badge - card.anchor;
         let length = delta.x.hypot(delta.y).max(1.);
         let start = card.anchor + delta * (9. / length);
         let ink = card.color;
         let lead = stroke(ink.scale_alpha(0.72), 1.15);
         frame.stroke(&Path::line(start, badge), lead);
-        if p.distance(badge) < 88.
-            && !cards
-                .iter()
-                .any(|other| other.index != card.index && segment_crosses(other.rect, badge, p))
-        {
+        if let Some(p) = card.leader {
             frame.stroke(&Path::line(badge, p), lead);
         }
         frame.fill(&Path::circle(badge, 9.), Color::WHITE);
@@ -467,7 +458,7 @@ pub(super) fn draw(
     let mut notes = data.notices.clone();
     if data.pieces.len() > cards.len() {
         notes.push(format!(
-            "Showing {} of {} fragments · Zoom out or enlarge the canvas",
+            "Showing {} of {} fragments · See all in Properties → Last cut",
             cards.len(),
             data.pieces.len()
         ));

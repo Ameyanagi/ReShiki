@@ -96,9 +96,11 @@ Right-click a molecule and choose **Isotope envelope**, or press `:` and search 
 
 With **As drawn**, hover over a peak for its mass in Da and relative intensity. The tallest peak is 100%. **Label peaks ≥** starts at 50% and changes only the labels. **Copy peaks** copies both columns as tab-separated text, including peaks below the label cutoff. The plot groups isotopes of equal nominal mass at their abundance-weighted mean and shows up to 12 peaks.
 
+In the **Peak** column, **M** marks the strongest peak in the displayed envelope. Other labels count nominal mass units from that peak. For example, pentachlorobiphenyl has **M−2** at 323.883389 Da and **M** at 325.880485 Da. Missing peaks leave gaps in the labels.
+
 Use **Ion / adduct** to preview **[M+H]⁺**, **[M+NH₄]⁺**, **[M+Na]⁺**, **[M+K]⁺** or **[M−H]⁻**. The plot and peak list switch to **m/z** and include the ion’s isotope pattern. The original exact mass stays visible. Choose **As drawn** for a charged molecule. **[M−H]⁻** requires an unlabelled hydrogen.
 
-Keep the panel open while using **MS Scissors** to compare the intact molecule with the fragments. Choosing an ion updates both previews. The formula and radical mass still describe the original fragment.
+Keep the panel open while using **MS Scissors** to compare the intact molecule with the fragments. Choosing an ion updates both previews. Each spectrum and table shows the selected adduct at the upper right. In the adduct formula, M represents the starting molecule or fragment. The formula and radical mass still describe the original fragment.
 
 <Screenshot
   src="/doc-images/ms-scissors/ammonium.png"
@@ -113,9 +115,14 @@ Keep the panel open while using **MS Scissors** to compare the intact molecule w
 
 Each result is a separate, editable group. One Undo removes the whole insertion. Saved and exported figures keep the ion and values from the time you inserted them. If you change the structure, insert a fresh result.
 
+<Screenshot
+  src="/doc-images/ms-scissors/inserted-ammonium.png"
+  alt="An inserted ammonium spectrum and table each carry their own adduct label. The table marks the strongest peak as M and two lighter peaks as M−2 and M−1."
+/>
+
 ### Measure fragments with MS Scissors
 
-Choose the scissors icon above the bond tools in the left toolbar. Drag a red dotted line across one or more bonds. Each fragment has a matching color and number on its card. Hover over either one to highlight the pair.
+Choose the scissors icon above the bond tools in the left toolbar. Drag a red dotted line across one or more bonds. The previews stay at the bottom of the canvas when space allows. Each fragment has a matching color and number on its card. Hover over either one to highlight the pair.
 
 Drag either endpoint to adjust the cut. **Shift-drag** adds another line. A plain drag starts over. Click blank paper to clear the preview, or press **Esc** to return to Select and keep the last cut available. The preview leaves the drawing unchanged.
 

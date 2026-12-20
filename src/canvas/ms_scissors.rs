@@ -369,6 +369,7 @@ impl Analysis {
             .iter()
             .filter(|a| points.contains_key(&a.id))
             .map(|a| vec![a.id])
+            .chain(drawn.annotations.iter().map(|a| vec![a.id]))
             .collect();
         let obstacles = reshiki::scene::selections_bounds(&drawn, &ids)
             .into_iter()
