@@ -47,6 +47,8 @@ resources/naming/opsin/LICENSE -text
 resources/naming/opsin/elementaryAtoms.xml -text
 tests/fixtures/naming/opsin/xml/** -text
 tests/fixtures/naming/opsin/phanes.txt -text
+# The final TSV field is empty for preferred names.
+tests/fixtures/s2n/status-snapshot.tsv whitespace=-blank-at-eol
 
 # Preserve the two original local/parser test stdout records.
 tests/fixtures/retained-plus-lactic-acid/local-tests.log -text whitespace=-blank-at-eof
