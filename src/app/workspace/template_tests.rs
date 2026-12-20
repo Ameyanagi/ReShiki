@@ -113,6 +113,51 @@ async fn template_library_controls_reach_the_saved_drawing() {
     }
 }
 
+#[tokio::test]
+#[ignore = "Opt-in renderer check of template search order"]
+async fn template_gallery_keeps_exact_matches_ahead_of_partial_matches() {
+    use crate::app::drawing_polish_qa::Ui;
+    use reshiki::templates::{Anchor, LIBRARY};
+    let mut ui = Ui::new(iced::Size::new(1280., 820.), false).await;
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::Inspector(InspectorTab::Templates));
+    app.templates
+        .library
+        .add(
+            "Benzene derivative",
+            "My templates",
+            layout_snapshots::benzene(),
+            Anchor::Auto,
+        )
+        .unwrap();
+    let exact = LIBRARY.iter().find(|t| t.name == "Benzene").unwrap();
+    let saved = &app.templates.library.templates[0];
+    app.templates.library.favorites = vec![exact.id.clone(), saved.id.clone()];
+    let tile = format!("template-tile-{}", exact.id);
+    let row = format!("template-tile-{}", saved.id);
+    app.templates.query = "benzene".into();
+    for filter in [Filter::All, Filter::Favorites] {
+        app.templates.filter = filter;
+        if let Some(folder) = std::env::var_os("RESHIKI_UI_QA_DIR") {
+            let path =
+                std::path::PathBuf::from(folder).join(format!("templates-search-{filter:?}.webp"));
+            ui.capture(&app, Some(&path));
+        }
+        let snapshot = ui.semantics(&app);
+        let y = |id: &str| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .expect(id)
+                .bounds
+                .y
+        };
+        assert!(y(&tile) < y(&row), "{filter:?} should put Benzene first");
+    }
+}
+
 #[test]
 fn template_navigation_keeps_browse_rows_in_place_after_returning_to_categories() {
     let (mut app, _) = App::new();

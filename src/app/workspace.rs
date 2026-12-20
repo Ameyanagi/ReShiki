@@ -2905,11 +2905,17 @@ impl App {
             .enumerate()
             .filter(|(i, t)| state.matches(*i, t))
             .collect();
-        if state.filter == Filter::Mine && state.query.trim().is_empty() {
+        // Longer custom names and collection labels need more room than a tile.
+        let full_width = |&(index, t): &(usize, &reshiki::templates::Template)| {
+            index >= reshiki::templates::LIBRARY.len() || t.is_layout()
+        };
+        if !state.query.trim().is_empty() {
+            matches.sort_by_cached_key(|(_, t)| state.search_rank(t));
+        } else if state.filter == Filter::Mine {
             // Show additions immediately, even in a long personal library.
             matches.reverse();
         } else {
-            matches.sort_by_key(|(_, t)| state.search_rank(t));
+            matches.sort_by_key(|entry| !full_width(entry));
         }
         let empty = matches.is_empty();
         body = body.push(
@@ -2936,34 +2942,36 @@ impl App {
                 .style(muted_text),
             ),
         );
-        // Longer custom names and collection labels need more room than a tile.
-        let (named, matches): (Vec<_>, Vec<_>) = matches
-            .into_iter()
-            .partition(|(index, t)| *index >= reshiki::templates::LIBRARY.len() || t.is_layout());
-        for (index, template) in named {
-            body = body.push(
-                reshiki::accessibility::button(
-                    format!("template-tile-{}", template.id),
-                    format!("{} · {}", template.name, template.group),
-                    template_row(&template.document, &template.name, &template.group),
-                )
-                .padding(4)
-                .width(Length::Fill)
-                .style(control(false))
-                .on_press(Message::InsertTemplate(index)),
-            );
-        }
-        for tiles in matches.chunks(3) {
-            let mut line = row![].spacing(6);
-            for (index, template) in tiles {
-                line = line.push(template_tile(
-                    format!("template-tile-{}", template.id),
-                    &template.name,
-                    &template.document,
-                    Message::InsertTemplate(*index),
-                ));
+        // Group only adjacent results so the layout preserves search order.
+        for group in matches.chunk_by(|a, b| full_width(a) == full_width(b)) {
+            if group.first().is_some_and(full_width) {
+                for &(index, template) in group {
+                    body = body.push(
+                        reshiki::accessibility::button(
+                            format!("template-tile-{}", template.id),
+                            format!("{} · {}", template.name, template.group),
+                            template_row(&template.document, &template.name, &template.group),
+                        )
+                        .padding(4)
+                        .width(Length::Fill)
+                        .style(control(false))
+                        .on_press(Message::InsertTemplate(index)),
+                    );
+                }
+            } else {
+                for tiles in group.chunks(3) {
+                    let mut line = row![].spacing(6);
+                    for &(index, template) in tiles {
+                        line = line.push(template_tile(
+                            format!("template-tile-{}", template.id),
+                            &template.name,
+                            &template.document,
+                            Message::InsertTemplate(index),
+                        ));
+                    }
+                    body = body.push(line);
+                }
             }
-            body = body.push(line);
         }
         if empty {
             body = body.push(
