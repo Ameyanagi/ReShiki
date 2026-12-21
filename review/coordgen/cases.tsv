@@ -1,0 +1,16 @@
+crown-12c4	C1COCCOCCOCCO1
+crown-15c5	C1COCCOCCOCCOCCO1
+crown-18c6	C1COCCOCCOCCOCCOCCO1
+crown-dibenzo-18c6	c1ccc2c(c1)OCCOCCOc1ccccc1OCCOCCO2
+macrolide-erythromycin-a	CC[C@H]1OC(=O)[C@H](C)[C@@H](O[C@H]2C[C@@](C)(OC)[C@@H](O)[C@H](C)O2)[C@H](C)[C@@H](O[C@@H]2O[C@H](C)C[C@H](N(C)C)[C@H]2O)[C@](C)(O)C[C@@H](C)C(=O)[C@H](C)[C@@H](O)[C@]1(C)O
+macrolide-clarithromycin	CC[C@@H]1[C@@]([C@@H]([C@H](C(=O)[C@@H](C[C@@]([C@@H]([C@H]([C@@H]([C@H](C(=O)O1)C)O[C@H]2C[C@@]([C@H]([C@@H](O2)C)O)(C)OC)C)O[C@H]3[C@@H]([C@H](C[C@H](O3)C)N(C)C)O)(C)OC)C)C)O)(C)O
+macro-cyclododecane	C1CCCCCCCCCCC1
+macro-lactone	O=C1OCCCCCCCCCC1
+macro-peptide	O=C1NCC(=O)NCC(=O)NCC(=O)NC1
+macro-porphine	C1=Cc2cc3ccc(cc4ccc(cc5nc(cc1n2)C=C5)[nH]4)[nH]3
+macro-phthalocyanine	c1ccc2c(c1)c3nc2nc4[nH]c(nc5nc(nc6[nH]c(n3)c7ccccc67)c8ccccc58)c9ccccc49
+ctrl-pt-phosphine	C[Pt](C)(<-P(C)(C)C)<-P(C)(C)C
+ctrl-phenylmg	Br[Mg]c1ccccc1
+ctrl-znmethyl	C[Zn]C
+ctrl-phenylethanol	C[C@@H](O)c1ccccc1
+ctrl-9ring	C1CCCCCCCC1
