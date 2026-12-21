@@ -11,7 +11,7 @@ import argparse
 from functools import partial
 from pathlib import Path
 
-from indigo import Indigo  # ty: ignore[unresolved-import]  (uv run --with)
+from indigo import Indigo  # ty: ignore[import-not-found]  (uv run --with)
 from rdkit.Chem import rdChemDraw, rdChemReactions
 
 EXPECTED = {

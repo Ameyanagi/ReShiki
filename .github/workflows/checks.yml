@@ -458,7 +458,7 @@ jobs:
       - name: Build the exact application for local naming worker tests
         run: cargo build --locked --no-default-features --bin reshiki
       - name: Check Rust heap and byte protocol boundaries
-        run: uv run --no-project --with certifi==2026.10.23 python -m unittest tests.test_inchi_helper_protocol tests.test_inchi_helper_builder tests.test_inchi_distribution
+        run: uv run --no-project --with certifi==2026.11.20 python -m unittest tests.test_inchi_helper_protocol tests.test_inchi_helper_builder tests.test_inchi_distribution
       - name: Audit dependencies and licences for every release target
         # cargo tree resolves all six release triples from one host. Linux runs
         # on every native PR; macOS only on stacked and main runs.

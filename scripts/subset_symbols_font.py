@@ -15,8 +15,8 @@ import hashlib
 import sys
 from pathlib import Path
 
-from fontTools import subset  # ty: ignore[unresolved-import]  (inline script dependency)
-from fontTools.ttLib import TTFont  # ty: ignore[unresolved-import]
+from fontTools import subset  # ty: ignore[import-not-found]  (inline script dependency)
+from fontTools.ttLib import TTFont  # ty: ignore[import-not-found]
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_SHA256 = "ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280"
