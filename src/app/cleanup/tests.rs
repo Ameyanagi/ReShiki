@@ -445,3 +445,81 @@ async fn solid_dative_toggle_is_visible_and_operates_on_the_picked_contact() {
         }
     }
 }
+
+#[tokio::test]
+async fn layout_choice_redraws_nothing_and_reaches_later_clean_ups() {
+    use reshiki::cleanup::{Layout, Orientation, Scope};
+    let mut document = Document::default();
+    let a = document.add_atom("C", Point::new(0., 0.));
+    let b = document.add_atom("O", Point::new(30., 25.));
+    document.add_bond(a, b, 1, "plain");
+    let mut app = app(document);
+    assert_eq!(app.cleanup_options.layout, Layout::Automatic, "the default");
+    app.cleanup_options.set_orientation(Orientation::Iupac);
+    app.cleanup_options.scope = Scope::SelectedAtoms;
+    app.appearance.cleanup_style_bond_length = true;
+    let drawing = app.tab.doc.clone();
+
+    for layout in [Layout::Native, Layout::CoordGen, Layout::Automatic] {
+        let _ = app.update(Message::Cleanup(Action::Layout(layout)));
+        assert_eq!(app.cleanup_options.layout, layout);
+        assert!(!app.tab.busy, "Choosing {layout:?} does not run Clean up");
+        assert_eq!(app.tab.doc, drawing);
+        assert!(!app.tab.history.can_undo());
+        // Orientation, scope and bond length stay as they were.
+        assert_eq!(app.cleanup_options.orientation(), Orientation::Iupac);
+        assert_eq!(app.cleanup_options.scope, Scope::SelectedAtoms);
+        assert!(app.appearance.cleanup_style_bond_length);
+
+        // Clean up, which Shift+Cmd/Ctrl+K also sends, takes the chosen layout.
+        let _ = app.update(Message::Cleanup(Action::Begin));
+        let Some(Job::Clean(job)) = app.tab.engine_job.as_ref().map(|job| job.kind()) else {
+            panic!("Clean up started no cleanup job");
+        };
+        assert_eq!(job.options.layout, layout);
+        assert_eq!(job.options.orientation(), Orientation::Iupac);
+        assert!(job.options.style_bond_length);
+        app.tab.engine_job = None;
+        app.tab.busy = false;
+    }
+}
+
+#[test]
+fn forced_layout_status_names_the_selection_and_keeps_undo_and_warnings() {
+    use reshiki::cleanup::Layout;
+    let mut document = Document::default();
+    let a = document.add_atom("C", Point::new(0., 0.));
+    let b = document.add_atom("O", Point::new(30., 25.));
+    document.add_bond(a, b, 1, "plain");
+    let undo = super::super::shortcuts::keys(iced::keyboard::Modifiers::COMMAND, "Z");
+    for (layout, cue) in [
+        (Layout::Automatic, ""),
+        (Layout::Native, " · Native selected"),
+        (Layout::CoordGen, " · CoordGen selected"),
+    ] {
+        let mut app = app(document.clone());
+        let _ = app.update(Message::Cleanup(Action::Layout(layout)));
+        let _ = app.update(Message::Cleanup(Action::Begin));
+        let key = app.tab.engine_job.as_ref().expect("cleanup job").key();
+        let mut cleaned = app.tab.doc.clone();
+        cleaned.atom_mut(b).unwrap().position.x += 10.;
+        let warning = "Pinned atoms kept the Native layout";
+        let _ = app.update(Message::EngineFinished {
+            key,
+            result: Box::new(Ok(reshiki::engine::Response {
+                document: Some(cleaned.clone()),
+                analysis: None,
+                output: None,
+                engine_version: "test".into(),
+                warnings: vec![warning.into()],
+            })),
+        });
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.tab.doc, cleaned);
+        assert_eq!(
+            app.status,
+            format!("Cleaned up{cue} · {undo} undoes · {warning}"),
+            "{layout:?}"
+        );
+    }
+}

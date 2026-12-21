@@ -22,7 +22,12 @@ fn length(p: &[Point3], a: usize, b: usize) -> Option<f64> {
 /// A trial is accepted only when it clears every severe overlap, keeps each
 /// bond within 20% of its length, keeps every neighbour ray order (and so the
 /// wedges' meaning) and introduces no bond crossing.
-pub(super) fn clear(state: &State, positions: &[Point3], bond_length: f64) -> Option<Vec<Point3>> {
+pub(super) fn clear(
+    state: &State,
+    positions: &[Point3],
+    bond_length: f64,
+    placed: &[bool],
+) -> Option<Vec<Point3>> {
     let (n, m) = (state.graph.atoms.len(), state.graph.bonds.len());
     let bonds = &state.graph.bonds;
     // Each junction pair costs a traversal and each trial about n·m + m² checks;
@@ -35,6 +40,7 @@ pub(super) fn clear(state: &State, positions: &[Point3], bond_length: f64) -> Op
         adjacent.get_mut(bond.b)?.push(bond.a);
     }
     let junctions: Vec<_> = (0..n)
+        .filter(|&id| placed.get(id) != Some(&true))
         .filter(|&id| adjacent.get(id).is_some_and(|a| a.len() >= 3))
         .collect();
     let sign = |v: f64| if v.abs() < 1e-9 { 0. } else { v.signum() };
@@ -91,7 +97,7 @@ pub(super) fn clear(state: &State, positions: &[Point3], bond_length: f64) -> Op
                         moved.x = x + factor * (p.x - x);
                         moved.y = y + factor * (p.y - y);
                     }
-                    if collisions(state, &candidate, 1, bond_length) != 0 {
+                    if collisions(state, &candidate, 1, bond_length, placed) != 0 {
                         continue;
                     }
                     for bond in bonds {

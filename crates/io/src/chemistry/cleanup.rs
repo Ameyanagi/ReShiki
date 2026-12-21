@@ -403,10 +403,14 @@ fn median_bond(state: &super::stereo::perception::State, points: &[Point3]) -> O
         })
         .filter(|l| *l > 0.)
         .collect();
+    median(&mut lengths)
+}
+
+pub(crate) fn median(lengths: &mut [f64]) -> Option<f64> {
     lengths.sort_by(f64::total_cmp);
     let half = lengths.len() / 2;
     let upper = *lengths.get(half)?;
-    let lower = if lengths.len() % 2 == 0 {
+    let lower = if lengths.len().is_multiple_of(2) {
         *lengths.get(half - 1)?
     } else {
         upper

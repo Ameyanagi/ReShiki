@@ -9,11 +9,14 @@ description = "Exchange formats, chemistry engine, export and recovery for ReShi
 [features]
 default = []
 # Opt into JavaScript-backed operational clocks in wasm-bindgen hosts.
-browser = ["reshiki-process-heap/browser"]
+browser = ["reshiki-process-heap/browser", "reshiki-model/browser"]
 # Optional Python/RDKit development oracles, never part of release builds.
 rdkit-reference = ["reshiki-model/rdkit-reference"]
 
 [dependencies]
+# Detached CoordGen coordinates only. ReShiki owns molecule drawing and export.
+cosmolkit-depict = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "c753835e5bef582bb737c7a19819633df32dff76", default-features = false, features = ["coordgen-stop-at-zero"] }
+cosmolkit-model = { version = "=0.6.6", git = "https://github.com/Ameyanagi/COSMolKit.git", rev = "c753835e5bef582bb737c7a19819633df32dff76" }
 reshiki-model = { path = "../model" }
 reshiki-optimize = { path = "../optimize" }
 reshiki-qcdata = { path = "../qcdata" }

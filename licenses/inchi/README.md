@@ -3,9 +3,10 @@
 Runtime generation and import use `cosmolkit-inchi = 0.6.6`, a pure Rust source
 port of InChI 1.07.5 and the RDKit adapter, from the
 [Ameyanagi/COSMolKit fork](https://github.com/Ameyanagi/COSMolKit).
-Cargo.toml and Cargo.lock pin commit `9e6e7f5467f617a8670961ad4782e741c9bdc5f7`
+Cargo.toml and Cargo.lock pin commit `c753835e5bef582bb737c7a19819633df32dff76`
 and the transitive dependency graph. This is upstream COSMolKit v0.6.6
-with an optional renderer in the depiction crate. InChI includes the earlier
+with optional drawing and JavaScript clock dependencies. The native CPU clock
+and browser clock are unchanged. InChI includes the earlier
 hydrogen, perchlorate, unknown-stereo and
 string-buffer compatibility corrections. The complete COSMolKit license at
 this revision is retained under `licenses/rust/`. The RDKit BSD notice for

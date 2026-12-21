@@ -21,6 +21,7 @@ for (const [name, expected] of [
   ["parse_benzene", 6],
   ["import_benzene", 6],
   ["import_fused_rings", 10],
+  ["import_crown_ether", 6],
   ["import_mol", 6],
   ["import_cdxml", 2],
 ]) {

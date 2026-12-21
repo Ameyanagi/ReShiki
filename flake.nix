@@ -85,7 +85,7 @@
               {
                 lockFile = ./Cargo.lock;
                 allowBuiltinFetchGit = true;
-                outputHashes."cosmolkit-0.6.6" = "sha256-v/gKO8eQ7PMhXtHASbzDni9EguvkCau8ghW+1dPr1QE=";
+                outputHashes."cosmolkit-0.6.6" = "sha256-YirTp82lESNJcAAeNvY/mdGv9v/YuFpov99FsQyiC8c=";
               };
             # The app relaunches itself for InChI, naming and geometry work;
             # the retired reshiki-inchi-helper must not ship.

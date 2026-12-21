@@ -162,6 +162,7 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
         | Message::Xtb(super::xtb::Action::Ts(super::xtb::ts::Action::Calculate(_))) => {
             (command, "R")
         }
+        Message::Cleanup(super::cleanup::Action::Begin) => (shift, "K"),
         Message::Cleanup(super::cleanup::Action::Scheme) => (shift, "X"),
         Message::SelectAll => (command, "A"),
         Message::InvertSelection => (shift, "A"),

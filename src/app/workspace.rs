@@ -552,13 +552,19 @@ impl App {
     /// Clean up runs at once with the current options, which its ▾ menu sets.
     fn cleanup_button(&self) -> Element<'_, Message> {
         use super::cleanup::Action;
-        use reshiki::cleanup::{Orientation, Scope};
+        use reshiki::cleanup::{Layout, Orientation, Scope};
         use reshiki::style::units::{self, Unit};
         let open = self.cleanup_menu;
         let run = Message::Cleanup(Action::Begin);
+        // A forced engine shows in the button's hint and accessible name.
+        let title = match self.cleanup_options.layout {
+            Layout::Automatic => "Clean up",
+            Layout::Native => "Clean up (Native)",
+            Layout::CoordGen => "Clean up (CoordGen)",
+        };
         let main = icon_button(
             Icon::Cleanup,
-            keyed("Clean up", &run),
+            keyed(title, &run),
             (!self.tab.busy).then_some(run.clone()),
             false,
         );
@@ -603,6 +609,14 @@ impl App {
                     Action::Orientation(mode),
                 )
             };
+            let layout = |id, label: &str, layout| {
+                item(
+                    id,
+                    label.into(),
+                    chosen.layout == layout,
+                    Action::Layout(layout),
+                )
+            };
             let scope = |id, label: &str, scope| {
                 item(
                     id,
@@ -615,47 +629,62 @@ impl App {
             let points = self.tab.doc.drawing_style.bond_length_pt;
             let length = units::format((points * 100.).round() / 100., Unit::Points);
             container(
-                column![
-                    container(section("Orientation")).padding([4, 8]),
-                    orientation("cleanup-keep", "Keep", Orientation::Keep),
-                    orientation("cleanup-free", "Free", Orientation::Free),
-                    orientation("cleanup-iupac", "IUPAC fused rings", Orientation::Iupac),
-                    container(section("With a selection")).padding([4, 8]),
-                    scope("cleanup-atoms", "Selected atoms", Scope::SelectedAtoms),
-                    scope(
-                        "cleanup-molecules",
-                        "Whole molecules",
-                        Scope::SelectedMolecules
-                    ),
-                    container(section("Bond length")).padding([4, 8]),
-                    item(
-                        "cleanup-style-length",
-                        format!("Also set bond length to the style ({length} pt)"),
-                        on,
-                        Action::StyleBondLength(!on),
-                    ),
-                    container(section("Schemes")).padding([4, 8]),
-                    item(
-                        "cleanup-reaction",
-                        keyed("Clean up reaction", &Message::Cleanup(Action::Scheme)),
-                        false,
-                        Action::Scheme,
-                    ),
-                    reshiki::accessibility::button(
-                        "cleanup-cycle",
-                        "Clean up cycle",
-                        row![text("").size(12).width(14), text("Clean up cycle").size(12)]
-                            .align_y(Alignment::Center),
-                    )
-                    .padding([6, 8])
-                    .width(Length::Fill)
-                    .style(control(false))
-                    .on_press_maybe(
-                        self.can_tidy_cycle()
-                            .then_some(Message::Cycle(super::cycles::Action::Tidy)),
-                    ),
-                ]
-                .spacing(1),
+                // Short windows scroll the menu rather than clip its last rows.
+                scrollable(
+                    column![
+                        // The engine of later Clean ups; picking one redraws
+                        // nothing. Pinned atoms keep their fixed-atom solver.
+                        container(section("Layout")).padding([4, 8]),
+                        layout("cleanup-layout-auto", "Automatic", Layout::Automatic),
+                        layout("cleanup-layout-native", "Native", Layout::Native),
+                        layout("cleanup-layout-coordgen", "CoordGen", Layout::CoordGen),
+                        container(section("Orientation")).padding([4, 8]),
+                        orientation("cleanup-keep", "Keep", Orientation::Keep),
+                        orientation("cleanup-free", "Free", Orientation::Free),
+                        orientation("cleanup-iupac", "IUPAC fused rings", Orientation::Iupac),
+                        container(section("With a selection")).padding([4, 8]),
+                        scope("cleanup-atoms", "Selected atoms", Scope::SelectedAtoms),
+                        scope(
+                            "cleanup-molecules",
+                            "Whole molecules",
+                            Scope::SelectedMolecules
+                        ),
+                        container(section("Bond length")).padding([4, 8]),
+                        item(
+                            "cleanup-style-length",
+                            format!("Also set bond length to the style ({length} pt)"),
+                            on,
+                            Action::StyleBondLength(!on),
+                        ),
+                        container(section("Schemes")).padding([4, 8]),
+                        item(
+                            "cleanup-reaction",
+                            keyed("Clean up reaction", &Message::Cleanup(Action::Scheme)),
+                            false,
+                            Action::Scheme,
+                        ),
+                        reshiki::accessibility::button(
+                            "cleanup-cycle",
+                            "Clean up cycle",
+                            row![text("").size(12).width(14), text("Clean up cycle").size(12)]
+                                .align_y(Alignment::Center),
+                        )
+                        .padding([6, 8])
+                        .width(Length::Fill)
+                        .style(control(false))
+                        .on_press_maybe(
+                            self.can_tidy_cycle()
+                                .then_some(Message::Cycle(super::cycles::Action::Tidy)),
+                        ),
+                    ]
+                    .spacing(1),
+                )
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new()
+                        .width(3)
+                        .scroller_width(3)
+                        .spacing(3),
+                )),
             )
             .width(300)
             .padding(5)

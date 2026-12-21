@@ -51,6 +51,88 @@ const AMMONIUM_HYDROGENS: &str = "\
     H 10.59 -0.59 -0.59\n";
 
 #[test]
+fn adding_a_crown_drawing_to_an_xyz_frame_keeps_the_original_geometry() {
+    // 12-crown-4 embedded with RDKit (seed 370) and relaxed with MMFF.
+    // XYZ needs all 16 hydrogens to infer single C–C bonds.
+    let xyz = b"28
+12-crown-4
+C -1.25567 -1.64793 -0.26708
+C -0.26976 -2.53091  0.50652
+O  0.73205 -1.74698  1.16628
+C  1.81463 -1.36987  0.31137
+C  2.39250 -0.02664  0.77141
+O  1.47112  1.05260  0.57914
+C  1.43035  1.54315 -0.76139
+C  0.16021  2.37042 -0.97112
+O -0.98475  1.51162 -1.06491
+C -1.69352  1.41065  0.17842
+C -2.67731  0.23707  0.12769
+O -2.09703 -0.95820  0.66070
+H -0.71640 -0.94561 -0.90559
+H -1.89773 -2.27342 -0.89587
+H  0.20859 -3.26251 -0.15447
+H -0.80482 -3.07786  1.28984
+H  2.58258 -2.14657  0.39006
+H  1.49112 -1.31596 -0.73179
+H  2.59662 -0.07077  1.84635
+H  3.33346  0.19358  0.25493
+H  2.31331  2.17117 -0.91944
+H  1.44652  0.71716 -1.47881
+H  0.23539  2.89303 -1.93009
+H  0.02622  3.11963 -0.18217
+H -2.25027  2.34544  0.30578
+H -1.00031  1.28594  1.01608
+H -3.06187  0.05453 -0.88209
+H -3.52523  0.46727  0.78092
+";
+    let mut file = reshiki::qcread::read("crown.xyz", xyz).unwrap();
+    let original: Vec<_> = file.jobs[0].steps[0]
+        .frame
+        .positions_angstrom
+        .iter()
+        .map(|p| p.map(|v| v as f32))
+        .collect();
+    let Prepared::Records(batch) = prepare_qc_drawing(file.clone(), 0, None, true).unwrap() else {
+        panic!("expected XYZ coordinates");
+    };
+    let drawing = &batch.drawings[0];
+    assert_eq!(drawing.models[0].display, reshiki::models3d::Display::Both);
+    assert_eq!(drawing.models[0].frame_positions(), original);
+    assert_eq!(drawing.bonds.len(), 28);
+    assert!(drawing.bonds.iter().all(|bond| bond.order == 1));
+    // Keeping the explicit hydrogens uses the CoordGen contour. The
+    // regular Native dodecagon would have six equal diameters.
+    let diameter = |i: usize| {
+        drawing.atoms[i]
+            .position
+            .distance(drawing.atoms[i + 6].position)
+    };
+    assert!((1..6).any(|i| (diameter(i) - diameter(0)).abs() > 1.));
+
+    // When a calculation output folds the H atoms into its model, the
+    // bare crown can be made symmetric without changing the saved frame.
+    file.format = reshiki::qcread::Format::OrcaOutput;
+    let Prepared::Calculation(batch) = prepare_qc_drawing(file, 0, None, true).unwrap() else {
+        panic!("expected a calculation output");
+    };
+    let drawing = &batch.drawings[0];
+    assert_eq!(drawing.models[0].frame_positions(), original);
+    assert_eq!(drawing.models[0].hydrogens.len(), 16);
+    assert_eq!(drawing.bonds.len(), 12);
+    // The new 2D layout has four equal bridges, each outside the oxygen square.
+    let p = |i: usize| drawing.atoms[i].position;
+    let center = p(2).lerp(p(8), 0.5);
+    let radius = center.distance(p(2));
+    for i in 0..12 {
+        if drawing.atoms[i].element == "O" {
+            assert!((center.distance(p(i)) - radius).abs() < 0.001);
+        } else {
+            assert!(center.distance(p(i)) > radius + 1.);
+        }
+    }
+}
+
+#[test]
 fn calculation_output_draws_the_wedge_from_2_butanol_geometry() {
     use reshiki::chemistry::document::{for_drawing, prepare};
     use reshiki::qcread::{self, Format};

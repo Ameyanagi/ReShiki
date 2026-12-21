@@ -2,9 +2,10 @@
 
 The helper uses `cosmolkit-inchi = 0.6.6` (InChI 1.07.5) from
 [Ameyanagi/COSMolKit](https://github.com/Ameyanagi/COSMolKit), pinned to
-`9e6e7f5467f617a8670961ad4782e741c9bdc5f7`. This tracks upstream
-[v0.6.6](https://github.com/cosmol-studio/COSMolKit/tree/v0.6.6) with a [packaging change](https://github.com/Ameyanagi/COSMolKit/blob/9e6e7f5467f617a8670961ad4782e741c9bdc5f7/FORK.md)
-that makes drawing dependencies optional. The InChI crate retains
+`c753835e5bef582bb737c7a19819633df32dff76`. This tracks upstream
+[v0.6.6](https://github.com/cosmol-studio/COSMolKit/tree/v0.6.6) with [packaging changes](https://github.com/Ameyanagi/COSMolKit/blob/c753835e5bef582bb737c7a19819633df32dff76/FORK.md)
+that make drawing and the JavaScript clock optional. Native helpers still use
+the process CPU clock. The InChI crate retains
 the heavy-element hydrogen table, perchlorate match ordering, RDKit's explicit
 unknown-stereo handling and string terminators for long inputs.
 The application supplies ReShiki's existing Rust property-cache, Kekulé,

@@ -3,6 +3,7 @@
 //! --target wasm32-unknown-unknown --profile dev`, then run
 //! `node scripts/check_wasm_import.mjs PATH/wasm_import_smoke.wasm`.
 use reshiki_io::{engine::LocalEngine, formats};
+use reshiki_model::document::Document;
 use std::{
     future::Future,
     sync::Mutex,
@@ -20,6 +21,10 @@ fn ready<T>(future: impl Future<Output = T>) -> T {
 }
 
 fn import(text: &str, format: &str, atoms: usize, bonds: usize) -> u32 {
+    read_drawing(text, format, atoms, bonds).atoms.len() as u32
+}
+
+fn read_drawing(text: &str, format: &str, atoms: usize, bonds: usize) -> Document {
     std::panic::set_hook(Box::new(|info| {
         *PANIC.lock().unwrap() = Some(info.to_string());
     }));
@@ -44,7 +49,7 @@ fn import(text: &str, format: &str, atoms: usize, bonds: usize) -> u32 {
                 .all(|other| atom.position.distance(other.position) > 0.01)
         );
     }
-    atoms as u32
+    document
 }
 
 #[unsafe(no_mangle)]
@@ -64,6 +69,21 @@ pub extern "C" fn import_benzene() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn import_fused_rings() -> u32 {
     import("c1ccc2ccccc2c1", "smiles", 10, 11)
+}
+
+/// A round Native fallback would have no inward corners. Exercise CoordGen
+/// itself in the plain Wasm host, including its macrocycle search.
+#[unsafe(no_mangle)]
+pub extern "C" fn import_crown_ether() -> u32 {
+    let doc = read_drawing("C1COCCOCCOCCOCCOCCO1", "smiles", 18, 18);
+    let mut left = 0;
+    for i in 0..18 {
+        let [a, b, c] = [0, 1, 2].map(|j| doc.atoms[(i + j) % 18].position);
+        if (b.x - a.x) * (c.y - b.y) > (b.y - a.y) * (c.x - b.x) {
+            left += 1;
+        }
+    }
+    left.min(18 - left)
 }
 
 #[unsafe(no_mangle)]

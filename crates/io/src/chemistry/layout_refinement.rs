@@ -118,7 +118,7 @@ pub(crate) fn straighten(state: &State, points: &mut [Point3], pivot: Option<usi
 /// orientation.
 pub(crate) fn upright_rings(state: &State, points: &mut [Point3]) -> bool {
     let step = PI / 3.;
-    let Some(components) = adjacency(state).and_then(|adjacent| components(&adjacent)) else {
+    let Some(components) = molecule_components(state) else {
         return false;
     };
     let mut set = false;
@@ -214,6 +214,10 @@ pub(crate) fn upright_rings(state: &State, points: &mut [Point3]) -> bool {
         }
     }
     set
+}
+
+pub(crate) fn molecule_components(state: &State) -> Option<Vec<Vec<usize>>> {
+    components(&adjacency(state)?)
 }
 
 fn adjacency(state: &State) -> Option<Vec<Vec<usize>>> {

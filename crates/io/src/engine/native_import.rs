@@ -32,6 +32,8 @@ mod atrop_tests;
 mod cdxml_tests;
 pub(super) mod chain_layout;
 #[cfg(test)]
+mod coordgen_tests;
+#[cfg(test)]
 mod molfile_atrop_tests;
 #[cfg(test)]
 mod partial_tests;
@@ -897,30 +899,32 @@ fn molecule(state: State) -> Result<molecular::Molecule, Error> {
 }
 
 fn coordinates(state: &State, properties: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<Layout, Error> {
-    let ranks = if properties.is_empty() {
-        vec![depict::ranks::AtomProperties::default(); state.graph.atoms.len()]
-    } else {
-        properties
-            .iter()
-            .map(|pairs| depict::ranks::AtomProperties::from_pairs(pairs))
-            .collect()
-    };
-    let conformer = depict::compute_with_rank_properties(
-        state,
-        &ranks,
-        None,
-        depict::Options {
-            // Native public Compute2DCoords defaults. Cleanup explicitly opts in
-            // to templates, while original import calls supply no such option.
-            use_ring_templates: false,
-            // RDKit 2026.09.1 runs path angle expansion; the #632 extra trial is ReShiki's.
-            path_angle_expansion_extra_trials: molecular::refine(),
-            preserve_spiro_rings: molecular::refine(),
-            ..depict::Options::default()
-        },
-    )?;
-    let positions = template_retry::improve(state, &ranks, conformer.positions, 1.5);
-    let mut layout = chain_layout::improve(state, &ranks, positions);
+    let mut layout = super::coordgen::on_import(state, |placed| {
+        let ranks = if properties.is_empty() {
+            vec![depict::ranks::AtomProperties::default(); state.graph.atoms.len()]
+        } else {
+            properties
+                .iter()
+                .map(|pairs| depict::ranks::AtomProperties::from_pairs(pairs))
+                .collect()
+        };
+        let conformer = depict::compute_with_rank_properties(
+            state,
+            &ranks,
+            None,
+            depict::Options {
+                // Native public Compute2DCoords defaults. Cleanup explicitly opts in
+                // to templates, while original import calls supply no such option.
+                use_ring_templates: false,
+                // RDKit 2026.09.1 runs path angle expansion; the #632 extra trial is ReShiki's.
+                path_angle_expansion_extra_trials: molecular::refine(),
+                preserve_spiro_rings: molecular::refine(),
+                ..depict::Options::default()
+            },
+        )?;
+        let positions = template_retry::improve(state, &ranks, conformer.positions, 1.5, placed);
+        Ok(chain_layout::improve(state, &ranks, positions))
+    })?;
     let row = if molecular::refine() {
         chemistry::layout_refinement::straighten(state, &mut layout.positions, None);
         // After the rigid straightening, which turns every component together.
