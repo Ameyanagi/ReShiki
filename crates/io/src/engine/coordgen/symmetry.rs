@@ -1,6 +1,5 @@
-//! Restore symmetry where CoordGen folds one of several equivalent bridges
-//! into the cavity. Restrict the fit to complete, unsubstituted repeats so
-//! it never moves a fragment away from a substituent or rewrites E/Z bonds.
+//! Orient porphyrins rigidly. Restrict changes to ring contours to complete,
+//! unsubstituted repeats so they cannot detach substituents or flip E/Z bonds.
 use super::{Point3, State};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -16,6 +15,19 @@ pub(super) fn refined(
     let ring = state.rings.atoms.iter().find(|ring| {
         ring.len() >= super::MACROCYCLE && ring.first().is_some_and(|&i| local(i).is_some())
     })?;
+    if let Some((a, b)) = super::porphyrin_axis(state, ring) {
+        // Turn the entire CoordGen drawing until opposite core nitrogens lie
+        // on the nearest horizontal or vertical axis. Keep its shape intact.
+        let (a, b) = (points.get(local(a)?)?, points.get(local(b)?)?);
+        let angle = (b.y - a.y).atan2(b.x - a.x);
+        let turn = (angle / FRAC_PI_2).round() * FRAC_PI_2 - angle;
+        let (sin, cos) = turn.sin_cos();
+        let mut result = points.to_vec();
+        for p in &mut result {
+            (p.x, p.y) = (cos * p.x - sin * p.y, sin * p.x + cos * p.y);
+        }
+        return Some(result);
+    }
     let size = ring.len();
     let extra = indices.len().checked_sub(size)?;
     if !matches!((size, extra), (_, 1) | (12 | 15, 0) | (18, 8))

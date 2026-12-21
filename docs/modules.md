@@ -882,7 +882,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/document_styles.rs`: Transactional document formatting, independent of chemistry and the interface.
 - `crates/io/src/engine.rs`
 - `crates/io/src/engine/coordgen.rs`: Atom-ordered 2D coordinates from COSMolKit's Rust port of CoordGen.
-- `crates/io/src/engine/coordgen/symmetry.rs`: Restore symmetry where CoordGen folds one of several equivalent bridges into the cavity.
+- `crates/io/src/engine/coordgen/symmetry.rs`: Orient porphyrins rigidly.
 - `crates/io/src/engine/export_notices.rs`: Ordered export loss notices for each native response route.
 - `crates/io/src/engine/native_aromatic.rs`: Finish a selected aromatic display edit without changing the source snapshot.
 - `crates/io/src/engine/native_cleanup.rs`: Atomic cleanup using the detached Rust layout and drawing pipeline.

@@ -8,7 +8,7 @@ By default, Clean up redraws each molecule at the median of its drawn bond lengt
 
 When an import needs new coordinates, **Automatic** chooses a layout for each connected molecule. It normally uses COSMolKit’s Rust port of CoordGen for rings with 12 or more atoms. Porphyrins such as porphine keep the square Native template. Phthalocyanine uses CoordGen. Smaller rings and separate counterions keep the native layout. In particular, Automatic and Native both draw isolated 9–11-membered rings as regular polygons where stereochemistry and substituents allow. Existing coordinates in an imported drawing are preserved.
 
-ReShiki then refines the drawing. For example, the bridges in 12-crown-4 and 15-crown-5 extend outwards and both benzene rings in dibenzo-18-crown-6 sit on the horizontal midline. A simple macrolactone has its ester group at the top. Use **Free** to see the import orientation when cleaning an existing drawing.
+ReShiki then refines the drawing. For example, the bridges in 12-crown-4 and 15-crown-5 extend outwards and both benzene rings in dibenzo-18-crown-6 sit on the horizontal midline. A simple macrolactone has its ester group at the top. Use **Free** to see the import orientation when cleaning an existing drawing. For porphine, choosing **CoordGen** and **Free** turns the entire drawing to align opposite nitrogens horizontally and vertically. **Keep** follows the existing drawing’s orientation.
 
 Open **Clean up ▾** and choose a **Layout** for subsequent cleanups in this session. Selecting a row leaves the drawing unchanged. Click **Clean up** or press **Shift+Cmd/Ctrl+K** to apply it. The button hint and completion message show a forced choice.
 

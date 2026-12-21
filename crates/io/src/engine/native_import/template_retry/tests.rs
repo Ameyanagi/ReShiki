@@ -653,6 +653,41 @@ fn porphyrin_imports_and_cleanups_draw_the_same_regular_macrocycle() -> anyhow::
 }
 
 #[test]
+fn free_coordgen_aligns_porphines_opposite_nitrogens_in_either_traversal() -> anyhow::Result<()> {
+    use crate::{
+        cleanup::{Layout, Options, Orientation},
+        engine::{Request, native_cleanup},
+    };
+    let nitrogen_first = "n1c2cc3ccc(cc4ccc(cc5nc(cc1C=C2)C=C5)[nH]4)[nH]3";
+    for text in [PORPHINE, nitrogen_first] {
+        let mut request = Request::molecule("clean", imported(text, true)?);
+        let mut options = Options {
+            layout: Layout::CoordGen,
+            ..Default::default()
+        };
+        options.set_orientation(Orientation::Free);
+        request.cleanup = Some(options);
+        let doc = native_cleanup::prepare(&request)?.document;
+        assert_square_core(&doc);
+        let core: Vec<_> = doc
+            .atoms
+            .iter()
+            .filter(|a| a.element == "N")
+            .map(|a| a.position)
+            .collect();
+        let x = core.iter().map(|p| p.x).sum::<f32>() / 4.;
+        let y = core.iter().map(|p| p.y).sum::<f32>() / 4.;
+        for p in &core {
+            assert!(
+                (p.x - x).abs().min((p.y - y).abs()) < 0.001,
+                "{text}: {core:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn coordgen_repairs_the_phthalocyanine_core_without_a_native_template() -> anyhow::Result<()> {
     let input = smiles::read(PHTHALOCYANINE)?;
     let state = &input.prepared.state;

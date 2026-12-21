@@ -22,32 +22,38 @@ mod symmetry;
 /// The native porphyrin template has an exact square core. Four pyrrolic
 /// nitrogens alternate with groups of three carbons around that inner ring.
 /// The aza bridges in phthalocyanine distinguish it from this template.
-fn automatic(state: &State, ring: &[usize]) -> bool {
+fn porphyrin_axis(state: &State, ring: &[usize]) -> Option<(usize, usize)> {
     if ring.len() != 16 {
-        return ring.len() >= MACROCYCLE;
+        return None;
     }
-    let Some(first) = ring.iter().position(|&i| {
+    let first = ring.iter().take(4).position(|&i| {
         state
             .graph
             .atoms
             .get(i)
             .is_some_and(|a| a.atomic_number == 7)
-    }) else {
-        return true;
-    };
-    !ring.iter().enumerate().all(|(k, &i)| {
-        let number = state.graph.atoms.get(i).map(|a| a.atomic_number);
-        if k % 4 == first % 4 {
-            number == Some(7)
-                && state
+    })?;
+    for (k, &i) in ring.iter().enumerate() {
+        let number = state.graph.atoms.get(i)?.atomic_number;
+        if k % 4 == first {
+            if number != 7
+                || !state
                     .rings
                     .atoms
                     .iter()
                     .any(|r| r.len() == 5 && r.contains(&i))
-        } else {
-            number == Some(6)
+            {
+                return None;
+            }
+        } else if number != 6 {
+            return None;
         }
-    })
+    }
+    Some((*ring.get(first)?, *ring.get(first + 8)?))
+}
+
+fn automatic(state: &State, ring: &[usize]) -> bool {
+    ring.len() >= MACROCYCLE && porphyrin_axis(state, ring).is_none()
 }
 
 pub(super) fn use_automatically(state: &State) -> bool {
