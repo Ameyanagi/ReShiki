@@ -15,7 +15,8 @@ pub(super) fn refined(
     let ring = state.rings.atoms.iter().find(|ring| {
         ring.len() >= super::MACROCYCLE && ring.first().is_some_and(|&i| local(i).is_some())
     })?;
-    if let Some((a, b)) = super::porphyrin_axis(state, ring) {
+    if let Some(core) = super::porphyrin(state, ring) {
+        let (a, b) = core.axis;
         // Turn the entire CoordGen drawing until opposite core nitrogens lie
         // on the nearest horizontal or vertical axis. Keep its shape intact.
         let (a, b) = (points.get(local(a)?)?, points.get(local(b)?)?);

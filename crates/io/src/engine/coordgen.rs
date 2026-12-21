@@ -11,6 +11,7 @@ use cosmolkit_model::{
     Atom, AtomId, AtomSpec, Bond, BondId, BondOrder, BondSpec, BondStereo, Element,
     MoleculeProperties, TopologyBlock,
 };
+use std::collections::HashSet;
 
 const MACROCYCLE: usize = 12;
 /// The minimizer runs synchronously on the web. Large cyclic peptides
@@ -19,10 +20,15 @@ pub(super) const MAX_ATOMS: usize = 128;
 
 mod symmetry;
 
-/// The native porphyrin template has an exact square core. Four pyrrolic
-/// nitrogens alternate with groups of three carbons around that inner ring.
-/// The aza bridges in phthalocyanine distinguish it from this template.
-fn porphyrin_axis(state: &State, ring: &[usize]) -> Option<(usize, usize)> {
+struct Porphyrin {
+    axis: (usize, usize),
+    atoms: HashSet<usize>,
+}
+
+/// Four pyrrolic nitrogens alternate with groups of three carbons around
+/// the inner ring of a porphyrin.
+/// The aza bridges in phthalocyanine distinguish it from this pattern.
+fn porphyrin(state: &State, ring: &[usize]) -> Option<Porphyrin> {
     if ring.len() != 16 {
         return None;
     }
@@ -33,27 +39,50 @@ fn porphyrin_axis(state: &State, ring: &[usize]) -> Option<(usize, usize)> {
             .get(i)
             .is_some_and(|a| a.atomic_number == 7)
     })?;
+    let mut atoms: HashSet<_> = ring.iter().copied().collect();
     for (k, &i) in ring.iter().enumerate() {
         let number = state.graph.atoms.get(i)?.atomic_number;
         if k % 4 == first {
-            if number != 7
-                || !state
-                    .rings
-                    .atoms
-                    .iter()
-                    .any(|r| r.len() == 5 && r.contains(&i))
-            {
+            if number != 7 {
                 return None;
             }
+            let pyrrole = state
+                .rings
+                .atoms
+                .iter()
+                .find(|r| r.len() == 5 && r.contains(&i))?;
+            atoms.extend(pyrrole);
         } else if number != 6 {
             return None;
         }
     }
-    Some((*ring.get(first)?, *ring.get(first + 8)?))
+    Some(Porphyrin {
+        axis: (*ring.get(first)?, *ring.get(first + 8)?),
+        atoms,
+    })
 }
 
 fn automatic(state: &State, ring: &[usize]) -> bool {
-    ring.len() >= MACROCYCLE && porphyrin_axis(state, ring).is_none()
+    if ring.len() < MACROCYCLE {
+        return false;
+    }
+    let Some(core) = porphyrin(state, ring) else {
+        return true;
+    };
+    // Straightening pendant rings can tilt the core again. Keep the Native
+    // template for substituted porphyrins, but let CoordGen align porphine.
+    let hydrogen = |i: usize| {
+        state
+            .graph
+            .atoms
+            .get(i)
+            .is_some_and(|a| a.atomic_number == 1)
+    };
+    state.graph.bonds.iter().all(|bond| {
+        core.atoms.contains(&bond.a) == core.atoms.contains(&bond.b)
+            || hydrogen(bond.a)
+            || hydrogen(bond.b)
+    })
 }
 
 pub(super) fn use_automatically(state: &State) -> bool {
@@ -66,20 +95,22 @@ pub(super) fn on_import(
     state: &State,
     native: impl FnOnce(&[bool]) -> Result<Layout, crate::chemistry::depict::Error>,
 ) -> Result<Layout, crate::chemistry::depict::Error> {
-    if !crate::chemistry::document::refine() || !use_automatically(state) {
+    if !crate::chemistry::document::refine() {
+        return native(&[]);
+    }
+    let selected: HashSet<_> = state
+        .rings
+        .atoms
+        .iter()
+        .filter(|ring| automatic(state, ring))
+        .filter_map(|ring| ring.first().copied())
+        .collect();
+    if selected.is_empty() {
         return native(&[]);
     }
     let Some(components) = layout_refinement::molecule_components(state) else {
         return native(&[]);
     };
-    let mut selected = std::collections::HashSet::new();
-    for ring in &state.rings.atoms {
-        if automatic(state, ring)
-            && let Some(&atom) = ring.first()
-        {
-            selected.insert(atom);
-        }
-    }
     // Packing places isolated atoms from scratch, including counterions.
     let molecules = components.iter().filter(|atoms| atoms.len() > 1).count();
     let mut candidates = Vec::new();
@@ -106,7 +137,7 @@ pub(super) fn on_import(
         }
     } else {
         // A stretched or crowded native trial of a molecule we will replace
-        // must not veto a good template for one we keep (e.g. porphine).
+        // must not veto a good template for one we keep (e.g. a substituted porphyrin).
         let mut placed = vec![false; state.graph.atoms.len()];
         for (atoms, _) in &candidates {
             for &atom in atoms {
