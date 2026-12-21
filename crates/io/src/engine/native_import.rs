@@ -927,7 +927,7 @@ fn coordinates(state: &State, properties: &[Vec<(Vec<u8>, Vec<u8>)>]) -> Result<
     })?;
     let row = if molecular::refine() {
         chemistry::layout_refinement::straighten(state, &mut layout.positions, None);
-        // After the rigid straightening, which turns every component together.
+        // Six-membered rings set their own orientation after straightening.
         chemistry::layout_refinement::upright_rings(state, &mut layout.positions);
         // Input wedge flags are read against these coordinates, so a reflection
         // would invert them (#1037). Rotation and translation keep their meaning.

@@ -524,7 +524,7 @@ fn assert_uniform_bonds(document: &crate::document::Document) {
 }
 
 /// The four nitrogens of a regular porphyrin core form a square.
-fn assert_square_core(document: &crate::document::Document) {
+fn assert_square_core(document: &crate::document::Document) -> Vec<crate::document::Point> {
     let nitrogens: Vec<_> = (document.atoms.iter())
         .filter(|atom| atom.element == "N")
         .map(|atom| atom.position)
@@ -545,6 +545,7 @@ fn assert_square_core(document: &crate::document::Document) {
             "diagonals {distances:?}"
         );
     }
+    nitrogens
 }
 
 fn pairwise_distances(document: &crate::document::Document) -> Vec<f32> {
@@ -683,6 +684,52 @@ fn porphine_substitution_ignores_hydrogen_and_disconnected_atoms() -> anyhow::Re
         let state = smiles::read(&format!("{prefix}{PORPHINE}"))?.prepared.state;
         assert_eq!(use_automatically(&state), coordgen, "{prefix}");
     }
+    let n_methyl = PORPHINE.replace("[nH]3", "n3C");
+    assert!(!use_automatically(&smiles::read(&n_methyl)?.prepared.state));
+    // Replacing a pyrrole carbon with nitrogen removes the template match.
+    let aza = n_methyl.replacen('C', "N", 1);
+    assert!(use_automatically(&smiles::read(&aza)?.prepared.state));
+    Ok(())
+}
+
+#[test]
+fn a_single_shared_n_c_bond_does_not_make_a_porphyrin() -> anyhow::Result<()> {
+    // Each nitrogen belongs to a five-ring, but only one of its two
+    // neighbors on the macrocycle belongs to that same five-ring.
+    let text = "N12C(CCC2)C(C)CN2C(CCC2)CCN2C(CCC2)CCN2C(CCC2)CC1";
+    let state = smiles::read(text)?.prepared.state;
+    assert!(crate::engine::coordgen::use_automatically(&state));
+    Ok(())
+}
+
+fn assert_aligned_core(doc: &crate::document::Document) {
+    let core = assert_square_core(doc);
+    let x = core.iter().map(|p| p.x).sum::<f32>() / 4.;
+    let y = core.iter().map(|p| p.y).sum::<f32>() / 4.;
+    for p in &core {
+        assert!((p.x - x).abs().min((p.y - y).abs()) < 0.001, "{core:?}");
+    }
+}
+
+#[test]
+fn deuterium_and_unrelated_molecules_do_not_tilt_porphine() -> anyhow::Result<()> {
+    use crate::{
+        cleanup::{Options, Orientation},
+        engine::{Request, native_cleanup},
+    };
+    for text in [
+        format!("[2H]{PORPHINE}"),
+        format!("{PORPHINE}.CC(O)CCCCC"),
+        format!("CC(O)CCCCC.{PORPHINE}"),
+    ] {
+        let document = imported(&text, true)?;
+        assert_aligned_core(&document);
+        let mut request = Request::molecule("clean", document);
+        let mut options = Options::default();
+        options.set_orientation(Orientation::Free);
+        request.cleanup = Some(options);
+        assert_aligned_core(&native_cleanup::prepare(&request)?.document);
+    }
     Ok(())
 }
 
@@ -712,24 +759,8 @@ fn automatic_uses_aligned_coordgen_for_porphine_in_either_traversal() -> anyhow:
         let native = clean(Layout::Native)?;
         assert_uniform_bonds(&native);
         assert_square_core(&native);
-        assert_ne!(automatic, native);
-        for doc in [&document, &automatic] {
-            assert_square_core(doc);
-            let core: Vec<_> = doc
-                .atoms
-                .iter()
-                .filter(|a| a.element == "N")
-                .map(|a| a.position)
-                .collect();
-            let x = core.iter().map(|p| p.x).sum::<f32>() / 4.;
-            let y = core.iter().map(|p| p.y).sum::<f32>() / 4.;
-            for p in &core {
-                assert!(
-                    (p.x - x).abs().min((p.y - y).abs()) < 0.001,
-                    "{text}: {core:?}"
-                );
-            }
-        }
+        assert_aligned_core(&document);
+        assert_aligned_core(&automatic);
     }
     Ok(())
 }

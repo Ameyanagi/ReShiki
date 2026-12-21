@@ -20,69 +20,11 @@ pub(super) const MAX_ATOMS: usize = 128;
 
 mod symmetry;
 
-struct Porphyrin {
-    axis: (usize, usize),
-    atoms: HashSet<usize>,
-}
-
-/// Four pyrrolic nitrogens alternate with groups of three carbons around
-/// the inner ring of a porphyrin.
-/// The aza bridges in phthalocyanine distinguish it from this pattern.
-fn porphyrin(state: &State, ring: &[usize]) -> Option<Porphyrin> {
-    if ring.len() != 16 {
-        return None;
-    }
-    let first = ring.iter().take(4).position(|&i| {
-        state
-            .graph
-            .atoms
-            .get(i)
-            .is_some_and(|a| a.atomic_number == 7)
-    })?;
-    let mut atoms: HashSet<_> = ring.iter().copied().collect();
-    for (k, &i) in ring.iter().enumerate() {
-        let number = state.graph.atoms.get(i)?.atomic_number;
-        if k % 4 == first {
-            if number != 7 {
-                return None;
-            }
-            let pyrrole = state
-                .rings
-                .atoms
-                .iter()
-                .find(|r| r.len() == 5 && r.contains(&i))?;
-            atoms.extend(pyrrole);
-        } else if number != 6 {
-            return None;
-        }
-    }
-    Some(Porphyrin {
-        axis: (*ring.get(first)?, *ring.get(first + 8)?),
-        atoms,
-    })
-}
-
 fn automatic(state: &State, ring: &[usize]) -> bool {
-    if ring.len() < MACROCYCLE {
-        return false;
-    }
-    let Some(core) = porphyrin(state, ring) else {
-        return true;
-    };
-    // Straightening pendant rings can tilt the core again. Keep the Native
-    // template for substituted porphyrins, but let CoordGen align porphine.
-    let hydrogen = |i: usize| {
-        state
-            .graph
-            .atoms
-            .get(i)
-            .is_some_and(|a| a.atomic_number == 1)
-    };
-    state.graph.bonds.iter().all(|bond| {
-        core.atoms.contains(&bond.a) == core.atoms.contains(&bond.b)
-            || hydrogen(bond.a)
-            || hydrogen(bond.b)
-    })
+    // Keep the Native template for substituted porphyrins, but let CoordGen
+    // align the four nitrogens of porphine.
+    ring.len() >= MACROCYCLE
+        && layout_refinement::porphyrin(state, ring).is_none_or(|core| !core.substituted)
 }
 
 pub(super) fn use_automatically(state: &State) -> bool {

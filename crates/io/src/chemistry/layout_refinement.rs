@@ -8,13 +8,79 @@ use std::{
     f64::consts::{PI, TAU},
 };
 
+pub(crate) struct Porphyrin {
+    pub(crate) axis: (usize, usize),
+    pub(crate) substituted: bool,
+    atoms: HashSet<usize>,
+}
+
+/// The inner ring alternates a pyrrole nitrogen with three carbons. Each
+/// pyrrole shares both of that nitrogen's bonds with the inner ring.
+pub(crate) fn porphyrin(state: &State, ring: &[usize]) -> Option<Porphyrin> {
+    if ring.len() != 16 {
+        return None;
+    }
+    let element = |i: usize| state.graph.atoms.get(i).map(|a| a.atomic_number);
+    let first = ring.iter().take(4).position(|&i| element(i) == Some(7))?;
+    let mut atoms: HashSet<_> = ring.iter().copied().collect();
+    for (k, &i) in ring.iter().enumerate() {
+        if k % 4 == first {
+            if element(i)? != 7 {
+                return None;
+            }
+            let prev = ring.get((k + 15) % 16)?;
+            let next = ring.get((k + 1) % 16)?;
+            let pyrrole = state.rings.atoms.iter().find(|r| {
+                r.len() == 5
+                    && r.contains(&i)
+                    && r.contains(prev)
+                    && r.contains(next)
+                    && r.iter().all(|&j| j == i || element(j) == Some(6))
+            })?;
+            atoms.extend(pyrrole);
+        } else if element(i)? != 6 {
+            return None;
+        }
+    }
+    // Explicit hydrogens, including isotopes, move with the core. Only an
+    // external heavy atom marks a substituent.
+    let mut substituted = false;
+    for bond in &state.graph.bonds {
+        let outside = match (atoms.contains(&bond.a), atoms.contains(&bond.b)) {
+            (true, false) => bond.b,
+            (false, true) => bond.a,
+            _ => continue,
+        };
+        if element(outside)? != 1 {
+            substituted = true;
+            break;
+        }
+        atoms.insert(outside);
+    }
+    Some(Porphyrin {
+        axis: (*ring.get(first)?, *ring.get(first + 8)?),
+        substituted,
+        atoms,
+    })
+}
+
 /// Rotate a fresh layout by at most 15 degrees so most of its acyclic and
 /// six-ring bonds lie on the 30-degree grid (#740). Candidate directions and
 /// cluster midpoints keep the fit on bond directions, rather than stopping at
-/// the edge of the 1.5-degree tolerance. The layout turns as one rigid body,
-/// so packed components keep their spacing, about its centroid or about
-/// `pivot` (cleanup's single fixed atom).
+/// the edge of the 1.5-degree tolerance. Rotate about the centroid or about
+/// `pivot` (cleanup's single fixed atom). Preserve porphine's orientation
+/// before packing so C–H bonds and neighboring molecules cannot tilt it.
 pub(crate) fn straighten(state: &State, points: &mut [Point3], pivot: Option<usize>) {
+    let mut aligned = HashSet::new();
+    if pivot.is_none() {
+        for ring in &state.rings.atoms {
+            if let Some(core) = porphyrin(state, ring)
+                && !core.substituted
+            {
+                aligned.extend(core.atoms);
+            }
+        }
+    }
     let step = PI / 6.;
     let tolerance = 1.5_f64.to_radians();
     let epsilon = 1e-9;
@@ -52,7 +118,7 @@ pub(crate) fn straighten(state: &State, points: &mut [Point3], pivot: Option<usi
         .bonds
         .iter()
         .map(|bond| (bond.a.min(bond.b), bond.a.max(bond.b)))
-        .filter(|bond| !excluded.contains(bond))
+        .filter(|bond| !aligned.contains(&bond.0) && !excluded.contains(bond))
         .filter_map(direction)
         .map(|angle| angle.rem_euclid(step))
         .collect();
@@ -101,7 +167,10 @@ pub(crate) fn straighten(state: &State, points: &mut [Point3], pivot: Option<usi
             z: 0.,
         });
     let (sin, cos) = best_angle.sin_cos();
-    for point in points {
+    for (i, point) in points.iter_mut().enumerate() {
+        if aligned.contains(&i) {
+            continue;
+        }
         let (x, y) = (point.x - center.x, point.y - center.y);
         point.x = center.x + cos * x - sin * y;
         point.y = center.y + sin * x + cos * y;
