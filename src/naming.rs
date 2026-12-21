@@ -342,7 +342,23 @@ fn canonical_state(state: &chemistry::stereo::perception::State) -> Result<Strin
 /// stereo. Reserved axis markers carry biaryl configuration; other maps and
 /// atom order are not molecular identity.
 pub fn canonical_smiles(text: &str) -> Result<String, String> {
-    nazuchem_s2n::canonical_smiles(text, &kernel_budget())
+    let canonical = nazuchem_s2n::canonical_smiles(text, &kernel_budget())?;
+    check_cumulene_stereo(text)?;
+    Ok(canonical)
+}
+
+// Nazuchem can name odd-cumulene E/Z, but our drawing import and naming IR
+// cannot retain it. Check the original directions before import removes them.
+fn check_cumulene_stereo(smiles: &str) -> Result<(), String> {
+    if smiles.contains(['/', '\\'])
+        && smiles.matches('=').nth(2).is_some()
+        && chemistry::smiles::read(smiles)
+            .map_err(|error| error.to_string())?
+            .dropped_cumulene_ez
+    {
+        return Err("Naming does not support cumulene E/Z configuration yet; no less specific name was substituted".into());
+    }
+    Ok(())
 }
 
 /// Require complete molecules or salt ions. Abbreviation selection expands to

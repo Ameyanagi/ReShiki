@@ -105,6 +105,8 @@ relations that must not change the name or status:
 on a failure that isn't listed and on an entry that no longer fails, so remove
 the entry with the fix.
 
+With nazuchem 0.3.0 the fast subset recovers the correct structure for all 434 structure cases and all 431 eligible parity cases. Four protonated fused-ring cases now return names. Exact spelling matches to openclatura 0.4.3 changed from 344 to 336 of 431. The reference spellings remain frozen. The 16 changed names in `status-snapshot.tsv` all round-trip through the strict name parser to the original isomeric structures.
+
 Stereo-locant omission intentionally differs from the frozen 0.4.3 spelling
 at quinine's methanol centre and a random-corpus hydrazone. Each descriptor is
 the only stereounit of its kind in its parent word, and that word cites no locants;

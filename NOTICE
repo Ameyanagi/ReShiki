@@ -51,8 +51,17 @@ Individual files and fixture directories may contain additional notices.
 Dependencies retain the licenses declared by their respective projects;
 the project-level dual license does not relicense them.
 
+COSMolKit 0.6.6 (MIT) provides the Rust port of CoordGen 3.0.2 for 2D
+coordinates. The ReShiki fork makes drawing and the JavaScript InChI clock
+optional. Browser builds retain the clock. ReShiki enables an option to
+stop the macrocycle search as soon as a shape incurs no penalties.
+The CoordGen copyright and BSD-3-Clause terms and the SGI/HP notices for
+vertex scoring are retained in licenses/rust/texts/cosmolkit-LICENSE-d30a93209ec0.txt.
+Sources: https://github.com/Ameyanagi/COSMolKit/tree/reshiki/v0.6.6
+         https://github.com/schrodinger/coordgenlibs
+
 The naming engines come from the nazuchem git dependency, pinned at release
-v0.2.0 (5dd39d8245b43d3437c9bb2ab881eeafca8221d7). Its repository retains
+v0.3.0 (bb56c8810369458b484f8f040a17b25d2209e3af). Its repository retains
 the per-file provenance ledger and complete crate-local notices and license
 texts:
 name-to-structure is a Rust port of OPSIN by Daniel Lowe (MIT), tracking main

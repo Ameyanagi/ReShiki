@@ -2,9 +2,23 @@
 
 **Clean up** (toolbar, **Shift+Cmd/Ctrl+K**) redraws the selected structures with regular geometry, or every structure in the drawing when nothing is selected. It applies at once as one Undo step: **Cmd/Ctrl+Z** shows the original again and Redo the cleaned drawing. Text, arrows, graphics, groups, colors and label styles are retained.
 
-By default, Clean up redraws each molecule at the median of its drawn bond lengths, as ChemDraw does, so one stretched bond does not change its size. Six-membered rings stand upright, with vertical sides and a vertex at the top, turning at most 30°; a flat ring turns whichever way leaves more ring-fusion bonds vertical. Each molecule of a salt or a multi-component selection turns on its own. Cages, and molecules whose six-membered rings point different ways (fluorene), keep their orientation. A ring of nine or more atoms that shares no atom with another ring, such as cyclododecane or 18-crown-6, is drawn as a regular polygon with its substituents pointing outward, as ChemDraw draws it. A trans double bond in the ring keeps its inward corner, and crowded neighbouring substituents can turn apart. Fused, spiro and bridged large rings keep their folded layout.
+By default, Clean up redraws each molecule at the median of its drawn bond lengths, as ChemDraw does, so one stretched bond does not change its size. Six-membered rings stand upright, with vertical sides and a vertex at the top, turning at most 30°; a flat ring turns whichever way leaves more ring-fusion bonds vertical. Each molecule of a salt or a multi-component selection turns on its own. Cages, and molecules whose six-membered rings point different ways (fluorene), keep their orientation.
 
-The ▾ beside the toolbar button sets what Clean up does next:
+## Layout
+
+When an import needs new coordinates, **Automatic** chooses a layout for each connected molecule. It normally uses COSMolKit’s Rust port of CoordGen for rings with 12 or more atoms. Porphine and phthalocyanine use CoordGen. Substituted porphyrins such as tetraphenylporphine keep the square Native template. Smaller rings and separate counterions keep the native layout. In particular, Automatic and Native both draw isolated 9–11-membered rings as regular polygons where stereochemistry and substituents allow. Existing coordinates in an imported drawing are preserved.
+
+ReShiki then refines the drawing. For example, the bridges in 12-crown-4 and 15-crown-5 extend outwards and both benzene rings in dibenzo-18-crown-6 sit on the horizontal midline. A simple macrolactone has its ester group at the top. Use **Free** to see the import orientation when cleaning an existing drawing. For porphine, ReShiki aligns opposite nitrogens horizontally and vertically on import. **Free** gives the same alignment with either **Automatic** or **CoordGen**. **Keep** follows the existing drawing’s orientation.
+
+Open **Clean up ▾** and choose a **Layout** for subsequent cleanups in this session. Selecting a row leaves the drawing unchanged. Click **Clean up** or press **Shift+Cmd/Ctrl+K** to apply it. The button hint and completion message show a forced choice.
+
+- **Automatic** uses the import rule. If CoordGen cannot generate suitable coordinates, ReShiki tries Native.
+- **Native** draws isolated rings of nine or more atoms as regular polygons, subject to stereochemistry and substituent crowding. Use it for a round crown ether.
+- **CoordGen** asks for a fresh layout even for a smaller ring or a molecule with metal–ligand bonds. Bond types and donor directions are preserved. If CoordGen cannot lay out the molecule, the drawing stays unchanged.
+
+CoordGen works on complete molecules with up to 128 atoms each, counting explicit hydrogens. Larger molecules use Native in Automatic mode. Forcing CoordGen on one of them leaves the drawing unchanged and explains the limit. With **Selected atoms**, a partly selected molecule uses Native to keep its unselected atoms fixed. Choose **Whole molecules** to redraw the entire ring. Both engines use the orientation and bond length controls below.
+
+## Other options
 
 - **Orientation · Keep** fits the new coordinates to the drawn orientation without reflecting the structure, then stands six-membered rings upright. **Free** uses a conventional orientation, as for a new structure. **IUPAC fused rings** lays the largest fused ring system out in a horizontal row.
 - **With a selection · Selected atoms** redraws only the selection. Unselected atoms remain fixed, including atoms bonded to the selection. **Whole molecules** redraws connected molecules touched by the selection. Other molecules remain unchanged, and each cleaned molecule retains its own center.

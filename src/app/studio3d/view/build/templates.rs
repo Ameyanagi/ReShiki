@@ -183,6 +183,7 @@ fn clean_2d_document(doc: &Document, keep_orientation: bool) -> Option<Document>
         keep_orientation,
         iupac_orientation: !keep_orientation,
         style_bond_length: true,
+        ..Default::default()
     };
     let prepared = reshiki::chemistry::cleanup::prepare(doc, options, &doc.all_ids()).ok()?;
     let layouts = prepared

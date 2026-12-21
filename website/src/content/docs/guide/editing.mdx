@@ -204,10 +204,12 @@ Choose the search icon in the header, or press **Cmd/Ctrl+K**, **Cmd/Ctrl+Shift+
 
 <Screenshot
   src="/manual/cleanup.webp"
-  alt="A cleaned benzene ring standing upright, with the Clean up options menu open: Keep, Free and IUPAC fused rings orientation, and Selected atoms or Whole molecules."
+  alt="Erythromycin A with the Clean up menu open. Automatic, Native and CoordGen appear above the orientation and selection controls."
 />
 
 Clean up applies at once as one Undo step. By default, it keeps the drawing's size. It stands six-membered rings upright, turning them at most 30°. The **▾** beside the button sets the orientation (**Keep**, **Free** or **IUPAC fused rings**) and what a selection cleans: **Selected atoms** keeps the rest fixed, **Whole molecules** includes each complete molecule touched by the selection. Other molecules stay in place.
+
+For a crown ether or another macrocycle, open **Clean up ▾** and choose **Layout**. **Automatic** normally uses CoordGen for rings with 12 or more atoms, just as when importing SMILES. Porphine uses CoordGen with opposite nitrogens aligned. Substituted porphyrins such as tetraphenylporphine keep the Native template. Automatic also uses Native for molecules with more than 128 atoms, including explicit hydrogens. Use **Free** to recover the import orientation, for example to line up the two benzene rings in dibenzo-18-crown-6. Choose **Native** for a round crown ether or **CoordGen** to try that layout on other molecules. Click **Clean up** to apply the choice. Use **Whole molecules** when part of a ring is selected so the entire ring can move.
 
 Under **Bond length**, choose **Also set bond length to the style (14.4 pt)** to redraw each molecule at the drawing style's bond length instead of keeping its size. ReShiki remembers this choice.
 

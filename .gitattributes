@@ -5,6 +5,7 @@ licenses/name-aliases/LICENSE-CC-BY-4.0.txt whitespace=-blank-at-eof
 
 # Preserve exact inherited license, exported data, and captured evidence whitespace.
 licenses/nmrshiftdb2/DATABASE-LICENSE.txt -text whitespace=-blank-at-eof,-blank-at-eol
+licenses/rust/texts/cosmolkit-LICENSE-d30a93209ec0.txt -text whitespace=-blank-at-eol
 tests/fixtures/nmr/ethyl-acetate-carbon-desktop.tsv -text whitespace=-blank-at-eol
 tests/fixtures/nmr/ethyl-acetate-1H.tsv -text whitespace=-blank-at-eol
 tests/fixtures/nmr/paracetamol-13C.tsv -text whitespace=-blank-at-eol
@@ -46,6 +47,8 @@ resources/naming/opsin/LICENSE -text
 resources/naming/opsin/elementaryAtoms.xml -text
 tests/fixtures/naming/opsin/xml/** -text
 tests/fixtures/naming/opsin/phanes.txt -text
+# The final TSV field is empty for preferred names.
+tests/fixtures/s2n/status-snapshot.tsv whitespace=-blank-at-eol
 
 # Preserve the two original local/parser test stdout records.
 tests/fixtures/retained-plus-lactic-acid/local-tests.log -text whitespace=-blank-at-eof

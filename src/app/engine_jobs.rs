@@ -50,6 +50,16 @@ pub(super) struct Pending {
     started: iced::time::Instant,
     _handle: iced::task::Handle,
 }
+#[cfg(test)]
+impl Pending {
+    pub(super) fn kind(&self) -> &Job {
+        &self.kind
+    }
+
+    pub(super) fn key(&self) -> Key {
+        self.key
+    }
+}
 
 impl App {
     pub(super) fn run(&mut self, mut request: Request, kind: Job) -> Task<Message> {
@@ -295,7 +305,7 @@ impl App {
             return Task::none();
         }
         match kind {
-            Job::Clean(_) => self.cleanup_ready(response),
+            Job::Clean(job) => self.cleanup_ready(job.options.layout, response),
             Job::Projection(name) => self.projection_ready(name, response),
             Job::Insert => {
                 return self.structure_inserted(response, InsertPlacement::BesideDrawing);
@@ -329,7 +339,7 @@ impl App {
     }
     /// The cleaned drawing replaces the original as one Undo step; Undo and
     /// Redo compare the two.
-    fn cleanup_ready(&mut self, response: Response) {
+    fn cleanup_ready(&mut self, layout: reshiki::cleanup::Layout, response: Response) {
         let Some(document) = response.document else {
             return;
         };
@@ -342,8 +352,15 @@ impl App {
         self.changed(before);
         if !self.error {
             self.tab.analysis = whole_analysis(&self.tab.doc, response.analysis);
+            // A forced engine is named as the choice, not as what laid
+            // the drawing out: pinned atoms may still warn of Native.
+            let forced = match layout {
+                reshiki::cleanup::Layout::Automatic => "",
+                reshiki::cleanup::Layout::Native => " · Native selected",
+                reshiki::cleanup::Layout::CoordGen => " · CoordGen selected",
+            };
             self.status = format!(
-                "Cleaned up · {} undoes",
+                "Cleaned up{forced} · {} undoes",
                 super::shortcuts::keys(iced::keyboard::Modifiers::COMMAND, "Z")
             );
             for warning in &response.warnings {

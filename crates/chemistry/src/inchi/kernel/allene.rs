@@ -22,7 +22,7 @@ pub(super) fn prepare(input: &Molecule) -> Result<Option<State>, String> {
         return Ok(unspecified);
     }
     let positions = input.positions.as_ref().ok_or(
-        "InChI generation of allene stereochemistry requires nondegenerate 2D coordinates; cosmolkit-inchi 0.5.0 does not support allene 0D input. Use stereochemical SMILES or MOL export",
+        "InChI generation of allene stereochemistry requires nondegenerate 2D coordinates in ReShiki's InChI adapter. Use stereochemical SMILES or MOL export",
     )?;
     if positions.iter().any(|point| point.z != 0.) {
         return Err(

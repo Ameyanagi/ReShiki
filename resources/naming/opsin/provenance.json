@@ -2,7 +2,7 @@
   "schema": 1,
   "nazuchem": {
     "repository": "https://github.com/Ameyanagi/nazuchem",
-    "rev": "5dd39d8245b43d3437c9bb2ab881eeafca8221d7"
+    "rev": "bb56c8810369458b484f8f040a17b25d2209e3af"
   },
   "opsin": {
     "repository": "https://github.com/dan2097/opsin",
@@ -38,8 +38,8 @@
       "path": "tests/fixtures/naming/opsin/xml/arylGroups.xml",
       "source_path": "crates/nazuchem-n2s/resources/xml/arylGroups.xml",
       "purpose": "Retained-name catalog source evidence in tests",
-      "bytes": 45118,
-      "sha256": "16b7b7c03673499fcfd6ee0bee17c7bd1583224cebf2fd9e409e6610e840a7e8"
+      "bytes": 48867,
+      "sha256": "5812a3d2d0a2470e66b1890e5d5eef4a075c9cae2dfa7c82fb39e373544fd01a"
     },
     {
       "path": "tests/fixtures/naming/opsin/xml/arylSubstituents.xml",
@@ -115,22 +115,22 @@
       "path": "tests/fixtures/naming/opsin/xml/simpleGroups.xml",
       "source_path": "crates/nazuchem-n2s/resources/xml/simpleGroups.xml",
       "purpose": "Retained-name catalog source evidence in tests",
-      "bytes": 45237,
-      "sha256": "1c776c51de9fe2e2114042e1ee4fc7afe8906b685346d88c2a94c33fd106bd61"
+      "bytes": 45313,
+      "sha256": "f4659e5f9b5bcce8a9f4bada06993aedeb68af54ae648024e824e12988ee4061"
     },
     {
       "path": "tests/fixtures/naming/opsin/xml/simpleSubstituents.xml",
       "source_path": "crates/nazuchem-n2s/resources/xml/simpleSubstituents.xml",
       "purpose": "Retained-name catalog source evidence in tests",
-      "bytes": 40968,
-      "sha256": "1be5a17895f332fc2351a00820b53c158217a88e9719ff3d2eacb55a0ebf80b7"
+      "bytes": 41370,
+      "sha256": "0e2308165461cd72e2214e86058e4f19a9555b0766879ddd882305c9fa0f8113"
     },
     {
       "path": "tests/fixtures/naming/opsin/xml/suffixes.xml",
       "source_path": "crates/nazuchem-n2s/resources/xml/suffixes.xml",
       "purpose": "Retained-name catalog source evidence in tests",
-      "bytes": 14389,
-      "sha256": "983c60d02a5f89036766a35ba82fd897a090ffdf9b40d2ef70baaebd4677a620"
+      "bytes": 16375,
+      "sha256": "0f602f32b50073ce5c6939ae4bd59c6204a90274ae423f1b364dd3f6d1d381d1"
     },
     {
       "path": "tests/fixtures/naming/opsin/xml/unsaturators.xml",

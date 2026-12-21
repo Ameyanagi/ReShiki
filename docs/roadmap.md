@@ -27,11 +27,9 @@ complete molecular graphs and editable originals.
   with a warning instead of refusing them
   ([#1138](https://github.com/Ameyanagi/ReShiki/issues/1138)).
 - **3D and layout:** 3D model objects beside structures
-  ([#386](https://github.com/Ameyanagi/ReShiki/issues/386)), relaxed 3D
+  ([#386](https://github.com/Ameyanagi/ReShiki/issues/386)) and relaxed 3D
   optimization for metal complexes
-  ([#371](https://github.com/Ameyanagi/ReShiki/issues/371)) and a CoordGen
-  layout for macrocycles in **Clean up**
-  ([#370](https://github.com/Ameyanagi/ReShiki/issues/370)).
+  ([#371](https://github.com/Ameyanagi/ReShiki/issues/371)).
 - **Distribution:** signed Windows builds through SignPath
   ([#489](https://github.com/Ameyanagi/ReShiki/issues/489)), a Homebrew cask
   ([#368](https://github.com/Ameyanagi/ReShiki/issues/368)) and a translated

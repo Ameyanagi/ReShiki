@@ -1,5 +1,6 @@
 use crate::document::Document;
 use serde::{Deserialize, Serialize};
+mod coordgen;
 pub(crate) mod export_notices;
 pub mod native_aromatic;
 pub mod native_cleanup;

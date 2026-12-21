@@ -6,7 +6,7 @@ child process while the editor retains ownership of its graph. Portable archives
 contain one executable and attribution records. No Python interpreter, chemistry
 helper executable, RDKit shared library, or runtime parameter directory is needed.
 
-The backend uses **COSMolKit 0.5.0** for ETKDGv3 conformer generation and
+The backend uses **COSMolKit 0.6.6** for ETKDGv3 conformer generation and
 MMFF94, MMFF94s, and UFF energy, gradient, and minimization calculations. Its
 complete Git revision is pinned in [the geometry manifest](../native/geometry/Cargo.toml)
 and `Cargo.lock`. COSMolKit's persistent force field owns its prepared

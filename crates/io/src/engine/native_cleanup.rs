@@ -9,6 +9,7 @@ use super::{
     native_response,
 };
 use crate::chemistry::{self, cleanup, depict};
+use crate::cleanup::Layout;
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
@@ -23,6 +24,13 @@ pub enum Error {
     Empty,
     #[error("{0}")]
     Document(String),
+    #[error("CoordGen could not lay out this molecule. Try Native or Automatic.")]
+    CoordGen,
+    #[error(
+        "CoordGen supports up to {} atoms per molecule. Try Native or Automatic.",
+        super::coordgen::MAX_ATOMS
+    )]
+    CoordGenLimit,
     #[error("Cleanup optional analysis lost its typed chemistry failure")]
     AnalysisPolicy,
     #[error("{}", .0.diagnostic())]
@@ -99,13 +107,40 @@ pub fn prepare(request: &Request) -> Result<cleanup::Cleaned, Error> {
     if document.atoms.is_empty() {
         return Err(Error::Empty);
     }
+    let options = request.cleanup.unwrap_or_default();
     let prepared = cleanup::prepare(
         document,
-        request.cleanup.unwrap_or_default(),
+        options,
         request.selected_ids.as_deref().unwrap_or_default(),
     )?;
     let mut crowded = false;
+    let mut pinned = false;
     let mut cleaned = prepared.finish_with(|request| {
+        let state = &request.molecule.state;
+        let use_coordgen = match options.layout {
+            Layout::Automatic => super::coordgen::use_automatically(state),
+            Layout::Native => false,
+            Layout::CoordGen => true,
+        };
+        if use_coordgen && chemistry::document::refine() && state.graph.atoms.len() > 1 {
+            if request.fixed.is_empty() {
+                if options.layout == Layout::CoordGen
+                    && state.graph.atoms.len() > super::coordgen::MAX_ATOMS
+                {
+                    return Err(Error::CoordGenLimit);
+                }
+                let atoms: Vec<_> = (0..state.graph.atoms.len()).collect();
+                if let Some(points) = super::coordgen::generate(state, &atoms, request.bond_length)
+                {
+                    return Ok(points);
+                }
+                if options.layout == Layout::CoordGen {
+                    return Err(Error::CoordGen);
+                }
+            } else if options.layout == Layout::CoordGen {
+                pinned = true;
+            }
+        }
         // from_document and cleanup's identity SMILES pass do not set the
         // native _chiralAtomRank property. The independent public-layout
         // observer checks its absence, including selected and stereo cases.
@@ -134,6 +169,7 @@ pub fn prepare(request: &Request) -> Result<cleanup::Cleaned, Error> {
                 &vec![depict::ranks::AtomProperties::default(); ranks.len()],
                 positions,
                 request.bond_length,
+                &[],
             );
         }
         let layout = chain_layout::for_cleanup(
@@ -145,6 +181,12 @@ pub fn prepare(request: &Request) -> Result<cleanup::Cleaned, Error> {
         crowded |= !layout.warnings.is_empty();
         Ok::<_, Error>(layout.positions)
     })?;
+    if pinned {
+        cleaned.warnings.push(
+            "Used Native to keep unselected atoms fixed. Choose Whole molecules to use CoordGen."
+                .into(),
+        );
+    }
     if crowded {
         cleaned.warnings.push(chain_layout::NOTICE.into());
     }
