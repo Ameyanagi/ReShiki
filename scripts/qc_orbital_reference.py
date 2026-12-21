@@ -43,10 +43,10 @@ os.environ.update(
 )
 
 import numpy as np
-import pyscf  # ty: ignore[unresolved-import]  (inline script dependency)
-from pyscf import gto, lib, scf  # ty: ignore[unresolved-import]
-from pyscf.data import elements  # ty: ignore[unresolved-import]
-from pyscf.tools import molden  # ty: ignore[unresolved-import]
+import pyscf  # ty: ignore[import-not-found]  (inline script dependency)
+from pyscf import gto, lib, scf  # ty: ignore[import-not-found]
+from pyscf.data import elements  # ty: ignore[import-not-found]
+from pyscf.tools import molden  # ty: ignore[import-not-found]
 
 QC = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "qc"
 
