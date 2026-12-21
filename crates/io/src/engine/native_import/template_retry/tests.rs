@@ -429,6 +429,19 @@ fn atom_bond_clearance(state: &State, positions: &[Point3]) -> f64 {
 }
 
 #[test]
+fn discarded_macrocycle_trials_leave_room_for_codeines_bridge_repair() -> anyhow::Result<()> {
+    // Including these rings in the pairwise crossing checks used to exhaust
+    // the bridge budget before Native could clear codeine's overlap.
+    let ring = format!("C1{}1", "C".repeat(119));
+    let input = smiles::read(&format!("{CODEINE}.{ring}.{ring}"))?;
+    let positions =
+        super::super::coordinates(&input.prepared.state, &input.reaction_properties)?.positions;
+    let codeine = smiles::read(CODEINE)?.prepared.state;
+    assert!(atom_bond_clearance(&codeine, &positions[..codeine.graph.atoms.len()]) >= 0.3);
+    Ok(())
+}
+
+#[test]
 fn codeine_import_keeps_every_atom_clear_of_bonds_it_does_not_belong_to() -> anyhow::Result<()> {
     let input = smiles::read(CODEINE)?;
     let state = &input.prepared.state;

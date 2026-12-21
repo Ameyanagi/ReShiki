@@ -74,7 +74,8 @@ pub(super) fn on_import(
             selected.insert(atom);
         }
     }
-    let component_count = components.len();
+    // Packing places isolated atoms from scratch, including counterions.
+    let molecules = components.iter().filter(|atoms| atoms.len() > 1).count();
     let mut candidates = Vec::new();
     for atoms in components {
         if atoms.iter().any(|i| selected.contains(i))
@@ -92,9 +93,7 @@ pub(super) fn on_import(
     if candidates.is_empty() {
         return native(&[]);
     }
-    // Component packing happens after this step. If every component has
-    // coordinates, there is no native geometry to retain.
-    let mut layout = if candidates.len() == component_count {
+    let mut layout = if candidates.len() == molecules {
         Layout {
             positions: vec![Point3::default(); state.graph.atoms.len()],
             warnings: Vec::new(),

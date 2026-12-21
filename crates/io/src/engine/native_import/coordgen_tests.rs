@@ -195,14 +195,14 @@ fn automatic_opens_crowns_on_import_and_clean_up_and_native_restores_the_polygon
 }
 
 #[test]
-fn two_crowns_need_no_native_layout_before_packing() -> anyhow::Result<()> {
-    let text = "C1COCCOCCOCCO1.C1COCCOCCOCCOCCO1";
+fn two_crowns_and_counterions_need_no_native_layout_before_packing() -> anyhow::Result<()> {
+    let text = "[Na+].C1COCCOCCOCCO1.C1COCCOCCOCCOCCO1.[Cl-]";
     let state = smiles::read(text)?.prepared.state;
     let layout = crate::engine::coordgen::on_import(&state, |_| {
-        panic!("both components have CoordGen coordinates")
+        panic!("both rings have CoordGen coordinates and isolated ions need only packing")
     })?;
     assert!(layout.warnings.is_empty());
-    assert_eq!(layout.positions.len(), 27);
+    assert_eq!(layout.positions.len(), 29);
     for bond in &state.graph.bonds {
         let (a, b) = (layout.positions[bond.a], layout.positions[bond.b]);
         assert!(((a.x - b.x).hypot(a.y - b.y) - 1.5).abs() < 1e-6);
@@ -269,6 +269,13 @@ fn long_rings_finish_and_the_size_limit_applies_per_molecule() -> anyhow::Result
     };
     assert_eq!(inward_turns(&imported.molecule), 0);
     let mut request = Request::molecule("clean", imported.document);
+    request.cleanup = Some(Options::default());
+    let automatic = native_cleanup::prepare(&request)?.document;
+    request.cleanup = Some(Options {
+        layout: Layout::Native,
+        ..Default::default()
+    });
+    assert_eq!(automatic, native_cleanup::prepare(&request)?.document);
     request.cleanup = Some(Options {
         layout: Layout::CoordGen,
         ..Default::default()
@@ -314,6 +321,31 @@ fn only_automatic_falls_back_when_a_partial_bond_cannot_be_laid_out() -> anyhow:
         clean(Layout::CoordGen),
         Err(native_cleanup::Error::CoordGen)
     ));
+    Ok(())
+}
+
+#[test]
+fn forced_coordgen_rejects_invalid_coordinates_and_reversed_alkene_geometry() -> anyhow::Result<()>
+{
+    // With no heavy atom to center, CoordGen returns non-finite points.
+    // Its small-ring template also draws trans-cyclooctene as cis.
+    for text in ["[H][H]", "C1CC/C=C/CCC1"] {
+        let Preparation::Complete(imported) = prepare(Request::import_smiles(text))? else {
+            anyhow::bail!("deferred import");
+        };
+        let mut request = Request::molecule("clean", imported.document);
+        request.cleanup = Some(Options {
+            layout: Layout::CoordGen,
+            ..Default::default()
+        });
+        assert!(
+            matches!(
+                native_cleanup::prepare(&request),
+                Err(native_cleanup::Error::CoordGen)
+            ),
+            "{text}"
+        );
+    }
     Ok(())
 }
 
