@@ -282,8 +282,8 @@ def axtb_locked_source(revision):
 def pin_problems(root, locked_packages, xtb_metadata, revision):
     expected_source = axtb_locked_source(revision)
     problems = []
-    # The two gemm patches come from the fork too and must move with the pin.
-    for name in ("axtb-driver", "gemm-common", "private-gemm-x86"):
+    # The driver and all three registry patches must use the same fork revision.
+    for name in ("axtb-driver", "gemm-common", "private-gemm-x86", "faer-traits"):
         sources = [
             package.get("source")
             for package in locked_packages

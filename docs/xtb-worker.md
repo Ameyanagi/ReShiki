@@ -39,7 +39,7 @@ increases with every request; the response repeats it.
 
 ```json
 { "id": 1, "op": "hello" }
-{ "id": 1, "ok": { "protocol": 3, "engine": { "name": "axtb", "version": "0.2.0",
+{ "id": 1, "ok": { "protocol": 3, "engine": { "name": "axtb", "version": "0.3.0",
   "license": "LGPL-3.0-or-later", "source": "https://github.com/Ameyanagi/axtb",
   "rev": "<pinned revision>" }, "methods": ["gfn2", "gfnff", "gxtb", "mlip"],
   "max_atoms": 10000, "max_hessian_atoms": 682 } }
@@ -164,7 +164,7 @@ method's own start `eeq`, `sad`, `eeq-bc`).
 
 ```json
 { "id": 4, "ok": {
-  "method": "gfn2", "conventions": "axtb", "engine_conventions": "axtb", "numerics": "gfn2:1",
+  "method": "gfn2", "conventions": "axtb", "engine_conventions": "axtb", "numerics": "gfn2:3",
   "settings": { "charge": 0, "uhf": 0, "solvent": null, "scf": {}, "threads": 1 },
   "energy": -5.0702222893, "energy_terms": { "repulsion": 0.03, … },
   "gradient": [[0.0, 0.0, 0.0146], …],

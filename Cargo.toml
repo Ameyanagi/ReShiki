@@ -67,7 +67,7 @@ version = "0.18.0"
 
 [workspace.dependencies]
 # Pin axtb only here. The dependency audit checks the recorded copies.
-axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "76dd66d8b1fa447b7306873c000167b96e2fc5bd" }
+axtb-driver = { git = "https://github.com/Ameyanagi/axtb", rev = "ffa88b667964563f594d531bed9cb5e2f69b3753" }
 nazuchem-ir = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
 nazuchem-kernel = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
 nazuchem-n2s = { git = "https://github.com/Ameyanagi/nazuchem", rev = "bb56c8810369458b484f8f040a17b25d2209e3af" }
@@ -400,13 +400,11 @@ anyhow = "1"
 miniz_oxide = "0.8"
 
 [patch.crates-io]
-# The axtb fork's own patches (its third_party/README.md): gemm reads only cpu0's
-# cache files and bound x86 packing storage by matrix panels. Cargo ignores a
-# dependency's [patch], so ReShiki repeats them to
-# build what the fork validated. Only the xtb graph uses gemm. Same revision as
-# axtb-driver above.
-gemm-common = { git = "https://github.com/Ameyanagi/axtb", rev = "76dd66d8b1fa447b7306873c000167b96e2fc5bd" }
-private-gemm-x86 = { git = "https://github.com/Ameyanagi/axtb", rev = "76dd66d8b1fa447b7306873c000167b96e2fc5bd" }
+# Repeat the fork's registry patches here so the worker uses the same
+# cache detection, bounded packing buffers and Intel eigensolver fix.
+gemm-common = { git = "https://github.com/Ameyanagi/axtb", rev = "ffa88b667964563f594d531bed9cb5e2f69b3753" }
+faer-traits = { git = "https://github.com/Ameyanagi/axtb", rev = "ffa88b667964563f594d531bed9cb5e2f69b3753" }
+private-gemm-x86 = { git = "https://github.com/Ameyanagi/axtb", rev = "ffa88b667964563f594d531bed9cb5e2f69b3753" }
 # Preserve libjpeg's small-component and edge chroma sampling semantics.
 zune-jpeg = { path = "vendor/zune-jpeg" }
 # Preserve requested variable-font weights through SVG and selectable PDF text.
