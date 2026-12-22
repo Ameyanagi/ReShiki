@@ -67,6 +67,7 @@ fn ethanol(field: ForceField) -> Request {
             .into_iter()
             .map(|atomic_number| AtomInput {
                 atomic_number,
+                uff_coordination: None,
                 isotope: 0,
                 charge: 0,
                 explicit_h: 0,
@@ -106,6 +107,7 @@ fn molecule(numbers: &[u32], edges: &[(usize, usize, u32)], field: ForceField) -
         .iter()
         .map(|&atomic_number| AtomInput {
             atomic_number,
+            uff_coordination: None,
             isotope: 0,
             charge: 0,
             explicit_h: 0,
@@ -1203,6 +1205,98 @@ fn relaxed_cobalt_ammine_and_chelates_are_octahedral() {
 }
 
 #[test]
+fn relaxed_uff_override_changes_solved_angles_and_energy() {
+    // Four independent ligands, slightly out of the plane to break the
+    // tetrahedral saddle while leaving both opposing pairs above 135°.
+    let mut iron = relaxed_complex(
+        &[26, 17, 17, 17, 17],
+        &[(0, 1, 1), (0, 2, 1), (0, 3, 1), (0, 4, 1)],
+        vec![
+            [0., 0., 0.],
+            [2.3, 0., 0.3],
+            [0., 2.3, -0.3],
+            [-2.3, 0., 0.3],
+            [0., -2.3, -0.3],
+        ],
+    );
+    iron.atoms[0].charge = 2;
+    iron.atoms[0].uff_coordination = Some(UffCoordination::Tetrahedral);
+    let tetra = solve(&iron).unwrap();
+    close(angle(&tetra.coordinates, 1, 0, 3), 109.47, 2., 0.);
+    close(
+        evaluate(&iron, tetra.coordinates.clone()).energy,
+        tetra.energy,
+        1e-6,
+        1e-6,
+    );
+
+    iron.atoms[0].uff_coordination = Some(UffCoordination::Octahedral);
+    let oct = solve(&iron).unwrap();
+    assert!(angle(&oct.coordinates, 1, 0, 3) > 170.);
+    assert!(
+        oct.approximations
+            .iter()
+            .any(|note| note.contains("4 neighbors drawn") && note.contains("Fe6+2 assumes 6"))
+    );
+    let changed = evaluate(&iron, tetra.coordinates);
+    assert!(changed.energy > tetra.energy + 1.);
+    iron.operation = Operation::Relax;
+    let relaxed = solve(&iron).unwrap();
+    assert!(angle(&relaxed.coordinates, 1, 0, 3) > 170.);
+}
+
+#[test]
+fn relaxed_uff_choices_have_parameters_for_every_offered_metal() {
+    for (number, tetra, oct) in [
+        (22, "Ti3+4", "Ti6+4"),
+        (26, "Fe3+2", "Fe6+2"),
+        (42, "Mo3+6", "Mo6+6"),
+        (75, "Re3+7", "Re6+5"),
+    ] {
+        let mut bond = relaxed_complex(&[number, 17], &[(0, 1, 1)], vec![[0.; 3], [2.3, 0., 0.]]);
+        bond.operation = Operation::Evaluate;
+        for (choice, label) in [
+            (UffCoordination::Tetrahedral, tetra),
+            (UffCoordination::Octahedral, oct),
+        ] {
+            bond.atoms[0].uff_coordination = Some(choice);
+            let result = solve(&bond).unwrap();
+            assert!(
+                result
+                    .approximations
+                    .iter()
+                    .any(|note| note.contains(label))
+            );
+        }
+    }
+}
+
+#[test]
+fn relaxed_uff_overrides_are_independent_and_reject_unsupported_choices() {
+    let mut pair = relaxed_complex(&[26, 26], &[(0, 1, 1)], vec![[0.; 3], [2.6, 0., 0.]]);
+    pair.atoms[0].uff_coordination = Some(UffCoordination::Tetrahedral);
+    pair.atoms[1].uff_coordination = Some(UffCoordination::Octahedral);
+    let result = evaluate(&pair, pair.coordinates.clone());
+    for expected in [
+        "UFF type Fe3+2 (tetrahedral) for Fe1 (override)",
+        "UFF type Fe6+2 (octahedral) for Fe2 (override)",
+    ] {
+        assert!(result.approximations.iter().any(|note| note == expected));
+    }
+    pair.relaxed = false;
+    assert!(pair.validate().is_err());
+    pair.relaxed = true;
+    pair.field = ForceField::MMFF94;
+    assert!(pair.validate().is_err());
+    let mut platinum = cisplatin();
+    platinum.atoms[0].uff_coordination = Some(UffCoordination::Tetrahedral);
+    assert!(platinum.validate().unwrap_err().contains("Pt1"));
+    let mut potassium = crown(17);
+    potassium.atoms[18].uff_coordination = Some(UffCoordination::Octahedral);
+    assert!(potassium.validate().unwrap_err().contains("K19"));
+}
+
+#[test]
 fn relaxed_iron_carbonyl_and_copper_report_approximate_geometry() {
     let mut numbers = vec![26];
     numbers.extend([6, 8].repeat(5));
@@ -1371,6 +1465,7 @@ fn relaxed_errors_name_uff_or_missing_atoms_and_strict_defaults_survive_wire() {
         );
     }
     let mut json = serde_json::to_value(ethanol(ForceField::UFF)).unwrap();
+    assert!(json["atoms"][0].get("uff_coordination").is_none());
     assert!(!json.as_object().unwrap().contains_key("relaxed"));
     json.as_object_mut().unwrap().remove("relaxed");
     let legacy: Request = serde_json::from_value(json).unwrap();

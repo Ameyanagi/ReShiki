@@ -22,6 +22,15 @@ pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RECORDS: usize = 100_000;
 pub const MAX_PIXELS: u64 = 16_000_000;
 pub const MAX_SIDE: u32 = 8192;
+const DRAWING: &[u8] = b"dev.reshiki.drawing\0";
+
+/// A borrowed private comment or the PDF in a public MULTIFORMATS comment.
+/// Neither is permission to play the enclosing metafile.
+#[derive(Debug, PartialEq)]
+pub enum Drawing<'a> {
+    Envelope(&'a [u8]),
+    Pdf(&'a [u8]),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dimensions {
@@ -53,13 +62,13 @@ fn range(bytes: &[u8], offset: u32, count: u32, unit: usize, minimum: usize) -> 
     Ok(())
 }
 
-fn comment(bytes: &[u8], plus_records: &mut usize) -> Result<(), String> {
+fn comment<'a>(bytes: &'a [u8], plus_records: &mut usize) -> Result<&'a [u8], String> {
     let count = u32_at(bytes, 8)? as usize;
     let data = bytes
         .get(12..12usize.saturating_add(count))
         .ok_or("Truncated EMF comment")?;
     if !data.starts_with(b"EMF+") {
-        return Ok(());
+        return Ok(data);
     }
     let mut rest = data.get(4..).ok_or("Truncated EMF+ comment")?;
     while !rest.is_empty() {
@@ -80,12 +89,40 @@ fn comment(bytes: &[u8], plus_records: &mut usize) -> Result<(), String> {
         }
         rest = rest.get(size..).ok_or("Truncated EMF+ record")?;
     }
-    Ok(())
+    Ok(data)
+}
+
+fn drawing_comment(data: &[u8]) -> Option<Drawing<'_>> {
+    if let Some(envelope) = data.strip_prefix(DRAWING) {
+        return Some(Drawing::Envelope(envelope));
+    }
+    // PowerPoint for Mac writes one PDF format. offData is relative to
+    // the GDIC identifier, not the beginning of EMR_GDICOMMENT.
+    if !data.starts_with(b"GDIC\x04\0\0\x40")
+        || u32_at(data, 24).ok()? != 1
+        || data.get(28..32)? != b" FDP"
+        || u32_at(data, 32).ok()? != 0
+        || u32_at(data, 40).ok()? != 44
+    {
+        return None;
+    }
+    let pdf = data.get(44..)?;
+    (pdf.len() == u32_at(data, 36).ok()? as usize && pdf.starts_with(b"%PDF-"))
+        .then_some(Drawing::Pdf(pdf))
 }
 
 /// Original physical frame in points. Arbitrary frame origins are retained by
 /// the EMF itself; insertion uses its extent, never the reference display DPI.
 pub fn validate(bytes: &[u8]) -> Result<Dimensions, String> {
+    inspect(bytes, false).map(|(size, _)| size)
+}
+
+/// Inspect only bounded comment fields, without invoking native playback.
+pub fn drawing(bytes: &[u8]) -> Option<Drawing<'_>> {
+    inspect(bytes, true).ok()?.1
+}
+
+fn inspect(bytes: &[u8], metadata: bool) -> Result<(Dimensions, Option<Drawing<'_>>), String> {
     if bytes.len() < 108 || bytes.len() > MAX_BYTES || !bytes.len().is_multiple_of(4) {
         return Err("EMF must be a complete file no larger than 16 MB".into());
     }
@@ -146,6 +183,7 @@ pub fn validate(bytes: &[u8]) -> Result<Dimensions, String> {
     };
     let mut rest = bytes;
     let (mut found, mut plus_records) = (0usize, 0usize);
+    let mut drawing = None;
     while !rest.is_empty() {
         let kind = u32_at(rest, 0)?;
         let size = u32_at(rest, 4)? as usize;
@@ -166,7 +204,22 @@ pub fn validate(bytes: &[u8]) -> Result<Dimensions, String> {
         }
         let record = rest.get(..size).ok_or("Truncated EMF record")?;
         if kind == 70 {
-            comment(record, &mut plus_records)?;
+            let data = comment(record, &mut plus_records)?;
+            if metadata && drawing.is_none() && size == 12 + data.len().next_multiple_of(4) {
+                drawing = drawing_comment(data);
+                // PowerPoint for Mac counts a header and two comments,
+                // omitting the short EOF. Accept this layout for metadata
+                // only, never when validate() checks native playback.
+                if header_size == 108
+                    && records == 3
+                    && found == 3
+                    && plus_records != 0
+                    && matches!(drawing, Some(Drawing::Pdf(_)))
+                    && rest.get(size..) == Some(b"\x0e\0\0\0\x10\0\0\0\0\0\0\0\0\0\0\0")
+                {
+                    return Ok((dimensions, drawing));
+                }
+            }
         }
         if kind == 14 {
             if size < 20 || size != rest.len() || u32_at(record, size - 4)? as usize != size {
@@ -185,11 +238,45 @@ pub fn validate(bytes: &[u8]) -> Result<Dimensions, String> {
             if found != records {
                 return Err("EMF record count does not match its header".into());
             }
-            return Ok(dimensions);
+            return Ok((dimensions, drawing));
         }
         rest = rest.get(size..).ok_or("Truncated EMF record")?;
     }
     Err("EMF has no end record".into())
+}
+
+/// Append a private EMR_GDICOMMENT immediately before the original EOF.
+/// cbData excludes alignment padding, while nSize and nBytes include it.
+pub fn embed_drawing(mut bytes: Vec<u8>, envelope: &[u8]) -> Result<Vec<u8>, String> {
+    validate(&bytes)?;
+    let count = u32_at(&bytes, 52)? as usize;
+    if count == MAX_RECORDS || envelope.len() > MAX_BYTES {
+        return Err("Editable drawing exceeds the EMF limits".into());
+    }
+    let data_size = DRAWING.len() + envelope.len();
+    let size = 12 + data_size.next_multiple_of(4);
+    let length = bytes.len() + size;
+    if length > MAX_BYTES {
+        return Err("Editable EMF exceeds 16 MB".into());
+    }
+    let eof_size = u32_at(&bytes, bytes.len() - 4)? as usize;
+    let eof = bytes.split_off(bytes.len() - eof_size);
+    bytes.extend_from_slice(&70u32.to_le_bytes());
+    bytes.extend_from_slice(&(size as u32).to_le_bytes());
+    bytes.extend_from_slice(&(data_size as u32).to_le_bytes());
+    bytes.extend_from_slice(DRAWING);
+    bytes.extend_from_slice(envelope);
+    bytes.resize(length - eof_size, 0);
+    bytes.extend_from_slice(&eof);
+    bytes
+        .get_mut(48..52)
+        .ok_or("Truncated EMF header")?
+        .copy_from_slice(&(length as u32).to_le_bytes());
+    bytes
+        .get_mut(52..56)
+        .ok_or("Truncated EMF header")?
+        .copy_from_slice(&((count + 1) as u32).to_le_bytes());
+    Ok(bytes)
 }
 
 /// A 1200 DPI portable preview, reduced uniformly to the shared picture limits.

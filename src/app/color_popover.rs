@@ -96,6 +96,7 @@ pub(super) fn keeps_open(message: &Message) -> bool {
                 | Message::InspectorAction(
                     super::inspector::Action::RefreshProperties
                         | super::inspector::Action::PropertiesCalculated(..)
+                        | super::inspector::Action::DrawnPropertiesCalculated(..)
                 )
         )
         || super::atom_text::background(message)

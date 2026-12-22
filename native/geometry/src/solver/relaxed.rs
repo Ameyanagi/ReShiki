@@ -1,7 +1,7 @@
 //! Opt-in preparation and disclosures for approximate coordination geometry.
 //! UFF parameter acceptance always goes through COSMolKit's actual typer.
 use super::*;
-use crate::{is_metal_atomic_number, uff_misshaped};
+use crate::{AtomInput, UffCoordination, is_metal_atomic_number, uff_misshaped};
 use cosmolkit::{Atom, CoordinateBlock, Hybridization, SanitizeOperations as Ops, SanitizeParams};
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -37,7 +37,7 @@ fn rebuilt(mol: &Molecule, topology: cosmolkit::TopologyBlock, ops: Ops) -> Resu
     .map_err(|error| error.to_string())
 }
 
-pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
+pub(super) fn prepare(mol: &Molecule, atoms: &[AtomInput]) -> Result<Molecule> {
     let mut topology = mol.topology().clone();
     let valence = cosmolkit_core::assign_valence(
         &topology,
@@ -71,13 +71,13 @@ pub(super) fn prepare(mol: &Molecule) -> Result<Molecule> {
         atom.set_no_implicit(true);
     }
     let mut prepared = rebuilt(mol, topology, operations())?;
-    apply_uff_type_fallback(&mut prepared)?;
+    apply_uff_types(&mut prepared, atoms)?;
     Ok(prepared)
 }
 
 /// Change only the working copy used for UFF, retaining the original graph
 /// and the type flags that describe approximations in the response.
-pub(super) fn apply_uff_type_fallback(prepared: &mut Molecule) -> Result<bool> {
+pub(super) fn apply_uff_types(prepared: &mut Molecule, atoms: &[AtomInput]) -> Result<bool> {
     let metadata = prepared
         .atom_metadata(false)
         .map_err(|error| error.to_string())?;
@@ -86,6 +86,24 @@ pub(super) fn apply_uff_type_fallback(prepared: &mut Molecule) -> Result<bool> {
     for atom in &mut topology.atoms {
         let index = atom.id().index();
         let total_valence = metadata[index].total_valence;
+        // An explicit parameter choice takes precedence even when automatic
+        // typing succeeded. Never substitute a different type on failure.
+        if let Some(choice) = atoms.get(index).and_then(|input| input.uff_coordination) {
+            let selected = match choice {
+                UffCoordination::Tetrahedral => Hybridization::Sp3,
+                UffCoordination::Octahedral => Hybridization::Sp3d2,
+            };
+            changed |= atom.hybridization() != selected;
+            atom.set_hybridization(selected);
+            if !atom_has_parameters(atom, total_valence, conjugated(prepared, index))? {
+                return Err(format!(
+                    "{choice:?} UFF parameters are unavailable for {}{}",
+                    symbol(atom),
+                    index + 1
+                ));
+            }
+            continue;
+        }
         let forced = match atom.atomic_number() {
             12 | 13 | 50 | 81..=84 => Some(Hybridization::Sp3),
             80 => Some(Hybridization::Sp),
@@ -180,7 +198,7 @@ fn conjugated(mol: &Molecule, index: usize) -> bool {
 fn atom_has_parameters(atom: &Atom, total_valence: i32, conjugated: bool) -> Result<bool> {
     // A singleton preserves exactly the inputs read by the UFF typer: element,
     // total valence, formal charge, hybridization, aromatic/conjugated state.
-    // This is used only for a type fallback or a missing-parameter diagnostic.
+    // Used for explicit choices, type fallbacks and missing-parameter diagnostics.
     // The full molecule still has to pass the parameter check.
     let mut builder = MoleculeBuilder::new();
     builder.add_atom(
@@ -322,7 +340,7 @@ fn geometry(atom: &Atom) -> (&'static str, Option<usize>) {
     }
 }
 
-pub(super) fn approximations(mol: &Molecule) -> Result<Vec<String>> {
+pub(super) fn approximations(mol: &Molecule, atoms: &[AtomInput]) -> Result<Vec<String>> {
     // Sort by element, category, then text, independent of atom ordering.
     let mut notes = BTreeSet::new();
     let metadata = mol
@@ -354,6 +372,11 @@ pub(super) fn approximations(mol: &Molecule) -> Result<Vec<String>> {
         }
         let label = type_label(atom, metadata[index].total_valence, conjugated(mol, index))?;
         let (geometry, ideal) = geometry(atom);
+        let center = atoms
+            .get(index)
+            .and_then(|input| input.uff_coordination)
+            .map(|_| format!("{element}{} (override)", index + 1));
+        let element = center.as_deref().unwrap_or(element);
         note(0, format!("UFF type {label} ({geometry}) for {element}"));
         if let Some(ideal) = ideal
             && ideal != neighbors
@@ -776,7 +799,7 @@ mod tests {
         ] {
             for bonded in [false, true] {
                 let mol = typed_atom(number, Hybridization::Sp3, bonded);
-                let notes = approximations(&mol).unwrap();
+                let notes = approximations(&mol, &[]).unwrap();
                 let expected = format!(
                     "{element}: drawn contacts are modeled as UFF bonds and come out short"
                 );
@@ -789,7 +812,7 @@ mod tests {
     fn square_planar_note_does_not_require_a_metal_or_type_fallback() {
         let mol = typed_atom(54, Hybridization::Sp2d, false);
         assert_eq!(
-            approximations(&mol).unwrap(),
+            approximations(&mol, &[]).unwrap(),
             ["Xe: UFF square planar angles can bend trans ligands"]
         );
     }

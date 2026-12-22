@@ -173,6 +173,7 @@ fn read_job(
         basis,
         keywords,
         completion: Some(completion.clone()),
+        separate_reference: false,
         steps: Vec::new(),
         result: None,
     };
@@ -235,6 +236,7 @@ fn read_job(
             energy_terms = terms;
         }
         job.steps.push(Step {
+            cell: None,
             frame,
             energy_hartree,
             label: None,

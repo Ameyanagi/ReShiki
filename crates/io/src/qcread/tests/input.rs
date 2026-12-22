@@ -1,6 +1,6 @@
 use super::{Position, cross, sub, unit};
 use crate::qcread::{
-    Error, Format, Job, JobKind, read,
+    Error, Format, Job, JobKind, read, read_orca_with_xyz,
     tests::{fixture, open},
 };
 use reshiki_qcdata::ANGSTROM_PER_BOHR;
@@ -185,6 +185,69 @@ fn gaussian_bohr_and_angstrom_inputs_agree() {
 }
 
 #[test]
+fn gaussian_tv_keeps_a_skewed_cell_and_uses_the_atoms_units() {
+    let input =
+        "# hf Units=(Bohr)\n\nCrystal\n\n1 2\nC 1 2 -3\nTV,8,0,0\ntv -2 7.5D0 0\nTv 1 0 9\n";
+    let file = read("periodic.gjf", input.as_bytes()).unwrap();
+    let step = &one_job(&file.jobs, 1, 1, 2).steps[0];
+    assert_eq!(step.frame.numbers, [6]);
+    assert_eq!(
+        step.frame.positions_angstrom,
+        [[1., 2., -3.].map(|x| x * ANGSTROM_PER_BOHR)]
+    );
+    let vectors = [[8., 0., 0.], [-2., 7.5, 0.], [1., 0., 9.]];
+    assert_eq!(
+        step.cell,
+        Some(vectors.map(|v| v.map(|x| x * ANGSTROM_PER_BOHR)))
+    );
+}
+
+#[test]
+fn gaussian_tv_follows_a_z_matrix_before_its_variables() {
+    let input =
+        b"# hf\n\nHydrogen\n\n0 1\nH\nH 1 R\nTv 4 0 0\nTv 0 5 0\nTv 0 0 6\nVariables:\nR=0.74\n";
+    let file = read("periodic.com", input).unwrap();
+    let step = &one_job(&file.jobs, 2, 0, 1).steps[0];
+    let xyz = &step.frame.positions_angstrom;
+    close(distance(xyz[0], xyz[1]), 0.74);
+    assert_eq!(step.cell, Some([[4., 0., 0.], [0., 5., 0.], [0., 0., 6.]]));
+}
+
+#[test]
+fn gaussian_tv_rejects_partial_misplaced_and_invalid_cells() {
+    let read_rows = |rows: &str| {
+        read(
+            "periodic.gjf",
+            format!("# hf\n\nCell\n\n0 1\n{rows}\n").as_bytes(),
+        )
+    };
+    assert_eq!(read_rows("He 0 0 0").unwrap().jobs[0].steps[0].cell, None);
+    for partial in ["Tv 4 0 0", "Tv 4 0 0\nTv 0 4 0"] {
+        assert!(matches!(
+            read_rows(&format!("He 0 0 0\n{partial}")),
+            Err(Error::Unsupported(_))
+        ));
+    }
+    let xy = "He 0 0 0\nTv 4 0 0\nTv 0 4 0";
+    for last in [
+        "Tv 1 1 0",
+        "Tv 0 0 -4",
+        "Tv 0 0 1001",
+        "Tv 0 0 NaN",
+        "Tv 0 0",
+        "Tv 0 0 4 extra",
+        "He 0 0 4",
+        "Tv 0 0 4\nTv 0 0 5",
+    ] {
+        assert!(
+            matches!(read_rows(&format!("{xy}\n{last}")), Err(Error::Invalid(_))),
+            "{last}"
+        );
+    }
+    assert!(read_rows("Tv 4 0 0\nTv 0 4 0\nTv 0 0 4").is_err());
+}
+
+#[test]
 fn gaussian_parenthesized_units_convert_bohr() {
     let bytes = fixture("cclib/g16_water_mp2.com");
     let text = std::str::from_utf8(&bytes).expect("Gaussian water fixture is UTF-8");
@@ -336,6 +399,68 @@ fn orca_xyzfile_reports_the_referenced_path() {
             "The geometry is in water geometry.xyz; open that file".into()
         ))
     );
+}
+
+#[test]
+fn orca_xyzfile_uses_explicit_companion_and_input_spin() {
+    let input = b"! HF\n* XYZFILE 1 2 \"oxygen  pair.xyz\" # supplied separately\n$new_job\n* xyzfile 0 1 other.xyz";
+    let xyz = b"2\ncharge=0 mult=3\n18O 0 0 0\nO 0 0 1.2\n";
+    let file = read_orca_with_xyz(input, "oxygen  pair.xyz", xyz).unwrap();
+    assert_eq!(file.format, Format::OrcaInput);
+    let job = one_job(&file.jobs, 2, 1, 2);
+    assert_eq!(job.keywords, ["HF"]);
+    let step = &job.steps[0];
+    assert_eq!(step.frame.numbers, [8, 8]);
+    assert_eq!(step.frame.isotopes, [18, 0]);
+    assert_eq!(step.frame.positions_angstrom[1], [0., 0., 1.2]);
+    assert!(step.cell.is_none() && step.label.is_none());
+    assert_eq!(file.warnings, ["Read the geometry of the first job"]);
+    assert!(read_orca_with_xyz(input, "oxygen pair.xyz", xyz).is_err());
+}
+
+#[test]
+fn orca_xyzfile_refuses_paths_mismatches_and_ambiguous_sources() {
+    let xyz = b"1\n\nHe 0 0 0\n";
+    for name in [
+        "../a.xyz",
+        "/a.xyz",
+        "sub/a.xyz",
+        r"sub\a.xyz",
+        r"C:\a.xyz",
+        "..",
+    ] {
+        let input = format!("* xyzfile 0 1 {name}");
+        assert!(
+            read_orca_with_xyz(input.as_bytes(), name, xyz).is_err(),
+            "{name}"
+        );
+    }
+    for input in [
+        "* xyzfile 0 1 b.xyz",
+        "* xyz 0 1\nHe 0 0 0\n*",
+        "* xyz 0 1\nHe 0 0 0\n*\n*xyzfile 0 1 a.xyz",
+        "*xyzfile 0 1 a.xyz\n*xyzfile 0 1 a.xyz",
+        "! Bohrs\n* xyzfile 0 1 a.xyz",
+        "* xyzfile 0 2 a.xyz",
+    ] {
+        assert!(
+            read_orca_with_xyz(input.as_bytes(), "a.xyz", xyz).is_err(),
+            "{input}"
+        );
+    }
+    let input = b"*xyzfile 0 1 a.xyz";
+    assert!(read_orca_with_xyz(input, "a.xyz", xyz).is_ok());
+    for bad in [
+        "0\n\n",
+        "2\n\nHe 0 0 0",
+        "1\n\nHe 0 0 0\n1\n\nHe 1 0 0",
+        "1\nLattice=\"3 0 0 0 3 0 0 0 3\"\nHe 0 0 0",
+    ] {
+        assert!(
+            read_orca_with_xyz(input, "a.xyz", bad.as_bytes()).is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[test]

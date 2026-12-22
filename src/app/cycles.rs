@@ -783,7 +783,7 @@ impl App {
             } else {
                 self.molecular_composition(&atoms, ids).map_or_else(
                     |_| "Structure".into(),
-                    |properties| self.shown_formula(&properties.display_formula),
+                    |(properties, _)| self.shown_formula(&properties.display_formula),
                 )
             }
         };

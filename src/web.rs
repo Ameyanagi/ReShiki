@@ -659,40 +659,45 @@ fn files(list: &web_sys::FileList) -> Vec<web_sys::File> {
     (0..list.length()).filter_map(|i| list.get(i)).collect()
 }
 
-/// The files' names and contents, or which one the browser could not read.
-/// Each is read up to `limit`, as on the desktop: a larger file is cut one
-/// byte past it, so its loader refuses it with the usual size message.
+/// A dropped batch may include unreadable files. Give the user a receipt for
+/// them while still inserting the files we could read.
 pub(crate) async fn read_files(
     files: Vec<web_sys::File>,
     limit: fn(&Path) -> u64,
-) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut read = Vec::with_capacity(files.len());
-    for file in files {
-        let failed = || format!("Could not read {}", file.name());
-        let size = file.size() as u64;
-        let length = crate::app::read_length(size, limit(Path::new(&file.name())));
-        let blob: web_sys::Blob = if length < size {
-            file.slice_with_f64_and_f64(0., length as f64)
-                .map_err(|_| failed())?
-        } else {
-            file.clone().into()
-        };
-        let buffer = wasm_bindgen_futures::JsFuture::from(blob.array_buffer())
-            .await
-            .map_err(|_| failed())?;
-        read.push((file.name(), js_sys::Uint8Array::new(&buffer).to_vec()));
-    }
-    Ok(read)
+) -> Result<(Vec<crate::app::Picked>, Vec<String>), String> {
+    let mut skipped = Vec::new();
+    let files = files.into_iter().map(|file| (file, None)).collect();
+    let read = read_picked(files, limit, Some(&mut skipped)).await?;
+    Ok((read, skipped))
+}
+
+/// Read up to one byte beyond the format limit so the loader can report oversize files.
+async fn read_file(file: web_sys::File, limit: fn(&Path) -> u64) -> Result<Vec<u8>, String> {
+    let name = file.name();
+    let failed = || format!("Could not read {name}");
+    let size = file.size() as u64;
+    let length = crate::app::read_length(size, limit(Path::new(&name)));
+    let blob: web_sys::Blob = if length < size {
+        file.slice_with_f64_and_f64(0., length as f64)
+            .map_err(|_| failed())?
+    } else {
+        file.into()
+    };
+    let buffer = wasm_bindgen_futures::JsFuture::from(blob.array_buffer())
+        .await
+        .map_err(|_| failed())?;
+    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
 /// Files the user chooses with the browser's file chooser, by name with their
-/// contents and handles; none when they cancel, and an error when one cannot
-/// be read. `extensions`, without dots, limit the choice when given. The File
+/// contents and handles. Import may collect failed reads in `skipped`.
+/// `extensions`, without dots, limit the choice when given. The File
 /// System Access picker is used where available, otherwise a hidden file input.
 pub(crate) async fn pick(
     extensions: &[&str],
     multiple: bool,
     limit: fn(&Path) -> u64,
+    skipped: Option<&mut Vec<String>>,
 ) -> Result<Vec<crate::app::Picked>, String> {
     let Some(window) = web_sys::window() else {
         return Ok(vec![]);
@@ -705,17 +710,37 @@ pub(crate) async fn pick(
             .map(|file| (file, None))
             .collect(),
     };
-    let (files, handles): (Vec<_>, Vec<_>) = files.into_iter().unzip();
-    Ok(read_files(files, limit)
-        .await?
-        .into_iter()
-        .zip(handles)
-        .map(|((name, contents), handle)| crate::app::Picked {
-            path: name.into(),
-            contents,
-            handle,
-        })
-        .collect())
+    read_picked(files, limit, skipped).await
+}
+
+async fn read_picked(
+    files: Vec<(web_sys::File, Option<JsValue>)>,
+    limit: fn(&Path) -> u64,
+    mut skipped: Option<&mut Vec<String>>,
+) -> Result<Vec<crate::app::Picked>, String> {
+    let mut picked = Vec::with_capacity(files.len());
+    let mut unread = Vec::new();
+    for (file, handle) in files {
+        let path = file.name().into();
+        match read_file(file, limit).await {
+            Ok(contents) => picked.push(crate::app::Picked {
+                path,
+                contents,
+                handle,
+            }),
+            Err(error) => match &mut skipped {
+                Some(skipped) => {
+                    unread.push(path);
+                    skipped.push(error);
+                }
+                None => return Err(error),
+            },
+        }
+    }
+    if let Some(skipped) = skipped {
+        crate::app::check_unread_companions(&mut picked, &unread, skipped);
+    }
+    Ok(picked)
 }
 
 /// `showOpenFilePicker`, or None when the page cannot use it, as in Firefox,

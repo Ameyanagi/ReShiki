@@ -13,6 +13,24 @@ fn open(format: &str, text: &str) -> (Document, Vec<String>) {
     read(format, text).unwrap()
 }
 
+#[test]
+fn a_periodic_calculation_keeps_its_cell_and_isotopes_when_reopened() {
+    let file = crate::qcread::read(
+        "translation.gjf",
+        b"# hf\n\nPeriodic H2\n\n0 1\nH -0.37 0 0\nH 0.37 0 0\nTv 4 0 0\nTv 1 5 0\nTv 0 0 6\n",
+    )
+    .unwrap();
+    let mut step = file.jobs[0].steps[0].clone();
+    step.frame.isotopes = vec![2, 0];
+    let (doc, _) = from_frame(&step.frame, step.cell).unwrap();
+    let restored = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(restored.atoms.len(), 2);
+    assert_eq!(restored.atoms[0].isotope, 2);
+    let cell = model(&restored).cell.as_ref().unwrap();
+    assert_eq!(cell.vectors, [[4., 0., 0.], [1., 5., 0.], [0., 0., 6.]]);
+    assert_eq!(bonds_of(&restored, restored.atoms[0].id), 1);
+}
+
 fn model(doc: &Document) -> &Model3d {
     assert_eq!(doc.models.len(), 1);
     &doc.models[0]

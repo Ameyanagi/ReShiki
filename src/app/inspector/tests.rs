@@ -553,7 +553,7 @@ fn cached_property_errors_stop_polling_until_the_request_key_changes() {
         |app: &App| iced::advanced::subscription::into_recipes(app.properties_subscription()).len();
     let key = app.property_request_key();
     assert_eq!(key.atoms, [first, second]);
-    app.tab.inspector_ui.properties = Some((key, Err("Cannot analyze this drawing".into())));
+    app.tab.inspector_ui.properties = Some((key, Err("Cannot analyze this drawing".into()), None));
     for selected in [vec![], vec![second, first], vec![first, second]] {
         app.tab.selected = selected;
         assert_eq!(app.property_request_key().atoms, [first, second]);
@@ -565,7 +565,8 @@ fn cached_property_errors_stop_polling_until_the_request_key_changes() {
     app.tab.selected = vec![first, second];
     app.tab.revision += 1;
     assert_eq!(subscriptions(&app), 1, "A revised drawing must calculate");
-    app.tab.inspector_ui.properties = Some((app.property_request_key(), Err("New error".into())));
+    app.tab.inspector_ui.properties =
+        Some((app.property_request_key(), Err("New error".into()), None));
     assert_eq!(subscriptions(&app), 0);
     app.tab.file_epoch += 1;
     assert_eq!(subscriptions(&app), 1, "A new file must calculate");
@@ -575,6 +576,95 @@ fn cached_property_errors_stop_polling_until_the_request_key_changes() {
         1,
         "Artwork has no fragment, but the revised whole drawing still calculates"
     );
+}
+
+#[test]
+fn cached_drawn_properties_stop_polling_until_the_request_key_changes() {
+    let (mut app, _) = App::new();
+    let first = app.tab.doc.add_atom("C", Default::default());
+    let second = app
+        .tab
+        .doc
+        .add_atom("F", reshiki::document::Point::new(42., 0.));
+    app.inspector_open = true;
+    app.inspector_tab = InspectorTab::Properties;
+    let subscriptions =
+        |app: &App| iced::advanced::subscription::into_recipes(app.properties_subscription()).len();
+    let key = app.property_request_key();
+    let drawn = DrawnProperties {
+        formula: "CF".into(),
+        display_formula: "CF".into(),
+        mass: 31.009,
+        exact_mass: 30.9984,
+        reason: "Explicit valence exceeded".into(),
+    };
+    let _ = app.inspector_action(Action::RefreshProperties);
+    let _ = app.inspector_action(Action::DrawnPropertiesCalculated(key, Box::new(drawn)));
+    for selected in [vec![], vec![second, first], vec![first, second]] {
+        app.tab.selected = selected;
+        assert!(app.property_analysis().is_none());
+        assert!(app.drawn_properties(&app.property_request_key()).is_some());
+        assert_eq!(
+            subscriptions(&app),
+            0,
+            "A cached drawn receipt must not retry"
+        );
+    }
+    app.tab.selected = vec![first];
+    assert_eq!(subscriptions(&app), 1, "A new fragment must calculate");
+    app.tab.selected = vec![first, second];
+    app.tab.revision += 1;
+    assert_eq!(subscriptions(&app), 1, "A revised drawing must calculate");
+    app.tab.file_epoch += 1;
+    assert_eq!(subscriptions(&app), 1, "A new file must calculate");
+}
+
+#[test]
+fn background_drawn_properties_use_their_tabs_snapshot_and_selection() {
+    use crate::app::tabs::tests::Front;
+    for stale in [false, true] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let atom = app.tab.doc.add_atom("C", crate::app::Point::default());
+        app.tab.selected = vec![atom];
+        let id = app.tab.id;
+        let _ = app.update(Message::InspectorAction(Action::RefreshProperties));
+        let key = app.tab.inspector_ui.pending.clone().unwrap();
+        if stale {
+            let before = app.tab.doc.clone();
+            app.tab.doc.add_atom("F", crate::app::Point::new(42., 0.));
+            app.changed(before);
+        }
+        let before = app.tab.doc.clone();
+        let front = Front::new(&mut app);
+        let drawn = DrawnProperties {
+            formula: "CF5".into(),
+            display_formula: "CF₅".into(),
+            mass: 107.003,
+            exact_mass: 106.99202,
+            reason: "Explicit valence exceeded".into(),
+        };
+        let _ = app.update(Message::Tab(
+            id,
+            Box::new(Message::InspectorAction(Action::DrawnPropertiesCalculated(
+                key.clone(),
+                Box::new(drawn),
+            ))),
+        ));
+        front.assert_unchanged(&app);
+        let tab = &app.tabs.background[0];
+        assert_eq!(tab.doc, before);
+        assert!(tab.inspector_ui.pending.is_none());
+        if stale {
+            assert!(tab.inspector_ui.properties.is_none());
+        } else {
+            let saved = tab.inspector_ui.properties.as_ref().unwrap();
+            assert_eq!(saved.0, key);
+            assert_eq!(saved.1.as_ref().unwrap_err(), "Explicit valence exceeded");
+            assert_eq!(saved.2.as_ref().unwrap().formula, "CF5");
+            assert!(!tab.history.can_undo());
+        }
+    }
 }
 
 #[test]

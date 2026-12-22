@@ -471,6 +471,20 @@ async fn every_constructible_completion_pins_all_five_admission_predicates() {
         )),
         [false, true, true, false, true],
     ));
+    cases.push((
+        "Inspector DrawnPropertiesCalculated",
+        Message::InspectorAction(inspector::Action::DrawnPropertiesCalculated(
+            app.property_request_key(),
+            Box::new(reshiki::engine::DrawnProperties {
+                formula: "CF5".into(),
+                display_formula: "CF₅".into(),
+                mass: 107.003,
+                exact_mass: 106.99202,
+                reason: FAILURE.into(),
+            }),
+        )),
+        [true, true, true, false, true],
+    ));
     for (name, message, expected) in cases {
         let actual = [
             tabs::document_result(&message),
@@ -707,8 +721,22 @@ async fn pending_completions_pin_continue_handle_drop_and_defer_for_every_modal(
 
 #[tokio::test]
 async fn every_constructible_completion_is_classified() {
-    let (_, key) = previewing(drawing());
-    let cases = predicate_cases(key).await;
+    let (app, key) = previewing(drawing());
+    let mut cases = predicate_cases(key).await;
+    cases.push((
+        "Inspector DrawnPropertiesCalculated",
+        Message::InspectorAction(inspector::Action::DrawnPropertiesCalculated(
+            app.property_request_key(),
+            Box::new(reshiki::engine::DrawnProperties {
+                formula: "CF5".into(),
+                display_formula: "CF₅".into(),
+                mass: 107.003,
+                exact_mass: 106.99202,
+                reason: FAILURE.into(),
+            }),
+        )),
+        [true, true, true, false, true],
+    ));
     for (name, message, expected) in cases {
         let owner = crate::app::results::async_result(&message);
         assert!(owner.is_some(), "{name}: completion is classified");

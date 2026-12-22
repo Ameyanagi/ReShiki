@@ -60,14 +60,17 @@ pub enum Action {
     /// Opens or closes the Insert ▾ menu.
     Menu(bool),
     ExamplesMenu(bool),
+    /// Import into this tab…: chosen files of any mix, drawings included,
+    /// are inserted into the drawing in front.
     Choose,
     ChooseSvg,
     SvgRead(Ticket, Result<Vec<Picked>, String>),
     /// Files dropped on the desktop window, imported together.
     Files(Vec<PathBuf>),
     /// Chosen files, or files dropped on the browser page, already read, for
-    /// the drawing they were chosen for or dropped on.
-    Read(Ticket, Result<Vec<Picked>, String>),
+    /// the drawing they were chosen for or dropped on, with why any others
+    /// could not be read.
+    Read(Ticket, Result<(Vec<Picked>, Vec<String>), String>),
     Hovered(PathBuf),
     Dropped(PathBuf),
     Left,
@@ -79,6 +82,9 @@ pub enum Action {
 pub struct Ticket {
     epoch: u64,
     revision: u64,
+    /// Chosen in a dialog: drawings are inserted rather than opened, beside
+    /// the ink rather than at the pointer.
+    into_tab: bool,
 }
 
 /// Drawings read from files, in file order.
@@ -87,6 +93,8 @@ pub struct Batch {
     label: String,
     pub(super) drawings: Vec<Document>,
     pub(super) warnings: Vec<String>,
+    /// Files left out, each with why; the rest are still inserted.
+    pub(super) skipped: Vec<String>,
 }
 
 impl Batch {
@@ -156,7 +164,10 @@ enum Kind {
     Structure(&'static str),
     Picture,
     Drawing,
+    /// A native drawing.
     Document,
+    /// A calculation input or output, which opens in its own tab.
+    Calculation,
     Unsupported,
 }
 fn extension(path: &Path) -> String {
@@ -181,12 +192,13 @@ fn kind(path: &Path) -> Kind {
         Kind::Structure(format)
     } else if PICTURES.contains(&extension.as_str()) {
         Kind::Picture
-    } else if matches!(extension.as_str(), "svg" | "pdf") {
+    } else if matches!(extension.as_str(), "svg" | "pdf" | "emf") {
+        // An EMF this platform can't play still carries a ReShiki drawing.
         Kind::Drawing
-    } else if reshiki::compatibility::is_native_extension(&extension)
-        || super::files::is_qc_file(path, &extension)
-    {
+    } else if reshiki::compatibility::is_native_extension(&extension) {
         Kind::Document
+    } else if super::files::is_qc_file(path, &extension) {
+        Kind::Calculation
     } else {
         Kind::Unsupported
     }
@@ -206,23 +218,55 @@ fn describe(paths: &[PathBuf]) -> String {
 /// What dropping or choosing these files does.
 #[derive(Debug, PartialEq)]
 enum Plan {
+    /// The files this tab can import; any others are skipped.
     Insert(Vec<PathBuf>),
-    /// Drawings, each opened in a tab.
+    /// Drawings and calculations, each opened in a tab.
     Open(Vec<PathBuf>),
     Reject(String),
 }
-fn plan(paths: &[PathBuf]) -> Plan {
-    if let Some(path) = paths.iter().find(|p| kind(p) == Kind::Unsupported) {
-        return Plan::Reject(unsupported_file(path));
+/// An ORCA input paired with an explicitly selected XYZ geometry file.
+fn is_orca_xyz_pair(paths: &[PathBuf]) -> bool {
+    let is_pair = |inp: &Path, xyz: &Path| {
+        kind(inp) == Kind::Calculation
+            && extension(inp) == "inp"
+            && kind(xyz) == Kind::Structure("xyz")
+            && extension(xyz) == "xyz"
+    };
+    matches!(paths, [a, b] if is_pair(a, b) || is_pair(b, a))
+}
+/// Drawings dropped alone open; with structures or pictures, or chosen with
+/// Import into this tab, they are inserted too. Calculation files open in
+/// their own tabs and never mix with files to insert, except an ORCA `.inp`
+/// selected together with its `.xyz` companion.
+fn plan(paths: &[PathBuf], into_tab: bool) -> Plan {
+    let supported: Vec<_> = paths
+        .iter()
+        .filter(|p| kind(p) != Kind::Unsupported)
+        .cloned()
+        .collect();
+    let opens = |p: &PathBuf| match kind(p) {
+        Kind::Calculation => true,
+        Kind::Document => !into_tab,
+        _ => false,
+    };
+    let all_open = is_orca_xyz_pair(&supported) || supported.iter().all(opens);
+    let calculations = supported.iter().any(|p| kind(p) == Kind::Calculation);
+    match paths.iter().find(|p| kind(p) == Kind::Unsupported) {
+        Some(path) if all_open => Plan::Reject(unsupported_file(path)),
+        _ if all_open => Plan::Open(supported),
+        _ if calculations => {
+            Plan::Reject("Open calculation files apart from structures and pictures".into())
+        }
+        _ => Plan::Insert(supported),
     }
-    let documents = paths.iter().filter(|p| kind(p) == Kind::Document).count();
-    if documents == paths.len() {
-        Plan::Open(paths.to_vec())
-    } else if documents > 0 {
-        Plan::Reject("Drop drawings apart from structures and pictures".into())
-    } else {
-        Plan::Insert(paths.to_vec())
-    }
+}
+/// Why each file of a kind this tab can't import is skipped.
+fn unsupported(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|p| kind(p) == Kind::Unsupported)
+        .map(|p| format!("Can't import {}", name(p)))
+        .collect()
 }
 impl Plan {
     fn label(&self) -> String {
@@ -261,14 +305,20 @@ async fn read(
     canvas_theme: CanvasTheme,
 ) -> Result<(Document, Vec<String>), String> {
     match kind(&file.path) {
-        Kind::Picture | Kind::Drawing => {
+        kind @ (Kind::Picture | Kind::Drawing) => {
             let extension = extension(&file.path);
-            let vector = matches!(extension.as_str(), "svg" | "pdf");
-            if vector && file.contents.len() > reshiki::pictures::MAX_BYTES {
-                return Err("File exceeds 16 MB".into());
+            // Inserted only for the drawing it carries.
+            let vector = kind == Kind::Drawing;
+            if file.contents.len() > reshiki::pictures::MAX_BYTES {
+                return Err(if vector {
+                    "File exceeds 16 MB"
+                } else {
+                    "Picture exceeds 16 MB"
+                }
+                .into());
             }
             let mut warnings = vec![];
-            let file = if vector || extension == "png" {
+            let file = if vector || matches!(extension.as_str(), "png" | "emf") {
                 let (file, payload) = reshiki::task::spawn_blocking(move || {
                     let payload = reshiki::payload::read(&file.contents);
                     (file, payload)
@@ -294,8 +344,13 @@ async fn read(
                         "Inserted as a picture: its editable drawing could not be read ({error})"
                     )),
                     None if vector => {
+                        let plain = if extension == "svg" {
+                            format!(" · Use {SVG_IMPORT}")
+                        } else {
+                            String::new()
+                        };
                         return Err(format!(
-                            "This {} has no ReShiki drawing to import",
+                            "This {} has no ReShiki drawing to import{plain}",
                             extension.to_ascii_uppercase()
                         ));
                     }
@@ -324,18 +379,23 @@ async fn read(
             }
             Ok((drawing, response.warnings))
         }
-        // Inserted from GitHub; a dropped or chosen drawing opens instead.
+        // Inserted from GitHub, with Import into this tab, or dropped with
+        // structures or pictures; dropped alone, a drawing opens instead.
         Kind::Document => {
             let drawing = reshiki::task::spawn_blocking(move || {
                 Document::from_native_file(&file.contents).map_err(|e| e.to_string())
             })
             .await
             .map_err(|e| e.to_string())??;
+            if reshiki::scene::selection_bounds(&drawing, &drawing.all_ids()).is_none() {
+                return Err("The file contains no drawing".into());
+            }
             Ok((
                 reshiki::canvas_theme::for_native_paste(drawing, canvas_theme),
                 vec![],
             ))
         }
+        Kind::Calculation => Err("Open calculation files in their own tab".into()),
         Kind::Unsupported => Err("Unsupported file type".into()),
     }
 }
@@ -384,30 +444,49 @@ pub(super) fn records(file: Picked) -> Vec<Picked> {
         })
         .collect()
 }
+/// The files, or the first reason one could not be read.
 pub(super) async fn load(
     engine: LocalEngine,
     files: Vec<Picked>,
     options: DrawingOptions,
     canvas_theme: CanvasTheme,
 ) -> Result<Batch, String> {
-    let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
-    let mut batch = Batch {
-        label: describe(&paths),
-        ..Default::default()
-    };
+    let batch = load_each(engine, files, options, canvas_theme).await;
+    match batch.skipped.first().cloned() {
+        Some(error) => Err(error),
+        None => Ok(batch),
+    }
+}
+/// Each file read on its own: one that fails is skipped with its reason.
+async fn load_each(
+    engine: LocalEngine,
+    files: Vec<Picked>,
+    options: DrawingOptions,
+    canvas_theme: CanvasTheme,
+) -> Batch {
+    let mut batch = Batch::default();
+    let mut imported = vec![];
     for file in files.into_iter().flat_map(records) {
         let path = file.path.clone();
-        let (drawing, warnings) = read(&engine, file, options, canvas_theme)
-            .await
-            .map_err(|e| format!("Could not import {}: {e}", name(&path)))?;
-        batch.drawings.push(drawing);
-        for warning in warnings {
-            if !batch.warnings.contains(&warning) {
-                batch.warnings.push(warning);
+        match read(&engine, file, options, canvas_theme).await {
+            Ok((drawing, warnings)) => {
+                batch.drawings.push(drawing);
+                for warning in warnings {
+                    if !batch.warnings.contains(&warning) {
+                        batch.warnings.push(warning);
+                    }
+                }
+                if !imported.contains(&path) {
+                    imported.push(path);
+                }
             }
+            Err(e) => batch
+                .skipped
+                .push(format!("Could not import {}: {e}", name(&path))),
         }
     }
-    Ok(batch)
+    batch.label = describe(&imported);
+    batch
 }
 /// SVG artwork has an explicit entry point: Open still restores embedded drawings.
 async fn load_svg(
@@ -454,7 +533,9 @@ pub(super) fn open_limit(path: &Path) -> u64 {
         super::files::MAX_GBW_BYTES as u64
     } else if matches!(extension.as_str(), "cub" | "cube") {
         reshiki::qcread::cube::MAX_FILE_BYTES as u64
-    } else if super::files::is_qc_file(path, &extension) {
+    } else if extension == "xyz" || super::files::is_qc_file(path, &extension) {
+        // A selected XYZ can also be an ORCA input's geometry. The chooser
+        // reads both files before the input can identify its companion.
         reshiki::qcread::MAX_FILE_BYTES as u64
     } else {
         match kind(path) {
@@ -463,13 +544,30 @@ pub(super) fn open_limit(path: &Path) -> u64 {
         }
     }
 }
+/// Import into this tab bounds pictures and embedded figures before reading
+/// them into memory, leaves unsupported files unread, and keeps calculation
+/// limits for files that open.
+fn choose_limit(path: &Path) -> u64 {
+    match kind(path) {
+        Kind::Unsupported => 0,
+        Kind::Picture | Kind::Drawing => limit(path),
+        _ => open_limit(path),
+    }
+}
 /// No extension filter: VASP files are often named POSCAR or CONTCAR without
-/// one. Files of other kinds are refused with their extension.
+/// one. Files this tab can't import are read just past nothing, then skipped.
 fn choose(ticket: Ticket) -> Task<Message> {
-    let files = super::files::pick("Insert structures or pictures", None, true, open_limit);
+    let files = super::files::pick_import("Import into this tab", None, true, choose_limit);
     Task::perform(files, move |files| {
         Message::Imports(Action::Read(ticket, files))
     })
+}
+fn unread_summary(unread: &[String]) -> String {
+    match unread {
+        [one] => one.clone(),
+        [first, ..] => format!("{} files could not be read · {first}", unread.len()),
+        [] => String::new(),
+    }
 }
 
 impl App {
@@ -508,6 +606,7 @@ impl App {
         Ticket {
             epoch: self.tab.file_epoch,
             revision: self.tab.revision,
+            into_tab: false,
         }
     }
 
@@ -573,7 +672,12 @@ impl App {
                 self.imports.examples_menu = open;
                 self.imports.menu = false;
             }
-            Action::Choose => return choose(self.import_ticket()),
+            Action::Choose => {
+                return choose(Ticket {
+                    into_tab: true,
+                    ..self.import_ticket()
+                });
+            }
             Action::ChooseSvg => {
                 let ticket = self.import_ticket();
                 let files = super::files::pick(
@@ -595,7 +699,10 @@ impl App {
                 if ticket.epoch != self.tab.file_epoch || !self.begin_import() {
                     return Task::none();
                 }
-                let ticket = self.import_ticket();
+                let ticket = Ticket {
+                    into_tab: true,
+                    ..self.import_ticket()
+                };
                 let style = self.tab.doc.drawing_style.clone();
                 return Task::perform(load_svg(files, style), move |result| {
                     Message::Imports(Action::Loaded(ticket, Box::new(result)))
@@ -612,17 +719,18 @@ impl App {
                 if paths.len() == 1 && paths.iter().all(|p| kind(p) == Kind::Structure("cif")) =>
             {
                 let ticket = self.import_ticket();
-                return Task::perform(super::files::read_paths(paths, limit), move |files| {
+                let files = super::files::read_import_paths(paths, limit);
+                return Task::perform(files, move |files| {
                     Message::Imports(Action::Read(ticket, files))
                 });
             }
-            Action::Files(paths) => match plan(&paths) {
+            Action::Files(paths) => match plan(&paths, false) {
                 Plan::Reject(reason) => {
                     self.error = true;
                     self.status = reason;
                 }
                 Plan::Open(paths) => return super::files::open_paths(paths),
-                Plan::Insert(paths) => {
+                Plan::Insert(insert) => {
                     let ticket = self.import_ticket();
                     if !self.begin_import() {
                         return Task::none();
@@ -630,14 +738,14 @@ impl App {
                     let engine = self.engine.clone();
                     let options = (&self.tab.doc.drawing_style).into();
                     let canvas_theme = self.tab.doc.canvas_theme;
+                    let skipped = unsupported(&paths);
                     let load = async move {
-                        load(
-                            engine,
-                            super::files::read_paths(paths, limit).await?,
-                            options,
-                            canvas_theme,
-                        )
-                        .await
+                        let (files, unread) =
+                            super::files::read_import_paths(insert, limit).await?;
+                        let mut batch = load_each(engine, files, options, canvas_theme).await;
+                        batch.skipped.extend(unread);
+                        batch.skipped.extend(skipped);
+                        Ok(batch)
                     };
                     return Task::perform(load, move |result| {
                         Message::Imports(Action::Loaded(ticket, Box::new(result)))
@@ -648,10 +756,21 @@ impl App {
                 self.error = true;
                 self.status = error;
             }
-            Action::Read(_, Ok(files)) if files.is_empty() => {}
-            Action::Read(ticket, Ok(mut files)) => {
+            // Cancelled, or nothing could be read: say why, change nothing.
+            Action::Read(ticket, Ok((files, unread))) if files.is_empty() => {
+                if !unread.is_empty() && ticket.epoch == self.tab.file_epoch {
+                    self.insert_batch(
+                        Batch {
+                            skipped: unread,
+                            ..Batch::default()
+                        },
+                        false,
+                    );
+                }
+            }
+            Action::Read(ticket, Ok((mut files, unread))) => {
                 let paths: Vec<_> = files.iter().map(|file| file.path.clone()).collect();
-                if paths.iter().all(|p| kind(p) == Kind::Structure("cif")) {
+                if unread.is_empty() && paths.iter().all(|p| kind(p) == Kind::Structure("cif")) {
                     if self.tab.studio3d.is_some() {
                         return super::files::open_picked(
                             Ok(files),
@@ -678,19 +797,51 @@ impl App {
                         );
                     }
                 }
-                match plan(&paths) {
+                if !unread.is_empty() && paths.iter().all(|p| kind(p) == Kind::Unsupported) {
+                    if ticket.epoch != self.tab.file_epoch {
+                        return Task::none();
+                    }
+                    let mut skipped = unread;
+                    skipped.extend(unsupported(&paths));
+                    self.insert_batch(
+                        Batch {
+                            skipped,
+                            ..Batch::default()
+                        },
+                        false,
+                    );
+                    return Task::none();
+                }
+                // Unread files were part of a multi-file batch; keep native
+                // drawings on the insert path so unread errors stay reported.
+                match plan(&paths, ticket.into_tab || !unread.is_empty()) {
                     Plan::Reject(reason) => {
+                        if ticket.epoch != self.tab.file_epoch {
+                            return Task::none();
+                        }
                         self.error = true;
-                        self.status = reason;
+                        self.status = if unread.is_empty() {
+                            reason
+                        } else {
+                            format!("{reason} · {}", unread_summary(&unread))
+                        };
                     }
                     Plan::Open(_) => {
-                        return super::files::open_picked(
+                        let task = super::files::open_picked(
                             Ok(files),
                             #[cfg(target_arch = "wasm32")]
                             self.browser_file_handles(),
                         );
+                        if unread.is_empty() {
+                            return task;
+                        }
+                        let error = unread_summary(&unread);
+                        return task.chain(Task::done(Message::FilePrepared(Some((
+                            PathBuf::new(),
+                            Err(error),
+                        )))));
                     }
-                    Plan::Insert(_) => {
+                    Plan::Insert(insert) => {
                         // A drawing opened in this tab meanwhile is not the
                         // one the files were meant for. Edits made while they
                         // were read, such as the caption draft finished just
@@ -698,15 +849,20 @@ impl App {
                         if ticket.epoch != self.tab.file_epoch || !self.begin_import() {
                             return Task::none();
                         }
-                        let ticket = self.import_ticket();
+                        let ticket = Ticket {
+                            into_tab: ticket.into_tab,
+                            ..self.import_ticket()
+                        };
                         let options = (&self.tab.doc.drawing_style).into();
                         let canvas_theme = self.tab.doc.canvas_theme;
-                        return Task::perform(
-                            load(self.engine.clone(), files, options, canvas_theme),
-                            move |result| {
-                                Message::Imports(Action::Loaded(ticket, Box::new(result)))
-                            },
-                        );
+                        let skipped = unsupported(&paths);
+                        files.retain(|file| insert.contains(&file.path));
+                        let load = load_each(self.engine.clone(), files, options, canvas_theme);
+                        return Task::perform(load, move |mut batch| {
+                            batch.skipped.extend(unread);
+                            batch.skipped.extend(skipped);
+                            Message::Imports(Action::Loaded(ticket, Box::new(Ok(batch))))
+                        });
                     }
                 }
             }
@@ -736,7 +892,8 @@ impl App {
                     return Task::none();
                 }
                 match *result {
-                    Ok(batch) => self.insert_batch(batch),
+                    // Files chosen in a dialog have no drop point.
+                    Ok(batch) => self.insert_batch(batch, !ticket.into_tab),
                     Err(error) => {
                         self.error = true;
                         self.status = error;
@@ -763,8 +920,20 @@ impl App {
         self.import_action(Action::Loaded(ticket, Box::new(Ok(batch))))
     }
 
-    /// Inserts the drawings side by side around the drop point as one Undo step.
-    fn insert_batch(&mut self, batch: Batch) {
+    /// Inserts the drawings side by side in one row as one Undo step, around
+    /// the pointer when `pointer` allows it, and says which files were
+    /// skipped and why.
+    fn insert_batch(&mut self, batch: Batch, pointer: bool) {
+        if batch.drawings.is_empty()
+            && let Some(first) = batch.skipped.first()
+        {
+            self.error = true;
+            self.status = match batch.skipped.len() {
+                1 => first.clone(),
+                n => format!("Imported nothing · {n} files skipped · {first}"),
+            };
+            return;
+        }
         let parts: Option<Vec<_>> = batch
             .drawings
             .iter()
@@ -785,7 +954,7 @@ impl App {
             .iter()
             .map(|(_, (lo, hi))| hi.y - lo.y)
             .fold(0., f32::max);
-        let at = self.drop_point(width, height);
+        let at = self.drop_point(width, height, pointer);
         let before = self.tab.doc.clone();
         let mut x = at.x - width / 2.;
         let mut selected = vec![];
@@ -819,18 +988,25 @@ impl App {
             self.status.push_str(" · ");
             self.status.push_str(&warning);
         }
+        if let Some(first) = batch.skipped.first() {
+            let n = batch.skipped.len();
+            self.status.push_str(&format!(" · {n} skipped · {first}"));
+        }
     }
 
     /// Center for inserted drawings of this size: the pointer while it is over
-    /// the canvas, or else the view center, moved inward so they stay in view.
+    /// the canvas and `pointer` allows it, or else the view center, moved
+    /// inward so they stay in view. Without a pointer, they go beside the
+    /// drawing's ink rather than over it.
     /// Window drag events carry no position; the pointer is known only once the
     /// system reports it again after the drop.
-    fn drop_point(&self, width: f32, height: f32) -> Point {
-        let at = self
+    fn drop_point(&self, width: f32, height: f32, pointer: bool) -> Point {
+        let hover = self
             .tab
             .hover
-            .filter(|&(_, epoch)| epoch == self.tab.file_epoch)
-            .map_or(self.tab.camera.center, |(at, _)| at);
+            .filter(|&(_, epoch)| pointer && epoch == self.tab.file_epoch)
+            .map(|(at, _)| at);
+        let at = hover.unwrap_or(self.tab.camera.center);
         let canvas = Rectangle::with_size(self.viewport);
         let paper = self.guides.paper(canvas);
         let camera = self.tab.camera;
@@ -852,7 +1028,23 @@ impl App {
                 (lo + hi) / 2.
             }
         };
-        Point::new(fit(at.x, width, lo.x, hi.x), fit(at.y, height, lo.y, hi.y))
+        let at = Point::new(fit(at.x, width, lo.x, hi.x), fit(at.y, height, lo.y, hi.y));
+        let doc = &self.tab.doc;
+        let Some((lo, hi)) =
+            reshiki::scene::selection_bounds(doc, &doc.all_ids()).filter(|_| hover.is_none())
+        else {
+            return at;
+        };
+        let gap = doc.drawing_style.bond_length_world;
+        let covers = at.x - width / 2. < hi.x + gap
+            && at.x + width / 2. > lo.x - gap
+            && at.y - height / 2. < hi.y + gap
+            && at.y + height / 2. > lo.y - gap;
+        if covers {
+            Point::new(hi.x + gap + width / 2., (lo.y + hi.y) / 2.)
+        } else {
+            at
+        }
     }
 
     /// Moves the view only when the new selection would be clipped.
@@ -1039,7 +1231,7 @@ impl App {
             hover_hint(
                 field("import-choose-file", "Choose file…")
                     .on_press(Message::Imports(Action::Choose)),
-                "MOL, RXN, CDXML, CDX, CDS, SMILES, CIF, PDB, POSCAR, XYZ or pictures · Several files go side by side",
+                "Structures, pictures, .rsk drawings, or PNG, SVG, PDF and EMF from ReShiki · Several files go side by side · Others are skipped",
                 tooltip::Position::Top,
             ),
             field("import-paste-picture", "Paste picture").on_press_maybe(
@@ -1050,7 +1242,7 @@ impl App {
         ]
         .spacing(5);
         let hint = text(
-            "Or drop MOL, RXN, CDXML, CDX, CDS, SMILES or picture files anywhere on the drawing.",
+            "Or drop files on the drawing. A .rsk dropped alone or calculation files (including ORCA .inp + .xyz) open in tabs. Unreadable or unsupported files are skipped. Plain SVG artwork: use Import SVG as drawing.",
         )
         .size(11)
         .style(muted_text);
@@ -1098,6 +1290,46 @@ impl App {
         )
     }
 
+    /// What dropping the hovered files does, and whether it is refused.
+    fn drop_label(&self) -> (bool, String) {
+        let hovered = &self.imports.hovered;
+        let empty_drawing = self.tab.doc.object_ids().next().is_none()
+            && !self.tab.drawing_edit_active()
+            && self.tab.mapping.review_pair.is_none();
+        // Browser drags have no names until the drop.
+        if hovered
+            .first()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            let label = if empty_drawing {
+                "Drop to open".into()
+            } else {
+                unnamed_label(hovered.len())
+            };
+            return (false, label);
+        }
+        if self.tab.studio3d.is_some() && hovered.iter().all(|p| kind(p) == Kind::Structure("cif"))
+        {
+            return (
+                false,
+                "Drop to choose a crystal or an isolated molecule".into(),
+            );
+        }
+        let plan = plan(hovered, false);
+        let label = match &plan {
+            Plan::Reject(reason) => return (true, reason.clone()),
+            // An empty drawing is replaced by what is dropped.
+            Plan::Insert(paths) | Plan::Open(paths) if empty_drawing => {
+                format!("Drop to open · {}", describe(paths))
+            }
+            _ => plan.label(),
+        };
+        match unsupported(hovered).len() {
+            0 => (false, label),
+            n => (false, format!("{label} · {n} skipped")),
+        }
+    }
+
     pub(super) fn with_drop_overlay<'a>(
         &'a self,
         base: Element<'a, Message>,
@@ -1106,31 +1338,7 @@ impl App {
         if self.imports.hovered.is_empty() {
             return layers.into();
         }
-        let hovered = &self.imports.hovered;
-        // Browser drags have no names until the drop.
-        let (error, mut label) = match hovered.as_slice() {
-            [path, ..] if path.as_os_str().is_empty() => (false, unnamed_label(hovered.len())),
-            _ => {
-                let plan = plan(hovered);
-                (matches!(plan, Plan::Reject(_)), plan.label())
-            }
-        };
-        let empty_drawing = self.tab.doc.object_ids().next().is_none()
-            && !self.tab.drawing_edit_active()
-            && self.tab.mapping.review_pair.is_none();
-        if self.tab.studio3d.is_some() && hovered.iter().all(|p| kind(p) == Kind::Structure("cif"))
-        {
-            label = "Drop to choose a crystal or an isolated molecule".into();
-        } else if empty_drawing && !error {
-            label = if hovered
-                .first()
-                .is_some_and(|path| path.as_os_str().is_empty())
-            {
-                "Drop to open".into()
-            } else {
-                format!("Drop to open · {}", describe(hovered))
-            };
-        }
+        let (error, label) = self.drop_label();
         let zone = Zone {
             error,
             dark: self.tab.doc.canvas_theme.is_dark(),

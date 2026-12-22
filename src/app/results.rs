@@ -52,7 +52,7 @@ enum Completion {
     Labels,
     /// Mapping(Ready).
     Mapping,
-    /// InspectorAction(PropertiesCalculated).
+    /// InspectorAction(PropertiesCalculated | DrawnPropertiesCalculated).
     Properties,
     /// Imports(Loaded).
     Imports,
@@ -371,7 +371,9 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::InspectorAction(action) => {
             use super::inspector::Action;
             match action {
-                Action::PropertiesCalculated(..) => Some(Completion::Properties),
+                Action::PropertiesCalculated(..) | Action::DrawnPropertiesCalculated(..) => {
+                    Some(Completion::Properties)
+                }
                 Action::IdentityCopied(..) => Some(Completion::Clipboard),
                 Action::Section(..)
                 | Action::BackPage
@@ -827,6 +829,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Begin
                 | Action::Mode(..)
                 | Action::Field(..)
+                | Action::Coordination(..)
                 | Action::Start
                 | Action::Stop
                 | Action::Apply

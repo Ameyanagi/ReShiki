@@ -56,13 +56,19 @@ GAMESS runs one task per job. When you switch to GAMESS, check the updated basis
 | SDF                                                   | Conformers of one molecule as frames (below); other records side by side                     |
 | Gaussian `.gjf`/`.com`, ORCA and GAMESS `.inp`        | The geometry in the input                                                                    |
 
-For a Gaussian or ORCA output, ReShiki opens the final geometry of the last job that has a geometry and ended normally, as a 3D model in a new, unsaved drawing named after the file. If there is none, it opens the last job that has a geometry, even a failed or cut-off one. The status bar names the job, its method and how it ended, for example `Final geometry of job 3 of 3: Frequencies · RB3LYP/6-31G, Normal termination`, so you can tell which one you got.
+**Open** starts with the last complete geometry of the selected job. For a file with several jobs, ReShiki prefers the last job that finished normally and has a geometry. If none did, it uses the last one with a geometry. Check the job status before using a structure from an interrupted calculation. Choose an earlier step in the import sheet to inspect it before opening.
 
-Opening a Gaussian, ORCA, Molden or fchk file attaches its available energies, frequencies and orbitals to the molecule. The Results panel identifies the file, program and method. For a job cut off after its last result, the model shows that result's geometry. If the results cannot be attached, the status bar explains why. Orbital shapes are available from Molden, fchk and ORCA GBW files. [Molecular orbitals](/guide/calculation-orbitals/#orbitals-from-other-programs)
+By default, the new drawing keeps the chosen geometry, charge, spin multiplicity and any unit cell. To attach the available energies, frequencies or orbitals, check **Include calculation results**. The preview moves to the geometry that produced those results. This can be an earlier step in an interrupted calculation or a separate Molden reference. Clear the checkbox to return to the geometry you chose. The Results panel identifies the file, program and method. [View imported orbitals](/guide/calculation-orbitals/#orbitals-from-other-programs).
+
+### Open coordinates from a calculation
+
+- For an ORCA input that uses `* xyzfile`, select the `.inp` and its named `.xyz` file together. ReShiki uses the files you select. When names repeat, select the matching pair from the same folder.
+- Open Q-Chem or CP2K files, Quantum ESPRESSO inputs or outputs, and VASP `OUTCAR` or `vasprun.xml` files for their geometry. Periodic readers keep the last complete cell and positions. Check the status bar for the number of geometries read and any assumed charge or spin.
+- Gaussian translation vectors and supported periodic cells open as [crystal structures](/developer/crystal-structures/). A cell stays with its geometry when you save the drawing.
 
 ### ORCA checkpoints
 
-Open or drop a `.gbw` file in the desktop app. ReShiki runs ORCA's `orca_2mkl` in a temporary folder and opens the **Orbitals** tab at the HOMO. Choose **LUMO** to show the next level, or **Place HOMO + LUMO** to add both to the drawing. The status bar has a **Cancel** button during conversion.
+Open or drop a `.gbw` file in the desktop app. ReShiki runs ORCA's `orca_2mkl` in a temporary folder for conversion. Check **Include calculation results** to open the **Orbitals** tab at the HOMO. Choose **LUMO** to show the next level, or **Place HOMO + LUMO** to add both to the drawing. The status bar has a **Cancel** button during conversion.
 
 ReShiki looks for `orca_2mkl` on PATH, beside the ORCA executable and in common installation folders. Set `RESHIKI_ORCA_PATH` to the ORCA executable or its installation folder to point ReShiki to a specific installation. You can also run `orca_2mkl name -molden` yourself and open the resulting `name.molden.input`, including in the browser.
 
@@ -74,7 +80,7 @@ To colour a density surface by electrostatic potential, open the density and ESP
 
 ## UV-Vis spectrum from TD-DFT
 
-Open a Gaussian or ORCA output with TD-DFT or TDA excited states and select **UV-Vis** in Results. Select a stick or a row to see the orbitals involved. In this formaldehyde example, state S2 at 150 nm is dominated by the HOMO → LUMO+1 transition.
+Open a Gaussian or ORCA output with TD-DFT or TDA excited states, check **Include calculation results** and select **UV-Vis** in Results. Select a stick or a row to see the orbitals involved. In this formaldehyde example, state S2 at 150 nm is dominated by the HOMO → LUMO+1 transition.
 
 <Screenshot
   src="/manual/qc-uv-vis-transitions.webp"

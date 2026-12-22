@@ -207,6 +207,7 @@ fn read_job(
         basis: keywords.iter().find(|word| is_basis(word)).cloned(),
         keywords,
         completion: Some(completion.clone()),
+        separate_reference: false,
         steps: Vec::new(),
         result: None,
     };
@@ -240,6 +241,7 @@ fn read_job(
         let fold = stationary && job.steps.last().is_some_and(|step| step.frame == geometry);
         if !fold {
             job.steps.push(Step {
+                cell: None,
                 frame: geometry,
                 energy_hartree: None,
                 label: None,

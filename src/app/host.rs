@@ -37,7 +37,6 @@ impl App {
                 let (id, ticket) = (self.tab.id, self.import_ticket());
                 let read = crate::web::read_files(files, super::import::limit);
                 return Task::perform(read, move |files| {
-                    let files = files.map(super::files::browser_files);
                     let read = super::import::Action::Read(ticket, files);
                     Message::Tab(id, Box::new(Message::Imports(read)))
                 });

@@ -212,6 +212,45 @@ fn menu_actions_update_app_state_through_standard_messages() {
     ));
 }
 
+#[test]
+fn import_into_this_tab_preserves_id_and_stays_distinct_from_open() {
+    assert_eq!(Command::ImportFile.id(), 103);
+    assert_eq!(Command::from_id(103), Some(Command::ImportFile));
+
+    let spec = menu_spec();
+    let file = spec.iter().find(|menu| menu.title == "File").unwrap();
+    assert!(file.items.iter().any(|item| matches!(
+        item,
+        MenuItem::Command {
+            command: Command::ImportFile,
+            title: "Import into This Tab…",
+            shortcut: None,
+        }
+    )));
+    assert!(file.items.iter().any(|item| matches!(
+        item,
+        MenuItem::Command {
+            command: Command::Open,
+            title: "Open…",
+            shortcut: Some(Shortcut {
+                key: "o",
+                modifiers: Modifiers::CMD,
+            }),
+        }
+    )));
+
+    let (app, _) = App::new();
+    assert!(matches!(
+        resolve(&app, Command::ImportFile),
+        Dispatch::Messages(ref msgs)
+            if matches!(msgs.as_slice(), [Message::Imports(import::Action::Choose)])
+    ));
+    assert!(matches!(
+        resolve(&app, Command::Open),
+        Dispatch::Messages(ref msgs) if matches!(msgs.as_slice(), [Message::Open])
+    ));
+}
+
 #[tokio::test]
 async fn ms_scissors_protects_the_hidden_selection_and_drawing_history_until_done() {
     use crate::{app::drawing_polish_qa::Ui, canvas::Tool};

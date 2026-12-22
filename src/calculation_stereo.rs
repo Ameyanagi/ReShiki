@@ -19,29 +19,12 @@ use crate::qcdata::Frame;
 
 /// A drawing whose 3D model is `frame`, as program outputs open.
 pub fn drawing(frame: &Frame) -> Result<(Document, Vec<String>), String> {
-    let mut xyz = format!("{}\n\n", frame.numbers.len());
-    for (number, [x, y, z]) in frame.numbers.iter().zip(&frame.positions_angstrom) {
-        xyz.push_str(&format!("{number} {x} {y} {z}\n"));
-    }
-    let (mut doc, warnings) = crate::crystal::read("xyz", &xyz).map_err(|e| e.to_string())?;
-    if let Some(model) = doc
-        .models
-        .first()
-        .filter(|m| m.atoms.len() == frame.numbers.len())
-    {
-        let isotopes: Vec<_> = model
-            .atoms
-            .iter()
-            .zip(&frame.isotopes)
-            .map(|(atom, isotope)| (atom.id, *isotope))
-            .collect();
-        for (id, isotope) in isotopes {
-            if let Some(atom) = doc.atom_mut(id) {
-                atom.isotope = u32::from(isotope);
-            }
-        }
-    }
-    Ok((doc, warnings))
+    crate::crystal::from_frame(frame, None).map_err(|e| e.to_string())
+}
+
+/// Use the cell from the same geometry as the coordinates being displayed.
+pub fn step_drawing(step: &crate::qcread::Step) -> Result<(Document, Vec<String>), String> {
+    crate::crystal::from_frame(&step.frame, step.cell).map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Copy)]

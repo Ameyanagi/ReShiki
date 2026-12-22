@@ -1740,3 +1740,514 @@ fn a_generation_answered_in_uff_keeps_the_session_on_uff() {
         ["UFF type B_2 (trigonal planar) for B"]
     );
 }
+
+fn result_for(session: &Session) -> Optimized {
+    let count = session.prepared.ids().len();
+    let conformer = session.effective_conformer().unwrap_or_else(|| Conformer {
+        positions: (0..count)
+            .map(|i| {
+                let angle = f64::from(i as u32) * 1.1;
+                let radius = 1. + 0.4 * f64::from(i as u32);
+                Point3 {
+                    x: angle.cos() * radius,
+                    y: angle.sin() * radius,
+                    z: 0.35 * f64::from(i as u32),
+                }
+            })
+            .collect(),
+        original_atom_count: count,
+        hydrogen_parents: vec![],
+    });
+    Optimized {
+        conformer,
+        initial_energy: 2.,
+        energy: 1.,
+        gradient: None,
+        converged: true,
+        iterations: 20,
+        force_field: session.field,
+        diagnostics: vec![],
+        approximations: vec![],
+        ensemble: vec![],
+    }
+}
+
+fn metal_complex(element: &str) -> (App, u64, u64, Document) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let metal = app.tab.doc.add_atom(element, Point::new(42., 42.));
+    let cl1 = app.tab.doc.add_atom("Cl", Point::new(0., 42.));
+    let cl2 = app.tab.doc.add_atom("Cl", Point::new(84., 42.));
+    let cl3 = app.tab.doc.add_atom("Cl", Point::new(42., 0.));
+    let cl4 = app.tab.doc.add_atom("Cl", Point::new(42., 84.));
+    for cl in [cl1, cl2, cl3, cl4] {
+        app.tab.doc.add_bond(metal, cl, 1, "plain");
+    }
+    app.tab.selected = vec![cl1];
+    app.tab.saved = app.tab.doc.clone();
+    let original = app.tab.doc.clone();
+    (app, metal, cl1, original)
+}
+
+fn fe_re_bridged_complex() -> (App, u64, u64, u64, u64, Document) {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let fe = app.tab.doc.add_atom("Fe", Point::new(0., 42.));
+    let cl1 = app.tab.doc.add_atom("Cl", Point::new(-42., 0.));
+    let cl2 = app.tab.doc.add_atom("Cl", Point::new(-42., 84.));
+    let bridge = app.tab.doc.add_atom("O", Point::new(42., 42.));
+    let re = app.tab.doc.add_atom("Re", Point::new(84., 42.));
+    let cl3 = app.tab.doc.add_atom("Cl", Point::new(126., 0.));
+    let cl4 = app.tab.doc.add_atom("Cl", Point::new(126., 84.));
+    for (a, b, order) in [
+        (fe, cl1, 1),
+        (fe, cl2, 1),
+        (bridge, fe, 5),
+        (bridge, re, 5),
+        (re, cl3, 1),
+        (re, cl4, 1),
+    ] {
+        app.tab.doc.add_bond(a, b, order, "plain");
+    }
+    app.tab.selected = vec![cl1];
+    app.tab.saved = app.tab.doc.clone();
+    let original = app.tab.doc.clone();
+    (app, fe, re, cl1, cl2, original)
+}
+
+#[test]
+fn uff_coordination_is_blocked_in_strict_and_non_uff_and_absent_without_genuine_centers() {
+    let (mut app, fe, _, original) = metal_complex("Fe");
+    let _ = app.optimization_action(Action::Begin);
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert!(session.blocked());
+    assert_eq!(session.mode, Mode::Strict);
+    assert!(!session.shows_coordination_controls());
+    let _ = app.optimization_panel();
+
+    // Strict mode rejects coordination changes even though the backup Prepared is Relaxed,
+    // and even if the field is switched to UFF while still in Strict mode.
+    assert_eq!(
+        app.optimization_action(Action::Coordination(fe, Some(UffCoordination::Tetrahedral)))
+            .units(),
+        0
+    );
+    let _ = app.optimization_action(Action::Field(ForceField::Uff));
+    assert_eq!(
+        app.optimization_action(Action::Coordination(fe, Some(UffCoordination::Tetrahedral)))
+            .units(),
+        0
+    );
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert!(session.flight.is_none());
+    assert_eq!(session.phase, Phase::Failed);
+    assert_eq!(session.prepared.uff_centers(), vec![(fe, "Fe", None)]);
+    assert_eq!(app.tab.doc, original);
+
+    // Organic molecules have no UFF coordination centres and hide controls in Relaxed MMFF.
+    let (mut organic, a, _, _) = prepared_preview();
+    let _ = organic.optimization_action(Action::Mode(Mode::Relaxed));
+    let session = organic.tab.optimization.as_ref().unwrap();
+    assert_eq!(session.field, ForceField::Mmff94s);
+    assert!(!session.shows_coordination_controls());
+    assert!(session.prepared.uff_centers().is_empty());
+    assert!(coordination::controls(&session.prepared, true, &[]).is_none());
+    finish(&mut organic);
+    let _ = organic.optimization_action(Action::Field(ForceField::Uff));
+    let session = organic.tab.optimization.as_ref().unwrap();
+    assert!(session.shows_coordination_controls());
+    assert!(coordination::controls(&session.prepared, true, &[]).is_none());
+    assert_eq!(
+        organic
+            .optimization_action(Action::Coordination(a, Some(UffCoordination::Octahedral)))
+            .units(),
+        0
+    );
+
+    // Metals without genuine tetrahedral/octahedral UFF alternatives offer no controls.
+    let (mut k_app, _) = potassium_ether();
+    let _ = k_app.optimization_action(Action::Begin);
+    let _ = k_app.optimization_action(Action::Mode(Mode::Relaxed));
+    let session = k_app.tab.optimization.as_ref().unwrap();
+    assert!(session.shows_coordination_controls());
+    assert!(session.prepared.uff_centers().is_empty());
+    assert!(coordination::controls(&session.prepared, true, &[]).is_none());
+}
+
+#[test]
+fn uff_coordination_changes_restart_preview_clear_pins_reject_stale_and_auto_resets() {
+    let (mut app, fe, re, cl1, cl2, original) = fe_re_bridged_complex();
+    let _ = app.optimization_action(Action::Begin);
+    let _ = app.optimization_action(Action::Mode(Mode::Relaxed));
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(session.mode, Mode::Relaxed);
+    assert_eq!(session.field, ForceField::Uff);
+    assert!(session.shows_coordination_controls());
+    assert!(coordination::controls(&session.prepared, true, &app.tab.selected).is_some());
+    assert_eq!(
+        session.prepared.uff_centers(),
+        vec![(fe, "Fe", None), (re, "Re", None)]
+    );
+    let skipped = session.prepared.skipped_checks().to_vec();
+    assert!(
+        skipped
+            .iter()
+            .any(|check| check == "Coordination bonds do not count toward ligand valence")
+    );
+
+    let initial_key = session.flight.as_ref().unwrap().key;
+    let mut initial = result_for(session);
+    initial.approximations = vec!["UFF type Fe3+2 (octahedral) for Fe".into()];
+    let _ = app.optimization_action(Action::WorkerDone(initial_key, Ok(Arc::new(initial))));
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(session.pin_ids, vec![cl1]);
+    assert_eq!(
+        session.approximations,
+        ["UFF type Fe3+2 (octahedral) for Fe"]
+    );
+
+    // Pin a second atom and start live relaxation so a relax flight is active.
+    app.tab.selected = vec![cl2];
+    let _ = app.optimization_action(Action::PinSelected);
+    let _ = app.optimization_action(Action::Start);
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(session.pins.len(), 2);
+    let relax_key = session.flight.as_ref().unwrap().key;
+    let stale_relax_ok = Arc::new(result_for(session));
+    let ctx_before = session.accessibility_context();
+
+    // Re-selecting Auto or targeting a non-metal is a no-op that preserves flight and pins.
+    assert_eq!(
+        app.optimization_action(Action::Coordination(fe, None))
+            .units(),
+        0
+    );
+    assert_eq!(
+        app.optimization_action(Action::Coordination(
+            cl1,
+            Some(UffCoordination::Tetrahedral)
+        ))
+        .units(),
+        0
+    );
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(session.flight.as_ref().unwrap().key, relax_key);
+    assert_eq!(session.pins.len(), 2);
+    assert_eq!(session.accessibility_context(), ctx_before);
+
+    // Changing Fe restarts generation on a detached Prepared and clears all pins.
+    assert!(
+        app.optimization_action(Action::Coordination(fe, Some(UffCoordination::Tetrahedral)))
+            .units()
+            > 0
+    );
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(
+        session.prepared.uff_centers(),
+        vec![
+            (fe, "Fe", Some(UffCoordination::Tetrahedral)),
+            (re, "Re", None),
+        ]
+    );
+    assert!(session.pins.is_empty());
+    assert!(session.pin_ids.is_empty());
+    assert!(session.initial_pins.is_empty());
+    assert!(session.conformer.is_none());
+    assert!(session.frame.is_none());
+    assert!(!session.running);
+    assert_eq!(session.phase, Phase::Preparing);
+    assert_eq!(session.prepared.skipped_checks(), skipped.as_slice());
+    let fe_key = session.flight.as_ref().unwrap().key;
+    assert_eq!(session.flight.as_ref().unwrap().work, Work::Generate);
+    assert_ne!(fe_key, relax_key);
+    assert_ne!(fe_key.constraints, relax_key.constraints);
+    assert_ne!(fe_key.sequence, relax_key.sequence);
+    let ctx_after_fe = session.accessibility_context();
+    assert_ne!(ctx_after_fe, ctx_before);
+    assert_eq!(app.tab.doc, original);
+
+    // Stale completions (both Ok and Err) from before the override are rejected.
+    let stale_fe_ok = Arc::new(result_for(session));
+    let _ = app.optimization_action(Action::WorkerDone(relax_key, Ok(stale_relax_ok)));
+    let _ = app.optimization_action(Action::WorkerDone(relax_key, Err("Stale relax".into())));
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(session.flight.as_ref().unwrap().key, fe_key);
+    assert!(session.conformer.is_none());
+    assert_eq!(session.phase, Phase::Preparing);
+    assert!(session.notice.is_none());
+    assert!(!app.error);
+
+    // Editing Re while Fe generation is still in flight supersedes Fe's request.
+    assert!(
+        app.optimization_action(Action::Coordination(re, Some(UffCoordination::Octahedral)))
+            .units()
+            > 0
+    );
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(
+        session.prepared.uff_centers(),
+        vec![
+            (fe, "Fe", Some(UffCoordination::Tetrahedral)),
+            (re, "Re", Some(UffCoordination::Octahedral)),
+        ]
+    );
+    let re_key = session.flight.as_ref().unwrap().key;
+    assert_ne!(re_key, fe_key);
+    assert_ne!(session.accessibility_context(), ctx_after_fe);
+
+    // Late Fe response is rejected while Re's response is accepted with pins still cleared.
+    let _ = app.optimization_action(Action::WorkerDone(fe_key, Ok(stale_fe_ok)));
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(session.flight.as_ref().unwrap().key, re_key);
+    assert!(session.conformer.is_none());
+
+    let mut re_done = result_for(session);
+    re_done.approximations = vec!["UFF type Re6+5 (octahedral) for Re".into()];
+    let _ = app.optimization_action(Action::WorkerDone(re_key, Ok(Arc::new(re_done))));
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert!(session.conformer.is_some());
+    assert!(
+        session.pins.is_empty(),
+        "Cleared pins must stay cleared after regenerated conformer completes"
+    );
+    assert_eq!(session.prepared.skipped_checks(), skipped.as_slice());
+    assert_eq!(
+        session.approximations,
+        ["UFF type Re6+5 (octahedral) for Re"]
+    );
+    assert!(app.status.starts_with("Relaxed 3D, not validated"));
+
+    // Auto removes only Fe's override while preserving Re's choice.
+    assert!(
+        app.optimization_action(Action::Coordination(fe, None))
+            .units()
+            > 0
+    );
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(
+        session.prepared.uff_centers(),
+        vec![
+            (fe, "Fe", None),
+            (re, "Re", Some(UffCoordination::Octahedral)),
+        ]
+    );
+    let auto_key = session.flight.as_ref().unwrap().key;
+    let auto_done = result_for(session);
+    let _ = app.optimization_action(Action::WorkerDone(auto_key, Ok(Arc::new(auto_done))));
+
+    // Coordination choices are locked once Apply begins.
+    let _ = app.optimization_action(Action::Apply);
+    assert_eq!(
+        app.tab.optimization.as_ref().unwrap().phase,
+        Phase::Applying
+    );
+    let _ = app.optimization_panel();
+    assert_eq!(
+        app.optimization_action(Action::Coordination(re, None))
+            .units(),
+        0
+    );
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(session.flight.as_ref().unwrap().work, Work::Apply);
+    assert_eq!(
+        session.prepared.uff_centers(),
+        vec![
+            (fe, "Fe", None),
+            (re, "Re", Some(UffCoordination::Octahedral)),
+        ]
+    );
+
+    // Canceling leaves the drawing unchanged and persists no coordination choice.
+    let _ = app.optimization_action(Action::Cancel);
+    assert_eq!(app.tab.doc, original);
+    assert!(!app.tab.history.can_undo());
+
+    let _ = app.optimization_action(Action::Begin);
+    let _ = app.optimization_action(Action::Mode(Mode::Relaxed));
+    assert_eq!(
+        app.tab
+            .optimization
+            .as_ref()
+            .unwrap()
+            .prepared
+            .uff_centers(),
+        vec![(fe, "Fe", None), (re, "Re", None)]
+    );
+}
+
+#[test]
+fn uff_coordination_controls_cover_only_genuine_uff_centers_and_modal_gate_admits_action() {
+    for element in ["Fe", "Ti", "Mo", "Re"] {
+        let (mut app, metal, _, _) = metal_complex(element);
+        let _ = app.optimization_action(Action::Begin);
+        let _ = app.optimization_action(Action::Mode(Mode::Relaxed));
+        let session = app.tab.optimization.as_ref().unwrap();
+        assert_eq!(session.prepared.uff_centers(), vec![(metal, element, None)]);
+        assert!(coordination::controls(&session.prepared, true, &app.tab.selected).is_some());
+        let message = Message::Optimization(Action::Coordination(
+            metal,
+            Some(UffCoordination::Tetrahedral),
+        ));
+        assert!(super::super::results::async_result(&message).is_none());
+        assert!(app.optimization_gate(&message).is_none());
+        let _ = app.optimization_panel();
+    }
+    for element in ["Pt", "Cu"] {
+        let (mut app, _, _, _) = metal_complex(element);
+        let _ = app.optimization_action(Action::Begin);
+        let _ = app.optimization_action(Action::Mode(Mode::Relaxed));
+        let session = app.tab.optimization.as_ref().unwrap();
+        assert!(session.prepared.uff_centers().is_empty());
+        assert!(coordination::controls(&session.prepared, true, &app.tab.selected).is_none());
+    }
+}
+
+#[tokio::test]
+async fn repeated_fe_centers_in_reverse_spatial_order_identify_selected_row_and_send_its_id() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Operation, operation},
+    };
+    use reshiki::accessibility::{Activate, Collect};
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    // Atom order is fe_right (Fe 1, x = 126) before fe_left (Fe 2, x = 0),
+    // opposite to left-to-right canvas order.
+    let fe_right = app.tab.doc.add_atom("Fe", Point::new(126., 42.));
+    let fe_left = app.tab.doc.add_atom("Fe", Point::new(0., 42.));
+    let bridge = app.tab.doc.add_atom("O", Point::new(63., 42.));
+    let cl_left = app.tab.doc.add_atom("Cl", Point::new(-42., 0.));
+    let cl_right = app.tab.doc.add_atom("Cl", Point::new(168., 0.));
+    for (a, b, order) in [
+        (bridge, fe_right, 5),
+        (bridge, fe_left, 5),
+        (fe_left, cl_left, 1),
+        (fe_right, cl_right, 1),
+    ] {
+        app.tab.doc.add_bond(a, b, order, "plain");
+    }
+    app.tab.selected.clear();
+    app.tab.saved = app.tab.doc.clone();
+
+    let _ = app.optimization_action(Action::Begin);
+    let _ = app.optimization_action(Action::Mode(Mode::Relaxed));
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(
+        session.prepared.uff_centers(),
+        vec![(fe_right, "Fe", None), (fe_left, "Fe", None)]
+    );
+    let key = session.flight.as_ref().unwrap().key;
+    let done = result_for(session);
+    let _ = app.optimization_action(Action::WorkerDone(key, Ok(Arc::new(done))));
+    assert!(app.optimization_canvas().unwrap().interactive);
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let size = iced::Size::new(320., 1200.);
+    let panel_nodes = |app: &App, renderer: &mut iced::Renderer| {
+        let mut ui = iced_runtime::UserInterface::build(
+            app.optimization_panel(),
+            size,
+            iced_runtime::user_interface::Cache::new(),
+            renderer,
+        );
+        let mut collect = Collect::new(iced::Rectangle::with_size(size));
+        ui.operate(renderer, &mut operation::black_box(&mut collect));
+        let snapshot = collect.snapshot().clone();
+        assert!(snapshot.duplicate_ids.is_empty());
+        snapshot.nodes
+    };
+    let activate_control = |app: &App, renderer: &mut iced::Renderer, id: &str| {
+        let mut ui = iced_runtime::UserInterface::build(
+            app.optimization_panel(),
+            size,
+            iced_runtime::user_interface::Cache::new(),
+            renderer,
+        );
+        let mut activate = Activate::<Message>::new(id);
+        ui.operate(renderer, &mut operation::black_box(&mut activate));
+        match activate.finish() {
+            operation::Outcome::Some(message) => message,
+            _ => panic!("expected activation message for {id}"),
+        }
+    };
+
+    // Selecting fe_left (visually left, atom-order Fe 2) marks row Fe 2 and not Fe 1.
+    let _ = app.update(Message::Canvas(Edit::Select(vec![fe_left])));
+    assert_eq!(app.tab.selected, vec![fe_left]);
+    let right_tet_id = format!("optimization.coordination.{fe_right}.tetrahedral");
+    let left_tet_id = format!("optimization.coordination.{fe_left}.tetrahedral");
+    let nodes = panel_nodes(&app, &mut renderer);
+    let right_node = nodes.iter().find(|n| n.id == right_tet_id).unwrap();
+    let left_node = nodes.iter().find(|n| n.id == left_tet_id).unwrap();
+    assert_eq!(right_node.name, "Fe 1 coordination: Tetrahedral");
+    assert_eq!(
+        left_node.name,
+        "Fe 2 (selected atom) coordination: Tetrahedral"
+    );
+
+    // Activating the marked row sends fe_left's exact ID and updates only fe_left.
+    let message = activate_control(&app, &mut renderer, &left_tet_id);
+    assert!(matches!(
+        message,
+        Message::Optimization(Action::Coordination(id, Some(UffCoordination::Tetrahedral)))
+            if id == fe_left
+    ));
+    let _ = app.update(message);
+    let session = app.tab.optimization.as_ref().unwrap();
+    assert_eq!(
+        session.prepared.uff_centers(),
+        vec![
+            (fe_right, "Fe", None),
+            (fe_left, "Fe", Some(UffCoordination::Tetrahedral)),
+        ]
+    );
+
+    // Finish regeneration, then click fe_right via RelaxDragStart to verify plain-click selection.
+    let key = session.flight.as_ref().unwrap().key;
+    let done = result_for(session);
+    let _ = app.optimization_action(Action::WorkerDone(key, Ok(Arc::new(done))));
+    let session_id = app.tab.optimization.as_ref().unwrap().id;
+    let _ = app.update(Message::Canvas(Edit::RelaxDragStart {
+        session: session_id,
+        atom: fe_right,
+    }));
+    assert_eq!(app.tab.selected, vec![fe_right]);
+
+    let right_oct_id = format!("optimization.coordination.{fe_right}.octahedral");
+    let left_oct_id = format!("optimization.coordination.{fe_left}.octahedral");
+    let nodes = panel_nodes(&app, &mut renderer);
+    let right_node = nodes.iter().find(|n| n.id == right_oct_id).unwrap();
+    let left_node = nodes.iter().find(|n| n.id == left_oct_id).unwrap();
+    assert_eq!(
+        right_node.name,
+        "Fe 1 (selected atom) coordination: Octahedral"
+    );
+    assert_eq!(left_node.name, "Fe 2 coordination: Octahedral");
+
+    let message = activate_control(&app, &mut renderer, &right_oct_id);
+    assert!(matches!(
+        message,
+        Message::Optimization(Action::Coordination(id, Some(UffCoordination::Octahedral)))
+            if id == fe_right
+    ));
+    let _ = app.update(message);
+    assert_eq!(
+        app.tab
+            .optimization
+            .as_ref()
+            .unwrap()
+            .prepared
+            .uff_centers(),
+        vec![
+            (fe_right, "Fe", Some(UffCoordination::Octahedral)),
+            (fe_left, "Fe", Some(UffCoordination::Tetrahedral)),
+        ]
+    );
+}

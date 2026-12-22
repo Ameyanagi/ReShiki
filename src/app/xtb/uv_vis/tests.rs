@@ -1211,6 +1211,7 @@ async fn a_rejected_companion_names_what_did_not_match_instead_of_asking_for_it(
     let (mut app, _) = App::new();
     let opened = crate::app::files::read(path).await;
     let _ = app.update(Message::FilePrepared(opened));
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     let result = Arc::clone(&app.tab.doc.science.results[0].result);
     let hint = app.xtb_uv_shape_hint(&result);
@@ -1332,6 +1333,7 @@ async fn update_from_file_refuses_atoms_swapped_between_different_sites() {
     let (mut app, _) = App::new();
     let opened = crate::app::files::read(path).await;
     let _ = app.update(Message::FilePrepared(opened));
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     send(
         &mut app,
@@ -1488,6 +1490,7 @@ async fn update_from_file_refuses_swapped_blocks_of_a_dimer() {
     let (mut app, _) = App::new();
     let opened = crate::app::files::read(path).await;
     let _ = app.update(Message::FilePrepared(opened));
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     send(
         &mut app,
@@ -1563,6 +1566,7 @@ async fn update_from_file_compares_with_the_geometry_the_spectrum_shows() {
     let (mut app, _) = App::new();
     let opened = crate::app::files::read(path).await;
     let _ = app.update(Message::FilePrepared(opened));
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     // The calculation optimized the geometry: its result is 0.6 Å from the start.
     let mut optimized = DIMER;

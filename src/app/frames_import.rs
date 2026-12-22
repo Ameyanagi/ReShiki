@@ -20,15 +20,71 @@ use std::path::PathBuf;
 use reshiki::calculation_stereo;
 pub(super) use reshiki::calculation_stereo::drawing;
 
-/// Geometry used when opening a whole job.
+/// Whether a program output opens through the sheet's jobs and steps. Q-Chem
+/// outputs are read for their geometries only.
+pub(super) fn offers_geometries(format: Format) -> bool {
+    format.has_results() || format == Format::QchemOutput
+}
+
+/// Geometry used when opening a whole job with its results.
 pub(super) fn job_step(job: &qcread::Job) -> Option<&qcread::Step> {
-    job.result_step().or_else(|| job.steps.last())
+    job.result_step()
+        .or_else(|| job.geometries().last())
+        .or_else(|| job.steps.last())
+}
+
+fn job_has_results(job: &qcread::Job) -> bool {
+    job.result
+        .as_ref()
+        .is_some_and(super::files::has_calculated_results)
+        && job.result_step().is_some()
 }
 
 pub(super) fn result_step_index(steps: &[qcread::Step], result: &CalcResult) -> Option<usize> {
     steps
         .iter()
         .rposition(|step| step.frame.hash() == result.frame)
+}
+
+/// Index within `job.geometries()` that carries the job's calculated results,
+/// or `None` when the job has no results or they belong to a separate reference.
+fn job_result_geometry_index(job: &qcread::Job) -> Option<usize> {
+    if job.separate_reference {
+        return None;
+    }
+    let result = job
+        .result
+        .as_ref()
+        .filter(|result| super::files::has_calculated_results(result))?;
+    result_step_index(job.geometries(), result)
+}
+
+fn job_geometry_has_results(job: &qcread::Job, index: usize) -> bool {
+    if job.separate_reference {
+        return false;
+    }
+    let Some(result) = job
+        .result
+        .as_ref()
+        .filter(|result| super::files::has_calculated_results(result))
+    else {
+        return false;
+    };
+    job.geometries()
+        .get(index)
+        .is_some_and(|step| step.frame.hash() == result.frame)
+}
+
+fn job_step_energy(job: &qcread::Job, step: &qcread::Step) -> Option<f64> {
+    step.energy_hartree.or_else(|| {
+        let result = job.result.as_ref()?;
+        // Gaussian can repeat the converged geometry after its last SCF
+        // energy. Both rows describe the same evaluated structure.
+        (step.frame.hash() == result.frame).then_some(())?;
+        job.result_step()
+            .and_then(|step| step.energy_hartree)
+            .or(result.energy_hartree)
+    })
 }
 
 pub(super) fn molecule(frame: &Frame) -> String {
@@ -49,6 +105,8 @@ const SHEET_WIDTH: f32 = 1100.;
 const SHEET_HEIGHT: f32 = 640.;
 /// The sheet previews frames up to this many atoms.
 const PREVIEW_ATOMS: usize = 500;
+/// Maximum file warnings shown inline in the import sheet.
+const MAX_SHEET_WARNINGS: usize = 3;
 
 /// Which row opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +123,13 @@ pub(crate) enum Action {
     Choose(Choice),
     /// Move the picked frame by this many rows.
     Move(isize),
+    /// Pick a geometry step within the selected job of a multi-job file.
+    ChooseStep(usize),
+    /// Move the picked geometry step within the selected job by this many steps.
+    MoveStep(isize),
     Keep(bool),
+    /// Open a calculation output with its attached results, at the step that has them.
+    IncludeResults(bool),
     Add2d(bool),
     /// Draw the lowest-energy frame faint behind the previewed one.
     Overlay(bool),
@@ -96,7 +160,13 @@ pub(crate) struct Dialog {
     path: PathBuf,
     file: File,
     choice: Choice,
+    /// A result on an earlier step temporarily overrides the geometry choice.
+    before_results: Option<Choice>,
+    /// Explicit geometry step in `job.geometries()` for the selected job when
+    /// `file.job_rows()` is true; `None` means the job's final geometry.
+    job_step_choice: Option<usize>,
     keep: bool,
+    include_results: bool,
     add_2d: bool,
     overlay: bool,
     /// The chosen frame as a 3D model, turned as the user turned it.
@@ -189,7 +259,7 @@ impl File {
     }
 
     fn calculation_output(&self) -> bool {
-        self.file.format.has_results()
+        offers_geometries(self.file.format)
     }
 
     fn job_rows(&self) -> bool {
@@ -204,23 +274,75 @@ impl File {
         }
     }
 
-    fn step(&self, index: usize) -> Option<&qcread::Step> {
+    fn has_row(&self, index: usize) -> bool {
         if self.job_rows() {
-            job_step(self.file.jobs.get(index)?)
+            self.file
+                .jobs
+                .get(index)
+                .is_some_and(|job| !job.geometries().is_empty() || job_step(job).is_some())
+        } else {
+            self.steps().get(index).is_some()
+        }
+    }
+
+    fn step_for(
+        &self,
+        index: usize,
+        job_step_choice: Option<usize>,
+        include_results: bool,
+    ) -> Option<&qcread::Step> {
+        if self.job_rows() {
+            let job = self.file.jobs.get(index)?;
+            let geometries = job.geometries();
+            if include_results {
+                if let Some(step) = job_step_choice
+                    .map(|i| i.min(geometries.len().saturating_sub(1)))
+                    .filter(|&i| job_geometry_has_results(job, i))
+                {
+                    geometries.get(step)
+                } else {
+                    job_step(job)
+                }
+            } else {
+                let i = job_step_choice.map_or_else(
+                    || geometries.len().saturating_sub(1),
+                    |i| i.min(geometries.len().saturating_sub(1)),
+                );
+                geometries.get(i).or_else(|| job.steps.last())
+            }
+        } else if include_results && self.calculation_output() {
+            let job = self.file.jobs.first()?;
+            if job.separate_reference {
+                job_step(job)
+            } else if self.step_has_results(index) {
+                self.steps().get(index)
+            } else {
+                job_step(job)
+            }
         } else {
             self.steps().get(index)
         }
+    }
+
+    fn job_has_results(&self, index: usize) -> bool {
+        self.calculation_output() && self.file.jobs.get(index).is_some_and(job_has_results)
     }
 
     fn result_step_index(&self) -> Option<usize> {
         let [job] = self.file.jobs.as_slice() else {
             return None;
         };
-        let result = job
-            .result
-            .as_ref()
-            .filter(|result| super::files::has_calculated_results(result))?;
-        result_step_index(&job.steps, result)
+        job_result_geometry_index(job)
+    }
+
+    fn step_has_results(&self, index: usize) -> bool {
+        if !self.calculation_output() || self.job_rows() {
+            return false;
+        }
+        self.file
+            .jobs
+            .first()
+            .is_some_and(|job| job_geometry_has_results(job, index))
     }
 
     fn subtitle(&self) -> String {
@@ -231,7 +353,13 @@ impl File {
         });
         let count = self.count();
         if self.calculation_output() {
-            let kind = if self.job_rows() { "jobs" } else { "steps" };
+            let kind = if self.job_rows() {
+                "jobs"
+            } else if count == 1 {
+                "step"
+            } else {
+                "steps"
+            };
             format!(
                 "{name} · {} · {count} {kind}",
                 program.as_deref().unwrap_or(format)
@@ -253,23 +381,14 @@ impl File {
         if self.job_rows() {
             return &[];
         }
-        self.file
-            .jobs
-            .first()
-            .map_or(&[], |job| job.steps.as_slice())
+        self.file.jobs.first().map_or(&[], qcread::Job::geometries)
     }
 
     fn step_energy(&self, step: &qcread::Step) -> Option<f64> {
-        step.energy_hartree.or_else(|| {
-            let job = self.file.jobs.first()?;
-            let result = job.result.as_ref()?;
-            // Gaussian can repeat the converged geometry after its last SCF
-            // energy. Both rows describe the same evaluated structure.
-            (step.frame.hash() == result.frame).then_some(())?;
-            job.result_step()
-                .and_then(|step| step.energy_hartree)
-                .or(result.energy_hartree)
-        })
+        self.file
+            .jobs
+            .first()
+            .and_then(|job| job_step_energy(job, step))
     }
 
     /// Each step's energy, in step order.
@@ -301,6 +420,9 @@ impl File {
     /// trajectory (an optimization, a scan, MD), drawn against frame.
     fn layout(&self) -> Option<Layout> {
         let energies = self.energies()?;
+        if energies.len() < 2 {
+            return None;
+        }
         let sorted = energies.windows(2).all(|pair| pair.first() <= pair.get(1));
         Some(
             if !self.calculation_output() && (self.sdf.is_some() || sorted) {
@@ -321,17 +443,19 @@ impl Dialog {
             Choice::Frame(file.file.default_job().unwrap_or(0))
         } else if ensemble {
             Choice::Lowest
-        } else if let Some(step) = file.result_step_index().filter(|&i| i + 1 < file.count()) {
-            Choice::Frame(step)
         } else {
             Choice::Last
         };
-        let add_2d = file.calculation_output();
+        // A geometry-only output opens as its single geometry does, in 3D.
+        let add_2d = file.file.format.has_results();
         let mut dialog = Self {
             path,
             file,
             choice,
+            before_results: None,
+            job_step_choice: None,
             keep,
+            include_results: false,
             add_2d,
             overlay: false,
             preview: None,
@@ -340,10 +464,54 @@ impl Dialog {
         dialog
     }
 
+    fn selected_step(&self) -> Option<&qcread::Step> {
+        self.file
+            .step_for(self.index(), self.job_step_choice, self.include_results)
+    }
+
+    /// Geometry index within the selected job's `geometries()` currently shown
+    /// in multi-job mode, or `None` for a separate reference or empty job.
+    fn active_job_step(&self) -> Option<usize> {
+        if !self.file.job_rows() {
+            return None;
+        }
+        let job = self.file.file.jobs.get(self.index())?;
+        let count = job.geometries().len();
+        if count == 0 {
+            return None;
+        }
+        if self.include_results {
+            self.job_step_choice
+                .map(|i| i.min(count - 1))
+                .filter(|&i| job_geometry_has_results(job, i))
+                .or_else(|| job_result_geometry_index(job))
+        } else {
+            Some(self.job_step_choice.map_or(count - 1, |i| i.min(count - 1)))
+        }
+    }
+
+    /// Whether the preview and import currently target a separate Molden
+    /// `[Atoms]` reference rather than a step in `job.geometries()`.
+    fn showing_separate_reference(&self) -> bool {
+        if !self.file.calculation_output() || !self.include_results {
+            return false;
+        }
+        let job_index = if self.file.job_rows() {
+            self.index()
+        } else {
+            0
+        };
+        self.file
+            .file
+            .jobs
+            .get(job_index)
+            .is_some_and(|job| job.separate_reference && job_has_results(job))
+    }
+
     /// Build the preview of the chosen frame, keeping the view's turn, with
     /// the lowest-energy frame superposed behind it when asked.
     fn refresh(&mut self) {
-        let Some(step) = self.file.step(self.index()) else {
+        let Some(step) = self.selected_step() else {
             self.preview = None;
             return;
         };
@@ -357,7 +525,7 @@ impl Dialog {
             .as_ref()
             .and_then(|doc| doc.models.first())
             .map(|model| model.rotation);
-        let Ok((mut doc, _)) = drawing(&step.frame) else {
+        let Ok((mut doc, _)) = calculation_stereo::step_drawing(step) else {
             self.preview = None;
             return;
         };
@@ -365,7 +533,7 @@ impl Dialog {
             .overlay
             .then(|| self.file.lowest())
             .flatten()
-            .and_then(|i| self.file.step(i));
+            .and_then(|i| self.file.steps().get(i));
         if let Some(model) = doc.models.first_mut() {
             if let Some(rotation) = rotation {
                 model.rotation = rotation;
@@ -393,18 +561,146 @@ impl Dialog {
             Choice::Frame(index) => index.min(last),
         }
     }
+
+    fn results_note(&self) -> String {
+        let index = self.index();
+        if self.file.job_rows() {
+            let Some(job) = self.file.file.jobs.get(index) else {
+                return "No geometry in this file.".into();
+            };
+            if !job_has_results(job) {
+                return "This job has no calculated results; only the geometry opens.".into();
+            }
+            let total = job.geometries().len();
+            let result_idx = job_result_geometry_index(job);
+            let earlier = result_idx.filter(|&i| i + 1 < total);
+            if self.include_results {
+                if job.separate_reference {
+                    "Opens the separate reference geometry with this job's calculation results."
+                        .into()
+                } else if let Some(i) = self.active_job_step().filter(|&i| i + 1 < total) {
+                    format!(
+                        "Opens with results at step {} of {total} (where they were calculated).",
+                        i + 1
+                    )
+                } else {
+                    "Opens the geometry with this job's calculation results.".into()
+                }
+            } else if job.separate_reference {
+                if let Some(step) = self.job_step_choice.filter(|_| total > 1) {
+                    format!(
+                        "Off: opens step {} of {total} only. Check to open results at the separate reference geometry.",
+                        step.min(total - 1) + 1
+                    )
+                } else if total > 1 {
+                    "Off: opens the final geometry only. Check to open results at the separate reference geometry."
+                        .into()
+                } else {
+                    "Off: opens the geometry only. Check to open results at the separate reference geometry."
+                        .into()
+                }
+            } else if let Some(step) = self.job_step_choice.filter(|_| total > 1) {
+                let step = step.min(total - 1);
+                if job_geometry_has_results(job, step) {
+                    format!(
+                        "Off: opens step {} of {total} only (atoms, charge, spin and cell).",
+                        step + 1
+                    )
+                } else if let Some(r) = result_idx {
+                    format!(
+                        "Off: opens step {} of {total} only. Check to open results at step {} of {total}.",
+                        step + 1,
+                        r + 1
+                    )
+                } else {
+                    format!(
+                        "Off: opens step {} of {total} only (atoms, charge, spin and cell).",
+                        step + 1
+                    )
+                }
+            } else {
+                match earlier {
+                    Some(i) => format!(
+                        "Off: opens the final geometry only. Check to open results at step {} of {total}.",
+                        i + 1
+                    ),
+                    None if total > 1 => {
+                        "Off: opens the final geometry only (atoms, charge, spin and cell).".into()
+                    }
+                    None => "Off: opens the geometry only (atoms, charge, spin and cell).".into(),
+                }
+            }
+        } else {
+            if !self.file.job_has_results(0) {
+                return "This file has no calculated results; only the geometry opens.".into();
+            }
+            let total = self.file.count();
+            let separate = self
+                .file
+                .file
+                .jobs
+                .first()
+                .is_some_and(|job| job.separate_reference);
+            if separate {
+                if self.include_results {
+                    "Opens the separate reference geometry with its calculation results.".into()
+                } else if total <= 1 {
+                    "Off: opens the geometry only. Check to open results at the separate reference geometry."
+                        .into()
+                } else if self.choice == Choice::Last {
+                    "Off: opens the final geometry only. Check to open results at the separate reference geometry."
+                        .into()
+                } else {
+                    format!(
+                        "Off: opens step {} only. Check to open results at the separate reference geometry.",
+                        index + 1
+                    )
+                }
+            } else if let Some(result_idx) = self.file.result_step_index() {
+                if self.include_results {
+                    if total <= 1 {
+                        "Opens the geometry with its calculation results.".into()
+                    } else {
+                        format!("Opens step {} with its calculation results.", index + 1)
+                    }
+                } else if self.file.step_has_results(index) {
+                    if total > 1 && self.choice == Choice::Last {
+                        "Off: opens the final geometry only (atoms, charge, spin and cell).".into()
+                    } else {
+                        "Off: opens the geometry only (atoms, charge, spin and cell).".into()
+                    }
+                } else {
+                    format!(
+                        "Off: opens step {} only. Check to open results at step {}.",
+                        index + 1,
+                        result_idx + 1
+                    )
+                }
+            } else {
+                "This file has no calculated results; only the geometry opens.".into()
+            }
+        }
+    }
 }
 
 impl App {
     pub(super) fn ask_frames_import(&mut self, path: PathBuf, file: File) {
-        let kind = if file.job_rows() {
-            "jobs"
+        self.status = if file.job_rows() {
+            format!("{} has several jobs. Choose what to open.", file.name)
         } else if file.calculation_output() {
-            "steps"
+            if file.count() > 1 {
+                format!("{} has several steps. Choose what to open.", file.name)
+            } else if file.job_has_results(0) {
+                format!(
+                    "{} has calculation results. Choose what to open.",
+                    file.name
+                )
+            } else {
+                format!("Choose what to open from {}.", file.name)
+            }
         } else {
-            "frames"
+            format!("{} has several frames. Choose what to open.", file.name)
         };
-        self.status = format!("{} has several {kind}. Choose what to open.", file.name);
         self.error = false;
         self.frames_import = Some(Dialog::new(path, file));
     }
@@ -425,18 +721,31 @@ impl App {
             Action::Choose(choice) => {
                 let before = dialog.index();
                 let index = dialog.choice_index(choice);
-                if dialog.file.step(index).is_some() {
+                if dialog.file.has_row(index) {
+                    let before_results = dialog.include_results;
                     dialog.choice = choice;
-                    if index != before {
+                    dialog.before_results = None;
+                    if dialog.file.job_rows() {
+                        if index != before {
+                            dialog.job_step_choice = None;
+                            dialog.include_results = false;
+                        }
+                    } else if dialog.include_results && !dialog.file.step_has_results(index) {
+                        dialog.include_results = false;
+                    }
+                    if index != before || dialog.include_results != before_results {
                         dialog.refresh();
                     }
                 }
             }
             Action::Move(step) => {
                 let count = dialog.file.count();
+                if count == 0 {
+                    return Task::none();
+                }
                 let before = dialog.index();
                 let target = (before as isize + step).clamp(0, count as isize - 1) as usize;
-                let available = |&i: &usize| dialog.file.step(i).is_some();
+                let available = |&i: &usize| dialog.file.has_row(i);
                 let next = if step < 0 {
                     (0..=target).rev().find(available)
                 } else {
@@ -444,12 +753,75 @@ impl App {
                 };
                 if let Some(index) = next.filter(|index| *index != before) {
                     dialog.choice = Choice::Frame(index);
+                    dialog.before_results = None;
+                    if dialog.file.job_rows() {
+                        dialog.job_step_choice = None;
+                        dialog.include_results = false;
+                    } else if dialog.include_results && !dialog.file.step_has_results(index) {
+                        dialog.include_results = false;
+                    }
                     dialog.refresh();
                 }
             }
+            Action::ChooseStep(step) if dialog.file.job_rows() => {
+                select_job_step(dialog, step);
+            }
+            Action::ChooseStep(_) => {}
+            Action::MoveStep(delta) if dialog.file.job_rows() => {
+                let Some(job) = dialog.file.file.jobs.get(dialog.index()) else {
+                    return Task::none();
+                };
+                let count = job.geometries().len();
+                if count == 0 {
+                    return Task::none();
+                }
+                let current = dialog
+                    .active_job_step()
+                    .unwrap_or_else(|| dialog.job_step_choice.unwrap_or(count - 1).min(count - 1));
+                let target = (current as isize + delta).clamp(0, count as isize - 1) as usize;
+                select_job_step(dialog, target);
+            }
+            Action::MoveStep(_) => {}
             Action::Keep(keep) => {
                 dialog.keep =
                     keep && !dialog.file.calculation_output() && dialog.file.energies().is_some();
+            }
+            Action::IncludeResults(include) => {
+                if !dialog.file.calculation_output() {
+                    return Task::none();
+                }
+                let index = dialog.index();
+                if !include {
+                    if dialog.include_results {
+                        dialog.include_results = false;
+                        if let Some(choice) = dialog.before_results.take() {
+                            dialog.choice = choice;
+                        }
+                        dialog.refresh();
+                    }
+                } else if dialog.file.job_rows() {
+                    if dialog.file.job_has_results(index) {
+                        let changed = !dialog.include_results;
+                        dialog.include_results = true;
+                        if changed {
+                            dialog.refresh();
+                        }
+                    }
+                } else if dialog.file.job_has_results(0) {
+                    let changed = !dialog.include_results;
+                    dialog.include_results = true;
+                    if let Some(result_step) = dialog.file.result_step_index() {
+                        if !dialog.file.step_has_results(index) {
+                            dialog.before_results = Some(dialog.choice);
+                            dialog.choice = Choice::Frame(result_step);
+                            dialog.refresh();
+                        } else if changed {
+                            dialog.refresh();
+                        }
+                    } else if changed {
+                        dialog.refresh();
+                    }
+                }
             }
             Action::Add2d(add) => dialog.add_2d = add,
             Action::Overlay(on) => {
@@ -494,19 +866,36 @@ impl App {
     /// model from the coordinates, with the ensemble kept when asked.
     fn frames_import_open(&mut self, dialog: Dialog) -> Task<Message> {
         let index = dialog.index();
-        let path = dialog.path;
         if dialog.file.calculation_output() {
+            let include_results = dialog.include_results;
             let (job, step) = if dialog.file.job_rows() {
-                (index, None)
+                if include_results {
+                    (index, dialog.active_job_step())
+                } else {
+                    (index, dialog.job_step_choice)
+                }
+            } else if include_results {
+                if dialog.file.step_has_results(index) {
+                    (0, Some(index))
+                } else {
+                    (0, None)
+                }
+            } else if dialog.choice == Choice::Last {
+                (0, None)
             } else {
                 (0, Some(index))
             };
+            let path = dialog.path;
             let file = dialog.file.file;
             let add_2d = dialog.add_2d;
             return Task::perform(
                 async move {
                     let result = reshiki::task::spawn_blocking(move || {
-                        super::files::prepare_qc_drawing(file, job, step, add_2d)
+                        if include_results {
+                            super::files::prepare_qc_drawing(file, job, step, add_2d)
+                        } else {
+                            super::files::prepare_qc_geometry(file, job, step, add_2d)
+                        }
                     })
                     .await
                     .map_err(|error| error.to_string())
@@ -516,6 +905,7 @@ impl App {
                 Message::FilePrepared,
             );
         }
+        let path = dialog.path;
         let count = dialog.file.count();
         if let (Some(text), false) = (&dialog.file.sdf, dialog.keep)
             && let Some(record) = record(text, index)
@@ -536,7 +926,7 @@ impl App {
         let Some(step) = dialog.file.steps().get(index) else {
             return Task::none();
         };
-        let (drawing, mut warnings) = match drawing(&step.frame) {
+        let (drawing, mut warnings) = match calculation_stereo::step_drawing(step) {
             Ok(opened) => opened,
             Err(error) => {
                 self.status = error;
@@ -619,18 +1009,21 @@ impl App {
         let energies = file.energies();
         let index = dialog.index();
         let job_rows = file.job_rows();
+        let single_step_calculation = !job_rows && file.calculation_output() && steps.len() <= 1;
+        let has_row = file.has_row(index);
         let frame_name = if file.calculation_output() {
             "Step"
         } else {
             "Frame"
         };
+        let separate_ref = dialog.showing_separate_reference();
         let choices = [
             (Choice::First, "First"),
             (Choice::Last, "Last"),
             (Choice::Lowest, "Lowest energy"),
         ];
         let mut quick = row(choices.map(|(choice, name)| {
-            let active = dialog.choice == choice;
+            let active = !separate_ref && dialog.choice == choice;
             let enabled = choice != Choice::Lowest || energies.is_some();
             reshiki::accessibility::button(
                 format!("frames-{}", name.to_lowercase().replace(' ', "-")),
@@ -645,10 +1038,12 @@ impl App {
         }))
         .spacing(4)
         .align_y(Alignment::Center);
-        let picked = matches!(dialog.choice, Choice::Frame(_));
+        let picked = !separate_ref && matches!(dialog.choice, Choice::Frame(_));
         quick = quick.push(
             container(
-                text(if picked {
+                text(if separate_ref {
+                    "Showing separate reference geometry"
+                } else if picked {
                     "Picked in the list"
                 } else {
                     "or pick a row below"
@@ -675,7 +1070,7 @@ impl App {
         .padding([2, 8]);
         let result_step = file.result_step_index();
         let rows = Column::with_children(steps.iter().enumerate().map(|(i, step)| {
-            let active = i == index;
+            let active = !separate_ref && i == index;
             let has_results = result_step == Some(i);
             let comment = step_comment(step, has_results);
             let label = if has_results {
@@ -711,6 +1106,8 @@ impl App {
         .spacing(1);
         let list = if job_rows {
             job_list(file, index)
+        } else if single_step_calculation {
+            single_job_summary(file, (!separate_ref && has_row).then_some(0))
         } else {
             column![
                 header,
@@ -734,26 +1131,56 @@ impl App {
             "Up to 32 frames, the lowest in energy, are kept with the molecule and saved in the file."
         };
         let import_key = super::shortcuts::keys(Modifiers::COMMAND, "Enter");
-        let message = if job_rows {
-            let result_at_earlier_geometry = file
-                .file
-                .jobs
-                .get(index)
-                .and_then(|job| job.result.as_ref().zip(job.steps.last()))
-                .is_some_and(|(result, last)| result.frame != last.frame.hash());
-            let geometry = if result_at_earlier_geometry {
-                " at the geometry with results"
+        let can_include_results = if job_rows {
+            file.job_has_results(index)
+        } else {
+            file.job_has_results(0)
+        };
+        let message = if !has_row {
+            "No geometry in this file.".to_owned()
+        } else if job_rows {
+            let job = file.file.jobs.get(index);
+            let total = job.map_or(0, |job| job.geometries().len());
+            let detail = if dialog.include_results {
+                if job.is_some_and(|job| job.separate_reference) {
+                    " with results at the separate reference geometry".to_owned()
+                } else if let Some(step) = dialog.active_job_step().filter(|&i| i + 1 < total) {
+                    format!(" with results at step {} of {total}", step + 1)
+                } else {
+                    " with results".to_owned()
+                }
+            } else if total > 1 {
+                if let Some(step) = dialog.job_step_choice.map(|i| i.min(total - 1)) {
+                    format!(" (step {} of {total}, geometry only)", step + 1)
+                } else {
+                    " (final geometry only)".to_owned()
+                }
             } else {
-                ""
+                " (geometry only)".to_owned()
             };
             format!(
-                "Job {} of {} opens{geometry}. {import_key} imports.",
+                "Job {} of {} opens{detail}. {import_key} imports.",
                 index + 1,
                 file.count()
             )
+        } else if separate_ref {
+            format!("Reference geometry opens with results. {import_key} imports.")
+        } else if single_step_calculation {
+            if dialog.include_results {
+                format!("Opens the geometry with results. {import_key} imports.")
+            } else {
+                format!("Opens the geometry only. {import_key} imports.")
+            }
         } else {
+            let mode = if !file.calculation_output() {
+                ""
+            } else if dialog.include_results {
+                " with results"
+            } else {
+                " (geometry only)"
+            };
             format!(
-                "{frame_name} {} of {} opens{}. {import_key} imports.",
+                "{frame_name} {} of {} opens{mode}{}. {import_key} imports.",
                 index + 1,
                 steps.len(),
                 match (dialog.choice, energies.as_ref()) {
@@ -782,7 +1209,7 @@ impl App {
             reshiki::accessibility::button("frames-import", "Import", text("Import").size(12))
                 .padding([7, 18])
                 .style(crate::appearance::primary)
-                .on_press(send(Action::Import)),
+                .on_press_maybe(has_row.then(|| send(Action::Import))),
         );
         // Right: the chosen frame in 3D, then the energy diagram.
         let preview: Element<'_, Message> = match &dialog.preview {
@@ -819,7 +1246,7 @@ impl App {
                         .map(|e| (e - low) * KCAL_PER_HARTREE)
                         .collect(),
                     layout,
-                    selected: Some(index),
+                    selected: (!separate_ref).then_some(index),
                     notes: vec![],
                     select: Some(|i| Message::FramesImport(Action::Choose(Choice::Frame(i)))),
                     steps: vec![],
@@ -840,27 +1267,89 @@ impl App {
         ]
         .spacing(8)
         .width(330);
-        if !job_rows {
+        if job_rows {
+            if let Some(job) = file.file.jobs.get(index)
+                && job.geometries().len() > 1
+                && let Some(job_energies) = job
+                    .geometries()
+                    .iter()
+                    .map(|step| job_step_energy(job, step))
+                    .collect::<Option<Vec<f64>>>()
+            {
+                let low = job_energies.iter().copied().fold(f64::INFINITY, f64::min);
+                side = side.push(
+                    column![
+                        text("Trajectory: energy against step")
+                            .size(11)
+                            .style(muted_text),
+                        iced::widget::canvas(EnergyPlot {
+                            unit: crate::appearance::EnergyUnit::default(),
+                            delta_kcal: job_energies
+                                .iter()
+                                .map(|e| (e - low) * KCAL_PER_HARTREE)
+                                .collect(),
+                            layout: Layout::Line,
+                            selected: dialog.active_job_step(),
+                            notes: vec![],
+                            select: Some(|i| Message::FramesImport(Action::ChooseStep(i))),
+                            steps: vec![],
+                        })
+                        .width(Length::Fill)
+                        .height(130),
+                    ]
+                    .spacing(4),
+                );
+            }
+        } else if !single_step_calculation {
             side = side.push(overlay).push(diagram);
         }
         let mut main = column![].spacing(12).width(Length::Fill);
-        if !job_rows {
+        if !job_rows && !single_step_calculation {
             main = main.push(quick);
+        } else if single_step_calculation && separate_ref {
+            main = main.push(
+                text("Showing separate reference geometry")
+                    .size(12)
+                    .style(muted_text),
+            );
         }
         let options: Element<'_, Message> = if file.calculation_output() {
-            accessible_checkbox(
+            let add_2d = accessible_checkbox(
                 "frames-add-2d",
                 "Add 2D structure",
                 dialog.add_2d,
                 Some(send(Action::Add2d(!dialog.add_2d))),
-            )
-            .into()
+            );
+            let mut options = column![add_2d].spacing(4);
+            if file.file.format.has_results() {
+                options = options
+                    .push(accessible_checkbox(
+                        "frames-include-results",
+                        "Include calculation results",
+                        dialog.include_results,
+                        can_include_results
+                            .then(|| send(Action::IncludeResults(!dialog.include_results))),
+                    ))
+                    .push(text(dialog.results_note()).size(11).style(muted_text));
+            }
+            options.into()
         } else {
             column![keep, text(keep_note).size(11).style(muted_text)]
                 .spacing(4)
                 .into()
         };
-        main = main.push(list).push(options);
+        main = main.push(list);
+        if job_rows
+            && let Some(job) = file.file.jobs.get(index)
+            && job.geometries().len() > 1
+        {
+            main = main.push(job_step_controls(
+                job,
+                dialog.active_job_step(),
+                separate_ref,
+            ));
+        }
+        main = main.push(options);
         let mut content = column![
             column![
                 text("Choose what to import").size(15),
@@ -870,8 +1359,8 @@ impl App {
             row![main, side].spacing(18),
         ]
         .spacing(12);
-        for warning in &file.file.warnings {
-            content = content.push(text(warning.clone()).size(11).style(muted_text));
+        for warning in sheet_warnings(&file.file.warnings) {
+            content = content.push(text(warning).size(11).style(muted_text));
         }
         modal(
             base,
@@ -892,6 +1381,19 @@ fn sheet_content<'a, R: iced::advanced::text::Renderer + 'a>(
     container(column![scrollable(body).height(Length::Fill), footer].spacing(12))
         .padding(16)
         .into()
+}
+
+fn sheet_warnings(warnings: &[String]) -> Vec<String> {
+    let mut shown: Vec<String> = warnings.iter().take(MAX_SHEET_WARNINGS).cloned().collect();
+    if let Some(extra) = warnings
+        .len()
+        .checked_sub(MAX_SHEET_WARNINGS)
+        .filter(|&n| n > 0)
+    {
+        let noun = if extra == 1 { "warning" } else { "warnings" };
+        shown.push(format!("And {extra} more {noun}."));
+    }
+    shown
 }
 
 fn eh(energy: Option<f64>, calculation: bool) -> String {
@@ -916,13 +1418,130 @@ fn step_comment(step: &qcread::Step, has_results: bool) -> String {
     }
 }
 
+fn select_job_step(dialog: &mut Dialog, step: usize) {
+    let job_index = dialog.index();
+    let Some(job) = dialog.file.file.jobs.get(job_index) else {
+        return;
+    };
+    let count = job.geometries().len();
+    if step >= count {
+        return;
+    }
+    let before_step = dialog.active_job_step();
+    let before_results = dialog.include_results;
+    dialog.job_step_choice = (step + 1 < count).then_some(step);
+    if dialog.include_results && !job_geometry_has_results(job, step) {
+        dialog.include_results = false;
+    }
+    if before_step != Some(step) || dialog.include_results != before_results {
+        dialog.refresh();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct JobStepOption {
+    index: usize,
+    label: String,
+}
+
+impl std::fmt::Display for JobStepOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn job_step_options(job: &qcread::Job) -> Vec<JobStepOption> {
+    let geometries = job.geometries();
+    let total = geometries.len();
+    let result_step = job_result_geometry_index(job);
+    geometries
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let mut label = format!("Step {} of {total}", i + 1);
+            if result_step == Some(i) {
+                label.push_str(" · Results");
+            }
+            if let Some(energy) = job_step_energy(job, step) {
+                label.push_str(&format!(" · {} Eh", eh(Some(energy), true)));
+            }
+            JobStepOption { index: i, label }
+        })
+        .collect()
+}
+
+fn job_step_controls(
+    job: &qcread::Job,
+    active: Option<usize>,
+    separate_reference: bool,
+) -> Element<'static, Message> {
+    let options = job_step_options(job);
+    let total = options.len();
+    let last = total.saturating_sub(1);
+    let selected = active.and_then(|i| options.get(i).cloned());
+    let value = selected.as_ref().map_or_else(
+        || {
+            if separate_reference {
+                "Reference geometry · Results".to_owned()
+            } else {
+                String::new()
+            }
+        },
+        ToString::to_string,
+    );
+    let choose = |option: JobStepOption| Message::FramesImport(Action::ChooseStep(option.index));
+    let mut picker = crate::appearance::pick_list(options.clone(), selected, choose)
+        .text_size(12)
+        .padding([4, 8])
+        .width(Length::Fill);
+    if separate_reference {
+        picker = picker.placeholder("Reference geometry · Results");
+    }
+    let selector = reshiki::accessibility::select(
+        "frames-job-step",
+        "Geometry step",
+        options,
+        value,
+        choose,
+        picker,
+    );
+    let at_first = active == Some(0);
+    let at_last = active == Some(last);
+    let can_prev = active.is_some_and(|i| i > 0);
+    let can_next = active.is_some_and(|i| i + 1 < total);
+    let quick_step =
+        |id: &'static str, name: &'static str, label: &'static str, step: usize, on: bool| {
+            reshiki::accessibility::button(id, name, text(label).size(12))
+                .padding([5, 10])
+                .checked(on)
+                .style(control(on))
+                .on_press(Message::FramesImport(Action::ChooseStep(step)))
+        };
+    row![
+        text("Step").size(12).style(muted_text),
+        selector,
+        quick_step("frames-job-step-first", "First step", "First", 0, at_first),
+        accessible_command("frames-job-step-prev", "Previous step", "‹")
+            .padding([5, 9])
+            .on_press_maybe(can_prev.then_some(Message::FramesImport(Action::MoveStep(-1)))),
+        accessible_command("frames-job-step-next", "Next step", "›")
+            .padding([5, 9])
+            .on_press_maybe(can_next.then_some(Message::FramesImport(Action::MoveStep(1)))),
+        quick_step("frames-job-step-last", "Last step", "Last", last, at_last),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 fn job_cells(job: &qcread::Job) -> [String; 5] {
     let step = job_step(job);
     let energy = job
         .result
         .as_ref()
         .and_then(|result| result.energy_hartree)
-        .or_else(|| step.and_then(|step| step.energy_hartree));
+        .or_else(|| step.and_then(|step| step.energy_hartree))
+        .or_else(|| job.geometries().last().and_then(|step| step.energy_hartree));
     [
         (job.index + 1).to_string(),
         step.map_or_else(|| "—".into(), |step| molecule(&step.frame)),
@@ -933,6 +1552,47 @@ fn job_cells(job: &qcread::Job) -> [String; 5] {
             .into(),
         eh(energy, true),
     ]
+}
+
+fn single_job_summary(file: &File, selected: Option<usize>) -> Element<'static, Message> {
+    let columns = |cells: [String; 4]| {
+        row(cells
+            .into_iter()
+            .zip([
+                Length::Fixed(78.),
+                Length::Fill,
+                Length::Fixed(118.),
+                Length::Fixed(116.),
+            ])
+            .map(|(cell, width)| text(cell).size(12).width(width).into()))
+        .spacing(8)
+        .align_y(Alignment::Center)
+    };
+    let header = container(columns(
+        ["Molecule", "Type", "Ended", "Energy (Eh)"].map(str::to_owned),
+    ))
+    .padding([2, 8]);
+    let rows = Column::with_children(file.file.jobs.first().into_iter().map(|job| {
+        let [_, molecule, kind, ended, energy] = job_cells(job);
+        let label = format!("{molecule} · {kind} · {ended}");
+        let active = selected == Some(0);
+        reshiki::accessibility::button(
+            "frames-row-0",
+            label,
+            columns([molecule, kind, ended, energy]),
+        )
+        .padding([3, 8])
+        .width(Length::Fill)
+        .checked(active)
+        .style(control(active))
+        .on_press_maybe(
+            (!job.geometries().is_empty() || job_step(job).is_some())
+                .then_some(Message::FramesImport(Action::Choose(Choice::Frame(0)))),
+        )
+        .into()
+    }))
+    .spacing(1);
+    column![header, rows].spacing(2).into()
 }
 
 fn job_list(file: &File, selected: usize) -> Element<'static, Message> {
@@ -967,7 +1627,7 @@ fn job_list(file: &File, selected: usize) -> Element<'static, Message> {
             .checked(active)
             .style(control(active))
             .on_press_maybe(
-                (!job.steps.is_empty())
+                (!job.geometries().is_empty() || job_step(job).is_some())
                     .then_some(Message::FramesImport(Action::Choose(Choice::Frame(i)))),
             )
             .into()

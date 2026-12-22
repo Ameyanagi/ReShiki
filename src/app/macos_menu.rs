@@ -352,7 +352,7 @@ pub(crate) fn menu_spec() -> Vec<MenuSection> {
                     "Import Structure or Name…",
                     shortcut("i", Modifiers::CMD),
                 ),
-                cmd(Command::ImportFile, "Import File…", None),
+                cmd(Command::ImportFile, "Import into This Tab…", None),
                 cmd(Command::ImportSvg, "Import SVG…", None),
                 MenuItem::Separator,
                 cmd(

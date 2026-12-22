@@ -160,7 +160,7 @@ impl App {
             );
         }
         reshiki_model::ms_scissors::validate_mass_contacts(doc, &ids.iter().copied().collect())?;
-        let parent = self.property_fragment(ids);
+        let parent = self.property_fragment(ids).document;
         reshiki_model::ms_scissors::validate_mass_atoms(&parent)?;
         let prepared = chemistry::document::prepare(&parent).map_err(|error| error.to_string())?;
         let facts = prepared.state.graph.atom_facts()?;

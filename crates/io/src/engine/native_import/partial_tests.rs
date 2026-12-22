@@ -666,6 +666,32 @@ fn partial_import_does_not_drop_enhanced_groups_on_unsupported_centres() {
 }
 
 #[test]
+fn partial_import_reports_ignored_reaction_wedges_and_keeps_parse_errors() -> anyhow::Result<()> {
+    for (text, notice) in [
+        (
+            "CO>N->[Cu]<-N>CC |wD:3.1|",
+            "Ignored CXSMILES wD on the dative bond between atoms 1 and 2 in Agent 1. The bond was imported without a stereo mark.",
+        ),
+        (
+            "C/C=C/C>N>CC |wD:2.1|",
+            "Ignored CXSMILES wD on the double bond between atoms 2 and 3 in Reactant 1. The bond was imported without a stereo mark.",
+        ),
+    ] {
+        let prepared = imported("rsmi", text)?;
+        assert_eq!(prepared.warnings, [notice], "{text}");
+        let readback = molecular::prepare(&prepared.document)?;
+        assert_eq!(readback.state.graph, prepared.molecule.state.graph);
+    }
+    for text in ["C/C=C/C>N>CC>O |wD:2.1|", "CO>N->[Cu]<-N>CC( |wD:3.1|"] {
+        let strict = prepare_reaction_smiles(text, false).err().unwrap();
+        assert!(prepare_reaction_smiles(text, true).is_err(), "{text}");
+        let error = prepare(Request::import("rsmi", text)).err().unwrap();
+        assert_eq!(error.to_string(), strict.to_string(), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_import_warning_classifier_excludes_other_notices() -> anyhow::Result<()> {
     for text in [
         "F[Pt@SP1](Cl)(Br)I",

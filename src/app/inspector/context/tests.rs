@@ -352,7 +352,7 @@ async fn rendered_properties_follow_selection_and_tool_defaults() -> Result<(), 
     analysis.smiles = "CCO".into();
     analysis.display_formula = "C₂H₆O".into();
     analysis.mass = 46.069;
-    app.tab.inspector_ui.properties = Some((key, Ok(analysis)));
+    app.tab.inspector_ui.properties = Some((key, Ok(analysis), None));
     let (words, controls) = snapshot(&app, &mut renderer);
     assert!(words.iter().any(|s| s == "Identity"));
     assert!(words.iter().any(|s| s == "Descriptors"));

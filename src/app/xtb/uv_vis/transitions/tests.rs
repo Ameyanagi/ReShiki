@@ -527,6 +527,7 @@ async fn manual_transitions_evidence() {
     let opened = crate::app::files::read(path).await;
     let task = app.update(Message::FilePrepared(opened));
     drain(&mut app, task).await;
+    crate::app::files::tests::import_chosen(&mut app, true).await;
     assert!(!app.error, "{}", app.status);
     let result = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
     app.xtb_show_result(&result);
