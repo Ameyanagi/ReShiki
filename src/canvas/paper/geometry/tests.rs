@@ -149,3 +149,266 @@ async fn mixed_scene_retains_vectors_around_live_tiles_in_paint_order() {
     }
     models3d::end();
 }
+
+fn wire(y: f32, color: [u8; 3]) -> Primitive {
+    Primitive::Wire {
+        from: World::new(60., y),
+        to: World::new(260., y),
+        width: 12.,
+        color,
+        dash: 0.,
+    }
+}
+
+fn line(y0: f32, y1: f32) -> Primitive {
+    Primitive::Line(World::new(20., y0), World::new(300., y1), 5.)
+}
+
+fn raster(c: &SceneGeometryCache) -> &[models3d::PreparedRun] {
+    c.entry.as_ref().expect("cached").raster.as_slice()
+}
+
+fn draw_scene(
+    renderer: &mut Renderer,
+    doc: &Document,
+    cache: Option<&mut SceneGeometryCache>,
+    markers: &Rc<Markers>,
+    scene: &Rc<[Primitive]>,
+    camera: Camera,
+    bounds: Rectangle,
+) -> (Vec<u8>, usize) {
+    models3d::begin(doc);
+    renderer.reset(bounds);
+    let mut frame = layered::Frame::new(renderer, bounds.size()).with_canvas(CanvasTheme::Light);
+    frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
+    crate::canvas::render::DRAWN_PRIMITIVES.with(|n| n.set(0));
+    if let Some(cache) = cache {
+        cache.draw(
+            &mut frame,
+            (markers.clone(), scene.clone()),
+            (camera, bounds),
+            None,
+            &[],
+            false,
+        );
+    } else {
+        markers.draw_selection(&mut frame, camera, bounds, &[]);
+        draw_primitives(&mut frame, scene, camera, bounds, 0.);
+    }
+    let drawn = crate::canvas::render::DRAWN_PRIMITIVES.with(std::cell::Cell::get);
+    for layer in frame.finish() {
+        renderer.with_layer(bounds, |renderer| renderer.draw_geometry(layer));
+    }
+    models3d::end();
+    (
+        Headless::screenshot(
+            renderer,
+            Size::new(bounds.width as u32, bounds.height as u32),
+            1.,
+            Color::WHITE,
+        ),
+        drawn,
+    )
+}
+
+fn assert_parity(actual: &[u8], live: &[u8], label: &str) {
+    assert_eq!(actual.len(), live.len(), "{label}: buffer size mismatch");
+    let changed = actual
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(live.as_chunks::<4>().0)
+        .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2))
+        .count();
+    assert_eq!(
+        changed, 0,
+        "{label}: {changed} pixels differ from live redraw"
+    );
+}
+
+#[tokio::test]
+async fn adopt_reuses_identical_stationary_raster_runs_and_rejects_changed_runs() {
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("tiny-skia"))
+            .await
+            .expect("tiny-skia headless renderer");
+    let bounds = Rectangle::with_size(Size::new(320., 240.));
+    let mut doc = Document::default();
+    let atom = doc.add_atom("N", World::new(80., 120.));
+    let selected = Rc::new(Markers::new(&doc, &[atom]));
+    let empty = Rc::new(Markers::new(&doc, &[]));
+    let bottom = wire(160., [40, 140, 240]);
+    let recolored = wire(160., [220, 40, 160]);
+    let base: Rc<[Primitive]> = vec![
+        line(120., 120.),
+        wire(80., [240, 180, 40]),
+        line(90., 150.),
+        bottom.clone(),
+    ]
+    .into();
+    let shifted: Rc<[Primitive]> = vec![line(150., 90.), bottom.clone()].into();
+    let changed: Rc<[Primitive]> = vec![line(150., 90.), recolored.clone()].into();
+    let mixed: Rc<[Primitive]> = vec![recolored, line(150., 90.), bottom].into();
+    let cam = Camera {
+        center: World::new(160., 120.),
+        zoom: 1.,
+    };
+
+    let mut draw = |c: Option<&mut SceneGeometryCache>, m: &Rc<Markers>, s: &Rc<[Primitive]>| {
+        draw_scene(&mut renderer, &doc, c, m, s, cam, bounds).0
+    };
+
+    let mut resting = SceneGeometryCache::default();
+    let base_shot = draw(Some(&mut resting), &selected, &base);
+    assert_eq!(base_shot, draw(None, &selected, &base));
+    let unselected = draw(Some(&mut resting), &empty, &base);
+    assert!(unselected != base_shot && unselected == draw(None, &empty, &base));
+    let [rest_top, rest_bottom] = raster(&resting) else {
+        panic!("expected two resting raster runs");
+    };
+
+    // Vector edit + raster run index shift (1 -> 0) adopts the unchanged run and reuses its plan.
+    let mut remainder = SceneGeometryCache::default();
+    assert_eq!(remainder.adopt(&shifted, &resting), 1);
+    let shifted_shot = draw(Some(&mut remainder), &empty, &shifted);
+    assert!(remainder.seed.is_none() && remainder.adopt(&shifted, &resting) == 0);
+    assert!(matches!(raster(&remainder), [r] if r.shares_plan_with(rest_bottom)));
+    assert_eq!(shifted_shot, draw(None, &empty, &shifted));
+
+    // A changed raster run is rejected; a mixed scene adopts and shares only the stationary run.
+    let mut changed_cache = SceneGeometryCache::default();
+    assert!(changed_cache.adopt(&changed, &resting) == 0 && changed_cache.seed.is_none());
+    let changed_shot = draw(Some(&mut changed_cache), &empty, &changed);
+    assert!(matches!(
+        raster(&changed_cache),
+        [r] if !r.shares_plan_with(rest_top) && !r.shares_plan_with(rest_bottom)
+    ));
+    assert!(changed_shot != shifted_shot && changed_shot == draw(None, &empty, &changed));
+
+    let mut mixed_cache = SceneGeometryCache::default();
+    assert_eq!(mixed_cache.adopt(&mixed, &resting), 1);
+    assert!(mixed_cache.seed.is_some());
+    let mixed_shot = draw(Some(&mut mixed_cache), &empty, &mixed);
+    assert!(matches!(
+        raster(&mixed_cache),
+        [r0, r1] if !r0.shares_plan_with(rest_top)
+            && !r0.shares_plan_with(rest_bottom)
+            && r1.shares_plan_with(rest_bottom)
+    ));
+    assert_eq!(mixed_shot, draw(None, &empty, &mixed));
+}
+
+#[tokio::test]
+async fn adopt_reuses_unchanged_interior_vector_band_in_same_view() {
+    let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), backend.as_deref())
+            .await
+            .expect("Headless renderer");
+    #[cfg(not(target_arch = "wasm32"))]
+    let is_wgpu = renderer.name() == "wgpu";
+    let bounds = Rectangle::with_size(Size::new(320., 240.));
+    let other_bounds = Rectangle::with_size(Size::new(300., 240.));
+    let cam = Camera {
+        center: World::new(160., 120.),
+        zoom: 1.,
+    };
+    let mut doc = Document::default();
+    let atom = doc.add_atom("N", World::new(80., 50.));
+    let selected = Rc::new(Markers::new(&doc, &[atom]));
+    let empty = Rc::new(Markers::new(&doc, &[]));
+    let top = wire(80., [240, 180, 40]);
+    let bottom = wire(160., [40, 140, 240]);
+    let interior = line(120., 120.);
+    let base: Rc<[Primitive]> = vec![
+        line(60., 60.),
+        top.clone(),
+        interior.clone(),
+        bottom.clone(),
+    ]
+    .into();
+    let stationary: Rc<[Primitive]> = vec![top.clone(), interior, bottom.clone()].into();
+    let changed_interior: Rc<[Primitive]> = vec![top, line(120., 145.), bottom].into();
+    let mut draw =
+        |c: Option<&mut SceneGeometryCache>, m: &Rc<Markers>, s: &Rc<[Primitive]>, b: Rectangle| {
+            draw_scene(&mut renderer, &doc, c, m, s, cam, b)
+        };
+
+    let mut resting = SceneGeometryCache::default();
+    assert_eq!(draw(Some(&mut resting), &selected, &base, bounds).1, 2);
+    let [rest_top, rest_bottom] = raster(&resting) else {
+        panic!("expected two resting raster runs");
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let resting_interior = is_wgpu.then(|| {
+        let batches = resting.gpu_batches();
+        assert!(
+            batches.len() >= 2,
+            "expected leading and interior GPU batches"
+        );
+        *batches.last().expect("interior GPU batch")
+    });
+
+    // Unchanged interior vector band between two matching model runs reuses its cached GPU batch
+    // on first draw without leaking the resting view's selection markers.
+    let mut reused = SceneGeometryCache::default();
+    assert_eq!(reused.adopt(&stationary, &resting), 2);
+    let (reused_shot, reused_drawn) = draw(Some(&mut reused), &empty, &stationary, bounds);
+    assert_eq!(
+        reused_drawn, 0,
+        "interior vector band must not re-tessellate"
+    );
+    assert_eq!(reused.adopt(&stationary, &resting), 0);
+    assert!(matches!(
+        raster(&reused),
+        [r0, r1] if r0.shares_plan_with(rest_top) && r1.shares_plan_with(rest_bottom)
+    ));
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(interior_batch) = resting_interior {
+        assert_eq!(reused.gpu_batches(), vec![interior_batch]);
+    }
+    assert_parity(
+        &reused_shot,
+        &draw(None, &empty, &stationary, bounds).0,
+        "adopted interior band",
+    );
+    assert_ne!(
+        reused_shot,
+        draw(None, &selected, &stationary, bounds).0,
+        "resting selection must not leak"
+    );
+
+    // Changed interior primitives must rebuild the vector band rather than reuse it.
+    let mut changed = SceneGeometryCache::default();
+    assert_eq!(changed.adopt(&changed_interior, &resting), 2);
+    let (changed_shot, changed_drawn) = draw(Some(&mut changed), &empty, &changed_interior, bounds);
+    assert_eq!(changed_drawn, 1);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(interior_batch) = resting_interior {
+        let batches = changed.gpu_batches();
+        assert!(batches.len() == 1 && !batches.contains(&interior_batch));
+    }
+    assert_ne!(changed_shot, reused_shot);
+    assert_parity(
+        &changed_shot,
+        &draw(None, &empty, &changed_interior, bounds).0,
+        "changed interior band",
+    );
+
+    // A mismatched viewport must also rebuild the interior vector band.
+    let mut mismatched = SceneGeometryCache::default();
+    assert_eq!(mismatched.adopt(&stationary, &resting), 2);
+    let (mismatched_shot, mismatched_drawn) =
+        draw(Some(&mut mismatched), &empty, &stationary, other_bounds);
+    assert_eq!(mismatched_drawn, 1);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(interior_batch) = resting_interior {
+        let batches = mismatched.gpu_batches();
+        assert!(batches.len() == 1 && !batches.contains(&interior_batch));
+    }
+    assert_parity(
+        &mismatched_shot,
+        &draw(None, &empty, &stationary, other_bounds).0,
+        "mismatched viewport",
+    );
+}

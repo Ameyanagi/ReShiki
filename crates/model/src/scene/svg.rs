@@ -54,6 +54,7 @@ pub(super) fn render_svg(
         paper,
         lo,
         hi,
+        exact_surface: false,
         gradients: Default::default(),
         font_ascents: Default::default(),
     };
@@ -77,12 +78,34 @@ pub(super) fn render_part_on(
     theme: crate::canvas_theme::CanvasTheme,
     paper: Option<[u8; 3]>,
 ) -> String {
+    render_part_with(drawing, lo, hi, theme, paper, false)
+}
+
+pub(super) fn render_raster_part_on(
+    drawing: Vec<Primitive>,
+    lo: super::Point,
+    hi: super::Point,
+    theme: crate::canvas_theme::CanvasTheme,
+    paper: Option<[u8; 3]>,
+) -> String {
+    render_part_with(drawing, lo, hi, theme, paper, true)
+}
+
+fn render_part_with(
+    drawing: Vec<Primitive>,
+    lo: super::Point,
+    hi: super::Point,
+    theme: crate::canvas_theme::CanvasTheme,
+    paper: Option<[u8; 3]>,
+    exact_surface: bool,
+) -> String {
     let (width, height) = (hi.x - lo.x, hi.y - lo.y);
     let frame = Frame {
         theme,
         paper,
         lo,
         hi,
+        exact_surface,
         gradients: Default::default(),
         font_ascents: Default::default(),
     };
@@ -103,6 +126,9 @@ struct Frame {
     paper: Option<[u8; 3]>,
     lo: super::Point,
     hi: super::Point,
+    /// Preserve exact surface path coordinates when rasterizing canvas tiles
+    /// so translation never flips hundredth-unit rounding across zero or binades.
+    exact_surface: bool,
     /// Serial for gradient, clip and filter IDs.
     gradients: std::cell::Cell<usize>,
     /// Ascent per em by CSS family, bold and italic, shared by text and halos.
@@ -672,13 +698,31 @@ fn push_svg(s: &mut String, drawing: Vec<Primitive>, frame: &Frame, halos: &mut 
                     2. * spread
                 ));
             }
-            Primitive::Surface { groups } => {
+            Primitive::Surface { mut groups } => {
+                // The rasterizer expands strokes before applying the viewBox.
+                // Keep that arithmetic local even on a far-away canvas tile.
+                if frame.exact_surface {
+                    let (x, y) = (frame.lo.x.round(), frame.lo.y.round());
+                    s.push_str(&format!("<g transform=\"translate({x} {y})\">"));
+                    // Panel offsets are sums of frame and caption sizes. Reapply
+                    // the cache grid to absorb rounding in those translations.
+                    for group in &mut groups {
+                        group.align_to_grid(super::Point::new(x, y));
+                    }
+                }
+                let surface_path = |commands: &[crate::graphics::PathCommand]| {
+                    if frame.exact_surface {
+                        path_data(commands)
+                    } else {
+                        surface_data(commands)
+                    }
+                };
                 for group in groups {
                     if group.alpha < 1. {
                         s.push_str(&format!("<g opacity=\"{}\">", group.alpha));
                     }
                     for fill in group.fills {
-                        let region = surface_data(&fill.region);
+                        let region = surface_path(&fill.region);
                         let [r, g, b] = fill.color;
                         s.push_str(&format!(
                             "<path d=\"{region}\" fill=\"rgb({r},{g},{b})\" fill-rule=\"nonzero\"/>"
@@ -692,7 +736,7 @@ fn push_svg(s: &mut String, drawing: Vec<Primitive>, frame: &Frame, halos: &mut 
                             for (commands, [r, g, b]) in fill.tones {
                                 s.push_str(&format!(
                                     "<path d=\"{}\" fill=\"rgb({r},{g},{b})\" fill-rule=\"nonzero\"/>",
-                                    surface_data(&commands)
+                                    surface_path(&commands)
                                 ));
                             }
                             s.push_str("</g>");
@@ -703,13 +747,16 @@ fn push_svg(s: &mut String, drawing: Vec<Primitive>, frame: &Frame, halos: &mut 
                     for stroke in group.strokes {
                         s.push_str(&format!(
                             "<path d=\"{}\" fill=\"none\" stroke-linejoin=\"round\"{}/>",
-                            surface_data(&stroke.paths),
+                            surface_path(&stroke.paths),
                             outline_paint(Some(stroke.outline))
                         ));
                     }
                     if group.alpha < 1. {
                         s.push_str("</g>");
                     }
+                }
+                if frame.exact_surface {
+                    s.push_str("</g>");
                 }
             }
             Primitive::Card {
@@ -786,15 +833,19 @@ fn knockout(
 
 fn path_data(commands: &[crate::graphics::PathCommand]) -> String {
     use crate::graphics::PathCommand;
+    use std::fmt::Write as _;
     let mut path = String::new();
     for c in commands {
         match c {
-            PathCommand::Move(p) => path.push_str(&format!("M{} {} ", p.x, p.y)),
-            PathCommand::Line(p) => path.push_str(&format!("L{} {} ", p.x, p.y)),
-            PathCommand::Cubic(a, b, c) => path.push_str(&format!(
-                "C{} {} {} {} {} {} ",
-                a.x, a.y, b.x, b.y, c.x, c.y
-            )),
+            PathCommand::Move(p) => {
+                let _ = write!(path, "M{} {} ", p.x, p.y);
+            }
+            PathCommand::Line(p) => {
+                let _ = write!(path, "L{} {} ", p.x, p.y);
+            }
+            PathCommand::Cubic(a, b, c) => {
+                let _ = write!(path, "C{} {} {} {} {} {} ", a.x, a.y, b.x, b.y, c.x, c.y);
+            }
             PathCommand::Close => path.push_str("Z "),
         }
     }

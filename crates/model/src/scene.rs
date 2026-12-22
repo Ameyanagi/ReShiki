@@ -238,6 +238,32 @@ pub struct SurfaceGroup {
     pub fills: Vec<SurfaceFill>,
     pub strokes: Vec<SurfaceStroke>,
 }
+impl SurfaceGroup {
+    /// At most 0.000061 drawing units of adjustment, below the curve fitting
+    /// tolerance. Keep the low bits stable when a cached path moves between
+    /// regions with different floating-point precision.
+    pub(crate) fn align_to_grid(&mut self, origin: Point) {
+        let snap = |v: f32| (v * 8192.).round_ties_even() / 8192.;
+        self.map_points(|p| Point::new(snap(p.x - origin.x), snap(p.y - origin.y)));
+    }
+
+    pub(crate) fn map_points(&mut self, f: impl Fn(Point) -> Point + Copy) {
+        let map = |path: &mut [crate::graphics::PathCommand]| {
+            for command in path {
+                *command = command.map(f);
+            }
+        };
+        for fill in &mut self.fills {
+            map(&mut fill.region);
+            for (path, _) in &mut fill.tones {
+                map(path);
+            }
+        }
+        for stroke in &mut self.strokes {
+            map(&mut stroke.paths);
+        }
+    }
+}
 /// A surface phase's nonzero-filled region and nested shading tones. Each
 /// tone is clipped to `region`, so its fitted curve cannot spill past it.
 #[derive(Debug, Clone, PartialEq)]
@@ -5034,6 +5060,17 @@ pub fn svg_part_on(
     paper: Option<[u8; 3]>,
 ) -> String {
     svg::render_part_on(drawing.to_vec(), lo, hi, theme, paper)
+}
+/// Like [`svg_part_on`], preserving exact floating-point coordinates for
+/// surface paths when rasterizing canvas tiles.
+pub fn svg_raster_part_on(
+    drawing: &[Primitive],
+    lo: Point,
+    hi: Point,
+    theme: crate::canvas_theme::CanvasTheme,
+    paper: Option<[u8; 3]>,
+) -> String {
+    svg::render_raster_part_on(drawing.to_vec(), lo, hi, theme, paper)
 }
 /// A figure carries the canvas background when exported or copied.
 pub fn svg_with_background(doc: &Document) -> String {

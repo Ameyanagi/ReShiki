@@ -331,6 +331,67 @@ fn guide_layouts_outlive_other_selection_reads_but_not_edits() {
     assert!(!Rc::ptr_eq(&first, &cache.guides(&doc, dragged).unwrap()));
 }
 
+#[test]
+fn single_bonded_atom_move_delta_skips_guide_layout_unless_copying_lone_or_abbreviated() {
+    use crate::canvas::{State, Tool, movement, tests::chain_canvas};
+    use iced::keyboard::Modifiers;
+
+    let mut doc = drawing();
+    let (a, b) = (doc.atoms[0].id, doc.atoms[1].id);
+    let lone = doc.add_atom("F", Point::new(100., 0.));
+    let bounds = Rectangle::with_size(iced::Size::new(400., 300.));
+    let mut canvas = chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+    canvas.tool = Tool::Select;
+
+    // Non-copy plain and Shift drags of a single bonded atom keep constraints and leave guides cold.
+    let mut state = State::default();
+    let requested = Point::new(-39., -80.);
+    let (delta, guides) = canvas.move_delta(&state, &[b], requested, bounds);
+    let expected = movement::delta(&doc, &[b], requested, canvas.bond_drawing);
+    assert!(delta.distance(expected) < 1e-4 && guides.is_empty());
+    assert!(state.scene.borrow().guides.is_none());
+
+    state.modifiers = Modifiers::SHIFT;
+    let shift_req = Point::new(-126., 10.);
+    let (delta, guides) = canvas.move_delta(&state, &[b], shift_req, bounds);
+    let expected = movement::axis_delta(&doc, &[b], shift_req, canvas.bond_drawing);
+    assert!(delta.distance(expected) < 1e-4 && guides.is_empty());
+    assert!(state.scene.borrow().guides.is_none());
+
+    // Ctrl/Cmd copy of the same bonded atom remains eligible for smart guides.
+    state.modifiers = Modifiers::COMMAND;
+    let (_, guides) = canvas.move_delta(&state, &[b], Point::new(56., 2.), bounds);
+    assert!(state.scene.borrow().guides.is_some() && !guides.is_empty());
+
+    // An isolated atom is a whole object, so non-copy move_delta still builds guide layout.
+    let lone_state = State::default();
+    let (_, guides) = canvas.move_delta(&lone_state, &[lone], Point::new(-56., 2.), bounds);
+    assert!(lone_state.scene.borrow().guides.is_some() && !guides.is_empty());
+
+    // A single bonded atom inside an abbreviation expands before whole-object checks.
+    doc.abbreviations
+        .push(reshiki::abbreviations::Abbreviation {
+            exit: None,
+            label_style: None,
+            label_color_override: false,
+            highlight: None,
+            highlight_style: None,
+            label: "NO".into(),
+            reverse_label: "ON".into(),
+            anchor: a,
+            members: vec![a, b],
+            alignment: Default::default(),
+        });
+    let mut abbr_canvas = chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
+    abbr_canvas.tool = Tool::Select;
+    let abbr_state = State::default();
+    let _ = abbr_canvas.move_delta(&abbr_state, &[a], Point::new(10., 2.), bounds);
+    assert!(matches!(
+        &abbr_state.scene.borrow().guides,
+        Some((_, Some(layout))) if layout.whole
+    ));
+}
+
 fn nmr_drawing() -> (Document, reshiki::nmr::Report) {
     let doc = Document::from_json(include_bytes!(
         "../../../tests/fixtures/nmr/ethyl-acetate.rsk"

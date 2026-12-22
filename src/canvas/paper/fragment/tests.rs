@@ -624,23 +624,9 @@ fn changing_contact_keeps_overlapping_stationary_peers_together() {
         retained.extend_from_slice(&peers.scene);
     }
     retained.extend_from_slice(&moved.scene);
-    let full = scene::primitives(&draft);
-    let (lo, hi) = scene::bounds(&full);
-    let pixels = |ink: &[Primitive]| {
-        let tree = reshiki::export::parse_svg(scene::svg_part(ink, lo, hi)).unwrap();
-        let size = tree.size().to_int_size();
-        let mut image = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
-        resvg::render(&tree, Default::default(), &mut image.as_mut());
-        image
-    };
-    let different = pixels(&retained)
-        .pixels()
-        .iter()
-        .zip(pixels(&full).pixels())
-        .filter(|(a, b)| a != b)
-        .count();
     assert_eq!(
-        different, 0,
+        differing_pixels(&retained, &scene::primitives(&draft)),
+        0,
         "stationary overlap differs from the full scene"
     );
     assert!(
@@ -1028,4 +1014,134 @@ fn a_source_atom_crossing_a_wedge_invalidates_the_retained_pictures() {
         "wedge has changed handedness"
     );
     assert!(plan.at(&doc, &draft, Camera::default()).is_none());
+}
+
+fn assembled(fragment: &Fragment) -> Vec<Primitive> {
+    let mut assembled = fragment.remainder.scene.to_vec();
+    assembled.extend_from_slice(&fragment.scene);
+    assembled
+}
+
+/// Pixels of `ink` that differ from `reference` over the reference's bounds.
+/// A split paints the same disjoint ink in other batches: a part's bonds
+/// leave a path they shared with other molecules of their color.
+fn differing_pixels(ink: &[Primitive], reference: &[Primitive]) -> usize {
+    let (lo, hi) = scene::bounds(reference);
+    let pixels = |ink: &[Primitive]| {
+        let tree = reshiki::export::parse_svg(scene::svg_part(ink, lo, hi)).unwrap();
+        let size = tree.size().to_int_size();
+        let mut image = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
+        resvg::render(&tree, Default::default(), &mut image.as_mut());
+        image
+    };
+    let (ink, reference) = (pixels(ink), pixels(reference));
+    ink.pixels()
+        .iter()
+        .zip(reference.pixels())
+        .filter(|(a, b)| a != b)
+        .count()
+}
+
+#[test]
+fn source_atom_plan_reuses_the_resting_scene_with_full_redraw_parity() {
+    let doc = crate::canvas::performance::placed_figures();
+    let resting: Rc<[Primitive]> = scene::primitives(&doc).into();
+    let camera = Camera::default();
+    // Atom 1 is the audit's linked MO source. Other molecules share its bond
+    // color, so its bonds come out of shared resting paths. The reactant
+    // sources a linked energy profile.
+    for id in [1, doc.reactions[0].reactants[0].atoms[0]] {
+        let painted = EditPlan::new(&doc, id).expect("linked source edit");
+        let mut reads = 0;
+        let plan = EditPlan::with_resting(&doc, id, || {
+            reads += 1;
+            resting.clone()
+        })
+        .expect("linked source edit");
+        assert!(!painted.retained);
+        assert!(plan.retained || id != 1, "the audit's source atom");
+        assert_eq!(reads, 1);
+        for dx in [1., 12., -18.] {
+            let mut draft = doc.clone();
+            draft.atom_mut(id).unwrap().position.x += dx;
+            let (Some(fragment), Some(reference)) = (
+                plan.at(&doc, &draft, camera),
+                painted.at(&doc, &draft, camera),
+            ) else {
+                panic!("atom {id} at {dx}: both plans split the same move");
+            };
+            assert!(
+                scene::svg_of(&draft, fragment.remainder.scene.to_vec(), None)
+                    == scene::svg_of(&draft, reference.remainder.scene.to_vec(), None),
+                "atom {id} at {dx}: retained and painted stationary bands"
+            );
+            assert_eq!(
+                differing_pixels(&assembled(&fragment), &scene::primitives(&draft)),
+                0,
+                "atom {id} at {dx}: full redraw"
+            );
+        }
+        // Freshness and ordinary edits still refuse the retained band.
+        let mut draft = doc.clone();
+        draft.atom_mut(id).unwrap().element = "Xe".into();
+        assert!(plan.at(&doc, &draft, camera).is_none());
+    }
+}
+
+#[test]
+fn resting_scene_is_used_only_when_the_part_was_found_clear_of_the_rest() {
+    use crate::canvas::performance::drag_audit::rectangle;
+    let doc = crate::canvas::performance::placed_figures();
+    let id = 1;
+    // A scene that lacks the part cannot yield the stationary band.
+    let plan = EditPlan::with_resting(&doc, id, || Rc::from(Vec::new())).unwrap();
+    assert!(!plan.retained);
+    // Ink covering the resting atom can interact with it in the resting scene.
+    let mut covered = doc.clone();
+    covered
+        .graphics
+        .push(rectangle(&doc, doc.atom(id).unwrap().position, 40., 28.));
+    let resting: Rc<[Primitive]> = scene::primitives(&covered).into();
+    if let Some(plan) = EditPlan::with_resting(&covered, id, || resting.clone()) {
+        assert!(!plan.retained);
+    }
+}
+
+#[test]
+fn a_skipped_plan_does_not_read_the_resting_scene() {
+    let mut doc = Document::default();
+    let atom = doc.add_atom("C", World::default());
+    doc.add_atom("O", World::new(200., 0.));
+    // A plain atom move already has its molecular component cache.
+    assert!(EditPlan::with_resting(&doc, atom, || unreachable!()).is_none());
+}
+
+/// The resting scene shows where automatic hydrogens went with the part in
+/// place. A free O pushes the NH₂'s H₂ above the N; once the O moves away,
+/// the full redraw returns it to the left.
+#[test]
+fn resting_scene_is_declined_where_the_part_pushed_stationary_hydrogens() {
+    for (x, retained) in [(-35., false), (-300., true)] {
+        let mut doc = Document::default();
+        let n = doc.add_atom("N", World::new(0., 0.));
+        let c = doc.add_atom("C", World::new(60., 0.));
+        doc.add_bond(n, c, 1, "plain");
+        doc.atom_mut(n).unwrap().label_h = 2;
+        let o = doc.add_atom("O", World::new(x, 0.));
+        // A logical group makes the lone O's own edit plan admissible.
+        doc.group_selection(&[n, c, o]).unwrap();
+        let resting: Rc<[Primitive]> = scene::primitives(&doc).into();
+        let plan = EditPlan::with_resting(&doc, o, || resting.clone()).expect("grouped atom edit");
+        assert_eq!(plan.retained, retained, "O at {x}");
+        let mut draft = doc.clone();
+        draft.atom_mut(o).unwrap().position = World::new(-400., 0.);
+        let fragment = plan
+            .at(&doc, &draft, Camera::default())
+            .expect("O clear of the NH₂");
+        assert_eq!(
+            differing_pixels(&assembled(&fragment), &scene::primitives(&draft)),
+            0,
+            "O from {x}: full redraw"
+        );
+    }
 }

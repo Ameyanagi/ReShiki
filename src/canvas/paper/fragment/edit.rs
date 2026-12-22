@@ -13,14 +13,32 @@ pub(in crate::canvas) struct EditPlan {
     margin: f32,
     /// Single group members can leave their group without changing their ink.
     member: Option<Footprint>,
+    /// Tests check that the stationary paint came from the resting scene.
+    #[cfg(test)]
+    pub(super) retained: bool,
 }
 
+/// The drawing's cached resting scene, read only when a plan needs its
+/// stationary paint.
+type Resting<'a> = Option<&'a mut dyn FnMut() -> Rc<[Primitive]>>;
+
 impl EditPlan {
+    #[cfg(test)]
     pub(in crate::canvas) fn new(base: &Document, id: u64) -> Option<Self> {
-        Self::single(base, base, id)
+        Self::single(base, base, id, None)
     }
 
-    fn single(drawing: &Document, base: &Document, id: u64) -> Option<Self> {
+    /// Plan an edit taking the stationary paint from `resting`, the
+    /// complete scene of `base`, instead of painting the remainder again.
+    pub(in crate::canvas) fn with_resting(
+        base: &Document,
+        id: u64,
+        mut resting: impl FnMut() -> Rc<[Primitive]>,
+    ) -> Option<Self> {
+        Self::single(base, base, id, Some(&mut resting))
+    }
+
+    fn single(drawing: &Document, base: &Document, id: u64, resting: Resting) -> Option<Self> {
         if !can_split_artwork(base) || base.object_ids().nth(1).is_none() {
             return None;
         }
@@ -36,7 +54,7 @@ impl EditPlan {
         {
             return None;
         }
-        Self::from_ids(drawing, base, id, ids, plots)
+        Self::from_ids(drawing, base, id, ids, plots, resting)
     }
 
     fn for_groups(base: &Document, id: u64, groups: &[usize]) -> Option<Self> {
@@ -47,9 +65,9 @@ impl EditPlan {
         for &i in groups {
             seeds.extend(&base.groups.get(i)?.members);
         }
-        let mut plan = Self::from_ids(base, base, id, attached_ink(base, seeds), None)?;
+        let mut plan = Self::from_ids(base, base, id, attached_ink(base, seeds), None, None)?;
         if base.atom(id).is_none() {
-            plan.member_plan = Self::single(base, &plan.part, id).map(Box::new);
+            plan.member_plan = Self::single(base, &plan.part, id, None).map(Box::new);
         }
         Some(plan)
     }
@@ -60,6 +78,7 @@ impl EditPlan {
         id: u64,
         ids: HashSet<u64>,
         plots: Option<plots::SourcePlots>,
+        resting: Resting,
     ) -> Option<Self> {
         let selected = |id: u64| ids.contains(&id);
         let kept: Vec<_> = base.object_ids().filter(|&id| !selected(id)).collect();
@@ -97,16 +116,26 @@ impl EditPlan {
             return None;
         }
         let rest = reshiki::editing::drag_selection(&source, &kept)?;
-        let ink = scene::drag_component(drawing, &rest)?;
-        let layout = edit_bounds(&rest, &ink);
-        let remainder = ScenePart {
-            scene: ink.into(),
-            geometry: Default::default(),
-            markers: Rc::default(),
-            layout,
-            index: None,
-        }
-        .indexed();
+        let margin = label_margin(drawing);
+        let retained =
+            resting.and_then(|scene| resting_remainder(drawing, &part, &rest, &scene(), margin));
+        #[cfg(test)]
+        let from_resting = retained.is_some();
+        let remainder = match retained {
+            Some(remainder) => remainder,
+            None => {
+                let ink = scene::drag_component(drawing, &rest)?;
+                let layout = edit_bounds(&rest, &ink);
+                ScenePart {
+                    scene: ink.into(),
+                    geometry: Default::default(),
+                    markers: Rc::default(),
+                    layout,
+                    index: None,
+                }
+                .indexed()
+            }
+        };
         let member = if ids.len() == 1
             && base.groups.iter().any(|group| group.members.contains(&id))
             && (!part.graphics.is_empty() || !part.annotations.is_empty())
@@ -115,7 +144,6 @@ impl EditPlan {
         } else {
             None
         };
-        let margin = label_margin(drawing);
         Some(Self {
             part,
             plots,
@@ -124,6 +152,8 @@ impl EditPlan {
             member_plan: None,
             peers_clear: Default::default(),
             margin,
+            #[cfg(test)]
+            retained: from_resting,
         })
     }
 
@@ -371,6 +401,109 @@ impl Fragment {
             .contact_plan(base, draft, id, camera)?
             .at(base, draft, camera)
     }
+}
+
+/// The resting scene without the part's own paint where it stands: the
+/// remainder's paint in its original order, provided the part was clear of
+/// it there too. Then no crossing gap, halo or label placement joins them.
+fn resting_remainder(
+    drawing: &Document,
+    part: &Document,
+    rest: &Document,
+    resting: &[Primitive],
+    margin: f32,
+) -> Option<ScenePart> {
+    // Automatic hydrogens avoid nearby labels and, on a replacement side,
+    // unrelated bonds. A resting label the part had pushed aside would return
+    // once the rest is drawn alone; charges follow their own hydrogens.
+    let reach = 5. * label_font(drawing);
+    let pushed = rest.atoms.iter().any(|a| {
+        a.display.hydrogen_position == reshiki::atom_labels::HydrogenPosition::Auto
+            && a.label_h.max(a.explicit_h) > 0
+            && (!part.bonds.is_empty()
+                || part
+                    .atoms
+                    .iter()
+                    .any(|p| p.position.distance(a.position) < reach))
+            && drawing.atom(a.id).is_none_or(|resting| {
+                scene::atom_label_ink_boxes(resting, drawing)
+                    != scene::atom_label_ink_boxes(a, rest)
+            })
+    });
+    if pushed {
+        return None;
+    }
+    let moving = scene::drag_component(drawing, part)?;
+    let ink = without_part(resting, &moving)?;
+    let layout = edit_bounds(rest, &ink);
+    let remainder = ScenePart {
+        scene: ink.into(),
+        geometry: Default::default(),
+        markers: Rc::default(),
+        layout,
+        index: None,
+    }
+    .indexed();
+    // Scene interactions reach a fixed world distance; use `at`'s zoom-1 margin.
+    Footprint::new(edit_bounds(part, &moving))
+        .is_none_or(|part| part.clear_of(&remainder, World::default(), 3. + margin))
+        .then_some(remainder)
+}
+
+/// Remove `moving` from `resting` as an ordered subsequence. Bonds of one
+/// color share a path across molecules, so a part's path can instead be an
+/// ordered subsequence of one resting path's subpaths. Anything unmatched
+/// declines, and the caller paints the remainder itself.
+fn without_part(resting: &[Primitive], moving: &[Primitive]) -> Option<Vec<Primitive>> {
+    let mut pending = moving.iter().peekable();
+    let mut rest = Vec::with_capacity(resting.len());
+    for p in resting {
+        if pending.next_if(|m| *m == p).is_some() {
+            continue;
+        }
+        if let (
+            Some(Primitive::Path {
+                commands: part,
+                style,
+                filled,
+            }),
+            Primitive::Path {
+                commands,
+                style: shared,
+                filled: shared_fill,
+            },
+        ) = (pending.peek().copied(), p)
+            && style == shared
+            && filled == shared_fill
+            && let Some(kept) = without_subpaths(commands, part)
+        {
+            pending.next();
+            if !kept.is_empty() {
+                rest.push(Primitive::Path {
+                    commands: kept,
+                    style: style.clone(),
+                    filled: *filled,
+                });
+            }
+            continue;
+        }
+        rest.push(p.clone());
+    }
+    pending.peek().is_none().then_some(rest)
+}
+
+fn without_subpaths(all: &[PathCommand], part: &[PathCommand]) -> Option<Vec<PathCommand>> {
+    fn subpaths(c: &[PathCommand]) -> impl Iterator<Item = &[PathCommand]> {
+        c.chunk_by(|_, c| !matches!(c, PathCommand::Move(_)))
+    }
+    let mut pending = subpaths(part).peekable();
+    let mut kept = Vec::with_capacity(all.len());
+    for subpath in subpaths(all) {
+        if pending.next_if(|p| *p == subpath).is_none() {
+            kept.extend_from_slice(subpath);
+        }
+    }
+    pending.peek().is_none().then_some(kept)
 }
 
 pub(super) fn label_margin(drawing: &Document) -> f32 {

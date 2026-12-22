@@ -772,7 +772,7 @@ fn audit_moves(
     let mut expected = probe.ids.clone();
     expected.sort_unstable();
     let mut actual = None;
-    let start = [
+    let (start, press_ms) = [
         Vector::ZERO,
         Vector::new(-4., 0.),
         Vector::new(4., 0.),
@@ -799,6 +799,7 @@ fn audit_moves(
             mouse::Event::CursorMoved { position: at },
             at,
         );
+        let press = Instant::now();
         figure_event(
             &canvas,
             &mut state,
@@ -806,6 +807,7 @@ fn audit_moves(
             mouse::Event::ButtonPressed(mouse::Button::Left),
             at,
         );
+        let press_ms = press.elapsed().as_secs_f64() * 1_000.;
         actual = match &state.gesture {
             Some(Gesture::MoveModelView { id, .. })
                 if probe.mode == Mode::ModelView && probe.ids.contains(id) =>
@@ -839,7 +841,7 @@ fn audit_moves(
                 ids.sort_unstable();
                 *ids == expected
             })
-            .then_some(at)
+            .then_some((at, press_ms))
     })
     .unwrap_or_else(|| {
         panic!(
@@ -885,8 +887,10 @@ fn audit_moves(
     let after = candidates();
     let first = take_work();
     let first_routes = DRAG_ROUTES.replace([0; 5]);
+    let (second_ms, _) = move_and_draw(1);
+    println!("DRAG_START,{name},{context},{press_ms:.6},{first_ms:.6},{second_ms:.6}");
     println!("DRAG_FIRST,{name},{context},{first_ms:.6},{first:?},{first_routes:?}");
-    for step in 1..=3 {
+    for step in 2..=3 {
         move_and_draw(step);
     }
 
@@ -930,6 +934,10 @@ fn audit_moves(
                 | (_, Some(Edit::Move(..)))
         ),
         "{name}/{context}: release produced an unexpected edit"
+    );
+    assert!(
+        !state.scene.borrow().retains_edit(),
+        "{name}/{context}: release retained an edit plan"
     );
     for (step, elapsed, work, routes) in moves {
         let work = work.map(|n| n.to_string()).join(",");
@@ -1670,32 +1678,649 @@ async fn linked_sources_and_cell_contents_keep_unrelated_ink_cached() {
     let fixture = placed_figures();
     let mut failures = Vec::new();
     for &(kind, mode) in SOURCE_AND_CELL_EDITS {
-        let (doc, probe) = setup(kind, mode, &fixture, &fixture, &fixture, true, false);
-        let missed = in_one_canvas_generation(|| {
-            let mut missed = 0;
-            audit_moves(
-                &renderer,
-                &doc,
-                &probe,
-                "linked source or cell",
-                "busy",
-                true,
-                |work, route| {
-                    if route[4] != 0 || work[3..6] != [0; 3] || work[7] > 100 {
-                        missed += 1;
-                    }
-                },
-            );
-            missed
-        });
-        if missed != 0 {
-            failures.push((kind, mode, missed));
+        for busy in [false, true] {
+            if !busy && matches!(kind, AuditKind::Table) {
+                continue;
+            }
+            let context = if busy { "busy" } else { "solo" };
+            let (doc, probe) = setup(kind, mode, &fixture, &fixture, &fixture, busy, false);
+            let (first, missed) = in_one_canvas_generation(|| {
+                let mut missed = 0;
+                let first = audit_moves(
+                    &renderer,
+                    &doc,
+                    &probe,
+                    "linked source or cell",
+                    context,
+                    true,
+                    |work, route| {
+                        if route[4] != 0 || work[3..6] != [0; 3] || work[7] > 100 {
+                            missed += 1;
+                        }
+                    },
+                );
+                (first, missed)
+            });
+            if first[3..6] != [0; 3] || missed != 0 {
+                failures.push((kind, mode, context, first, missed));
+            }
         }
     }
     assert!(
         failures.is_empty(),
         "source or cell rebuilt unrelated artwork: {failures:?}"
     );
+}
+
+#[tokio::test]
+async fn linked_source_edit_plan_expires_and_skips_click_and_plain_atom_drags() {
+    use iced::keyboard::{Event as KeyEvent, Location, Modifiers, key};
+
+    let mut plain = Document::default();
+    let plain_atoms = molecule(&mut plain, World::default(), false);
+    let mut cache = cache::SceneCache::default();
+    take_work();
+    assert!(cache.edit_plan(&plain, plain_atoms[0]).is_none());
+    assert!(!cache.retains_edit());
+    assert_eq!(
+        take_work()[0],
+        0,
+        "plain atom drag must not build a resting scene for EditPlan"
+    );
+
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let fixture = placed_figures();
+    let (doc, probe) = setup(
+        AuditKind::LinkedMo,
+        Mode::SourceAtom,
+        &fixture,
+        &fixture,
+        &fixture,
+        true,
+        false,
+    );
+    let (lo, hi) = doc.bounds();
+    let bounds = Rectangle::with_size(iced::Size::new(3600., 2500.));
+    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.smart_guides = true;
+    canvas.camera = Camera {
+        center: lo.lerp(hi, 0.5),
+        zoom: 1.,
+    };
+    canvas.selected = &probe.ids;
+    let start = canvas.camera.screen(probe.point, bounds);
+    let moved = start + Vector::new(14., 9.);
+
+    let (click_work, first_work, first_routes, second_first_work) =
+        in_one_canvas_generation(|| {
+            let mut state = State::default();
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Unavailable,
+            ));
+            assert!(!state.scene.borrow().retains_edit());
+
+            take_work();
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::CursorMoved { position: start },
+                start,
+            );
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                start,
+            );
+            assert!(matches!(&state.gesture, Some(Gesture::Move { ids, .. }) if ids == &probe.ids));
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(start),
+            ));
+            let click_work = take_work();
+            assert!(!state.scene.borrow().retains_edit());
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+                start,
+            );
+            assert!(state.gesture.is_none() && !state.scene.borrow().retains_edit());
+
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                start,
+            );
+            take_work();
+            DRAG_ROUTES.set([0; 5]);
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::CursorMoved { position: moved },
+                moved,
+            );
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(moved),
+            ));
+            let first_work = take_work();
+            let first_routes = DRAG_ROUTES.replace([0; 5]);
+            assert!(state.scene.borrow().retains_edit());
+
+            let escape = key::Key::Named(key::Named::Escape);
+            let cancel = iced::Event::Keyboard(KeyEvent::KeyPressed {
+                key: escape.clone(),
+                modified_key: escape,
+                physical_key: key::Physical::Code(key::Code::Escape),
+                location: Location::Standard,
+                modifiers: Modifiers::empty(),
+                text: None,
+                repeat: false,
+            });
+            canvas.update(&mut state, &cancel, bounds, mouse::Cursor::Available(moved));
+            assert!(state.gesture.is_none() && !state.scene.borrow().retains_edit());
+
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::CursorMoved { position: start },
+                start,
+            );
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                start,
+            );
+            take_work();
+            figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::CursorMoved { position: moved },
+                moved,
+            );
+            black_box(canvas.draw(
+                &state,
+                &renderer,
+                &Theme::Light,
+                bounds,
+                mouse::Cursor::Available(moved),
+            ));
+            let second_first_work = take_work();
+            assert!(state.scene.borrow().retains_edit());
+
+            let mut edited = doc.clone();
+            edited.atom_mut(probe.ids[0]).unwrap().position.x += 5.;
+            state.scene.borrow_mut().opacity(&edited);
+            assert!(!state.scene.borrow().retains_edit());
+
+            (click_work, first_work, first_routes, second_first_work)
+        });
+    assert_eq!(click_work[0], 0, "click must not rebuild the scene");
+    assert_eq!(click_work[3..6], [0; 3], "click must not rebuild plots");
+    assert_eq!(first_routes[3], 1, "first move must use the edit fragment");
+    assert_eq!(
+        first_work[3..6],
+        [0; 3],
+        "first move must reuse cached resting plots: {first_work:?}"
+    );
+    assert_eq!(
+        second_first_work[3..6],
+        [0; 3],
+        "post-cancel drag must reuse cached resting plots: {second_first_work:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "Isolated and contact cube drag pixel readback requires a wgpu adapter"]
+async fn isolated_and_contact_cube_drags_match_full_wgpu() {
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("wgpu"),
+    )
+    .await
+    .expect("headless wgpu renderer");
+    let fixture = placed_figures();
+    let cube = placed_cube_figure();
+    let bounds = Rectangle::with_size(iced::Size::new(960., 420.));
+    let assert_same_pixels = |actual: &[u8], full: &[u8], label: &str| {
+        if actual == full {
+            return;
+        }
+        if let Some(dir) = std::env::var_os("RESHIKI_PREVIEW_EVIDENCE") {
+            for (tag, bytes) in [("split", actual), ("full", full)] {
+                image::save_buffer(
+                    std::path::Path::new(&dir).join(format!("{label}-{tag}.png")),
+                    bytes,
+                    bounds.width as u32,
+                    bounds.height as u32,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+        }
+        let width = bounds.width as usize;
+        let height = bounds.height as usize;
+        let mut diff = 0usize;
+        let mut max_delta = 0u8;
+        let mut min_x = width;
+        let mut max_x = 0usize;
+        let mut min_y = height;
+        let mut max_y = 0usize;
+        for (i, (a, b)) in actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(full.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a != b {
+                diff += 1;
+                let (x, y) = (i % width, i / width);
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                for (ca, cb) in a.iter().zip(b) {
+                    max_delta = max_delta.max(ca.abs_diff(*cb));
+                }
+            }
+        }
+        panic!(
+            "{label}: {diff} differing pixels (max_delta={max_delta}, box={min_x}/{min_y}-{max_x}/{max_y})"
+        );
+    };
+
+    for contact in [false, true] {
+        for zoom in [1., 1.25] {
+            let shifts: &[f32] = if !contact && zoom == 1. {
+                &[0., 0.25]
+            } else {
+                &[0.]
+            };
+            for &camera_shift in shifts {
+                let (mut doc, probe) = setup(
+                    AuditKind::Cube,
+                    Mode::ModelView,
+                    &fixture,
+                    &fixture,
+                    &cube,
+                    false,
+                    false,
+                );
+                if contact {
+                    let mut under = rectangle(&doc, probe.point.offset(-40., -40.), 480., 80.);
+                    under.style.fill = Some(reshiki::palette::Color::Custom([150, 180, 210]));
+                    under.layer = -2;
+                    doc.graphics.push(under);
+                }
+                let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+                canvas.tool = Tool::Select;
+                canvas.smart_guides = false;
+                canvas.bond_drawing = canvas.bond_drawing.unconstrained(true);
+                canvas.camera = Camera {
+                    center: probe.point.offset(85. + camera_shift, 0.),
+                    zoom,
+                };
+                canvas.selected = &probe.ids;
+                let mut state = State {
+                    gesture: Some(probe.edit_gesture()),
+                    ..Default::default()
+                };
+                let mode_name = if contact { "contact" } else { "isolated" };
+                for (step, dx) in [16., 360., 28.].into_iter().enumerate() {
+                    state.cursor = Some(canvas.camera.screen(probe.point.offset(dx, 8.), bounds));
+                    DRAG_ROUTES.set([0; 5]);
+                    models3d::TILE_RENDERS.set(0);
+                    let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+                    let routes = DRAG_ROUTES.get();
+                    if contact {
+                        assert_eq!(
+                            routes,
+                            [0, 0, 0, 0, 1],
+                            "{mode_name} cube zoom={zoom} shift={camera_shift} dx={dx}"
+                        );
+                    } else {
+                        assert_eq!(
+                            routes,
+                            [0, 1, 0, 0, 0],
+                            "{mode_name} cube zoom={zoom} shift={camera_shift} dx={dx}"
+                        );
+                        if step > 0 {
+                            assert_eq!(
+                                models3d::TILE_RENDERS.get(),
+                                0,
+                                "warm isolated cube move must reuse cached tiles (zoom={zoom} shift={camera_shift} dx={dx})"
+                            );
+                        }
+                    }
+                    let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
+                    assert_same_pixels(
+                        &actual,
+                        &full,
+                        &format!("cube-{mode_name}-z{zoom}-s{camera_shift}-dx{dx}"),
+                    );
+                }
+                let at = state.cursor.unwrap();
+                let Some(Edit::MoveModelView(id, delta)) = figure_event(
+                    &canvas,
+                    &mut state,
+                    bounds,
+                    mouse::Event::ButtonReleased(mouse::Button::Left),
+                    at,
+                ) else {
+                    panic!("expected MoveModelView edit on release");
+                };
+                let mut committed = doc.clone();
+                reshiki::models3d::translate(&mut committed, &[id], delta);
+                canvas.doc = &committed;
+                let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+                let fresh = State {
+                    cursor: Some(at),
+                    ..Default::default()
+                };
+                let full = drag_pixels(&canvas, &fresh, &mut renderer, bounds, true);
+                assert_same_pixels(
+                    &actual,
+                    &full,
+                    &format!("cube-{mode_name}-z{zoom}-s{camera_shift}-release"),
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "Stationary straddling translucent shape drag pixel readback requires a wgpu adapter"]
+async fn stationary_straddling_translucent_shapes_match_full_wgpu() {
+    use reshiki::models3d::surface::draw::demo_on_this_thread;
+
+    let mut renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("wgpu"),
+    )
+    .await
+    .expect("headless wgpu renderer");
+    let fixture = placed_figures();
+    let cube = placed_cube_figure();
+    let bounds = Rectangle::with_size(iced::Size::new(960., 420.));
+    let assert_same_pixels = |actual: &[u8], full: &[u8], label: &str| {
+        if actual == full {
+            return;
+        }
+        let width = bounds.width as usize;
+        let height = bounds.height as usize;
+        let mut diff = 0usize;
+        let mut max_delta = 0u8;
+        let mut min_x = width;
+        let mut max_x = 0usize;
+        let mut min_y = height;
+        let mut max_y = 0usize;
+        for (i, (a, b)) in actual
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(full.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a != b {
+                diff += 1;
+                let (x, y) = (i % width, i / width);
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+                for (ca, cb) in a.iter().zip(b) {
+                    max_delta = max_delta.max(ca.abs_diff(*cb));
+                }
+            }
+        }
+        panic!(
+            "{label}: {diff} differing pixels (max_delta={max_delta}, box={min_x}/{min_y}-{max_x}/{max_y})"
+        );
+    };
+    let add_straddling = |doc: &mut Document, anchor: World| {
+        for (offset, layer, color) in [(300., -2, [0, 100, 180]), (325., 2, [200, 90, 0])] {
+            let mut g = rectangle(doc, anchor.offset(offset, -70.), 80., 140.);
+            g.style.fill = Some(reshiki::palette::Color::Custom(color));
+            g.style.effects.opacity = Some(0.55);
+            g.layer = layer;
+            doc.graphics.push(g);
+        }
+    };
+
+    // 1. Prior near probe: Cube ModelView with stationary straddling translucent
+    // rectangles must keep FigurePlan fast path via band split and match full redraw.
+    for zoom in [1., 1.25] {
+        let shifts: &[f32] = if zoom == 1. { &[0., 0.25, 0.5] } else { &[0.] };
+        for &camera_shift in shifts {
+            let (mut doc, probe) = setup(
+                AuditKind::Cube,
+                Mode::ModelView,
+                &fixture,
+                &fixture,
+                &cube,
+                false,
+                false,
+            );
+            add_straddling(&mut doc, probe.point);
+            let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+            canvas.tool = Tool::Select;
+            canvas.smart_guides = false;
+            canvas.bond_drawing = canvas.bond_drawing.unconstrained(true);
+            canvas.camera = Camera {
+                center: probe.point.offset(85. + camera_shift, 0.),
+                zoom,
+            };
+            canvas.selected = &probe.ids;
+            let mut state = State {
+                gesture: Some(probe.edit_gesture()),
+                ..Default::default()
+            };
+            for (dx, contact, warm) in [
+                (16., false, false),
+                (28., false, true),
+                (360., true, false),
+                (20., false, true),
+            ] {
+                state.cursor = Some(canvas.camera.screen(probe.point.offset(dx, 8.), bounds));
+                DRAG_ROUTES.set([0; 5]);
+                models3d::TILE_RENDERS.set(0);
+                let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+                let routes = DRAG_ROUTES.get();
+                let expected_route = if contact {
+                    [0, 0, 0, 0, 1]
+                } else {
+                    [0, 1, 0, 0, 0]
+                };
+                assert_eq!(
+                    routes, expected_route,
+                    "near cube zoom={zoom} shift={camera_shift} dx={dx}"
+                );
+                if warm {
+                    assert_eq!(
+                        models3d::TILE_RENDERS.get(),
+                        0,
+                        "warm near cube move must reuse cached tiles (zoom={zoom} shift={camera_shift} dx={dx})"
+                    );
+                }
+                let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
+                assert_same_pixels(
+                    &actual,
+                    &full,
+                    &format!("near-cube-z{zoom}-s{camera_shift}-dx{dx}"),
+                );
+            }
+            let at = state.cursor.unwrap();
+            let Some(Edit::MoveModelView(id, delta)) = figure_event(
+                &canvas,
+                &mut state,
+                bounds,
+                mouse::Event::ButtonReleased(mouse::Button::Left),
+                at,
+            ) else {
+                panic!("expected MoveModelView edit on release");
+            };
+            let mut committed = doc.clone();
+            reshiki::models3d::translate(&mut committed, &[id], delta);
+            canvas.doc = &committed;
+            let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+            let fresh = State {
+                cursor: Some(at),
+                ..Default::default()
+            };
+            let full = drag_pixels(&canvas, &fresh, &mut renderer, bounds, true);
+            assert_same_pixels(
+                &actual,
+                &full,
+                &format!("near-cube-z{zoom}-s{camera_shift}-release"),
+            );
+        }
+    }
+
+    // 2. Artwork FigurePlan (MO diagram with raster orbital surfaces) with stationary
+    // straddling translucent rectangles keeps FigurePlan fast path via band split.
+    {
+        let (mut doc, probe) = setup(
+            AuditKind::Mo,
+            Mode::Whole,
+            &fixture,
+            &fixture,
+            &cube,
+            false,
+            false,
+        );
+        add_straddling(&mut doc, probe.point);
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.tool = Tool::Select;
+        canvas.smart_guides = false;
+        canvas.camera = Camera {
+            center: probe.point.offset(140., 0.),
+            zoom: 1.,
+        };
+        canvas.selected = &probe.ids;
+        let mut state = State {
+            gesture: Some(probe.edit_gesture()),
+            ..Default::default()
+        };
+        let rect_lo = canvas.camera.screen(probe.point.offset(296., -74.), bounds);
+        let rect_hi = canvas.camera.screen(probe.point.offset(409., 74.), bounds);
+        let x0 = (rect_lo.x.floor().max(0.) as usize).min(bounds.width as usize);
+        let x1 = (rect_hi.x.ceil().max(0.) as usize).min(bounds.width as usize);
+        let y0 = (rect_lo.y.floor().max(0.) as usize).min(bounds.height as usize);
+        let y1 = (rect_hi.y.ceil().max(0.) as usize).min(bounds.height as usize);
+        for (step, dx) in [16., 28.].into_iter().enumerate() {
+            state.cursor = Some(canvas.camera.screen(probe.point.offset(dx, 8.), bounds));
+            DRAG_ROUTES.set([0; 5]);
+            models3d::TILE_RENDERS.set(0);
+            let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+            assert_eq!(DRAG_ROUTES.get(), [0, 1, 0, 0, 0], "near MO dx={dx}");
+            if step > 0 {
+                assert_eq!(models3d::TILE_RENDERS.get(), 0, "warm near MO tiles");
+            }
+            let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
+            let width = bounds.width as usize;
+            let mut rect_diffs = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let off = (y * width + x) * 4;
+                    if actual[off..off + 4] != full[off..off + 4] {
+                        rect_diffs += 1;
+                    }
+                }
+            }
+            assert_eq!(
+                rect_diffs, 0,
+                "stationary straddling rectangles differed during MO drag at dx={dx}"
+            );
+            let changed = actual
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(full.as_chunks::<4>().0)
+                .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8))
+                .count();
+            assert!(changed < 400, "near MO dx={dx}: {changed} changed pixels");
+        }
+    }
+
+    // 3. Rigid non-figure 3D orbital model with stationary straddling translucent
+    // rectangles falls back cleanly to full ordered painter with zero pixel diff.
+    {
+        struct DemoReset;
+        impl Drop for DemoReset {
+            fn drop(&mut self) {
+                let _ = demo_on_this_thread(None);
+            }
+        }
+        demo_on_this_thread(Some("pi,look=shaded,opacity=50")).unwrap();
+        let _reset = DemoReset;
+        let mut doc = acene(1);
+        let ids = doc.all_ids();
+        doc.translate(&ids, -76.34, 0.);
+        let (_, hi) = doc.bounds();
+        let anchor = doc.atoms[2].position;
+        // Place the straddling rectangles 120 world units clear of the 3D model.
+        add_straddling(&mut doc, World::new(hi.x - 180., 0.));
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.camera = Camera {
+            center: World::new(hi.x + 40., 0.),
+            zoom: 1.25,
+        };
+        canvas.selected = &ids;
+        canvas.tool = Tool::Select;
+        canvas.smart_guides = false;
+        let origin = canvas.camera.screen(anchor, bounds);
+        let mut state = State {
+            gesture: Some(Gesture::Move {
+                start: canvas.camera.world(origin, bounds),
+                ids: ids.clone(),
+                clicked: ids.clone(),
+            }),
+            ..Default::default()
+        };
+        for dx in [12.5, 24.] {
+            state.cursor = Some(origin + Vector::new(dx, 0.));
+            DRAG_ROUTES.set([0; 5]);
+            let actual = drag_pixels(&canvas, &state, &mut renderer, bounds, true);
+            assert_eq!(
+                DRAG_ROUTES.get(),
+                [0, 0, 0, 0, 1],
+                "rigid non-figure model with straddling stationary rectangles must fall back (dx={dx})"
+            );
+            let full = drag_pixels(&canvas, &state, &mut renderer, bounds, false);
+            assert_same_pixels(&actual, &full, &format!("near-orbital-dx{dx}"));
+        }
+    }
 }
 
 #[tokio::test]

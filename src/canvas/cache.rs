@@ -364,6 +364,11 @@ impl SceneCache {
         matches!(self.figure, Some((_, Some(_))))
     }
 
+    #[cfg(test)]
+    pub(super) fn retains_edit(&self) -> bool {
+        matches!(self.edit, Some((_, Some(_))))
+    }
+
     pub(super) fn release_move(&mut self) {
         self.figure = None;
         self.edit = None;
@@ -531,7 +536,8 @@ impl SceneCache {
     pub fn edit_plan(&mut self, doc: &Document, id: u64) -> Option<&EditPlan> {
         self.document(doc);
         if !matches!(&self.edit, Some((key, _)) if *key == id) {
-            self.edit = Some((id, EditPlan::new(doc, id)));
+            let plan = EditPlan::with_resting(doc, id, || self.scene(doc));
+            self.edit = Some((id, plan));
         }
         self.edit.as_ref()?.1.as_ref()
     }

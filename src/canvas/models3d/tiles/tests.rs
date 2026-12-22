@@ -17,33 +17,295 @@ fn software_tile_drag_rounds_half_samples_consistently_across_the_viewport_edge(
 
 #[test]
 fn half_sample_tile_split_keeps_stationary_tile_position_fixed() {
-    let bounds = Rectangle::new(Point::ORIGIN, Size::new(1024., 512.));
-    let camera = Camera {
-        center: World::new(0.25, 0.25),
-        zoom: 1.,
-    };
-    let scale = camera.zoom * OVERSAMPLE;
-    let world = |x: i64, y: i64| World::new(x as f32 / scale, y as f32 / scale);
-    let place = |anchor_x: i64, tile_x: i64, software: bool| {
-        let anchor = tile_anchor(
-            camera.screen(world(anchor_x, 0), bounds),
+    let place = |camera: Camera, bounds: Rectangle, origin_x: i64, tile_x: i64, software: bool| {
+        let ([ax, _], anchor) = run_anchor(
+            [origin_x, 0],
+            camera,
             Vector::ZERO,
+            bounds,
             OVERSAMPLE,
             software,
         );
-        anchor.x + (tile_x - anchor_x) as f32 / OVERSAMPLE
+        anchor.x + (tile_x - ax) as f32 / OVERSAMPLE
     };
-    for software in [false, true] {
-        assert_eq!(
-            place(-1024, 0, software),
-            place(0, 0, software),
-            "Splitting off a tile at raster x=-1024 must not shift a stationary tile at x=0"
-        );
+    let cases = [
+        (
+            Rectangle::new(Point::ORIGIN, Size::new(1024., 512.)),
+            Camera {
+                center: World::new(0.25, 0.25),
+                zoom: 1.,
+            },
+            -1024,
+        ),
+        // Fractional zoom + offset: old software origin division rounded -699 / 2.5
+        // down by one half-sample, jumping the stationary x=0 tile from 399.5 to 400.0.
+        (
+            Rectangle::new(Point::ORIGIN, Size::new(800., 512.)),
+            Camera {
+                center: World::new(0.2, 0.),
+                zoom: 1.25,
+            },
+            -699,
+        ),
+    ];
+    for (bounds, camera, split_x) in cases {
+        for software in [false, true] {
+            assert_eq!(
+                place(camera, bounds, split_x, 0, software),
+                place(camera, bounds, 0, 0, software),
+                "Splitting off a tile at raster x={split_x} must not shift a stationary tile at x=0 (software={software})"
+            );
+        }
     }
 }
 
 #[test]
-fn turning_tile_keeps_paint_order_and_the_upload_budget() {
+fn gpu_tile_grid_snaps_tile_seams_to_integer_logical_pixels() {
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(960., 420.));
+    for zoom in [1., 1.25] {
+        let scale = zoom * OVERSAMPLE;
+        for shift in [0., 0.25, 0.5, 0.75] {
+            let camera = Camera {
+                center: World::new(85. + shift, 1.35),
+                zoom,
+            };
+            // Odd first-tile bounds and different cell origins must all place
+            // TILE-aligned seams on the same integer logical pixel grid.
+            let ([ax_a, ay_a], anchor_a) =
+                run_anchor([-77, -77], camera, Vector::ZERO, bounds, OVERSAMPLE, false);
+            let ([ax_b, ay_b], anchor_b) =
+                run_anchor([512, 0], camera, Vector::ZERO, bounds, OVERSAMPLE, false);
+            let seam_a =
+                anchor_a + Vector::new((512 - ax_a) as f32 / OVERSAMPLE, -ay_a as f32 / OVERSAMPLE);
+            let seam_b =
+                anchor_b + Vector::new((512 - ax_b) as f32 / OVERSAMPLE, -ay_b as f32 / OVERSAMPLE);
+            assert_eq!(seam_a, seam_b, "zoom={zoom} shift={shift}");
+            assert_eq!(
+                seam_a.x.fract(),
+                0.,
+                "x seam must be integer at zoom={zoom} shift={shift}: {seam_a:?}"
+            );
+            assert_eq!(
+                seam_a.y.fract(),
+                0.,
+                "y seam must be integer at zoom={zoom} shift={shift}: {seam_a:?}"
+            );
+
+            // Rigidly translated drag tiles must agree with full-redraw tiles
+            // at every integer screen displacement.
+            for (dx, dy) in [(16., 8.), (360., 8.), (28., 8.)] {
+                let delta = Vector::new(dx * zoom, dy * zoom);
+                let shifted_x = (dx * scale).round() as i64;
+                let shifted_y = (dy * scale).round() as i64;
+                let ([ax_drag, ay_drag], anchor_drag) =
+                    run_anchor([-77, -77], camera, delta, bounds, OVERSAMPLE, false);
+                let ([ax_full, ay_full], anchor_full) = run_anchor(
+                    [-77 + shifted_x, -77 + shifted_y],
+                    camera,
+                    Vector::ZERO,
+                    bounds,
+                    OVERSAMPLE,
+                    false,
+                );
+                let drag_pos = anchor_drag
+                    + Vector::new(
+                        (-77 - ax_drag) as f32 / OVERSAMPLE,
+                        (-77 - ay_drag) as f32 / OVERSAMPLE,
+                    );
+                let full_pos = anchor_full
+                    + Vector::new(
+                        (-77 + shifted_x - ax_full) as f32 / OVERSAMPLE,
+                        (-77 + shifted_y - ay_full) as f32 / OVERSAMPLE,
+                    );
+                assert_eq!(
+                    drag_pos, full_pos,
+                    "zoom={zoom} shift={shift} dx={dx} dy={dy}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gpu_half_pixel_drag_anchor_matches_full_redraw_with_drag_origin() {
+    // Reproduces rigid_partial_orbital_drag_matches_whole_preview_and_reuses_tiles
+    // with dx=12.5, zoom=1.25, width=800, center.x=60: the shifted camera's world
+    // origin lands at x=337.5, so omitting drag_origin snaps it to 338.0 (+0.5px).
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(800., 500.));
+    let camera = Camera {
+        center: World::new(60., 0.),
+        zoom: 1.25,
+    };
+    let dx_px = 12.5_f32;
+    let dx_world = dx_px / camera.zoom;
+    let shifted_camera = Camera {
+        center: camera.center.offset(-dx_world, 0.),
+        ..camera
+    };
+    assert_eq!(camera.screen(World::default(), bounds).x, 325.);
+    assert_eq!(shifted_camera.screen(World::default(), bounds).x, 337.5);
+
+    let scale = camera.zoom * OVERSAMPLE;
+    let shifted_x = (dx_world * scale).round() as i64;
+    assert_eq!(shifted_x, 25);
+
+    let ([ax_drag, ay_drag], anchor_drag) = run_anchor(
+        [-77, -77],
+        camera,
+        Vector::new(dx_px, 0.),
+        bounds,
+        OVERSAMPLE,
+        false,
+    );
+    let ([ax_full, ay_full], anchor_full) = run_anchor(
+        [-77 + shifted_x, -77],
+        camera,
+        Vector::ZERO,
+        bounds,
+        OVERSAMPLE,
+        false,
+    );
+    let drag_pos = anchor_drag
+        + Vector::new(
+            (-77 - ax_drag) as f32 / OVERSAMPLE,
+            (-77 - ay_drag) as f32 / OVERSAMPLE,
+        );
+    let full_pos = anchor_full
+        + Vector::new(
+            (-77 + shifted_x - ax_full) as f32 / OVERSAMPLE,
+            (-77 - ay_full) as f32 / OVERSAMPLE,
+        );
+    assert_eq!(drag_pos, full_pos);
+
+    // Without drag_origin, snapping the shifted camera shifts the tile by +0.5px.
+    let ([ax_missing, ay_missing], anchor_missing) = run_anchor(
+        [-77, -77],
+        shifted_camera,
+        Vector::ZERO,
+        bounds,
+        OVERSAMPLE,
+        false,
+    );
+    let missing_origin_pos = anchor_missing
+        + Vector::new(
+            (-77 - ax_missing) as f32 / OVERSAMPLE,
+            (-77 - ay_missing) as f32 / OVERSAMPLE,
+        );
+    assert_eq!(missing_origin_pos.x - full_pos.x, 0.5);
+}
+
+#[test]
+fn surface_tiles_match_when_translated_across_origin() {
+    use reshiki::graphics::PathCommand;
+    use reshiki::scene::{Outline, SurfaceFill, SurfaceGroup, SurfaceStroke};
+
+    let build = |dx: f32, dy: f32| {
+        let p = |x: f32, y: f32| World::new(x + dx, y + dy);
+        let region = vec![
+            PathCommand::Move(p(-6.005, -5.005)),
+            PathCommand::Cubic(p(-2.345, -7.125), p(4.655, -3.455), p(7.005, -0.005)),
+            PathCommand::Cubic(p(5.125, 4.345), p(-3.875, 5.125), p(-6.005, -5.005)),
+            PathCommand::Close,
+        ];
+        let tone = vec![
+            PathCommand::Move(p(-4.125, -3.005)),
+            PathCommand::Line(p(4.375, -1.005)),
+            PathCommand::Line(p(2.125, 3.005)),
+            PathCommand::Close,
+        ];
+        let stroke = vec![
+            PathCommand::Move(p(-6.005, -5.005)),
+            PathCommand::Cubic(p(-2.345, -7.125), p(4.655, -3.455), p(7.005, -0.005)),
+        ];
+        vec![Primitive::Surface {
+            groups: vec![SurfaceGroup {
+                alpha: 0.9,
+                fills: vec![SurfaceFill {
+                    region,
+                    color: [90, 140, 200],
+                    tones: vec![(tone, [180, 120, 110])],
+                    phase: None,
+                }],
+                strokes: vec![SurfaceStroke {
+                    paths: stroke,
+                    outline: Outline {
+                        color: [40, 50, 70],
+                        alpha: 1.,
+                        width: 0.8,
+                    },
+                    phase: None,
+                }],
+            }],
+        }]
+    };
+    let origin = World::new(-12., -12.);
+    for scale in [2., 2.5] {
+        let side = (24. * scale) as u32;
+        let base = pixels(&build(0., 0.), origin, scale, side, side).unwrap();
+        assert!(base.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+        for (dx, dy) in [(16., 8.), (28., 8.), (360., 8.)] {
+            let moved = pixels(&build(dx, dy), origin.offset(dx, dy), scale, side, side).unwrap();
+            assert_eq!(
+                base, moved,
+                "surface tile pixels changed at scale={scale} dx={dx} dy={dy}"
+            );
+        }
+    }
+}
+
+#[test]
+fn moving_a_mapped_cube_across_a_tile_boundary_preserves_every_sample() {
+    let doc = crate::canvas::performance::placed_cube_figure();
+    let ids = doc.models[0].linked_ids(&doc);
+    let bounds = Rectangle::with_size(Size::new(1400., 500.));
+    for zoom in [1., 1.25] {
+        let samples = |doc: &Document| {
+            let scene = scene::primitives(doc);
+            // A mapped field and both panels have distinct origins. Render
+            // each contiguous run with the same atoms and bonds as the GPU.
+            scene
+                .chunk_by(|a, b| is_model(a) == is_model(b))
+                .filter(|run| is_model(&run[0]))
+                .map(|run| {
+                    let tiles = plan(
+                        run,
+                        Camera {
+                            zoom,
+                            ..Default::default()
+                        },
+                        bounds,
+                    );
+                    assert_eq!(tiles.len(), 1);
+                    let [x, y, right, bottom] = tiles[0].rect;
+                    let scale = zoom * OVERSAMPLE;
+                    pixels(
+                        run,
+                        World::new(x as f32 / scale, y as f32 / scale),
+                        scale,
+                        (right - x) as u32,
+                        (bottom - y) as u32,
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let original = samples(&doc);
+        assert_eq!(original.len(), 3);
+        assert!(
+            original
+                .iter()
+                .all(|image| image.as_chunks::<4>().0.iter().any(|p| p[3] != 0))
+        );
+        for dx in [16., 360., 28.] {
+            let mut moved = doc.clone();
+            reshiki::models3d::translate(&mut moved, &ids, World::new(dx, 8.));
+            assert!(original == samples(&moved), "dx={dx}, zoom={zoom}");
+        }
+    }
+}
+
+#[test]
+fn surface_tile_keeps_paint_order_and_the_upload_budget() {
     let first = Tile {
         key: 1,
         rect: [0, 0, TILE, 128],
@@ -54,7 +316,7 @@ fn turning_tile_keeps_paint_order_and_the_upload_budget() {
         rect: [TILE, 0, 2 * TILE, 128],
         parts: vec![(1, Some(0)), (2, None), (3, None)],
     };
-    let merged = turning_tile(&[first.clone(), second.clone()]).unwrap();
+    let merged = surface_tile(&[first.clone(), second.clone()]).unwrap();
     assert_eq!(merged.rect, [0, 0, 2 * TILE, 128]);
     assert_eq!(
         merged.parts,
@@ -64,7 +326,7 @@ fn turning_tile_keeps_paint_order_and_the_upload_budget() {
         rect: [TILE, 0, 2 * TILE, TILE],
         ..second
     };
-    assert!(turning_tile(&[first, too_large]).is_none());
+    assert!(surface_tile(&[first, too_large]).is_none());
 }
 
 #[test]
@@ -1513,4 +1775,191 @@ fn studio_axis_halo_clears_the_rasterized_model() {
     };
     assert!(holes(&expected) > 100);
     assert!(holes(&expected).abs_diff(holes(&studio)) < 10);
+}
+
+#[tokio::test]
+async fn cold_warm_and_mixed_multitile_draws_match_sequential_pixels_and_order() {
+    use iced::advanced::{Renderer as _, graphics::geometry::Renderer as _, renderer::Headless};
+
+    let doc = model(Style::SpaceFilling);
+    let run = scene::primitives(&doc);
+    let (lo, hi) = scene::bounds(&run);
+    let bounds = Rectangle::with_size(Size::new(800., 600.));
+    let camera = Camera {
+        center: lo.lerp(hi, 0.5),
+        zoom: 6.,
+    };
+    let theme = doc.canvas_theme;
+    let mut prepared = PreparedRun::new(&run);
+    let tiles = prepared.plan(camera, bounds, theme, OVERSAMPLE);
+    assert!(
+        tiles.len() >= 4,
+        "expected >= 4 visible tiles for multi-tile cold draw, got {}",
+        tiles.len()
+    );
+
+    let scale = camera.zoom * OVERSAMPLE;
+    let expected: Vec<(u64, [u32; 2], Vec<u8>)> = tiles
+        .iter()
+        .map(|tile| {
+            let [x0, y0, x1, y1] = tile.rect;
+            let size = [(x1 - x0) as u32, (y1 - y0) as u32];
+            let rgba = pixels_on(
+                &primitives(&run, &tile.parts),
+                World::new(x0 as f32 / scale, y0 as f32 / scale),
+                scale,
+                size[0],
+                size[1],
+                theme,
+            )
+            .expect("sequential reference tile");
+            (tile.key, size, rgba)
+        })
+        .collect();
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("tiny-skia headless renderer");
+    let mut render_frame = |prepared: &mut PreparedRun| {
+        renderer.reset(bounds);
+        let mut frame = layered::Frame::new(&renderer, bounds.size()).with_canvas(theme);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), iced::Color::WHITE);
+        begin(&doc);
+        TILE_RENDERS.set(0);
+        prepared.draw(&mut frame, &run, camera, bounds, 1., None);
+        end();
+        for geometry in frame.finish() {
+            renderer.draw_geometry(geometry);
+        }
+        let screenshot = Headless::screenshot(
+            &mut renderer,
+            Size::new(bounds.width as u32, bounds.height as u32),
+            1.,
+            iced::Color::WHITE,
+        );
+        (screenshot, TILE_RENDERS.get())
+    };
+    let verify_cache = || {
+        TILES.with_borrow(|cache| {
+            assert_eq!(cache.tiles.len(), expected.len());
+            let mut clocks = Vec::with_capacity(expected.len());
+            let mut ids = Vec::with_capacity(expected.len());
+            for (key, size, rgba) in &expected {
+                let (handle, bytes, clock, _) = cache.tiles.get(key).expect("tile cached");
+                assert_eq!(*bytes, rgba.len());
+                let Handle::Rgba {
+                    id,
+                    width,
+                    height,
+                    pixels,
+                    ..
+                } = handle
+                else {
+                    panic!("expected RGBA handle for tile {key}");
+                };
+                assert_eq!([*width, *height], *size);
+                assert_eq!(pixels.as_ref(), rgba.as_slice());
+                clocks.push(*clock);
+                ids.push(*id);
+            }
+            assert!(
+                clocks.windows(2).all(|pair| pair[0] < pair[1]),
+                "cache order must follow planned tile order: {clocks:?}"
+            );
+            ids
+        })
+    };
+
+    // 1. Cold draw rasterizes every tile, admits exact sequential pixels in order.
+    TILES.take();
+    #[cfg(not(target_arch = "wasm32"))]
+    let multicore = std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2);
+    #[cfg(not(target_arch = "wasm32"))]
+    if multicore {
+        let cold_batch = render_cold(&run, &tiles[..2], scale, theme);
+        assert_eq!(
+            cold_batch,
+            vec![Some(expected[0].2.clone()), Some(expected[1].2.clone())]
+        );
+    }
+    let (cold_shot, cold_renders) = render_frame(&mut prepared);
+    assert_eq!(cold_renders, tiles.len());
+    assert!(cold_shot.chunks(4).any(|p| p[0] < 200));
+    let cold_ids = verify_cache();
+
+    // 2. Second draw reuses every cached handle with zero rasterizations.
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(render_cold(&run, &tiles, scale, theme).is_empty());
+    let (warm_shot, warm_renders) = render_frame(&mut prepared);
+    assert_eq!(warm_renders, 0);
+    assert_eq!(warm_shot, cold_shot);
+    assert_eq!(verify_cache(), cold_ids);
+
+    // 3. Mixed hit/miss draw reuses surviving handles and rasterizes only misses.
+    let evicted: Vec<u64> = tiles
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 1)
+        .map(|(_, tile)| tile.key)
+        .collect();
+    assert!(evicted.len() >= 2);
+    TILES.with_borrow_mut(|cache| {
+        for key in &evicted {
+            if let Some((_, bytes, ..)) = cache.tiles.remove(key) {
+                cache.bytes -= bytes;
+            }
+        }
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    if multicore {
+        let mixed_batch = render_cold(&run, &tiles[..4], scale, theme);
+        assert_eq!(
+            mixed_batch,
+            vec![
+                None,
+                Some(expected[1].2.clone()),
+                None,
+                Some(expected[3].2.clone()),
+            ]
+        );
+    }
+    let (mixed_shot, mixed_renders) = render_frame(&mut prepared);
+    assert_eq!(mixed_renders, evicted.len());
+    assert_eq!(mixed_shot, cold_shot);
+    let mixed_ids = verify_cache();
+    for (i, (before, after)) in cold_ids.iter().zip(&mixed_ids).enumerate() {
+        if i % 2 == 0 {
+            assert_eq!(after, before, "cached hit tile {i} must keep its handle");
+        } else {
+            assert_ne!(after, before, "evicted miss tile {i} was re-created");
+        }
+    }
+}
+
+#[test]
+fn demultiply_matches_tiny_skia_over_all_valid_channel_alpha_pairs() {
+    let mut rgba = Vec::with_capacity(256 * 257 * 2);
+    let mut expected = Vec::with_capacity(256 * 257 * 2);
+    for a in 0..=u8::MAX {
+        for c in 0..=a {
+            let (r, g, b) = (c, a - c, c / 2);
+            rgba.extend_from_slice(&[r, g, b, a]);
+            let straight = resvg::tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a)
+                .expect("valid premultiplied pixel")
+                .demultiply();
+            expected.extend_from_slice(&[
+                straight.red(),
+                straight.green(),
+                straight.blue(),
+                straight.alpha(),
+            ]);
+        }
+    }
+    assert_eq!(demultiply(&mut rgba), Some(()));
+    assert_eq!(rgba, expected);
+    assert_eq!(demultiply(&mut [10, 0, 0, 5]), None);
 }
