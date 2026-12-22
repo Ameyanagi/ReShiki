@@ -418,6 +418,14 @@ fn assert_metafile_background(opaque: bool) {
     // Exercise the same GDI fallback used by OLE's presentation cache at a
     // much larger size. Only file exports paint their canvas background.
     let result = replay_metafile(&bytes, 800, 1600);
+    assert!(reshiki_metafile::drawing(&bytes).is_none());
+    let editable = reshiki_metafile::embed_drawing(bytes.clone(), b"RSKD\x01").unwrap();
+    assert_eq!(office_size_mm(&editable), office_size_mm(&bytes));
+    assert_eq!(replay_metafile(&editable, 800, 1600), result);
+    assert_eq!(
+        replay_metafile_plus(&editable, 80, 160),
+        replay_metafile_plus(&bytes, 80, 160)
+    );
     let at = |x: usize, y: usize| &result[(y * 800 + x) * 4..(y * 800 + x) * 4 + 3];
     assert_eq!(
         at(760, 1520),

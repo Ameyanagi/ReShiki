@@ -450,18 +450,16 @@ impl Recovery {
         old: Option<&Source>,
         studio3d_json: Option<&str>,
     ) -> Result<Replacement, String> {
-        let same_path = old.is_some_and(|old| old.path == self.session);
         #[cfg(not(target_arch = "wasm32"))]
-        let same_path = same_path
-            || old.is_some_and(|old| {
-                std::fs::symlink_metadata(&self.session)
+        if old.is_some_and(|old| {
+            old.path == self.session
+                || std::fs::symlink_metadata(&self.session)
                     .is_ok_and(|metadata| metadata.file_type().is_symlink())
-                    || std::fs::canonicalize(&self.session)
-                        .ok()
-                        .zip(std::fs::canonicalize(&old.path).ok())
-                        .is_some_and(|(destination, original)| destination == original)
-            });
-        if same_path {
+                || std::fs::canonicalize(&self.session)
+                    .ok()
+                    .zip(std::fs::canonicalize(&old.path).ok())
+                    .is_some_and(|(destination, original)| destination == original)
+        }) {
             return Err("A recovered copy must use a different recovery path".into());
         }
         document.validate()?;
@@ -498,23 +496,37 @@ impl Recovery {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let retire = old.filter(|old| old.path != self.session && old.matches());
-            // No await separates validation from this batch. The browser sink
-            // compares both previous byte strings again in its durable transaction.
-            crate::storage::write_replacing(
-                &self.session,
-                &bytes,
-                retire.map(|old| old.path.as_path()),
-            )?;
-            Ok(match old {
-                Some(old) if retire.is_some() => Replacement {
-                    original: Some(old.clone()),
-                    ..Replacement::default()
-                },
-                Some(old) => old.preserved(&old.path),
-                None => Replacement::default(),
-            })
+            self.write_browser_draft(&bytes, old)
         }
+    }
+
+    /// Commit a snapshot after synchronous or worker encoding. Check the old
+    /// draft here, since it might have changed while the worker was running.
+    #[cfg(target_arch = "wasm32")]
+    pub fn write_browser_draft(
+        &self,
+        bytes: &[u8],
+        old: Option<&Source>,
+    ) -> Result<Replacement, String> {
+        if old.is_some_and(|old| old.path == self.session) {
+            return Err("A recovered copy must use a different recovery path".into());
+        }
+        let retire = old.filter(|old| old.matches());
+        // No await separates validation from this batch. The browser sink
+        // compares both previous byte strings again in its durable transaction.
+        crate::storage::write_replacing(
+            &self.session,
+            bytes,
+            retire.map(|old| old.path.as_path()),
+        )?;
+        Ok(match old {
+            Some(old) if retire.is_some() => Replacement {
+                original: Some(old.clone()),
+                ..Replacement::default()
+            },
+            Some(old) => old.preserved(&old.path),
+            None => Replacement::default(),
+        })
     }
     pub fn clear(&self) -> Result<(), String> {
         remove(&self.session)

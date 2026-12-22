@@ -3761,3 +3761,46 @@ fn import_into_this_tab_is_discoverable_and_distinct_from_open() {
         let _ = app.update(Message::Commands(Action::Close));
     }
 }
+
+#[test]
+fn print_command_remains_available_in_browser_and_keeps_assistant_excluded() {
+    use crate::app::{InspectorTab, assistant, printing};
+    use reshiki::printing::Scope;
+
+    assert!(!catalog::browser_unavailable(&Message::Printing(
+        printing::Action::Start(Scope::Document)
+    )));
+    assert!(!catalog::browser_unavailable(&Message::Printing(
+        printing::Action::Start(Scope::Selection)
+    )));
+    assert!(catalog::browser_unavailable(&Message::Assistant(
+        assistant::Action::Open
+    )));
+    assert!(catalog::browser_unavailable(&Message::Inspector(
+        InspectorTab::Assistant
+    )));
+
+    let mut app = app();
+    let list = catalog::build(&app);
+    let print = list
+        .iter()
+        .find(|command| command.name == "Print…")
+        .expect("Print… is listed in the palette");
+    assert_eq!(print.category, Category::File);
+    assert_eq!(print.need, Need::Nothing);
+    assert_eq!(
+        print.keys,
+        shortcuts::label(&Message::Printing(printing::Action::Start(Scope::Document))).unwrap()
+    );
+    assert!(matches!(
+        &print.run,
+        Run::Send(messages)
+            if matches!(
+                messages.as_slice(),
+                [Message::Printing(printing::Action::Start(Scope::Document))]
+            )
+    ));
+
+    search(&mut app, "print");
+    assert_eq!(top(&app).name, "Print…");
+}

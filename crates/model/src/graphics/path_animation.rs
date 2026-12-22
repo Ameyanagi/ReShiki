@@ -65,12 +65,12 @@ pub struct PathFrames {
 
 mod packed {
     use base64::Engine;
-    use serde::{Deserialize, Deserializer, Serializer};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
     use std::sync::Arc;
 
     pub fn serialize<S: Serializer>(values: &Arc<[f32]>, serializer: S) -> Result<S::Ok, S::Error> {
         let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(bytes))
+        reshiki_qcdata::compact::worker::Base64(&bytes).serialize(serializer)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[f32]>, D::Error> {
@@ -81,7 +81,13 @@ mod packed {
         if text.len() / 4 * 3 > super::PathFrames::MAX_VALUES * 4 {
             return Ok(Arc::from([]));
         }
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(text) else {
+        let bytes = if let Some(raw) =
+            reshiki_qcdata::compact::worker::opened_bytes(&text, super::PathFrames::MAX_VALUES * 4)
+        {
+            raw
+        } else if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(text) {
+            decoded
+        } else {
             return Ok(Arc::from([]));
         };
         match bytes.as_chunks::<4>() {

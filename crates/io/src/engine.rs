@@ -1,5 +1,7 @@
 use crate::document::Document;
 use serde::{Deserialize, Serialize};
+#[cfg(any(all(target_arch = "wasm32", feature = "browser"), test))]
+pub mod browser;
 mod coordgen;
 pub(crate) mod export_notices;
 pub mod native_aromatic;
@@ -297,6 +299,12 @@ impl LocalEngine<NativeBackend> {
         fragment: impl Into<crate::editing::AnalysisFragment>,
     ) -> Result<PropertyAnalysis, String> {
         let fragment = fragment.into();
+        #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+        if self.inchi.is_none()
+            && let Some(result) = browser::properties(&fragment).await
+        {
+            return result;
+        }
         native_response::analyze_properties(fragment, self.inchi.clone()).await
     }
 
@@ -329,6 +337,13 @@ impl<B: ChemistryEngine> ChemistryEngine for LocalEngine<B> {
         use base64::{Engine, engine::general_purpose::STANDARD};
         if request.protocol != PROTOCOL {
             return Err("Unsupported protocol version".into());
+        }
+        #[cfg(all(target_arch = "wasm32", feature = "browser"))]
+        if self.native_responses
+            && self.inchi.is_none()
+            && let Some(result) = browser::execute(&request).await
+        {
+            return result;
         }
         if self.native_responses
             && matches!(request.operation.as_str(), "fischer" | "fischer_wedge")

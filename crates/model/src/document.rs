@@ -870,44 +870,57 @@ impl Document {
     }
     /// [`Self::file_json`] with the view the drawing was saved in.
     pub fn file_json_with_view(&self, view: Option<View>) -> Result<Vec<u8>, String> {
+        serde_json::to_vec_pretty(&self.file_with_view(view)).map_err(|e| e.to_string())
+    }
+    /// Apply the save policy and capture snapshots from this process before
+    /// the browser hands large binary fields to a worker for compression.
+    pub fn file_with_view(&self, view: Option<View>) -> impl Serialize {
+        self.current().into_file(view)
+    }
+    /// Let a browser worker measure imported data before applying the same
+    /// file policy to this drawing's original, full-precision results.
+    pub async fn current_with_measurements(
+        &self,
+        measure: impl AsyncFnMut(&reshiki_qcdata::CalcResult) -> Result<usize, String>,
+    ) -> Result<Self, String> {
+        let science = self
+            .science
+            .saved_with_measurements(&self.orbital_pins(), measure)
+            .await?;
+        Ok(self.current_with_science(science))
+    }
+    /// Add the optional editor view to a prepared native file snapshot.
+    pub fn into_file(self, view: Option<View>) -> impl Serialize {
         #[derive(Serialize)]
-        struct File<'a> {
+        struct File {
             #[serde(flatten)]
-            doc: &'a Document,
+            doc: Document,
             #[serde(skip_serializing_if = "Option::is_none")]
             view: Option<View>,
         }
-        serde_json::to_vec_pretty(&File {
-            doc: &self.current(),
-            view,
-        })
-        .map_err(|e| e.to_string())
+        File { doc: self, view }
     }
     /// A copy marked with its required native version, for files, clipboard
     /// data and recovery drafts, so reading them back never migrates again.
     /// Calculation results take their saved form here, so every stored
     /// copy saves only what the file policy keeps.
     pub fn current(&self) -> Self {
+        self.current_with_science(self.science.saved_with_pins(&self.orbital_pins()))
+    }
+    fn current_with_science(&self, science: crate::science::Science) -> Self {
         let mut saved = Self {
             version: self.file_version(),
-            science: self.science.saved_with_pins(&self.orbital_pins()),
+            science,
             ..self.clone()
         };
+        self.refresh_surface_snapshots(&mut saved);
         for model in &mut saved.models {
-            crate::models3d::refresh_surface_snapshot(self, model);
             if let Some(volume) = &mut model.volume
                 && volume.computed_only()
                 && saved.science.esp_result(volume).is_ok()
             {
                 volume.fields.clear();
             }
-        }
-        for mo in saved
-            .graphics
-            .iter_mut()
-            .filter_map(|g| g.mo.as_deref_mut())
-        {
-            mo.refresh_snapshots(self);
         }
         saved.version = saved.version.max(saved.file_version());
         saved
@@ -946,16 +959,30 @@ impl Document {
         })
     }
 
-    /// Copy the cube surface snapshots into a document going to an isolated renderer.
+    fn refresh_surface_snapshots(&self, snapshot: &mut Self) {
+        for model in &mut snapshot.models {
+            crate::models3d::refresh_surface_snapshot(self, model);
+        }
+        for mo in snapshot
+            .graphics
+            .iter_mut()
+            .filter_map(|g| g.mo.as_deref_mut())
+        {
+            mo.refresh_snapshots(self);
+        }
+    }
+
+    /// Carry live meshes as pictures into a worker with its own mesh cache.
     #[doc(hidden)]
-    pub fn with_cube_surface_snapshots(&self) -> Option<Self> {
-        self.models.iter().any(|m| m.volume.is_some()).then(|| {
-            let mut snapshot = self.clone();
-            for model in snapshot.models.iter_mut().filter(|m| m.volume.is_some()) {
-                crate::models3d::refresh_surface_snapshot(self, model);
-            }
-            snapshot
-        })
+    pub fn with_surface_snapshots(&self) -> Option<Self> {
+        if !self.models.iter().any(|m| m.volume.is_some())
+            && self.orbital_figures().next().is_none()
+        {
+            return None;
+        }
+        let mut snapshot = self.clone();
+        self.refresh_surface_snapshots(&mut snapshot);
+        Some(snapshot)
     }
 
     fn orbital_figures(

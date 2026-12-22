@@ -1027,6 +1027,81 @@ fn internal_round_trip_keeps_full_data() {
     assert_eq!(native.science.results[0].result.as_ref(), &full.light(&[]));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn imported_save_measurements_respect_budget_order_pins_and_keep_full() {
+    use crate::models3d::surface::{Figure, OrbitalRef};
+    use reshiki_qcdata::compact::worker;
+
+    let (mut doc, ids) = chain(128);
+    let start = launch(&doc, ids[0], 0, 1).unwrap();
+    let mut large = imported(result(&start.frame, Task::Hessian, true));
+    // Repetitive blocks use the codec's stored fallback and exceed 2 MB.
+    large.hessian_hartree_per_bohr2.fill(0.25);
+    large
+        .orbitals
+        .as_mut()
+        .unwrap()
+        .alpha
+        .coefficients
+        .fill(0.25);
+    large.omitted_bytes = Some(31);
+    let key = result_key(&large);
+    add_result(&mut doc, &start, large);
+    doc.models[0].surface = Some(Figure {
+        orbital: OrbitalRef {
+            result: key,
+            spin: Spin::Alpha,
+            index: 4,
+            localized: false,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    });
+    let mut small = imported(result(&start.frame, Task::Energy, false));
+    small.gradient_hartree_per_bohr = vec![0.125; start.frame.numbers.len() * 3];
+    add_result(&mut doc, &start, small);
+    let original = doc.science.results[0].result.clone();
+
+    for (large_full, small_full, expected_measurements) in
+        [(false, false, 4), (true, false, 4), (true, true, 0)]
+    {
+        doc.science.results[0].keep_full = large_full;
+        doc.science.results[1].keep_full = small_full;
+        let mut measured = 0;
+        let saved = doc
+            .current_with_measurements(async |result| {
+                measured += 1;
+                match worker::prepare(result)? {
+                    worker::Save::Ready(bytes) => Ok(bytes.len()),
+                    worker::Save::Pending(data) => Ok(worker::finish(&data)?.len()),
+                }
+            })
+            .await
+            .unwrap()
+            .into_file(None);
+        let bytes = match worker::prepare(&saved).unwrap() {
+            worker::Save::Ready(bytes) => bytes,
+            worker::Save::Pending(data) => worker::finish(&data).unwrap(),
+        };
+        drop(saved);
+        assert_eq!(measured, expected_measurements);
+        assert!(bytes == doc.file_json().unwrap());
+        let rows = Document::from_native_file(&bytes).unwrap().science.results;
+        if !large_full {
+            assert_eq!(rows[0].result.orbitals.as_ref().unwrap().alpha.rows, [4]);
+            assert!(rows[0].result.omitted_bytes.unwrap() > 31);
+        }
+        assert_eq!(
+            rows[1].result.gradient_hartree_per_bohr.is_empty(),
+            large_full && !small_full
+        );
+    }
+    assert!(Arc::ptr_eq(&original, &doc.science.results[0].result));
+    assert_eq!(original.omitted_bytes, Some(31));
+}
+
 #[test]
 fn keep_full_toggle_shares_the_payload() {
     let (mut doc, oxygen) = water();

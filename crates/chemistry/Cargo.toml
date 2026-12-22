@@ -8,7 +8,7 @@ description = "Molecular preparation, depiction, identifiers and properties for 
 
 [features]
 default = []
-browser = ["cosmolkit-inchi/browser-clock"]
+browser = ["dep:reshiki-browser-worker", "cosmolkit-inchi/browser-clock"]
 # Optional Python/RDKit development oracles, never part of release builds.
 rdkit-reference = []
 
@@ -26,8 +26,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
 thiserror = "2"
 
-# The InChI helper process exists only on the desktop; the browser runs the
-# kernel in-process.
+# The desktop uses a helper process. Browser editors dispatch to a Web Worker.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = [
   "process",
@@ -40,6 +39,7 @@ tokio = { version = "1", features = [
 ] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+reshiki-browser-worker = { path = "../browser-worker", optional = true }
 web-time = "1"
 
 [build-dependencies]

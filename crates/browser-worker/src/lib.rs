@@ -1,5 +1,8 @@
 //! One bounded module worker per job kind. Requests are posted only after the
 //! ready handshake, so an unavailable worker can fall back before work starts.
+#![forbid(unsafe_code)]
+#![cfg(target_arch = "wasm32")]
+
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
@@ -23,7 +26,7 @@ impl Cancel {
     pub fn stop(&self) {
         self.0.store(true, Ordering::Release);
     }
-    pub(crate) fn stopped(&self) -> bool {
+    pub fn stopped(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
 }
@@ -43,7 +46,7 @@ struct Pool {
     active: RefCell<Option<web_sys::Worker>>,
     busy: Cell<bool>,
     loading: Cell<bool>,
-    waiters: RefCell<VecDeque<u64>>,
+    waiters: RefCell<VecDeque<(u64, Cancel)>>,
     next: Cell<u64>,
 }
 struct Turn {
@@ -55,7 +58,7 @@ impl Drop for Turn {
         self.pool
             .waiters
             .borrow_mut()
-            .retain(|ticket| *ticket != self.ticket);
+            .retain(|(ticket, _)| *ticket != self.ticket);
     }
 }
 thread_local! {
@@ -71,15 +74,13 @@ pub fn set_worker(factory: js_sys::Function) {
 
 /// Free retained worker memories and invalidate active and queued requests.
 pub fn shutdown() {
-    FACTORY.set(None);
+    // The module keeps its configured factory for the next editor mount.
     GENERATION.set(GENERATION.get().wrapping_add(1));
-    POOLS.with_borrow(|pools| {
-        for pool in pools.values() {
-            for worker in [pool.idle.take(), pool.active.take()].into_iter().flatten() {
-                worker.terminate();
-            }
+    for pool in POOLS.take().into_values() {
+        for worker in [pool.idle.take(), pool.active.take()].into_iter().flatten() {
+            worker.terminate();
         }
-    });
+    }
 }
 
 pub fn loading(job: &'static str) -> bool {
@@ -116,6 +117,30 @@ impl Drop for Request {
     }
 }
 
+/// Engine futures are Send on every target. Keep the JS worker and its
+/// callbacks on the local executor and send only the bytes back to the caller.
+/// Dropping the caller stops the job, including while it waits for a worker.
+pub async fn exchange_send(
+    job: &'static str,
+    bytes: &[u8],
+    deadline: Duration,
+) -> Result<Vec<u8>, Failure> {
+    struct Pending(Cancel);
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            self.0.stop();
+        }
+    }
+    let pending = Pending(Cancel::default());
+    let cancel = pending.0.clone();
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    let bytes = bytes.to_vec();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = sender.send(exchange(job, &bytes, &cancel, deadline).await);
+    });
+    receiver.await.unwrap_or(Err(Failure::Cancelled))
+}
+
 /// A successful worker is reused. Dropping, cancelling or failing a request
 /// terminates it, so late replies cannot reach another request.
 pub async fn exchange(
@@ -125,19 +150,25 @@ pub async fn exchange(
     deadline: Duration,
 ) -> Result<Vec<u8>, Failure> {
     let pool = POOLS.with_borrow_mut(|pools| pools.entry(job).or_default().clone());
-    if pool.waiters.borrow().len() + usize::from(pool.busy.get()) >= MAX_PENDING {
-        return Err(Failure::Failed(format!("The {job} worker queue is full")));
-    }
     let generation = GENERATION.get();
     let ticket = pool.next.get();
     pool.next.set(ticket.wrapping_add(1));
-    pool.waiters.borrow_mut().push_back(ticket);
+    {
+        // Superseded loads can arrive faster than the next poll. Release
+        // their queue slots now so the newest load can still join the line.
+        let mut waiters = pool.waiters.borrow_mut();
+        waiters.retain(|(_, token)| !token.stopped());
+        if waiters.len() + usize::from(pool.busy.get()) >= MAX_PENDING {
+            return Err(Failure::Failed(format!("The {job} worker queue is full")));
+        }
+        waiters.push_back((ticket, cancel.clone()));
+    }
     let turn = Turn {
         pool: pool.clone(),
         ticket,
     };
     let queued = Instant::now();
-    while pool.busy.get() || pool.waiters.borrow().front().copied() != Some(ticket) {
+    while pool.busy.get() || pool.waiters.borrow().front().map(|w| w.0) != Some(ticket) {
         if cancel.stopped() || generation != GENERATION.get() {
             return Err(Failure::Cancelled);
         }

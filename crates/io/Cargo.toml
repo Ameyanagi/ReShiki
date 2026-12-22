@@ -9,7 +9,7 @@ description = "Exchange formats, chemistry engine, export and recovery for ReShi
 [features]
 default = []
 # Opt into JavaScript-backed operational clocks in wasm-bindgen hosts.
-browser = ["reshiki-process-heap/browser", "reshiki-model/browser"]
+browser = ["dep:reshiki-browser-worker", "reshiki-process-heap/browser", "reshiki-model/browser"]
 # Optional Python/RDKit development oracles, never part of release builds.
 rdkit-reference = ["reshiki-model/rdkit-reference"]
 
@@ -63,6 +63,7 @@ rustix = { version = "1.1.4", features = ["process"] }
 # The browser has no processes, files or threads; blocking work runs inline,
 # and only the JoinError type is still needed there.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+reshiki-browser-worker = { path = "../browser-worker", optional = true }
 tokio = { version = "1", default-features = false, features = ["rt"] }
 web-time = "1"
 

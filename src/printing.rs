@@ -38,7 +38,7 @@ struct Request<'a> {
 }
 
 pub fn available() -> bool {
-    cfg!(any(target_os = "macos", windows))
+    cfg!(any(target_os = "macos", windows, target_arch = "wasm32"))
 }
 
 /// A non-mutating snapshot; an unpaged drawing uses a centered A4 sheet.
@@ -107,19 +107,49 @@ pub fn snapshot(doc: &Document, ids: &[u64], scope: Scope) -> Result<Document, S
 }
 pub fn prepare(doc: Document, title: String) -> Result<Prepared, String> {
     let pdf = crate::export::pages_pdf(&doc, crate::export::Background::Canvas)?;
-    if pdf.len() > 128 * 1024 * 1024 {
-        return Err("The print snapshot exceeds 128 MB. Print a smaller selection.".into());
-    }
     Ok(Prepared {
         #[cfg(windows)]
         native: Arc::new(crate::native_windows::print_snapshot(&doc)?),
-        pdf: Arc::new(pdf),
-        title: title
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(200)
-            .collect(),
+        pdf: checked(pdf)?,
+        title: sanitized(title),
     })
+}
+/// [`prepare`] for the browser editor: the page PDF renders in the export worker.
+#[cfg(target_arch = "wasm32")]
+pub async fn prepare_browser(
+    engine: &crate::engine::LocalEngine,
+    doc: Document,
+    title: String,
+) -> Result<Prepared, String> {
+    let pdf = crate::browser_render::publication(
+        engine,
+        doc,
+        "pdf",
+        true,
+        false,
+        crate::export::Background::Canvas,
+        STYLE.png_dpi,
+        crate::export::FILE_PIXELS,
+    )
+    .await?
+    .bytes;
+    Ok(Prepared {
+        pdf: checked(pdf)?,
+        title: sanitized(title),
+    })
+}
+fn checked(pdf: Vec<u8>) -> Result<Arc<Vec<u8>>, String> {
+    if pdf.len() > 128 * 1024 * 1024 {
+        return Err("The print snapshot exceeds 128 MB. Print a smaller selection.".into());
+    }
+    Ok(Arc::new(pdf))
+}
+fn sanitized(title: String) -> String {
+    title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
 }
 #[cfg(not(any(windows, target_arch = "wasm32")))]
 fn helper() -> Result<PathBuf, String> {
@@ -135,9 +165,11 @@ async fn drain_errors(mut input: impl tokio::io::AsyncRead + Unpin) -> Result<Ve
     Ok(result)
 }
 #[cfg(target_arch = "wasm32")]
-pub async fn show_dialog(_job: Prepared) -> Result<Outcome, String> {
-    Err("Printing is not available in the browser".into())
-}
+mod browser;
+/// Hands the PDF to the browser's print dialog. `completed` means the handoff;
+/// browsers do not report whether the person printed or cancelled.
+#[cfg(target_arch = "wasm32")]
+pub use browser::{close_dialog, show_dialog};
 
 #[cfg(windows)]
 pub async fn show_dialog(job: Prepared) -> Result<Outcome, String> {

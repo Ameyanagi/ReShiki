@@ -33,12 +33,17 @@ pub const SELECT_ONE_MOLECULE: &str = "Select one whole molecule to predict NMR 
 const UNRESOLVED_GROUP: &str = "Unresolved attached-H group; not a stereospecific peak assignment";
 
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    any(target_arch = "wasm32", test),
+    derive(Serialize, serde::Deserialize)
+)]
 pub struct Request {
     pub source: Document,
     pub atom_ids: Vec<u64>,
     pub fingerprint: String,
 }
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(any(target_arch = "wasm32", test), derive(serde::Deserialize))]
 pub struct Row {
     pub atom_id: u64,
     pub hydrogen_ids: Vec<u64>,
@@ -87,6 +92,7 @@ impl Row {
     }
 }
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(any(target_arch = "wasm32", test), derive(serde::Deserialize))]
 pub struct Report {
     pub nucleus: Nucleus,
     pub atom_ids: Vec<u64>,
@@ -322,6 +328,15 @@ pub fn parse_index(text: &str) -> Result<Index, String> {
         return Err("NMR index requires a compatible versioned encoder".into());
     }
     Ok(index)
+}
+
+/// The editor has already isolated the selected molecule. Keep its drawing
+/// IDs and fingerprint intact so a late answer can be checked against edits.
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn browser_respond(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let (request, nucleus): (Request, Nucleus) =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid NMR request: {e}"))?;
+    serde_json::to_vec(&predict(&request, nucleus)).map_err(|e| e.to_string())
 }
 
 pub fn predict(request: &Request, nucleus: Nucleus) -> Result<Report, String> {

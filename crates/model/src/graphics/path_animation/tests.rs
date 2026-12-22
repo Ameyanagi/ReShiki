@@ -169,6 +169,14 @@ fn the_claisen_path_keeps_its_frames_in_about_nine_kilobytes() {
     let json = serde_json::to_string(&path).unwrap();
     assert!((9_000..9_500).contains(&json.len()), "{}", json.len());
     assert_eq!(serde_json::from_str::<PathFrames>(&json).unwrap(), path);
+
+    use reshiki_qcdata::compact::worker;
+    let worker::Save::Pending(request) = worker::prepare(&path).unwrap() else {
+        panic!("Animation positions should be encoded off the page");
+    };
+    assert!(worker::finish(&request).unwrap() == serde_json::to_vec_pretty(&path).unwrap());
+    let reply = worker::opened(&path).unwrap();
+    assert_eq!(worker::restore::<PathFrames>(reply).unwrap(), path);
 }
 
 #[test]

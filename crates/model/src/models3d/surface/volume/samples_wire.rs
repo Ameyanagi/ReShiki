@@ -1,8 +1,8 @@
 //! Exact little-endian f32 samples in a bounded Base64 string.
 
-use base64::{Engine, display::Base64Display, engine::general_purpose::STANDARD};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{
-    Deserializer, Serializer,
+    Deserializer, Serialize, Serializer,
     de::{self, SeqAccess, Visitor},
 };
 use std::fmt;
@@ -16,7 +16,7 @@ pub(super) fn serialize<S: Serializer>(values: &[f32], serializer: S) -> Result<
     for value in values {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
-    serializer.collect_str(&Base64Display::new(&bytes, &STANDARD))
+    reshiki_qcdata::compact::worker::Base64(&bytes).serialize(serializer)
 }
 
 pub(super) fn deserialize<'de, D: Deserializer<'de>>(
@@ -38,7 +38,10 @@ impl<'de> Visitor<'de> for Samples {
         if text.len() > MAX_ENCODED {
             return Err(E::custom("Too many encoded cube samples"));
         }
-        let bytes = STANDARD.decode(text).map_err(E::custom)?;
+        let bytes = match reshiki_qcdata::compact::worker::opened_bytes(text, MAX_SAMPLES * 4) {
+            Some(raw) => raw,
+            None => STANDARD.decode(text).map_err(E::custom)?,
+        };
         let (samples, rest) = bytes.as_chunks::<4>();
         if !rest.is_empty() || samples.len() > MAX_SAMPLES {
             return Err(E::custom("Invalid byte count for cube samples"));

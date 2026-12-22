@@ -87,6 +87,47 @@ pub(super) enum Work {
     Clear,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) fn execute(
+    path: PathBuf,
+    work: Work,
+) -> impl Future<Output = Result<Replacement, String>> {
+    // Capture the owner while scheduling, before the task can be delayed
+    // past destroy and a subsequent mount. A clear needs no worker slot.
+    let writes = crate::web::recovery_writes();
+    async move {
+        let recovery = Recovery { session: path };
+        let Work::Save {
+            document,
+            source,
+            retire_candidate,
+            studio3d_json,
+        } = work
+        else {
+            if writes.cancel.stopped() {
+                return Err("The editor stopped".into());
+            }
+            return recovery.clear().map(|()| Replacement::default());
+        };
+        let _turn = writes.turn.lock().await;
+        if writes.cancel.stopped() {
+            return Err("The editor stopped".into());
+        }
+        let bytes = reshiki::browser_render::native::draft(
+            *document,
+            source,
+            studio3d_json,
+            &writes.cancel,
+        )
+        .await?;
+        if writes.cancel.stopped() {
+            return Err("The editor stopped".into());
+        }
+        recovery.write_browser_draft(&bytes, retire_candidate.as_ref())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn execute(path: PathBuf, work: Work) -> Result<Replacement, String> {
     reshiki::task::spawn_blocking(move || {
         let recovery = Recovery { session: path };
