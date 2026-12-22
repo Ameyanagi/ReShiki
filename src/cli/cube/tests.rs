@@ -4,7 +4,7 @@ use crate::qcdata::{Frame, Orbitals, esp::Potential};
 use std::sync::atomic::AtomicBool;
 
 /// The largest error a filled `esp.cube` node may have, in hartree/e.
-const FILL_TOLERANCE: f64 = 2e-3;
+const FILL_TOLERANCE: f64 = 1e-4;
 
 /// The orbitals and geometry of a Molden fixture.
 fn molden(name: &str) -> (Orbitals, Frame) {
@@ -491,7 +491,7 @@ fn check_band(name: &str, spacing: f64) {
     let dense = |[x, y, z]: [usize; 3]| f64::from(density[x + nx * (y + ny * z)]) >= EXACT_DENSITY;
     let near = |i: usize| {
         let [x, y, z] = node(i);
-        let span = |c: usize, n: usize| c.saturating_sub(2)..=(c + 2).min(n - 1);
+        let span = |c: usize, n: usize| c.saturating_sub(3)..=(c + 3).min(n - 1);
         span(x, nx).any(|x| span(y, ny).any(|y| span(z, nz).any(|z| dense([x, y, z]))))
     };
     let (mut exact, mut worst) = (0, 0_f64);
@@ -508,14 +508,47 @@ fn check_band(name: &str, spacing: f64) {
             worst = worst.max(error);
         }
     }
-    assert!(exact > 0 && exact <= exact_nodes && exact_nodes < written.len());
+    assert!(exact > 0 && exact <= exact_nodes);
+    if spacing > MAX_FILL_SPACING {
+        assert_eq!(exact_nodes, written.len());
+    } else {
+        assert!(exact_nodes < written.len());
+    }
     assert!(worst <= FILL_TOLERANCE, "{name}: fill off by {worst}");
+}
+
+#[test]
+fn esp_fill_uses_only_exact_samples_even_at_the_faces() {
+    for n in 2..=16 {
+        for c in 0..n {
+            let weights = fill_weights(c, n);
+            for &(offset, _) in weights {
+                let index = c.checked_add_signed(offset).unwrap();
+                assert!(index < n && coarse(index, n));
+            }
+            // An L-point interpolant reproduces every polynomial below degree L.
+            for power in 0..weights.len() as i32 {
+                let value: f64 = weights
+                    .iter()
+                    .map(|&(dx, w)| w * (c as f64 + dx as f64).powi(power))
+                    .sum();
+                assert_eq!(value, (c as f64).powi(power), "n={n} c={c} power={power}");
+            }
+        }
+    }
 }
 
 #[test]
 fn esp_is_exact_near_the_density_and_interpolated_outside() {
     check_band("water-gfn2", 0.3);
     check_band("methyl-gfn2", 0.25);
+}
+
+#[test]
+fn coarse_esp_grids_evaluate_the_outer_nodes_directly() {
+    // At 0.75 bohr, interpolating the low-density nodes missed by 0.019 Eₕ/e.
+    check_band("water-gfn2", 0.75);
+    check_band("methyl-gfn2", 1.0);
 }
 
 #[test]

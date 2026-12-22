@@ -525,12 +525,11 @@ electrons the xTB basis holds; core electrons count with the nuclei.
 charges and that density, from nuclear-attraction integrals over the full
 density matrix, the same calculation as the app's ESP surface. It is exact
 at every node of each grid cell with a corner where the density is at least
-0.0005 bohr^-3, half the app's default isovalue, and one node beyond. A density surface at 0.0005
-or above, such as the app's 0.001 or `renderEsp`'s 0.002, therefore reads only
-exact values. Further out, where the potential is smooth, every second node
-along each axis is exact and the nodes between are trilinear from them. That
-fill was within 4e-4 hartree/e of the exact potential (RMS 3e-5 or less) for
-benzene, anisole and nitrobenzene, and no node is left empty. The grid step is `--spacing` (default
+0.0005 bohr^-3 and two nodes beyond each such cell. For a spacing above
+0.3 bohr it evaluates every node directly. On finer grids it evaluates every
+second node along each axis and the final node in the outer region. The
+exporter interpolates the rest from six exact samples along each axis, using
+four near the faces of the box or two on very short axes. The grid step is `--spacing` (default
 0.25 bohr, never coarsened), and the box covers the density down to 1e-6
 bohr^-3. Cropping there dropped under 1e-4 electrons for benzene and anisole,
 less than the 0.25 bohr grid itself misses. A box over 4,000,000 points
@@ -544,14 +543,19 @@ the field, so the app opens them as a density and a potential and can map one
 onto the other; the second line of `esp.cube` states where it is exact. The
 JSON line gains `density_cube` and `esp_cube`, each with `file`, `unit`
 (`bohr^-3` or `hartree/e`), `spacing_bohr` and `points`. `esp_cube` also has
-`exact_density_min` (0.0005), `fill` (`interpolated`) and `exact_nodes`, the
-number of nodes calculated. `cubes` is then empty unless `--orbitals` names
+`exact_density_min` (0.0005), `fill` (`exact` if every node was evaluated,
+otherwise `interpolated`) and `exact_nodes`, the number of nodes evaluated
+directly. `cubes` is then empty unless `--orbitals` names
 some.
 
-g-xTB's potential orders the directing effects of ring substituents correctly,
-but over π faces it is about 4 kcal/(mol·e) less negative than B3LYP/def2-SVP,
-and about 2.5 times too positive for nitrobenzene. That is a property of the
-method, not of the grid.
+The colour over a ring depends on the sampling position. In a g-xTB check of
+anisole and toluene, the potential above and below the para carbon was more
+negative than the mean over the meta carbons on the 0.002 bohr^-3 surface.
+The mean over the ortho carbons was less negative than the meta mean in both
+molecules. For toluene that order reversed at a fixed height of 1.7 Å.
+The same trend appeared when PySCF evaluated the potential directly from
+the xTB density matrix. A colour map alone cannot predict where a substituent
+will direct a reaction.
 
 With `--alpb` or `--gbsa`, the GFN2-xTB density is the solvated one: the
 solvent polarizes it through the SCF. g-xTB has no solvation model of its own,

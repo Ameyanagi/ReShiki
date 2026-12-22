@@ -3,6 +3,7 @@
 use crate::Error;
 use std::ops::{Index, IndexMut};
 
+#[derive(Clone)]
 pub(in crate::walsh) struct Matrix {
     rows: usize,
     cols: usize,

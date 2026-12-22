@@ -191,7 +191,16 @@ pub(super) fn run(
                             "exact_density_min".into(),
                             json!(super::cube::EXACT_DENSITY),
                         ),
-                        ("fill".into(), json!("interpolated")),
+                        (
+                            "fill".into(),
+                            json!(
+                                if grid.exact_nodes == grid.points.iter().product::<usize>() {
+                                    "exact"
+                                } else {
+                                    "interpolated"
+                                }
+                            ),
+                        ),
                         ("exact_nodes".into(), json!(grid.exact_nodes)),
                     ]);
                 }
