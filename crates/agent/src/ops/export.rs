@@ -29,7 +29,7 @@ use std::sync::Arc;
 pub const EXPORT: ToolSpec = ToolSpec {
     name: "export",
     title: Some("Export file"),
-    description: "Export a session document as a file, exactly as the app's Export command makes it: svg, pdf or png figures on the drawing's background, or cdxml, cdx, mol, rxn, smiles, rsmi (reaction SMILES) or inchi chemistry. PNG resolution steps down from the style's dpi until the image fits export_png_pixels. The file comes back inline, at most max_output_bytes (info reports both budgets), with a receipt {format, byte_len, detail}.",
+    description: "Export inline with a receipt. PNG dpi adjusts to export_png_pixels.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: true,

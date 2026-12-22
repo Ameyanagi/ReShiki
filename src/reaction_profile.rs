@@ -231,10 +231,11 @@ pub fn arrow_profile<'b>(
 /// its linked refinement found no reliable barrier; and whether the drawing
 /// has changed since it ran.
 pub fn saved_arrow_search(doc: &Document, arrow: u64) -> Option<(&Arc<CalcResult>, bool)> {
+    let previews = reactions::Previews::new(doc);
     let latest = doc.science.results.iter().rev().find_map(|stored| {
         let result = &stored.result;
         let link = doc.science.attachment(stored.attachment)?;
-        let bound = saved_search(result).is_some_and(|search| search.arrow == Some(arrow))
+        let bound = crate::xtb_data::ts::saved_search_on(&previews, arrow, result).is_some()
             && is_ts(result)
             && bound_arrow(doc, arrow, &link.atoms).is_some();
         bound.then_some(result)

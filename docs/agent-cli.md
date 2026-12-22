@@ -439,6 +439,37 @@ the arrangement of the figure. To write one:
    }
    ```
 
+### Draw a reaction mechanism
+
+The [SN2 example](images/agent-api-p1/sn2-mechanism.json) shows chloride
+displacing bromide. To make an editable drawing, download the JSON and run
+
+```sh
+reshiki --cli schema mechanism > mechanism-schema.json
+reshiki --cli compose sn2-mechanism.json -o sn2.rsk
+reshiki --cli convert sn2.rsk -o sn2.svg
+```
+
+Use `proposal.sketch` with empty `molecules` and `reactions`. Number atoms and
+bonds from zero in the order they appear in their arrays. Positions are in
+bond lengths.
+
+- Set an atom's `lone_pairs` to a count from 0 to 4 or a list of distinct
+  sides from `top`, `right`, `bottom` and `left`. Set `partial` to `"+"` or
+  `"-"` for a δ mark. Formal charge comes from `charge`. Set `show_carbon`
+  to `true` to draw the C label on one carbon.
+- An electron arrow uses `kind: "curved"` for a pair or `kind: "fishhook"`
+  for one electron. Its `from` and `to` can each be an atom, a bond or a
+  lone pair on a named side. For example, the first attack in this drawing is
+  `{"kind":"curved","from":{"lone_pair":{"atom":0,"side":"right"}},"to":{"atom":1}}`.
+  The second arrow runs from `{"bond":0}` to `{"atom":2}`. These arrows
+  stay attached as the atoms move. Use `start` and `end` for a reaction arrow.
+- Use bond order `7` for forming or breaking bonds, with `display: "dashed"`
+  for two dashed rails or `"plain"` for one solid and one dashed rail.
+- In `brackets`, supply `{"atoms":[3,4,5],"superscript":"‡⁻"}` or replace
+  `atoms` with `start` and `end` points at the top left and bottom right.
+  The superscript gives this transition state a net charge of −1.
+
 ## analyze
 
 ```text
@@ -1054,7 +1085,8 @@ reshiki --cli schema NAME
 
 `reshiki --cli help schema` prints the [full help](agent-reference.md#reshiki---cli-schema).
 
-NAME is `proposal`. Prints the Proposal JSON Schema that `compose` reads. The
+NAME is `proposal` for the in-app Proposal schema or `mechanism` for the same
+schema with [mechanism drawing fields](#draw-a-reaction-mechanism). The
 MCP server publishes a shorter form of it, without `explanation` and
 `replace_ids`, which `compose` fills in. The schema is one JSON line without
 `experimental` and `api`, so you can save it as a schema file:
@@ -1165,12 +1197,12 @@ to stderr and exits 1.
 reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
-    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--charge N] [--uhf N] [--alpb NAME | --gbsa NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
 ```
 
 Searches for a transition state with GFN2-xTB (default) or g-xTB, using axtb
-conventions, in the gas phase or, with `--alpb`, in implicit solvent. The selected method computes the entire path, endpoint
+conventions, in the gas phase or in implicit solvent with `--alpb` or `--gbsa`. The selected method computes the entire path, endpoint
 relaxation, saddle, Hessian, frequencies and IRC. g-xTB is closer to DFT energies;
 slower for large molecules. The command requires the `xtb` feature.
 The `calc`, `calculate` and `ts` commands are absent from discovery help and
@@ -1204,6 +1236,7 @@ physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is 
 | `--charge N`        | ts      | Molecular charge. Defaults to 0.                                                                                                 |
 | `--uhf N`           | ts      | Unpaired electron count. The worker infers it from the valence electron count when omitted.                                      |
 | `--alpb NAME`       | ts      | Run every step in ALPB solvent, as the app's Level block does. See [Solvent](#ts-solvent).                                       |
+| `--gbsa NAME`       | ts      | Use GBSA for every step of an XYZ search. Omit `--alpb` when using this option.                                                  |
 | `--etemp K`         | ts      | Initial electronic temperature in kelvin, finite and at least zero. Defaults to the selected method's temperature.               |
 | `--max-iter N`      | ts      | Initial SCF iteration limit, a positive 32-bit unsigned integer. Defaults to the selected method's limit.                        |
 | `--scf-retry K[:N]` | ts      | Replace automatic retries. Repeat in the desired order. The optional limit inherits the initial limit when omitted.              |
@@ -1231,9 +1264,10 @@ failed or mixed-method verification is rejected; use explicit `--ts` and
 endpoint inputs to treat its geometry as a new seed.
 
 <a id="ts-solvent"></a>
-`--alpb NAME` takes the solvents of the app's Level block: water, methanol,
+For an XYZ search, `--alpb NAME` and `--gbsa NAME` both accept water, methanol,
 DMSO, chloroform, toluene, acetone, acetonitrile, THF and hexane, in any letter
-case. The workers open the same ALPB model as the app. With g-xTB, which has no
+case. Choose one model. A drawing opened with `ts --rsk` retains the app’s ALPB
+level and accepts `--solvent NAME`. With g-xTB, which has no
 solvation model of its own, the GFN2-xTB solvation energy is added, as in the
 app. Every step uses the solvent: endpoint relaxation, the path, the saddle, both
 frequency checks and the IRC. The table names the solvent after the method,
@@ -1243,9 +1277,9 @@ so `path-orbitals` computes the path's orbitals in the same solvent. On a
 g-xTB path (`--method gxtb` or `--refine gxtb`), the solvent enters only through
 the GFN2-xTB correction to the energies and gradients, so the g-xTB orbitals along
 it are gas-phase. Refinement `--from` a solvated
-GFN2-xTB directory keeps its solvent. An `--alpb` that disagrees with the
-source report is an error. `--gbsa` is refused because the app's searches have
-no GBSA option.
+GFN2-xTB directory keeps its solvent. A different solvent name or model is
+an error. For example, a search using `--gbsa water` can be refined in the
+same solvent by leaving both options out.
 
 Older output directories have no `report.json`. For those directories only,
 `--from` accepts their three XYZ files as geometry seeds, says so on stderr,
@@ -1390,9 +1424,25 @@ reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
 
 Drawing mode runs one arrow using the desktop Calculate card's defaults. The
 arrow must be forward, equilibrium or bent and have a valid reaction preview.
-Omit `--arrow` when exactly one arrow qualifies. Otherwise the command lists
+Omit `--arrow` when exactly one reaction step qualifies. Otherwise the command lists
 the arrows with their stable IDs and reaction previews. Resting-state schemes
 require the desktop app.
+
+For a drawn A → [TS]‡ → B, either arrow ID selects one step when the bracket
+encloses a partial bond and the composition and charge match both endpoints.
+Some drawings record the same A and B on both arrows. When those arrows flank
+the same marked molecule, ReShiki uses the recorded endpoints once. This also
+works for an inversion without a partial bond. A barrier search still needs
+a supported change in bonding. The search maps the atoms
+of A to B and keeps the sketch and any original arrow assignments. The
+bracket can carry a net charge such as `‡⁻`. Do not add it a second time
+to formal charges that already give the same total. A partial charge mark
+does not contribute to the total.
+
+If Cl⁻ sits outside the row, attach the curved arrow to Cl⁻ at one end
+and to the substrate at the other. When the inferred reactants are short
+of chlorine, ReShiki can follow that link to include the ion. Assigning
+the reactants explicitly also works.
 
 Use `--pin A:B` for each reactant/product atom pair to fix, using drawing atom
 IDs. `--accept-proposed` confirms an ambiguous mapping or a drawn endpoint

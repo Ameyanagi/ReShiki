@@ -42,7 +42,7 @@ pub(crate) const MAX_PATH_BYTES: usize = 4096;
 pub const FILE_OPEN: ToolSpec = ToolSpec {
     name: "file_open",
     title: Some("Open file"),
-    description: "Open a structure file or a native ReShiki drawing as a new session document and return what import returns, plus source {path, bytes}. Files are at most max_text_bytes. Every call creates another document; close the ones you no longer need with document_close.",
+    description: "Open a structure or .rsk up to max_text_bytes in a new document.",
     input_schema: open_schema,
     hints: Some(Hints {
         read_only: false,
@@ -55,7 +55,7 @@ pub const FILE_OPEN: ToolSpec = ToolSpec {
 pub const FILE_SAVE: ToolSpec = ToolSpec {
     name: "file_save",
     title: Some("Save file"),
-    description: "Save a session document as a file: a native ReShiki drawing (reshiki or rsk, .rsk), svg, pdf or png figures, or cdxml, cdx, mol, rxn, smiles, rsmi or inchi chemistry, made exactly as export makes them. Every file is at most max_output_bytes. Returns a receipt {path, format, byte_len, replaced, detail}.",
+    description: "Save a .rsk or export up to max_output_bytes.",
     input_schema: save_schema,
     hints: Some(Hints {
         read_only: false,

@@ -25,7 +25,7 @@ use super::{
     store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Req, Snapshot},
     wire::{
         DocHandle, IdRemapJson, ObjectId, Principal, Revision, described, handle_schema,
-        ids_schema, nullable, revision_schema, warnings,
+        ids_schema, nullable, object_id_schema, revision_schema, warnings,
     },
 };
 use crate::{
@@ -118,7 +118,16 @@ fn schema_for(attached: bool) -> Value {
         },
         "required": ["document", "edit", "source", "ids", "base_revision", "idempotency_key", "set"],
         "additionalProperties": false,
-        "$defs": {"set_target": set::target_schema()},
+        "$defs": {
+            "set_target": set::target_schema(),
+            "side": {"enum":["top","right","bottom","left"]},
+            "anchor": {"anyOf":[
+                object_id_schema(),
+                {"type":"array","items":object_id_schema(),"minItems":2,"maxItems":2},
+                {"type":"object","additionalProperties":false,"required":["atom","side"],
+                 "properties":{"atom":object_id_schema(),"side":{"$ref":"#/$defs/side"}}}
+            ]}
+        },
     })
 }
 
@@ -634,15 +643,20 @@ fn edit(
         }
         Action::Set(set) => {
             let snapshot = current(store, req, &document, base_revision)?;
-            let (doc, notices) = set.edit(&snapshot.doc)?;
+            let (doc, mut notices) = set.edit(&snapshot.doc)?;
             let mut report = Report::new(document, versions.clone());
             if doc == *snapshot.doc {
                 report.warnings = notices.messages(&doc);
                 return Ok(unchanged(&snapshot, doc, key, report.receipt()));
             }
             return replace(store, req, &snapshot, doc, key, &versions, |doc| {
+                report.inserted = std::mem::take(&mut notices.inserted);
                 // Blank text and GUI reconciliation can remove existing annotations.
-                let kept: HashSet<_> = doc.object_ids().collect();
+                let mut kept: HashSet<_> = doc.object_ids().collect();
+                // A new arrow or bracket can reuse a deleted annotation's ID.
+                for id in &report.inserted {
+                    kept.remove(&id.0);
+                }
                 report.deleted = snapshot
                     .doc
                     .object_ids()

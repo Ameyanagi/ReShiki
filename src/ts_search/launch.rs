@@ -3,7 +3,6 @@ use super::{Drawings, Request};
 use crate::{
     document::Document,
     qcdata::{TransitionStateContext, TransitionStateMapping},
-    reaction_mapping, reactions,
     reactions::ts_plan::TsPlan,
     xtb_data::{Level, arrow, species::Species},
 };
@@ -41,18 +40,17 @@ pub fn prepare(
 ) -> Result<Frozen, String> {
     let mut mapping = arrow::mapping(doc, &plan);
     mapping.automatic = options.automatic;
-    let reaction = reaction_mapping::reaction(doc, arrow)?;
-    let preview = reactions::preview(doc, arrow).ok();
-    let label = arrow::reaction_label(doc, preview.as_ref(), cached_name);
+    let reaction = arrow::search_reaction(doc, arrow)?;
+    let label = arrow::reaction_label(doc, Some(&reaction), cached_name);
     let context = arrow::context(
         doc,
-        reaction,
+        &reaction,
         &plan,
         label.stored_title(),
         label.first_reactant(),
     );
     Ok(Frozen {
-        arrow,
+        arrow: reaction.arrow,
         mapping,
         context,
         display_title: label.title(),

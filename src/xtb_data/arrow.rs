@@ -20,13 +20,23 @@ pub use crate::reactions::review::scheme::{
     arrow_has_resting_state, path_resting_states, preview as scheme_preview,
 };
 
+/// Ordinary searches are bound to accepted roles. A bracketed transition
+/// state keeps its two authored arrows and uses their outer endpoints.
+pub(crate) fn search_reaction(doc: &Document, arrow: u64) -> Result<Reaction, String> {
+    let step = reactions::Previews::new(doc).resolve(arrow)?;
+    if step.transition_state.is_none() {
+        crate::reaction_mapping::reaction(doc, arrow)?;
+    }
+    Ok(step.reaction)
+}
+
 /// The arrow if the launch atoms still belong to one of its drawn endpoints,
 /// or to a complex of both reactants or both products.
 pub fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
     if !is_reaction_arrow(doc, arrow) {
         return None;
     }
-    let reaction = crate::reaction_mapping::reaction(doc, arrow).ok()?;
+    let reaction = search_reaction(doc, arrow).ok()?;
     let mut linked = atoms.iter().flatten().peekable();
     linked.peek()?;
     let side = |side: &[crate::reactions::Participant]| {
@@ -44,7 +54,7 @@ pub fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<
             .iter()
             .chain(&reaction.products)
             .any(|participant| linked.clone().all(|id| participant.atoms.contains(id))))
-    .then_some(arrow)
+    .then_some(reaction.arrow)
 }
 
 /// The arrow's review plan, including hydrogen supplied by the drawn conditions.
@@ -60,7 +70,7 @@ pub fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
         return drawn;
     }
     let (inputs, _) = review::species::inputs(doc, &reaction).map_err(TsPlanError::Unsupported)?;
-    review::species::review_plan(doc, arrow, &inputs)
+    review::species::review_plan(doc, reaction.arrow, &inputs)
 }
 
 /// Whether the recorded search still describes the arrow and both drawn endpoints.
@@ -68,7 +78,7 @@ pub fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
     let (Some(arrow), Some(context)) = (search.arrow, &search.context) else {
         return true;
     };
-    let Ok(reaction) = crate::reaction_mapping::reaction(doc, arrow) else {
+    let Ok(reaction) = search_reaction(doc, arrow) else {
         return true;
     };
     let Ok(plan) = current_plan(doc, arrow) else {
@@ -82,8 +92,8 @@ pub fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
     drawn.formed != search.mapping.formed
         || drawn.broken != search.mapping.broken
         || !same_hydrogen_sites(&drawn, &search.mapping)
-        || context.reactant_chemistry != endpoint_chemistry(doc, reaction, Role::Reactant)
-        || context.product_chemistry != endpoint_chemistry(doc, reaction, Role::Product)
+        || context.reactant_chemistry != endpoint_chemistry(doc, &reaction, Role::Reactant)
+        || context.product_chemistry != endpoint_chemistry(doc, &reaction, Role::Product)
 }
 
 /// The current TS arrow eligible for reaction-row placement.

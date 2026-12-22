@@ -947,7 +947,7 @@ const TS: CommandSpec = CommandSpec {
     usage: "reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
-    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--charge N] [--uhf N] [--alpb NAME | --gbsa NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]",
     options: &[
         OptionSpec {
@@ -999,6 +999,11 @@ const TS: CommandSpec = CommandSpec {
             "--alpb",
             Some("NAME"),
             "Run every step in this ALPB solvent, as the app's Level block does.",
+        ),
+        ts_option(
+            "--gbsa",
+            Some("NAME"),
+            "Run every step in this GBSA solvent. Use only one solvent model.",
         ),
         ts_option(
             "--etemp",
@@ -1178,13 +1183,13 @@ const TOOLS: CommandSpec = CommandSpec {
 
 const SCHEMA: CommandSpec = CommandSpec {
     name: "schema",
-    summary: "Print a JSON Schema: reshiki --cli schema proposal",
+    summary: "Print a JSON Schema for a proposal or mechanism drawing",
     usage: "reshiki --cli schema NAME",
     options: &[],
     tools: &[],
     operand: Some(Operand {
         name: "NAME",
-        help: "The schema name: proposal.",
+        help: "Choose proposal or mechanism.",
         sets: None,
     }),
     body: schema_help,
@@ -1652,7 +1657,7 @@ fn ts_help() -> String {
     let mut text = format!(
         "Usage: {}\n\n\
 Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas\n\
-phase or, with --alpb, in implicit solvent. The app's solvents are\n\
+phase or in implicit solvent (--alpb or --gbsa). Both models accept\n\
 {}.\n\
 g-xTB adds the GFN2-xTB solvation energy, as in the app.\n\
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.\n\
@@ -1870,10 +1875,11 @@ api.operation_api. Run `reshiki --cli help --json` for the commands as JSON.
 
 fn schema_help() -> String {
     let body = "\
-NAME is proposal: the Proposal JSON Schema compose reads. reshiki --mcp
-publishes a shorter form of it, without explanation and replace_ids, which
-compose fills in. It is printed as one JSON line without the experimental
-label, so it can be saved and used as a schema file.
+Use proposal for the standard Proposal schema that compose reads. Use
+mechanism to include electron arrows, atom marks and brackets in a sketch.
+Both print a single JSON line that you can save as a schema file.
+The MCP compose tool fills in explanation and replace_ids. Its schema
+tool returns the sketch fields for the names sketch and mechanism.
 ";
     format!("Usage: {}\n\n{body}", SCHEMA.usage)
 }

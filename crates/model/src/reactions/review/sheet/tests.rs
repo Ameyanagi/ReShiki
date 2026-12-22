@@ -258,3 +258,66 @@ fn dihydrogen_from_conditions_keeps_the_product_start() {
     let (doc, arrow) = nitrogen_hydrogenation();
     accepted(&open(&doc, arrow), "conditions");
 }
+
+#[test]
+fn condition_hydrogen_replans_either_half_of_a_drawn_transition_state() {
+    use crate::arrow_labels::{ArrowLabel, Side};
+    use crate::graphics::{BracketSides, Graphic, GraphicKind};
+    use crate::reactions::{Previews, review};
+
+    let (mut doc, outgoing) = nitrogen_hydrogenation();
+    let original = doc.reactions.pop().unwrap();
+    doc.arrow_labels.push(ArrowLabel {
+        arrow: outgoing,
+        annotation: original.annotations[0],
+        side: Side::Above,
+        gap: None,
+    });
+    // Insert the bracket and first arrow before the H₂-labelled arrow.
+    let mut incoming = doc.arrows[0].clone();
+    incoming.id = doc.next_id();
+    incoming.start.x -= 300.;
+    incoming.end.x -= 300.;
+    let first = incoming.id;
+    doc.arrows.push(incoming);
+    let mut middle = Vec::new();
+    for &id in &original.reactants[0].atoms {
+        let atom = doc.atom_mut(id).unwrap();
+        let position = atom.position;
+        let element = atom.element.clone();
+        atom.position.x -= 300.;
+        middle.push(doc.add_atom(&element, position));
+    }
+    doc.add_bond(middle[0], middle[1], 7, "plain");
+    doc.add_bond(middle[0], middle[2], 1, "plain");
+    doc.add_bond(middle[0], middle[3], 1, "plain");
+    let mut bracket = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Brackets,
+        Point::new(-195., -60.),
+        Point::new(-95., 60.),
+        Default::default(),
+        BracketSides::Both,
+        false,
+    );
+    bracket.superscript = Some("‡".into());
+    doc.graphics.push(bracket);
+    for assigned in [false, true] {
+        if assigned {
+            let previews = Previews::new(&doc);
+            doc.reactions = vec![
+                previews.raw(first).unwrap(),
+                previews.raw(outgoing).unwrap(),
+            ];
+        }
+        let (saved, run) =
+            review::accept(review::review(&doc, outgoing, Default::default())).unwrap();
+        let plan = run.search.unwrap().plan;
+        assert!(plan.dihydrogen.is_some());
+        for arrow in [first, outgoing] {
+            let reaction = crate::reactions::preview(&saved, arrow).unwrap();
+            let (inputs, _) = species::inputs(&saved, &reaction).unwrap();
+            assert_eq!(species::review_plan(&saved, arrow, &inputs).unwrap(), plan);
+        }
+    }
+}

@@ -798,6 +798,59 @@ fn tetrahedral_stereo_with_implicit_and_original_isotope_hydrogen_is_checked() {
 }
 
 #[test]
+fn both_drawn_pyramids_of_ethylmethylamine_generate_and_reject_inversion() {
+    // Me, Et and the explicit wedged H are the three neighbours of N.
+    for tag in [1, 2] {
+        let mut request = molecule(
+            &[7, 6, 6, 1, 6],
+            &[(0, 1, 1), (0, 2, 1), (0, 3, 1), (2, 4, 1)],
+            ForceField::MMFF94s,
+        );
+        request.atoms[0].chiral_tag = tag;
+        let generated = solve(&request).unwrap();
+        assert!(!generated.hydrogen_parents.contains(&0));
+        evaluate(&request, generated.coordinates.clone());
+        request.operation = Operation::Evaluate;
+        request.coordinates = generated.coordinates;
+        for point in &mut request.coordinates {
+            point[2] = -point[2];
+        }
+        assert!(solve(&request).unwrap_err().contains("tetrahedral stereo"));
+        request.atoms[0].chiral_tag = 3 - tag;
+        solve(&request).unwrap();
+        // Move only the nitrogen into its neighbours' plane. Flattening
+        // every atom can collapse an unrelated C–H bond first.
+        let xyz = &request.coordinates;
+        request.coordinates[0] = std::array::from_fn(|i| (xyz[1][i] + xyz[2][i] + xyz[3][i]) / 3.);
+        assert!(solve(&request).unwrap_err().contains("tetrahedral stereo"));
+    }
+}
+
+#[test]
+fn four_coordinate_ammonium_retains_its_tetrahedral_check() {
+    let mut request = molecule(
+        &[7, 6, 6, 6, 1, 6, 6, 6],
+        &[
+            (0, 1, 1),
+            (0, 2, 1),
+            (0, 3, 1),
+            (0, 4, 1),
+            (2, 5, 1),
+            (3, 6, 1),
+            (6, 7, 1),
+        ],
+        ForceField::MMFF94s,
+    );
+    request.atoms[0].charge = 1;
+    request.atoms[0].chiral_tag = 1;
+    request.coordinates = solve(&request).unwrap().coordinates;
+    request.operation = Operation::Evaluate;
+    solve(&request).unwrap();
+    request.atoms[0].chiral_tag = 2;
+    assert!(solve(&request).unwrap_err().contains("tetrahedral stereo"));
+}
+
+#[test]
 fn e_z_and_cis_trans_references_reject_inversion_and_degeneracy() {
     for stereo in [2, 3, 4, 5] {
         let mut request = molecule(

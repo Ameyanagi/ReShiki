@@ -26,7 +26,7 @@ use std::sync::Arc;
 pub const PREDICT_NMR: ToolSpec = ToolSpec {
     name: "predict_nmr",
     title: Some("Predict NMR shifts"),
-    description: "Predict ¹H or ¹³C NMR chemical shifts offline for one molecule of a session document, as the app's Predict NMR does. Cite the returned credit with published values.",
+    description: "Predict offline ¹H or ¹³C shifts for one molecule. Cite the returned credit when publishing.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: true,

@@ -794,7 +794,9 @@ impl App {
                 || self
                     .xtb_palette_result()
                     .and_then(|(_, stored)| ts::saved_search(&stored.result)?.arrow)
-                    .is_some_and(|shown| shown != arrow))
+                    .is_some_and(|shown| {
+                        !reshiki::reactions::Previews::new(&self.tab.doc).same_step(shown, arrow)
+                    }))
         {
             return false;
         }

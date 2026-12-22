@@ -1,5 +1,5 @@
-//! Transition-state searches, in the gas phase or ALPB solvent, using the
-//! isolated xTB worker.
+//! Transition-state searches using the isolated xTB worker in the gas phase
+//! or with ALPB or GBSA implicit solvation.
 
 mod geometry;
 mod output;
@@ -260,7 +260,7 @@ fn run_search(
         Ok(summary) => summary,
         Err(error) => {
             if let Some(source) = &source_report {
-                output::write_retained(source, out)?;
+                output::write_retained(source, command, out)?;
                 let _ = writeln!(
                     err,
                     "g-xTB refinement failed; the verified GFN2-xTB result is retained in the source directory"

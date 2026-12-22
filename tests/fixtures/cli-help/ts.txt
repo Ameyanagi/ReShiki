@@ -2,11 +2,11 @@ Experimental: ReShiki's agent tools, schemas and results may change between rele
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
     [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
-    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--charge N] [--uhf N] [--alpb NAME | --gbsa NAME] [--images N] [--workers N] [--remap-hydrogens]
     [--keep-endpoints] [--out-dir DIR] [--json FILE]
 
 Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas
-phase or, with --alpb, in implicit solvent. The app's solvents are
+phase or in implicit solvent (--alpb or --gbsa). Both models accept
 water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
 g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
@@ -32,6 +32,7 @@ Options:
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
   --alpb NAME                  Run every step in this ALPB solvent, as the app's Level block does.
+  --gbsa NAME                  Run every step in this GBSA solvent. Use only one solvent model.
   --etemp K                    Set the initial electronic temperature in kelvin.
   --max-iter N                 Set the initial SCF iteration limit. Uses the method default when omitted.
   --scf-retry K[:N]            Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.

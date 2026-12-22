@@ -101,6 +101,106 @@ fn whole_molecules_agrees_with_the_molecules_of_a_selection() {
 }
 
 #[test]
+fn mechanism_arrows_and_dipoles_preserve_participants_and_unlinked_conditions() {
+    let mut doc = Document::default();
+    let chloride = doc.add_atom("Cl", Point::new(0., 0.));
+    doc.atom_mut(chloride).unwrap().charge = -1;
+    let substrate = doc.add_atom("C", Point::new(150., 0.));
+    let leaving = doc.add_atom("Br", Point::new(190., 0.));
+    doc.add_bond(substrate, leaving, 1, "plain");
+    let entering = doc.add_atom("Cl", Point::new(310., 0.));
+    let product = doc.add_atom("C", Point::new(350., 0.));
+    doc.add_bond(entering, product, 1, "plain");
+    let bromide = doc.add_atom("Br", Point::new(500., 0.));
+    doc.atom_mut(bromide).unwrap().charge = -1;
+    let step = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        step,
+        Point::new(200., 0.),
+        Point::new(300., 0.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    ));
+
+    doc.annotations.push(crate::document::Annotation {
+        id: doc.next_id(),
+        text: "heat".into(),
+        position: Point::new(230., -36.),
+        angle: 0.,
+        format: Default::default(),
+        background: None,
+    });
+    let full = preview(&doc, step).unwrap();
+    assert_eq!(full.reactants[0].atoms, [chloride]);
+    assert_eq!(full.products[1].atoms, [bromide]);
+    let mut middle = full.clone();
+    middle.reactants.remove(0);
+    middle.products.pop();
+    for &preset in Preset::ALL {
+        let mut doc = doc.clone();
+        for x in [25., 375.] {
+            doc.arrows.push(Arrow::new(
+                doc.next_id(),
+                Point::new(x, 0.),
+                Point::new(x + 100., 0.),
+                preset,
+                ArrowStyle::preset(preset),
+            ));
+        }
+        // An intervening ↔, ⇒ or ⇏ is still a boundary on either side.
+        let overlay = matches!(preset, Preset::Curved | Preset::Fishhook | Preset::Dipole);
+        let expected = if overlay { &full } else { &middle };
+        for infer in [preview, calculation_preview] {
+            assert_eq!(&infer(&doc, step).unwrap(), expected, "{preset}");
+            assert_eq!(
+                infer(&doc, doc.arrows[1].id).is_ok(),
+                matches!(preset, Preset::Forward | Preset::Equilibrium | Preset::Bent),
+                "{preset}"
+            );
+        }
+        assert_eq!(
+            calculation_condition_text(&doc, expected).next(),
+            overlay.then_some("heat"),
+            "{preset}"
+        );
+    }
+}
+
+#[test]
+fn neighboring_arrows_share_the_intermediate_but_keep_their_own_reagents() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::new(0., 0.));
+    let b = doc.add_atom("O", Point::new(200., 0.));
+    let c = doc.add_atom("N", Point::new(400., 0.));
+    for (x, y) in [(100., -20.), (300., 20.)] {
+        let left = doc.add_atom("C", Point::new(x - 12., y));
+        let right = doc.add_atom("N", Point::new(x + 12., y));
+        doc.add_bond(left, right, 3, "plain");
+    }
+    for (x, y, half) in [(100., 0., 40.), (300., -10., 60.)] {
+        doc.arrows.push(Arrow::new(
+            doc.next_id(),
+            Point::new(x - half, y),
+            Point::new(x + half, y),
+            Preset::Forward,
+            ArrowStyle::preset(Preset::Forward),
+        ));
+    }
+    for (arrow, start, end) in [(0, a, b), (1, b, c)] {
+        let step = preview(&doc, doc.arrows[arrow].id).unwrap();
+        assert_eq!(step.reactants.len(), 1);
+        assert_eq!(step.reactants[0].atoms, [start]);
+        assert_eq!(step.products.len(), 1);
+        assert_eq!(step.products[0].atoms, [end]);
+        assert_eq!(step.agents.len(), 1);
+        assert_eq!(
+            step.agents[0].atoms,
+            [doc.bonds[arrow].a, doc.bonds[arrow].b]
+        );
+    }
+}
+
+#[test]
 fn resting_state_beside_an_arrow_is_not_an_inferred_participant() {
     let mut doc = Document::default();
     let reactant = doc.add_atom("C", Point::new(0., 0.));

@@ -4313,3 +4313,530 @@ async fn manual_level_renderer_evidence() {
     molecule.xtb_set_level(water);
     shoot(&mut molecule, "single-molecule.png");
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn drawn_ts_mechanism(bytes: &[u8], assigned: bool) -> (Document, [u64; 2]) {
+    let mut doc = Document::from_json(bytes).unwrap();
+    let arrows = [doc.arrows[0].id, doc.arrows[1].id];
+    doc.reactions.clear();
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+        atom.map_origin = Default::default();
+    }
+    if assigned {
+        let previews = reactions::Previews::new(&doc);
+        doc.reactions = arrows.map(|id| previews.raw(id).unwrap()).to_vec();
+    }
+    doc.validate().unwrap();
+    (doc, arrows)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn either_arrow_of_a_drawn_transition_state_reviews_outer_endpoints_and_launches() {
+    let cases = [
+        (
+            "SN2",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+            ).as_slice(),
+            -1,
+            (2, 2),
+        ),
+        (
+            "Diels–Alder",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+            ).as_slice(),
+            0,
+            (2, 1),
+        ),
+    ];
+    for (name, bytes, expected_charge, expected_shape) in cases {
+        for assigned in [true, false] {
+            let (doc, [incoming, outgoing]) = drawn_ts_mechanism(bytes, assigned);
+            let ts = reactions::Previews::new(&doc)
+                .resolve(outgoing)
+                .unwrap()
+                .transition_state
+                .unwrap();
+            assert_eq!((ts.incoming, ts.outgoing), (incoming, outgoing), "{name}");
+            let before_reactions = doc.reactions.clone();
+
+            for clicked in [incoming, outgoing] {
+                let mut app = app(doc.clone(), clicked);
+                app.tab.selected.clear();
+                assert_eq!(app.xtb_review_target(), Some(incoming), "{name} {assigned}");
+                app.tab.selected = vec![clicked];
+                assert_eq!(
+                    app.xtb_selected_reaction(),
+                    Some(incoming),
+                    "{name} {assigned} {clicked}"
+                );
+                assert_eq!(
+                    app.xtb_review_target(),
+                    Some(incoming),
+                    "{name} {assigned} {clicked}"
+                );
+
+                let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(clicked))));
+                assert!(app.tab.xtb.ts_endpoint_warning.is_none(), "{name}");
+                assert!(app.ts_review_open(), "{name}: {}", app.status);
+                assert!(app.xtb_automatic_mapping_pending(incoming), "{name}");
+                assert!(app.xtb_automatic_mapping_pending(outgoing), "{name}");
+                {
+                    let dialog = sheet(&app);
+                    assert_eq!(dialog.arrow, incoming, "{name}");
+                    assert_eq!(dialog.inferred, !assigned, "{name}");
+                    assert!(!dialog.endpoint_warning, "{name}");
+                    let validated = species::validate(&dialog.inputs).unwrap();
+                    let reactant_charge: i32 = validated
+                        .iter()
+                        .filter(|s| !s.product)
+                        .map(|s| s.charge)
+                        .sum();
+                    let product_charge: i32 = validated
+                        .iter()
+                        .filter(|s| s.product)
+                        .map(|s| s.charge)
+                        .sum();
+                    assert_eq!(
+                        (reactant_charge, product_charge),
+                        (expected_charge, expected_charge),
+                        "{name}"
+                    );
+                    assert!(
+                        validated
+                            .iter()
+                            .flat_map(|s| &s.atoms)
+                            .all(|id| !ts.atoms.contains(id)),
+                        "{name}: outer endpoints must exclude the drawn TS"
+                    );
+                }
+
+                finish_mapping(&mut app);
+                assert!(app.ts_review_visible(), "{name}: {}", app.status);
+                assert!(!app.xtb_running(), "{name}");
+                {
+                    let dialog = sheet(&app);
+                    assert_eq!(dialog.arrow, incoming, "{name}");
+                    assert!(dialog.validate().is_ok(), "{name}: {:?}", dialog.validate());
+                    let plan = dialog.plan.as_ref().unwrap();
+                    assert_eq!(plan.shape, expected_shape, "{name}");
+                    let pictures = dialog.pictures.as_ref().unwrap();
+                    for picture in pictures {
+                        let preview = picture.preview.document().unwrap();
+                        assert!(
+                            preview.atoms.iter().all(|a| !ts.atoms.contains(&a.id)),
+                            "{name}: review picture must show outer endpoints"
+                        );
+                    }
+                }
+
+                let _ = app.update(Action::Accept.into());
+                assert!(!app.ts_review_open(), "{name}: {}", app.status);
+                assert_eq!(app.tab.selected, vec![incoming], "{name}");
+                assert_eq!(
+                    app.tab.doc.reactions, before_reactions,
+                    "{name}: raw authored roles must be preserved"
+                );
+                assert!(
+                    ts.atoms
+                        .iter()
+                        .all(|id| app.tab.doc.atom(*id).unwrap().map_num == 0),
+                    "{name}: TS atoms must stay unmapped"
+                );
+                assert_eq!(
+                    scheme_plan(&app.tab.doc, incoming).unwrap(),
+                    scheme_plan(&app.tab.doc, outgoing).unwrap(),
+                    "{name}"
+                );
+                let identity = app.xtb_path_identity(incoming);
+                assert!(identity.is_some(), "{name}");
+                assert_eq!(app.xtb_path_identity(outgoing), identity, "{name}");
+                if expected_shape == (2, 1) {
+                    assert!(app.xtb_running(), "{name}: {}", app.status);
+                    let live = app.xtb_live_ts().unwrap();
+                    assert_eq!(live.request.arrow, incoming, "{name}");
+                    assert_eq!(
+                        app.tab.xtb.run.as_ref().unwrap().config.charge,
+                        expected_charge,
+                        "{name}"
+                    );
+                } else {
+                    assert!(app.tab.xtb.energy_state.in_progress(), "{name}");
+                    assert!(app.xtb_running(), "{name}: {}", app.status);
+                    assert_eq!(
+                        app.tab.xtb.run.as_ref().unwrap().reaction,
+                        Some(incoming),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+#[ignore = "Set RESHIKI_MECHANISMS to a directory of teaching .rsk files with two recorded arrows"]
+fn teaching_mechanisms_show_the_recorded_endpoints_in_both_arrow_reviews() {
+    let root = std::env::var_os("RESHIKI_MECHANISMS").unwrap();
+    let mut files = 0;
+    for entry in std::fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.extension().is_some_and(|ext| ext == "rsk") {
+            continue;
+        }
+        let doc = Document::from_native_file(&std::fs::read(&path).unwrap()).unwrap();
+        let [first, second] = doc.reactions.as_slice() else {
+            panic!("Expected two arrow records in {path:?}");
+        };
+        let resolved = reactions::Previews::new(&doc).resolve(first.arrow).unwrap();
+        let ts = resolved.transition_state.unwrap();
+        for step in [first, second] {
+            let mut app = app(doc.clone(), step.arrow);
+            assert_eq!(app.xtb_review_target(), Some(ts.incoming), "{path:?}");
+            let _ = app.xtb_review_show(Mode::Energy, Some(step.arrow));
+            assert!(app.ts_review_visible(), "{path:?}: {}", app.status);
+            let dialog = sheet(&app);
+            assert_eq!(dialog.arrow, ts.incoming, "{path:?}");
+            assert!(!dialog.endpoint_warning && !dialog.inferred, "{path:?}");
+            let inputs = species::validate(&dialog.inputs).unwrap();
+            let mut expected = Vec::new();
+            for (product, side) in [(false, &step.reactants), (true, &step.products)] {
+                for part in side {
+                    // A recorded role may include separate water molecules.
+                    for atoms in reactions::molecules(&doc, &part.atoms) {
+                        let charge: i32 =
+                            atoms.iter().map(|&id| doc.atom(id).unwrap().charge).sum();
+                        expected.push((product, atoms, u32::from(part.coefficient), charge));
+                    }
+                }
+            }
+            let mut actual: Vec<_> = inputs
+                .into_iter()
+                .map(|input| (input.product, input.atoms, input.coefficient, input.charge))
+                .collect();
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{path:?}");
+            assert_eq!(app.tab.doc.reactions, doc.reactions);
+        }
+        println!("Both arrow reviews match {path:?}");
+        files += 1;
+    }
+    assert!(files > 0);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn drawn_transition_state_bracket_charge_and_reopen_preserve_raw_roles() {
+    let sn2 = include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    );
+    let da = include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+    );
+
+    // Bracket-carried ionic charge with neutral TS carbon resolves on both aliases.
+    let (mut doc, [incoming, outgoing]) = drawn_ts_mechanism(sn2, true);
+    doc.graphics[0].superscript = Some("‡−".into());
+    doc.atom_mut(8).unwrap().charge = 0;
+    for clicked in [incoming, outgoing] {
+        let mut app = app(doc.clone(), clicked);
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::ReviewMap(clicked))));
+        assert!(app.ts_review_visible(), "{}", app.status);
+        let dialog = sheet(&app);
+        assert_eq!(dialog.arrow, incoming);
+        assert!(!dialog.endpoint_warning);
+        let validated = species::validate(&dialog.inputs).unwrap();
+        let charge: i32 = validated
+            .iter()
+            .filter(|s| !s.product)
+            .map(|s| s.charge)
+            .sum();
+        assert_eq!(charge, -1);
+    }
+
+    // Conflicting bracket charge refuses both aliases without a false endpoint warning.
+    doc.graphics[0].superscript = Some("‡+".into());
+    for clicked in [incoming, outgoing] {
+        let mut app = app(doc.clone(), clicked);
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(clicked))));
+        assert!(!app.ts_review_open());
+        assert!(app.tab.xtb.ts_endpoint_warning.is_none());
+        assert!(app.error);
+        assert!(app.status.contains("charge"), "{}", app.status);
+    }
+
+    // Reopen after accepting maps: raw roles survive save/reload and either alias reopens mapped.
+    for (bytes, assigned, expected_shape) in [
+        (sn2.as_slice(), true, (2, 2)),
+        (da.as_slice(), false, (2, 1)),
+    ] {
+        let (doc, [incoming, outgoing]) = drawn_ts_mechanism(bytes, assigned);
+        let before_reactions = doc.reactions.clone();
+        let mut app = app(doc, outgoing);
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(outgoing))));
+        finish_mapping(&mut app);
+        let _ = app.update(Action::Accept.into());
+        assert_eq!(app.tab.doc.reactions, before_reactions);
+
+        let saved = app.tab.doc.file_json().unwrap();
+        let reopened = Document::from_native_file(&saved).unwrap();
+        assert_eq!(reopened.reactions, before_reactions);
+        assert_eq!(
+            scheme_plan(&reopened, incoming).unwrap().shape,
+            expected_shape
+        );
+        assert_eq!(
+            scheme_plan(&reopened, outgoing).unwrap().shape,
+            expected_shape
+        );
+
+        let mut reopened_app = self::app(reopened, outgoing);
+        let _ = reopened_app.update(Message::Xtb(XtbAction::Ts(TsAction::ReviewMap(outgoing))));
+        assert!(reopened_app.ts_review_visible(), "{}", reopened_app.status);
+        let dialog = sheet(&reopened_app);
+        assert_eq!(dialog.arrow, incoming);
+        assert!(!dialog.endpoint_warning);
+        assert!(matches!(dialog.mapping, Mapping::Drawing));
+        assert!(dialog.validate().is_ok(), "{:?}", dialog.validate());
+        let _ = reopened_app.update(Action::Accept.into());
+        assert_eq!(reopened_app.tab.doc.reactions, before_reactions);
+        assert!(reopened_app.xtb_running(), "{}", reopened_app.status);
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn drawn_transition_state_preserves_cancellation_stale_protection_and_unmatched_warning() {
+    let sn2 = include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    );
+    let da = include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+    );
+
+    // Cancellation while pending auto-map on outgoing alias.
+    let (doc, [incoming, outgoing]) = drawn_ts_mechanism(sn2, true);
+    let before = doc.clone();
+    let mut app = app(doc, outgoing);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(outgoing))));
+    assert!(app.xtb_automatic_mapping_pending(outgoing));
+    assert!(app.xtb_automatic_mapping_pending(incoming));
+    let canceled_id = sheet(&app).id;
+    let source = with_roles(&app.tab.doc, incoming).unwrap();
+    let proposal = Arc::new(
+        reshiki::reaction_mapping::propose(&source, incoming, Default::default()).unwrap(),
+    );
+    let _ = app.update(Action::Cancel.into());
+    assert!(!app.ts_review_open());
+    assert_eq!(app.status, "Atom matching canceled");
+    let _ = app.update(Action::Ready(canceled_id, Ok(Arc::clone(&proposal))).into());
+    assert!(!app.ts_review_open());
+    assert!(!app.xtb_running());
+    assert_eq!(app.tab.doc, before);
+
+    // Stale protection while pending auto-map and while review sheet is visible.
+    let (doc, [incoming, outgoing]) = drawn_ts_mechanism(da, false);
+    let before = doc.clone();
+    let mut app = self::app(doc, outgoing);
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(outgoing))));
+    let pending_id = sheet(&app).id;
+    let source = with_roles(&app.tab.doc, incoming).unwrap();
+    let proposal = Arc::new(
+        reshiki::reaction_mapping::propose(&source, incoming, Default::default()).unwrap(),
+    );
+    app.tab.revision += 1;
+    let _ = app.update(Action::Ready(pending_id, Ok(Arc::clone(&proposal))).into());
+    assert!(!app.ts_review_open());
+    assert_eq!(app.status, "Reaction changed; atom matching canceled");
+    assert!(!app.xtb_running());
+    assert_eq!(app.tab.doc, before);
+
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::ReviewMap(outgoing))));
+    finish_mapping(&mut app);
+    assert!(app.ts_review_visible());
+    app.tab.revision += 1;
+    let _ = app.update(Action::Accept.into());
+    assert!(app.ts_review_visible());
+    assert!(!app.xtb_running());
+    assert_eq!(app.tab.doc, before);
+
+    // Unmatched (open) bracket still warns on the outgoing arrow.
+    let (mut open_bracket, [_, outgoing]) = drawn_ts_mechanism(sn2, true);
+    open_bracket.graphics[0].sides = reshiki::graphics::BracketSides::Left;
+    let mut app = self::app(open_bracket, outgoing);
+    app.tab.xtb.ts_card.barrier = false;
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(outgoing))));
+    assert!(app.ts_review_visible(), "{}", app.status);
+    assert!(
+        app.tab.xtb.ts_endpoint_warning.is_some() || sheet(&app).endpoint_warning,
+        "unmatched bracket must keep its endpoint warning"
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn drawn_transition_state_edit_map_hands_off_proposal_and_preserves_roles() {
+    let cases: [(&str, &[u8]); 2] = [
+        (
+            "SN2",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+            ),
+        ),
+        (
+            "Diels–Alder",
+            include_bytes!(
+                "../../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+            ),
+        ),
+    ];
+    for (name, bytes) in cases {
+        for assigned in [true, false] {
+            let (doc, [incoming, outgoing]) = drawn_ts_mechanism(bytes, assigned);
+            let ts = reactions::Previews::new(&doc)
+                .resolve(outgoing)
+                .unwrap()
+                .transition_state
+                .unwrap();
+            let before_reactions = doc.reactions.clone();
+            for clicked in [incoming, outgoing] {
+                let before = doc.clone();
+                let mut app = app(doc.clone(), clicked);
+                let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::ReviewMap(clicked))));
+                finish_mapping(&mut app);
+                assert!(app.ts_review_visible(), "{name}: {}", app.status);
+
+                let _ = app.update(Action::EditMap.into());
+                assert!(!app.ts_review_open(), "{name}");
+                assert_eq!(app.inspector_tab, InspectorTab::Reactions, "{name}");
+                assert_eq!(app.tab.selected, vec![incoming], "{name}");
+                assert_eq!(app.tab.doc, before, "{name}");
+                assert!(
+                    app.tab.mapping.proposal().is_some(),
+                    "{name}: Edit map must hand off the mapped step"
+                );
+
+                app.sync_mapping_preview();
+                let _ = app.update(Message::Mapping(
+                    crate::app::reaction_mapping::Action::ApplyProposal,
+                ));
+                assert!(!app.error, "{name}: {}", app.status);
+                assert_eq!(
+                    app.tab.doc.reactions, before_reactions,
+                    "{name}: applying the handed-off proposal must keep original roles"
+                );
+                assert!(
+                    ts.atoms
+                        .iter()
+                        .all(|id| app.tab.doc.atom(*id).unwrap().map_num == 0),
+                    "{name}: drawn TS atoms must stay unmapped"
+                );
+                assert!(scheme_plan(&app.tab.doc, incoming).is_ok(), "{name}");
+                assert!(scheme_plan(&app.tab.doc, outgoing).is_ok(), "{name}");
+            }
+        }
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn outgoing_alias_finds_canonical_live_and_saved_energy_results() {
+    let sn2 = include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    );
+    for assigned in [true, false] {
+        let (doc, [incoming, outgoing]) = drawn_ts_mechanism(sn2, assigned);
+        let mut app = app(doc, outgoing);
+        app.tab.xtb.ts_card.barrier = false;
+        let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Calculate(outgoing))));
+        if sheet_finding(&app) {
+            finish_mapping(&mut app);
+        }
+        if app.ts_review_visible() {
+            let _ = app.update(Action::Accept.into());
+        }
+        assert!(
+            app.tab.xtb.energy_state.in_progress(),
+            "assigned {assigned}: {}",
+            app.status
+        );
+        app.tab.selected = vec![outgoing];
+        assert_eq!(app.xtb_selected_reaction(), Some(incoming));
+        assert!(app.xtb_energy_feedback(outgoing, false, vec![]).is_some());
+
+        for _ in 0..4 {
+            assert!(
+                app.tab.xtb.energy_state.in_progress(),
+                "assigned {assigned}: {}",
+                app.status
+            );
+            finish_fake_energy_term(&mut app);
+            // The synthetic collinear model cannot reproduce the fixture's
+            // wedge/hash bonds on CH₃Br and CH₃Cl, so stereo review pauses them.
+            if matches!(
+                app.tab.xtb.outcome,
+                Some(crate::app::xtb::Outcome::Review(_))
+            ) {
+                let _ = app.update(Message::Xtb(XtbAction::ApplyAnyway));
+            }
+        }
+        assert!(
+            !app.tab.xtb.energy_state.in_progress(),
+            "assigned {assigned}: {}",
+            app.status
+        );
+        assert!(!app.xtb_running(), "assigned {assigned}: {}", app.status);
+
+        let (incoming_totals, _) = app.xtb_energy_result(incoming, None);
+        let (outgoing_totals, _) = app.xtb_energy_result(outgoing, None);
+        assert!(incoming_totals.is_some(), "assigned {assigned}");
+        assert_eq!(outgoing_totals, incoming_totals, "assigned {assigned}");
+        assert_eq!(
+            app.xtb_energy_status(outgoing),
+            app.xtb_energy_status(incoming),
+            "assigned {assigned}"
+        );
+        assert!(app.xtb_energy_status(outgoing).is_some());
+        let level = app
+            .xtb_available_reaction_energy_level(incoming, None, None)
+            .unwrap();
+        assert_eq!(
+            app.xtb_available_reaction_energy_level(outgoing, None, None),
+            Some(level)
+        );
+        assert!(app.xtb_reaction_energy_for_dock(outgoing, level).is_some());
+        assert_eq!(
+            app.xtb_resolve_reaction(&app.tab.doc, outgoing, None)
+                .batch
+                .map(|batch| batch.totals),
+            incoming_totals
+        );
+
+        app.xtb_place_energy_profile(Some(outgoing));
+        let placed = app.tab.doc.graphics.len();
+        assert_eq!(
+            app.tab
+                .doc
+                .graphics
+                .last()
+                .unwrap()
+                .energy_profile
+                .as_deref()
+                .unwrap()
+                .source,
+            Some(incoming)
+        );
+        app.tab.selected = vec![outgoing];
+        app.xtb_place_energy_profile(None);
+        assert_eq!(
+            app.tab.doc.graphics.len(),
+            placed,
+            "outgoing alias must reuse the placed energy profile"
+        );
+    }
+}

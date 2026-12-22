@@ -39,9 +39,7 @@ pub const EXPORT_FORMATS: &[&str] = &[
 pub const INFO: ToolSpec = ToolSpec {
     name: "info",
     title: Some("Server info"),
-    description: "Report ReShiki's versions, the limits this server enforces (budgets), the import \
-                  and export formats, the granted folders and the file extensions file_open and \
-                  file_save accept.",
+    description: "Report versions, budgets, formats, granted folders and accepted extensions.",
     input_schema: no_arguments_schema,
     hints: Some(Hints {
         read_only: true,
@@ -59,7 +57,7 @@ pub const ATTACH_INFO: ToolSpec = ToolSpec {
 pub const NEW: ToolSpec = ToolSpec {
     name: "document_new",
     title: Some("New document"),
-    description: "Create an empty session document and return its handle and revision. Session documents live only in this server process: one expires after idle_ttl_seconds without use (60 minutes by default), and at most max_documents (16 by default) can be open at once; info reports both budgets. An expired handle gives unknown_document. document_list shows every live handle, so you can close the ones you no longer need with document_close.",
+    description: "New drawing. Expires without use (60 minutes by default). max_documents (16 by default). See document_list, document_close.",
     input_schema: no_arguments_schema,
     hints: Some(Hints {
         read_only: false,
@@ -72,7 +70,7 @@ pub const NEW: ToolSpec = ToolSpec {
 pub const LIST: ToolSpec = ToolSpec {
     name: "document_list",
     title: Some("List documents"),
-    description: "List your live session documents in creation order, each with its handle, revision and object count.",
+    description: "List handles, revisions and object counts in creation order.",
     input_schema: no_arguments_schema,
     hints: Some(Hints {
         read_only: true,
@@ -90,7 +88,7 @@ pub const ATTACH_LIST: ToolSpec = ToolSpec {
 pub const CLOSE: ToolSpec = ToolSpec {
     name: "document_close",
     title: Some("Close document"),
-    description: "Close a session document, discarding the drawing and its undo history. The handle stops working; this cannot be undone.",
+    description: "Permanently discard a session drawing, its handle and Undo history.",
     input_schema: close_schema,
     hints: Some(Hints {
         read_only: false,

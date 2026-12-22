@@ -19,7 +19,7 @@ Commands:
   pieces          Check or render equipment piece files
   info            Print versions, limits and formats as one JSON line
   tools           Print the agent tool catalog as one JSON line
-  schema          Print a JSON Schema: reshiki --cli schema proposal
+  schema          Print a JSON Schema for a proposal or mechanism drawing
   skill           Write an Agent Skill folder that teaches AI agents to use ReShiki
   help            Show this help, or a command's help: reshiki --cli help <command>
 
@@ -407,10 +407,11 @@ api.operation_api. Run `reshiki --cli help --json` for the commands as JSON.
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli schema NAME
 
-NAME is proposal: the Proposal JSON Schema compose reads. reshiki --mcp
-publishes a shorter form of it, without explanation and replace_ids, which
-compose fills in. It is printed as one JSON line without the experimental
-label, so it can be saved and used as a schema file.
+Use proposal for the standard Proposal schema that compose reads. Use
+mechanism to include electron arrows, atom marks and brackets in a sketch.
+Both print a single JSON line that you can save as a schema file.
+The MCP compose tool fills in explanation and replace_ids. Its schema
+tool returns the sketch fields for the names sketch and mechanism.
 ```
 
 ## reshiki --cli skill

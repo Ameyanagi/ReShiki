@@ -26,8 +26,11 @@ pub fn reaction_arrow(doc: &Document, id: u64) -> bool {
 /// For routing and scheme paths only: the review sheet infers roles with
 /// [`crate::reactions::preview`] through [`super::with_roles`].
 pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, String> {
-    let mut reaction = reactions::calculation_preview(doc, arrow).map_err(str::to_owned)?;
-    if doc.reactions.iter().any(|reaction| reaction.arrow == arrow) {
+    let step = reactions::Previews::for_calculation(doc).resolve(arrow)?;
+    let mut reaction = step.reaction;
+    if step.transition_state.is_some()
+        || doc.reactions.iter().any(|reaction| reaction.arrow == arrow)
+    {
         return Ok(reaction);
     }
     let arrow = doc
@@ -89,7 +92,12 @@ pub fn path_resting_states(
             .chain(&reaction.agents)
             .any(|term| contains(term, atoms))
     };
-    let selected = |arrow: u64| path.iter().any(|reaction| reaction.arrow == arrow);
+    let previews = reactions::Previews::for_calculation(doc);
+    let selected = |arrow: u64| {
+        let owner = previews.canonical_arrow(arrow);
+        path.iter()
+            .any(|reaction| previews.canonical_arrow(reaction.arrow) == owner)
+    };
     marked
         .into_iter()
         .filter(|atoms| {

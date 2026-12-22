@@ -2190,6 +2190,53 @@ fn butene(cis: bool) -> (Document, [u64; 4], Launch) {
 }
 
 #[test]
+fn drawn_amine_checks_both_pyramids_without_assigning_unspecified_stereo() {
+    let mut doc = Document::default();
+    let n = doc.add_atom("N", Point::default());
+    let me = doc.add_atom("C", Point::new(-38., 23.));
+    let et = doc.add_atom("C", Point::new(38., 23.));
+    let end = doc.add_atom("C", Point::new(76., 2.));
+    let h = doc.add_atom("H", Point::new(6., 42.));
+    doc.add_bond(n, me, 1, "plain");
+    doc.add_bond(n, et, 1, "plain");
+    doc.add_bond(et, end, 1, "plain");
+    doc.add_bond(n, h, 1, "wedge");
+    // Frame rows deliberately differ from both atom and bond order.
+    let atoms = [et, h, n, end, me].map(Some);
+    let mut frame = Frame {
+        numbers: vec![6, 1, 7, 6, 6],
+        positions_angstrom: vec![
+            [1., -0.5, 0.],
+            [0., -1., 1.],
+            [0.; 3],
+            [2., 0., 0.],
+            [-1., -0.5, 0.],
+        ],
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: atoms.to_vec(),
+    };
+    for check in [stereo_changes, stereo_changes_strict] {
+        for (display, z) in [("wedge", 1.), ("hash", -1.)] {
+            doc.bonds[3].display = display.into();
+            frame.positions_angstrom[1][2] = z;
+            assert!(check(&doc, &atoms, &frame).unwrap().is_empty());
+            for (other, inverted) in [(-z, true), (0., false)] {
+                frame.positions_angstrom[1][2] = other;
+                assert_eq!(
+                    check(&doc, &atoms, &frame).unwrap(),
+                    [StereoChange::Centre { atom: n, inverted }]
+                );
+            }
+        }
+        doc.bonds[3].display = "wavy".into();
+        assert!(check(&doc, &atoms, &frame).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn stereo_check_reports_inverted_centre_and_flipped_double_bond() {
     let (mut doc, carbon, start) = wedged_halocarbon();
     assert!(

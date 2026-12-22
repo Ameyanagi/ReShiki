@@ -42,7 +42,9 @@ pub use result::{
     Status, Task, Thermo, TransitionStateContext, TransitionStateId, TransitionStateMapping,
     TransitionStateRun, Vibrations, XtbConventions, XtbSettings,
 };
-pub use structure::{HydrideBridgeChanges, double_bond_cosine, hydride_bridge_changes};
+pub use structure::{
+    HydrideBridgeChanges, double_bond_cosine, hydride_bridge_changes, pyramidal_ccw,
+};
 
 /// Periodic-table metals used by relaxed geometry and coordination admission.
 /// Keep this shared with callers so alkali ions such as crown-bound K are

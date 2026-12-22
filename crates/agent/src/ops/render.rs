@@ -34,7 +34,7 @@ pub const FORMATS: &[&str] = &["png", "svg"];
 pub const RENDER: ToolSpec = ToolSpec {
     name: "render",
     title: Some("Render preview"),
-    description: "Render a session document as a preview to look at. This is the editor's preview, not a publication file; use export for files.",
+    description: "Preview a drawing. Use export for publication files.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: true,

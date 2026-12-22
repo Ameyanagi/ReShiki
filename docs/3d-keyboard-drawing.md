@@ -292,6 +292,12 @@ tabs pauses that tab's calculation. Apply rejects invalid coordinates, extreme
 bond stretching, atom overlaps, and inversion or degeneration of specified
 tetrahedral or double-bond stereochemistry.
 
+For a neutral pyramidal amine, draw all three neighbors of nitrogen,
+including any N–H bond, and use a wedge or hashed wedge to specify the
+orientation. ReShiki checks that the generated and optimized coordinates
+preserve that pyramid. This check says nothing about how quickly the
+nitrogen inverts in a real molecule.
+
 ## Force fields and calculation scope
 
 The backend uses the **Rust COSMolKit 0.6.6** implementations of ETKDGv3,

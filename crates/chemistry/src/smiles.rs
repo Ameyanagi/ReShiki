@@ -12,7 +12,7 @@ pub mod stereo;
 pub mod symbols;
 pub mod traversal;
 pub mod write;
-pub use prepare::{Prepared, prepare};
+pub use prepare::{Prepared, prepare, prepare_with_order};
 mod read;
 pub use read::reaction_part;
 pub use read::reaction_part_partial;

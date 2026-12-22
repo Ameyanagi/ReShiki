@@ -223,11 +223,16 @@ impl BondChanges {
         .collect()
     }
 
-    fn view(&self, doc: &Document, arrow: u64, current_only: bool) -> Element<'static, Message> {
+    fn view(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        reaction: Option<&Reaction>,
+        current_only: bool,
+    ) -> Element<'static, Message> {
         let palette = Palette::of(doc);
-        let reaction = reshiki::reactions::preview(doc, arrow).ok();
         let label = |atom: &MappedAtom, side| {
-            let color = reaction.as_ref().map_or(Color::Ink, |reaction| {
+            let color = reaction.map_or(Color::Ink, |reaction| {
                 mapped_label_color(doc, reaction, atom, side)
             });
             span(format!("{}{}", atom.element, atom.number))
@@ -344,6 +349,8 @@ pub(super) struct ReactionAnswer<'a> {
     separated_reaction: Option<f64>,
     /// Levels with energies the card can show instead, after the same checks.
     other_levels: Vec<crate::app::xtb::level::Level>,
+    /// Whether this reaction has a 2→2 encounter-complex barrier.
+    encounter: bool,
 }
 
 /// The card's energy diagram: the barrier it plots and the product, from
@@ -376,11 +383,17 @@ pub(super) fn diagram(
 }
 
 impl App {
+    /// Resolve `arrow` to its canonical incoming arrow, fast-gated for ordinary drawings.
+    pub(super) fn xtb_canonical_arrow(&self, doc: &Document, arrow: u64) -> u64 {
+        review::canonical_arrow(doc, arrow)
+    }
+
     pub(in crate::app) fn xtb_selected_reaction(&self) -> Option<u64> {
         let &[arrow] = self.tab.selected.as_slice() else {
             return None;
         };
-        review::reaction_arrow(&self.tab.doc, arrow).then_some(arrow)
+        review::reaction_arrow(&self.tab.doc, arrow)
+            .then(|| self.xtb_canonical_arrow(&self.tab.doc, arrow))
     }
 
     pub(in crate::app) fn xtb_reaction_bond_marks(&self) -> Vec<BondChangeMark> {
@@ -391,7 +404,7 @@ impl App {
         let Ok(reaction) = reshiki::reactions::preview(doc, arrow) else {
             return vec![];
         };
-        let search = match self.xtb_ts_card_result(arrow) {
+        let search = match self.xtb_ts_arrow_result(doc, arrow) {
             ArrowResult::Found(result) => super::saved_search(result),
             _ => None,
         };
@@ -425,9 +438,14 @@ impl App {
             Some(Outcome::Failed(failed)) => Some(failed.as_ref()),
             _ => None,
         };
+        let fallback = self.tab.xtb.ts_card.fallback_failure.as_deref();
+        if latest.is_none() && fallback.is_none() {
+            return None;
+        }
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         latest
             .into_iter()
-            .chain(self.tab.xtb.ts_card.fallback_failure.as_deref())
+            .chain(fallback)
             .find(|failed| failed.ts().is_some_and(|ts| ts.arrow == arrow))
     }
 
@@ -554,10 +572,12 @@ impl App {
 
     /// Follow this arrow's TS result even when another calculation is shown.
     pub(in crate::app::xtb) fn xtb_ts_card_result(&self, arrow: u64) -> ArrowResult<'_> {
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         self.xtb_ts_arrow_result(&self.tab.doc, arrow)
     }
 
-    fn xtb_ts_arrow_result<'a>(&self, doc: &'a Document, arrow: u64) -> ArrowResult<'a> {
+    pub(super) fn xtb_ts_arrow_result<'a>(&self, doc: &'a Document, arrow: u64) -> ArrowResult<'a> {
+        let previews = reshiki::reactions::Previews::new(doc);
         let mut ambiguous = false;
         for stored in doc.science.results.iter().rev() {
             let result = &stored.result;
@@ -567,16 +587,15 @@ impl App {
             let Some(link) = doc.science.attachment(stored.attachment) else {
                 continue;
             };
-            if let Some(search) = super::saved_search(result) {
-                if search.arrow == Some(arrow)
+            let session = || self.tab.xtb.ts_sessions.get(result).map(|s| Some(s.arrow));
+            if let Some(source) = super::saved_search(result)
+                .map(|search| search.arrow)
+                .or_else(session)
+            {
+                // An older search may name the outgoing arrow of a drawn TS.
+                if source.is_some_and(|id| previews.same_step(id, arrow))
                     && super::bound_arrow(doc, arrow, &link.atoms).is_some()
                 {
-                    return ArrowResult::Found(result);
-                }
-                continue;
-            }
-            if let Some(session) = self.tab.xtb.ts_sessions.get(result) {
-                if session.arrow == arrow && super::bound_arrow(doc, arrow, &link.atoms).is_some() {
                     return ArrowResult::Found(result);
                 }
                 continue;
@@ -599,10 +618,11 @@ impl App {
 
     /// The retained source remains the card's answer after an unsuccessful refine.
     pub(in crate::app::xtb) fn xtb_ts_card_display_result(&self, arrow: u64) -> ArrowResult<'_> {
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         self.xtb_ts_answer(&self.tab.doc, arrow).0
     }
 
-    fn xtb_ts_answer<'a>(
+    pub(super) fn xtb_ts_answer<'a>(
         &self,
         doc: &'a Document,
         arrow: u64,
@@ -616,6 +636,16 @@ impl App {
     }
 
     pub(super) fn xtb_resolve_reaction<'a>(
+        &'a self,
+        doc: &'a Document,
+        arrow: u64,
+        finishing_serial: Option<u64>,
+    ) -> ReactionAnswer<'a> {
+        let arrow = self.xtb_canonical_arrow(doc, arrow);
+        self.xtb_resolve_reaction_canonical(doc, arrow, finishing_serial)
+    }
+
+    pub(super) fn xtb_resolve_reaction_canonical<'a>(
         &'a self,
         doc: &'a Document,
         arrow: u64,
@@ -639,7 +669,11 @@ impl App {
         // A stale search reads only the reference saved with it, beside the
         // stale warning: species run since may be another reaction's, such
         // as iodides after bromides were relabelled.
-        let encounter = review::two_to_two(doc, arrow);
+        let has_saved_reactants =
+            |result: &Arc<CalcResult>| reshiki::reaction_energy::saved_reactants(result).is_some();
+        let encounter = result.is_some_and(has_saved_reactants)
+            || linked.is_some_and(|pair| pair.iter().copied().any(has_saved_reactants))
+            || ((result.is_some() || linked.is_some()) && review::two_to_two(doc, arrow));
         let separated_of = |result: &Arc<CalcResult>| {
             if !encounter {
                 None
@@ -686,6 +720,7 @@ impl App {
             linked_separated,
             separated_reaction,
             other_levels,
+            encounter,
         }
     }
 
@@ -696,8 +731,9 @@ impl App {
         arrow: u64,
     ) -> Option<reshiki::reaction_energy::Totals> {
         let doc = &self.tab.doc;
+        let arrow = self.xtb_canonical_arrow(doc, arrow);
         review::two_to_two(doc, arrow)
-            .then(|| self.xtb_resolve_reaction(doc, arrow, None).batch)
+            .then(|| self.xtb_resolve_reaction_canonical(doc, arrow, None).batch)
             .flatten()
             .map(|batch| batch.totals)
     }
@@ -728,7 +764,9 @@ impl App {
 
     pub(in crate::app::xtb) fn xtb_ts_card_action(&mut self, action: Action) -> Task<Message> {
         let arrow = match &action {
-            Action::Result(result) => super::saved_search(result).and_then(|run| run.arrow),
+            Action::Result(result) => super::saved_search(result)
+                .and_then(|run| run.arrow)
+                .map(|id| self.xtb_canonical_arrow(&self.tab.doc, id)),
             _ => self.xtb_selected_reaction(),
         };
         let Some(arrow) = arrow else {
@@ -744,7 +782,7 @@ impl App {
             }
 
             Action::Refine => {
-                let ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) else {
+                let ArrowResult::Found(result) = self.xtb_ts_answer(&self.tab.doc, arrow).0 else {
                     return Task::none();
                 };
                 return self.xtb_ts_action(TsAction::RefineGxtb(arrow, Arc::clone(result)));
@@ -774,7 +812,7 @@ impl App {
                 }
             }
             Action::Animate => {
-                let ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) else {
+                let ArrowResult::Found(result) = self.xtb_ts_answer(&self.tab.doc, arrow).0 else {
                     return Task::none();
                 };
                 return self.xtb_ts_animate(Arc::clone(result));
@@ -784,6 +822,7 @@ impl App {
     }
 
     pub(super) fn xtb_show_reaction_path(&mut self, arrow: u64) -> bool {
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         if self.xtb_show_live_path(arrow) {
             return true;
         }
@@ -830,8 +869,9 @@ impl App {
     ) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
         let doc = &self.tab.doc;
         let preview = reshiki::reactions::preview(doc, arrow).ok();
+        let arrow = preview.as_ref().map_or(arrow, |reaction| reaction.arrow);
         let plan = review::scheme_plan(doc, arrow);
-        let answer = self.xtb_resolve_reaction(doc, arrow, None);
+        let answer = self.xtb_resolve_reaction_canonical(doc, arrow, None);
         let barrier_refusal = self
             .tab
             .xtb
@@ -930,7 +970,6 @@ impl App {
         mut content: Column<'a, Message>,
         card: &Card<'a>,
     ) -> Column<'a, Message> {
-        let doc = &self.tab.doc;
         let unit = self.appearance.energy_unit;
         let &Card {
             arrow,
@@ -954,6 +993,7 @@ impl App {
             linked,
             separated,
             linked_separated,
+            encounter,
             ..
         } = *answer;
         let batch = batch.as_ref().map(|batch| &batch.totals);
@@ -968,9 +1008,6 @@ impl App {
         );
         let barrier_gibbs =
             barrier.and_then(|_| result.and_then(|result| view::barrier_gibbs_kcal(result)));
-        // 2→2 measures the barrier from the encounter complex, whose
-        // reactant energies ran with this search.
-        let encounter = review::two_to_two(doc, arrow);
         // With those energies, the barrier from the separated species leads
         // and the one from the complex becomes a note.
         let separated = separated.filter(|_| barrier.is_some());
@@ -1292,7 +1329,7 @@ impl App {
             .ok()
             .map(|plan| BondChanges::from_plan(doc, plan));
         if let Some((bonds, current)) = self.xtb_card_bonds(arrow, search, drawn) {
-            content = content.push(bonds.view(doc, arrow, current && result.is_some()));
+            content = content.push(bonds.view(doc, arrow, preview, current && result.is_some()));
         }
         if let Some(reason) = xtb::unavailable() {
             return content.push(line(reason, Tone::Muted));
@@ -1305,7 +1342,7 @@ impl App {
             content = content.push(note.map(|note| line(note, Tone::Muted)));
         }
         content
-            .push(self.xtb_scheme_ignored(arrow))
+            .push(preview.and_then(|reaction| self.xtb_scheme_ignored(reaction)))
             .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels.clone()))
             .push(horizontal_line())
             .push(self.xtb_reaction_setup(idle, card.live.is_some(), supports_barrier, barrier))
@@ -1400,6 +1437,7 @@ impl App {
         if !xtb::available() {
             return None;
         }
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         let idle = self.xtb_reaction_idle();
         let palette = &self.tab.xtb.palette;
         let energy_shown = palette.view == xtb::results::View::Reaction
@@ -1416,7 +1454,7 @@ impl App {
         } else {
             // Only the search's own verdict: none of the card's energies.
             let result =
-                (self.xtb_ts_card_display_result(arrow).found()).filter(|_| energy_shown)?;
+                (self.xtb_ts_answer(&self.tab.doc, arrow).0.found()).filter(|_| energy_shown)?;
             let view::Presentation {
                 reason, recovery, ..
             } = view::presentation(result, self.xtb_ts_refinement_session(result));

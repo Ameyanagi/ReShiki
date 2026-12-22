@@ -14,6 +14,16 @@ fn continuing_a_scheme_warning_starts_the_energy_jobs() {
     let second = plan::preview(&doc, arrows[1]).unwrap();
     doc.reactions[0].products = second.reactants.clone();
     doc.reactions.push(second);
+    // An open bracket keeps its ‡ warning but never joins the two arrows.
+    doc.graphics[0].sides = reshiki::graphics::BracketSides::Left;
+    let previews = reshiki::reactions::Previews::new(&doc);
+    assert!(
+        previews
+            .resolve(arrows[1])
+            .unwrap()
+            .transition_state
+            .is_none()
+    );
     let (mut app, _) = App::new();
     app.tab.busy = false;
     app.tab.doc = doc;
@@ -21,6 +31,7 @@ fn continuing_a_scheme_warning_starts_the_energy_jobs() {
 
     let _ = app.update(Action::Open.into());
     assert!(app.scheme_sheet_visible(), "{}", app.status);
+    assert_eq!(app.tab.xtb.scheme.as_ref().unwrap().plan.steps.len(), 2);
     assert!(app.tab.xtb.scheme.as_ref().unwrap().endpoint_warning);
     assert!(!app.xtb_scheme_running());
     for step in 0..2 {

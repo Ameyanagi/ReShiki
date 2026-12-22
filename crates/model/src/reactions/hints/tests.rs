@@ -214,6 +214,26 @@ fn matching_checks_connectivity_beyond_element_hydrogen_and_degree_multisets() {
 }
 
 #[test]
+fn electron_flow_and_dipoles_do_not_hide_a_resonance_warning() {
+    let mut doc = drawing("CC=O", "C=CO", Preset::Resonance);
+    for preset in [Preset::Curved, Preset::Fishhook, Preset::Dipole] {
+        doc.arrows.push(Arrow::new(
+            doc.next_id(),
+            Point::new(-85., 0.),
+            Point::new(-15., 0.),
+            preset,
+            crate::arrows::ArrowStyle::preset(preset),
+        ));
+        assert_eq!(
+            kinds(&doc),
+            [ArrowSemanticsHintKind::NotContributingStructures],
+            "{preset}"
+        );
+        doc.arrows.pop();
+    }
+}
+
+#[test]
 fn each_arrow_checks_only_its_own_row_and_neighbors() {
     // A ↔ B ↔ C: the next arrow ends each side, so each arrow sees one molecule.
     let mut doc = drawing("[CH2-]C=O", "C=C[O-]", Preset::Resonance);

@@ -505,9 +505,10 @@ explains how the crates and modules fit together.
 - `src/cli/skill.rs`: The Agent Skill folder `reshiki --cli skill` writes
 - `src/cli/skill/references.rs`: Skill references rendered from live command help, operation contracts and MCP setup options.
 - `src/cli/skill/template.rs`: SKILL.md, the only hand-written part of a generated skill
-- `src/cli/ts.rs`: Transition-state searches, in the gas phase or ALPB solvent, using the isolated xTB worker.
+- `src/cli/ts.rs`: Transition-state searches using the isolated xTB worker in the gas phase or with ALPB or GBSA implicit solvation.
 - `src/cli/ts/geometry.rs`: XYZ admission and atom mapping before a transition-state search.
 - `src/cli/ts/output.rs`: Transition-state table and optional machine-readable outputs.
+- `src/cli/ts/solvent.rs`: XYZ searches use the drawing level's solvent names with either xTB model.
 - `src/cli/ts/source.rs`: Admit a previous, verified GFN2 result without guessing legacy provenance.
 - `src/cli/ts/worker.rs`: Shared thread-affine workers used by CLI and desktop TS searches.
 - `src/cli/ts_rsk.rs`: Run a drawing's reaction using the desktop calculation and storage pipeline.
@@ -676,6 +677,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/selection.rs`: Read the current canvas selection and the selected drawing objects.
 - `crates/agent/src/ops/session.rs`: Session documents
 - `crates/agent/src/ops/set.rs`: In-place property edits over an apply snapshot.
+- `crates/agent/src/ops/set/mechanism.rs`: Mechanism edits use decimal object IDs in place of the sketch's indices.
 - `crates/agent/src/ops/store.rs`: The documents store
 - `crates/agent/src/ops/wire.rs`: Wire types and JSON Schema helpers for the operation API.
 - `crates/agent/src/progress.rs`: Composition progress, independent of the chat transport that displays it.
@@ -683,6 +685,8 @@ explains how the crates and modules fit together.
 - `crates/agent/src/review/ligands.rs`: Bounded presentation edits for independently attached Cp/Cp\* ligands.
 - `crates/agent/src/sketch.rs`: Bounded vector reconstruction for source diagrams that SMILES cannot lay out.
 - `crates/agent/src/sketch/ligand.rs`: Build known haptic ligands from chemistry first, then project their geometry.
+- `crates/agent/src/sketch/mechanism.rs`: Mechanism annotations use the same mark placement and arrow anchors as the editor.
+- `crates/agent/src/sketch/mechanism/schema.rs`
 - `crates/agent/src/stability.rs`: The agent API's experimental labels, shared by `reshiki --mcp` and `reshiki --cli` so every surface states the same status.
 - `crates/agent/src/tool_spec.rs`: Protocol-neutral tool definitions.
 
@@ -1242,6 +1246,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reactions/review/scheme.rs`: Scheme preview and routing for arrows with resting states.
 - `crates/model/src/reactions/review/sheet.rs`: Prepare a reaction review sheet and validate its atom map, plan and species.
 - `crates/model/src/reactions/review/species.rs`: Editable species inputs and their validation for reaction review.
+- `crates/model/src/reactions/transition_state.rs`: A drawn transition state connects two arrows but is never an energy minimum.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
 - `crates/model/src/reactions/ts_plan/transfers.rs`: Re-solve hydrogen transfers around pinned pairs, and tell a guess from a clear least-motion choice.

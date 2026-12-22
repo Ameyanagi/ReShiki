@@ -89,7 +89,7 @@ fn irc_xyz(
 #[cfg(feature = "xtb")]
 mod report {
     use super::*;
-    use crate::cli::{args::Ts, host::CliError, io};
+    use crate::cli::{args::Ts, host::CliError, io, ts_solvent};
     use reshiki_io::{qc_input::write_orca_hess, qcdata::Frame};
     use reshiki_optimize::ts::{
         Event, IMAGINARY_CM1, ReactiveStart, SaddleReason, TsError, TsReport,
@@ -104,6 +104,17 @@ mod report {
 
     use crate::cli::ts::{geometry::MovingHydrogen, worker::HessianAnalysis};
     use crate::xtb_pool::{ScfSummary, ScfTrace};
+
+    fn xyz_annotation(command: &Ts, verification: &str) -> String {
+        let mut text = format!(
+            " method={} verification={verification}",
+            command.method_key()
+        );
+        if let Some(solvent) = command.solvent() {
+            let _ = write!(text, " {}={}", ts_solvent::key(solvent.model), solvent.name);
+        }
+        text
+    }
 
     const OUTPUTS: [&str; 11] = [
         "reactant.xyz",
@@ -353,7 +364,7 @@ mod report {
             if let Some(dir) = &command.out_dir {
                 fs::create_dir_all(dir)
                     .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-                let annotation = format!(" method={} verification=failed", command.method_key());
+                let annotation = xyz_annotation(command, "failed");
                 for (snapshot, name) in self.endpoints.iter().zip(["reactant", "product"]) {
                     if let Some(point) = &snapshot.point {
                         let mut text = String::new();
@@ -388,7 +399,7 @@ mod report {
                         &self.numbers,
                         &point.positions,
                         &comment,
-                        &format!(" method={} verification=path-seed", command.method_key()),
+                        &xyz_annotation(command, "path-seed"),
                     );
                     io::write_output(&dir.join("candidate.xyz"), text.as_bytes(), false)?;
                 }
@@ -538,6 +549,7 @@ mod report {
 
     pub(in crate::cli::ts) fn write_retained(
         source: &serde_json::Value,
+        command: &Ts,
         out: &mut dyn Write,
     ) -> Result<(), CliError> {
         if let (Some(reactant), Some(product), Some(ts)) = (
@@ -555,16 +567,10 @@ mod report {
             let reverse = (ts - product) * reshiki_optimize::KCAL_PER_HARTREE;
             let trace = retained_irc_trace_detail(source)
                 .map_or_else(String::new, |detail| format!(" · {detail}"));
-            // The Level block's spelling of the source's solvent: "DMSO", not "dmso".
-            let solvent = source
-                .pointer("/settings/solvent/name")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|name| {
-                    crate::science::SOLVENTS
-                        .into_iter()
-                        .find(|solvent| solvent.eq_ignore_ascii_case(name))
-                })
-                .map_or_else(String::new, |solvent| format!(" · {solvent}"));
+            // Loading the source has already checked and inherited its solvent.
+            let solvent = command.solvent.map_or_else(String::new, |solvent| {
+                format!(" · {}", ts_solvent::label(solvent))
+            });
             writeln!(out,
                 "Retained GFN2-xTB{solvent} · forward {forward:.2} kcal/mol · reverse {reverse:.2} kcal/mol · one imaginary mode in both checks · IRC connects reactant and product{trace}"
             ).map_err(CliError::Stdout)?;
@@ -692,7 +698,7 @@ mod report {
                 "unconverged after"
             };
             if let Some(source) = self.source_report {
-                write_retained(source, out)?;
+                write_retained(source, self.command, out)?;
             }
             let barrier = if verified {
                 format!(
@@ -741,7 +747,11 @@ IRC           {irc}\n\
 Path          {path}\n\
 Work          {} gradients · {} Hessians · {:.1} s",
                 match self.command.solvent {
-                    Some(solvent) => format!("{} · {solvent}", self.command.method_label()),
+                    Some(solvent) => format!(
+                        "{} · {}",
+                        self.command.method_label(),
+                        ts_solvent::label(solvent)
+                    ),
                     None => self.command.method_label().into(),
                 },
                 self.engine.name,
@@ -797,14 +807,13 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     analysis.hessian.as_slice()
                 });
             let hessian = write_orca_hess(&frame, hessian).map_err(|error| error.to_string())?;
-            let annotation = format!(
-                " method={} verification={}",
-                self.command.method_key(),
+            let annotation = xyz_annotation(
+                self.command,
                 if verified {
                     "verified"
                 } else {
                     "unverified-candidate"
-                }
+                },
             );
             let single = |geometry: &Minimum, comment: String| {
                 let mut text = String::new();
