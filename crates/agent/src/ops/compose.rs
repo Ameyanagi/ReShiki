@@ -35,7 +35,7 @@ pub const NO_DRAWING: &str = "A drawing needs at least one molecule, reaction or
 pub const COMPOSE: ToolSpec = ToolSpec {
     name: "compose",
     title: Some("Compose scheme"),
-    description: "Lay out a Proposal as a new session document, as ReShiki's assistant composes its drafts: molecules and reactions from SMILES, or one editable sketch diagram, never both. Before the first sketch, call schema with name sketch for its fields. Returns the document's handle and revision, its atom, bond and arrow counts, its bounds, layout review issues and the layout changes made. Use render to look at it. Every call creates another document; close the ones you no longer need with document_close.",
+    description: "Compose SMILES molecules, reactions or a sketch. For sketches, request schema (sketch or mechanism) first. Check with render.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: false,

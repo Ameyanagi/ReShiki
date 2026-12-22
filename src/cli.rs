@@ -60,6 +60,8 @@ mod skill;
 mod ts;
 #[cfg(feature = "xtb")]
 mod ts_rsk;
+#[path = "cli/ts/solvent.rs"]
+mod ts_solvent;
 
 pub use mcp_usage::{MCP_USAGE, heap};
 pub use reference::{agent_reference, canonical_agent_reference};
@@ -173,6 +175,10 @@ async fn run_command(
         }
         Command::Schema(args::Schema::Proposal) => {
             writeln!(out, "{}", reshiki_agent::schema()).map_err(CliError::Stdout)
+        }
+        Command::Schema(args::Schema::Mechanism) => {
+            writeln!(out, "{}", reshiki_agent::ops::schema::mechanism_proposal())
+                .map_err(CliError::Stdout)
         }
         Command::Skill(skill) => skill::run(skill, out),
         Command::Info => info(out, err).await,

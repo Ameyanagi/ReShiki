@@ -5245,6 +5245,15 @@ fn a_stale_search_keeps_its_saved_reference() {
         let file = app.tab.doc.file_json().unwrap();
         let reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
         assert_eq!(shown(&reopened), bromide, "refine {refine}, reopened");
+        let mut unmapped = reopened.tab.doc.clone();
+        for atom in &mut unmapped.atoms {
+            atom.map_num = 0;
+        }
+        assert_eq!(
+            shown(&reaction_app(unmapped, arrow)),
+            bromide,
+            "maps removed"
+        );
         let reference = reopened
             .tab
             .doc
@@ -5434,4 +5443,181 @@ async fn a_failed_complex_frequency_keeps_the_separated_gibbs_barrier() {
         .find(|text| text.starts_with("From the encounter complex: ΔE‡ "))
         .unwrap_or_else(|| panic!("{texts:?}"));
     assert!(!note.contains("ΔG‡"), "{note}");
+}
+
+fn finish_prepared_model(app: &mut App) {
+    let Some(job) = &app.tab.model_job else {
+        return;
+    };
+    let state = &job.prepared.molecule().state;
+    let mut positions: Vec<_> = (0..state.graph.atoms.len())
+        .map(|index| Point3 {
+            x: 1.5 * index as f64,
+            y: 0.,
+            z: 0.,
+        })
+        .collect();
+    let mut parents = vec![];
+    for (i, (atom, valence)) in state.graph.atoms.iter().zip(&state.valences).enumerate() {
+        for j in 0..(u32::from(atom.explicit_hydrogens) + valence.implicit_hydrogens) {
+            positions.push(Point3 {
+                x: positions[i].x,
+                y: (j as f64 * 2.).cos(),
+                z: (j as f64 * 2.).sin(),
+            });
+            parents.push(i);
+        }
+    }
+    let _ = app.finish_model(positions, parents);
+}
+
+#[test]
+fn outgoing_alias_of_drawn_transition_state_finds_live_saved_failed_and_legacy_ts() {
+    let bytes = include_bytes!(
+        "../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+    );
+    for assigned in [true, false] {
+        let mut doc = Document::from_json(bytes).unwrap();
+        let [incoming, outgoing] = [doc.arrows[0].id, doc.arrows[1].id];
+        doc.reactions.clear();
+        for atom in &mut doc.atoms {
+            atom.map_num = 0;
+            atom.map_origin = Default::default();
+        }
+        if assigned {
+            let previews = reshiki::reactions::Previews::new(&doc);
+            doc.reactions = [incoming, outgoing]
+                .map(|id| previews.raw(id).unwrap())
+                .to_vec();
+        }
+        let before_reactions = doc.reactions.clone();
+        let source = reshiki::reactions::review::with_roles(&doc, incoming).unwrap();
+        let proposal =
+            reshiki::reaction_mapping::propose(&source, incoming, Default::default()).unwrap();
+        let mut mapped = proposal.apply(&source, true).unwrap();
+        mapped.reactions = before_reactions;
+
+        let mut app = reaction_app(mapped, outgoing);
+        app.tab.xtb.ts_card.reaction_energy = false;
+        app.inspector_open = true;
+        app.inspector_tab = crate::app::InspectorTab::Predict;
+        app.xtb.page = crate::app::xtb::Page::Xtb;
+        assert_eq!(app.xtb_selected_reaction(), Some(incoming));
+        assert!(
+            !app.xtb_reaction_bond_marks().is_empty(),
+            "assigned {assigned}"
+        );
+
+        // Live TS search launched from the outgoing alias runs on canonical incoming.
+        calculate(&mut app, outgoing);
+        finish_prepared_model(&mut app);
+        let live = app.xtb_live_ts().expect(&app.status);
+        assert_eq!(live.request.arrow, incoming);
+        let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(vec![outgoing])));
+        assert_eq!(app.xtb_selected_reaction(), Some(incoming));
+        // Selecting an arrow on the canvas switches to Properties (sync_arrows);
+        // returning to Predict shows the live canonical search card for the outgoing alias.
+        assert_eq!(app.inspector_tab, crate::app::InspectorTab::Properties);
+        assert!(!app.xtb_reaction_card_shows_live_search());
+        let _ = app.update(Message::Inspector(crate::app::InspectorTab::Predict));
+        assert!(app.xtb_reaction_card_shows_live_search());
+        assert!(app.xtb_show_reaction_path(outgoing));
+        assert!(app.xtb_palette_live_ts().is_some());
+
+        // Saved TS result resolves identically via incoming and outgoing aliases.
+        complete(&mut app);
+        let card::ArrowResult::Found(by_incoming) = app.xtb_ts_card_result(incoming) else {
+            panic!("saved TS missing on incoming (assigned {assigned})");
+        };
+        let card::ArrowResult::Found(by_outgoing) = app.xtb_ts_card_result(outgoing) else {
+            panic!("saved TS missing on outgoing (assigned {assigned})");
+        };
+        assert!(Arc::ptr_eq(by_incoming, by_outgoing));
+        assert!(Arc::ptr_eq(
+            app.xtb_ts_card_display_result(outgoing).found().unwrap(),
+            by_incoming
+        ));
+        assert!(Arc::ptr_eq(
+            app.xtb_resolve_reaction(&app.tab.doc, outgoing, None)
+                .result
+                .unwrap(),
+            by_incoming
+        ));
+        assert!(app.xtb_arrow_places_path_profile(outgoing));
+        assert!(app.xtb_show_reaction_path(outgoing));
+
+        // Placing an energy profile via the outgoing alias links to incoming and never duplicates.
+        app.xtb_place_energy_profile(Some(outgoing));
+        let placed = app.tab.doc.graphics.len();
+        assert_eq!(
+            app.tab
+                .doc
+                .graphics
+                .last()
+                .unwrap()
+                .energy_profile
+                .as_deref()
+                .unwrap()
+                .source,
+            Some(incoming)
+        );
+        app.tab.selected = vec![outgoing];
+        app.xtb_place_energy_profile(None);
+        assert_eq!(app.tab.doc.graphics.len(), placed);
+
+        // Legacy saved TS without run metadata still resolves to canonical incoming.
+        {
+            let mut legacy_doc = app.tab.doc.clone();
+            let stored = legacy_doc.science.results.last_mut().unwrap();
+            let attachment = stored.attachment;
+            let mut stripped = (*stored.result).clone();
+            stripped.run = None;
+            stored.result = Arc::new(stripped);
+            let link = legacy_doc.science.attachment(attachment).unwrap();
+            assert_eq!(
+                unique_matching_plan(&legacy_doc, &link.atoms).map(|(arrow, _)| arrow),
+                Some(incoming)
+            );
+            let legacy_app = reaction_app(legacy_doc, outgoing);
+            assert!(matches!(
+                legacy_app.xtb_ts_card_result(outgoing),
+                card::ArrowResult::Found(_)
+            ));
+        }
+
+        // Failed TS search and recovery resolve via the outgoing alias.
+        calculate(&mut app, outgoing);
+        finish_prepared_model(&mut app);
+        let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+        send(
+            &mut app,
+            XtbAction::TsEvent(
+                serial,
+                Event::Done(Err(state::Failure::Other("simulated failure".into()))),
+            ),
+        );
+        assert_eq!(
+            app.xtb_ts_failure(outgoing)
+                .and_then(|failed| failed.ts())
+                .map(|ts| ts.arrow),
+            Some(incoming)
+        );
+        assert!(app.xtb_reaction_recovery(outgoing).is_some());
+
+        // Breaking the TS bracket stops aliasing the outgoing arrow.
+        app.tab.doc.graphics[0].sides = reshiki::graphics::BracketSides::Left;
+        app.tab.revision += 1;
+        app.tab.selected = vec![outgoing];
+        assert_eq!(app.xtb_selected_reaction(), Some(outgoing));
+        assert!(matches!(
+            app.xtb_ts_card_result(outgoing),
+            card::ArrowResult::Missing
+        ));
+    }
+
+    // Ordinary arrows keep their own arrow ID without TS bracket resolution.
+    let (doc, arrow) = card::tests::claisen();
+    assert!(!review::has_transition_state_bracket(&doc));
+    let app = reaction_app(doc, arrow);
+    assert_eq!(app.xtb_selected_reaction(), Some(arrow));
 }

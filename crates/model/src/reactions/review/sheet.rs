@@ -136,7 +136,7 @@ pub fn detached<'a>(
     arrow: u64,
     released: &[u32],
 ) -> Result<Cow<'a, Document>, String> {
-    let mut source = with_roles(doc, arrow)?;
+    let (mut source, arrow) = super::role_source(doc, arrow)?;
     if !released.is_empty() {
         let [left, right] = sides(&source, arrow);
         let edited = source.to_mut();
@@ -374,11 +374,22 @@ impl Sheet {
         energy_alone: bool,
         released: &[u32],
     ) -> Result<Cow<'a, Document>, String> {
-        if energy_alone {
-            Ok(with_roles(doc, arrow)?)
+        let mut accepted = if energy_alone {
+            with_roles(doc, arrow)?
         } else {
-            self.mapping.candidate(detached(doc, arrow, released)?)
+            self.mapping.candidate(detached(doc, arrow, released)?)?
+        };
+        // Accept atom maps, never replace the two drawn arrows' roles by
+        // the net reaction used to obtain them.
+        if let Cow::Owned(candidate) = &mut accepted
+            && crate::reactions::Previews::new(doc)
+                .resolve(arrow)?
+                .transition_state
+                .is_some()
+        {
+            candidate.reactions.clone_from(&doc.reactions);
         }
+        Ok(accepted)
     }
 
     /// Validate the editable species and every condition for Run, in display order.

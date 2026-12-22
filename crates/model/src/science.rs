@@ -1943,6 +1943,41 @@ pub fn move_model(
     Ok(())
 }
 
+/// Three single-bonded neighbours in graph order for an explicitly oriented
+/// neutral amine. An N–H bond must be drawn to participate in this comparison.
+pub fn drawn_amine_neighbors(
+    state: &crate::chemistry::stereo::perception::State,
+    i: usize,
+) -> Option<[usize; 3]> {
+    use crate::chemistry::electronic::Hybridization;
+    let atom = state.graph.atoms.get(i)?;
+    if atom.atomic_number != 7
+        || atom.charge != 0
+        || atom.explicit_hydrogens != 0
+        || *state.hybridizations.get(i)? != Hybridization::Sp3
+        || !matches!(state.metadata.atoms.get(i)?.chiral_tag, 1 | 2)
+    {
+        return None;
+    }
+    let mut neighbors = state
+        .graph
+        .bonds
+        .iter()
+        .filter_map(|bond| match (bond.a, bond.b) {
+            (a, b) | (b, a) if a == i => Some((bond.order, b)),
+            _ => None,
+        });
+    match (
+        neighbors.next()?,
+        neighbors.next()?,
+        neighbors.next()?,
+        neighbors.next(),
+    ) {
+        ((1, a), (1, b), (1, c), None) => Some([a, b, c]),
+        _ => None,
+    }
+}
+
 /// Stereocentres and E/Z double bonds the drawing defines that `frame` does
 /// not reproduce. `atoms` maps frame atoms to drawing atoms (a Launch's or an
 /// Attachment's map). Empty when they all agree.
@@ -2114,7 +2149,20 @@ pub(crate) fn compare_stereo(
         if wiggly.contains(&i) || !matches!(drawn.chiral_tag, 1 | 2) {
             continue;
         }
-        let spatial = spatial.chiral_tag;
+        // General 3D perception skips invertible amines. When the drawing
+        // specifies a pyramid, compare its actual geometry in bond order.
+        let mut spatial = spatial.chiral_tag;
+        if spatial == 0
+            && let Some([a, b, c]) = drawn_amine_neighbors(state, i)
+        {
+            spatial = match reshiki_qcdata::pyramidal_ccw(
+                [position(i)?, position(a)?, position(b)?, position(c)?].map(|p| [p.x, p.y, p.z]),
+            ) {
+                Some(true) => 2,
+                Some(false) => 1,
+                None => 0,
+            };
+        }
         if matches!(spatial, 0..=2) && spatial != drawn.chiral_tag {
             let change = StereoChange::Centre {
                 atom: id(i)?,

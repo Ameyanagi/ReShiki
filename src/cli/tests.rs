@@ -192,6 +192,10 @@ fn discovery_command_lines_parse() {
     for tokens in [&["schema", "proposal"][..], &["schema", "--", "proposal"]] {
         assert_eq!(parsed(tokens), Ok(Command::Schema(Schema::Proposal)));
     }
+    assert_eq!(
+        parsed(&["schema", "mechanism"]),
+        Ok(Command::Schema(Schema::Mechanism))
+    );
     for alias in ["help", "--help", "-h"] {
         for (tokens, topic, json) in [
             (vec![alias], None, false),
@@ -218,6 +222,18 @@ fn discovery_command_lines_parse() {
             );
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mechanism_schema_extends_only_the_sketch_of_a_proposal() {
+    let (code, out, err) = call(&["schema", "mechanism"]).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    let mut extended: Value = serde_json::from_str(&out).unwrap();
+    let proposal = reshiki_agent::schema();
+    let sketch = &mut extended["properties"]["sketch"]["anyOf"][1];
+    assert!(sketch["properties"]["brackets"].is_object());
+    *sketch = proposal["properties"]["sketch"]["anyOf"][1].clone();
+    assert_eq!(extended, proposal);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1833,7 +1849,9 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
         &["--alpb", "seawater"],
         &["--alpb", ""],
         &["--alpb", "water", "--alpb", "water"],
-        &["--gbsa", "water"],
+        &["--gbsa", "water", "--alpb", "water"],
+        &["--gbsa", "water", "--gbsa", "water"],
+        &["--gbsa", "seawater"],
         &["--conventions", "xtb-6.8"],
     ] {
         let tokens = [
@@ -1846,7 +1864,8 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
 }
 
 #[test]
-fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
+fn ts_preserves_the_solvent_model_and_checks_its_name() {
+    use crate::qcdata::SolventModel::{Alpb, Gbsa};
     let solvent = |name: &str| {
         parsed(&[
             "ts",
@@ -1863,10 +1882,10 @@ fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
         })
     };
     // The Level block's spelling, whatever case the caller used.
-    assert_eq!(solvent("WATER"), Ok(Some("water")));
-    assert_eq!(solvent("dmso"), Ok(Some("DMSO")));
+    assert_eq!(solvent("WATER"), Ok(Some((Alpb, "water"))));
+    assert_eq!(solvent("dmso"), Ok(Some((Alpb, "DMSO"))));
     for name in crate::science::SOLVENTS {
-        assert_eq!(solvent(name), Ok(Some(name)));
+        assert_eq!(solvent(name), Ok(Some((Alpb, name))));
     }
     assert_eq!(
         solvent("octanol"),
@@ -1884,8 +1903,13 @@ fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
         "--gbsa",
         "water",
     ])
-    .unwrap_err();
-    assert!(gbsa.contains("use --alpb NAME"), "{gbsa}");
+    .unwrap();
+    let Command::Ts(ts) = gbsa else {
+        panic!("ts command")
+    };
+    assert_eq!(ts.solvent, Some((Gbsa, "water")));
+    let error = parsed(&["ts", "--rsk", "a.rsk", "--force", "--gbsa", "water"]).unwrap_err();
+    assert!(error.contains("XYZ input"), "{error}");
 }
 
 #[cfg(feature = "xtb")]
@@ -3416,10 +3440,13 @@ async fn usage_errors_exit_2_before_any_work() {
         (&["tools", "x"], "tools takes no arguments".into()),
         (&["tools", "--json"], "tools takes no arguments".into()),
         (&["tools", "tools"], "tools takes no arguments".into()),
-        (&["schema"], "schema needs a name: proposal".into()),
+        (
+            &["schema"],
+            "schema needs a name: proposal or mechanism".into(),
+        ),
         (
             &["schema", "x"],
-            "unknown schema `x`; supported: proposal".into(),
+            "unknown schema `x`; supported: proposal, mechanism".into(),
         ),
         (
             &["schema", "proposal", "x"],
@@ -5615,3 +5642,5 @@ async fn path_orbitals_needs_the_ts_irc_path() {
         )
     );
 }
+
+mod pictures;

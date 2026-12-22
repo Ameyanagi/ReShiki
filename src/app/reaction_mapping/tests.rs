@@ -1074,3 +1074,119 @@ fn a_pending_color_by_origin_stays_with_its_own_arrow() {
     let _ = app.update(Message::Reaction(Reaction::Choose(99)));
     assert_eq!(app.tab.reactions.color_after_maps, None);
 }
+
+const SN2_TS: &[u8] = include_bytes!(
+    "../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+);
+
+/// Cl⁻ + CH₃Br → [Cl···CH₃···Br]‡⁻ → ClCH₃ + Br⁻, drawn as arrows 19 and 20,
+/// with or without authored roles on the two halves.
+fn ts_app(assigned: bool) -> App {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let mut doc = Document::from_native_file(SN2_TS).unwrap();
+    doc.reactions.clear();
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+        atom.map_origin = Default::default();
+    }
+    if assigned {
+        let previews = reactions::Previews::new(&doc);
+        doc.reactions = vec![previews.raw(19).unwrap(), previews.raw(20).unwrap()];
+    }
+    app.tab.doc = doc.clone();
+    app.tab.saved = doc;
+    app
+}
+
+/// The net reaction's proposal, under the incoming arrow's ID.
+fn ts_proposal(app: &App, arrow: u64) -> Arc<Proposal> {
+    let source = with_roles(&app.tab.doc, arrow).unwrap();
+    let proposal = mapping::propose(&source, 19, Budget::default()).unwrap();
+    assert_eq!(proposal.arrow, 19);
+    assert!(!proposal.pairs.is_empty());
+    Arc::new(proposal)
+}
+
+#[test]
+fn either_half_of_a_drawn_ts_maps_the_net_reaction_and_keeps_authored_roles() {
+    for assigned in [true, false] {
+        for arrow in [19, 20] {
+            let mut app = ts_app(assigned);
+            let authored = app.tab.doc.reactions.clone();
+            let _ = app.open_reaction_map(arrow, None);
+            assert_eq!(app.reaction_arrow(), Some(arrow));
+            assert_eq!(app.tab.mapping.inferred_arrow, Some(arrow));
+            let _ = app.mapping_action(Action::Auto);
+            assert!(!app.error, "{}", app.status);
+            let (epoch, serial) = app.tab.mapping.pending.unwrap();
+            let proposal = ts_proposal(&app, arrow);
+            let _ = app.mapping_action(Action::Ready(epoch, serial, Ok(proposal)));
+            assert!(app.tab.mapping.proposal.is_some(), "{}", app.status);
+            app.sync_mapping_preview();
+            assert!(app.tab.mapping.preview.as_ref().unwrap().current);
+
+            let _ = app.mapping_action(Action::ApplyProposal);
+            assert_outcome(&app, "Atom mapping updated", false, 1);
+            assert_eq!(app.tab.doc.reactions, authored);
+            assert!(app.tab.doc.atoms.iter().any(|a| a.map_num != 0));
+            // The step still maps its net reaction after Apply.
+            assert_eq!(app.tab.mapping.inferred_arrow, Some(arrow));
+
+            let _ = app.update(Message::Undo);
+            assert!(app.tab.doc.atoms.iter().all(|a| a.map_num == 0));
+            assert_eq!(app.tab.doc.reactions, authored);
+        }
+    }
+}
+
+#[test]
+fn a_ts_step_proposal_goes_stale_when_the_drawing_changes() {
+    let mut app = ts_app(true);
+    let _ = app.open_reaction_map(20, None);
+    let _ = app.mapping_action(Action::Auto);
+    let (epoch, serial) = app.tab.mapping.pending.unwrap();
+    let proposal = ts_proposal(&app, 20);
+    app.tab.doc = mapping::set_map(&app.tab.doc, proposal.pairs[0].0, 40).unwrap();
+    let _ = app.mapping_action(Action::Ready(epoch, serial, Ok(proposal)));
+    assert_eq!(app.status, "The drawing changed; run Auto-map again");
+    assert!(app.tab.mapping.proposal.is_none());
+}
+
+#[test]
+fn pairing_on_either_half_of_a_drawn_ts_keeps_authored_roles() {
+    for assigned in [true, false] {
+        for arrow in [19, 20] {
+            let mut app = ts_app(assigned);
+            let authored = app.tab.doc.reactions.clone();
+            // Selected in the Reactions inspector, without the review handoff.
+            let _ = app.reaction_action(crate::app::reactions::Action::Choose(arrow));
+            let (a, b) = ts_proposal(&app, arrow).pairs[0];
+            app.tab.selected = vec![a, b];
+            let _ = app.mapping_action(Action::Pair);
+            assert_outcome(&app, "Atom mapping updated", false, 1);
+            let map = app.tab.doc.atom(a).unwrap().map_num;
+            assert_ne!(map, 0);
+            assert_eq!(app.tab.doc.atom(b).unwrap().map_num, map);
+            assert_eq!(app.tab.doc.reactions, authored);
+        }
+    }
+}
+
+#[test]
+fn an_inferred_ordinary_reaction_still_saves_its_roles_with_the_maps() {
+    let mut app = app();
+    app.tab.doc.reactions.clear();
+    app.tab.saved = app.tab.doc.clone();
+    let _ = app.open_reaction_map(3, None);
+    assert_eq!(app.tab.mapping.inferred_arrow, Some(3));
+    let source = with_roles(&app.tab.doc, 3).unwrap().into_owned();
+    let _ = app.mapping_action(Action::Auto);
+    let (epoch, serial) = app.tab.mapping.pending.unwrap();
+    let proposal = Arc::new(mapping::propose(&source, 3, Budget::default()).unwrap());
+    let _ = app.mapping_action(Action::Ready(epoch, serial, Ok(proposal)));
+    let _ = app.mapping_action(Action::ApplyProposal);
+    assert_outcome(&app, "Atom mapping updated", false, 1);
+    assert_eq!(app.tab.doc.reactions, source.reactions);
+    assert_eq!(app.tab.mapping.inferred_arrow, None);
+}

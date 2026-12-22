@@ -16,9 +16,14 @@ pub struct Prepared {
 /// Prepare a bare SMILES graph with default H removal, sanitization and stereo.
 /// Use `read` for CX extensions and names. Drawing layout remains separate.
 pub fn prepare(text: &str) -> Result<Prepared> {
+    prepare_with_order(text).map(|(prepared, _)| prepared)
+}
+
+/// Also return each surviving atom's index in the original SMILES traversal.
+pub fn prepare_with_order(text: &str) -> Result<(Prepared, Vec<usize>)> {
     let parsed = parse_inner(text)?;
     let context = Context::new(&parsed);
-    finish(parsed, context).map(|(prepared, _, _)| prepared)
+    finish(parsed, context).map(|(prepared, _, kept)| (prepared, kept))
 }
 
 pub(super) struct Context {

@@ -69,6 +69,30 @@ fn a_scan_launched_on_both_products_stays_bound_to_its_arrow() {
 }
 
 #[test]
+fn a_bracketed_transition_state_binds_only_the_outer_endpoints() {
+    let mut doc = Document::from_native_file(include_bytes!(
+        "../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    ))
+    .unwrap();
+    let outer = doc.reactions.remove(0);
+    let previews = reactions::Previews::new(&doc);
+    let first = previews.raw(19).unwrap();
+    let second = previews.raw(20).unwrap();
+    let middle = first.products[0].atoms[0];
+    let product = second.products[0].atoms[0];
+    doc.reactions = vec![first, second];
+
+    for id in [19, 20] {
+        let step = search_reaction(&doc, id).unwrap();
+        assert_eq!(step.arrow, 19);
+        assert_eq!(step.products, outer.products);
+        assert_eq!(bound_arrow(&doc, id, &[Some(product)]), Some(19));
+        assert_eq!(bound_arrow(&doc, id, &[Some(middle)]), None);
+    }
+    assert_eq!(doc.reactions.len(), 2);
+}
+
+#[test]
 fn reaction_label_uses_names_then_formulas() {
     let (mut doc, arrow) = claisen();
     let atoms = doc.reactions[0].reactants[0].atoms.clone();

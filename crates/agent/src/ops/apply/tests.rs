@@ -155,7 +155,7 @@ fn set(document: &DocHandle, revision: u64, edit: Value) -> Value {
 }
 
 #[test]
-fn apply_schema_explains_styles_for_orders_one_to_three_and_compose() {
+fn apply_schema_explains_styles_for_each_bond_order() {
     let schema = schema();
     let style = schema
         .pointer("/$defs/set_target/anyOf/0/properties/style/description")
@@ -165,12 +165,12 @@ fn apply_schema_explains_styles_for_orders_one_to_three_and_compose() {
         style,
         "Order 1 allows plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
          Order 2 allows plain, wavy, bold, dashed. Order 3 allows plain. \
-         Partial bonds (order 7) are created with compose."
+         Order 7 (partial) allows plain, dashed."
     );
 }
 
 #[tokio::test]
-async fn a_dashed_single_bond_lists_its_styles_and_points_to_compose() {
+async fn a_dashed_single_bond_lists_its_styles_and_points_to_order_seven() {
     let host = host();
     let doc = chain(&["C", "C"], 0.);
     let id = create(&host, doc.clone());
@@ -181,7 +181,7 @@ async fn a_dashed_single_bond_lists_its_styles_and_points_to_compose() {
     assert_eq!(
         result.value["error"]["message"],
         "Unsupported bond appearance for this order. Bond order 1 supports plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
-         To create a partial bond, use order 7 with compose."
+         For a partial bond, set order to 7."
     );
     assert_eq!(*stored(&host, &id), doc);
 
@@ -357,6 +357,8 @@ async fn set_order_resets_the_old_bond_appearance() {
         (1, "hashed", None, 2),
         (2, "dashed", Some("plain"), 3),
         (2, "wavy", None, 3),
+        (1, "wedge", None, 7),
+        (7, "dashed", None, 1),
     ] {
         let mut doc = chain(&["C", "C"], 0.);
         doc.add_bond(1, 2, order, display);
@@ -380,10 +382,163 @@ async fn set_order_resets_the_old_bond_appearance() {
                 bond.display.as_str(),
                 bond.secondary_display.as_deref()
             ),
-            (next, "plain", None)
+            (next, "plain", (next == 7).then_some("dashed"))
         );
         assert_eq!(undo_all(&host, &id).await, 1);
     }
+}
+
+#[tokio::test]
+async fn mechanism_marks_anchors_and_bracket_are_one_edit() {
+    let host = host();
+    let mut doc = Document::default();
+    let cl = doc.add_atom("Cl", Point::new(0., 0.));
+    doc.atom_mut(cl).unwrap().charge = -1;
+    let c = doc.add_atom("C", Point::new(145., 0.));
+    let br = doc.add_atom("Br", Point::new(187., 0.));
+    doc.add_bond(c, br, 1, "plain");
+    let original = labeled(doc);
+    let id = create(&host, original.clone());
+    let edits = json!([
+        {"kind":"flow","style":"curved","from":{"atom":"1","side":"right"},"to":"2"},
+        {"kind":"flow","style":"fishhook","from":["3","2"],"to":"3"},
+        {"kind":"marks","id":"1","lone_pairs":["right"],"partial":null,"show_carbon":null},
+        {"kind":"marks","id":"2","lone_pairs":null,"partial":"+","show_carbon":true},
+        {"kind":"bracket","around":["2","3"],"superscript":"‡⁻"}
+    ]);
+    let applied = apply_ok(&host, set(&id, 0, edits)).await;
+    let edited = stored(&host, &id);
+    assert_eq!(applied["value"]["inserted"], json!(["4", "5", "6"]));
+    assert_eq!(edited.arrows[0].kind, "curved");
+    assert_eq!(edited.arrows[1].kind, "fishhook");
+    assert_eq!(edited.graphics[0].superscript.as_deref(), Some("‡⁻"));
+    assert!(
+        edited
+            .arrows
+            .iter()
+            .all(|a| a.start_anchor.is_some() && a.end_anchor.is_some())
+    );
+    let reopened = Document::from_native_file(&edited.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.arrows, edited.arrows);
+    assert_eq!(undo_all(&host, &id).await, 1);
+    assert_eq!(*stored(&host, &id), original);
+}
+
+#[tokio::test]
+async fn mechanism_reusing_an_erased_labels_id_reports_both_changes() {
+    let host = host();
+    let mut doc = labeled(chain(&["C", "O"], 0.));
+    let label = doc.next_id();
+    doc.annotations.push(crate::document::Annotation {
+        id: label,
+        text: "erase".into(),
+        position: Point::new(80., 50.),
+        format: Default::default(),
+        background: None,
+        angle: 0.,
+    });
+    let id = create(&host, doc.clone());
+    let edits = json!([
+        {"kind":"text","id":label.to_string(),"text":""},
+        {"kind":"bracket","around":["1","2"],"superscript":"‡"}
+    ]);
+    let applied = apply_ok(&host, set(&id, 0, edits)).await;
+    let changed = json!([label.to_string()]);
+    assert_eq!(applied["value"]["inserted"], changed);
+    assert_eq!(applied["value"]["deleted"], changed);
+    assert!(stored(&host, &id).annotations.is_empty());
+    assert_eq!(undo_all(&host, &id).await, 1);
+    assert_eq!(*stored(&host, &id), doc);
+}
+
+#[tokio::test]
+async fn invalid_mechanism_anchors_leave_the_drawing_unchanged() {
+    let host = host();
+    let original = labeled(chain(&["C", "C", "C"], 0.));
+    let id = create(&host, original.clone());
+    for from in [
+        json!("9"),
+        json!(["1", "3"]),
+        json!({"atom":"1","side":"left"}),
+    ] {
+        let edits = json!([
+            {"kind":"bracket","around":{"rect":[0.,0.,100.,100.]},"superscript":"‡"},
+            {"kind":"flow","style":"curved","from":from,"to":"2"}
+        ]);
+        let result = host.call(call(set(&id, 0, edits))).await.unwrap();
+        assert!(result.is_error, "{:?}", result.value);
+        assert_eq!(*stored(&host, &id), original);
+        assert_eq!(revision(&host, &id), 0);
+    }
+    for target in [
+        json!({"kind":"bracket","around":["1","9"],"superscript":"‡"}),
+        json!({"kind":"flow","from":["1","3"],"to":"2","style":"curved"}),
+    ] {
+        let result = host.call(call(set(&id, 0, target))).await.unwrap();
+        assert_eq!(result.value["error"]["code"], "unknown_object");
+        assert_eq!(revision(&host, &id), 0);
+    }
+}
+
+#[tokio::test]
+async fn set_partial_bond_styles_match_the_drawing_presets() {
+    use crate::bonds::BondPreset;
+
+    let host = host();
+    let doc = labeled(chain(&["C", "C"], 0.));
+    let id = create(&host, doc.clone());
+    for (revision, order, style, preset) in [
+        (0, Some(7), "plain", BondPreset::DashedDouble),
+        (1, None, "dashed", BondPreset::DoubleDashed),
+        (2, None, "plain", BondPreset::DashedDouble),
+    ] {
+        let target = json!({"kind": "bond", "a": "1", "b": "2", "order": order, "style": style, "stereo": null});
+        apply_ok(&host, set(&id, revision, target)).await;
+        let edited = stored(&host, &id);
+        let bond = &edited.bonds[0];
+        assert_eq!(BondPreset::of(bond), Some(preset));
+        assert_eq!(bond.secondary_display.as_deref(), preset.parts().2);
+        if preset == BondPreset::DashedDouble {
+            let xml = crate::exchange::drawing::write(&edited, Default::default()).unwrap();
+            assert!(
+                xml.contains("Order=\"1.5\"") && xml.contains("Display2=\"Dash\""),
+                "{xml}"
+            );
+        }
+    }
+    assert_eq!(undo_all(&host, &id).await, 3);
+    assert_eq!(*stored(&host, &id), doc);
+}
+
+#[tokio::test]
+async fn set_partial_bond_validates_style_and_clears_double_bond_stereo() {
+    let host = host();
+    let mut doc = chain(&["C", "C", "C", "C"], 0.);
+    let bond = &mut doc.bonds[1];
+    bond.order = 2;
+    bond.stereo = Some("e".into());
+    bond.stereo_authoritative = true;
+    bond.stereo_atoms = vec![1, 4];
+    let doc = labeled(doc);
+    let id = create(&host, doc.clone());
+    let mut target =
+        json!({"kind": "bond", "a": "2", "b": "3", "order": 7, "style": "wedge", "stereo": null});
+    let result = host.call(call(set(&id, 0, target.clone()))).await.unwrap();
+    assert_eq!(result.value["error"]["param"], "set.style");
+    target["style"] = json!("dashed");
+    target["stereo"] = json!({"value": "e", "atoms": ["1", "4"]});
+    let result = host.call(call(set(&id, 0, target.clone()))).await.unwrap();
+    assert_eq!(result.value["error"]["param"], "set.stereo");
+    assert_eq!(*stored(&host, &id), doc);
+
+    target["stereo"] = Value::Null;
+    apply_ok(&host, set(&id, 0, target)).await;
+    let edited = stored(&host, &id);
+    let bond = &edited.bonds[1];
+    assert_eq!((bond.order, bond.display.as_str()), (7, "dashed"));
+    assert!(!bond.specifies_stereo());
+    assert_eq!(undo_all(&host, &id).await, 1);
+    assert_eq!(*stored(&host, &id), doc);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

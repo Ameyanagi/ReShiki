@@ -66,7 +66,7 @@ name            Print the systematic name of a structure
 pieces          Check or render equipment piece files
 info            Print versions, limits and formats as one JSON line
 tools           Print the agent tool catalog as one JSON line
-schema          Print a JSON Schema: reshiki --cli schema proposal
+schema          Print a JSON Schema for a proposal or mechanism drawing
 skill           Write an Agent Skill folder that teaches AI agents to use ReShiki
 help            Show this help, or a command's help: reshiki --cli help <command>
 ```

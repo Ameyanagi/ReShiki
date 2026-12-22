@@ -252,6 +252,68 @@ async fn inspect_perceives_the_unassigned_sn2_scheme_as_one_balanced_step() {
 }
 
 #[tokio::test]
+async fn inspect_reports_a_drawn_transition_state_once_with_both_arrow_ids() {
+    let bytes = include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    );
+    let mut doc = Document::from_native_file(bytes).unwrap();
+    let incoming = doc.reactions.remove(0);
+    let mut outgoing = incoming.clone();
+    outgoing.arrow = 20;
+    let previews = crate::reactions::Previews::new(&doc);
+    let halves = vec![previews.raw(20).unwrap(), previews.raw(19).unwrap()];
+    for links in [vec![], halves, vec![outgoing, incoming]] {
+        let assigned = !links.is_empty();
+        doc.reactions = links;
+        let (host, handle) = hosting(doc.clone(), Budgets::default());
+        let summary = inspect_ok(&host, &handle, Value::Null).await;
+        assert_eq!(summary["counts"]["reactions"], doc.reactions.len());
+        let steps = summary["reactions"].as_array().unwrap();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        let step = &steps[0];
+        assert_eq!(step["arrow"], "19");
+        assert_eq!(
+            step["source"],
+            if assigned { "assigned" } else { "inferred" }
+        );
+        assert_eq!(step["stoichiometry"], "2→2");
+        assert_eq!(step["balance"]["balanced"], true);
+        assert_eq!(step["errors"], json!([]));
+        let ts = &step["transition_state"];
+        assert_eq!(ts["incoming"], "19");
+        assert_eq!(ts["outgoing"], "20");
+        assert_eq!(ts["bracket"], "25");
+        assert_eq!(ts["charge"], -1);
+        assert_eq!(ts["formula"], "CH3BrCl");
+        assert_eq!(ts["partial_bonds"].as_array().unwrap().len(), 2);
+        assert!(ts["partial_bonds"][0][0].is_string());
+        let selected = inspect_ok(&host, &handle, strings(&[19])).await;
+        assert_eq!(selected["reactions"], json!([]));
+
+        // A conflicting bracket outside the selection must not leak its
+        // charge or make either half of the step reappear in the result.
+        let mut conflict = doc.clone();
+        conflict
+            .graphics
+            .iter_mut()
+            .find(|g| g.id == 25)
+            .unwrap()
+            .superscript = Some("‡+".into());
+        let ids: Vec<_> = conflict.object_ids().filter(|&id| id != 25).collect();
+        let (host, handle) = hosting(conflict, Budgets::default());
+        let selected = inspect_ok(&host, &handle, strings(&ids)).await;
+        assert_eq!(selected["reactions"], json!([]));
+        let full = inspect_ok(&host, &handle, Value::Null).await;
+        assert!(
+            full["reactions"][0]["errors"][0]
+                .as_str()
+                .unwrap()
+                .contains("charge")
+        );
+    }
+}
+
+#[tokio::test]
 async fn inspect_reports_balance_errors_and_ignores_electron_flow_arrows() {
     let mut doc = Document::from_native_file(include_bytes!("fixtures/sn2.rsk")).unwrap();
     let chlorine = doc.add_atom("Cl", Point::new(390., 0.));

@@ -21,11 +21,15 @@ impl App {
     }
 
     pub(super) fn xtb_ts_source(&self, arrow: u64, id: TransitionStateId) -> Option<&Stored> {
-        source(&self.tab.doc, arrow, id)
+        source(
+            &self.tab.doc,
+            self.xtb_canonical_arrow(&self.tab.doc, arrow),
+            id,
+        )
     }
 
     fn xtb_gxtb_source(&self, arrow: u64, id: TransitionStateId) -> Option<&Stored> {
-        let stored = self.xtb_ts_source(arrow, id)?;
+        let stored = source(&self.tab.doc, arrow, id)?;
         let result = &stored.result;
         let session = self.tab.xtb.ts_sessions.get(result).map(AsRef::as_ref);
         (view::presentation(result, session).reliable() && !self.xtb_ts_result_stale(result))
@@ -40,6 +44,7 @@ impl App {
         if !super::super::available() {
             return Task::none();
         }
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         let Some(parent) = source.transition_state_id() else {
             return Task::none();
         };

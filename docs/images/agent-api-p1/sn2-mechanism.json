@@ -1,0 +1,197 @@
+{
+  "explanation": "Chloride displaces bromide in an SN2 reaction.",
+  "replace_ids": [],
+  "molecules": [],
+  "reactions": [],
+  "composition": {
+    "arrangement": "rows",
+    "columns": 2,
+    "width_pt": 540,
+    "preserve_details": false
+  },
+  "sketch": {
+    "atoms": [
+      {
+        "element": "Cl",
+        "x": 0,
+        "y": 0,
+        "isotope": 0,
+        "charge": -1,
+        "hydrogens": 0,
+        "lone_pairs": ["right", "top", "left", "bottom"],
+        "color": null,
+        "variable": null
+      },
+      {
+        "element": "C",
+        "x": 3.6,
+        "y": 0,
+        "isotope": 0,
+        "charge": 0,
+        "hydrogens": 3,
+        "show_carbon": true,
+        "color": null,
+        "variable": null
+      },
+      {
+        "element": "Br",
+        "x": 5,
+        "y": 0,
+        "isotope": 0,
+        "charge": 0,
+        "hydrogens": 0,
+        "color": null,
+        "variable": null
+      },
+      {
+        "element": "Cl",
+        "x": 9.4,
+        "y": 0,
+        "isotope": 0,
+        "charge": 0,
+        "hydrogens": 0,
+        "partial": "-",
+        "color": null,
+        "variable": null
+      },
+      {
+        "element": "C",
+        "x": 11.4,
+        "y": 0,
+        "isotope": 0,
+        "charge": 0,
+        "hydrogens": 3,
+        "partial": "+",
+        "show_carbon": true,
+        "color": null,
+        "variable": null
+      },
+      {
+        "element": "Br",
+        "x": 13.4,
+        "y": 0,
+        "isotope": 0,
+        "charge": 0,
+        "hydrogens": 0,
+        "partial": "-",
+        "color": null,
+        "variable": null
+      },
+      {
+        "element": "Cl",
+        "x": 17.7,
+        "y": 0,
+        "isotope": 0,
+        "charge": 0,
+        "hydrogens": 0,
+        "color": null,
+        "variable": null
+      },
+      {
+        "element": "C",
+        "x": 19.1,
+        "y": 0,
+        "isotope": 0,
+        "charge": 0,
+        "hydrogens": 3,
+        "color": null,
+        "variable": null
+      },
+      {
+        "element": "Br",
+        "x": 22.9,
+        "y": 0,
+        "isotope": 0,
+        "charge": -1,
+        "hydrogens": 0,
+        "color": null,
+        "variable": null
+      }
+    ],
+    "bonds": [
+      {
+        "a": 2,
+        "b": 1,
+        "order": 1,
+        "display": "plain",
+        "ring_arc": false
+      },
+      {
+        "a": 3,
+        "b": 4,
+        "order": 7,
+        "display": "dashed",
+        "ring_arc": false
+      },
+      {
+        "a": 4,
+        "b": 5,
+        "order": 7,
+        "display": "dashed",
+        "ring_arc": false
+      },
+      {
+        "a": 6,
+        "b": 7,
+        "order": 1,
+        "display": "plain",
+        "ring_arc": false
+      }
+    ],
+    "shapes": [],
+    "arrows": [
+      {
+        "start": {
+          "x": 6.3,
+          "y": 0
+        },
+        "end": {
+          "x": 7.8,
+          "y": 0
+        }
+      },
+      {
+        "start": {
+          "x": 15,
+          "y": 0
+        },
+        "end": {
+          "x": 16.5,
+          "y": 0
+        }
+      },
+      {
+        "kind": "curved",
+        "from": {
+          "lone_pair": {
+            "atom": 0,
+            "side": "right"
+          }
+        },
+        "to": {
+          "atom": 1
+        }
+      },
+      {
+        "kind": "curved",
+        "from": {
+          "bond": 0
+        },
+        "to": {
+          "atom": 2
+        }
+      }
+    ],
+    "brackets": [
+      {
+        "atoms": [3, 4, 5],
+        "superscript": "‡⁻"
+      }
+    ],
+    "tilts": [],
+    "centroids": [],
+    "captions": [],
+    "abbreviations": [],
+    "ligands": []
+  }
+}

@@ -6,7 +6,7 @@ use super::workspace::{
 use super::{App, InspectorTab, Message, Tool};
 use iced::widget::{Column, column, row, text, tooltip};
 use iced::{Alignment, Element, Length, Task};
-use reshiki::reactions::review::with_roles;
+use reshiki::reactions::{Previews, review::with_roles};
 use reshiki::{
     document::{Document, Point},
     reaction_mapping::{self as mapping, Budget, Proposal},
@@ -44,6 +44,35 @@ pub(super) struct Preview {
     // Hue previews and Cancel write these without recording history/revision.
     version: u32,
     theme: Option<Box<reshiki::theme_files::ThemeFile>>,
+}
+
+/// Either half of a drawn A → [TS]‡ → B maps the step's net reaction.
+fn drawn_ts(doc: &Document, arrow: u64) -> bool {
+    Previews::new(doc)
+        .resolve(arrow)
+        .is_ok_and(|step| step.transition_state.is_some())
+}
+
+/// Map on a copy with supplied roles: inferred ones, or a drawn TS step's
+/// net reaction, which its authored half-step roles never describe.
+fn projects(doc: &Document, arrow: u64) -> bool {
+    mapping::reaction(doc, arrow).is_err() || drawn_ts(doc, arrow)
+}
+
+/// Edit the copy with supplied roles, under the arrow ID its reaction uses
+/// there. A drawn TS step's result keeps the original document's authored
+/// half-step roles, or their absence.
+fn on_roles(
+    before: &Document,
+    arrow: u64,
+    edit: impl FnOnce(&Document, u64) -> Result<Document, String>,
+) -> Result<Document, String> {
+    let step = Previews::new(before).resolve(arrow)?;
+    let mut doc = edit(with_roles(before, arrow)?.as_ref(), step.reaction.arrow)?;
+    if step.transition_state.is_some() {
+        doc.reactions.clone_from(&before.reactions);
+    }
+    Ok(doc)
 }
 
 fn pair_label(doc: &Document, proposal: &Proposal, a: u64, b: u64) -> String {
@@ -251,6 +280,11 @@ impl App {
         }
     }
 
+    /// Whether commands on `arrow` map a copy with supplied roles.
+    fn projected(&self, arrow: u64) -> bool {
+        self.tab.mapping.inferred_arrow == Some(arrow) || drawn_ts(&self.tab.doc, arrow)
+    }
+
     /// The one selected atom that atom-map commands edit. Shared with the
     /// selection menu.
     pub(super) fn mapping_atom(&self) -> Option<u64> {
@@ -322,27 +356,28 @@ impl App {
             Action::Pair => {
                 let arrow = self.reaction_arrow();
                 let selected = self.tab.selected.clone();
-                let inferred = self.tab.mapping.inferred_arrow;
+                let projected = arrow.is_some_and(|id| self.projected(id));
                 self.commit_mapping(|before| {
                     let arrow = arrow.ok_or("Assign reactants and products first")?;
-                    let source = if inferred == Some(arrow) {
-                        with_roles(before, arrow)?
+                    if projected {
+                        on_roles(before, arrow, |source, id| {
+                            mapping::pair(source, id, &selected)
+                        })
                     } else {
-                        Cow::Borrowed(before)
-                    };
-                    mapping::pair(&source, arrow, &selected)
+                        mapping::pair(before, arrow, &selected)
+                    }
                 });
             }
             Action::Align => {
                 let arrow = self.reaction_arrow();
-                let inferred = self.tab.mapping.inferred_arrow;
+                let projected = arrow.is_some_and(|id| self.projected(id));
                 self.commit_mapping(|before| {
                     let arrow = arrow.ok_or("Assign reactants and products first")?;
-                    let source = match inferred {
-                        Some(id) if id == arrow => with_roles(before, arrow)?,
-                        _ => Cow::Borrowed(before),
-                    };
-                    mapping::align(&source, arrow)
+                    if projected {
+                        on_roles(before, arrow, mapping::align)
+                    } else {
+                        mapping::align(before, arrow)
+                    }
                 });
             }
             Action::ApplyProposal => {
@@ -394,7 +429,7 @@ impl App {
                         }
                         None => match inferred {
                             Some(arrow) => {
-                                proposal.apply(with_roles(before, arrow)?.as_ref(), true)?
+                                on_roles(before, arrow, |source, _| proposal.apply(source, true))?
                             }
                             None => proposal.apply(before, true)?,
                         },
@@ -524,9 +559,7 @@ impl App {
         self.tab.mapping.pending = None;
         self.tab.mapping.step = None;
         self.tab.mapping.color_step = false;
-        self.tab.mapping.inferred_arrow = mapping::reaction(&self.tab.doc, arrow)
-            .is_err()
-            .then_some(arrow);
+        self.tab.mapping.inferred_arrow = projects(&self.tab.doc, arrow).then_some(arrow);
         self.tab.mapping.set_proposal(proposal);
         self.open_mapping()
     }
@@ -540,13 +573,16 @@ impl App {
             self.error = true;
             return Task::none();
         };
-        self.tab.mapping.inferred_arrow = self.tab.mapping.inferred_arrow.filter(|id| *id == arrow);
+        self.tab.mapping.inferred_arrow = self.projected(arrow).then_some(arrow);
+        let doc = &self.tab.doc;
         let source = match self.tab.mapping.inferred_arrow {
-            Some(_) => with_roles(&self.tab.doc, arrow).map(Cow::into_owned),
-            None => Ok(self.tab.doc.clone()),
+            Some(_) => Previews::new(doc)
+                .resolve(arrow)
+                .and_then(|step| Ok((with_roles(doc, arrow)?.into_owned(), step.reaction.arrow))),
+            None => Ok((doc.clone(), arrow)),
         };
         match source {
-            Ok(source) => self.run_auto_map(source, arrow, None, false),
+            Ok((source, arrow)) => self.run_auto_map(source, arrow, None, false),
             Err(error) => {
                 self.status = error.into();
                 self.error = true;
@@ -636,7 +672,7 @@ impl App {
                     .tab
                     .mapping
                     .inferred_arrow
-                    .filter(|arrow| mapping::reaction(&self.tab.doc, *arrow).is_err());
+                    .filter(|arrow| projects(&self.tab.doc, *arrow));
                 self.status = "Atom mapping updated".into();
                 self.error = false;
             }
@@ -650,7 +686,7 @@ impl App {
     pub(super) fn mapping_section(&self) -> Element<'_, Message> {
         let ready = self.reaction_arrow().is_some_and(|arrow| {
             mapping::reaction(&self.tab.doc, arrow).is_ok_and(|r| r.ready())
-                || (self.tab.mapping.inferred_arrow == Some(arrow)
+                || (self.projected(arrow)
                     && reshiki::reactions::preview(&self.tab.doc, arrow).is_ok_and(|r| r.ready()))
         });
         let mapped = self.tab.doc.atoms.iter().filter(|a| a.map_num != 0).count();

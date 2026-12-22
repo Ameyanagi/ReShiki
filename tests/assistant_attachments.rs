@@ -23,6 +23,9 @@ fn arene_contact(kind: Kind) -> Proposal {
         isotope: 0,
         color: None,
         variable: None,
+        lone_pairs: None,
+        partial: None,
+        show_carbon: None,
     };
     let mut atoms = Vec::new();
     let mut bonds = Vec::new();
@@ -51,6 +54,7 @@ fn arene_contact(kind: Kind) -> Proposal {
                 contact_style: None,
             }],
             arrows: vec![],
+            brackets: vec![],
             captions: vec![],
             abbreviations: vec![],
             ligands: vec![],

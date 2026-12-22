@@ -156,6 +156,10 @@ impl State {
         arrow: u64,
         level: Level,
     ) -> Option<Vec<ReactantFrame>> {
+        if self.summaries.is_empty() {
+            return None;
+        }
+        let arrow = super::review::canonical_arrow(doc, arrow);
         let summary = self.summaries.iter().rev().find(|summary| {
             summary.terms.arrow() == arrow
                 && summary.terms.level() == level.effective()
@@ -448,6 +452,7 @@ impl App {
         arrow: u64,
         newer_ts: Option<&Arc<CalcResult>>,
     ) -> (Option<Totals>, Option<&str>) {
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         let (result, refusal, _) = self.xtb_endpoint_result(&self.tab.doc, arrow, newer_ts, None);
         (
             result.map(|result| result.totals),
@@ -523,6 +528,10 @@ impl App {
         arrow: u64,
         search: &CalcResult,
     ) -> Option<EndpointResult> {
+        if self.tab.xtb.energy_state.summaries.is_empty() {
+            return None;
+        }
+        let arrow = self.xtb_canonical_arrow(doc, arrow);
         reshiki::reaction_energy::separated_batch(doc, search, self.xtb_species_batches(doc, arrow))
     }
 
@@ -586,6 +595,10 @@ impl App {
         arrow: u64,
         newer_ts: Option<&Arc<CalcResult>>,
     ) -> (Option<EndpointResult>, Vec<Level>) {
+        if self.tab.xtb.energy_state.summaries.is_empty() {
+            return (None, Vec::new());
+        }
+        let arrow = self.xtb_canonical_arrow(doc, arrow);
         let mut candidates = self.xtb_energy_candidates(doc, arrow, newer_ts).into_iter();
         let shown = candidates.next().map(|(_, result)| result);
         (
@@ -640,6 +653,10 @@ impl App {
         arrow: u64,
         shown_method: Option<&str>,
     ) -> Option<String> {
+        if self.tab.xtb.energy_state.summaries.is_empty() {
+            return None;
+        }
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         let (summary, result) = self
             .xtb_energy_candidates(&self.tab.doc, arrow, None)
             .into_iter()
@@ -709,6 +726,10 @@ impl App {
         arrow: u64,
         newer_ts: Option<&Arc<CalcResult>>,
     ) -> Vec<(&Summary, EndpointResult)> {
+        if self.tab.xtb.energy_state.summaries.is_empty() {
+            return Vec::new();
+        }
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         let newer_ts = newer_ts.or_else(|| {
             self.xtb_palette_path_energy(arrow)
                 .map(|(shown, _)| &shown.stored.result)
@@ -725,6 +746,10 @@ impl App {
         others: Vec<Level>,
     ) -> Option<Element<'_, Message>> {
         let state = &self.tab.xtb.energy_state;
+        if state.batch.is_none() && state.stopped.is_none() && state.summaries.is_empty() {
+            return None;
+        }
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         if let Some(batch) = state
             .batch
             .as_ref()

@@ -139,8 +139,8 @@ pub(crate) struct Ts {
     pub(crate) charge: i32,
     pub(crate) charge_explicit: bool,
     pub(crate) uhf: Option<u32>,
-    /// One of the app's ALPB solvents; `None` is the gas phase.
-    pub(crate) solvent: Option<&'static str>,
+    /// Implicit solvent and its model. Omit for gas-phase calculations.
+    pub(crate) solvent: Option<(SolventModel, &'static str)>,
     pub(crate) scf: Option<ScfSettings>,
     pub(crate) images: usize,
     pub(crate) workers: usize,
@@ -173,11 +173,12 @@ impl Ts {
         self.refine.unwrap_or(self.method)
     }
 
-    /// The worker solvent, exactly as the app's Level block opens it.
+    /// The selected solvent model, with the target method's energy correction.
     #[cfg(feature = "xtb")]
     pub(crate) fn solvent(&self) -> Option<Solvent> {
-        self.solvent
-            .map(|name| reshiki_xtb_jobs::method::alpb(self.target_method().xtb_method(), name))
+        self.solvent.map(|(model, name)| {
+            super::ts_solvent::worker(self.target_method().xtb_method(), model, name)
+        })
     }
 
     #[cfg(feature = "xtb")]
@@ -226,6 +227,7 @@ pub(crate) struct ReadOutput {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Schema {
     Proposal,
+    Mechanism,
 }
 
 /// Where the input comes from.
@@ -1161,24 +1163,7 @@ fn ts(options: &Options) -> Result<Command, String> {
             "atom pair {i}-{j} cannot be both formed and broken"
         ));
     }
-    let solvent = options
-        .alpb
-        .as_deref()
-        .map(|name| {
-            name.to_str()
-                .and_then(|name| {
-                    crate::science::SOLVENTS
-                        .into_iter()
-                        .find(|solvent| solvent.eq_ignore_ascii_case(name))
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "--alpb must be one of {}",
-                        crate::science::SOLVENTS.join(", ")
-                    )
-                })
-        })
-        .transpose()?;
+    let solvent = super::ts_solvent::parse(options.alpb.as_deref(), options.gbsa.as_deref())?;
     let count = |value: Option<&OsStr>, flag, min, max| {
         value
             .map(|value| {
@@ -1470,10 +1455,8 @@ fn unknown_command(name: &str) -> String {
 /// unknown option there, as it was before another command took it. `name`
 /// is excluded from FILE_COMMANDS to preserve these errors for --json.
 fn foreign_option(command: &str, token: &OsStr) -> String {
-    // The app's searches have no GBSA option, so ts offers ALPB only.
-    if command == "ts" && token == "--gbsa" {
-        return "ts uses ALPB, as the app's calculation level does; use --alpb NAME instead of --gbsa"
-            .into();
+    if command == "ts --rsk" && token == "--gbsa" {
+        return "ts --rsk uses the drawing’s ALPB level. Use --solvent NAME or run ts with XYZ input for GBSA.".into();
     }
     match commands::FILE_COMMANDS
         .iter()
@@ -1522,11 +1505,14 @@ fn schema(options: &Options) -> Result<Command, String> {
     let name = options
         .input
         .as_ref()
-        .ok_or("schema needs a name: proposal")?
+        .ok_or("schema needs a name: proposal or mechanism")?
         .to_string_lossy();
     match name.as_ref() {
         "proposal" => Ok(Command::Schema(Schema::Proposal)),
-        _ => Err(format!("unknown schema `{name}`; supported: proposal")),
+        "mechanism" => Ok(Command::Schema(Schema::Mechanism)),
+        _ => Err(format!(
+            "unknown schema `{name}`; supported: proposal, mechanism"
+        )),
     }
 }
 

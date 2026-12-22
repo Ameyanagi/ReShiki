@@ -2,6 +2,7 @@
 
 use super::{finish, output::Summary, worker};
 use crate::cli::args::Ts;
+use crate::qcdata::SolventModel::{Alpb, Gbsa};
 use reshiki_optimize::ts::{IrcBranch, IrcReason, Minimum, Reached, TsReport};
 use reshiki_xtb_worker::{
     client::Error,
@@ -93,7 +94,7 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
 
     let directory = tempfile::tempdir().unwrap();
     let mut command = command(directory.path());
-    command.solvent = Some("water");
+    command.solvent = Some((Gbsa, "water"));
     let mut partial = super::output::PartialRun::default();
     partial.numbers = vec![1, 1];
     let search = ts::Search {
@@ -176,7 +177,7 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
     assert!(band.lines().nth(9).unwrap().contains("etemp=1000K"));
     assert_eq!(
         band.lines().nth(5),
-        Some("image 2 method=gfn2 verification=failed")
+        Some("image 2 method=gfn2 verification=failed gbsa=water")
     );
     assert!(!out.join("ts.xyz").exists());
 }
@@ -994,7 +995,7 @@ fn from_requires_verified_gfn2_provenance_and_preserves_the_source() {
         older["irc"][mode].as_object_mut().unwrap().remove("steps");
     }
     let mut old_line = Vec::new();
-    super::output::write_retained(&older, &mut old_line).unwrap();
+    super::output::write_retained(&older, &refine, &mut old_line).unwrap();
     assert_eq!(
         String::from_utf8(old_line).unwrap().trim_end(),
         table.lines().next().unwrap()
@@ -1013,7 +1014,7 @@ fn from_requires_verified_gfn2_provenance_and_preserves_the_source() {
 fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
     let directory = tempfile::tempdir().unwrap();
     let mut original = command(directory.path());
-    original.solvent = Some("water");
+    original.solvent = Some((Alpb, "water"));
     let (_, table, _, json) = finish_report(&summary(&original));
     assert!(
         table.starts_with("Transition state · GFN2-xTB · water · "),
@@ -1024,7 +1025,7 @@ fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
         serde_json::json!({"model": "alpb", "name": "water", "state": "gsolv"})
     );
     let mut retained = Vec::new();
-    super::output::write_retained(&json, &mut retained).unwrap();
+    super::output::write_retained(&json, &original, &mut retained).unwrap();
     let retained = String::from_utf8(retained).unwrap();
     assert!(
         retained.starts_with("Retained GFN2-xTB · water · forward"),
@@ -1046,7 +1047,7 @@ fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
     );
     let mut refine = from_command(directory.path());
     super::source::load(&mut refine).unwrap();
-    assert_eq!(refine.solvent, Some("water"));
+    assert_eq!(refine.solvent, Some((Alpb, "water")));
     refine.json = Some(directory.path().join("refined.json"));
     finish_report(&summary(&refine));
     assert_eq!(
@@ -1062,19 +1063,77 @@ fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
         Some(crate::qcdata::SolventCorrection::Gfn2)
     );
     let mut other = from_command(directory.path());
-    other.solvent = Some("methanol");
+    other.solvent = Some((Alpb, "methanol"));
     let error = super::source::load(&mut other).err().unwrap();
     assert_eq!(
         error,
         "--alpb disagrees with the verified source report, which ran in water"
     );
+    other.solvent = Some((Gbsa, "water"));
+    let error = super::source::load(&mut other).err().unwrap();
+    assert!(
+        error.contains("--gbsa disagrees") && error.contains("ALPB water"),
+        "{error}"
+    );
 
     let directory = tempfile::tempdir().unwrap();
     finish_report(&summary(&command(directory.path())));
     let mut solvated = from_command(directory.path());
-    solvated.solvent = Some("water");
+    solvated.solvent = Some((Alpb, "water"));
     let error = super::source::load(&mut solvated).err().unwrap();
     assert!(error.ends_with("ran in the gas phase"), "{error}");
+}
+
+#[test]
+fn gbsa_survives_reports_path_orbitals_and_refinement_without_changing_models() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut original = command(directory.path());
+    original.solvent = Some((Gbsa, "DMSO"));
+    let (_, table, _, json) = finish_report(&summary(&original));
+    assert!(
+        table.starts_with("Transition state · GFN2-xTB · GBSA DMSO · "),
+        "{table}"
+    );
+    assert_eq!(
+        json["settings"]["solvent"],
+        serde_json::json!({"model": "gbsa", "name": "dmso", "state": "gsolv"})
+    );
+    let mut wrong = from_command(directory.path());
+    wrong.solvent = Some((Alpb, "DMSO"));
+    let error = super::source::load(&mut wrong).err().unwrap();
+    assert!(
+        error.contains("--alpb disagrees") && error.contains("GBSA DMSO"),
+        "{error}"
+    );
+    let mut refine = from_command(directory.path());
+    let saved = super::source::load(&mut refine)
+        .unwrap()
+        .unwrap()
+        .report
+        .unwrap();
+    assert_eq!(refine.solvent, original.solvent);
+    refine.json = Some(directory.path().join("refine.json"));
+    let mut refined = summary(&refine);
+    refined.source_report = Some(&saved);
+    let (_, table, _, json) = finish_report(&refined);
+    assert!(
+        table.contains("Retained GFN2-xTB · GBSA DMSO · "),
+        "{table}"
+    );
+    assert!(table.contains("g-xTB · GBSA DMSO · "), "{table}");
+    assert_eq!(
+        json["settings"]["solvent"],
+        serde_json::json!({"model": "gbsa", "name": "dmso", "state": "gsolv", "correction": "gfn2"})
+    );
+    for cmd in [&original, &refine] {
+        let dir = cmd.out_dir.as_ref().unwrap();
+        let xyz = std::fs::read_to_string(dir.join("ts.xyz")).unwrap();
+        assert!(xyz.lines().nth(1).unwrap().contains("gbsa=dmso"));
+        let file = dir.join("irc-path.json");
+        let sidecar =
+            crate::path_orbitals::irc::Sidecar::read(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(sidecar.settings.solvent, cmd.solvent());
+    }
 }
 
 #[test]
@@ -1091,7 +1150,8 @@ fn from_rejects_legacy_unverified_mixed_method_and_modified_geometry_sources() {
         "branch-method",
         "barrier-energy",
         "missing-null-proof",
-        "gbsa-solvent",
+        "gbsa-correction",
+        "gbsa-state",
         "unlisted-solvent",
         "missing-solvent",
         "scalar-report",
@@ -1117,9 +1177,12 @@ fn from_rejects_legacy_unverified_mixed_method_and_modified_geometry_sources() {
             "missing-null-proof" => {
                 json.as_object_mut().unwrap().remove("failure_reason");
             }
-            "gbsa-solvent" => {
+            "gbsa-correction" => {
+                json["settings"]["solvent"] = serde_json::json!({"model": "gbsa", "name": "water", "state": "gsolv", "correction": "gfn2"})
+            }
+            "gbsa-state" => {
                 json["settings"]["solvent"] =
-                    serde_json::json!({"model": "gbsa", "name": "water", "state": "gsolv"})
+                    serde_json::json!({"model": "gbsa", "name": "water", "state": "reference"})
             }
             "unlisted-solvent" => {
                 json["settings"]["solvent"] =

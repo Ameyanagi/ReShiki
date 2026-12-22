@@ -4,6 +4,16 @@ use std::collections::HashMap;
 
 use crate::Frame;
 
+/// Winding of three neighbours in bond order about a pyramidal centre.
+/// Positions are in Å. Match the 3D stereo reader's signed-volume cutoff
+/// so a flat or nearly flat site has no winding.
+pub fn pyramidal_ccw([center, a, b, c]: [[f64; 3]; 4]) -> Option<bool> {
+    let [[x, y, z], [p, q, r], [u, v, w]] =
+        [a, b, c].map(|point| std::array::from_fn(|i| point[i] - center[i]));
+    let volume = x * (q * w - r * v) + y * (r * u - p * w) + z * (p * v - q * u);
+    (volume.abs() > 0.1).then_some(volume > 0.)
+}
+
 /// Cosine of the dihedral between two substituents around a double bond.
 /// Supply the four positions in chain order. Positive means same side,
 /// negative means opposite sides. An axial substituent gives no plane.

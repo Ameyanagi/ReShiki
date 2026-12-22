@@ -308,8 +308,30 @@ impl StereoExpectation {
                 })
                 .map_err(|error| error.to_string())?;
             for &(index, expected) in &self.atoms {
+                let mut tag = derived.topology().atoms[index].chiral_tag();
+                let atom = &mol.topology().atoms[index];
+                let neighbors = mol.topology().adjacency.neighbors_of(index);
+                // COSMolKit embeds tagged pyramidal amines, but its 3D tag
+                // reader skips N with only three neighbours.
+                if tag == ChiralTag::Unspecified
+                    && atom.atomic_number() == 7
+                    && atom.formal_charge() == 0
+                    && atom.hybridization() == cosmolkit::Hybridization::Sp3
+                    && let [a, b, c] = neighbors
+                    && neighbors
+                        .iter()
+                        .all(|n| mol.bonds()[n.bond.index()].order() == BondOrder::Single)
+                {
+                    tag = match reshiki_qcdata::pyramidal_ccw(
+                        [index, a.atom_index, b.atom_index, c.atom_index].map(|i| coordinates[i]),
+                    ) {
+                        Some(true) => ChiralTag::TetrahedralCcw,
+                        Some(false) => ChiralTag::TetrahedralCw,
+                        None => ChiralTag::Unspecified,
+                    };
+                }
                 require(
-                    derived.topology().atoms[index].chiral_tag() == expected,
+                    tag == expected,
                     format!("atom {index}: specified tetrahedral stereo inverted or degenerated"),
                 )?;
             }

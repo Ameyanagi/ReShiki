@@ -11,8 +11,10 @@ mod hints;
 pub mod review;
 #[cfg(test)]
 mod tests;
+mod transition_state;
 pub mod ts_plan;
 pub use hints::{ArrowSemanticsHint, ArrowSemanticsHintKind, arrow_semantics_hints};
+pub use transition_state::{DrawnTransitionState, ResolvedStep, transition_state_charge};
 
 /// Shared orientation-independent end-side geometry for reaction inference and hints.
 struct EndSides {
@@ -59,6 +61,30 @@ impl EndSides {
             Err("A molecule overlaps the arrow midpoint; assign reaction roles explicitly.")
         }
     }
+
+    /// Coordinates along and across the shaft in arrow lengths from its midpoint.
+    fn project(&self, point: Point) -> (f64, f64) {
+        let length_squared = self.dx * self.dx + self.dy * self.dy;
+        let (x, y) = (f64::from(point.x) - self.mx, f64::from(point.y) - self.my);
+        (
+            (x * self.dx + y * self.dy) / length_squared,
+            (y * self.dx - x * self.dy) / length_squared,
+        )
+    }
+}
+
+/// Resonance, retrosynthesis and no-reaction arrows separate structures
+/// even though they cannot take reaction roles. Electron flow and dipoles
+/// mark individual structures and leave the row intact.
+fn row_arrows(doc: &Document) -> impl Iterator<Item = &Arrow> {
+    use crate::arrows::Preset;
+    doc.arrows.iter().filter(|arrow| {
+        arrow.purpose.is_chemistry()
+            && !matches!(
+                Preset::from_kind(&arrow.kind),
+                Preset::Curved | Preset::Fishhook | Preset::Dipole
+            )
+    })
 }
 
 /// The molecules in an arrow's scheme row, by index into `parts`: the band
@@ -81,36 +107,32 @@ impl Row {
         resting: &HashSet<&[u64]>,
     ) -> Option<Self> {
         let sides = EndSides::new(arrow).ok()?;
-        // Along and across the arrow from its midpoint, scaled by its squared length.
-        let length_squared = sides.dx * sides.dx + sides.dy * sides.dy;
-        let project = |point: Point| {
-            let (x, y) = (f64::from(point.x) - sides.mx, f64::from(point.y) - sides.my);
-            (
-                (x * sides.dx + y * sides.dy) / length_squared,
-                (y * sides.dx - x * sides.dy) / length_squared,
-            )
-        };
+        let tolerance = sides.tolerance / (sides.dx * sides.dx + sides.dy * sides.dy);
         let (mut first, mut last) = (f64::NEG_INFINITY, f64::INFINITY);
+        let (mut previous, mut next) = (None, None);
         for other in arrows.iter().filter(|other| other.id != arrow.id) {
-            let (along, across) = project(Point::new(
+            let (along, across) = sides.project(Point::new(
                 (other.start.x + other.end.x) * 0.5,
                 (other.start.y + other.end.y) * 0.5,
             ));
             if across.abs() <= 0.5 {
-                if along < 0. {
-                    first = first.max(along);
-                } else {
-                    last = last.min(along);
+                // Arrows at the same midpoint do not delimit each other's
+                // row. Both remain candidates for an ambiguous transition.
+                if along < -tolerance && along > first {
+                    first = along;
+                    previous = EndSides::new(other).ok();
+                } else if along > tolerance && along < last {
+                    last = along;
+                    next = EndSides::new(other).ok();
                 }
             }
         }
-        let tolerance = sides.tolerance / length_squared;
         let mut row = Self {
             ends: [Vec::new(), Vec::new()],
             agents: Vec::new(),
             ambiguous: false,
         };
-        for (index, members) in parts.iter().enumerate() {
+        let bounds = |axis: &EndSides, members: &[u64]| {
             let (mut lo, mut hi, mut below, mut above) = (
                 f64::INFINITY,
                 f64::NEG_INFINITY,
@@ -118,11 +140,30 @@ impl Row {
                 f64::NEG_INFINITY,
             );
             for &point in members.iter().filter_map(|id| positions.get(id)) {
-                let (along, across) = project(point);
+                let (along, across) = axis.project(point);
                 (lo, hi) = (lo.min(along), hi.max(along));
                 (below, above) = (below.min(across), above.max(across));
             }
+            (lo, hi, below, above)
+        };
+        for (index, members) in parts.iter().enumerate() {
+            let (lo, hi, below, above) = bounds(&sides, members);
             if below > 0.5 || above < -0.5 || hi < first || lo > last {
+                continue;
+            }
+            // A reagent above the previous or next shaft belongs to that
+            // arrow. An intermediate between the shafts still belongs to both.
+            let reagent = |axis: &EndSides| {
+                let (lo, hi, below, above) = bounds(axis, members);
+                lo <= tolerance
+                    && hi >= -tolerance
+                    && below <= 0.5
+                    && above >= -0.5
+                    && (below > tolerance || above < -tolerance)
+            };
+            if (hi < -tolerance && previous.as_ref().is_some_and(reagent))
+                || (lo > tolerance && next.as_ref().is_some_and(reagent))
+            {
                 continue;
             }
             // A labelled minimum beside the scheme is a reference structure.
@@ -145,22 +186,24 @@ impl Row {
     }
 }
 
-/// What takes part in this arrow's reaction: its explicit roles, or else the
-/// Chemistry molecules in its scheme row, before and after the arrow, with
-/// its condition text. Reference and Illustration objects never take part.
+/// Use explicit roles or the Chemistry molecules in this arrow's row. The
+/// two arrows around a drawn transition state select one net reaction.
+/// Use [`Previews::raw`] to read either half as drawn.
 pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
     Previews::new(doc).preview(arrow)
 }
 
 /// Keep a marked molecule beside the scheme out of its calculation endpoints.
 pub fn calculation_preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
-    Previews::new(doc).read(arrow, true)
+    Previews::for_calculation(doc).preview(arrow)
 }
 
 /// Reuse the drawing's geometry when perceiving several steps.
 pub struct Previews<'a> {
     doc: &'a Document,
+    calculation: bool,
     geometry: OnceCell<PreviewGeometry<'a>>,
+    transitions: OnceCell<HashMap<u64, Result<ResolvedStep, &'static str>>>,
 }
 
 struct PreviewGeometry<'a> {
@@ -173,15 +216,25 @@ impl<'a> Previews<'a> {
     pub fn new(doc: &'a Document) -> Self {
         Self {
             doc,
+            calculation: false,
             geometry: OnceCell::new(),
+            transitions: OnceCell::new(),
+        }
+    }
+
+    fn for_calculation(doc: &'a Document) -> Self {
+        Self {
+            calculation: true,
+            ..Self::new(doc)
         }
     }
 
     pub fn preview(&self, arrow: u64) -> Result<Reaction, &'static str> {
-        self.read(arrow, false)
+        self.resolve(arrow).map(|step| step.reaction)
     }
 
-    fn read(&self, arrow: u64, calculation: bool) -> Result<Reaction, &'static str> {
+    /// One drawn arrow, before joining the two halves of a transition state.
+    pub fn raw(&self, arrow: u64) -> Result<Reaction, &'static str> {
         let doc = self.doc;
         let Some(target) = doc.arrows.iter().find(|a| a.id == arrow) else {
             return Err("Select a reaction arrow first.");
@@ -209,7 +262,38 @@ impl<'a> Previews<'a> {
             }
             return Ok(reaction);
         }
-        let geometry = self.geometry.get_or_init(|| {
+        let (geometry, row) = self
+            .row(target, self.calculation)
+            .ok_or("The reaction arrow needs distinct start and end points.")?;
+        if row.ambiguous {
+            return Err("A molecule crosses the arrow; assign roles instead.");
+        }
+        let mut reaction = Reaction::new(target.id);
+        let [before, after] = &row.ends;
+        for (role, ends) in [
+            (Role::Reactant, before),
+            (Role::Product, after),
+            (Role::Agent, &row.agents),
+        ] {
+            for index in ends {
+                if let Some(atoms) = geometry.parts.get(*index) {
+                    reaction.participants_mut(role).push(Participant {
+                        atoms: atoms.clone(),
+                        coefficient: 1,
+                    });
+                }
+            }
+        }
+        if !reaction.ready() {
+            return Err("No starting material or product sits beside this arrow.");
+        }
+        reaction.annotations = labels.collect();
+        Ok(reaction)
+    }
+
+    fn geometry(&self) -> &PreviewGeometry<'a> {
+        let doc = self.doc;
+        self.geometry.get_or_init(|| {
             // A catalytic cycle's parts belong to its own steps.
             let cycled = crate::cycles::part_ids(doc);
             let ids: Vec<_> = doc
@@ -226,51 +310,26 @@ impl<'a> Previews<'a> {
                     .filter(|a| doc.atom_visible(a.id))
                     .map(|a| (a.id, a.position))
                     .collect(),
-                arrows: doc
-                    .arrows
-                    .iter()
-                    .filter(|a| a.purpose.is_chemistry())
-                    .collect(),
+                arrows: row_arrows(doc).collect(),
             }
-        });
-        let parts = &geometry.parts;
+        })
+    }
+
+    fn row(&self, target: &Arrow, calculation: bool) -> Option<(&PreviewGeometry<'a>, Row)> {
+        let geometry = self.geometry();
         let resting = if calculation {
-            resting_states_in(doc, parts)
+            resting_states_in(self.doc, &geometry.parts)
         } else {
             HashSet::new()
         };
         let row = Row::new(
             target,
             &geometry.arrows,
-            parts,
+            &geometry.parts,
             &geometry.positions,
             &resting,
-        )
-        .ok_or("The reaction arrow needs distinct start and end points.")?;
-        if row.ambiguous {
-            return Err("A molecule crosses the arrow; assign roles instead.");
-        }
-        let mut reaction = Reaction::new(arrow);
-        let [before, after] = &row.ends;
-        for (role, ends) in [
-            (Role::Reactant, before),
-            (Role::Product, after),
-            (Role::Agent, &row.agents),
-        ] {
-            for index in ends {
-                if let Some(atoms) = parts.get(*index) {
-                    reaction.participants_mut(role).push(Participant {
-                        atoms: atoms.clone(),
-                        coefficient: 1,
-                    });
-                }
-            }
-        }
-        if !reaction.ready() {
-            return Err("No starting material or product sits beside this arrow.");
-        }
-        reaction.annotations = labels.collect();
-        Ok(reaction)
+        )?;
+        Some((geometry, row))
     }
 }
 
@@ -521,10 +580,7 @@ pub fn condition_annotations<'a>(
     doc: &'a Document,
     reaction: &'a Reaction,
 ) -> impl Iterator<Item = &'a crate::document::Annotation> {
-    let mut arrows = doc
-        .arrows
-        .iter()
-        .filter(|arrow| arrow.purpose.is_chemistry());
+    let mut arrows = row_arrows(doc);
     let single = arrows
         .next()
         .filter(|arrow| arrow.id == reaction.arrow && arrows.next().is_none());

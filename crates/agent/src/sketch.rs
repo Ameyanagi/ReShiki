@@ -9,7 +9,15 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod ligand;
+mod mechanism;
 pub use ligand::{Ligand, LigandKind};
+pub use mechanism::{
+    Arrow, Bracket, Endpoint, LonePairs, MechanismKind, PartialCharge, Side, mechanism_schema,
+};
+pub(crate) use mechanism::{
+    add_mechanism_arrow, bracket_atoms, bracket_rect, lone_pair_pick, place_marks,
+    validate_superscript,
+};
 
 pub const REVIEW_NOTE: &str = "Reconstructed as an editable diagram. Check bond orders, charges and coordination assignments before exporting molecular data.";
 
@@ -31,12 +39,8 @@ pub struct Sketch {
     pub abbreviations: Vec<Abbreviation>,
     #[serde(default)]
     pub ligands: Vec<Ligand>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Arrow {
-    pub start: Point,
-    pub end: Point,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brackets: Vec<Bracket>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +106,12 @@ pub struct Atom {
     pub charge: i32,
     pub isotope: u32,
     pub hydrogens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lone_pairs: Option<LonePairs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<PartialCharge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_carbon: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,6 +170,12 @@ impl Sketch {
         }
         let bounded = |x: f32| x.is_finite() && x.abs() <= 50.;
         for a in &self.atoms {
+            if let Some(pairs) = &a.lone_pairs {
+                pairs.validate()?;
+            }
+            if a.show_carbon == Some(true) && a.element != "C" {
+                return Err("show_carbon requires a carbon atom".into());
+            }
             if let Some(variable) = &a.variable
                 && (a.element != "*"
                     || variable.is_empty()
@@ -221,14 +237,14 @@ impl Sketch {
         if self.arrows.len() > 16 || self.captions.len() > 64 || self.abbreviations.len() > 32 {
             return Err("Too many diagram arrows, captions or abbreviations".into());
         }
-        for a in &self.arrows {
-            if ![a.start.x, a.start.y, a.end.x, a.end.y]
-                .into_iter()
-                .all(bounded)
-                || a.start.distance(a.end) < 0.5
-            {
-                return Err("Invalid diagram reaction arrow".into());
-            }
+        for arrow in &self.arrows {
+            arrow.validate(self)?;
+        }
+        if self.brackets.len() > 16 {
+            return Err("Use at most 16 diagram brackets".into());
+        }
+        for bracket in &self.brackets {
+            bracket.validate(self.atoms.len())?;
         }
         for c in &self.captions {
             if c.text.trim().is_empty()
@@ -314,6 +330,9 @@ impl Sketch {
                     crate::palette::Color::imported(color);
             }
             atom.display.set_variable(a.variable.clone());
+            if a.show_carbon == Some(true) {
+                atom.display.carbons = Some(crate::atom_labels::Carbons::All);
+            }
         }
         let (partial_order, partial_display, partial_secondary) = BondPreset::DashedDouble.parts();
         for b in &self.bonds {
@@ -392,38 +411,6 @@ impl Sketch {
         for ligand in &self.ligands {
             ligand.append(&mut doc, settings)?;
         }
-        for a in &self.arrows {
-            doc.arrows.push(crate::document::Arrow {
-                arc: None,
-                start_anchor: None,
-                end_anchor: None,
-                id: doc.next_id(),
-                start: point(a.start),
-                end: point(a.end),
-                kind: "forward".into(),
-                control: None,
-                cubic: None,
-                nodes: Vec::new(),
-                style: None,
-                purpose: Default::default(),
-            });
-        }
-        for c in &self.captions {
-            let mut text = c.text.clone();
-            let mut format = settings.format.clone();
-            if let Some(color) = c.color {
-                format.style.color = crate::palette::Color::imported(color);
-            }
-            crate::typography::normalize_subscript_digits(&mut text, &mut format);
-            doc.annotations.push(crate::document::Annotation {
-                background: None,
-                angle: 0.,
-                id: doc.next_id(),
-                position: point(c.position),
-                text,
-                format,
-            });
-        }
         for a in &self.abbreviations {
             doc.abbreviations.push(crate::abbreviations::Abbreviation {
                 label_style: None,
@@ -441,6 +428,40 @@ impl Sketch {
         if doc.abbreviations.iter().any(|group| group.exit.is_some()) {
             doc.require_version(crate::document::RESIDUE_GROUPS);
         }
+        for (index, atom) in self.atoms.iter().enumerate() {
+            // Fit marks after all labels, bonds and projected positions are known.
+            if atom.lone_pairs.is_some() || atom.partial.is_some() {
+                place_marks(
+                    &mut doc,
+                    index as u64 + 1,
+                    atom.lone_pairs.as_ref(),
+                    atom.partial,
+                    None,
+                )?;
+            }
+        }
+        for arrow in &self.arrows {
+            arrow.append(&mut doc, point)?;
+        }
+        for c in &self.captions {
+            let mut text = c.text.clone();
+            let mut format = settings.format.clone();
+            if let Some(color) = c.color {
+                format.style.color = crate::palette::Color::imported(color);
+            }
+            crate::typography::normalize_subscript_digits(&mut text, &mut format);
+            doc.annotations.push(crate::document::Annotation {
+                background: None,
+                angle: 0.,
+                id: doc.next_id(),
+                position: point(c.position),
+                text,
+                format,
+            });
+        }
+        for bracket in &self.brackets {
+            bracket.append(&mut doc, point)?;
+        }
         doc.groups.push(crate::grouping::Group {
             id: doc.next_id(),
             members: doc.all_ids(),
@@ -453,11 +474,15 @@ impl Sketch {
 }
 
 pub fn schema() -> Value {
+    json!({"anyOf":[{"type":"null"},object_schema()]})
+}
+
+fn object_schema() -> Value {
     let number = json!({"type":"number","minimum":-50,"maximum":50});
     let point = json!({"type":"object","additionalProperties":false,"properties":{"x":number,"y":number},"required":["x","y"]});
     let indices = json!({"type":"array","maxItems":300,"items":{"type":"integer","minimum":0}});
     let color = json!({"anyOf":[{"type":"null"},{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0,"maximum":255}}],"description":"RGB label color from the source; null uses the drawing style."});
-    json!({"anyOf":[{"type":"null"},{"type":"object","additionalProperties":false,
+    json!({"type":"object","additionalProperties":false,
         "description":"Use explicit coordinates for coordination complexes, macrocycles, projected organometallics, and source diagrams whose arrangement SMILES layout cannot preserve. An entire reaction scheme can be one sketch: use arrows and captions and place all participants in the same coordinate system. Keep molecules and reactions empty when using sketch. For corresponding ligand/complex panels, reuse the same ligand coordinates translated horizontally, then add the metal and its contacts; do not fold or rotate the ligand around the metal. Place donor atoms around the metal as in the source. Keep ring sizes, labels and inner delocalization curves. For ordinary simple molecules use SMILES. All coordinates are in bond-length units, x right, y down, with a typical bond length of 1. Default to a flat 2D drawing with tilts empty. Only when the source actually shows perspective, build planar rings and circles and project them together using explicit tilts. Metal coordination alone is not a reason to tilt. Use centroids with kind multi_center for haptic contacts (all target atoms), kind variable for alternative attachment positions, and null only for nonchemical drawing anchors. Do not use loose lines for attachments. Atom element * is a dummy wildcard: set variable to E or another visible generic label instead of inventing an element. For tBu or similar groups include the full atom graph then use abbreviations to collapse it. Use ring_arc on consecutive ring bonds for partial inner curves, preserving their underlying bond orders. Captions use top-left positions. Reaction arrows require empty space of at least one bond length on either side. All indices are zero-based. Keep the original arrangement. This is a diagram requiring manual chemical review, not validated molecular data. Leave molecules and reactions empty.",
         "properties":{
             "ligands":{"type":"array","maxItems":16,"description":"For Cp and Cp* use these defined ligands instead of tracing ring atoms or drawing ellipses. Each creates a real aromatic five-member ring (charge -1), five hydrogens for Cp or five methyl groups for Cp*, an aromatic circle and a five-center attachment. Apply ring phase, X tilt, Y tilt, then screen rotation. Do not duplicate the generated atoms in atoms/bonds/centroids/shapes. Metal charges remain as entered.","items":{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["Cp","Cp*"]},"center":point,"contact_in_front":{"anyOf":[{"type":"null"},{"type":"boolean"}],"description":"Use null by default: calculate front/back at each crossing from retained XYZ. True forces the contact in front of all crossed ring edges; false forces it behind. Use booleans only for a deliberate source-appearance override, not to infer depth from single/dashed style."},"phase_degrees":{"type":"number","minimum":-360,"maximum":360,"description":"Rotate the flat ring before tilting; controls which vertex and methyl groups face forward independently of the ellipse direction."},"show_charge":{"type":"boolean","description":"Show the ligand charge symbol when present in the reference. False hides only the symbol; the ligand charge remains -1 in chemical data."},"x_degrees":{"type":"number","minimum":-85,"maximum":85},"y_degrees":{"type":"number","minimum":-85,"maximum":85},"rotation_degrees":{"type":"number","minimum":-360,"maximum":360,"description":"Screen rotation after the X/Y tilts; sets the projected ellipse direction."},"depth_bonds":{"type":"boolean","description":"Emphasize foreground ring edges only; methyl bonds remain normal width. Does not change aromatic orders or assign tetrahedral stereo."},"contact":{"anyOf":[{"type":"null"},{"type":"integer","minimum":0}],"description":"Index of the metal in atoms, or null for an unbound ligand."},"contact_style":{"anyOf":[{"type":"null"},{"type":"string","enum":["single","dashed","dative"]}],"description":"Match the source contact; null defaults to a solid single line. Must be null when contact is null."}},"required":["kind","center","phase_degrees","x_degrees","y_degrees","rotation_degrees","depth_bonds","show_charge","contact","contact_style","contact_in_front"]}},
@@ -469,7 +494,7 @@ pub fn schema() -> Value {
             "atoms":{"type":"array","maxItems":300,"items":{"type":"object","additionalProperties":false,"properties":{"color":color,"variable":{"anyOf":[{"type":"null"},{"type":"string","maxLength":8}],"description":"Only for element *. Visible variable label such as E; null otherwise."},"element":{"type":"string"},"x":number,"y":number,"charge":{"type":"integer","minimum":-8,"maximum":8},"isotope":{"type":"integer","minimum":0,"maximum":300},"hydrogens":{"type":"integer","minimum":0,"maximum":8}},"required":["element","x","y","charge","isotope","hydrogens","color","variable"]}},
             "bonds":{"type":"array","maxItems":600,"items":{"type":"object","additionalProperties":false,"properties":{"ring_arc":{"type":"boolean","description":"Replace the inner line along this ring edge by an inner curve; use on consecutive edges for the partial N-C-N delocalization convention. Does not change bond order."},"a":{"type":"integer","minimum":0,"description":"Zero-based index in atoms"},"b":{"type":"integer","minimum":0},"order":{"type":"integer","minimum":1,"maximum":7,"description":"1 single, 2 double, 3 triple, 4 aromatic, 5 dative (a donor to b acceptor), 6 quadruple, 7 partial"},"display":{"type":"string","enum":["plain","bold","wedge","hash","hashed","dashed","wavy"],"description":"Match the source: hash is a tapered hashed wedge; hashed has uniform width. Orders 1 supports plain/bold/wedge/hash/hashed/wavy; order 2 plain/bold/dashed/wavy; orders 5 and 7 plain/dashed; other orders plain."}},"required":["a","b","order","display","ring_arc"]}},
             "shapes":{"type":"array","maxItems":100,"items":{"type":"object","additionalProperties":false,"properties":{"kind":{"type":"string","enum":["line","ellipse"]},"start":point,"end":point,"dashed":{"type":"boolean"}},"required":["kind","start","end","dashed"]}}
-        },"required":["atoms","bonds","shapes","tilts","centroids","arrows","captions","abbreviations","ligands"]}]})
+        },"required":["atoms","bonds","shapes","tilts","centroids","arrows","captions","abbreviations","ligands"]})
 }
 
 #[cfg(test)]

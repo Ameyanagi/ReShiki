@@ -86,7 +86,7 @@ pub struct Alternative {
 pub const NAME: ToolSpec = ToolSpec {
     name: "name",
     title: Some("Name structure"),
-    description: "Generate the systematic IUPAC name of a session document's molecule, offline. status says how far to trust it: preferred, not_preferred or unverified, with a reason and a detail sentence; aliases are curated common names and alternatives other valid names. For the opposite direction, import with format name.",
+    description: "Generate an offline IUPAC name. Check status and reason.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: true,

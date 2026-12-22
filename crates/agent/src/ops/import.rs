@@ -27,7 +27,7 @@ use std::sync::Arc;
 pub const IMPORT: ToolSpec = ToolSpec {
     name: "import",
     title: Some("Import structure"),
-    description: "Import structure text or a chemical name as a new session document and return its handle, revision, object counts and molecular analysis. Every call creates another document, even for the same text; close the ones you no longer need with document_close.",
+    description: "Import a structure or name. Returns a new handle, revision and analysis.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: false,

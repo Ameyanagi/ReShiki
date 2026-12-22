@@ -60,16 +60,24 @@ pub fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {
     }
 }
 
-/// Supply inferred roles on a copy so the mapper and planner can use their
-/// ordinary input. Only an accepted edit installs the copy in the document.
+/// Supply inferred or projected roles on a copy for mapping and planning.
+/// Both arrows surrounding a drawn TS use the incoming arrow's ID in this copy.
 pub fn with_roles(doc: &Document, arrow: u64) -> Result<Cow<'_, Document>, &'static str> {
-    if crate::reaction_mapping::reaction(doc, arrow).is_ok() {
-        return Ok(Cow::Borrowed(doc));
+    role_source(doc, arrow).map(|(source, _)| source)
+}
+
+fn role_source(doc: &Document, arrow: u64) -> Result<(Cow<'_, Document>, u64), &'static str> {
+    let previews = super::Previews::new(doc);
+    if let Some((copy, incoming)) = previews.projection(arrow)? {
+        return Ok((Cow::Owned(copy), incoming));
     }
-    let reaction = super::preview(doc, arrow)?;
+    if crate::reaction_mapping::reaction(doc, arrow).is_ok() {
+        return Ok((Cow::Borrowed(doc), arrow));
+    }
+    let reaction = previews.raw(arrow)?;
     let mut candidate = doc.clone();
     candidate.reactions.push(reaction);
-    Ok(Cow::Owned(candidate))
+    Ok((Cow::Owned(candidate), arrow))
 }
 
 pub type Counts = BTreeMap<(u8, u16), i64>;
@@ -281,7 +289,11 @@ pub fn plan(
             products,
         });
     }
-    let mut calculation = doc.clone();
+    // Supply H₂ to the net reaction, leaving both drawn half-steps intact.
+    let (mut calculation, arrow) = super::Previews::new(doc)
+        .projection(arrow)
+        .map_err(|error| TsPlanError::Mismatch(error.into()))?
+        .unwrap_or_else(|| (doc.clone(), arrow));
     let atoms = draw_hydrogen(&mut calculation);
     let reaction = calculation
         .reactions

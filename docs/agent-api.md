@@ -161,6 +161,9 @@ Pass one target or an array of up to 200 distinct targets as `set`. Pass
 All edits succeed together as one Undo step.
 Surviving objects keep their IDs and the GUI's rules update anchors and
 linked captions. Changing bond order without a style uses a plain bond.
+To make an existing bond partial, set `order` to `7` and use `plain` or
+`dashed` for `style`. Set `order` back to `1`, `2` or `3` to make it a
+single, double or triple bond again.
 Blank text removes its annotation. An unchanged edit
 returns `recorded: false`. See the [apply reference](agent-reference.md#apply)
 for the tool contract and use `tools/list` for the full JSON Schema.
@@ -195,11 +198,50 @@ in row order. The labels are plain text that later edits do not update, and
 under `$defs`. A Proposal that has both members is read as well.
 
 `compose` lists a Proposal's `sketch`, a diagram with explicit coordinates,
-as a plain object, to keep the tool list small. Call `schema` with
-`{"name": "sketch"}` once, before the first sketch, for its fields and drawing
-rules; `compose` checks a sketch against that schema as before.
+as a plain object, to keep the tool list small. Fetch the fields and drawing
+rules with `schema` and `{"name":"sketch"}`. For electron arrows, atom marks
+and brackets, request `{"name":"mechanism"}` instead. The
+[SN2 example](agent-cli.md#draw-a-reaction-mechanism) shows how to use
+zero-based atom and bond indices when composing a new drawing.
 
 For a partial bond, use `order: 7`. The `plain` display draws one solid rail and one dashed rail. The `dashed` display draws two dashed rails.
+
+To edit an existing drawing, use decimal string IDs from `inspect`. The
+following `set` array puts a lone pair on atom 1, draws an electron arrow
+from it to atom 2, and brackets atoms 4 through 6 in one Undo step.
+
+```json
+[
+  { "kind": "marks", "id": "1", "lone_pairs": ["right"], "partial": null, "show_carbon": null },
+  { "kind": "flow", "style": "curved", "from": { "atom": "1", "side": "right" }, "to": "2" },
+  { "kind": "bracket", "around": ["4", "5", "6"], "superscript": "‡⁻" }
+]
+```
+
+- A `null` mark leaves that property unchanged. Use `0` or `[]` for
+  `lone_pairs` to remove pairs, `"none"` for `partial` to remove δ marks
+  and `false` for `show_carbon` to restore the drawing default.
+- `flow` draws a `curved` or `fishhook` arrow. Each end can be an atom ID,
+  the two atom IDs of a bond such as `["2","3"]`, or an atom and lone-pair
+  side as above. The edit places the marks before it attaches any arrows.
+- `bracket` also accepts `"around":{"rect":[left,top,right,bottom]}` in
+  drawing coordinates. The receipt lists new arrows and brackets in `inserted`.
+
+For A → [TS]‡ → B, `inspect` lists the net reaction once. The `arrow` is
+the incoming arrow. The optional `transition_state` contains `bracket`,
+`incoming`, `outgoing` and `atoms` as IDs, `partial_bonds` as pairs of
+atom IDs, and the transition state's `formula` and net `charge`. If both arrows
+record the same outer participants and coefficients, the bracketed molecule
+between them may have no partial bonds. In that case `partial_bonds` is empty.
+`counts.reactions` still counts both recorded links. Only the outer
+species count toward the balance. A conflicting bracket charge or composition
+is reported as an error.
+
+For a nucleophile drawn above or below the row, attach both ends of a
+`flow` arrow to link the nucleophile to a reactant. For example, a curved
+arrow from Cl⁻ to the carbon in CH₃Br can supply a missing chloride when
+ReShiki infers the starting materials. A free curve provides no atom IDs.
+Explicitly assigned roles take precedence.
 
 `convert` is for one picture or file of a structure; use `import` when you
 will inspect, edit or reuse the drawing.

@@ -171,8 +171,7 @@ pub fn barrier_available(doc: &Document, arrow: u64) -> Result<(), String> {
     if !scheme::reaction_arrow(doc, arrow) {
         return Err("Select a reaction arrow first".into());
     }
-    let source = with_roles(doc, arrow)?;
-    let reaction = reaction_mapping::reaction(&source, arrow)?;
+    let reaction = reactions::preview(doc, arrow)?;
     if !reaction.ready() {
         return Err("Assign reactants and products first".into());
     }
@@ -184,7 +183,7 @@ pub fn barrier_available(doc: &Document, arrow: u64) -> Result<(), String> {
     {
         return Err(super::COEFFICIENT_NOTE.into());
     }
-    match super::species::shape(&source, reaction).map_err(|e| e.to_string())? {
+    match super::species::shape(doc, &reaction).map_err(|e| e.to_string())? {
         (1 | 2, 1 | 2) => Ok(()),
         _ => Err(super::SHAPE_NOTE.into()),
     }
@@ -192,6 +191,7 @@ pub fn barrier_available(doc: &Document, arrow: u64) -> Result<(), String> {
 
 fn review_arrow(doc: &Document, arrow: u64, choices: Choices) -> Result<Candidate<'_>, String> {
     let reaction = reactions::preview(doc, arrow)?;
+    let arrow = reaction.arrow;
     let source = with_roles(doc, arrow)?;
     let mut pins = Vec::new();
     let (mode, energy_fallback) = choices.card.mode();
@@ -248,7 +248,8 @@ fn review_arrow(doc: &Document, arrow: u64, choices: Choices) -> Result<Candidat
     let document = sheet.accepted_document(doc, arrow, energy_alone, &choices.released)?;
     for (donor, acceptor) in choices.hydrogens {
         let plan = sheet.plan.as_mut().map_err(|error| error.to_string())?;
-        sheet.hydrogen_choice = add_pin(&document, arrow, plan, &mut pins, donor, acceptor)?;
+        let mapped = with_roles(&document, arrow)?;
+        sheet.hydrogen_choice = add_pin(&mapped, arrow, plan, &mut pins, donor, acceptor)?;
     }
     let images = choices
         .path_points
