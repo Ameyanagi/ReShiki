@@ -935,17 +935,20 @@ fn prepare_qc(path: &std::path::Path, contents: &[u8]) -> Result<Prepared, Strin
     prepare_qc_file(name, file)
 }
 
-fn prepare_qc_file(name: String, file: reshiki::qcread::QcFile) -> Result<Prepared, String> {
+fn prepare_qc_file(name: String, mut file: reshiki::qcread::QcFile) -> Result<Prepared, String> {
     let index = file.default_job().ok_or("The file has no geometry")?;
     let output = file.format.has_results();
     // An output with results or several geometries asks first: results open
     // only when chosen, else just the final geometry opens.
-    if output
+    if super::frames_import::offers_geometries(file.format)
         && (file.jobs.len() > 1
             || file.jobs.get(index).is_some_and(|job| {
                 job.steps.len() > 1 || job.result.as_ref().is_some_and(has_calculated_results)
             }))
     {
+        // The sheet offers every geometry, not only the last.
+        file.warnings
+            .retain(|warning| !warning.starts_with("Read the last of "));
         return Ok(Prepared::Frames(Box::new(
             super::frames_import::File::calculation(name, file),
         )));

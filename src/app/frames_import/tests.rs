@@ -1881,3 +1881,77 @@ async fn linked_duplicate_final_geometry_steps_back_from_results_without_stickin
     assert!(app.xtb_inspector_palette().is_none());
     assert!(app.status.contains("Step 4 of 6 opened"), "{}", app.status);
 }
+
+#[tokio::test]
+async fn qchem_output_chooser_handles_single_frame_steps_and_jobs() {
+    let mol =
+        |charge: i32, mult: u32| format!("$molecule\n{charge} {mult}\nO 0 0 0\nH 0 0 1\n$end\n");
+    let table = |z: f64| {
+        format!(
+            "Standard Nuclear Orientation (Angstroms)\n\
+             I Atom X Y Z\n---\n1 O 0 0 0\n2 H 0 0 {z}\n---\n"
+        )
+    };
+    let open = |name: &str, text: String| {
+        super::super::files::prepare_contents(PathBuf::from(name), Ok(text.into_bytes()))
+    };
+
+    let check_geometry = |app: &App, z: f32, charge, multiplicity| {
+        let frame = &app.tab.doc.science.frames[0];
+        assert_eq!((frame.charge, frame.multiplicity), (charge, multiplicity));
+        assert_eq!(model(app), [[0., 0., 0.], [0., 0., z]]);
+        assert_eq!(app.tab.doc.atoms.len(), 2);
+        assert!(app.tab.doc.science.results.is_empty());
+        assert!(app.xtb_inspector_palette().is_none());
+    };
+
+    // Single-frame Q-Chem output skips the chooser and opens geometry only.
+    let (mut app, _) = App::new();
+    let single = format!("{}{}", mol(-1, 1), table(0.96));
+    let _ = app.update(Message::FilePrepared(open("single.out", single).await));
+    assert!(!app.error && app.frames_import.is_none(), "{}", app.status);
+    check_geometry(&app, 0.96, -1, 1);
+
+    // Multi-step single-job Q-Chem output reaches the chooser with no attachable results.
+    let steps = format!("{}{}{}", mol(-1, 1), table(0.99), table(0.92));
+    let _ = app.update(Message::FilePrepared(open("steps.out", steps).await));
+    assert!(!app.error, "{}", app.status);
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert_eq!(dialog.file.file.format, Format::QchemOutput);
+    assert!(!dialog.file.job_rows() && dialog.file.steps().len() == 2);
+    assert!(!dialog.include_results && !dialog.file.job_has_results(0));
+    assert!(dialog.file.file.warnings.is_empty());
+    send(&mut app, Action::IncludeResults(true));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    send(&mut app, Action::Choose(Choice::First));
+    import_calculation(&mut app).await;
+    check_geometry(&app, 0.99, -1, 1);
+
+    // Multi-job Q-Chem output lets the user choose a step of job 2 or switch to job 1.
+    let jobs = format!(
+        "{}{}@@@\n{}{}{}",
+        mol(-1, 1),
+        table(0.96),
+        mol(0, 2),
+        table(1.01),
+        table(0.98)
+    );
+    let _ = app.update(Message::FilePrepared(open("jobs.out", jobs.clone()).await));
+    assert!(!app.error, "{}", app.status);
+    let dialog = app.frames_import.as_ref().unwrap();
+    assert!(dialog.file.job_rows() && dialog.file.count() == 2 && dialog.index() == 1);
+    assert_eq!(dialog.active_job_step(), Some(1));
+    assert!(!dialog.file.job_has_results(0) && !dialog.file.job_has_results(1));
+    send(&mut app, Action::IncludeResults(true));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    send(&mut app, Action::ChooseStep(0));
+    import_calculation(&mut app).await;
+    check_geometry(&app, 1.01, 0, 2);
+
+    let _ = app.update(Message::FilePrepared(open("jobs.out", jobs).await));
+    send(&mut app, Action::Choose(Choice::Frame(0)));
+    send(&mut app, Action::IncludeResults(true));
+    assert!(!app.frames_import.as_ref().unwrap().include_results);
+    import_calculation(&mut app).await;
+    check_geometry(&app, 0.96, -1, 1);
+}

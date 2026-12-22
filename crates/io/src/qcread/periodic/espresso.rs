@@ -1,6 +1,6 @@
 use super::{
     ANGSTROM_PER_BOHR, Atom, Cell, Error, Frames, Vector, atom_count, cartesian, element, number,
-    vector,
+    partial_vector, vector,
 };
 use std::collections::HashMap;
 
@@ -262,11 +262,16 @@ fn coordinates(
                     return Ok(());
                 };
                 let values = if axes {
-                    row.split_once('=')
-                        .map_or("", |(_, s)| s.trim().trim_matches(['(', ')']))
+                    let (_, values) = row
+                        .split_once('=')
+                        .ok_or_else(|| Error::at(line, "Expected a crystal axis"))?;
+                    values.trim().trim_matches(['(', ')'])
                 } else {
                     row
                 };
+                if output && lines.peek().is_none() && partial_vector(values) {
+                    return Ok(());
+                }
                 *axis = vector(values.split_whitespace())
                     .ok_or_else(|| Error::at(line, "Expected three lattice components"))?
                     .map(|v| v * factor);
