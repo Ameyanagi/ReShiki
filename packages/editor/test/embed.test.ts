@@ -756,6 +756,8 @@ test("embed() supports name, load options.name, markSaved, onChange detail and h
   ]);
 
   // onChange detail forwarding (valid detail vs legacy omitted detail).
+  const revisions: (string | undefined)[] = [];
+  const unsubscribe = editor.onChange((detail) => revisions.push(detail?.revision));
   receive({
     event: "change",
     dirty: true,
@@ -767,6 +769,8 @@ test("embed() supports name, load options.name, markSaved, onChange detail and h
     detail: { source: "user", revision: "rev-5", document: "tab-1" },
   });
   receive({ event: "change", dirty: true });
+  unsubscribe();
+  expect(revisions).toEqual(["rev-4", "rev-5", undefined]);
   expect(changes).toEqual([
     { source: "host", revision: "rev-4", document: "tab-1" },
     { source: "user", revision: "rev-5", document: "tab-1" },

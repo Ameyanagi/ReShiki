@@ -111,7 +111,9 @@ const warnBeforeUnload = (event) => {
   event.returnValue = "";
 };
 
-export async function mount(element, options = {}) {
+// `signal` is private to <reshiki-editor>: removing the element during startup
+// frees the page for a replacement without waiting for downloads.
+export async function mount(element, options = {}, signal) {
   if (options === null || typeof options !== "object") {
     throw new TypeError("options must be an object");
   }
@@ -187,10 +189,19 @@ export async function mount(element, options = {}) {
     return guard(task());
   };
   if (options.onCrash) listeners.crash.push({ callback: options.onCrash });
+  const abandon = () => {
+    if (state !== "mounting") return;
+    state = "destroyed";
+    reason = signal.reason;
+    stop(reason);
+  };
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", abandon, { once: true });
   current = session;
   try {
-    await initEditor(options.module);
+    await guard(initEditor(options.module));
     if (fatal) throw fatal;
+    signal?.throwIfAborted();
     // Older modules have no crash report.
     wasm.onCrash?.(onFatal);
     // The drawing is read before the editor starts, so data that cannot be read
@@ -202,7 +213,11 @@ export async function mount(element, options = {}) {
         if (state === "mounting" || state === "live") wasm.addFont(font);
       },
     };
-    const onMissingFont = await guard(loadFonts(fonts, options));
+    const onMissingFont = await guard(loadFonts(fonts, options, globalThis, signal));
+    signal?.throwIfAborted();
+    // The module cannot stop its own start, so from here the element waits for
+    // it and then destroys the editor.
+    signal?.removeEventListener("abort", abandon);
     const args = [element, data, options.format ?? "auto", onMissingFont, options.title === true];
     if (options.name !== undefined) args.push(options.name);
     await guard(wasm.mount(...args));

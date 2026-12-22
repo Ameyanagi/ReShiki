@@ -80,6 +80,88 @@ async function replaceDuringMount(page, insertFirst) {
   await page.evaluate(() => document.querySelector("reshiki-editor").remove());
 }
 
+async function replaceDuringStalledFont(page) {
+  await page.goto(origin);
+  // Hold the first element's custom font fetch so replacement must abort it
+  // instead of blocking behind the disconnected element's startup.
+  const font = origin + "/stalled-font.ttf";
+  const held = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  await page.route(
+    font,
+    async (route) => {
+      try {
+        await held.promise;
+        await route.fulfill({ contentType: "font/ttf", body: "stale-font" }).catch(() => {});
+      } finally {
+        released.resolve();
+      }
+    },
+    { times: 1 },
+  );
+  try {
+    const requested = page.waitForRequest(font);
+    await page.evaluate(async () => {
+      await import("/src/element.js");
+      window.fontTest = { firstErrors: [], firstReady: 0, nextErrors: [] };
+      const first = document.createElement("reshiki-editor");
+      first.setAttribute("fonts", "/stalled-font.ttf");
+      first.setAttribute("cjk-font", "false");
+      first.addEventListener("error", (event) => window.fontTest.firstErrors.push(event.message));
+      first.addEventListener("ready", () => (window.fontTest.firstReady += 1));
+      document.querySelector("main").append(first);
+      window.fontTest.removed = first.ready.then(
+        () => "mounted",
+        (error) => error.message,
+      );
+    });
+    await requested;
+    await page.evaluate(() => {
+      const first = document.querySelector("reshiki-editor");
+      const next = document.createElement("reshiki-editor");
+      next.setAttribute("cjk-font", "false");
+      next.addEventListener("error", (event) => window.fontTest.nextErrors.push(event.message));
+      first.after(next);
+      first.remove();
+      next.ready.then(
+        () => (window.fontTest.nextState = "ready"),
+        (error) => (window.fontTest.nextState = error.message),
+      );
+    });
+    // The font-free replacement must initialize before the stalled font is released.
+    await page.waitForFunction(() => Boolean(window.fontTest.nextState), null, { timeout: 20_000 });
+    assert.equal(await page.evaluate(() => window.fontTest.nextState), "ready");
+    const count = await page.evaluate(async () => {
+      const next = document.querySelector("reshiki-editor");
+      await next.load("CC", "smiles");
+      return JSON.parse(await next.save()).atoms.length;
+    });
+    assert.equal(count, 2);
+    assert.equal(await page.locator("canvas").count(), 1);
+    held.resolve();
+    await released.promise;
+    const after = await page.evaluate(async () => {
+      const next = document.querySelector("reshiki-editor");
+      return {
+        removed: await window.fontTest.removed,
+        firstErrors: window.fontTest.firstErrors,
+        firstReady: window.fontTest.firstReady,
+        nextErrors: window.fontTest.nextErrors,
+        atoms: JSON.parse(await next.save()).atoms.length,
+      };
+    });
+    assert.match(after.removed, /removed/);
+    assert.deepEqual(after.firstErrors, []);
+    assert.equal(after.firstReady, 0);
+    assert.deepEqual(after.nextErrors, []);
+    assert.equal(after.atoms, 2);
+    assert.equal(await page.locator("canvas").count(), 1);
+    await page.evaluate(() => document.querySelector("reshiki-editor").remove());
+  } finally {
+    held.resolve();
+  }
+}
+
 async function host(page) {
   await page.goto(origin);
   await page.evaluate(async () => {
@@ -583,6 +665,7 @@ for (const name of names.length ? names : ["chromium", "webkit", "firefox"]) {
     });
     await replaceDuringMount(page, true);
     await replaceDuringMount(page, false);
+    await replaceDuringStalledFont(page);
     await host(page);
     if (name === "chromium") await printHandoff(page);
     else await page.evaluate(() => window.editor.destroy());

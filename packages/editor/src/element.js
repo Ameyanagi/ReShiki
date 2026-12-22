@@ -37,6 +37,8 @@ export class ReshikiEditor extends HTMLElement {
   // Stops the first file's fetch, and any in-flight reload fetch.
   #abort;
   #reloadAbort;
+  // Stops a mount that is still downloading when the element is removed.
+  #mountAbort;
   #started = 0;
 
   connectedCallback() {
@@ -89,6 +91,8 @@ export class ReshikiEditor extends HTMLElement {
     this.#abort = undefined;
     this.#reloadAbort?.abort();
     this.#reloadAbort = undefined;
+    this.#mountAbort?.abort(new Error("The editor was removed"));
+    this.#mountAbort = undefined;
     const mounted = this.#mounted;
     this.#mounted = undefined;
     this.#editor = undefined;
@@ -225,9 +229,11 @@ export class ReshikiEditor extends HTMLElement {
       done: new Promise((resolve) => (doneMounting = resolve)),
     };
     if (!pendingMount) pendingMount = entry;
+    const controller = new AbortController();
+    this.#mountAbort = controller;
     let editor;
     try {
-      editor = await mount(this, {
+      const options = {
         data,
         format,
         ...(name === null ? {} : { name }),
@@ -244,7 +250,8 @@ export class ReshikiEditor extends HTMLElement {
           this.#error(error);
         },
         onCrash: (error) => this.#crash(session, error),
-      });
+      };
+      editor = await mount(this, options, controller.signal);
       if (!active()) {
         try {
           editor.destroy();
@@ -254,6 +261,7 @@ export class ReshikiEditor extends HTMLElement {
         throw new Error("The editor was removed");
       }
     } finally {
+      if (this.#mountAbort === controller) this.#mountAbort = undefined;
       if (pendingMount === entry) pendingMount = undefined;
       doneMounting();
     }

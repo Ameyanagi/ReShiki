@@ -43,7 +43,7 @@ export interface EmbedOptions {
   /** Optional document name shown on the initial tab. */
   name?: string;
   /** Called after each edit or host load (detail is omitted by older frames). */
-  onChange?: (detail: ChangeDetail) => void;
+  onChange?: (detail?: ChangeDetail) => void;
   /** As for mount(); `isDirty()` is `false` until the frame is ready. */
   onDirtyChange?: (dirty: boolean) => void;
   /** As for mount(). The page's `document.title` stays its own. */
@@ -74,9 +74,11 @@ export interface EmbedOptions {
   timeout?: number;
 }
 
-export interface EmbeddedEditor extends Editor {
+export interface EmbeddedEditor extends Omit<Editor, "onChange"> {
   /** Resolves once the editor in the frame runs. */
   readonly ready: Promise<void>;
+  /** Older frames can omit the change details. Returns a function that stops listening. */
+  onChange(callback: (detail?: ChangeDetail) => void): () => void;
   /** Call `callback` if the embedded editor stops after a fatal runtime error;
    * returns a function that stops listening. If the editor has already crashed
    * and has not been destroyed, `callback` is invoked asynchronously once. */

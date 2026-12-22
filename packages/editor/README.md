@@ -216,7 +216,11 @@ against an older `frame.html` that does not, untargeted `load`, `save` and
 `exportImage` (and `onCrash` registration) keep behaving as before while
 unsupported options and calls (`name`, `onSave`, `onOpen`, `documents()`,
 `markSaved()`, `{ document }`, `{ name }`) reject instead of silently ignoring
-them or acting on the wrong tab. Save bytes are posted only to the embedding
+them or acting on the wrong tab. Older frames can send a change without
+details. In both the `onChange` option and `editor.onChange(callback)`, check
+that `detail` is present before reading its revision or document ID.
+
+Save bytes are posted only to the embedding
 page's origin and only when the host opted into `onSave`. The frame keeps the
 page's `document.title`; `title` names the iframe for screen readers.
 

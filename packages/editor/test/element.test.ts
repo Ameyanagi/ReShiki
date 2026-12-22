@@ -1466,6 +1466,70 @@ test("<reshiki-editor> aborts an in-flight reload during parse on src removal, b
   }
 });
 
+test("<reshiki-editor> aborts a stalled custom font fetch on replacement without blocking the new element", async () => {
+  const fetched = globalThis.fetch;
+  const mountsBefore = mounts;
+  let fontSignal: AbortSignal | undefined;
+  let fontRequested!: () => void;
+  const requested = new Promise<void>((resolve) => (fontRequested = resolve));
+  let releaseFont: ((response: Response) => void) | undefined;
+  globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    if (String(input) === "https://example.test/stalled.ttf") {
+      fontSignal = init?.signal ?? undefined;
+      fontRequested();
+      return new Promise<Response>((resolve) => {
+        releaseFont = resolve;
+      });
+    }
+    return Promise.reject(new Error(`Unexpected fetch ${input}`));
+  }) as unknown as typeof fetch;
+
+  const first = new ReshikiEditor();
+  const next = new ReshikiEditor();
+  const firstErrors: string[] = [];
+  const firstReadyEvents: number[] = [];
+  const nextErrors: string[] = [];
+  first.addEventListener("error", (event) => firstErrors.push((event as ErrorEvent).message));
+  first.addEventListener("ready", () => firstReadyEvents.push(1));
+  next.addEventListener("error", (event) => nextErrors.push((event as ErrorEvent).message));
+  (first as unknown as Element).attributes.fonts = "https://example.test/stalled.ttf";
+  (first as unknown as Element).attributes["cjk-font"] = "false";
+  (next as unknown as Element).attributes["cjk-font"] = "false";
+
+  try {
+    first.connectedCallback();
+    const firstReady = first.ready;
+    await requested;
+    expect(fontSignal?.aborted).toBe(false);
+    expect(mounts).toBe(mountsBefore);
+
+    // Replace with a font-free element before the stalled font fetch settles.
+    (first as unknown as Element).isConnected = false;
+    first.disconnectedCallback();
+    next.connectedCallback();
+    const nextReady = next.ready;
+
+    await expect(firstReady).rejects.toThrow("The editor was removed");
+    expect(fontSignal?.aborted).toBe(true);
+    await nextReady;
+    expect(mounts).toBe(mountsBefore + 1);
+    expect(await next.save("smiles")).toBe("smiles:tab-1:CCO");
+
+    // A late font response arriving after abort must neither mount nor report errors.
+    releaseFont?.(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mounts).toBe(mountsBefore + 1);
+    expect(firstErrors).toEqual([]);
+    expect(firstReadyEvents).toEqual([]);
+    expect(nextErrors).toEqual([]);
+    expect(await next.save("smiles")).toBe("smiles:tab-1:CCO");
+  } finally {
+    releaseFont?.(new Response(new Uint8Array(), { status: 200 }));
+    await disconnect(next);
+    globalThis.fetch = fetched;
+  }
+});
+
 // Keep this test last because editor.js latches fatal wasm crash at module scope.
 test("<reshiki-editor> relays fatal crash via ErrorEvent 'crash' distinct from 'error' and rejects post-crash calls", async () => {
   const element = new ReshikiEditor();
