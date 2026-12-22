@@ -8,14 +8,16 @@ use iced::widget::text_editor;
 impl App {
     pub(super) fn assistant_paste(&mut self, image_only: bool) -> Task<Message> {
         self.assistant.menu = None;
-        if self.assistant.reading_image || (image_only && self.assistant.busy) {
+        if self.assistant.reading_image
+            || (image_only && (self.assistant.busy || self.assistant.preferences.local))
+        {
             return Task::none();
         }
         self.assistant.image_serial = self.assistant.image_serial.wrapping_add(1);
         let serial = self.assistant.image_serial;
         let epoch = self.tab.file_epoch;
         self.assistant.reading_image = true;
-        if !reshiki::clipboard::available() {
+        if self.assistant.preferences.local || !reshiki::clipboard::available() {
             return iced::clipboard::read().map(move |text| {
                 Message::Assistant(Action::TextPasted {
                     serial,
@@ -35,7 +37,7 @@ impl App {
     }
     pub(super) fn assistant_open_image(&mut self) -> Task<Message> {
         self.assistant.menu = None;
-        if self.assistant.busy || self.assistant.reading_image {
+        if self.assistant.preferences.local || self.assistant.busy || self.assistant.reading_image {
             return Task::none();
         }
         self.assistant.image_serial = self.assistant.image_serial.wrapping_add(1);
@@ -80,7 +82,7 @@ impl App {
             return Task::none();
         }
         self.assistant.reading_image = false;
-        if epoch != self.tab.file_epoch {
+        if epoch != self.tab.file_epoch || self.assistant.preferences.local {
             return Task::none();
         }
         match result {

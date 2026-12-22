@@ -447,8 +447,7 @@ impl Reader {
         // their calls are waited for: writing the replies to a client that
         // stopped reading is the caller's shorter drain.
         let until = Instant::now() + self.eof_hold;
-        while self.tracker.unreplied() > 0 && !self.status.writer_failed() && Instant::now() < until
-        {
+        while self.tracker.unreplied() > 0 && !self.tracker.closed() && Instant::now() < until {
             thread::sleep(EOF_POLL);
         }
         self.status.set(&self.status.eof);

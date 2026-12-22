@@ -499,6 +499,8 @@ pub enum Message {
     Opened(Option<(PathBuf, Result<Vec<u8>, String>)>),
     FilePrepared(files::Opened),
     #[cfg(not(target_arch = "wasm32"))]
+    Disk(files::watch::Event),
+    #[cfg(not(target_arch = "wasm32"))]
     Orca(files::orca::Action),
     Cube(cube::Action),
     OfficePrepared(crate::session::Binding, files::Opened),
@@ -740,6 +742,10 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tab.disk = None;
+        }
         self.tab.xtb.esp = None;
         self.tab.xtb.esp_notes.clear();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -785,9 +791,9 @@ impl App {
             .and_then(|r| r.session.parent().map(PathBuf::from));
         #[cfg(not(target_arch = "wasm32"))]
         agent::install();
-        // Until Settings › Agents has its switch, the listener starts only
-        // when asked for.
-        #[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
+        // RESHIKI_ATTACH=1 opts in at startup; Settings › Agents turns the
+        // listener on and off at runtime.
+        #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), not(test)))]
         if std::env::var_os(crate::attach::ENABLE_VARIABLE).is_some_and(|value| value == "1")
             && let Err(error) = crate::attach::start("ReShiki")
         {
@@ -968,6 +974,8 @@ impl App {
             self.properties_subscription(),
             self.engine_subscription(),
             self.file_feedback_subscription(),
+            #[cfg(not(target_arch = "wasm32"))]
+            self.disk_subscription(),
             self.xtb_subscription(),
             #[cfg(not(target_arch = "wasm32"))]
             self.gif_export_subscription(),
@@ -1582,6 +1590,12 @@ impl App {
         task
     }
     fn handle(&mut self, message: Message) -> Task<Message> {
+        // Bypass input gates that would commit a draft, while still refreshing
+        // the inspector and agent session after a document replacement.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::Disk(action) = message {
+            return self.disk_event(action);
+        }
         let message = match self.update_untagged(message) {
             ControlFlow::Break(task) => return task,
             ControlFlow::Continue(message) => message,

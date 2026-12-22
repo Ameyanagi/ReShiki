@@ -39,6 +39,8 @@ pub(super) struct DocumentTab {
     pub(super) file_epoch: u64,
     pub(super) recent_molecules: molecule_shortcuts::Recent,
     pub(super) path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) disk: Option<super::files::watch::State>,
     /// Save keeps a ChemDraw or MOL file's format: the answer to the question
     /// the first Save asks, or a Save as in that format.
     pub(super) keep_format: bool,
@@ -246,6 +248,8 @@ impl DocumentTab {
             history: History::default(),
             revision: 0,
             file_epoch: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            disk: None,
             recent_molecules: Default::default(),
             path: None,
             keep_format: false,

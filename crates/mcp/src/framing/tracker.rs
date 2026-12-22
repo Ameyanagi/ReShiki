@@ -167,6 +167,10 @@ impl Tracker {
         self.space.notify_all();
     }
 
+    pub(super) fn closed(&self) -> bool {
+        self.state().closed
+    }
+
     /// Requests admitted and not yet completed.
     pub fn outstanding(&self) -> usize {
         self.state().outstanding.len()

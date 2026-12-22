@@ -115,7 +115,7 @@ iced = { version = "0.14", default-features = false, features = ["wgpu"] }
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 url = "2.5"
 # Live attach: file locks, user IDs and Linux peer credentials, without unsafe.
-rustix = { version = "1.1.4", features = ["fs", "net", "process"] }
+rustix = { version = "1.1.4", features = ["event", "fs", "net", "process"] }
 
 [dependencies]
 nazuchem-ir = { workspace = true }
@@ -178,6 +178,8 @@ miniz_oxide = "0.8"
 
 # The CLI, MCP server, assistant, updater and helper processes are desktop-only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Reload clean native drawings on external writes without polling idle tabs.
+notify = "8.2"
 cfb = "0.17.0"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 gif = "0.14.2"

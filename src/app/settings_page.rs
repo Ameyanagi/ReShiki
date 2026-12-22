@@ -31,6 +31,10 @@ const CLOSE_UP_POINTS: f32 = 12.;
 const CLOSE_UP_SIZE: f32 = 120.;
 /// The box a whole picture fits on screen.
 const PICTURE: (f32, f32) = (240., 140.);
+const SAVED_FOOTER: &str = "Saved automatically.";
+const AGENTS_SESSION_NOTE: &str = "For this session only. Access is not saved across restarts.";
+const MIXED_SEARCH_FOOTER: &str =
+    "Other settings are saved automatically. Agent connections apply to this session only.";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
@@ -41,23 +45,30 @@ pub enum Section {
     Names,
     Calculations,
     Assistant,
+    Agents,
     Updates,
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Drawing,
         Self::CopyExport,
         Self::Names,
         Self::Calculations,
         Self::Assistant,
+        Self::Agents,
         Self::Updates,
     ];
 
-    /// The browser editor has no local assistant and updates with its page.
+    /// The browser editor has no local assistant and updates with its page;
+    /// live agent connections are available on macOS and Linux.
     fn shown(self) -> bool {
-        !cfg!(target_arch = "wasm32") || !matches!(self, Self::Assistant | Self::Updates)
+        match self {
+            Self::Assistant | Self::Updates => !cfg!(target_arch = "wasm32"),
+            Self::Agents => cfg!(any(windows, target_os = "macos", target_os = "linux")),
+            _ => true,
+        }
     }
 
     pub(super) fn label(self) -> &'static str {
@@ -68,6 +79,7 @@ impl Section {
             Self::Names => "Names & checks",
             Self::Calculations => "Calculations",
             Self::Assistant => "Assistant",
+            Self::Agents => "Agents",
             Self::Updates => "Updates",
         }
     }
@@ -81,7 +93,8 @@ impl Section {
             }
             Self::Names => "Chemical names, molecular weight and Check drawing.",
             Self::Calculations => "Units and machine learning potentials.",
-            Self::Assistant => "The model, and how its edits reach the drawing.",
+            Self::Assistant => "The provider, model, and how its edits reach the drawing.",
+            Self::Agents => "Let local MCP agents request access to this window for this session.",
             Self::Updates => "How ReShiki finds new versions.",
         }
     }
@@ -323,7 +336,7 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.mlip.electronic_properties = d.mlip.electronic_properties;
             a.mlip.electronic_method = d.mlip.electronic_method;
         }
-        Section::Assistant | Section::Updates => {}
+        Section::Assistant | Section::Agents | Section::Updates => {}
     }
     a
 }
@@ -373,6 +386,10 @@ pub(super) struct State {
     save_error: Option<(Section, String)>,
     /// Live MLIP downloader, hardware probe, and setup feedback.
     pub(super) mlip: super::mlip::State,
+    /// Overrides [`crate::attach::enabled`] in settings tests so they never
+    /// open a real attach socket.
+    #[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
+    agent_connections_override: Option<bool>,
 }
 
 /// Command+, (Ctrl+, on Windows and Linux).
@@ -392,7 +409,12 @@ impl App {
         match action {
             Action::Open(section) => {
                 settings.open = true;
-                settings.section = section.unwrap_or(settings.section);
+                settings.section = section
+                    .filter(|section| section.shown())
+                    .unwrap_or(settings.section);
+                if !settings.section.shown() {
+                    settings.section = Section::default();
+                }
                 settings.query.clear();
                 settings.color = None;
                 self.help_open = false;
@@ -412,6 +434,9 @@ impl App {
                 return iced::advanced::widget::operate(super::keyboard_drawing::ReleaseFocus);
             }
             Action::Section(section) => {
+                if !section.shown() {
+                    return Task::none();
+                }
                 settings.section = section;
                 settings.query.clear();
                 let snap = iced::widget::operation::snap_to(
@@ -620,6 +645,7 @@ impl App {
         match section {
             #[cfg(not(target_arch = "wasm32"))]
             Section::Assistant => self.assistant_at_defaults(),
+            Section::Agents => true,
             Section::Updates => self.update_preferences() == Default::default(),
             _ => restored(section, &self.appearance) == self.appearance,
         }
@@ -628,6 +654,9 @@ impl App {
     /// Puts the section's preferences back to the built-in ones. Saved colors
     /// stay. A changed energy unit also updates linked figures.
     fn restore_defaults(&mut self, section: Section) -> Task<Message> {
+        if section == Section::Agents {
+            return Task::none();
+        }
         self.status = if section == Section::Calculations {
             "Calculations restored to defaults (downloaded models kept)".into()
         } else {
@@ -751,12 +780,16 @@ impl App {
         self.save_preference(Section::CopyExport, "background");
     }
 
-    /// A failed save of the section's preferences, which save on their own.
+    /// A failed save of the section's preferences, which save on their own,
+    /// or a failed live-agent listener start.
     fn section_error(&self, section: Section) -> Option<&str> {
         match section {
             Section::Updates => self.updates.error(),
             #[cfg(not(target_arch = "wasm32"))]
             Section::Assistant => self.assistant_choices().save_error,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Section::Agents => (self.error && self.status.starts_with("Agents cannot connect"))
+                .then_some(self.status.as_str()),
             _ => None,
         }
         .or(self
@@ -792,7 +825,36 @@ impl App {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
-        let sections = Section::ALL.into_iter().filter(|s| s.shown());
+        let sections: Vec<_> = Section::ALL
+            .into_iter()
+            .filter(|s| s.shown())
+            .map(|section| {
+                let groups = if words.is_empty() && section != state.section {
+                    Vec::new()
+                } else {
+                    self.settings_groups(section)
+                };
+                let matches = groups
+                    .iter()
+                    .map(|(title, items)| {
+                        items
+                            .iter()
+                            .filter(|item| found(&words, section, *title, item))
+                            .count()
+                    })
+                    .sum::<usize>();
+                (section, groups, matches)
+            })
+            .collect();
+        let found_agents = !words.is_empty()
+            && sections
+                .iter()
+                .any(|(section, _, matches)| *section == Section::Agents && *matches > 0);
+        let found_saved = !words.is_empty()
+            && sections
+                .iter()
+                .any(|(section, _, matches)| *section != Section::Agents && *matches > 0);
+        let found_any = found_agents || found_saved;
         let search = reshiki::accessibility::text_input(
             SEARCH,
             "Search settings",
@@ -821,23 +883,7 @@ impl App {
         });
         let mut nav = column![stack![search, clear]].spacing(3).width(190);
         let mut pane = column![].spacing(18);
-        let mut found_any = false;
-        for section in sections {
-            let groups = if words.is_empty() && section != state.section {
-                Vec::new()
-            } else {
-                self.settings_groups(section)
-            };
-            let matches = groups
-                .iter()
-                .map(|(title, items)| {
-                    items
-                        .iter()
-                        .filter(|item| found(&words, section, *title, item))
-                        .count()
-                })
-                .sum::<usize>();
-            found_any |= matches > 0;
+        for (section, groups, matches) in sections {
             let current = words.is_empty() && section == state.section;
             nav = nav.push(
                 reshiki::accessibility::button(
@@ -883,7 +929,12 @@ impl App {
                     pane = pane.push(self.section_error(section).map(error));
                 }
             } else if matches > 0 {
-                pane = pane.push(heading(section.label(), "", 15));
+                let summary = if section == Section::Agents && found_saved {
+                    AGENTS_SESSION_NOTE
+                } else {
+                    ""
+                };
+                pane = pane.push(heading(section.label(), summary, 15));
                 for (title, items) in groups {
                     let items: Vec<_> = items
                         .into_iter()
@@ -904,6 +955,7 @@ impl App {
             );
         }
         let close = Message::Settings(Action::Close);
+        let footer = settings_footer(!words.is_empty(), state.section, found_saved, found_agents);
         let page = column![
             row![
                 text("Settings").size(22),
@@ -932,7 +984,7 @@ impl App {
             ]
             .spacing(24)
             .height(Length::Fill),
-            text("Saved automatically.").size(12).style(muted_text),
+            text(footer).size(12).style(muted_text),
         ]
         .spacing(16);
         modal(base, page.into(), 880., 640., Placement::Center, close)
@@ -1307,6 +1359,7 @@ impl App {
                 ],
             )],
             Section::Assistant => vec![(None, self.assistant_items())],
+            Section::Agents => self.agent_groups(),
             Section::Updates => vec![(None, self.update_items())],
         }
     }
@@ -1567,7 +1620,13 @@ impl App {
             }
         }
         let choices_now = self.assistant_choices();
-        let models: Vec<_> = std::iter::once(Model(None, "Default · GPT-6.2 Sol".into()))
+        let local = choices_now.local;
+        let default = if local {
+            "Server default"
+        } else {
+            "Default · GPT-6.2 Sol"
+        };
+        let models: Vec<_> = std::iter::once(Model(None, default.into()))
             .chain(
                 choices_now
                     .models
@@ -1579,6 +1638,90 @@ impl App {
             .iter()
             .find(|m| m.0.as_deref() == choices_now.model)
             .cloned();
+        let provider = Item::choice(
+            "Provider",
+            "Codex runs through the Codex app. Local server uses a model you run yourself.",
+            choices(
+                "settings-assistant-provider",
+                &[(false, "Codex".into()), (true, "Local server".into())],
+                local,
+                |value| (!choices_now.busy).then_some(Message::Assistant(Action::Local(value))),
+            ),
+        );
+        let model = Item::choice(
+            "Model",
+            match (local, choices_now.models.is_empty()) {
+                (true, true) => "Test the connection to load the server's models.",
+                (true, false) => "Server default uses the model the server has loaded.",
+                (false, true) => "Connect the assistant to load your available models.",
+                (false, false) => {
+                    "Default uses GPT-6.2 Sol when available, or else your account default."
+                }
+            },
+            crate::appearance::close_on_escape(
+                crate::appearance::pick_list(models, selected, |model: Model| {
+                    Message::Assistant(Action::Model(model.0))
+                })
+                .text_size(12)
+                .padding([6, 10])
+                .width(220),
+            ),
+        );
+        if local {
+            // Typing only edits the address; nothing connects until Test connection.
+            let url = reshiki::accessibility::text_input(
+                "settings-assistant-local-url",
+                "Local server address",
+                "http://127.0.0.1:1234/v1",
+                choices_now.local_url,
+            )
+            .style(crate::appearance::input_style)
+            .on_input(|url| Message::Assistant(Action::LocalUrl(url)))
+            .size(12)
+            .padding([6, 10])
+            .width(Length::Fill);
+            // The last local check's result, also the Test button's accessible value.
+            let feedback = choices_now.local_connection;
+            let mut test = reshiki::accessibility::button(
+                "settings-assistant-test",
+                "Test connection",
+                text("Test connection").size(12),
+            )
+            .padding([4, 8])
+            .style(crate::appearance::secondary)
+            .on_press_maybe(
+                (!choices_now.busy && !choices_now.local_url.trim().is_empty())
+                    .then_some(Message::Assistant(Action::Connect)),
+            );
+            if let Some((status, _)) = feedback {
+                test = test.value(status);
+            }
+            let status = feedback.map(|(status, error)| {
+                text(status)
+                    .size(11)
+                    .style(if error { text::danger } else { muted_text })
+            });
+            return vec![
+                provider,
+                Item::wide(
+                    "Server address",
+                    "An OpenAI-compatible server on this computer, at a loopback IP address such \
+                     as http://127.0.0.1:1234/v1 or http://[::1]:1234/v1. Only your request and \
+                     conversation text are sent; no drawing data, selection or images.",
+                    column![
+                        row![url, test].spacing(8).align_y(Alignment::Center),
+                        status
+                    ]
+                    .spacing(6),
+                ),
+                model,
+                Item::choice(
+                    "Edit mode",
+                    "Local models propose new drawings from text. Drafts are previews you insert yourself.",
+                    text("Insert manually").size(12).style(muted_text),
+                ),
+            ];
+        }
         let effort: Element<'_, Message> = match choices_now.resolved {
             Some(model) => choices(
                 "settings-effort",
@@ -1596,22 +1739,8 @@ impl App {
                 .into(),
         };
         vec![
-            Item::choice(
-                "Model",
-                if choices_now.models.is_empty() {
-                    "Connect the assistant to load your available models."
-                } else {
-                    "Default uses GPT-6.2 Sol when available, or else your account default."
-                },
-                crate::appearance::close_on_escape(
-                    crate::appearance::pick_list(models, selected, |model: Model| {
-                        Message::Assistant(Action::Model(model.0))
-                    })
-                    .text_size(12)
-                    .padding([6, 10])
-                    .width(220),
-                ),
-            ),
+            provider,
+            model,
             Item::choice("Reasoning", "For the model in use.", effort),
             Item::choice(
                 "Edit mode",
@@ -1623,6 +1752,35 @@ impl App {
 
     #[cfg(target_arch = "wasm32")]
     fn assistant_items(&self) -> Vec<Item<'_>> {
+        Vec::new()
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    fn agent_connections_enabled(&self) -> bool {
+        #[cfg(test)]
+        if let Some(enabled) = self.settings.agent_connections_override {
+            return enabled;
+        }
+        crate::attach::enabled()
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    fn agent_groups(&self) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
+        let enabled = self.agent_connections_enabled();
+        vec![(
+            None,
+            vec![Item::check(
+                "settings-agent-connections",
+                "Allow agent connections",
+                "Local MCP agents can attach and request access to this window for this session only. Sharing tabs still needs your approval; turning this off disconnects any attached agent and ends access.",
+                enabled,
+                Message::Agent(super::agent::Action::AllowConnections(!enabled)),
+            )],
+        )]
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    fn agent_groups(&self) -> Vec<(Option<&'static str>, Vec<Item<'_>>)> {
         Vec::new()
     }
 
@@ -1749,6 +1907,27 @@ impl<'a> Item<'a> {
                 column![label, control].spacing(9).into()
             }
         }
+    }
+}
+
+fn settings_footer(
+    filtering: bool,
+    section: Section,
+    found_saved: bool,
+    found_agents: bool,
+) -> &'static str {
+    if !filtering {
+        if section == Section::Agents {
+            AGENTS_SESSION_NOTE
+        } else {
+            SAVED_FOOTER
+        }
+    } else if found_agents && !found_saved {
+        AGENTS_SESSION_NOTE
+    } else if found_agents && found_saved {
+        MIXED_SEARCH_FOOTER
+    } else {
+        SAVED_FOOTER
     }
 }
 

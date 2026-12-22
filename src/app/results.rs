@@ -896,6 +896,7 @@ fn completion(message: &Message) -> Option<Completion> {
             use super::assistant::Action;
             match action {
                 Action::Connected(..)
+                | Action::LocalConnected(..)
                 | Action::SetupHelpOpened(..)
                 | Action::ImageRead { .. }
                 | Action::TextPasted { .. }
@@ -903,6 +904,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Poll | Action::Done { .. } => Some(Completion::AssistantDocument),
                 Action::Open
                 | Action::Connect
+                | Action::Local(..)
+                | Action::LocalUrl(..)
                 | Action::SetupHelp(..)
                 | Action::CopySignInCommand
                 | Action::ImageExample
@@ -1125,6 +1128,8 @@ fn completion(message: &Message) -> Option<Completion> {
             | super::agent::Action::Armed
             | super::agent::Action::Revoke(..)
             | super::agent::Action::Disconnect(..) => None,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            super::agent::Action::AllowConnections(..) => None,
         },
         Message::Saved(..) => Some(Completion::Save),
         #[cfg(not(target_arch = "wasm32"))]
@@ -1321,7 +1326,7 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::Tab(..) => None,
         // Handled in App::update before tab routing and every gate.
         #[cfg(not(target_arch = "wasm32"))]
-        Message::GitHub(..) => None,
+        Message::GitHub(..) | Message::Disk(..) => None,
         #[cfg(target_os = "linux")]
         Message::LinuxClipboardWindow(_) => None,
         // Controls, view/window lifecycle and sub-enums without completion variants.

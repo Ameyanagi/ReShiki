@@ -125,7 +125,7 @@ for (const name of (await readdir(source))
     });
     await writeFile(
       path.join(content, "guide/assistant-setup.md"),
-      `---\ntitle: Set up Codex\ndescription: Install Codex, sign in, and connect ReShiki’s optional AI assistant.\neditUrl: https://github.com/Ameyanagi/ReShiki/edit/main/docs/assistant-setup.md\n---\n${guideBody}`,
+      `---\ntitle: Set up the assistant\ndescription: Connect ReShiki to Codex or an OpenAI-compatible server on this computer.\neditUrl: https://github.com/Ameyanagi/ReShiki/edit/main/docs/assistant-setup.md\n---\n${guideBody}`,
     );
   }
   if (guideCopies[topic]) continue;

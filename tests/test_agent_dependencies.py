@@ -16,6 +16,7 @@ from check_agent_dependencies import (
     AXTB_SOURCE,
     BASELINE,
     KDE_PROTOCOL_REVIEW,
+    NOTIFY_CC0_REVIEW,
     ROOT,
     SERDE_JSON_FORBIDDEN,
     WEBPKI_ROOT_CERTS_CDLA_REVIEW,
@@ -24,8 +25,7 @@ from check_agent_dependencies import (
     kde_protocol_problems,
     layout,
     license_allowed,
-    reviewed_certificate_data_license,
-    selected_mit_license,
+    reviewed_archive,
     verify,
 )
 
@@ -293,11 +293,34 @@ class AgentDependencyTests(unittest.TestCase):
     def test_new_mit_package_passes(self):
         self.audit(cargo(tree(SERVER)), [package("permissive", "1.0.0", "MIT")])
 
+    def test_notify_requires_the_reviewed_cc0_archive(self):
+        item = NOTIFY_CC0_REVIEW
+        self.assertFalse(license_allowed("CC0-1.0"))
+        self.audit(cargo(tree(SERVER)), [item], [item])
+        self.assertFalse(reviewed_archive(item, []))
+        for field, changed in (
+            ("name", "other"),
+            ("version", "8.2.3"),
+            ("license", "CC0-1.0 OR GPL-3.0-only"),
+            ("source", "git+https://example.test/notify"),
+        ):
+            altered = {**item, field: changed}
+            with self.subTest(field=field):
+                self.assertFalse(reviewed_archive(altered, [altered]))
+        with self.assertRaisesRegex(ValueError, "notify@8.2.2 has a license"):
+            self.audit(cargo(tree(SERVER)), [item], [{**item, "checksum": "0" * 64}])
+        record = json.loads(
+            (ROOT / "licenses/rust/notify-8.2.2-cc0-review.json").read_text(encoding="utf-8")
+        )
+        for field, value in item.items():
+            self.assertEqual(record[field], value)
+        self.assertEqual(set(record["upstream_texts"]), {"LICENSE-CC0"})
+
     def test_certificate_data_review_matches_only_locked_provenance(self):
         reviewed = dict(WEBPKI_ROOT_CERTS_CDLA_REVIEW)
         self.assertFalse(license_allowed(reviewed["license"]))
-        self.assertTrue(reviewed_certificate_data_license(reviewed, [reviewed]))
-        self.assertFalse(reviewed_certificate_data_license(reviewed, []))
+        self.assertTrue(reviewed_archive(reviewed, [reviewed]))
+        self.assertFalse(reviewed_archive(reviewed, []))
         self.audit(cargo(tree(SERVER)), [reviewed], [reviewed])
         with self.assertRaisesRegex(ValueError, "webpki-root-certs@1.0.10 has a license"):
             self.audit(cargo(tree(SERVER)), [reviewed], [{**reviewed, "checksum": "0" * 64}])
@@ -308,9 +331,7 @@ class AgentDependencyTests(unittest.TestCase):
             ("source", "git+https://example.test/webpki-root-certs"),
         ):
             with self.subTest(metadata_field=field):
-                self.assertFalse(
-                    reviewed_certificate_data_license({**reviewed, field: changed}, [reviewed])
-                )
+                self.assertFalse(reviewed_archive({**reviewed, field: changed}, [reviewed]))
         for field, changed in (
             ("name", "different"),
             ("version", "1.0.11"),
@@ -318,9 +339,7 @@ class AgentDependencyTests(unittest.TestCase):
             ("checksum", "0" * 64),
         ):
             with self.subTest(lock_field=field):
-                self.assertFalse(
-                    reviewed_certificate_data_license(reviewed, [{**reviewed, field: changed}])
-                )
+                self.assertFalse(reviewed_archive(reviewed, [{**reviewed, field: changed}]))
 
     def test_certificate_data_review_record_matches_the_audit(self):
         record = json.loads(
@@ -335,8 +354,8 @@ class AgentDependencyTests(unittest.TestCase):
     def test_exact_aho_corasick_mit_choice_matches_locked_provenance(self):
         choice = dict(AHO_CORASICK_MIT_CHOICE)
         self.assertFalse(license_allowed(choice["license"]))
-        self.assertTrue(selected_mit_license(choice, [choice]))
-        self.assertFalse(selected_mit_license(choice, []))
+        self.assertTrue(reviewed_archive(choice, [choice]))
+        self.assertFalse(reviewed_archive(choice, []))
         self.audit(cargo(tree(SERVER)), [choice], [choice])
         with self.assertRaisesRegex(ValueError, "aho-corasick@1.1.5 has a license"):
             self.audit(cargo(tree(SERVER)), [choice], [{**choice, "checksum": "0" * 64}])
@@ -347,7 +366,7 @@ class AgentDependencyTests(unittest.TestCase):
             ("source", "git+https://example.test/aho-corasick"),
         ):
             with self.subTest(metadata_field=field):
-                self.assertFalse(selected_mit_license({**choice, field: changed}, [choice]))
+                self.assertFalse(reviewed_archive({**choice, field: changed}, [choice]))
         for field, changed in (
             ("name", "different"),
             ("version", "1.1.6"),
@@ -355,7 +374,7 @@ class AgentDependencyTests(unittest.TestCase):
             ("checksum", "0" * 64),
         ):
             with self.subTest(lock_field=field):
-                self.assertFalse(selected_mit_license(choice, [{**choice, field: changed}]))
+                self.assertFalse(reviewed_archive(choice, [{**choice, field: changed}]))
 
     def test_selected_mit_choice_record_matches_the_audit(self):
         record = json.loads(

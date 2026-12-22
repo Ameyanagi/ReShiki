@@ -201,14 +201,18 @@ For Codex, use `~/.agents/skills`. Read the files before you install a skill. [A
 
 ## Share an open drawing
 
-Live sharing is optional and starts off. On macOS or Linux, you can let one agent work in a running ReShiki window.
+On macOS, Windows and Linux, you can let one agent work in a running ReShiki window. Live sharing is off by default.
 
-1. Start a new window from a terminal with `RESHIKI_ATTACH=1 reshiki`, using the executable path from step 1. Open the drawing you want to share.
+1. Open the drawing you want to share. In **Settings → Agents**, turn on **Allow agent connections** for this session. You can also start a window with `RESHIKI_ATTACH=1 reshiki`.
 2. In your client's configuration, keep the same executable and replace the server arguments with `["--mcp", "--attach"]`. Restart the client. If several windows are listening, add `"--instance"` and the window ID listed in the error. Attached agents have no file access through ReShiki.
 3. When the agent first requests a drawing, choose **This tab** or **All tabs** (the tabs currently open), then **Read**, **Allow edits** or **Deny**. Sharing covers the entire tab, including objects outside the selection.
 4. Review an edit on the canvas. **Undo** reverses an **Agent edit**. Save the drawing yourself to keep the changes.
 
 Click the agent's name in the status bar to **Revoke** access to one tab or **Disconnect** the agent. [Connection details and troubleshooting](/developer/agent-api/#attaching-to-the-open-window).
+
+To share an unsaved recovery draft, restore it in ReShiki first. Then give the agent **Read** access to **This tab**.
+
+If a standalone agent saves changes to a native drawing you have open, ReShiki [reloads the saved drawing](/developer/agent-api/#following-a-saved-drawing) when the tab is clean. If you also have unsaved edits, choose **Save As** and give your copy a new name.
 
 ## Use the command line
 

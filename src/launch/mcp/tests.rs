@@ -115,7 +115,7 @@ fn attach_takes_only_an_instance_and_no_folders() {
         Attach, AttachOnly, Duplicate, InstanceWithoutAttach, InvalidInstance, MissingInstance,
     };
     let attach = |instance: Option<&str>| {
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
+        if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
             Ok(McpRequest::Attach {
                 instance: instance.map(str::to_owned),
             })

@@ -1,10 +1,23 @@
 # Drawing with the assistant
 
-Open **Assistant** in the toolbar and describe a molecule or chemical scheme. ReShiki uses your existing local Codex sign-in. Start with [Set up Codex for the assistant](assistant-setup.md) for installation, sign-in, costs, and how the connection works. The model menu lists the Codex catalog; account access is checked when a request runs. Model, reasoning, service tier and edit mode are saved. `RESHIKI_CODEX` can point to a specific executable. See the [illustrated 0.8 changes](changes-0.8.md) for screenshots of ligand, clipboard and drawing improvements.
+Open **Assistant** in the desktop toolbar and describe a molecule or chemical scheme. Choose a provider in **Settings → Assistant**. [Set up the assistant](assistant-setup.md) covers both options.
+
+- **Codex** is the default. It uses your existing Codex sign-in and supports text, images, edits to existing objects and visual review. The model menu lists the Codex catalog. Account access is checked when a request runs. ReShiki saves the model, reasoning, service tier and edit mode. `RESHIKI_CODEX` can point to a specific executable.
+- **Local server** uses an OpenAI-compatible server running on this computer. You can request new molecules and reactions from text without installing Codex.
+
+See the [illustrated 0.8 changes](changes-0.8.md) for screenshots of ligand, clipboard and drawing improvements.
+
+## Draw with a local model
+
+[Set up a local server](assistant-setup.md#use-a-local-server), click **Test connection** and choose a model. Try “Draw ethanol and acetone side by side with their names underneath.” Click **Send**. If the model asks a question, answer in the same conversation.
+
+ReShiki validates the model’s SMILES proposal and builds editable structures in the current drawing style. **Draft preview · Not checked** means the draft has had no visual review. Check the structures, labels, stereochemistry and any warnings. Choose **Insert** to add the draft below existing objects, or **Discard** to leave the drawing unchanged. An insertion is one Undo step.
+
+Local drafts always require your review. The model cannot see the canvas or a prior draft, so include the chemical details you need in the prompt. Image input, selection replacement, **Improve layout**, model-based visual review and automatic application are available only with Codex.
 
 ## Draw from an image
 
-Copy a chemical drawing, focus the assistant prompt and press **Cmd/Ctrl+V**, or choose **＋ → Paste image**. Image paste is supported on macOS and Windows. **＋ → Choose image…** accepts PNG, JPEG, TIFF and WebP files on every platform. A source thumbnail appears in the prompt. Add any instructions, then choose **Send**. With an image and no text, Send asks the AI agent to draw the structures shown. You can send follow-up instructions afterward. Text-only paste still inserts text into the prompt.
+With **Codex** selected, copy a chemical drawing, focus the assistant prompt and press **Cmd/Ctrl+V**, or choose **＋ → Paste image**. Image paste is supported on macOS and Windows. **＋ → Choose image…** accepts PNG, JPEG, TIFF and WebP files on every platform. A source thumbnail appears in the prompt. Add any instructions, then choose **Send**. With an image and no text, Send asks the AI agent to draw the structures shown. You can send follow-up instructions afterward. Text-only paste still inserts text into the prompt.
 
 The image is passed to the AI agent with your request. Transparent images are composited onto white for generation and review, so black chemical linework remains visible when the receiving service discards transparency. The original image retains its transparency in the conversation and drawing. The agent identifies the structures and proposes editable molecules; the local chemistry engine renders its proposal. Review compares the rendered result with the source image. The source stays available for follow-ups until **＋ → Remove attached image** or **New conversation**. Images are shared with Codex only for the requested assistant operation and are held in temporary files during generation/review. Inputs are limited to 16 MB, 16 million pixels and 8192 pixels per side.
 
@@ -14,11 +27,13 @@ Projected organometallic drawings, such as the ferrocene sandwich illustration o
 
 ## Activity and drafts
 
-Sending a request immediately shows **Preparing your scheme…**, an elapsed timer and **Stop** in the conversation. A short composition outline appears before structures are prepared. Structure counts report completed local preparation work. Rendered drafts appear as panels become available, followed by the visual review stage. Once a draft is showing, a later preview reads **Revising the draft…** and the final local rebuild reads **Preparing the final draft…**; their structure counts are hidden. Quiet responses keep the timer and a waiting message visible; there are no estimated completion percentages.
+Sending a request starts an elapsed timer and shows **Stop** in the conversation. **Local server** shows **Asking local model…** and returns a single draft or a clarification question.
+
+With **Codex**, the request starts with **Preparing your scheme…**. A short composition outline appears before structures are prepared. Structure counts report completed local preparation work. Rendered drafts appear as panels become available, followed by the visual review stage. Once a draft is showing, a later preview reads **Revising the draft…** and the final local rebuild reads **Preparing the final draft…**; their structure counts are hidden. Quiet responses keep the timer and a waiting message visible; there are no estimated completion percentages.
 
 The footer keeps the elapsed timer visible when you scroll through a large preview. The canvas and prompt remain usable throughout generation, local chemistry preparation and image review. Closing the panel lets the job continue; **Assistant · Working** remains in the toolbar. Draft previews stay in the conversation and do not repeatedly change the drawing. The preview caches its rendered geometry so typing, dragging and the activity timer do not rebuild it.
 
-**Stop** cancels the job and retains any completed preview. Choose a panel, molecule, caption or arrow below the preview to inspect it at a readable size or move it; arrows can also be shortened. Editing an intermediate preview stops generation and retains that version. Edited or interrupted drafts require review. **Improve layout** checks the current draft again. With no pending draft, **Improve selected layout** or **Improve drawing layout** reviews existing objects without regenerating their chemistry. A selected reaction includes its complete chemical participants; connected reactions sharing a structure are reviewed together.
+**Stop** cancels the job and retains any completed preview. Choose a panel, molecule, caption or arrow below the preview to inspect it at a readable size or move it; arrows can also be shortened. Editing an intermediate preview stops generation and retains that version. Edited or interrupted drafts require review. With **Codex**, **Improve layout** checks the current draft again. With no pending draft, **Improve selected layout** or **Improve drawing layout** reviews existing objects without regenerating their chemistry. A selected reaction includes its complete chemical participants; connected reactions sharing a structure are reviewed together.
 
 Cmd/Ctrl+Enter sends; plain Enter inserts a line break. **New conversation** cancels the job and clears its chat and previews. Chats and unapplied drafts are held in memory for the session. Saved drawing files contain applied objects.
 
@@ -39,7 +54,7 @@ Long terminal carbon chains can use compact formula labels while retaining all u
 
 ## Required image review
 
-Every generated drawing is rendered for a separate review turn before automatic application. The reviewer receives the original request, editable object data, an overview and reaction close-ups. Close-ups retain the exact atom labels and chemical data shown in the overview. Rendering uses drawing data, never a desktop screenshot.
+With **Codex**, every generated drawing is rendered for a separate review turn before automatic application. The reviewer receives the original request, editable object data, an overview and reaction close-ups. Close-ups retain the exact atom labels and chemical data shown in the overview. Rendering uses drawing data, never a desktop screenshot.
 
 The reviewer checks spacing, alignment, captions, coefficients, large structures, clipped labels and possible chemistry issues. Label colours follow the drawing style unless the request asks to preserve the source colours; these differences appear as review notes. It can propose bounded editable changes: move an object or reaction panel, rotate a whole molecule, adjust arrow length, compact a chain or recompose panels. These operations cannot change atoms, bonds, reaction membership, coefficients or caption text. Chemistry problems are reported for correction instead of being disguised by a layout edit.
 
@@ -49,29 +64,33 @@ At most two correction rounds are allowed, followed by a final verification when
 
 ## Applying and undoing
 
-**Review first** is the initial mode. **Apply** inserts the editable proposal below existing content, or replaces its targeted objects. **Discard** removes only the draft.
+**Local server** always uses **Insert manually**. **Insert** adds new objects only. With **Codex**, **Review first** is the initial mode. **Apply** inserts the editable proposal below existing content, or replaces its targeted objects. **Discard** removes only the draft with either provider.
 
-**Apply automatically** applies a proposal automatically only after its exact final version passes visual review with no unresolved issues. A draft that replaces objects outside your selection always waits for **Apply**. Turning this preference on does not bypass warnings on an existing draft. A draft with warnings can still be inspected and applied explicitly. Every application is one Undo step; Redo restores it.
+Codex’s **Apply automatically** requires the exact final version to pass visual review with no unresolved issues. A draft that replaces objects outside your selection always waits for **Apply**. Turning this preference on does not bypass warnings on an existing draft. A draft with warnings can still be inspected and applied explicitly. Every application is one Undo step. Redo restores it.
 
 Additions use the current drawing, preserving edits made during generation. Replacements require the original drawing revision and cannot target objects outside an explicitly selected replacement scope. Switching documents invalidates either kind of result. Application waits for an active text edit or attachment operation to finish. Stopped jobs and late results cannot overwrite newer work.
 
 ## Data and limits
 
-The request, conversation, prior proposal, attached source image and drawing context are shared with Codex. The assistant can inspect the current canvas and prepare optional early previews. The required review also receives overview and close-up images plus editable drawing data. Images are temporary, bounded in pixel dimensions, and scoped to the drawing. Tools cannot control other apps or execute commands. Ordinary drawing and local chemistry do not require a connection.
+**Local server** receives the request text and, for follow-ups, recent conversation text. ReShiki keeps the canvas, selection, attached images and structured drafts out of those requests. Switching providers or editing the active server address clears the conversation, pending draft and unsent prompt. If the server fails, ReShiki never sends the request to Codex. Check your server’s own logging and forwarding settings. See [local connection requirements and limits](assistant-setup.md#use-a-local-server).
+
+**Codex** receives the request, conversation, prior proposal, attached source image and drawing context. It can inspect the current canvas and prepare optional early previews. The required review also receives overview and close-up images plus editable drawing data. Images are temporary, bounded in pixel dimensions, and scoped to the drawing. Tools cannot control other apps or execute commands. Ordinary drawing and local chemistry do not require a connection.
 
 Proposals support up to 32 molecules, eight reaction steps, 300 atoms per molecule and 1,500 atoms overall. Generation supports forward, equilibrium and retrosynthesis arrows. Explicit reaction roles remain available through the selected arrow’s **Properties → Reaction roles…** and reaction exchange; see [reaction workflow and exchange limits](reactions.md).
 
-The integration follows the official [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server), using structured output, public progress summaries, bounded drawing tools and local image inputs. `cargo run --example assistant_smoke -- --generate --prompt '…' --output artifacts/assistant-qa` exercises generation and mandatory review with the local sign-in. `--generate --image source.png --output artifacts/image-qa` exercises image reconstruction and source comparison. `--render drawing.rsk --output artifacts/assistant-qa/render` renders an existing drawing and its close-ups without a model request.
+The Codex integration follows the official [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server), using structured output, public progress summaries, bounded drawing tools and local image inputs. `cargo run --example assistant_smoke -- --generate --prompt '…' --output artifacts/assistant-qa` exercises generation and mandatory review with the local sign-in. `--generate --image source.png --output artifacts/image-qa` exercises image reconstruction and source comparison. `--render drawing.rsk --output artifacts/assistant-qa/render` renders an existing drawing and its close-ups without a model request.
 
 Sent images stay with their user messages during the current conversation, even after the composer attachment is removed. Click a thumbnail to enlarge and inspect it. History is session-local and does not survive an app restart.
 
 For an offline check of the image handoff, run `cargo run --example assistant_smoke -- --prepare-image source.png --output artifacts/image-handoff`. Open the resulting `source.png` to inspect the opaque copy used by the assistant. This check makes no model request.
 
-A five-minute inactivity timeout renews with relevant progress; each model turn has a twenty-minute hard limit. Connection setup has a sixty-second limit. Completed previews remain available after interruption.
+For Codex, a five-minute inactivity timeout renews with relevant progress. Each model turn has a twenty-minute hard limit. Connection setup has a sixty-second limit. Completed previews remain available after interruption.
 
 ## Model and navigation defaults
 
-The assistant defaults to GPT-6.2 Sol (`gpt-6.2-sol`) when it is available in the connected Codex catalog, otherwise to the account default (or, when the catalog marks none, its newest model). Explicit model choices remain saved. Reasoning and service options come from the selected model’s catalog entry.
+**Local server** uses the first model in the server’s list when you choose **Server default**. Click **● Local** to refresh the list. ReShiki saves explicit model choices separately for each provider.
+
+**Codex** defaults to GPT-6.2 Sol (`gpt-6.2-sol`) when it is available in the connected Codex catalog, otherwise to the account default (or, when the catalog marks none, its newest model). Reasoning and service options come from the selected model’s catalog entry.
 
 Opening model, effort or edit-mode menus preserves the conversation position. Closing and reopening the panel restores that position. Use **Jump to result** to return to a completed draft after reading earlier messages.
 
@@ -81,7 +100,7 @@ Select ring atoms and choose the left **3D tilt** tool. Drag vertically for X or
 
 **Add centroid** creates a selectable ring-centre anchor with an editor-only marker that follows the selected atoms. A dashed contact can connect that anchor to a metal. **Dummy atom (\*)** places an explicit wildcard attachment point; it is not a carbon atom. Native ReShiki files preserve centroids and projection depth. Figures preserve their appearance. Molecular export of centroid diagrams is blocked because these drawing contacts do not encode validated multicentre chemical bonds.
 
-Typed **multi-center** and **variable attachment** points are available separately; they retain all-target or alternative-target meaning through supported exchange. A legacy drawing centroid is never silently promoted to either type. See [attachment comparison](changes/chemdraw-attachment-comparison.md). The assistant can use these operations while reconstructing an image, keeping flat drawings flat unless perspective is visible or requested. Such diagrams always require manual review before applying.
+Typed **multi-center** and **variable attachment** points are available separately; they retain all-target or alternative-target meaning through supported exchange. A legacy drawing centroid is never silently promoted to either type. See [attachment comparison](changes/chemdraw-attachment-comparison.md). Codex can use these operations while reconstructing an image, keeping flat drawings flat unless perspective is visible or requested. Such diagrams always require manual review before applying.
 
 For **Cp** and **Cp\***, the assistant builds the defined aromatic ligand first, rotates the flat ring to set its vertex/methyl directions, then applies X/Y tilts and a screen rotation. Cp* retains all five methyl groups (C₁₀H₁₅⁻), and Cp retains C₅H₅⁻. Their aromatic circles follow the stored 3D ring plane. Foreground emphasis applies to ring edges and preserves aromatic bond orders; it does not thicken the methyl bonds or assign stereochemical wedges. The metal connects through a five-center attachment with a solid, dashed or dative contact chosen to match the source. A zero tilt leaves the ligand planar. Reconstructing an image is still subject to chemical review.
 
@@ -101,7 +120,7 @@ Attachment-containing drafts check their defined atoms and ligand bonds separate
 
 Native/figure output retains front-bond emphasis. CDXML/CDX supports the checked [Haworth convention](haworth-projections.md); other projection-only emphasis is rejected until it can be preserved without being interpreted as stereochemistry. Restore plain bond appearance for other editable projection exports.
 
-The prompt shows about six lines before it scrolls. An attached image's thumbnail appears below it, sized to the picture's shape so wide schemes stay legible; click it and choose **View image** to enlarge it. Use **＋** for attachments, the model menu to change models, and **Review** for replacement and automatic-application settings.
+The prompt shows about six lines before it scrolls. With Codex, an attached image's thumbnail appears below it, sized to the picture's shape so wide schemes stay legible. Click it and choose **View image** to enlarge it. Use **＋** for attachments, the model menu to change models, and **Review** for replacement and automatic-application settings.
 
 ## Ring shortcut
 

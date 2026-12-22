@@ -13,14 +13,13 @@
 //! Each side reads at most 4 KiB in all, within 2 seconds; any failure closes
 //! the connection without saying why.
 use super::{
-    PROTOCOL,
+    PROTOCOL, Stream,
     endpoint::{KEY_BYTES, hex, random},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, Read, Write},
-    os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
 
@@ -115,13 +114,13 @@ fn same(a: &str, b: &str) -> bool {
 /// Reads JSON lines within the handshake's byte and time budget, one byte at
 /// a time, so nothing after the last line is taken from the stream.
 struct Lines<'a> {
-    stream: &'a UnixStream,
+    stream: &'a Stream,
     deadline: Instant,
     read: usize,
 }
 
 impl<'a> Lines<'a> {
-    fn new(stream: &'a UnixStream) -> Self {
+    fn new(stream: &'a Stream) -> Self {
         Self {
             stream,
             deadline: Instant::now() + DEADLINE,
@@ -153,7 +152,7 @@ impl<'a> Lines<'a> {
     }
 }
 
-fn send(stream: &UnixStream, message: &impl Serialize) -> io::Result<()> {
+fn send(stream: &Stream, message: &impl Serialize) -> io::Result<()> {
     let mut line = serde_json::to_vec(message)?;
     line.push(b'\n');
     (&*stream).write_all(&line)
@@ -165,7 +164,7 @@ fn overlap(theirs: [u32; 2]) -> bool {
 
 /// The window's side, up to a verified bridge. The caller then sends
 /// [`admit`]'s answer.
-pub(crate) fn accept(stream: &UnixStream, instance: &str, key: &[u8; KEY_BYTES]) -> io::Result<()> {
+pub(crate) fn accept(stream: &Stream, instance: &str, key: &[u8; KEY_BYTES]) -> io::Result<()> {
     let mut lines = Lines::new(stream);
     let hello: Hello = lines.next()?;
     if !overlap(hello.protocol) {
@@ -192,7 +191,7 @@ pub(crate) fn accept(stream: &UnixStream, instance: &str, key: &[u8; KEY_BYTES])
 }
 
 /// The window's last handshake line: whether it takes the connection.
-pub(crate) fn admit(stream: &UnixStream, refusal: Option<&str>) -> io::Result<()> {
+pub(crate) fn admit(stream: &Stream, refusal: Option<&str>) -> io::Result<()> {
     send(
         stream,
         &Status {
@@ -205,7 +204,7 @@ pub(crate) fn admit(stream: &UnixStream, refusal: Option<&str>) -> io::Result<()
 /// The bridge's side, up to the window's answer. An error says why in one
 /// line, without any secret.
 pub(crate) fn connect(
-    stream: &UnixStream,
+    stream: &Stream,
     instance: &str,
     key: &[u8; KEY_BYTES],
 ) -> Result<(), String> {

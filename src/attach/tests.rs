@@ -213,6 +213,43 @@ fn the_window_refuses_a_client_whose_proof_is_wrong() {
     assert!(!served.join().unwrap(), "the window took a bad proof");
 }
 
+#[test]
+fn shutdown_interrupts_handshakes_and_restart_publishes_a_fresh_endpoint() {
+    use std::io::{BufRead, BufReader, Read};
+    let folder = private_folder();
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
+    let window = Window::open(folder.path(), "ReShiki").unwrap();
+    let old = window.instance.clone();
+    let key = window.key;
+    let service = super::serve(window, sender.clone()).unwrap();
+    let mut peer = UnixStream::connect(endpoint::socket(folder.path(), &old)).unwrap();
+    peer.set_read_timeout(Some(proof::DEADLINE)).unwrap();
+    writeln!(
+        peer,
+        "{}",
+        serde_json::json!({"protocol":[1,1],"nc":"ab".repeat(32)})
+    )
+    .unwrap();
+    let mut challenge = String::new();
+    BufReader::new(&peer).read_line(&mut challenge).unwrap();
+    assert!(challenge.contains("\"mac\""));
+    drop(service);
+    assert!(files(folder.path()).is_empty());
+    assert_eq!(connect(folder.path(), None).unwrap_err().message, NOT_OPEN);
+    assert_eq!(peer.read(&mut [0u8]).unwrap(), 0);
+    assert!(receiver.try_recv().is_err());
+
+    let next = Window::open(folder.path(), "ReShiki").unwrap();
+    assert_ne!(next.instance, old);
+    assert_ne!(next.key, key);
+    let instance = next.instance.clone();
+    let _next = super::serve(next, sender).unwrap();
+    let stale = UnixStream::connect(endpoint::socket(folder.path(), &instance)).unwrap();
+    assert!(proof::connect(&stale, &instance, &key).is_err());
+    assert!(connect(folder.path(), Some(&old)).is_err());
+    assert!(connect(folder.path(), Some(&instance)).is_ok());
+}
+
 fn record(instance: &str, protocol: [u32; 2]) -> Record {
     Record {
         instance: instance.into(),

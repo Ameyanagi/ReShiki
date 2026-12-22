@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub(super) mod orca;
 
 pub(super) mod feedback;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod watch;
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Shows a file in the system's file manager.
@@ -722,13 +724,18 @@ pub(super) struct State {
     pub(super) saving_tab: Option<super::document_tab::TabId>,
 }
 
+/// Metadata from the same bytes as the drawing, before a concurrent save
+/// can replace the file at the chosen path.
+#[derive(Debug, Clone)]
+pub struct NativeSource {
+    view: Option<reshiki::document::View>,
+    #[cfg(not(target_arch = "wasm32"))]
+    fingerprint: watch::Fingerprint,
+}
+
 #[derive(Debug, Clone)]
 pub enum Prepared {
-    /// A native drawing and the view it was saved in.
-    Native(
-        Box<reshiki::document::Document>,
-        Option<reshiki::document::View>,
-    ),
+    Native(Box<reshiki::document::Document>, Option<NativeSource>),
     /// A picture's embedded drawing, or the picture itself with the reason
     /// its drawing could not be read.
     Picture(Box<reshiki::document::Document>, Option<String>),
@@ -764,6 +771,8 @@ pub enum Prepared {
 pub struct Saved {
     pub path: PathBuf,
     #[cfg(not(target_arch = "wasm32"))]
+    fingerprint: Option<watch::Fingerprint>,
+    #[cfg(not(target_arch = "wasm32"))]
     history: Option<Result<Vec<u8>, String>>,
     #[cfg(not(target_arch = "wasm32"))]
     warnings: Vec<String>,
@@ -778,6 +787,7 @@ impl<T: Into<PathBuf>> From<T> for Saved {
         Self {
             path: path.into(),
             history: None,
+            fingerprint: None,
             warnings: Vec::new(),
         }
     }
@@ -831,9 +841,15 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
     } else if reshiki::compatibility::is_native_extension(&extension) {
         let doc = reshiki::document::Document::from_native_file(&contents)
             .map_err(|e| format!("Could not open document: {e}"))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let fingerprint = watch::Fingerprint::written(&contents);
         Ok(Prepared::Native(
             Box::new(doc),
-            reshiki::document::View::read(&contents),
+            Some(NativeSource {
+                view: reshiki::document::View::read(&contents),
+                #[cfg(not(target_arch = "wasm32"))]
+                fingerprint,
+            }),
         ))
     } else if super::studio3d::is_studio3d_path(path) {
         let text = String::from_utf8(contents)
@@ -1721,6 +1737,8 @@ impl super::App {
                 }
                 let rebound_export = self.rebind_recent_export(&path);
                 self.tab.path = Some(path);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.follow_disk(saved.fingerprint);
                 // A file saved in a format keeps it without asking.
                 self.tab.keep_format = true;
                 self.tab.untitled_name = None;
@@ -1773,6 +1791,10 @@ impl super::App {
             Ok(None) => self.pending = None,
             Err(e) => {
                 self.pending = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                if e == watch::CONFLICT {
+                    self.disk_save_conflict();
+                }
                 self.status = e;
                 self.error = true;
             }
@@ -1925,20 +1947,18 @@ impl super::App {
                 self.desktop_import_started();
                 return task;
             }
-            Ok(Prepared::Native(doc, view)) => {
+            Ok(Prepared::Native(doc, source)) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 let kept = self.github_opened(&path);
                 #[cfg(target_arch = "wasm32")]
                 let kept = iced::Task::none();
                 if self.open_target(Some(&path)) {
-                    let result_status = opened_results_status(&path, &doc);
                     self.file_opened(&path);
                     self.show_opened(*doc, Some(path));
-                    if let Some(view) = view {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.follow_disk(source.as_ref().map(|s| s.fingerprint));
+                    if let Some(view) = source.and_then(|s| s.view) {
                         self.restore_view(view);
-                    }
-                    if let Some(status) = result_status {
-                        self.status = status;
                     }
                 }
                 return kept;
@@ -1991,7 +2011,12 @@ impl super::App {
         } else {
             self.fit();
         }
-        self.status = "Document opened".into();
+        self.status = self
+            .tab
+            .path
+            .as_deref()
+            .and_then(|path| opened_results_status(path, &self.tab.doc))
+            .unwrap_or_else(|| "Document opened".into());
         let incompatible = self
             .tab
             .doc
@@ -2231,6 +2256,8 @@ impl super::App {
         };
         #[cfg(not(target_arch = "wasm32"))]
         let path = destination.or(path);
+        #[cfg(not(target_arch = "wasm32"))]
+        let baseline = if save_as { None } else { self.save_baseline() };
         // Save as from "caffeine.cdxml", or in another format, renames the suggestion.
         #[cfg(not(target_arch = "wasm32"))]
         let suggested_name = if path.is_none()
@@ -2364,6 +2391,7 @@ impl super::App {
                         None => (None, None, Vec::new()),
                     };
                     let saved = reshiki::task::spawn_blocking(move || {
+                        let native = exported.is_none();
                         let bytes = match exported {
                             Some(bytes) => bytes,
                             None => save_snapshot.file_json_with_view(view)?,
@@ -2386,6 +2414,13 @@ impl super::App {
                         } else {
                             None
                         };
+                        let fingerprint = if native && !github && office_host.is_none() {
+                            let fingerprint = watch::Fingerprint::written(&bytes);
+                            watch::before_save(&path, baseline)?;
+                            Some(fingerprint)
+                        } else {
+                            None
+                        };
                         if save_backend(office_host) == SaveBackend::Addin {
                             reshiki::office_addin::save(&path, &bytes)?;
                         } else {
@@ -2400,6 +2435,7 @@ impl super::App {
                         });
                         Ok(Saved {
                             path,
+                            fingerprint,
                             history,
                             warnings,
                         })

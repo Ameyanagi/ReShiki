@@ -2,18 +2,15 @@
 //! The `reshiki --mcp --attach` bridge to the open ReShiki window.
 //!
 //! It finds the one running window, proves it holds the window's key, then
-//! relays MCP bytes between stdio and the window's socket without reading
-//! them.
+//! relays MCP bytes between stdio and the window without parsing them.
 use crate::attach::{
-    PROTOCOL,
+    PROTOCOL, Stream,
     endpoint::{self, Record},
     proof,
 };
 use reshiki::cli::{FAILURE, SUCCESS, USAGE};
 use std::{
     io::{self, Read, Write},
-    net::Shutdown,
-    os::unix::net::UnixStream,
     path::Path,
     process, thread,
 };
@@ -25,8 +22,8 @@ pub(crate) struct Stop {
     pub(crate) message: String,
 }
 
-pub(crate) const NOT_OPEN: &str = "ReShiki is not open, or agent access is off. Open ReShiki \
-     with RESHIKI_ATTACH=1, then reconnect the MCP server.";
+pub(crate) const NOT_OPEN: &str = "ReShiki is not open, or agent access is off. In ReShiki, \
+     turn on Allow agent connections under Settings > Agents, then reconnect the MCP server.";
 
 fn stop(code: i32, message: impl Into<String>) -> Stop {
     Stop {
@@ -103,31 +100,62 @@ fn mismatch(record: &Record) -> Stop {
 
 /// Finds the window in `folder`, checks that it runs as this user and proves
 /// the key both ways.
-pub(crate) fn connect(folder: &Path, instance: Option<&str>) -> Result<UnixStream, Stop> {
+pub(crate) fn connect(folder: &Path, instance: Option<&str>) -> Result<Stream, Stop> {
     let records = endpoint::live(folder).map_err(|_| stop(FAILURE, NOT_OPEN))?;
     let record = choose(records, instance)?;
     let key = endpoint::key(folder, &record.instance).map_err(|_| stop(FAILURE, NOT_OPEN))?;
-    let stream = UnixStream::connect(endpoint::socket(folder, &record.instance))
+    #[cfg(unix)]
+    let stream = Stream::connect(endpoint::socket(folder, &record.instance))
         .map_err(|_| stop(FAILURE, NOT_OPEN))?;
+    #[cfg(unix)]
     endpoint::check_peer(&stream)
         .map_err(|_| stop(FAILURE, "The ReShiki window belongs to another user"))?;
+    #[cfg(windows)]
+    let stream = {
+        let id = u64::from_str_radix(&record.instance, 16).map_err(|_| stop(FAILURE, NOT_OPEN))?;
+        reshiki_windows::desktop::attach::connect(id, record.pid).map_err(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                stop(
+                    FAILURE,
+                    "Could not verify the ReShiki window for this Windows sign-in",
+                )
+            } else {
+                stop(FAILURE, NOT_OPEN)
+            }
+        })?
+    };
     proof::connect(&stream, &record.instance, &key).map_err(|message| stop(FAILURE, message))?;
     Ok(stream)
+}
+
+/// The bridge is the only writer after the admission handshake.
+pub(crate) fn input(stream: &Stream) -> impl Write + '_ {
+    #[cfg(unix)]
+    return stream;
+    #[cfg(windows)]
+    return crate::attach::pipe::Writer(stream);
+}
+
+pub(crate) fn finish_input(stream: &Stream) -> io::Result<()> {
+    #[cfg(unix)]
+    return stream.shutdown(std::net::Shutdown::Write);
+    #[cfg(windows)]
+    return crate::attach::pipe::finish(stream);
 }
 
 /// Copies stdin to the window and the window to stdout until either ends.
 /// Exits 1 when the setup fails or the window's output ends in the middle
 /// of a reply, which the agent would otherwise never learn it lost.
-fn relay(stream: UnixStream) -> ! {
+fn relay(stream: Stream) -> ! {
     let started = stream
         .try_clone()
-        .and_then(|mut to_window| {
+        .and_then(|to_window| {
             thread::Builder::new()
                 .name("reshiki-attach-in".into())
                 .spawn(move || {
-                    let _ = io::copy(&mut io::stdin().lock(), &mut to_window);
+                    let _ = io::copy(&mut io::stdin().lock(), &mut input(&to_window));
                     // The agent's input ended: the window serves out and closes.
-                    let _ = to_window.shutdown(Shutdown::Write);
+                    let _ = finish_input(&to_window);
                 })
         })
         .map_err(|_| "Could not start relaying to the ReShiki window");

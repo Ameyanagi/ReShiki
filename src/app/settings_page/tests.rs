@@ -55,6 +55,7 @@ fn rows_change_the_same_preferences_as_the_existing_controls() {
     assert!(
         Section::ALL
             .into_iter()
+            .filter(|section| section.shown())
             .all(|section| !app.settings_groups(section).is_empty())
     );
     let _ = app.update(Message::Settings(Action::NewCanvas(CanvasTheme::Dark)));
@@ -1958,4 +1959,361 @@ fn model_3d_method_updates_searches_and_restores_in_calculations() {
     let _ = app.update(Message::Settings(Action::Restore(Section::Calculations)));
     assert_eq!(app.appearance.model_3d_method, Model3dMethod::Auto);
     assert!(app.at_defaults(Section::Calculations));
+}
+
+#[test]
+fn agents_section_is_platform_gated_searchable_clear_and_never_persisted() {
+    let mut app = app();
+    assert_eq!(
+        Section::Agents.shown(),
+        cfg!(any(windows, target_os = "macos", target_os = "linux"))
+    );
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        assert!(app.settings_groups(Section::Agents).is_empty());
+        let _ = app.update(Message::Settings(Action::Open(Some(Section::Agents))));
+        assert_ne!(app.settings.section, Section::Agents);
+        let _ = app.update(Message::Settings(Action::Section(Section::Agents)));
+        assert_ne!(app.settings.section, Section::Agents);
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    {
+        // Reachable without Codex or any named model loaded.
+        assert!(app.assistant_choices().models.is_empty());
+        let _ = app.update(Message::Settings(Action::Open(Some(Section::Agents))));
+        assert_eq!(app.settings.section, Section::Agents);
+        assert!(!app.agent_connections_enabled());
+        assert!(app.at_defaults(Section::Agents));
+
+        let groups = app.settings_groups(Section::Agents);
+        assert_eq!(groups.len(), 1);
+        let (title, items) = &groups[0];
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.name, "Allow agent connections");
+        assert!(item.detail.contains("request access to this window"));
+        assert!(item.detail.contains("this session"));
+        assert!(item.detail.contains("approval"));
+        assert!(item.detail.contains("disconnects"));
+        for text in [Section::Agents.summary(), item.name, item.detail.as_ref()] {
+            let lower = text.to_lowercase();
+            assert!(!lower.contains("codex"), "{text}");
+            assert!(!lower.contains("gpt"), "{text}");
+        }
+        for query in [
+            "agent",
+            "agents",
+            "attach",
+            "mcp",
+            "connections",
+            "disconnect",
+        ] {
+            assert!(
+                found(&[query.into()], Section::Agents, *title, item),
+                "query `{query}` did not match Agents setting"
+            );
+        }
+
+        drop(groups);
+        // Session-only: restoring defaults leaves appearance and status untouched,
+        // and no agent grant is written to Settings JSON.
+        let before_settings = serde_json::to_string(&app.appearance).unwrap();
+        let before_status = app.status.clone();
+        let _ = app.update(Message::Settings(Action::Restore(Section::Agents)));
+        assert_eq!(
+            serde_json::to_string(&app.appearance).unwrap(),
+            before_settings
+        );
+        assert_eq!(app.status, before_status);
+
+        // Listener startup failures surface inline in the Agents section and clear on retry.
+        assert_eq!(app.section_error(Section::Agents), None);
+        crate::app::agent::START_FAILS.with(|fails| fails.set(true));
+        let _ = app.update(Message::Agent(crate::app::agent::Action::AllowConnections(
+            true,
+        )));
+        assert!(
+            app.section_error(Section::Agents)
+                .is_some_and(|message| message.contains("refused")),
+            "{:?}",
+            app.section_error(Section::Agents)
+        );
+        let _ = app.update(Message::Agent(crate::app::agent::Action::AllowConnections(
+            true,
+        )));
+        assert_eq!(app.section_error(Section::Agents), None);
+        assert!(!crate::attach::enabled(), "tests never open a real socket");
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn agents_switch_is_accessible_toggles_allow_connections_and_fits_narrow_widths() {
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::widget::operation;
+
+    let activate_message = |ui: &mut Ui, app: &App, id: &str| {
+        let mut activate = reshiki::accessibility::Activate::<Message>::new(id);
+        ui.operate(app, &mut operation::black_box(&mut activate));
+        activate.message().cloned()
+    };
+
+    for size in [reshiki::MIN_DESKTOP_SIZE, Size::new(700., 640.)] {
+        let mut app = app();
+        let mut ui = Ui::new(size, false).await;
+        let _ = app.update(Message::Settings(Action::Open(Some(Section::Appearance))));
+
+        let nav = ui
+            .semantics(&app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == "settings-section-agents")
+            .expect("Agents nav button");
+        assert_eq!(nav.name, "Agents");
+        assert!(nav.enabled);
+        let nav_visible = nav.visible_bounds.expect("Agents nav button visible");
+        assert!(nav_visible.width > 0. && nav_visible.height > 0.);
+        assert!(nav.bounds.x >= 0. && nav.bounds.x + nav.bounds.width <= size.width);
+        assert!(nav.bounds.y >= 0. && nav.bounds.y + nav.bounds.height <= size.height);
+
+        ui.activate(&mut app, "settings-section-agents");
+        assert_eq!(app.settings.section, Section::Agents);
+
+        let nodes = ui.semantics(&app).nodes;
+        assert!(
+            !nodes
+                .iter()
+                .any(|node| node.id == "settings-restore-agents"),
+            "session-only switch has no Restore defaults button"
+        );
+        let switch = nodes
+            .into_iter()
+            .find(|node| node.id == "settings-agent-connections")
+            .expect("Allow agent connections checkbox");
+        assert_eq!(switch.name, "Allow agent connections");
+        assert!(switch.enabled);
+        assert_eq!(switch.checked, Some(false));
+        let visible = switch.visible_bounds.expect("switch visible");
+        assert!(visible.width > 0. && visible.height > 0.);
+        assert!(switch.bounds.x >= 0. && switch.bounds.x + switch.bounds.width <= size.width);
+        assert!(switch.bounds.y >= 0. && switch.bounds.y + switch.bounds.height <= size.height);
+        assert!(matches!(
+            activate_message(&mut ui, &app, "settings-agent-connections"),
+            Some(Message::Agent(crate::app::agent::Action::AllowConnections(
+                true
+            )))
+        ));
+
+        // Simulate the enabled session state without opening a real socket.
+        app.settings.agent_connections_override = Some(true);
+        let switch = ui
+            .semantics(&app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == "settings-agent-connections")
+            .expect("Allow agent connections checkbox when enabled");
+        assert!(switch.enabled);
+        assert_eq!(switch.checked, Some(true));
+        assert!(matches!(
+            activate_message(&mut ui, &app, "settings-agent-connections"),
+            Some(Message::Agent(crate::app::agent::Action::AllowConnections(
+                false
+            )))
+        ));
+
+        // Activating in test mode exercises App::update without opening a real socket.
+        app.settings.agent_connections_override = None;
+        ui.activate(&mut app, "settings-agent-connections");
+        assert!(!app.error, "{}", app.status);
+        assert_eq!(app.status, "Agents can connect");
+        assert!(!crate::attach::enabled(), "tests never open a real socket");
+    }
+}
+
+#[test]
+fn settings_footer_distinguishes_saved_agents_only_and_mixed_search_results() {
+    assert_eq!(
+        settings_footer(false, Section::Appearance, false, false),
+        SAVED_FOOTER
+    );
+    assert_eq!(
+        settings_footer(false, Section::Agents, false, false),
+        AGENTS_SESSION_NOTE
+    );
+    assert_eq!(
+        settings_footer(true, Section::Appearance, true, false),
+        SAVED_FOOTER
+    );
+    assert_eq!(
+        settings_footer(true, Section::Appearance, false, false),
+        SAVED_FOOTER
+    );
+    assert_eq!(
+        settings_footer(true, Section::Appearance, false, true),
+        AGENTS_SESSION_NOTE
+    );
+    assert_eq!(
+        settings_footer(true, Section::Appearance, true, true),
+        MIXED_SEARCH_FOOTER
+    );
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn agents_search_and_section_never_claim_saved_automatically() {
+    use crate::app::drawing_polish_qa::Ui;
+    use iced::advanced::widget::{Id, Operation};
+
+    let visible_texts = |ui: &mut Ui, app: &App| {
+        struct Texts(Vec<String>);
+        impl Operation for Texts {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+            fn text(&mut self, _: Option<&Id>, _: Rectangle, text: &str) {
+                self.0.push(text.into());
+            }
+        }
+        let mut texts = Texts(Vec::new());
+        ui.operate(app, &mut texts);
+        texts.0
+    };
+
+    let mut app = app();
+    let mut ui = Ui::new(Size::new(1280., 820.), false).await;
+
+    // Agents section shows session-only copy, never "Saved automatically.".
+    let _ = app.update(Message::Settings(Action::Open(Some(Section::Agents))));
+    let agents_texts = visible_texts(&mut ui, &app);
+    assert!(agents_texts.iter().any(|t| t == AGENTS_SESSION_NOTE));
+    assert!(!agents_texts.iter().any(|t| t == SAVED_FOOTER));
+
+    // Searching "MCP" from another section matches only Agents and does not say "Saved automatically.".
+    let _ = app.update(Message::Settings(Action::Section(Section::Appearance)));
+    let _ = app.update(Message::Settings(Action::Query("MCP".into())));
+    let mcp_texts = visible_texts(&mut ui, &app);
+    assert!(mcp_texts.iter().any(|t| t == "Allow agent connections"));
+    assert!(mcp_texts.iter().any(|t| t == AGENTS_SESSION_NOTE));
+    assert!(!mcp_texts.iter().any(|t| t == SAVED_FOOTER));
+
+    // Mixed search ("connect" matches both Assistant and Agents) keeps session-only status explicit
+    // on both the Agents section heading and the footer.
+    let _ = app.update(Message::Settings(Action::Query("connect".into())));
+    let mixed_texts = visible_texts(&mut ui, &app);
+    assert!(mixed_texts.iter().any(|t| t == "Model"));
+    assert!(mixed_texts.iter().any(|t| t == "Allow agent connections"));
+    assert!(mixed_texts.iter().any(|t| t == AGENTS_SESSION_NOTE));
+    assert!(mixed_texts.iter().any(|t| t == MIXED_SEARCH_FOOTER));
+    assert!(!mixed_texts.iter().any(|t| t == SAVED_FOOTER));
+
+    // Saved-only search keeps the standard "Saved automatically." footer.
+    let _ = app.update(Message::Settings(Action::Query("background".into())));
+    let saved_texts = visible_texts(&mut ui, &app);
+    assert!(saved_texts.iter().any(|t| t == SAVED_FOOTER));
+    assert!(!saved_texts.iter().any(|t| t == AGENTS_SESSION_NOTE));
+    assert!(!saved_texts.iter().any(|t| t == MIXED_SEARCH_FOOTER));
+}
+
+/// Codex stays the default; Local shows its address and Test connection,
+/// hides Codex-only rows, and typing an address connects to nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn assistant_provider_switches_rows_without_connecting_while_typing() {
+    use super::super::assistant::Action as Assistant;
+    use super::super::drawing_polish_qa::Ui;
+    let mut app = app();
+    open(&mut app, Section::Assistant);
+    let mut ui = Ui::new(Size::new(1280., 820.), false).await;
+    let find = |ui: &mut Ui, app: &App, id: &str| {
+        ui.semantics(app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == id)
+    };
+    let codex = find(&mut ui, &app, "settings-assistant-provider-codex").expect("Codex");
+    assert_eq!(codex.checked, Some(true));
+    assert!(find(&mut ui, &app, "settings-assistant-local-url").is_none());
+    assert!(find(&mut ui, &app, "settings-auto-apply-review-first").is_some());
+
+    let _ = app.update(Message::Assistant(Assistant::Local(true)));
+    let _ = app.update(Message::Assistant(Assistant::LocalUrl(
+        "http://127.0.0.1:1234/v1".into(),
+    )));
+    assert!(!app.assistant.busy, "typing must not start a connection");
+    let local = find(&mut ui, &app, "settings-assistant-provider-local-server").expect("Local");
+    assert_eq!(local.checked, Some(true));
+    assert!(find(&mut ui, &app, "settings-assistant-local-url").is_some());
+    assert!(find(&mut ui, &app, "settings-assistant-test").is_some_and(|n| n.enabled));
+    assert!(find(&mut ui, &app, "settings-auto-apply-review-first").is_none());
+    assert!(
+        !ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id.starts_with("settings-effort"))
+    );
+
+    app.assistant.busy = true;
+    assert!(find(&mut ui, &app, "settings-assistant-test").is_some_and(|n| !n.enabled));
+    assert!(find(&mut ui, &app, "settings-assistant-provider-codex").is_some_and(|n| !n.enabled));
+}
+
+/// Test connection reports failure and success inside Settings, as visible
+/// text and as the button's accessible value.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn local_test_connection_shows_its_result_in_settings() {
+    use super::super::assistant::Action as Assistant;
+    use iced::advanced::renderer::Headless;
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let mut app = app();
+    open(&mut app, Section::Assistant);
+    let _ = app.update(Message::Assistant(Assistant::Local(true)));
+    let _ = app.update(Message::Assistant(Assistant::Connect));
+    let failure = "Could not reach the local server. Check the server and URL.";
+    let serial = app.assistant.request_serial();
+    let _ = app.update(Message::Assistant(Assistant::LocalConnected(
+        serial,
+        Err(failure.into()),
+    )));
+    assert_eq!(
+        app.assistant_choices().local_connection,
+        Some((failure, true))
+    );
+    let (texts, nodes) = rendered(&app, &mut renderer);
+    assert!(texts.iter().any(|text| text == failure), "{texts:?}");
+    let test = nodes
+        .iter()
+        .find(|node| node.id == "settings-assistant-test")
+        .expect("Test connection");
+    assert!(test.enabled);
+    assert_eq!(test.value.as_deref(), Some(failure));
+
+    let _ = app.update(Message::Assistant(Assistant::Connect));
+    let serial = app.assistant.request_serial();
+    let _ = app.update(Message::Assistant(Assistant::LocalConnected(
+        serial,
+        Ok(reshiki::assistant::codex::Account {
+            connected: true,
+            models: Vec::new(),
+        }),
+    )));
+    let success = "Connected to local server";
+    assert_eq!(
+        app.assistant_choices().local_connection,
+        Some((success, false))
+    );
+    let (texts, nodes) = rendered(&app, &mut renderer);
+    assert!(texts.iter().any(|text| text == success), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == failure));
+    assert!(
+        nodes
+            .iter()
+            .any(|node| node.id == "settings-assistant-test"
+                && node.value.as_deref() == Some(success))
+    );
 }

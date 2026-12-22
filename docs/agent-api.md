@@ -83,12 +83,21 @@ until the client reads, closes the pipe or terminates the process.
 reshiki --mcp --attach [--instance <id>]
 ```
 
-`--attach` connects the MCP client to an open ReShiki window instead of
-starting a headless server. It works on macOS and Linux; on Windows it exits 2
-for now. The window listens only when it was started with `RESHIKI_ATTACH=1`,
-and it asks before it shares a drawing. One agent can attach to a window at a
-time. An attached agent never reads or writes files, so `--attach` takes only
-`--instance`: pass the ID the bridge lists to pick one of several windows.
+On macOS, Windows or Linux, open **Settings → Agents** and turn on **Allow agent
+connections**. You can also start ReShiki with `RESHIKI_ATTACH=1`. The switch
+applies to this session. Turning it off disconnects the agent and ends its
+grants. Each new connection needs approval to share a tab.
+
+`--attach` connects the MCP client to that window. One agent can attach to a
+window at a time. The only other option is `--instance`. If several windows
+are listening, pass the ID the bridge lists. Windows uses a named pipe in the
+same Windows sign-in session. macOS and Linux use a local socket.
+
+To inspect an unsaved drawing, grant **Read** on **This tab**. This shares
+the drawing in the window, including objects outside the selection. For a
+recovery draft, first restore it in ReShiki, then share the restored tab.
+An attached agent has no file access. A standalone server can read a copy
+saved in one of its granted folders. Neither mode scans recovery folders.
 
 The bridge checks that the window runs as the same user and holds the window's
 key, then copies stdin to the window and the window's replies to stdout until
@@ -113,7 +122,21 @@ short, with bytes but no final newline, exits 1.
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | `--help`, or the agent's input or the window's output ended between replies, even with a request still unanswered                                                                                                                |
 | 1    | No window is listening, `--instance` names none, the window belongs to another user, the protocol versions differ, the relay could not start, reading from the window failed, writing to stdout failed, or a reply was cut short |
-| 2    | A usage error (with the usage), `--attach` on Windows, or several windows are listening (their IDs are listed, without the usage)                                                                                                |
+| 2    | A usage error (with the usage) or several windows are listening (their IDs are listed, without the usage)                                                                                                                        |
+
+### Following a saved drawing
+
+A standalone agent with permission to write a folder can save changes to an
+open native drawing. ReShiki watches the front tab's file and checks it again
+when you return to a background tab. On a clean tab, a changed drawing opens
+in place, keeping the zoom and position. This starts a new Undo history and
+ends access granted to the previous drawing.
+
+If the tab has unsaved edits, ReShiki keeps them. Use **Save As** with a
+different name to keep both versions. The app checks the file again before
+saving to its original path. If a replacement is incomplete or larger than
+512 MiB, the current drawing stays open. Open the replacement manually once
+it is ready. Office and GitHub documents have their own save workflows.
 
 ## Server identity and capabilities
 
