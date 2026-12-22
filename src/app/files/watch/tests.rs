@@ -9,18 +9,22 @@ fn bytes(symbol: &str) -> Vec<u8> {
     document.file_json().unwrap()
 }
 
-fn opened(dir: &Path) -> (App, Target) {
-    let path = dir.join("shared.rsk");
-    let data = bytes("O");
-    storage::write_saved(&path, &data).unwrap();
+fn open_in(app: &mut App, path: PathBuf) -> Target {
+    let data = std::fs::read(&path).unwrap();
     let drawing = files::prepare(&path, data).unwrap();
-    let (mut app, _) = App::new();
     app.tab.busy = false;
     let _ = app.update(Message::FilePrepared(Some((path, Ok(drawing)))));
     // Discard the initial label task so a reload has to start its own.
     app.tab.label_refresh = Default::default();
     app.tab.labels_dirty = false;
-    let target = app.watched_file().unwrap().target.clone();
+    app.watched_file().unwrap().target.clone()
+}
+
+fn opened(dir: &Path) -> (App, Target) {
+    let path = dir.join("shared.rsk");
+    storage::write_saved(&path, &bytes("O")).unwrap();
+    let (mut app, _) = App::new();
+    let target = open_in(&mut app, path);
     (app, target)
 }
 
@@ -406,4 +410,246 @@ async fn directory_notifications_detect_an_atomic_rename_then_a_second_save() {
         assert_eq!(app.tab.doc.atoms[0].element, atom);
         target = app.watched_file().unwrap().target.clone();
     }
+}
+
+#[tokio::test]
+async fn reordered_json_keys_with_only_a_view_change_keep_history_and_allow_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = opened(dir.path());
+    let before = app.tab.doc.clone();
+    app.tab.doc.add_atom("C", Point::new(25., 0.));
+    app.changed(before);
+    let save = app.update(Message::Save);
+    finish_save(&mut app, save).await;
+    assert!(
+        !app.error && !app.dirty() && app.tab.history.can_undo(),
+        "{}",
+        app.status
+    );
+
+    let target = app.watched_file().unwrap().target.clone();
+    let original = std::fs::read(&target.path).unwrap();
+    let original_text = std::str::from_utf8(&original).unwrap();
+    assert!(original_text.find("\"version\"").unwrap() < original_text.find("\"atoms\"").unwrap());
+    let mut value: serde_json::Value = serde_json::from_slice(&original).unwrap();
+
+    for dirty in [false, true] {
+        if dirty {
+            let before = app.tab.doc.clone();
+            app.tab.doc.add_atom("F", Point::new(50., 0.));
+            app.changed(before);
+        }
+        value.as_object_mut().unwrap().insert(
+            "view".into(),
+            serde_json::to_value(View {
+                center: Point::new(42., -10.),
+                zoom: if dirty { 3.5 } else { 2.5 },
+            })
+            .unwrap(),
+        );
+        let reordered = serde_json::to_vec(&value).unwrap();
+        let text = std::str::from_utf8(&reordered).unwrap();
+        assert!(text.find("\"atoms\"").unwrap() < text.find("\"version\"").unwrap());
+        storage::write_saved(&target.path, &reordered).unwrap();
+
+        // Preflight and watcher reload must both treat the rewrite as unchanged.
+        assert!(before_save(&target.path, app.save_baseline()).is_ok());
+        notify(&mut app, &target);
+        let ticket = app.disk_ticket().unwrap();
+        let update = ticket.load().unwrap();
+        assert!(matches!(update, Reload::SameDrawing(_)));
+        let _ = app.update(Message::Disk(Event::Loaded(ticket, Ok(update))));
+        assert_eq!(app.watched_file().unwrap().target, target);
+        assert!(app.tab.history.can_undo() && app.dirty() == dirty);
+        assert!(!app.watched_file().unwrap().conflict);
+        assert!(before_save(&target.path, app.save_baseline()).is_ok());
+    }
+
+    let save = app.update(Message::Save);
+    finish_save(&mut app, save).await;
+    assert!(
+        !app.error && !app.dirty() && app.tab.history.can_undo(),
+        "{}",
+        app.status
+    );
+    let written = Document::from_native_file(&std::fs::read(&target.path).unwrap()).unwrap();
+    assert_eq!(written.atoms.len(), 3);
+    assert_eq!(written.atoms[2].element, "F");
+}
+
+#[cfg(unix)]
+async fn next_changed<S: Stream<Item = Message> + Unpin>(
+    stream: &mut S,
+    target: &Target,
+    what: &str,
+) -> Message {
+    let message = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect(what)
+        .unwrap();
+    assert!(matches!(
+        message,
+        Message::Disk(Event::Changed(ref seen)) if seen == target
+    ));
+    message
+}
+
+#[cfg(unix)]
+async fn assert_retargeted_symlink(
+    opened_path: PathBuf,
+    link: &Path,
+    retarget_to: &Path,
+    new_file: &Path,
+) {
+    let (mut app, _) = App::new();
+    let target = open_in(&mut app, opened_path);
+    let stream = follow(&target);
+    tokio::pin!(stream);
+    // The first notice arrives only after watcher registration.
+    let initial = next_changed(&mut stream, &target, "initial registration check").await;
+    let _ = app.update(initial);
+    let baseline = app.disk_ticket().unwrap();
+    complete(&mut app, baseline);
+
+    // Atomically retarget the symlink and verify the replacement reloads.
+    let replacement = link.with_extension("next");
+    std::os::unix::fs::symlink(retarget_to, &replacement).unwrap();
+    std::fs::rename(&replacement, link).unwrap();
+    let retargeted = next_changed(&mut stream, &target, "retargeting notifies the watcher").await;
+    let _ = app.update(retargeted);
+    let ticket = app.disk_ticket().unwrap();
+    complete(&mut app, ticket);
+    assert_eq!(app.tab.doc.atoms[0].element, "N");
+
+    // A later edit to the new target must arrive on the same subscription.
+    storage::write_saved(new_file, &bytes("F")).unwrap();
+    let _ = next_changed(
+        &mut stream,
+        &target,
+        "editing the new target notifies the same subscription",
+    )
+    .await;
+    // Reloading N started a new file epoch; deliver the notice for the active target.
+    let current = app.watched_file().unwrap().target.clone();
+    assert_eq!(current.tab, target.tab);
+    assert_eq!(current.path, target.path);
+    assert_ne!(current.epoch, target.epoch);
+    notify(&mut app, &current);
+    let ticket = app.disk_ticket().unwrap();
+    complete(&mut app, ticket);
+    assert_eq!(app.tab.doc.atoms[0].element, "F");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retargeted_file_and_folder_symlinks_follow_replacement_and_later_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (links, project, old, new) = (
+        dir.path().join("links"),
+        dir.path().join("project"),
+        dir.path().join("old"),
+        dir.path().join("new"),
+    );
+    for folder in [&links, &project, &old, &new] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+
+    // Linked file: absolute target retargeted to a relative target.
+    let old_file = old.join("first.rsk");
+    let new_file = new.join("second.rsk");
+    storage::write_saved(&old_file, &bytes("O")).unwrap();
+    storage::write_saved(&new_file, &bytes("N")).unwrap();
+    let alias = links.join("alias.rsk");
+    std::os::unix::fs::symlink(&old_file, &alias).unwrap();
+    assert_retargeted_symlink(
+        alias.clone(),
+        &alias,
+        Path::new("../new/second.rsk"),
+        &new_file,
+    )
+    .await;
+
+    // Linked folder: relative target retargeted to an absolute target.
+    let old_drawing = old.join("drawing.rsk");
+    let new_drawing = new.join("drawing.rsk");
+    storage::write_saved(&old_drawing, &bytes("O")).unwrap();
+    storage::write_saved(&new_drawing, &bytes("N")).unwrap();
+    let current = project.join("current");
+    std::os::unix::fs::symlink(Path::new("../old"), &current).unwrap();
+    assert_retargeted_symlink(current.join("drawing.rsk"), &current, &new, &new_drawing).await;
+}
+
+#[tokio::test]
+async fn watcher_registration_failure_warns_only_the_affected_tab_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let watched = dir.path().join("watched");
+    std::fs::create_dir_all(&watched).unwrap();
+    let (mut app, target) = opened(&watched);
+    let other = dir.path().join("other.rsk");
+    storage::write_saved(&other, &bytes("C")).unwrap();
+    assert_ne!(open_in(&mut app, other).tab, target.tab);
+
+    // Removing the watched folder makes watcher registration fail cleanly.
+    std::fs::remove_dir_all(&watched).unwrap();
+    let stream = follow(&target);
+    tokio::pin!(stream);
+    let interrupted = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect("registration failure reports interruption")
+        .unwrap();
+    assert!(matches!(
+        interrupted,
+        Message::Disk(Event::Interrupted(ref seen)) if *seen == target
+    ));
+
+    // Warn only on the affected tab, never on another active tab.
+    let warning = "File watch interrupted · Retrying automatically";
+    let _ = app.update(interrupted.clone());
+    assert!(!app.error && app.status != warning, "{}", app.status);
+    let _ = app.tab_action(tabs::Action::Select(target.tab));
+    let _ = app.update(interrupted);
+    assert!(app.error && app.status == warning, "{}", app.status);
+
+    // Completing the failed read while the folder is gone must keep the retry warning.
+    let failed = app.disk_ticket().unwrap();
+    let missing = failed.load();
+    assert!(missing.is_err());
+    let _ = app.update(Message::Disk(Event::Loaded(failed, missing)));
+    assert!(app.error && app.status == warning, "{}", app.status);
+    assert!(app.disk_ticket().is_none());
+
+    // Restoring the folder with identical bytes lets automatic retry clear the warning.
+    std::fs::create_dir_all(&watched).unwrap();
+    storage::write_saved(&target.path, &bytes("O")).unwrap();
+    let resumed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match stream.next().await.unwrap() {
+                Message::Disk(Event::Interrupted(seen)) => assert_eq!(seen, target),
+                other => break other,
+            }
+        }
+    })
+    .await
+    .expect("watcher retries and resumes automatically");
+    assert!(matches!(
+        resumed,
+        Message::Disk(Event::Changed(ref seen)) if *seen == target
+    ));
+    let _ = app.update(resumed);
+    assert!(
+        !app.error && app.status == "File watch resumed",
+        "{}",
+        app.status
+    );
+    let ticket = app.disk_ticket().unwrap();
+    let unchanged = ticket.load().unwrap();
+    assert!(matches!(unchanged, Reload::SameDrawing(_)));
+    let _ = app.update(Message::Disk(Event::Loaded(ticket, Ok(unchanged))));
+    assert!(
+        !app.error && app.status == "File watch resumed",
+        "{}",
+        app.status
+    );
+    assert_eq!(app.watched_file().unwrap().target, target);
+    assert_eq!(app.tab.doc.atoms[0].element, "O");
 }

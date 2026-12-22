@@ -127,16 +127,21 @@ short, with bytes but no final newline, exits 1.
 ### Following a saved drawing
 
 A standalone agent with permission to write a folder can save changes to an
-open native drawing. ReShiki watches the front tab's file and checks it again
-when you return to a background tab. On a clean tab, a changed drawing opens
-in place, keeping the zoom and position. This starts a new Undo history and
-ends access granted to the previous drawing.
+open native drawing. ReShiki watches the front tab's file, including symbolic
+links, and checks it again when you return to a background tab. On a clean
+tab, a changed drawing opens in place, keeping the zoom and position. This
+starts a new Undo history and ends access granted to the previous drawing.
 
 If the tab has unsaved edits, ReShiki keeps them. Use **Save As** with a
 different name to keep both versions. The app checks the file again before
-saving to its original path. If a replacement is incomplete or larger than
-512 MiB, the current drawing stays open. Open the replacement manually once
-it is ready. Office and GitHub documents have their own save workflows.
+saving to its original path. If file watching is interrupted, the status bar
+shows `File watch interrupted · Retrying automatically` while ReShiki retries
+in the background and checks the file again once watching resumes. If a
+replacement is incomplete or larger than 512 MiB, the current drawing stays
+open. Once it is ready, keep any local edits with **Save As** and close the
+original tab before opening the replacement, since opening a path that is
+already open selects its existing tab. Office and GitHub documents have their
+own save workflows.
 
 ## Server identity and capabilities
 

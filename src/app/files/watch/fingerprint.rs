@@ -55,8 +55,8 @@ enum Scope {
     Other,
 }
 
-// Feed tokens in file order. Type tags, fixed-width numbers and string
-// lengths keep user text distinct from keys, delimiters and adjacent values.
+// Keep array order and compare objects by key. Type tags and lengths
+// distinguish user text from keys, delimiters and adjacent values.
 struct Drawing<'a> {
     hash: &'a mut Sha256,
     scope: Scope,
@@ -81,7 +81,8 @@ impl<'de> Visitor<'de> for Drawing<'_> {
         #[derive(Deserialize)]
         struct Key<'a>(#[serde(borrow)] Cow<'a, str>);
 
-        self.hash.update(b"{");
+        // Save one digest per field so large pictures and arrays still stream.
+        let mut fields = Vec::new();
         while let Some(Key(key)) = map.next_key()? {
             let scope = match (self.scope, key.as_ref()) {
                 (Scope::Root, "view") => {
@@ -104,13 +105,20 @@ impl<'de> Visitor<'de> for Drawing<'_> {
                 }
                 _ => Scope::Other,
             };
+            let mut value = Sha256::new();
+            map.next_value_seed(Drawing {
+                hash: &mut value,
+                scope,
+            })?;
+            fields.push((key, value.finalize()));
+        }
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        self.hash.update(b"{");
+        for (key, digest) in fields {
             self.hash.update(b"k");
             self.hash.update((key.len() as u64).to_le_bytes());
             self.hash.update(key.as_bytes());
-            map.next_value_seed(Drawing {
-                hash: self.hash,
-                scope,
-            })?;
+            self.hash.update(digest);
         }
         self.hash.update(b"}");
         Ok(())
@@ -189,6 +197,21 @@ mod tests {
         );
         assert_ne!(saved.bytes, rewritten.bytes);
         assert!(saved.matches(rewritten));
+    }
+
+    #[test]
+    fn reordered_object_fields_keep_values_bound_to_their_keys() {
+        let saved =
+            Fingerprint::written(br#"{"atoms":[{"id":1,"position":{"x":1,"y":2}}],"bonds":[]}"#);
+        let sorted = Fingerprint::written(
+            br#"{"bonds":[],"view":{},"atoms":[{"position":{"y":2,"x":1},"id":1}]}"#,
+        );
+        let moved = Fingerprint::written(
+            br#"{"bonds":[],"view":{},"atoms":[{"position":{"y":1,"x":2},"id":1}]}"#,
+        );
+        assert_ne!(saved.bytes, sorted.bytes);
+        assert!(saved.matches(sorted));
+        assert!(!saved.matches(moved));
     }
 
     #[test]

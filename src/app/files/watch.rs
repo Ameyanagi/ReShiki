@@ -1,24 +1,29 @@
-//! Follow the front native drawing on disk. Watching the directory also
-//! catches editors that replace the file by renaming a temporary sibling.
+//! Follow the front native drawing on disk. Watching the directories of the
+//! file and of every link on the way to it also catches editors that rename a
+//! temporary sibling into place and links that move to another file or folder.
 //! A background tab checks its file again when it returns to the front.
 use crate::app::{App, Message, document_tab::TabId};
 use iced::{
     Subscription, Task,
     futures::{SinkExt, Stream, stream},
 };
-use notify::{EventKind, RecursiveMode, Watcher};
+use notify::{EventKind, RecursiveMode, Watcher, event::ModifyKind};
 use reshiki::document::{Document, View};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 type Checksum = [u8; 32];
 const LIMIT: u64 = 512 << 20;
 pub(super) const CONFLICT: &str = "File changed on disk · Use Save As to keep both versions";
+const INTERRUPTED: &str = "File watch interrupted · Retrying automatically";
+const UNREADABLE: &str = "Could not reload the drawing";
+const RETRY: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(30);
 
 mod fingerprint;
 pub(super) use fingerprint::Fingerprint;
@@ -59,11 +64,14 @@ pub(in crate::app) struct State {
     generation: u64,
     pending: bool,
     conflict: bool,
+    interrupted: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum Event {
     Changed(Target),
+    /// Nothing is watching the file until the next retry, so check it now.
+    Interrupted(Target),
     Loaded(Ticket, Result<Reload, String>),
 }
 
@@ -73,48 +81,142 @@ pub enum Reload {
     Replacement(Fingerprint, Box<Document>),
 }
 
+/// Every file or folder link on the way to the drawing, then the file itself.
+fn link_chain(path: &Path) -> Vec<PathBuf> {
+    let parts = |path: &Path| -> Vec<_> {
+        let parts = path.components().rev();
+        parts.map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let mut rest = parts(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
+    let mut chain = Vec::new();
+    let mut current = PathBuf::new();
+    // A loop ends here too. Its links stay watched until one is repaired.
+    let mut links = 0..40;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            current.pop();
+            continue;
+        }
+        let next = current.join(part);
+        if let Ok(target) = std::fs::read_link(&next)
+            && links.next().is_some()
+        {
+            // Skip system aliases such as /tmp. FSEvents would report the whole disk.
+            if cfg!(windows) || rest.is_empty() || current.parent().is_some() {
+                chain.push(next);
+            }
+            rest.extend(parts(&target));
+        } else {
+            current = next;
+        }
+    }
+    chain.push(current);
+    chain
+}
+
+/// Signals `true` once the watcher can no longer be trusted.
+fn register(
+    chain: &[PathBuf],
+    tx: tokio::sync::watch::Sender<bool>,
+) -> notify::Result<notify::RecommendedWatcher> {
+    let mut folders = Vec::new();
+    for path in chain {
+        let folder = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    let names: Vec<_> = chain
+        .iter()
+        .filter_map(|path| path.file_name().map(ToOwned::to_owned))
+        .collect();
+    let watched = folders.clone();
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        let Ok(event) = result else {
+            tx.send_replace(true);
+            return;
+        };
+        // A watch does not follow its folder through removal or a rename.
+        if matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        ) && event.paths.iter().any(|path| watched.contains(path))
+        {
+            tx.send_replace(true);
+        } else if event.need_rescan()
+            || (!matches!(event.kind, EventKind::Access(_))
+                && event.paths.iter().any(|path| {
+                    path.file_name()
+                        .is_some_and(|name| names.iter().any(|n| n == name))
+                }))
+        {
+            tx.send_modify(|_| {});
+        }
+    })?;
+    for folder in &folders {
+        watcher.watch(folder, RecursiveMode::NonRecursive)?;
+    }
+    Ok(watcher)
+}
+
 fn follow(target: &Target) -> impl Stream<Item = Message> + use<> {
     let target = target.clone();
     iced::stream::channel(1, async move |mut output| {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let path = target.path.clone();
-        let watcher = reshiki::task::spawn_blocking(move || {
-            let resolved = reshiki::storage::save_destination(&path).unwrap_or(path);
-            let name = resolved.file_name().map(ToOwned::to_owned);
-            let mut watcher =
-                notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                    if result.is_ok_and(|event| {
-                        event.need_rescan()
-                            || (!matches!(event.kind, EventKind::Access(_))
-                                && event
-                                    .paths
-                                    .iter()
-                                    .any(|path| path.file_name() == name.as_deref()))
-                    }) {
-                        let _ = tx.try_send(());
+        let mut delay = RETRY;
+        loop {
+            let started = Instant::now();
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            let path = target.path.clone();
+            let watcher = reshiki::task::spawn_blocking(move || {
+                let chain = link_chain(&path);
+                let watcher = register(&chain, tx)?;
+                // A link may have moved while its folders were registered.
+                let moved = link_chain(&path) != chain;
+                Ok::<_, notify::Error>((watcher, chain, moved))
+            })
+            .await;
+            if let Ok(Ok((_watcher, chain, moved))) = watcher {
+                if moved {
+                    rx.mark_changed();
+                }
+                let lost = loop {
+                    // The first check, after registration, covers edits during
+                    // Open, tab switches, retries and link changes.
+                    let changed = Message::Disk(Event::Changed(target.clone()));
+                    if output.send(changed).await.is_err() {
+                        return;
                     }
-                })?;
-            let parent = resolved
-                .parent()
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            watcher.watch(parent, RecursiveMode::NonRecursive)?;
-            Ok::<_, notify::Error>(watcher)
-        })
-        .await;
-        // Check after registration to cover edits during Open and tab switches.
-        let changed = || Message::Disk(Event::Changed(target.clone()));
-        if output.send(changed()).await.is_err() {
-            return;
-        }
-        let Ok(Ok(_watcher)) = watcher else { return };
-        while rx.recv().await.is_some() {
-            // One write can produce several notifications. Read after the burst.
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            let _ = rx.try_recv();
-            if output.send(changed()).await.is_err() {
+                    let closed = rx.changed().await.is_err();
+                    // One write can produce several notifications. Read after the burst.
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    let failed = *rx.borrow_and_update();
+                    if closed || failed {
+                        break true;
+                    }
+                    let path = target.path.clone();
+                    let latest = reshiki::task::spawn_blocking(move || link_chain(&path)).await;
+                    if latest.ok().as_ref() != Some(&chain) {
+                        break false;
+                    }
+                };
+                if !lost {
+                    continue;
+                }
+            }
+            // Only a watcher that lasted earns a quick retry again.
+            if started.elapsed() > RETRY_MAX {
+                delay = RETRY;
+            }
+            let interrupted = Message::Disk(Event::Interrupted(target.clone()));
+            if output.send(interrupted).await.is_err() {
                 return;
             }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(RETRY_MAX);
         }
     })
 }
@@ -122,7 +224,7 @@ fn follow(target: &Target) -> impl Stream<Item = Message> + use<> {
 impl Ticket {
     fn load(&self) -> Result<Reload, String> {
         // An unattended reload should never ingest an unbounded replacement.
-        const OVERSIZE: &str = "Over 512 MB. Open the file manually.";
+        const OVERSIZE: &str = "Over 512 MB. Close the tab and reopen the file.";
         let file = super::open(&self.target.path).map_err(|error| error.to_string())?;
         if file.metadata().is_ok_and(|meta| meta.len() > LIMIT) {
             if file_fingerprint(&file).map_err(|e| e.to_string())? == self.saved.bytes {
@@ -196,6 +298,7 @@ impl App {
             generation,
             pending,
             conflict: false,
+            interrupted: false,
         });
     }
 
@@ -247,16 +350,33 @@ impl App {
     }
 
     pub(in crate::app) fn disk_event(&mut self, event: Event) -> Task<Message> {
-        let Event::Loaded(ticket, result) = event else {
-            if let Event::Changed(target) = event
-                && let Some(disk) = self.tab.disk.as_mut()
-                && disk.target == target
-            {
-                disk.generation = disk.generation.wrapping_add(1);
-                disk.pending = true;
-            }
+        let (target, interrupted) = match event {
+            Event::Loaded(ticket, result) => return self.disk_loaded(ticket, result),
+            Event::Changed(target) => (target, false),
+            Event::Interrupted(target) => (target, true),
+        };
+        let Some(disk) = self.tab.disk.as_mut().filter(|d| d.target == target) else {
             return Task::none();
         };
+        disk.generation = disk.generation.wrapping_add(1);
+        disk.pending = true;
+        if !interrupted {
+            disk.interrupted = false;
+            // A tab keeps its status while it is in the background.
+            if self.status == INTERRUPTED {
+                self.status = "File watch resumed".into();
+                self.error = false;
+            }
+        } else if !disk.interrupted && !disk.conflict {
+            // Warn once, and never in place of an unresolved conflict.
+            disk.interrupted = true;
+            self.status = INTERRUPTED.into();
+            self.error = true;
+        }
+        Task::none()
+    }
+
+    fn disk_loaded(&mut self, ticket: Ticket, result: Result<Reload, String>) -> Task<Message> {
         if self.disk_ticket().as_ref() != Some(&ticket) {
             return Task::none();
         }
@@ -271,6 +391,15 @@ impl App {
         let (hash, doc) = match result {
             Ok(Reload::SameDrawing(hash)) => {
                 disk.saved = hash;
+                // The file is back as saved, so its last problem is over.
+                if self.status == CONFLICT || self.status.starts_with(UNREADABLE) {
+                    self.error = disk.interrupted;
+                    self.status = if disk.interrupted {
+                        INTERRUPTED.into()
+                    } else {
+                        "File on disk is unchanged".into()
+                    };
+                }
                 return Task::none();
             }
             Ok(Reload::Replacement(..)) if dirty => {
@@ -280,8 +409,16 @@ impl App {
                 return Task::none();
             }
             Ok(Reload::Replacement(hash, doc)) => (hash, doc),
+            // Keep the conflict or retry notice while the file is unreadable.
+            Err(_) if disk.conflict || (disk.interrupted && self.status != CONFLICT) => {
+                return Task::none();
+            }
             Err(error) => {
-                self.status = format!("Could not reload the drawing · {error}");
+                self.status = if disk.interrupted {
+                    INTERRUPTED.into()
+                } else {
+                    format!("{UNREADABLE} · {error}")
+                };
                 self.error = true;
                 return Task::none();
             }
