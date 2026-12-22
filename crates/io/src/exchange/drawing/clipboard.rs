@@ -1,9 +1,14 @@
 //! Explicitly lossy presentation conversion for an external clipboard copy.
 //! File export stays strict; the native clipboard keeps the complete original.
 use super::*;
+use std::borrow::Cow;
 
-pub fn write(source: &Document) -> Result<(String, Vec<String>)> {
-    source.validate().map_err(invalid)?;
+pub fn write(original: &Document) -> Result<(String, Vec<String>)> {
+    let visible = models::drawing(original)?;
+    if matches!(visible, Cow::Borrowed(_)) {
+        original.validate().map_err(invalid)?;
+    }
+    let source = visible.as_ref();
     // Plain projected crosses carry stereochemistry. The external clipboard
     // must not flatten them; the native clipboard retains the source exactly.
     if !crate::fischer::marked_centers(source).is_empty() {
@@ -56,12 +61,16 @@ pub fn write(source: &Document) -> Result<(String, Vec<String>)> {
             perspective += 1;
         }
     }
-    let mut notices: Vec<_> = crate::arrow_anchors::export_notice(source)
+    let mut notices: Vec<_> = crate::arrow_anchors::export_notice(original)
         .into_iter()
         .chain(crate::graphics::export_notice(source))
         .chain(mo_diagram_export_notice(source))
         .chain(energy_profile_export_notice(source))
+        .chain(model_export_notice(original))
         .collect();
+    if matches!(visible, Cow::Owned(_)) && has_unwritten_reactions(original) {
+        notices.push(crate::engine::export_notices::REACTION_ROLES_NOTICE.into());
+    }
     if opacity {
         notices.push(crate::rear_opacity::EXPORT_NOTICE.into());
     }
@@ -85,6 +94,15 @@ pub fn write(source: &Document) -> Result<(String, Vec<String>)> {
         .document
         .as_ref()
         .ok_or_else(|| invalid("Missing clipboard snapshot"))?;
-    let xml = write_impl(snapshot, (&request).into(), true, true)?;
+    // The request sets a light exchange canvas. Use that same canvas for
+    // models rendered from the source geometry omitted from the snapshot.
+    let mut full = match visible {
+        Cow::Borrowed(_) => Cow::Borrowed(snapshot),
+        Cow::Owned(_) => Cow::Borrowed(original),
+    };
+    if full.canvas_theme != snapshot.canvas_theme {
+        full.to_mut().canvas_theme = snapshot.canvas_theme;
+    }
+    let xml = write_visible(&full, snapshot, (&request).into(), true, true)?;
     Ok((xml, notices))
 }

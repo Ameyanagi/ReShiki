@@ -9,15 +9,16 @@ use windows::{
 mod frame_cache;
 #[path = "../../../src/app/gif_export/nv12.rs"]
 mod nv12;
-pub use nv12::Settings;
+pub use nv12::{Settings, VideoSettings};
 
+mod fast_start;
 mod foundation;
 use foundation::Foundation;
 
 fn writer(
     foundation: &Foundation,
     path: &Path,
-    settings: Settings,
+    settings: VideoSettings,
 ) -> anyhow::Result<(IMFSinkWriter, u32)> {
     let sink = foundation.sink(&HSTRING::from(path.as_os_str()))?;
     // SAFETY: The sink and its negotiated media types belong to this worker.
@@ -41,8 +42,9 @@ pub fn available() -> bool {
         let _writer = writer(
             &foundation,
             &directory.path().join("probe.mp4"),
-            Settings {
-                size: 480,
+            VideoSettings {
+                width: 480,
+                height: 480,
                 fps: 20,
                 per_frame: false,
                 background: [255; 3],
@@ -55,7 +57,7 @@ pub fn available() -> bool {
 
 fn media_type(
     foundation: &Foundation,
-    settings: Settings,
+    settings: VideoSettings,
     subtype: &GUID,
 ) -> windows::core::Result<IMFMediaType> {
     let pair = |a: u16, b: u16| u64::from(a) << 32 | u64::from(b);
@@ -64,7 +66,7 @@ fn media_type(
         let media = foundation.media_type()?;
         media.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         media.SetGUID(&MF_MT_SUBTYPE, subtype)?;
-        media.SetUINT64(&MF_MT_FRAME_SIZE, pair(settings.size, settings.size))?;
+        media.SetUINT64(&MF_MT_FRAME_SIZE, pair(settings.width, settings.height))?;
         media.SetUINT64(&MF_MT_FRAME_RATE, pair(settings.fps, 1))?;
         media.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pair(1, 1))?;
         media.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
@@ -74,10 +76,9 @@ fn media_type(
         media.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
         if subtype == &MFVideoFormat_H264 {
             media.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
-            let rate = (u64::from(settings.size).pow(2) * 8).clamp(1_000_000, u64::from(u32::MAX));
-            media.SetUINT32(&MF_MT_AVG_BITRATE, rate as u32)?;
+            media.SetUINT32(&MF_MT_AVG_BITRATE, settings.bitrate())?;
         } else {
-            media.SetUINT32(&MF_MT_DEFAULT_STRIDE, u32::from(settings.size))?;
+            media.SetUINT32(&MF_MT_DEFAULT_STRIDE, u32::from(settings.width))?;
         }
         Ok(media)
     }
@@ -85,12 +86,12 @@ fn media_type(
 
 fn pixels(
     foundation: &Foundation,
-    settings: Settings,
+    settings: VideoSettings,
     rgba: &[u8],
 ) -> anyhow::Result<IMFMediaBuffer> {
-    let side = usize::from(settings.size);
-    let area = side
-        .checked_mul(side)
+    let [width, height] = settings.dimensions();
+    let area = width
+        .checked_mul(height)
         .ok_or_else(|| anyhow::anyhow!("MP4 frame is too large"))?;
     let length = u32::try_from(
         area.checked_add(area / 2)
@@ -108,28 +109,34 @@ fn pixels(
         buffer.Lock(&mut data, None, None)?;
         let output = std::slice::from_raw_parts_mut(data, length as usize);
         let (y, uv) = output.split_at_mut(area);
-        nv12::fill_yuv(rgba, settings.background, side, y, side, uv, side);
+        nv12::fill_yuv(
+            rgba,
+            settings.background,
+            [width, height],
+            y,
+            width,
+            uv,
+            width,
+        );
         buffer.Unlock()?;
         buffer.SetCurrentLength(length)?;
         Ok(buffer)
     }
 }
 
-/// Encode square, straight-alpha RGBA frames to a temporary MP4 on a worker.
+/// Encode straight-alpha RGBA frames to a temporary MP4 on a worker.
 pub fn encode(
     path: &Path,
-    settings: Settings,
+    settings: impl Into<VideoSettings>,
     sequence: &[usize],
     mut canceled: impl FnMut() -> bool,
     mut progress: impl FnMut(usize),
     mut render: impl FnMut(usize, usize) -> Result<Vec<u8>, String>,
 ) -> anyhow::Result<bool> {
+    let settings = settings.into();
     anyhow::ensure!(
-        !sequence.is_empty()
-            && settings.size > 0
-            && settings.size.is_multiple_of(2)
-            && settings.fps > 0,
-        "MP4 requires frames, a positive even size and a positive frame rate."
+        !sequence.is_empty() && settings.valid(),
+        "MP4 requires frames, positive even dimensions and a positive frame rate."
     );
     if canceled() {
         return Ok(false);
@@ -164,12 +171,81 @@ pub fn encode(
         }
         sink.Finalize()?;
     }
-    Ok(!canceled())
+    if canceled() {
+        return Ok(false);
+    }
+    fast_start::relocate(path, canceled)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Decode the finalized file through a fresh reader. A misplaced chunk
+    // offset can leave a valid-looking index pointing into the wrong sample.
+    fn check_playback(path: &Path, frames: usize, width: u32, height: u32) {
+        let foundation = Foundation::start().unwrap();
+        // SAFETY: This test thread owns the reader, media type and samples.
+        // The synchronous reader only borrows the output pointers for the call.
+        unsafe {
+            let reader =
+                MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).unwrap();
+            let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let nv12 = foundation.media_type().unwrap();
+            nv12.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
+            nv12.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).unwrap();
+            reader.SetCurrentMediaType(stream, None, &nv12).unwrap();
+            let mut decoded = 0;
+            loop {
+                let mut sample = None;
+                let mut flags = 0;
+                reader
+                    .ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))
+                    .unwrap();
+                assert_eq!(flags & MF_SOURCE_READERF_ERROR.0 as u32, 0);
+                if let Some(frame) = sample {
+                    assert!(frame.GetTotalLength().unwrap() >= width * height * 3 / 2);
+                    decoded += 1;
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    break;
+                }
+            }
+            assert_eq!(decoded, frames);
+        }
+    }
+
+    #[test]
+    fn wide_h264_places_the_index_before_video_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.mp4");
+        let settings = VideoSettings {
+            width: 1920,
+            height: 1080,
+            fps: 25,
+            per_frame: false,
+            background: [255; 3],
+        };
+        assert!(
+            encode(
+                &path,
+                settings,
+                &[0; 3],
+                || false,
+                |_| {},
+                |_, _| Ok(vec![255; 1920 * 1080 * 4])
+            )
+            .unwrap()
+        );
+        check_playback(&path, 3, 1920, 1080);
+        let data = std::fs::read(&path).unwrap();
+        let tag = |name: &[u8; 4]| data.windows(4).position(|word| word == name).unwrap();
+        assert!(tag(b"moov") < tag(b"mdat"));
+        assert!(data.windows(32).any(|entry| entry.starts_with(b"avc1")
+            && entry[28..30] == settings.width.to_be_bytes()
+            && entry[30..32] == settings.height.to_be_bytes()));
+    }
+
     #[test]
     fn a_failed_sink_never_requests_a_frame() {
         let directory = tempfile::tempdir().unwrap();
@@ -217,6 +293,7 @@ mod tests {
             .unwrap()
         );
         assert_eq!((rendered, completed), (vec![0, 1], 4));
+        check_playback(&path, 4, SIZE.into(), SIZE.into());
         let bytes = std::fs::read(path).unwrap();
         // Fixed-rate video has one time-to-sample entry covering all four samples.
         let word = |tag: &[u8; 4], offset: usize| {

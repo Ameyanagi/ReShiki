@@ -1497,6 +1497,50 @@ An unverified search can still be saved along with independently optimized
 endpoints. Exit 2 means a usage, arrow selection or review error. If nothing
 was stored, the destination is left untouched.
 
+### Animate a saved path
+
+```text
+reshiki --cli ts --from DIR|FILE.rsk --animate FILE.mp4 [--result N]
+    [--orbital NAME]... [--localized NAME]... [--iso VALUE]
+    [--size WIDTHxHEIGHT] [--camera W,X,Y,Z|fit-reacting-atoms] [--background white]
+    [--fps N] [--duration SECONDS] [--ts-hold SECONDS] [--posters DIR]
+```
+
+Use a search directory with `report.json` and `irc-path.json`, or a drawing
+saved with `--keep-full` that contains a traced path. If a drawing contains
+several paths, pass the zero-based calculation index with `--result`. The
+command writes a new H.264 movie and reports progress on standard error.
+Existing movie and poster files are protected.
+
+```sh
+reshiki --cli ts --from results --animate path.mp4 --orbital HOMO-1 --orbital HOMO --posters stills
+reshiki --cli ts --from results --animate ibo-path.mp4 --localized 1 --localized 2 --localized 3
+```
+
+Without orbital options the movie shows the moving structure. Choose up to
+four panels by repeating `--orbital` or `--localized` in display order. A
+frontier name selects the orbital at the saddle. A localized rank starts at
+one in the `ibos.tracks` list from [path-orbitals](#path-orbitals). Check
+the labels and populations for the reaction before choosing ranks. All
+panels use the same `--iso` value (default 0.05) and camera. The marker
+follows the energy profile in kcal/mol relative to the optimized reactant.
+
+| Option                | Command | Meaning                                                                           |
+| --------------------- | ------- | --------------------------------------------------------------------------------- |
+| `--from PATH`         | ts      | Read a saved drawing or a search directory.                                       |
+| `--animate FILE.mp4`  | ts      | Write the path as an H.264 video.                                                 |
+| `--result N`          | ts      | Choose the calculation at index N in the drawing.                                 |
+| `--orbital NAME`      | ts      | Follow a TS orbital or a named canonical track.                                   |
+| `--localized NAME`    | ts      | Follow a localized track by label or one-based rank.                              |
+| `--iso VALUE`         | ts      | Draw all surfaces at this isovalue.                                               |
+| `--size WIDTHxHEIGHT` | ts      | Set even landscape dimensions, 320x180 to 3840x2160. Defaults to 1920x1080.       |
+| `--camera VIEW`       | ts      | Supply a quaternion in W,X,Y,Z order or use the default `fit-reacting-atoms`.     |
+| `--background white`  | ts      | Use white paper. H.264 has no alpha channel.                                      |
+| `--fps N`             | ts      | Use 1 to 60 frames per second. Defaults to 30.                                    |
+| `--duration SECONDS`  | ts      | Set the total running time, including the pause. Defaults to 6 seconds, up to 60. |
+| `--ts-hold SECONDS`   | ts      | Pause at the saddle for 0.6 seconds by default. Leave time for both endpoints.    |
+| `--posters DIR`       | ts      | Also write `R.png`, `TS.png` and `P.png` in this folder.                          |
+
 ## scheme
 
 ```text

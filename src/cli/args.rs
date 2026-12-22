@@ -42,6 +42,7 @@ pub(crate) enum Command {
     Conformers(Conformers),
     Ts(Ts),
     TsRsk(TsRsk),
+    TsMovie(TsMovie),
     Scheme(Scheme),
     PathOrbitals(PathOrbitals),
     Calculate(Calculate),
@@ -158,6 +159,15 @@ pub(crate) struct Ts {
     pub(crate) keep_endpoints: bool,
     pub(crate) out_dir: Option<PathBuf>,
     pub(crate) json: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct TsMovie {
+    pub from: PathBuf,
+    pub result: Option<usize>,
+    pub output: PathBuf,
+    pub posters: Option<PathBuf>,
+    pub settings: crate::path_orbitals::MovieSettings,
 }
 
 /// `scheme`: consecutive reaction arrows in an editable drawing.
@@ -451,7 +461,10 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "skill" => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
-        "ts" if has_rsk_option(spec, rest) => ts_rsk(&options(&commands::TS_RSK, rest)?),
+        "ts" if has_ts_option(spec, rest, "--animate") => {
+            ts_movie(options(&commands::TS_MOVIE, rest)?)
+        }
+        "ts" if has_ts_option(spec, rest, "--rsk") => ts_rsk(&options(&commands::TS_RSK, rest)?),
         "ts" => ts(&options(spec, rest)?),
         "scheme" => scheme(&options(spec, rest)?),
         "conformers" => conformers(&options(spec, rest)?),
@@ -743,29 +756,9 @@ fn render_orbital(options: &Options) -> Result<Command, String> {
         Some("beta") => Some(Spin::Beta),
         _ => return Err("--spin must be alpha or beta".into()),
     };
-    let iso = option_text("--iso", options.iso.as_deref())?
-        .map(|value| {
-            value
-                .parse::<f32>()
-                .ok()
-                .filter(|iso| ISO_RANGE.contains(iso))
-                .ok_or("--iso must be a number from 0.005 to 0.2")
-        })
-        .transpose()?
-        .unwrap_or(DEFAULT_ISO);
+    let iso = isovalue(options.iso.as_deref())?;
     let rotation = option_text("--rotation", options.rotation.as_deref())?
-        .map(|value| {
-            let invalid = "--rotation must be a nonzero quaternion W,X,Y,Z";
-            let components = value
-                .split(',')
-                .map(|part| part.trim().parse::<f32>().map_err(|_| invalid))
-                .collect::<Result<Vec<_>, _>>()?;
-            let norm = components.iter().map(|v| v * v).sum::<f32>().sqrt();
-            if !norm.is_finite() || norm < 1e-6 {
-                return Err(invalid);
-            }
-            <[f32; 4]>::try_from(components).map_err(|_| invalid)
-        })
+        .map(|value| quaternion("--rotation", value))
         .transpose()?;
     let theme = match option_text("--theme", options.theme.as_deref())? {
         None | Some("light") => Theme::Light,
@@ -798,6 +791,35 @@ fn render_orbital(options: &Options) -> Result<Command, String> {
             ..View::default()
         },
     }))
+}
+
+fn isovalue(value: Option<&OsStr>) -> Result<f32, String> {
+    option_text("--iso", value)?
+        .map(|s| {
+            s.parse::<f32>()
+                .ok()
+                .filter(|iso| ISO_RANGE.contains(iso))
+                .ok_or_else(|| "--iso must be a number from 0.005 to 0.2".to_owned())
+        })
+        .transpose()
+        .map(|iso| iso.unwrap_or(DEFAULT_ISO))
+}
+
+fn quaternion(flag: &str, value: &str) -> Result<[f32; 4], String> {
+    let invalid = || format!("{flag} must be a nonzero quaternion W,X,Y,Z");
+    let mut parts = value.split(',');
+    let mut q = [0_f32; 4];
+    for part in &mut q {
+        *part = parts
+            .next()
+            .and_then(|v| v.trim().parse().ok())
+            .ok_or_else(invalid)?;
+    }
+    let norm = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if parts.next().is_some() || !norm.is_finite() || norm < 1e-6 {
+        return Err(invalid());
+    }
+    Ok(q)
 }
 
 fn orbital_pick(value: Option<&str>) -> Result<Pick, String> {
@@ -929,24 +951,135 @@ fn uhf(value: Option<&OsStr>) -> Result<Option<u32>, &'static str> {
 }
 
 /// Find the mode switch without interpreting XYZ option values as flags.
-fn has_rsk_option(spec: &CommandSpec, tokens: &[OsString]) -> bool {
+fn has_ts_option(spec: &CommandSpec, tokens: &[OsString], flag: &str) -> bool {
     let mut tokens = tokens.iter();
     while let Some(token) = tokens.next() {
         if token == "--" {
             break;
         }
-        if token == "--rsk" {
+        if token == flag {
             return true;
         }
         if spec
             .options
             .iter()
+            .chain(commands::TS_RSK.options)
+            .chain(commands::TS_MOVIE.options)
             .any(|option| token == option.flag && option.value.is_some())
         {
             tokens.next();
         }
     }
     false
+}
+
+fn ts_movie(o: Options) -> Result<Command, String> {
+    use crate::path_orbitals::{MovieSettings as Settings, MovieTrack as Track};
+    if o.input.is_some() {
+        return Err("ts --animate reads the directory or drawing named by --from".into());
+    }
+    let path = |flag: &str, s: OsString| {
+        if s.is_empty() || s == "-" {
+            Err(format!("{flag} needs a path"))
+        } else {
+            Ok(PathBuf::from(s))
+        }
+    };
+    let from = path(
+        "--from",
+        o.from.ok_or("ts --animate needs --from DIR or FILE.rsk")?,
+    )?;
+    let output = path("--animate", o.animate.ok_or("Missing movie path")?)?;
+    if !extension(&output).eq_ignore_ascii_case("mp4") {
+        return Err("--animate needs an MP4 path ending in .mp4".into());
+    }
+    let posters = o.posters.map(|v| path("--posters", v)).transpose()?;
+    if posters.as_ref() == Some(&output) {
+        return Err("Use separate paths for the MP4 file and poster directory".into());
+    }
+    let result = optional_integer("--result", o.result.as_deref())?;
+    let size = option_text("--size", o.size.as_deref())?.unwrap_or("1920x1080");
+    let (width, height) = size
+        .split_once(['x', 'X'])
+        .and_then(|(w, h)| Some((w.parse::<u16>().ok()?, h.parse::<u16>().ok()?)))
+        .filter(|&(w, h)| {
+            w.is_multiple_of(2)
+                && h.is_multiple_of(2)
+                && (320..=3840).contains(&w)
+                && (180..=2160).contains(&h)
+                && w >= h
+        })
+        .ok_or("--size needs even landscape dimensions from 320x180 through 3840x2160")?;
+    let rotation = match option_text("--camera", o.camera.as_deref())? {
+        None | Some("fit-reacting-atoms") => None,
+        Some(value) => {
+            let q = quaternion("--camera", value)?;
+            let norm = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+            Some(q.map(|v| v / norm))
+        }
+    };
+    if !matches!(
+        option_text("--background", o.background.as_deref())?,
+        None | Some("white")
+    ) {
+        return Err("H.264 MP4 supports an opaque background. Use --background white.".into());
+    }
+    let fps = integer::<u16>("--fps", o.fps.as_deref(), 30)?;
+    if !(1..=60).contains(&fps) {
+        return Err("--fps must be from 1 to 60".into());
+    }
+    let seconds = |name: &str, value: Option<&OsStr>, default: f64| {
+        option_text(name, value)?
+            .map(|v| {
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|v| (0.0..=60.).contains(v))
+                    .ok_or_else(|| format!("{name} needs a number of seconds from 0 to 60"))
+            })
+            .transpose()
+            .map(|s| s.unwrap_or(default))
+    };
+    let duration = seconds("--duration", o.duration.as_deref(), 6.)?;
+    let hold = seconds("--ts-hold", o.ts_hold.as_deref(), 0.6)?;
+    if (duration * f64::from(fps)).round() < (hold * f64::from(fps)).round().max(1.) + 2. {
+        return Err("Choose a duration and TS hold that leave time for both endpoints".into());
+    }
+    if o.movie_tracks.len() > 4 {
+        return Err("Choose at most four orbitals for a movie".into());
+    }
+    let mut tracks = Vec::new();
+    for (localized, name) in o.movie_tracks {
+        let name = name
+            .into_string()
+            .map_err(|_| "Orbital names must be UTF-8")?;
+        if name.trim().is_empty() {
+            return Err("Choose a named orbital or localized rank".into());
+        }
+        tracks.push(if localized {
+            Track::Localized(name)
+        } else {
+            Track::Canonical(name)
+        });
+    }
+    if tracks.is_empty() && o.iso.is_some() {
+        return Err("--iso needs --orbital or --localized".into());
+    }
+    let iso = isovalue(o.iso.as_deref())?;
+    Ok(Command::TsMovie(TsMovie {
+        from,
+        result,
+        output,
+        posters,
+        settings: Settings {
+            size: [width, height],
+            fps,
+            duration,
+            hold,
+            rotation,
+            iso,
+            tracks,
+        },
+    }))
 }
 
 fn ts_rsk(options: &Options) -> Result<Command, String> {
@@ -1661,6 +1794,13 @@ struct Options {
     width: Option<OsString>,
     height: Option<OsString>,
     orbital: Option<OsString>,
+    animate: Option<OsString>,
+    movie_tracks: Vec<(bool, OsString)>,
+    camera: Option<OsString>,
+    duration: Option<OsString>,
+    ts_hold: Option<OsString>,
+    posters: Option<OsString>,
+    fps: Option<OsString>,
     spin: Option<OsString>,
     iso: Option<OsString>,
     result: Option<OsString>,
@@ -1790,7 +1930,12 @@ fn parse_options(
             return Err(foreign_option(command, token));
         };
         let name = option.flag;
-        if !matches!(name, "--scf-retry" | "--form" | "--break" | "--pin") && seen.contains(&name) {
+        let movie_track =
+            command == commands::TS_MOVIE.name && matches!(name, "--orbital" | "--localized");
+        if !movie_track
+            && !matches!(name, "--scf-retry" | "--form" | "--break" | "--pin")
+            && seen.contains(&name)
+        {
             return Err(format!("{name} given more than once"));
         }
         seen.push(name);
@@ -1806,6 +1951,13 @@ fn parse_options(
                 "--to" => options.to = Some(value),
                 "--width" => options.width = Some(value),
                 "--height" => options.height = Some(value),
+                _ if movie_track => options.movie_tracks.push((name == "--localized", value)),
+                "--animate" => options.animate = Some(value),
+                "--camera" => options.camera = Some(value),
+                "--duration" => options.duration = Some(value),
+                "--ts-hold" => options.ts_hold = Some(value),
+                "--posters" => options.posters = Some(value),
+                "--fps" => options.fps = Some(value),
                 "--orbital" => options.orbital = Some(value),
                 "--spin" => options.spin = Some(value),
                 "--iso" => options.iso = Some(value),

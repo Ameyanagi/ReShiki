@@ -174,6 +174,7 @@ mod tests {
 
     const SMALL: Options = Options {
         multi: super::super::multi::Settings::DEFAULT,
+        model: super::super::model::Settings::DEFAULT,
         size: 2,
         fps: super::super::FPS,
         background: super::super::Background::Transparent,

@@ -511,6 +511,8 @@ pub const CROSSING_BOND_ORDERS: u32 = 60;
 pub const ORBITAL_PHASE_COLORS: u32 = 61;
 /// Directed coordination drawn with a solid line instead of an arrow.
 pub const SOLID_DATIVE: u32 = 62;
+/// Crystal coordination polyhedra and their centre selections.
+pub const CRYSTAL_POLYHEDRA: u32 = 63;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -594,7 +596,8 @@ pub const SOLID_DATIVE: u32 = 62;
 /// | 60 | Double and triple bonds across crystal unit-cell boundaries. |
 /// | 61 | Custom 3D orbital phase colors on themes, orbital looks, and saved snapshots. |
 /// | 62 | Solid-line dative contacts. |
-pub const VERSION: u32 = SOLID_DATIVE;
+/// | 63 | Coordination polyhedra in crystal models. |
+pub const VERSION: u32 = CRYSTAL_POLYHEDRA;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -1039,7 +1042,9 @@ impl Document {
         } else {
             0
         };
-        let drawing_floor = if self
+        let drawing_floor = if crate::models3d::needs_polyhedra(&self.models) {
+            CRYSTAL_POLYHEDRA
+        } else if self
             .bonds
             .iter()
             .any(|b| b.is_dative() && b.display == "solid")

@@ -216,8 +216,7 @@ fn nacl_3d_sites_and_bonds_match_the_2d_rule_for_the_whole_repeat() {
     }
 }
 
-#[test]
-fn perovskite_has_titanium_on_eight_corners_and_oxygen_on_twelve_edges() {
+fn perovskite() -> Document {
     let mut doc = Document::default();
     let atoms: Vec<_> = [
         ("Ti", [0.; 3]),
@@ -250,17 +249,147 @@ fn perovskite_has_titanium_on_eight_corners_and_oxygen_on_twelve_edges() {
             order: 1,
         });
     }
-    let model = Model3d::new(&doc, atoms, vec![], ForceField::default()).with_cell(
+    let mut model = Model3d::new(&doc, atoms, vec![], ForceField::default()).with_cell(
         &doc,
         Some(cell),
         vec![],
     );
-    let view = View::new(&doc, &model).unwrap();
+    model.display = Display::ThreeD;
+    doc.models.push(model);
+    require_version(&mut doc);
+    doc
+}
+
+#[test]
+fn perovskite_has_titanium_on_eight_corners_and_oxygen_on_twelve_edges() {
+    let doc = perovskite();
+    let model = &doc.models[0];
+    let view = View::new(&doc, model).unwrap();
     assert_eq!(view.symbols.iter().filter(|&&s| s == "Ti").count(), 8);
     assert_eq!(view.symbols.iter().filter(|&&s| s == "O").count(), 12);
     assert_eq!(view.symbols.iter().filter(|&&s| s == "Sr").count(), 1);
     assert_eq!(view.bonds.len(), 24);
     assert_eq!(model.atoms.len(), 5);
+}
+
+#[test]
+fn every_displayed_titanium_has_its_faces_sorted_with_the_atoms() {
+    let mut doc = perovskite();
+    let original = doc.clone();
+    doc.models[0].polyhedra_centers = Some(vec!["Ti".into()]);
+    doc.models[0].copy_opacity = 1.;
+    doc.models[0].perspective = 0.;
+    doc.models[0].rotation = turn([1., 0., 0., 0.], 41., 27., false);
+    for (repeat, expected) in [([1; 3], 8), ([2, 1, 1], 12)] {
+        doc.models[0].repeat = repeat;
+        for mode in [Polyhedra::WithAtoms, Polyhedra::Only] {
+            doc.models[0].polyhedra = mode;
+            let model = &doc.models[0];
+            let view = View::new(&doc, model).unwrap();
+            assert!(view.bonds.is_empty());
+            assert!(crossing_halves(&view, model).is_empty());
+            for (&symbol, &visible) in view.symbols.iter().zip(&view.shown) {
+                assert_eq!(visible, mode == Polyhedra::WithAtoms || symbol == "Sr");
+            }
+            let ink = primitives(&doc);
+            let faces: Vec<_> = ink
+                .iter()
+                .enumerate()
+                .filter_map(|(i, primitive)| {
+                    let Primitive::Surface { groups } = primitive else {
+                        return None;
+                    };
+                    assert_eq!(groups.len(), 1);
+                    assert_eq!(groups[0].alpha == 1., mode == Polyhedra::Only);
+                    assert_eq!(groups[0].fills[0].region.len(), 4);
+                    Some(i)
+                })
+                .collect();
+            let faces_per_site = if mode == Polyhedra::Only { 4 } else { 8 };
+            assert_eq!(faces.len(), faces_per_site * expected);
+            assert!(
+                ink[faces[0]..*faces.last().unwrap()]
+                    .iter()
+                    .any(|p| matches!(p, Primitive::Sphere { .. }))
+            );
+            let svg = scene::svg(&doc);
+            assert!(!svg.contains("NaN"));
+            assert_ne!(svg, scene::svg(&original));
+        }
+    }
+    assert_eq!(doc.atoms, original.atoms);
+    assert_eq!(doc.bonds, original.bonds);
+    assert_eq!(doc.models[0].atoms, original.models[0].atoms);
+}
+
+#[test]
+fn solid_repeats_fade_only_the_front_faces_in_perspective() {
+    use crate::graphics::PathCommand::{Close, Line, Move};
+    let mut doc = perovskite();
+    doc.models[0].polyhedra_centers = Some(vec!["Ti".into()]);
+    doc.models[0].repeat = [2, 1, 1];
+    doc.models[0].rotation = turn([1., 0., 0., 0.], 41., 27., false);
+    doc.models[0].perspective = 1.;
+    let triangles = |doc: &Document| {
+        primitives(doc)
+            .into_iter()
+            .filter_map(|p| {
+                let (alpha, part) = match p {
+                    Primitive::Opacity { alpha, primitive } => (alpha, *primitive),
+                    p => (1., p),
+                };
+                let Primitive::Surface { groups } = part else {
+                    return None;
+                };
+                let [Move(a), Line(b), Line(c), Close] = groups[0].fills[0].region[..] else {
+                    panic!()
+                };
+                Some((alpha, a, b, c))
+            })
+            .collect::<Vec<_>>()
+    };
+    doc.models[0].polyhedra = Polyhedra::WithAtoms;
+    let mut expected = triangles(&doc);
+    assert_eq!(expected.len(), 12 * 8);
+    // The drawing's y axis points down, reversing the outward winding.
+    expected.retain(|&(_, a, b, c)| (b.x - a.x) * (c.y - a.y) < (b.y - a.y) * (c.x - a.x));
+    assert!(expected.iter().any(|&(alpha, ..)| alpha == 0.55));
+    assert!(expected.iter().any(|&(alpha, ..)| alpha == 1.));
+    doc.models[0].polyhedra = Polyhedra::Only;
+    assert_eq!(triangles(&doc), expected);
+}
+
+#[test]
+fn crystal_shell_settings_round_trip_and_leave_other_drawings_unchanged() {
+    let mut doc = perovskite();
+    let baseline = doc.file_json().unwrap();
+    let off = scene::svg(&doc);
+    assert!(doc.file_version() < crate::document::CRYSTAL_POLYHEDRA);
+    assert!(
+        !std::str::from_utf8(&baseline)
+            .unwrap()
+            .contains("polyhedra")
+    );
+    doc.models[0].polyhedra_centers = Some(vec!["Ti".into()]);
+    doc.models[0].polyhedra = Polyhedra::Only;
+    let reopened = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.version, crate::document::CRYSTAL_POLYHEDRA);
+    assert_eq!(reopened.models[0].polyhedra, Polyhedra::Only);
+    assert_eq!(
+        reopened.models[0].polyhedra_centers,
+        Some(vec!["Ti".into()])
+    );
+    assert_eq!(scene::svg(&reopened), scene::svg(&doc));
+    doc.models[0].polyhedra_centers = Some(vec![]);
+    assert_eq!(scene::svg(&doc), off);
+    doc.models[0].polyhedra = Polyhedra::Off;
+    doc.models[0].polyhedra_centers = None;
+    assert_eq!(doc.file_json().unwrap(), baseline);
+    for invalid in [vec!["Ti".to_owned(); 2], vec!["bad".into()]] {
+        doc.models[0].polyhedra_centers = Some(invalid);
+        require_version(&mut doc);
+        assert!(doc.validate().is_err());
+    }
 }
 
 #[test]

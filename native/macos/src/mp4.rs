@@ -26,7 +26,7 @@ const PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
 mod frame_cache;
 #[path = "../../../src/app/gif_export/nv12.rs"]
 mod nv12;
-pub use nv12::Settings;
+pub use nv12::{Settings, VideoSettings};
 
 /// A framework error, including the precise unavailable-codec classification.
 #[derive(Debug)]
@@ -69,7 +69,7 @@ impl From<&str> for Error {
 /// and controls final destination replacement after success.
 pub fn encode(
     path: &Path,
-    settings: Settings,
+    settings: impl Into<VideoSettings>,
     sequence: &[usize],
     mut canceled: impl FnMut() -> bool,
     mut progress: impl FnMut(usize),
@@ -81,9 +81,10 @@ pub fn encode(
     if sequence.is_empty() {
         return Err("There are no frames to export.".into());
     }
-    if settings.size == 0 || !settings.size.is_multiple_of(2) || settings.fps == 0 {
+    let settings = settings.into();
+    if !settings.valid() {
         return Err(
-            "MP4 export requires a positive, even frame size and a positive frame rate.".into(),
+            "MP4 export requires positive even dimensions and a positive frame rate.".into(),
         );
     }
     autoreleasepool(|_| {
@@ -95,14 +96,14 @@ pub fn encode(
             }
             let pixels = frames.frame(frame, index, || {
                 let rgba = render(frame, index)?;
-                PixelBuffer::new(settings.size, &rgba, settings.background)
+                PixelBuffer::new(settings, &rgba)
             })?;
             if canceled() {
                 return Ok(false);
             }
             // A render failure/cancel needs no encoder or native codec service.
             if encoder.is_none() {
-                encoder = Some(Encoder::new(path, settings.size, settings.fps)?);
+                encoder = Some(Encoder::new(path, settings)?);
             }
             let writer = encoder.as_ref().ok_or("Missing MP4 encoder.")?;
             if !writer.wait_for_input(&mut canceled)? {
@@ -126,11 +127,13 @@ struct Encoder {
 }
 
 impl Encoder {
-    fn new(path: &Path, side: u16, fps: u16) -> Result<Self, Error> {
+    fn new(path: &Path, settings: VideoSettings) -> Result<Self, Error> {
         let url = NSURL::from_file_path(path).ok_or("The MP4 path is invalid.")?;
-        let side = NSNumber::new_u16(side);
+        let fps = settings.fps;
+        let width = NSNumber::new_u16(settings.width);
+        let height = NSNumber::new_u16(settings.height);
         let frame_rate = NSNumber::new_u16(fps);
-        let bitrate = NSNumber::new_u64((side.as_u64().pow(2) * 8).max(1_000_000));
+        let bitrate = NSNumber::new_u32(settings.bitrate());
         let reorder = NSNumber::new_bool(false);
         // SAFETY: Every selector and constant below has the SDK signature
         // named in this module's header. The dictionaries contain the required
@@ -170,7 +173,7 @@ impl Encoder {
                     AVVideoCompressionPropertiesKey,
                     AVVideoColorPropertiesKey,
                 ],
-                &[AVVideoCodecTypeH264, &side, &side, &compression, &colors],
+                &[AVVideoCodecTypeH264, &width, &height, &compression, &colors],
             );
             let mut error: *mut NSError = null_mut();
             let writer: Option<Retained<AnyObject>> = msg_send![
@@ -179,6 +182,7 @@ impl Encoder {
             ];
             let writer =
                 writer.ok_or_else(|| error_message(error, "Could not create the MP4 writer."))?;
+            let _: () = msg_send![&writer, setShouldOptimizeForNetworkUse: true];
             let supported: bool = msg_send![&writer, canApplyOutputSettings: &*settings, forMediaType: AVMediaTypeVideo];
             if !supported {
                 return Err("The system H.264 encoder does not support these MP4 settings.".into());
@@ -331,16 +335,23 @@ fn describe_error(error: Option<&NSError>, fallback: &str) -> Error {
 struct PixelBuffer(NonNull<CVBuffer>);
 
 impl PixelBuffer {
-    fn new(side: u16, rgba: &[u8], background: [u8; 3]) -> Result<Self, Error> {
-        let side = usize::from(side);
-        if rgba.len() != side.pow(2) * 4 {
+    fn new(settings: VideoSettings, rgba: &[u8]) -> Result<Self, Error> {
+        let [width, height] = settings.dimensions();
+        if rgba.len() != width * height * 4 {
             return Err("The renderer returned an incomplete frame.".into());
         }
         let mut buffer = null_mut();
         // SAFETY: CoreVideo allocates and owns both planes; the out pointer is
         // writable and nil attributes request the default allocator/layout.
         let result = unsafe {
-            CVPixelBufferCreate(null(), side, side, PIXEL_FORMAT_420V, null(), &mut buffer)
+            CVPixelBufferCreate(
+                null(),
+                width,
+                height,
+                PIXEL_FORMAT_420V,
+                null(),
+                &mut buffer,
+            )
         };
         if result != 0 {
             return Err(format!("Could not allocate an MP4 frame (CoreVideo {result}).").into());
@@ -351,7 +362,7 @@ impl PixelBuffer {
         if result != 0 {
             return Err(format!("Could not lock an MP4 frame (CoreVideo {result}).").into());
         }
-        let filled = pixels.fill(side, rgba, background);
+        let filled = pixels.fill(settings, rgba);
         // SAFETY: The successful lock above is paired once, including errors.
         let result = unsafe { CVPixelBufferUnlockBaseAddress(pixels.0, 0) };
         filled?;
@@ -361,7 +372,8 @@ impl PixelBuffer {
         Ok(pixels)
     }
 
-    fn fill(&self, side: usize, rgba: &[u8], background: [u8; 3]) -> Result<(), Error> {
+    fn fill(&self, settings: VideoSettings, rgba: &[u8]) -> Result<(), Error> {
+        let [width, height] = settings.dimensions();
         // SAFETY: The caller holds a successful write lock on this newly
         // allocated, unshared 420v buffer. Each plane has its own row stride.
         unsafe {
@@ -369,12 +381,20 @@ impl PixelBuffer {
             let uv = CVPixelBufferGetBaseAddressOfPlane(self.0, 1).cast::<u8>();
             let y_stride = CVPixelBufferGetBytesPerRowOfPlane(self.0, 0);
             let uv_stride = CVPixelBufferGetBytesPerRowOfPlane(self.0, 1);
-            if y.is_null() || uv.is_null() || y_stride < side || uv_stride < side {
+            if y.is_null() || uv.is_null() || y_stride < width || uv_stride < width {
                 return Err("CoreVideo returned an invalid MP4 frame layout.".into());
             }
-            let y = std::slice::from_raw_parts_mut(y, y_stride * side);
-            let uv = std::slice::from_raw_parts_mut(uv, uv_stride * (side / 2));
-            nv12::fill_yuv(rgba, background, side, y, y_stride, uv, uv_stride);
+            let y = std::slice::from_raw_parts_mut(y, y_stride * height);
+            let uv = std::slice::from_raw_parts_mut(uv, uv_stride * (height / 2));
+            nv12::fill_yuv(
+                rgba,
+                settings.background,
+                settings.dimensions(),
+                y,
+                y_stride,
+                uv,
+                uv_stride,
+            );
         }
         Ok(())
     }
@@ -470,6 +490,47 @@ unsafe extern "C" {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_hd_h264_uses_the_requested_rate_and_places_the_index_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.mp4");
+        let settings = VideoSettings {
+            width: 1920,
+            height: 1080,
+            fps: 25,
+            per_frame: false,
+            background: [255; 3],
+        };
+        let result = encode(
+            &path,
+            settings,
+            &[0; 3],
+            || false,
+            |_| {},
+            |_, _| Ok(vec![255; 1920 * 1080 * 4]),
+        );
+        match result {
+            Err(error) if error.is_codec_unavailable() => {
+                eprintln!("SKIPPED full HD encode: {error}");
+                return;
+            }
+            result => assert!(result.unwrap()),
+        }
+        let data = std::fs::read(&path).unwrap();
+        let tag = |name: &[u8; 4]| data.windows(4).position(|word| word == name).unwrap();
+        assert!(tag(b"moov") < tag(b"mdat"));
+        assert!(data.windows(32).any(|entry| entry.starts_with(b"avc1")
+            && entry[28..30] == settings.width.to_be_bytes()
+            && entry[30..32] == settings.height.to_be_bytes()));
+        autoreleasepool(|_| unsafe {
+            let url = NSURL::from_file_path(&path).unwrap();
+            let asset: Retained<AnyObject> = msg_send![class!(AVURLAsset), URLAssetWithURL: &*url, options: None::<&NSDictionary<NSString, NSObject>>];
+            let duration: CMTime = msg_send![&asset, duration];
+            let seconds = duration.value as f64 / f64::from(duration.timescale);
+            assert!((seconds - 3. / 25.).abs() < 0.001, "duration {seconds}");
+        });
+    }
 
     #[test]
     fn tiny_mp4_is_readable_and_reuses_held_frames() {

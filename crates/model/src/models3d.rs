@@ -20,6 +20,8 @@ pub mod crystal;
 mod ellipsoids;
 pub mod export_geometry;
 mod polish;
+pub mod polyhedra;
+mod polyhedron_view;
 pub use bridges::lay_out_bridges;
 pub use coordination::{
     CoordinationLigand, CoordinationTopology, can_draw_coordination_diagram, coordination_faces,
@@ -52,6 +54,22 @@ pub enum Display {
     ThreeD,
     /// The 2D drawing with the model beside it.
     Both,
+}
+
+/// How the 3D crystal view depicts selected coordination shells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Polyhedra {
+    #[default]
+    Off,
+    WithAtoms,
+    Only,
+}
+
+impl Polyhedra {
+    fn off(&self) -> bool {
+        *self == Self::Off
+    }
 }
 
 /// The 2D layout a molecule's 2D buttons show.
@@ -298,6 +316,11 @@ pub struct Model3d {
     /// The opacity of a crystal's boundary and repeat copies, from 0 to 1.
     #[serde(default = "copy_opacity", skip_serializing_if = "is_copy_opacity")]
     pub copy_opacity: f32,
+    #[serde(default, skip_serializing_if = "Polyhedra::off")]
+    pub polyhedra: Polyhedra,
+    /// None chooses metals. An explicit empty selection turns every centre off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polyhedra_centers: Option<Vec<String>>,
     /// The lattice direction chosen for the crystal's 2D drawing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub along: Option<Along>,
@@ -822,6 +845,8 @@ impl Model3d {
             charges: false,
             repeat: one_cell(),
             copy_opacity: copy_opacity(),
+            polyhedra: Polyhedra::Off,
+            polyhedra_centers: None,
             along: None,
             manual_along: false,
             background: Background::default(),
@@ -1348,6 +1373,7 @@ struct View<'a> {
     /// balls behind them whole. Copies fading in never cut.
     solid: usize,
     copies: HashMap<(u64, [i32; 3]), usize>,
+    shells: Option<Arc<polyhedron_view::Shells>>,
     bonds: Vec<(usize, usize)>,
     style: Style,
     /// Thermal semiaxes in the rotated frame; absent for fixed small balls.
@@ -1486,6 +1512,8 @@ impl View<'_> {
         })
         // A surface lies wholly inside the reach, so the camera stays out of it.
         .max(surface_reach);
+        let shells = polyhedron_view::Shells::new(doc, model, c, &copies, &mut shown, &mut bonds);
+        let reach = reach.max(shells.as_ref().map_or(0., |s| s.reach));
         Some(View {
             center: c,
             rotated: points
@@ -1501,6 +1529,7 @@ impl View<'_> {
                 usize::MAX
             },
             copies,
+            shells,
             bonds,
             style: model.style,
             ellipsoids: ellipsoids
@@ -1661,6 +1690,7 @@ pub struct InteractionGeometry {
     pub sites: Vec<InteractionSite>,
     bonds: Vec<(usize, usize)>,
     copies: HashMap<(u64, [i32; 3]), usize>,
+    shells: Option<Arc<polyhedron_view::Shells>>,
     origin: Point,
     orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
 }
@@ -1742,6 +1772,7 @@ fn interaction_geometry_from_view(model: &Model3d, view: View<'_>) -> Option<Int
         sites,
         bonds: view.bonds,
         copies: view.copies,
+        shells: view.shells,
         origin: view.origin,
         orbital_meshes: view.orbital_meshes,
     })
@@ -1791,6 +1822,7 @@ impl InteractionGeometry {
                 usize::MAX
             },
             copies: self.copies.clone(),
+            shells: self.shells.clone(),
             bonds: self.bonds.clone(),
             style: model.style,
             ellipsoids: vec![None; self.sites.len()],
@@ -2054,7 +2086,14 @@ fn placement_bounds(
     (molecule, obstacles)
 }
 
+pub(crate) fn needs_polyhedra(models: &[Model3d]) -> bool {
+    models
+        .iter()
+        .any(|model| !model.polyhedra.off() || model.polyhedra_centers.is_some())
+}
+
 /// The document version a drawing's models need: none without models,
+/// [`crate::document::CRYSTAL_POLYHEDRA`] with coordination shell settings,
 /// [`crate::document::CROSSING_BOND_ORDERS`] for double or triple bonds between cells,
 /// [`crate::document::ENCOUNTER_COMPLEXES`] for a 2→2 search's encounter
 /// complex, [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
@@ -2064,6 +2103,9 @@ fn placement_bounds(
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if needs_polyhedra(models) {
+        return Some(crate::document::CRYSTAL_POLYHEDRA);
+    }
     if crystal::needs_crossing_orders(models) {
         return Some(crate::document::CROSSING_BOND_ORDERS);
     }
@@ -2429,6 +2471,12 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             crate::document::CRYSTALS
         ));
     }
+    if doc.version < crate::document::CRYSTAL_POLYHEDRA && needs_polyhedra(&doc.models) {
+        return Err(format!(
+            "Coordination polyhedra need document version {} or later",
+            crate::document::CRYSTAL_POLYHEDRA
+        ));
+    }
     if doc.version < crate::document::CROSSING_BOND_ORDERS
         && crystal::needs_crossing_orders(&doc.models)
     {
@@ -2514,7 +2562,15 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 note.trim().is_empty() || note.len() > 512 || note.chars().any(char::is_control)
             })
             || !m.repeat.iter().all(|n| (1..=MAX_REPEAT).contains(n))
-            || (m.cell.is_none() && !is_one_cell(&m.repeat))
+            || (m.cell.is_none()
+                && (!is_one_cell(&m.repeat) || !m.polyhedra.off() || m.polyhedra_centers.is_some()))
+            || m.polyhedra_centers.as_ref().is_some_and(|centers| {
+                centers.len() > crate::editing::ELEMENTS.len()
+                    || centers
+                        .iter()
+                        .any(|s| !crate::editing::ELEMENTS.contains(&s.as_str()))
+                    || centers.iter().collect::<HashSet<_>>().len() != centers.len()
+            })
             || !(0. ..=1.).contains(&m.copy_opacity)
             || m.drawn.as_ref().is_some_and(|d| {
                 d.atoms.len() > linked.len()
@@ -3018,6 +3074,12 @@ fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
 /// molecule falls back to fixed axes.
 pub fn initial_rotation(points: &[[f32; 3]]) -> [f32; 4] {
     tilted(initial_basis(points), -0.35, 0.3)
+}
+
+/// Keep the largest two components of the supplied displacement vectors in
+/// the screen plane. A movie uses one rotation fitted over the whole path.
+pub fn plane_rotation(vectors: &[[f32; 3]]) -> [f32; 4] {
+    quaternion(initial_basis(vectors))
 }
 
 /// The four sign choices of the principal axes are proper rotations when
@@ -3625,7 +3687,7 @@ pub fn primitives(doc: &Document) -> Vec<Primitive> {
 
 /// Report each model's complete paint range, including its legend, panels
 /// and captions, in the scene's original order.
-pub(crate) fn push_models(
+pub fn push_models(
     doc: &Document,
     out: &mut Vec<Primitive>,
     mut painted: impl FnMut(&Model3d, usize, usize),
@@ -4841,6 +4903,7 @@ fn paint_model(
     enum Item {
         /// The half-bond from a point toward another, along one rail.
         Bond(usize, usize, BondRail),
+        Face(usize, polyhedron_view::Face),
         Atom(usize),
         Label(usize),
         /// A dashed half-bond leaving the cell from a point, with its end.
@@ -4852,6 +4915,11 @@ fn paint_model(
     let copy = |i| i >= view.originals;
     let fades = |i| view.symbols.get(i) == Some(&"H") && grown < 1.;
     let mut items = vec![];
+    if let Some(shells) = &view.shells {
+        shells.faces(&view, model, |i, z, face| {
+            items.push((z, 0, z, Item::Face(i, face)));
+        });
+    }
     let mut multi_atoms: HashSet<usize> = HashSet::new();
     for &(a, b) in &bonds {
         let (pa, pb) = (*rotated.get(a)?, *rotated.get(b)?);
@@ -4953,7 +5021,7 @@ fn paint_model(
         .enumerate()
         .filter_map(|(n, (.., item))| match item {
             Item::Bond(s, o, rail) => Some(((*s, *o, rail.rail), n)),
-            Item::Atom(_) | Item::Label(_) | Item::Crossing(..) => None,
+            Item::Atom(_) | Item::Label(_) | Item::Crossing(..) | Item::Face(..) => None,
         })
         .collect();
     // Overlapping model balls show only what lies in front, with seams between.
@@ -4989,7 +5057,11 @@ fn paint_model(
     let mut overlay_drawn = vec![];
     let mut drawn = vec![];
     for (n, (_, _, z, item)) in items.into_iter().enumerate() {
-        let (Item::Bond(i, _, _) | Item::Atom(i) | Item::Label(i) | Item::Crossing(i, _)) = item;
+        let (Item::Bond(i, _, _)
+        | Item::Atom(i)
+        | Item::Label(i)
+        | Item::Crossing(i, _)
+        | Item::Face(i, _)) = item;
         let (alpha, rim, drawn) = if overlay(i) {
             (OVERLAY_OPACITY, &mut overlay_rim, &mut overlay_drawn)
         } else {
@@ -5011,6 +5083,7 @@ fn paint_model(
         );
         let wire = rgb(mix(base, BLACK, if symbol == "C" { 0.35 } else { 0.1 }));
         let primitive = match item {
+            Item::Face(_, face) => face.paint(base, line, model.polyhedra),
             Item::Label(i) => {
                 let (center, factor) = view.project(*rotated.get(i)?);
                 let size = (view.scale * factor * 0.34).clamp(size / 55., size / 16.);
@@ -5490,6 +5563,13 @@ fn crossing_halves(view: &View, model: &Model3d) -> Vec<(usize, [f32; 3])> {
     }
     let mut halves = vec![];
     for c in &cell.crossing {
+        if view
+            .shells
+            .as_ref()
+            .is_some_and(|s| s.centered_on(c.a) || s.centered_on(c.b))
+        {
+            continue;
+        }
         let (Some(&ia), Some(&ib)) = (index.get(&c.a), index.get(&c.b)) else {
             continue;
         };

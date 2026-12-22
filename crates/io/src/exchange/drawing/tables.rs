@@ -119,7 +119,7 @@ impl Writer<'_> {
         )
     }
 
-    pub(super) fn tables(&mut self) -> Result<()> {
+    pub(super) fn tables(&mut self, mut roots: HashMap<Key, CellRef>) -> Result<()> {
         let doc = self.doc;
         if !doc.graphics.iter().any(|g| g.table.is_some()) {
             return Ok(());
@@ -204,7 +204,6 @@ impl Writer<'_> {
                 next = self.tree.node(node)?.parent;
             }
         }
-        let mut roots = HashMap::new();
         for (id, key) in objects {
             let Some(owner) = ownership.cell_of(id) else {
                 continue;

@@ -46,6 +46,10 @@ mod export_input;
 mod host;
 mod io;
 mod mcp_usage;
+#[cfg(feature = "xtb")]
+mod movie;
+#[cfg(feature = "xtb")]
+mod movie_input;
 mod name;
 #[cfg(feature = "xtb")]
 mod path_orbitals;
@@ -225,6 +229,13 @@ async fn run_command(
                 return Ok(FAILURE);
             }
         }
+        #[cfg(feature = "xtb")]
+        Command::TsMovie(command) => movie::run(command, err).map_err(CliError::Failed),
+        #[cfg(not(feature = "xtb"))]
+        Command::TsMovie(_) => {
+            let _ = writeln!(err, "reshiki: xTB is not included in this build");
+            return Ok(FAILURE);
+        }
         Command::TsRsk(command) => {
             #[cfg(feature = "xtb")]
             {
@@ -342,10 +353,19 @@ fn help(topic: Option<&'static commands::CommandSpec>) -> String {
 async fn info(out: &mut dyn Write, err: &mut dyn Write) -> Result<(), CliError> {
     let mut session = Session::new();
     let mut value = session.call("info", json!({}), err).await?.value;
-    value.insert(
-        "cli".into(),
-        json!({"input_formats": input_formats(), "output_formats": output_formats()}),
-    );
+    let mut formats = Map::new();
+    formats.insert("input_formats".into(), json!(input_formats()));
+    formats.insert("output_formats".into(), json!(output_formats()));
+    if cfg!(all(
+        feature = "xtb",
+        any(target_os = "macos", windows, target_os = "linux")
+    )) {
+        formats.insert(
+            "path_animation".into(),
+            json!({"video": "mp4", "codec": "H.264", "posters": "png"}),
+        );
+    }
+    value.insert("cli".into(), formats.into());
     writeln!(out, "{}", labelled(value)).map_err(CliError::Stdout)
 }
 

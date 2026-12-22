@@ -80,3 +80,29 @@ Options:
 Exit 0 for a verified transition state or discovered route, 1 for a calculation
 failure, unverified candidate or endpoint-only result, and 2 for usage or
 review errors. The drawing is saved only when there is a result to store.
+
+Reaction-path movie
+
+Usage: reshiki --cli ts --from DIR|FILE.rsk --animate FILE.mp4 [--result N]
+    [--orbital NAME]... [--localized NAME]... [--iso VALUE]
+    [--size WIDTHxHEIGHT] [--camera W,X,Y,Z|fit-reacting-atoms] [--background white]
+    [--fps N] [--duration SECONDS] [--ts-hold SECONDS] [--posters DIR]
+
+Show the structure or up to four synchronized orbital panels in argument order.
+The profile shows kcal/mol relative to the optimized reactant. Use path-orbitals
+to find orbital names and localized ranks. Output files must be new.
+
+Options:
+  --from PATH                  Read a ts --out-dir with report.json and irc-path.json, or a full .rsk save.
+  --animate FILE.mp4           Create a new H.264 video of the reaction path.
+  --result N                   Pick the zero-based calculation index in a drawing with several paths.
+  --orbital NAME               Show a TS level such as HOMO-1 or a canonical track name. Repeat for more panels.
+  --localized NAME             Show a localized track by label or one-based rank. Repeat for more panels.
+  --iso VALUE                  Use the same isovalue for all panels (default 0.05).
+  --size WIDTHxHEIGHT          Use even pixel dimensions (default 1920x1080, up to 3840x2160).
+  --camera VIEW                Use a W,X,Y,Z quaternion or fit-reacting-atoms (default).
+  --background white           Use white paper. H.264 has no transparent background.
+  --fps N                      Set the frame rate from 1 to 60 (default 30).
+  --duration SECONDS           Set the total running time, including the pause (default 6, maximum 60).
+  --ts-hold SECONDS            Hold the saddle for this long (default 0.6).
+  --posters DIR                Save R.png, TS.png and P.png beside each other in this directory.

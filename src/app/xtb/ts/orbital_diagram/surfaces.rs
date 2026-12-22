@@ -9,17 +9,21 @@ use crate::app::{App, Message};
 use iced::Task;
 use iced::time::Instant;
 use reshiki::graphics::path_animation;
-use reshiki::models3d::surface::{Figure, Look, OrbitalRef, draw, mesh::Mesh};
-use reshiki::qcdata::{Frame, Spin, walsh::WalshDiagram};
-use std::hash::{Hash, Hasher};
+use reshiki::models3d::surface::{Figure, Look, draw, mesh::Mesh};
+#[cfg(not(target_arch = "wasm32"))]
+use reshiki::path_orbitals::export::BACKGROUND_THREADS;
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::app::xtb) use reshiki::path_orbitals::export::export_figure;
+use reshiki::path_orbitals::export::figure;
+pub(in crate::app::xtb::ts) use reshiki::path_orbitals::export::key;
+pub(in crate::app::xtb) use reshiki::path_orbitals::export::row;
+use reshiki::qcdata::{Frame, walsh::WalshDiagram};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// A frame that stays this long counts as resting and gets the full-detail surface.
 pub(crate) const SETTLE: Duration = Duration::from_millis(150);
-/// Sampling threads for one background mesh.
-const BACKGROUND_THREADS: usize = 2;
 
 /// Finished meshes, compared by identity.
 #[derive(Clone)]
@@ -106,71 +110,6 @@ pub(crate) struct Identity {
 
 /// The orbital shown on the path: a canonical character track or a ranked localized one.
 pub(crate) use reshiki::graphics::PathOrbital as Orbital;
-
-/// A sample's phase-aligned AO row and basis. Light saves have neither.
-pub(in crate::app::xtb) fn row(
-    diagram: &WalshDiagram,
-    orbital: Orbital,
-    sample: usize,
-) -> Option<(&[f32], &reshiki::qcdata::BasisSet)> {
-    let (row, basis) = match orbital {
-        Orbital::Canonical(track) => {
-            let point = diagram.point(diagram.tracks.get(track)?, sample)?;
-            (point.coefficients, point.basis)
-        }
-        Orbital::Localized(rank) => {
-            let point = diagram.ibo_point(rank, sample)?;
-            (point.coefficients, point.basis)
-        }
-    };
-    Some((row?, basis?))
-}
-
-/// One sample's mesh key: its phase-aligned row, geometry, basis and isovalue.
-/// The registry is shared by every path, so two paths only share a mesh when
-/// they would build the same one.
-pub(in crate::app::xtb::ts) fn key(
-    diagram: &WalshDiagram,
-    orbital: Orbital,
-    sample: usize,
-    iso: f32,
-    frame: &Frame,
-) -> Option<String> {
-    let (row, basis) = row(diagram, orbital, sample)?;
-    let mut hash = std::hash::DefaultHasher::new();
-    iso.to_bits().hash(&mut hash);
-    for c in row {
-        c.to_bits().hash(&mut hash);
-    }
-    // Saved paths keep coordinates as f32: hash what a reopened file has,
-    // so a full save and reopen asks for the same mesh.
-    let saved = |v: f64| (v as f32).to_bits();
-    frame.numbers.hash(&mut hash);
-    for xyz in &frame.positions_angstrom {
-        xyz.map(saved).hash(&mut hash);
-    }
-    for shell in &basis.shells {
-        (shell.atom, shell.l, shell.pure).hash(&mut hash);
-        for value in shell.exponents_per_bohr2.iter().chain(&shell.coefficients) {
-            saved(*value).hash(&mut hash);
-        }
-    }
-    Some(format!("{}{:016x}", draw::PATH_ORBITAL, hash.finish()))
-}
-
-fn figure(key: &str, (iso, look): (f32, Look)) -> Figure {
-    Figure {
-        orbital: OrbitalRef {
-            result: key.into(),
-            spin: Spin::Alpha,
-            index: 0,
-            localized: false,
-        },
-        iso,
-        look,
-        snapshot: None,
-    }
-}
 
 impl Surfaces {
     /// A paused path still shows the coarse surface until its settle tick.
@@ -597,59 +536,6 @@ impl App {
             }
         }
     }
-}
-
-/// Resolve the exact nearest sample on the export worker, including cold meshes.
-#[cfg(not(target_arch = "wasm32"))]
-pub(in crate::app::xtb) fn export_figure(
-    path: &reshiki::qcdata::IrcPath,
-    plot: &Plot,
-    orbital: Orbital,
-    frame: usize,
-    appearance: (f32, Look),
-    cache: &mut std::collections::HashMap<usize, Arc<[Mesh; 2]>>,
-) -> Result<(Figure, Arc<[Mesh; 2]>), String> {
-    let coordinate = *path
-        .orbital_coordinates()
-        .get(frame)
-        .ok_or("Missing orbital frame.")?;
-    let i = path_animation::nearest_sample(&plot.diagram, coordinate, |_| true).unwrap_or(0);
-    if let Some(meshes) = cache.get(&i) {
-        return Ok((figure(draw::EXPORT_ORBITAL, appearance), meshes.clone()));
-    }
-    let sample = plot
-        .diagram
-        .frames
-        .get(i)
-        .and_then(|s| path.orbital_frame(s.path_index))
-        .ok_or("Missing orbital sample.")?;
-    let key = key(&plot.diagram, orbital, i, appearance.0, &sample)
-        .ok_or("Missing orbital coefficients.")?;
-    let meshes = if let Some(meshes) = draw::path_registered(&key) {
-        meshes
-    } else {
-        let (coefficients, basis) =
-            row(&plot.diagram, orbital, i).ok_or("Missing orbital coefficients.")?;
-        let coefficients = coefficients
-            .iter()
-            .copied()
-            .map(f64::from)
-            .collect::<Vec<_>>();
-        let points = sample
-            .positions_angstrom
-            .iter()
-            .map(|p| p.map(|v| v as f32))
-            .collect::<Vec<_>>();
-        crate::app::xtb::orbitals::compute::export_mesh(
-            basis,
-            &coefficients,
-            &points,
-            appearance.0,
-            BACKGROUND_THREADS,
-        )?
-    };
-    cache.insert(i, meshes.clone());
-    Ok((figure(draw::EXPORT_ORBITAL, appearance), meshes))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]

@@ -22,6 +22,7 @@ use reshiki::models3d::{
 };
 use std::sync::Arc;
 
+mod polyhedra;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) mod refine;
 mod selection;
@@ -94,6 +95,12 @@ pub(crate) enum Setting {
     CopyOpacity(f32),
     /// Turn a crystal to look along a lattice direction.
     LookAlong(models3d::Along),
+    /// Show coordination polyhedra on a crystal's 3D model.
+    Polyhedra(models3d::Polyhedra),
+    /// Toggle an element as a coordination polyhedron center.
+    PolyhedraCenter(&'static str),
+    /// Reset coordination polyhedron centers to automatic defaults.
+    PolyhedraDefaults,
 }
 
 /// The generation in flight; dropping it aborts the worker.
@@ -798,22 +805,45 @@ impl App {
     }
 
     fn set_model(&mut self, setting: Setting) {
-        if self.tab.busy || self.tab.drawing_edit_active() {
+        if !self.idle() {
             return;
         }
         let Some((_, Some(index))) = self.selected_model() else {
             return;
         };
-        if matches!(setting, Setting::Repeat(_) | Setting::LookAlong(_)) && self.model_stale(index)
+        let is_polyhedra = matches!(
+            setting,
+            Setting::Polyhedra(_) | Setting::PolyhedraCenter(_) | Setting::PolyhedraDefaults
+        );
+        if (matches!(setting, Setting::Repeat(_) | Setting::LookAlong(_)) || is_polyhedra)
+            && self.model_stale(index)
         {
             self.status = "Update the model first".into();
             self.error = false;
+            return;
+        }
+        if is_polyhedra
+            && self
+                .tab
+                .doc
+                .models
+                .get(index)
+                .is_none_or(|model| model.cell.is_none() || model.display == Display::TwoD)
+        {
             return;
         }
         let before = self.tab.doc.clone();
         // The opening view is a search for a crystal; only Reset view needs it.
         let reset = matches!(setting, Setting::ResetView)
             .then(|| before.models.get(index).map(|m| m.initial_view(&before)))
+            .flatten();
+        let polyhedra_elements = matches!(setting, Setting::PolyhedraCenter(_))
+            .then(|| {
+                before
+                    .models
+                    .get(index)
+                    .map(|m| models3d::polyhedra::elements(&before, m))
+            })
             .flatten();
         let Some(model) = self.tab.doc.models.get_mut(index) else {
             return;
@@ -842,6 +872,26 @@ impl App {
                 model.size *= model.reach(&before) / reach;
             }
             Setting::LookAlong(_) => model.manual_along = true,
+            Setting::Polyhedra(mode) => model.polyhedra = mode,
+            Setting::PolyhedraCenter(symbol) => {
+                let elements = polyhedra_elements.as_deref().unwrap_or(&[]);
+                let mut centers = match &model.polyhedra_centers {
+                    Some(list) => list.clone(),
+                    None => elements
+                        .iter()
+                        .filter(|element| models3d::polyhedra::default_center(element.as_str()))
+                        .cloned()
+                        .collect(),
+                };
+                if centers.iter().any(|element| element.as_str() == symbol) {
+                    centers.retain(|element| element.as_str() != symbol);
+                    model.polyhedra_centers = Some(centers);
+                } else if elements.iter().any(|element| element.as_str() == symbol) {
+                    centers.push(symbol.to_owned());
+                    model.polyhedra_centers = Some(centers);
+                }
+            }
+            Setting::PolyhedraDefaults => model.polyhedra_centers = None,
         }
         let display = model.display;
         // Every changed repeat lays out a visible 2D drawing along a clear
@@ -1659,6 +1709,12 @@ impl App {
         }
         if model.cell.is_some() {
             body = body.push(crystal_controls("model", model, enabled && !stale));
+            body = body.push(polyhedra::controls(
+                "model",
+                &self.tab.doc,
+                model,
+                enabled && !stale,
+            ));
             body = body.push(field(
                 "Molecule only",
                 toggle(
@@ -1780,6 +1836,20 @@ impl App {
                 .on_press_maybe(
                     (self.idle() && self.tab.model_job.is_none())
                         .then_some(Message::Models3d(Action::Regenerate)),
+                ),
+            );
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            body = body.push(
+                accessible_command(
+                    "model-export-animation",
+                    "Export an animation of this 3D model",
+                    "Export animation…",
+                )
+                .on_press_maybe(
+                    self.can_export_model_animation()
+                        .then_some(Message::GifExport(super::gif_export::Action::OpenModel)),
                 ),
             );
         }

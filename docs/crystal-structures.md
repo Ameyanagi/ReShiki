@@ -187,6 +187,31 @@ with the default controls retain their previous version **30**, or **31** if
 they have custom reaction-label gaps. Older drawings keep their display and
 open with 50% probability, Molecule only off and Include solvent on.
 
+## Coordination polyhedra
+
+When a crystal is shown in **3D** or **Both**, choose **Properties → 3D model →
+Polyhedra** (also in **3D model controls…**) to draw coordination polyhedra
+around bonded centers:
+
+- **Off** hides polyhedra and shows the ordinary 3D model.
+- **With atoms** folds bonds around each selected center into translucent faces
+  while keeping the atoms visible.
+- **Only** draws opaque faces and hides the polyhedra’s center and corner atoms.
+  Other atoms stay visible.
+
+Polyhedra include bonded neighbors outside the unit cell and honor **Repeat**
+and display copies. Under **Centers**, toggle any element present in the crystal
+on or off, or choose **Default** to return to automatic selection (metals with
+four or more neighbors). The first element toggle starts from those automatic
+choices. Turning every element off keeps an explicit empty selection until you
+toggle an element back on or choose **Default**.
+
+Polyhedra affect only the 3D display: the 2D drawing, formula and saved atoms
+and bonds remain unchanged. Each mode, center or **Default** change is one Undo
+step and survives native save and reopen. Drawings using polyhedra settings
+require document version **63**; drawings left at the defaults retain their
+previous version.
+
 ## Editing a crystal
 
 ### In a 3D Studio tab
