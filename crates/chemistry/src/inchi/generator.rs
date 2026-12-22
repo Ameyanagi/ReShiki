@@ -174,7 +174,10 @@ pub async fn generate_with_limits(
 ) -> Result<Output, Error> {
     validate_limits(limits)?;
     let request = transport::encode(input, limits.heap_bytes)?;
-    transport::decode(&exchange(helper, &request, limits.timeout, limits.heap_bytes).await?)
+    transport::decode(
+        &exchange(helper, &request, limits.timeout, limits.heap_bytes).await?,
+        input,
+    )
 }
 
 /// Generate an identifier in a library embedding without launching a helper.
@@ -182,7 +185,7 @@ pub async fn generate_with_limits(
 /// The caller owns cancellation and process resource limits in this mode.
 pub fn generate_in_process(input: &Input) -> Result<Output, Error> {
     let request = transport::encode(input, DEFAULT_HEAP_BYTES)?;
-    transport::decode(&exchange_in_process(&request)?)
+    transport::decode(&exchange_in_process(&request)?, input)
 }
 
 /// Import an InChI in a library embedding, preserving explicit hydrogens.
@@ -195,7 +198,7 @@ pub fn read_in_process(inchi: &str) -> Result<Imported, Error> {
             remove_hydrogens: false,
         },
     )?;
-    transport::decode_import(&exchange_in_process(&request)?)
+    transport::decode_import(&exchange_in_process(&request)?, inchi)
 }
 
 fn exchange_in_process(request: &[u8]) -> Result<Vec<u8>, Error> {
@@ -257,7 +260,10 @@ pub async fn read_with_options(
 ) -> Result<Imported, Error> {
     validate_limits(limits)?;
     let request = transport::encode_import(inchi, limits.heap_bytes, options)?;
-    transport::decode_import(&exchange(helper, &request, limits.timeout, limits.heap_bytes).await?)
+    transport::decode_import(
+        &exchange(helper, &request, limits.timeout, limits.heap_bytes).await?,
+        inchi,
+    )
 }
 
 fn validate_limits(limits: Limits) -> Result<(), Error> {

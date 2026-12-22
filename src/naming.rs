@@ -325,7 +325,7 @@ fn canonical_state(state: &chemistry::stereo::perception::State) -> Result<Strin
     // message; this adapter retains the naming-specific diagnostics and order.
     molecule_names::canonical_identity(state).map_err(|error| match error {
         IdentityRejection::EnhancedStereo => {
-            "Naming doesn't support racemic (AND) or relative (OR) stereo groups yet".into()
+            "Plain molecular identity cannot discard enhanced stereo groups".into()
         }
         IdentityRejection::UnsupportedAtomsOrBonds => {
             "Naming does not support query atoms, radicals or exotic bonds".into()
@@ -336,6 +336,15 @@ fn canonical_state(state: &chemistry::stereo::perception::State) -> Result<Strin
         }
         IdentityRejection::Write(message) => message,
     })
+}
+
+/// The same group identity is stored on an attached molecule-name caption.
+fn import_identity(state: &chemistry::stereo::perception::State) -> Result<String, String> {
+    if state.metadata.groups.is_empty() {
+        canonical_state(state)
+    } else {
+        molecule_names::grouped_identity(state)
+    }
 }
 
 /// Canonical isomeric graph identity, including isotope, charge and specified
@@ -380,6 +389,21 @@ pub fn selected_identity(document: &Document, selected: &[u64]) -> Result<Identi
                 .into(),
         );
     }
+    // A stereo group can correlate centres on disconnected molecules.
+    let groups: HashSet<_> = document
+        .atoms
+        .iter()
+        .filter(|atom| ids.contains(&atom.id))
+        .filter_map(|atom| atom.stereo_group)
+        .collect();
+    if document.atoms.iter().any(|atom| {
+        !ids.contains(&atom.id)
+            && atom
+                .stereo_group
+                .is_some_and(|group| groups.contains(&group))
+    }) {
+        return Err("Select the complete stereo group before generating a name".into());
+    }
     let part = editing::selection(document, &ids.iter().copied().collect::<Vec<_>>());
     drawing_identity(&part, document)
 }
@@ -391,7 +415,7 @@ pub fn structure_smiles(document: &Document) -> Result<String, String> {
         return Err("Naming supports molecular graphs with 1–512 atoms".into());
     }
     let molecule = chemistry::document::prepare(document).map_err(|e| e.to_string())?;
-    canonical_state(&molecule.state)
+    import_identity(&molecule.state)
 }
 
 pub fn document_identity(document: &Document) -> Result<Identity, String> {
@@ -403,7 +427,7 @@ fn drawing_identity(document: &Document, names: &Document) -> Result<Identity, S
         return Err("Naming supports molecular graphs with 1–512 atoms".into());
     }
     let molecule = chemistry::document::prepare(document).map_err(|e| e.to_string())?;
-    let smiles = canonical_state(&molecule.state)?;
+    let smiles = reverse::drawing_smiles(&molecule.state)?;
     if smiles.contains('.') && !molecule_names::charge_balanced_salt(document) {
         return Err("Select one complete molecule or a charge-balanced salt; neutral components, mixtures, net-charged sets and zwitterions mixed with ions are unsupported".into());
     }
@@ -583,6 +607,26 @@ pub fn plain_smiles(identity: &str) -> String {
 }
 
 pub fn verify_identity(expected: &str, actual: &str) -> Result<(), String> {
+    if expected.contains('|') || actual.contains('|') {
+        let read = |s: &str| {
+            if s.len() > molecule_names::MAX_SMILES_BYTES {
+                return Err("The naming identity exceeds the SMILES length limit".into());
+            }
+            // Validate the raw member before CX import can fold hydrogens or
+            // clean a winding that the naming kernel would reject.
+            canonical_smiles(s.split_once('|').map_or(s, |(base, _)| base.trim_end()))?;
+            chemistry::smiles::read(s).map_err(|e| e.to_string())
+        };
+        let left = read(expected)?.prepared.state;
+        let right = read(actual)?.prepared.state;
+        if !left.metadata.groups.is_empty() || !right.metadata.groups.is_empty() {
+            return if import_identity(&left)? == import_identity(&right)? {
+                Ok(())
+            } else {
+                Err("The drawing does not preserve the name's structure and stereo group".into())
+            };
+        }
+    }
     nazuchem_s2n::verify_identity(expected, actual, &kernel_budget())
 }
 

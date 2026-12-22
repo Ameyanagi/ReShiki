@@ -20,7 +20,7 @@ use nazuchem_ir::{
 
 const TETRAHEDRAL_LOSS: &str = "Native import could not retain every specified tetrahedral center; no name or graph was assigned";
 const NONCLASSICAL_STEREO: &str = "Naming supports tetrahedral, ordinary alkene and biaryl axis stereochemistry; other stereo classes cannot be discarded";
-const METADATA: &str = "ReShiki drawings cannot yet store relative configuration (rel, rac, or endo/exo/syn/anti on a chiral ring system), polymer or atom-label semantics. No simplified structure or single enantiomer was drawn";
+const METADATA: &str = "Name import does not support variable attachment positions, polymers, atom labels or attachment points. No simplified structure was drawn";
 // IR keeps H vertices that the former SMILES writer folded. This conservative
 // raw ceiling covers every graph that can fit the worker's 64 KiB response cap;
 // the app applies MAX_NAMING_ATOMS to the projected drawing-import graph.

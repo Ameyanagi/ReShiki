@@ -195,7 +195,10 @@ fn assert_invalid_state(molecule: Molecule, name: &str) {
         "{name}: request encoding"
     );
     assert!(
-        matches!(decode_import(&imported(&molecule)), Err(Error::Protocol(_))),
+        matches!(
+            decode_import(&imported(&molecule), "InChI=1S/CH4/h1H4"),
+            Err(Error::Protocol(_))
+        ),
         "{name}: response decoding"
     );
     assert!(
@@ -330,7 +333,7 @@ fn structural_boundaries_do_not_run_chemical_preparation() {
         .unwrap()
         .validate()
         .unwrap();
-    let actual = decode_import(&imported(&molecule)).unwrap();
+    let actual = decode_import(&imported(&molecule), "InChI=1S/CH4/h1H4").unwrap();
     assert_eq!(
         serde_json::to_value(actual.state.unwrap()).unwrap(),
         serde_json::to_value(molecule.state).unwrap()
@@ -368,12 +371,12 @@ fn failure_statuses_cannot_publish_an_identifier() {
     ] {
         assert!(
             matches!(
-                decode(&generated(status, "InChI=1S/CH4/h1H4")),
+                decode(&generated(status, "InChI=1S/CH4/h1H4"), &molecule()),
                 Err(Error::Protocol(_))
             ),
             "{status:?} with an identifier must be a protocol error"
         );
-        let empty = decode(&generated(status, "")).unwrap();
+        let empty = decode(&generated(status, ""), &molecule()).unwrap();
         assert_eq!(empty.status, status);
         assert!(empty.inchi.is_empty());
     }
@@ -383,9 +386,147 @@ fn failure_statuses_cannot_publish_an_identifier() {
 fn successful_and_warning_statuses_preserve_identifiers() {
     for status in [Status::Success, Status::Warning] {
         for inchi in ["", "InChI=1S/CH4/h1H4"] {
-            let result = decode(&generated(status, inchi)).unwrap();
+            let result = decode(&generated(status, inchi), &molecule()).unwrap();
             assert_eq!(result.status, status);
             assert_eq!(result.inchi, inchi);
         }
     }
+}
+
+#[test]
+fn nonstandard_generation_requires_the_requested_group_and_every_centre() {
+    let input = Molecule::prepare(
+        &smiles::read("C[C@H](O)[C@H](F)Cl |o1:1,3|")
+            .unwrap()
+            .prepared
+            .state,
+        None,
+    )
+    .unwrap();
+    let base = "InChI=1/C3H6ClFO/c1-2(6)3(4)5/h2-3,6H,1H3";
+    let ok = generated(Status::Success, &format!("{base}/t2-,3-/s2"));
+    assert!(decode(&ok, &input).is_ok());
+    assert!(matches!(decode(&ok, &molecule()), Err(Error::Protocol(_))));
+    for layers in [
+        "t2-,3-/s3",
+        "t2-/s2",
+        "t2-,2-/s2",
+        "t2-,3?/s2",
+        "t2-,3-/m0/s2",
+        "t2-,3-/s2/f",
+    ] {
+        let frame = generated(Status::Success, &format!("{base}/{layers}"));
+        assert!(
+            matches!(decode(&frame, &input), Err(Error::Protocol(_))),
+            "{layers}"
+        );
+    }
+    let standard = generated(
+        Status::Success,
+        "InChI=1S/C3H6ClFO/c1-2(6)3(4)5/h2-3,6H,1H3/t2-,3-/m0/s1",
+    );
+    assert!(matches!(decode(&standard, &input), Err(Error::Protocol(_))));
+}
+
+#[test]
+fn normalization_must_preserve_both_the_carbon_and_phosphorus_centres() {
+    let state = smiles::read("C[C@H](F)[P@](C)(=O)O |o1:1,3|")
+        .unwrap()
+        .prepared
+        .state;
+    let input = Molecule::prepare(&state, None).unwrap();
+    // -SRel produces /t3-/s2 after normalization removes P stereochemistry.
+    let output = super::super::generate_in_process(&input).unwrap();
+    assert!(output.inchi.is_empty());
+    assert!(output.auxiliary.is_empty());
+    assert!(output.diagnostics.iter().any(|d| d == groups::LOST));
+}
+
+#[test]
+fn import_handles_isotopic_stereo_and_rejects_ambiguous_groups() {
+    use super::super::{generate_in_process, read_in_process};
+    for expected in [
+        "InChI=1/C4H10O/c1-3-4(2)5/h4-5H,3H2,1-2H3/t4-/s2/i3D/t3-,4+",
+        "InChI=1/C5H9FO/c1-5(7)3-2-4-6/h2,4-5,7H,3H2,1H3/b4-2+/t5-/s2",
+    ] {
+        let state = read_in_process(expected).unwrap().state.unwrap();
+        let input = Molecule::prepare(&state, None).unwrap();
+        assert_eq!(generate_in_process(&input).unwrap().inchi, expected);
+    }
+    for text in [
+        "InChI=1/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/s02",
+        "InChI=1/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/s03",
+        "InChI=1/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/s+2",
+        "InChI=1/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/s+3",
+        "InChI=1/C2H5ClO.C2H5FO/c2*1-2(3)4/h2*2,4H,1H3/t2*2-/s03",
+        "InChI=1/C3H6ClFO/c1-2(6)3(4)5/h2-3,6H,1H3/t2-,3?/s2",
+        "InChI=1/C3H6ClFO/c1-2(6)3(4)5/h2-3,6H,1H3/t2-,3-/s2/f",
+        "InChI=1/C5H8/c1-3-5-4-2/h3-4H,1-2H3/t5-/s2",
+        "InChI=1/C2H5ClO.C2H5FO/c2*1-2(3)4/h2*2,4H,1H3/t2*2-/s2",
+        "InChI=1/C2H5ClO.C2H5FO/c2*1-2(3)4/h2*2,4H,1H3/t2*2-/s2\tlabel",
+        "InChI=1/C2H5ClO.C2H5FO/c2*1-2(3)4/h2*2,4H,1H3/t2*2-/s3\\AA",
+    ] {
+        assert!(
+            matches!(read_in_process(text), Err(Error::Rejected(_))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn kernel_and_client_restore_group_before_record_suffixes() {
+    let id = "InChI=1/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/s3";
+    for suffix in [
+        "",
+        "\nAuxInfo=1/0/N:1,2",
+        "\r\nAuxInfo=1/0/N:1,2",
+        "\tlabel",
+        "\\AA",
+        "\0/s2",
+    ] {
+        let text = format!("{id}{suffix}");
+        let direct = kernel::read(&text, output::Options::default()).unwrap();
+        let client = super::super::read_in_process(&text).unwrap();
+        for imported in [direct, client] {
+            let state = imported.state.unwrap();
+            let group = groups::for_state(&state).unwrap().unwrap();
+            assert_eq!((group.kind, group.atoms.len()), (2, 1), "{text}");
+            let input = Molecule::prepare(&state, None).unwrap();
+            assert_eq!(kernel::generate(&input).unwrap().inchi, id);
+        }
+    }
+}
+
+#[test]
+fn stale_helper_cannot_turn_racemic_into_absolute_or_relative() {
+    let id = "InChI=1/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/s3\\AA";
+    for smiles in ["C[C@H](N)C(=O)O", "C[C@H](N)C(=O)O |o1:1|"] {
+        let state = smiles::read(smiles).unwrap().prepared.state;
+        let input = Molecule::prepare(&state, None).unwrap();
+        assert!(matches!(
+            decode_import(&imported(&input), id),
+            Err(Error::Protocol(_))
+        ));
+    }
+}
+
+#[test]
+fn one_group_cannot_absorb_an_absolute_centre_or_an_axis() {
+    let mixed = smiles::read("C[C@H](O)[C@H](F)Cl |o1:1|")
+        .unwrap()
+        .prepared
+        .state;
+    assert!(groups::for_state(&mixed).is_err());
+    let axial = smiles::read("c1(-c2c(Br)cccc2Cl)c([C@H](O)C)cccc1[C@@H](O)C |wU:0.9,o1:10,17|")
+        .unwrap()
+        .prepared
+        .state;
+    assert!(
+        axial
+            .metadata
+            .bonds
+            .iter()
+            .any(|b| matches!(b.stereo, 6 | 7))
+    );
+    assert!(groups::for_state(&axial).is_err());
 }

@@ -1,5 +1,6 @@
 use super::{Error, MAX_REQUEST_BYTES, Output, Status};
 use crate::inchi::{
+    groups,
     kernel::{self, Molecule},
     output, validation, wire,
 };
@@ -50,7 +51,7 @@ fn strings(values: &[&str]) -> Result<(), Error> {
     }
     Ok(())
 }
-pub(super) fn decode(bytes: &[u8]) -> Result<Output, Error> {
+pub(super) fn decode(bytes: &[u8], input: &Molecule) -> Result<Output, Error> {
     let wire::Reply::Generated(result) = reply(bytes)? else {
         return Err(Error::Protocol("Expected generation response"));
     };
@@ -60,8 +61,20 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Output, Error> {
         &result.log,
         &result.auxiliary,
     ])?;
-    if !result.inchi.is_empty() && !result.inchi.starts_with("InChI=1S/") {
-        return Err(Error::Protocol("Expected a standard InChI"));
+    if !result.inchi.is_empty() {
+        match groups::for_state(&input.state).map_err(Error::Input)? {
+            Some(group)
+                if groups::layer(&result.inchi) != Ok(Some((group.kind, group.atoms.len()))) =>
+            {
+                return Err(Error::Protocol(
+                    "Expected a matching relative or racemic InChI",
+                ));
+            }
+            None if !result.inchi.starts_with("InChI=1S/") => {
+                return Err(Error::Protocol("Expected a standard InChI"));
+            }
+            _ => {}
+        }
     }
     let status = Status::from_code(
         i16::try_from(result.status).map_err(|_| Error::Protocol("Invalid status"))?,
@@ -80,7 +93,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Output, Error> {
         diagnostics: result.diagnostics,
     })
 }
-pub(super) fn decode_import(bytes: &[u8]) -> Result<kernel::Imported, Error> {
+pub(super) fn decode_import(bytes: &[u8], inchi: &str) -> Result<kernel::Imported, Error> {
     let wire::Reply::Imported(result) = reply(bytes)? else {
         return Err(Error::Protocol("Expected import response"));
     };
@@ -93,6 +106,17 @@ pub(super) fn decode_import(bytes: &[u8]) -> Result<kernel::Imported, Error> {
             .map_err(|_| Error::Protocol("Invalid imported molecule"))?;
         if result.unspecified_bonds.len() != state.graph.bonds.len() {
             return Err(Error::Protocol("Invalid imported bond identities"));
+        }
+        // Older protocol-3 development helpers report the same InChI version
+        // but discard /s2 and /s3. Never publish that result as absolute.
+        let expected = groups::input_layer(inchi).map_err(Error::Input)?;
+        let actual = groups::for_state(state)
+            .map_err(Error::Protocol)?
+            .map(|group| (group.kind, group.atoms.len()));
+        if actual != expected {
+            return Err(Error::Protocol(
+                "InChI helper returned a different stereo group. Rebuild the helper",
+            ));
         }
     } else if !result.unspecified_bonds.is_empty() {
         return Err(Error::Protocol("Bond identities without a molecule"));

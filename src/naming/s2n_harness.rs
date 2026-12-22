@@ -718,7 +718,7 @@ fn s2n_fast_subset() {
 }
 
 #[tokio::test]
-async fn grouped_cxsmiles_imports_and_keeps_naming_identity_refusal_927_item_5() {
+async fn grouped_cxsmiles_imports_without_reducing_naming_identity_to_one_enantiomer() {
     for smiles in [
         "C[C@H](O)C(=O)O |r|",
         "C[C@@H](O)C(=O)O |r|",
@@ -752,8 +752,18 @@ async fn grouped_cxsmiles_imports_and_keeps_naming_identity_refusal_927_item_5()
                 .any(|atom| atom.stereo_group.is_some()),
             "{smiles}"
         );
-        let error = super::document_identity(&document).unwrap_err();
-        assert!(error.contains("stereo groups"), "{smiles}: {error}");
+        if smiles.contains("a:3") {
+            let error = super::document_identity(&document).unwrap_err();
+            assert!(error.contains("stereo groups"), "{smiles}: {error}");
+            continue;
+        }
+        let identity = super::document_identity(&document).unwrap();
+        super::verify_identity(smiles, &identity.smiles).unwrap();
+        let (member, _) = identity.smiles.split_once(" |").unwrap();
+        assert!(
+            super::verify_identity(member, &identity.smiles).is_err(),
+            "{smiles}"
+        );
     }
 }
 

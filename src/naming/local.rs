@@ -242,29 +242,21 @@ fn parse_reply_with_mode(bytes: &[u8], name: &str, generation: bool) -> Result<R
     let molecule = reply.molecule.ok_or_else(|| {
         Error::Rejected("The OPSIN Rust port returned no molecular structure".into())
     })?;
-    const SEMANTICS: &str = "ReShiki drawings cannot yet store relative configuration (rel, rac, or endo/exo/syn/anti on a chiral ring system), polymer or atom-label semantics. No simplified structure or single enantiomer was drawn";
-    // Verification alone accepts the single OR group used by endo/exo names.
-    // Import retains its existing fail-closed policy for relative configurations.
-    let relative = match molecule.stereo_groups.as_slice() {
-        [] => None,
-        [
-            nazuchem_ir::StereoGroup {
-                kind: nazuchem_ir::StereoGroupKind::Or(number),
-                stereo,
-                ..
-            },
-        ] if generation
-            && stereo.iter().all(|&index| {
-                matches!(
-                    molecule.stereo.get(index as usize),
-                    Some(nazuchem_ir::Stereo::Tetrahedral { .. })
-                )
-            }) =>
-        {
-            Some((number, stereo))
-        }
-        _ => return Err(Error::Rejected(SEMANTICS.into())),
-    };
+    // The generator's independent endo/exo check accepts one OR group.
+    // A typed name can also describe a racemic pair (AND).
+    let members =
+        match molecule.stereo_groups.as_slice() {
+            [] => None,
+            [g] if matches!(g.kind, nazuchem_ir::StereoGroupKind::Or(_))
+                || !generation && matches!(g.kind, nazuchem_ir::StereoGroupKind::And(_)) =>
+            {
+                Some(g.stereo.len())
+            }
+            _ => return Err(Error::Rejected(
+                "This name needs unsupported stereo groups. No single enantiomer was substituted"
+                    .into(),
+            )),
+        };
     let prepared = crate::molecule_names::from_ir(&molecule).map_err(Error::Rejected)?;
     let (prepared, ir_atoms) =
         crate::molecule_names::name_import_projection(&prepared).map_err(Error::Rejected)?;
@@ -273,9 +265,22 @@ fn parse_reply_with_mode(bytes: &[u8], name: &str, generation: bool) -> Result<R
             "Naming supports at most 512 input atom tokens; no oversized graph was imported".into(),
         ));
     }
+    if let Some(expected) = members
+        && !matches!(prepared.state.metadata.groups.as_slice(), [group]
+            if group.bonds.is_empty() && !group.atoms.is_empty() && group.atoms.len() == expected)
+    {
+        return Err(Error::Rejected(
+            "The drawing cannot retain every member of this name's tetrahedral stereo group".into(),
+        ));
+    }
     let mut identity_state = prepared.state.clone();
     identity_state.metadata.groups.clear();
-    let canonical_smiles = super::canonical_state(&identity_state).map_err(Error::Rejected)?;
+    let canonical_smiles = if generation {
+        super::canonical_state(&identity_state)
+    } else {
+        super::import_identity(&prepared.state)
+    }
+    .map_err(Error::Rejected)?;
     if !generation
         && prepared
             .state
@@ -304,33 +309,20 @@ fn parse_reply_with_mode(bytes: &[u8], name: &str, generation: bool) -> Result<R
     };
     let written = write_smiles(&display_state)?;
     let mut smiles = written.text;
-    if let Some((number, stereo)) = relative {
-        let mut centers = stereo
-            .iter()
-            .filter_map(|&index| match molecule.stereo.get(index as usize) {
-                Some(nazuchem_ir::Stereo::Tetrahedral { center, .. }) => written
-                    .atom_order
-                    .iter()
-                    .position(|&atom| ir_atoms.get(atom) == Some(&(*center as usize))),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        centers.sort_unstable();
-        smiles.push_str(&format!(
-            " |o{number}:{}|",
-            centers
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        ));
+    if members.is_some() {
+        let suffix = crate::chemistry::smiles::write::cx_groups(
+            &prepared.state.metadata,
+            &written.atom_order,
+        )
+        .map_err(|error| Error::Rejected(error.to_string()))?;
+        smiles.push_str(&suffix);
     }
     let projected = molecule.displayed_locants();
     // Locants compare constitution against the drawing. Private axial maps are
     // only for isomeric identity and must not enter this unmarked source view.
     let locant_source = write_smiles(&identity_state)?;
     let locants = Locants {
-        smiles: if relative.is_some() {
+        smiles: if members.is_some() {
             smiles.clone()
         } else {
             locant_source.text
@@ -366,7 +358,7 @@ fn parse_reply_with_mode(bytes: &[u8], name: &str, generation: bool) -> Result<R
     // Put cations first to match the conventional order used in salt names.
     // Stable sorting preserves the parser's atom order and stereo within each component.
     // Relative CX groups must retain the parser's atom indices.
-    let smiles = if relative.is_none() && smiles.contains('.') {
+    let smiles = if members.is_none() && smiles.contains('.') {
         let mut offset = 0;
         let mut components = smiles
             .split('.')
@@ -394,7 +386,7 @@ fn parse_reply_with_mode(bytes: &[u8], name: &str, generation: bool) -> Result<R
     } else {
         smiles
     };
-    let synonyms = if smiles.contains('.') {
+    let synonyms = if members.is_some() || smiles.contains('.') {
         vec![]
     } else {
         super::aliases_for_smiles(&canonical_smiles).map_err(Error::Worker)?

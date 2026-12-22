@@ -211,5 +211,12 @@ Formats:
   imports as an AND group of the configured centres, as RDKit reads it.
 - CDXML and CDX, including the clipboard, read and write `EnhancedStereoType`
   and `EnhancedStereoGroupNum`.
-- InChI and naming do not support the groups yet and say so instead of giving
-  an identifier for the drawn enantiomer.
+- InChI can describe a single connected molecule when one group covers every
+  specified tetrahedral centre. ReShiki writes a nonstandard InChI with
+  `/s3` for AND (racemic) or `/s2` for OR (relative). It checks that the
+  result still contains the group and all its centres. If normalization
+  drops a centre or the molecule has several groups, use CXSMILES or
+  MOL V3000 to keep the assignments.
+- [Chemical naming](chemical-naming-rust.md#limits) uses `rac-` for an AND
+  group and `rel-` for an OR group when the name describes the whole group
+  and can be verified. A name cannot retain the drawing's group number.

@@ -11,7 +11,7 @@ use super::{
 use crate::{
     chemistry::{
         self, document as molecular,
-        inchi::{generator, helper, input, kernel, key},
+        inchi::{generator, groups as inchi_groups, helper, input, kernel, key},
         molfile, rings, smiles,
     },
     document::Document,
@@ -129,17 +129,6 @@ struct Draft {
 pub(crate) const ALLENE_INCHI_NOTICE: &str = "Allene InChI and InChIKey require an ordinary 2D depiction; use stereochemical SMILES or MOL export";
 pub const SMILES_AXIAL_NOTICE: &str =
     "SMILES has no notation for atropisomer axes; the axial configuration was dropped.";
-pub(crate) const STEREO_GROUP_INCHI_NOTICE: &str =
-    "InChI export doesn't support racemic (AND) or relative (OR) stereo groups yet";
-
-fn has_stereo_groups(molecule: &molecular::Molecule) -> bool {
-    molecule
-        .state
-        .metadata
-        .groups
-        .iter()
-        .any(|group| matches!(group.kind, 1 | 2))
-}
 
 fn has_allene_stereo(molecule: &molecular::Molecule) -> bool {
     molecule
@@ -490,12 +479,6 @@ fn begin(request: &Request, prepared: Option<&Prepared>) -> Result<Draft, Error>
     let projected = molfile::has_projected_coordinates(document);
     if request.operation == "export"
         && request.format.as_deref() == Some("inchi")
-        && has_stereo_groups(&prepared.molecule)
-    {
-        return Err(Error::Chemistry(STEREO_GROUP_INCHI_NOTICE.into()));
-    }
-    if request.operation == "export"
-        && request.format.as_deref() == Some("inchi")
         && allene_inchi_unavailable(&prepared.molecule, projected)
     {
         return Err(Error::Chemistry(ALLENE_INCHI_NOTICE.into()));
@@ -547,7 +530,7 @@ fn prepare_identifiers(
     // Allene parity is passed through real planar coordinates and terminal
     // wedges. Projected drawings cannot use that route without inventing XY.
     let inchi = if identifiers
-        && !has_stereo_groups(molecule)
+        && inchi_groups::for_state(&molecule.state).is_ok()
         && !bonds.iter().any(|b| matches!(b.order, 5 | 6))
         && !allene_inchi_unavailable(molecule, projected)
     {
@@ -662,12 +645,18 @@ fn finish(
                 response.warnings.extend(analysis.smiles_notice.clone());
                 analysis.smiles.clone()
             }
-            "inchi" => response
-                .analysis
-                .as_ref()
-                .ok_or(Error::Empty)?
-                .inchi
-                .clone(),
+            "inchi" => {
+                let inchi = &response.analysis.as_ref().ok_or(Error::Empty)?.inchi;
+                if inchi.is_empty() {
+                    let state = &prepared.ok_or(Error::MissingPrepared)?.molecule.state;
+                    match inchi_groups::for_state(state) {
+                        Err(reason) => return Err(Error::Chemistry(reason.into())),
+                        Ok(Some(_)) => return Err(Error::Chemistry(inchi_groups::LOST.into())),
+                        Ok(None) => {}
+                    }
+                }
+                inchi.clone()
+            }
             "mol" => {
                 let molecule = &prepared.ok_or(Error::MissingPrepared)?.molecule;
                 let (output, stereo_fallback) = molfile::write_drawing_absolute(

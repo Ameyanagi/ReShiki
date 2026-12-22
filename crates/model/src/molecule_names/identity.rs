@@ -23,6 +23,13 @@ pub enum IdentityRejection {
 pub fn canonical_identity(
     state: &chemistry::stereo::perception::State,
 ) -> Result<String, IdentityRejection> {
+    canonical_traversal(state).map(|smiles| smiles.text)
+}
+
+/// Retain the correspondence between the identity SMILES and the input atoms.
+pub fn canonical_traversal(
+    state: &chemistry::stereo::perception::State,
+) -> Result<chemistry::smiles::traversal::Output, IdentityRejection> {
     if !state.metadata.groups.is_empty() {
         return Err(IdentityRejection::EnhancedStereo);
     }
@@ -91,7 +98,7 @@ pub fn canonical_identity(
             return Err(IdentityRejection::UnsupportedAtomsOrBonds);
         }
     }
-    Ok(smiles.text)
+    Ok(smiles)
 }
 
 /// The identity named by an unknown-configuration drawing. Clear only the

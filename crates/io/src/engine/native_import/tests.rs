@@ -2637,7 +2637,8 @@ async fn coordinate_bearing_reaction_wedges_keep_main_results() -> anyhow::Resul
 }
 
 #[tokio::test]
-async fn reaction_wedges_on_nonsingle_bonds_match_silent_molecule_imports() -> anyhow::Result<()> {
+async fn reaction_wedges_on_nonsingle_bonds_warn_and_keep_molecular_chemistry() -> anyhow::Result<()>
+{
     use crate::reactions::Role;
     let engine = crate::engine::LocalEngine::in_process();
     for (
@@ -2682,8 +2683,8 @@ async fn reaction_wedges_on_nonsingle_bonds_match_silent_molecule_imports() -> a
         ),
         ("CC>N>C#N", "C#N", Role::Product, "4.1", "1.0", "", 5, 2),
     ] {
-        // Molecular import clears the same paint with no notice, including
-        // retained CX conformers. Reaction import must do so for every role.
+        // Molecular import still clears the same paint silently. Reaction
+        // notices must identify the participant even for retained conformers.
         for dimension in [None, Some(false), Some(true)] {
             let coordinates = |count| match dimension {
                 None => String::new(),
@@ -2718,7 +2719,10 @@ async fn reaction_wedges_on_nonsingle_bonds_match_silent_molecule_imports() -> a
                     .await
                     .map_err(anyhow::Error::msg)?;
                 assert!(
-                    actual.warnings.is_empty(),
+                    matches!(actual.warnings.as_slice(), [warning]
+                        if warning.contains(&format!("CXSMILES {flag} "))
+                            && warning.contains(&format!("in {role:?} 1."))
+                            && is_partial_import_warning(warning)),
                     "{reaction_text}: {:?}",
                     actual.warnings
                 );

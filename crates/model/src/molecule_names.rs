@@ -11,10 +11,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 mod axis_markers;
+mod grouped;
+pub use grouped::{GROUP_SCOPE, grouped_identity};
 mod identity;
 mod ir;
 pub use identity::{
-    IdentityRejection, canonical_identity, unknown_atom_units, unspecified_unknown_stereo,
+    IdentityRejection, canonical_identity, canonical_traversal, unknown_atom_units,
+    unspecified_unknown_stereo,
 };
 pub use ir::{from_ir, name_import_projection};
 
@@ -278,19 +281,26 @@ pub(crate) fn identity(doc: &Document, atoms: &[u64]) -> Result<String, String> 
     // Use the shared fragment path so abbreviations and unresolved semantic
     // metadata cannot disappear before chemical validation.
     let part = crate::editing::analysis_document(doc, atoms);
-    if part.atoms.iter().any(|atom| atom.stereo_group.is_some()) {
-        return Err("Generated names do not yet support enhanced stereo groups".into());
+    let groups: HashSet<_> = part.atoms.iter().filter_map(|a| a.stereo_group).collect();
+    if !groups.is_empty()
+        && doc
+            .atoms
+            .iter()
+            .any(|a| a.stereo_group.is_some_and(|g| groups.contains(&g)) && !atoms.contains(&a.id))
+    {
+        return Err("A name must include the complete stereo group".into());
     }
     let state = chemistry::document::prepare(&part)
         .map_err(|error| error.to_string())?
         .state;
+    if !groups.is_empty() || !state.metadata.groups.is_empty() {
+        return grouped_identity(&state);
+    }
     // Unlike naming::canonical_state, caption identity reports one semantics
     // message for every rejection; keep its document pre-checks above separate.
     canonical_identity(&state).map_err(|error| match error {
         IdentityRejection::Write(message) => message,
-        IdentityRejection::EnhancedStereo => {
-            "Generated names do not yet support enhanced stereo groups".into()
-        }
+        IdentityRejection::EnhancedStereo => GROUP_SCOPE.into(),
         IdentityRejection::UnsupportedAtomsOrBonds | IdentityRejection::NonclassicalStereo => {
             "Unsupported chemical semantics invalidate a generated name".into()
         }
@@ -440,7 +450,7 @@ fn closed_parts(doc: &Document, names: &[MoleculeName]) -> Option<Vec<Document>>
         || doc
             .atoms
             .iter()
-            .any(|a| a.attachment.is_some() || !a.centroid.is_empty())
+            .any(|a| a.attachment.is_some() || !a.centroid.is_empty() || a.stereo_group.is_some())
     {
         return None;
     }

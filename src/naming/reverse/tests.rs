@@ -41,7 +41,16 @@ fn generated_record_keeps_reconstruction_smiles_order_for_locants() {
 #[test]
 fn rule_protocol_checks_profile_input_and_bounded_name() {
     let reply = json!({"operation":"generate","protocol":worker::PROTOCOL,"profile":openclatura::PROFILE,"input":"CCO","result":{"Ok":{"text":"ethanol","status":{"status":"preferred"},"alternatives":[],"omitted_stereo":[],"omitted_units":0}}});
-    let generated = parse_response(&serde_json::to_vec(&reply).unwrap(), "CCO").unwrap();
+    let bytes = serde_json::to_vec(&reply).unwrap();
+    let generated = parse_response(&bytes, "CCO").unwrap();
+    let mut oversized = bytes.clone();
+    oversized.resize(worker::WIRE_LIMIT + 1, b' ');
+    for invalid in [&bytes[..bytes.len() - 1], &bytes.repeat(2), &oversized] {
+        assert!(matches!(
+            parse_response(invalid, "CCO"),
+            Err(Error::Worker(_))
+        ));
+    }
     assert_eq!(generated.text, "ethanol");
     assert_eq!(generated.status, NameStatus::Preferred);
     assert!(generated.alternatives.is_empty());
@@ -792,4 +801,105 @@ async fn undefined_xi_falls_back_to_the_plain_name_for_salts_and_isotopes() {
         let record = generate_name(&identity, Cancel::default()).await.unwrap();
         assert_eq!(record.title, name);
     }
+}
+
+#[tokio::test]
+async fn grouped_names_roundtrip_through_strict_import_without_enantiomer_aliases() {
+    let engine = crate::engine::LocalEngine::in_process();
+    for (name, prefix) in [
+        ("(rac)-lactic acid", "rac-"),
+        ("rel-(1R,2R)-cyclohexane-1,2-diol", "rel-"),
+        ("rel-(2R,3R)-3-chlorobutan-2-ol", "rel-"),
+    ] {
+        let source = super::super::resolve_name(name, Cancel::default())
+            .await
+            .unwrap();
+        let drawing = engine
+            .request(crate::engine::Request::import_prepared(
+                source.prepared.unwrap(),
+            ))
+            .await
+            .unwrap()
+            .document
+            .unwrap();
+        let identity = super::super::document_identity(&drawing).unwrap();
+        let record = generate_name(&identity, Cancel::default())
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(record.title.starts_with(prefix), "{}", record.title);
+        assert_eq!(
+            record.systematic_name.as_deref(),
+            Some(record.title.as_str())
+        );
+        assert_eq!(
+            record.name_status,
+            Some(NameStatus::Unverified(
+                super::super::NameReason::UnauditedPath
+            ))
+        );
+        assert!(record.alternatives.is_empty());
+        assert!(record.synonyms.is_empty());
+        let parsed = super::super::resolve_name(&record.title, Cancel::default())
+            .await
+            .unwrap();
+        super::super::verify_identity(&source.smiles, &parsed.smiles).unwrap();
+        assert_eq!(record.canonical_smiles, parsed.canonical_smiles);
+    }
+}
+
+#[test]
+fn grouped_names_reject_mixed_partial_independent_disconnected_and_meso_groups() {
+    for smiles in [
+        "C[C@H](O)[C@H](F)Cl |a:1,&1:3|",
+        "C[C@H](O)[C@H](F)Cl |o1:1|",
+        "C[C@H](O)[C@H](F)Cl |o1:1,o2:3|",
+        "C[C@H](O)F.C[C@H](O)Cl |&1:1,5|",
+        "C[C@H](O)[C@H](O)C |&1:1,3|",
+    ] {
+        let state = crate::chemistry::smiles::read(smiles)
+            .unwrap()
+            .prepared
+            .state;
+        assert!(drawing_smiles(&state).is_err(), "{smiles}");
+    }
+}
+
+#[tokio::test]
+async fn grouped_names_refuse_wrong_diastereomer_and_retained_fallback() {
+    let source = super::super::resolve_name("rel-(2R,3R)-3-chlorobutan-2-ol", Cancel::default())
+        .await
+        .unwrap();
+    let identity = Identity {
+        smiles: source.canonical_smiles,
+        naming_smiles: None,
+        unknown_stereo_smiles: None,
+        write_unknown_stereo: false,
+        warnings: vec![],
+    };
+    let candidate = openclatura::Name {
+        text: "(2R,3S)-3-chlorobutan-2-ol".into(),
+        status: NameStatus::Preferred,
+        alternatives: vec![],
+        omitted_stereo: vec![],
+        omitted_units: 0,
+        verification: None,
+    };
+    let result = reconstruct(
+        &identity,
+        identity.smiles.clone(),
+        candidate,
+        &Cancel::default(),
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Rejected(_))), "{result:?}");
+    let rejected = Error::Rejected("unsupported parent".into());
+    let error = finish_generation(
+        &identity,
+        &identity.smiles,
+        Err(rejected.clone()),
+        &Cancel::default(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, rejected);
 }
