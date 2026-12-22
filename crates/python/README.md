@@ -30,6 +30,12 @@ SVG output draws text as outlines, so it looks the same in every viewer. Pass
 `svg_text="live"`, as in `aspirin.svg(svg_text="live")`, to keep editable
 `<text>` elements instead.
 
+PNG, SVG and PDF include the editable drawing by default. Reopen one with
+`reshiki.Drawing.open("aspirin.png")` or `reshiki.parse(figure.png())`.
+Anyone with the picture can recover that drawing. For journal submissions
+or publication, use `figure.save("aspirin.pdf", editable=False)`.
+If the compressed drawing exceeds 2 MB, the picture is saved without it.
+
 ## Predict NMR
 
 `reshiki.Molecule.from_smiles("CCOC(C)=O").predict_nmr("13C")` predicts ¹³C,

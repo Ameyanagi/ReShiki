@@ -22,6 +22,8 @@ pub use worker::respond as worker_respond;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "linux")]
 use linux::invoke_encoded;
 
@@ -43,6 +45,8 @@ mod copy_as;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod model_files;
 mod name;
+#[cfg(not(target_arch = "wasm32"))]
+mod office;
 pub use copy_as::{
     CopyFormat, PreparedCopy, chemical_snapshot, chemical_text_snapshot, prepare_as,
     prepare_chemical_text, prepare_model_file, prepare_name, selection_or_drawing, write_prepared,
@@ -120,6 +124,8 @@ impl Representation {
 #[derive(Serialize)]
 struct CommandRequest<'a> {
     operation: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item: Option<usize>,
     representations: &'a [Representation],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     formats: &'a [String],
@@ -143,22 +149,29 @@ fn encode_ordered_request(
     skip_embedded: bool,
     generation: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    priority::read_formats(formats, operation == "read_picture")?;
-    priority::validate_skip_sources(skip_sources)?;
-    priority::validate_generation(generation)?;
-    let input = serde_json::to_vec(&CommandRequest {
+    CommandRequest {
         operation,
+        item: None,
         representations,
         formats,
         skip_sources,
         skip_embedded,
         generation,
-    })
-    .map_err(|e| e.to_string())?;
-    if input.len() > JSON_LIMIT {
-        return Err("Clipboard request is too large".into());
     }
-    Ok(input)
+    .encode()
+}
+
+impl CommandRequest<'_> {
+    fn encode(self) -> Result<Vec<u8>, String> {
+        priority::read_formats(self.formats, self.operation == "read_picture")?;
+        priority::validate_skip_sources(self.skip_sources)?;
+        priority::validate_generation(self.generation)?;
+        let input = serde_json::to_vec(&self).map_err(|e| e.to_string())?;
+        if input.len() > JSON_LIMIT {
+            return Err("Clipboard request is too large".into());
+        }
+        Ok(input)
+    }
 }
 
 #[derive(Deserialize)]
@@ -342,6 +355,11 @@ async fn invoke_encoded(_operation: &str, _input: Vec<u8>) -> Result<Packet, Str
 
 #[cfg(not(any(windows, target_os = "linux", target_arch = "wasm32")))]
 async fn invoke_encoded(_operation: &str, input: Vec<u8>) -> Result<Packet, String> {
+    worker_reply(input).await
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_arch = "wasm32")))]
+async fn worker_reply<T: serde::de::DeserializeOwned>(input: Vec<u8>) -> Result<T, String> {
     let mut command = Command::new(helper()?);
     command.arg(crate::workers::CLIPBOARD_WORKER);
     let mut child = command
@@ -774,6 +792,18 @@ fn copy_images_with_drawing(
     ));
     drop(vectors);
     #[cfg(windows)]
+    if !browser && image_only {
+        images.push((
+            "emf",
+            clipboard_figure(doc, "emf", pictures, drawing).and_then(|figure| {
+                if figure.bytes.len() > crate::pictures::MAX_BYTES {
+                    return Err("Metafile exceeds the 16 MB clipboard limit".into());
+                }
+                Ok(Representation::new("image/emf", &figure.bytes))
+            }),
+        ));
+    }
+    #[cfg(windows)]
     if !image_only && !browser && pictures.editable {
         images.push((
             "Office preview",
@@ -834,11 +864,14 @@ pub async fn paste_with_warnings(
     engine: LocalEngine,
     image_only: bool,
 ) -> Result<PasteOutcome, String> {
-    read_candidates(image_only, read_packet, move |item, drawing_failed| {
+    #[cfg(target_os = "macos")]
+    let result = macos::paste(engine, image_only, worker_reply).await?;
+    #[cfg(not(target_os = "macos"))]
+    let result = read_candidates(image_only, read_packet, move |item, drawing_failed| {
         import_candidate(engine.clone(), item, image_only, drawing_failed)
     })
-    .await?
-    .ok_or_else(|| {
+    .await?;
+    result.ok_or_else(|| {
         if image_only {
             "No picture on the clipboard"
         } else {
@@ -956,6 +989,10 @@ where
         match candidate.result {
             Ok(Some(value)) => return Ok(Some(value)),
             Ok(None) => {}
+            // The remaining Finder representations describe the file's name
+            // and icon. They are not alternate encodings of its contents.
+            #[cfg(target_os = "macos")]
+            Err(error) if kind == "public.file-url" => return Err(error),
             Err(error) => {
                 let failures = if candidate.drawing {
                     &mut drawing_failure
@@ -982,8 +1019,13 @@ struct Candidate<T> {
 fn remember_failure(failure: &mut Option<(usize, String)>, kind: &str, error: String) {
     let rank = if error.contains("newer version of ReShiki") {
         0
-    } else if matches!(kind, NATIVE | "dev.moruno.drawing")
-        || error.contains("carries a ReShiki drawing")
+    } else if matches!(
+        kind,
+        NATIVE
+            | "dev.moruno.drawing"
+            | "com.microsoft.Art--GVML-ClipFormat"
+            | "application/x-openoffice-drawing"
+    ) || error.contains("carries a ReShiki drawing")
     {
         1
     } else if kind.contains("cdx") || kind == "application/x-chemdraw" {
@@ -1040,7 +1082,7 @@ async fn paste_packet_with_warnings(
 ) -> Result<PasteOutcome, String> {
     read_candidates(
         image_only,
-        |formats, _, _, _| {
+        |formats: Vec<String>, _, _, _| {
             let item = formats.iter().find_map(|kind| {
                 packet
                     .representations
@@ -1093,6 +1135,10 @@ async fn import_candidate(
         || item.kind == "application/x-chemdraw";
     let result = async {
         let data = item.bytes()?;
+        #[cfg(target_os = "macos")]
+        if !image_only && item.kind == "public.file-url" {
+            return macos::file(engine, data).await.map(Some);
+        }
         if item.kind == NATIVE || item.kind == "dev.moruno.drawing" {
             return crate::task::spawn_blocking(move || PasteOutcome::from_native_json(&data))
                 .await
@@ -1131,11 +1177,33 @@ async fn import_candidate(
             .await
             .map_err(|e| e.to_string())?;
         }
-        if !image_only && matches!(item.kind.as_str(), "com.adobe.pdf" | "public.svg-image") {
-            let format = if item.kind == "com.adobe.pdf" {
-                "PDF"
-            } else {
-                "SVG"
+        #[cfg(not(target_arch = "wasm32"))]
+        type OfficeReader = fn(&[u8]) -> Candidate<PasteOutcome>;
+        #[cfg(not(target_arch = "wasm32"))]
+        let reader: Option<OfficeReader> = match item.kind.as_str() {
+            "com.microsoft.Art--GVML-ClipFormat" => Some(office::paste),
+            #[cfg(target_os = "linux")]
+            "application/x-openoffice-drawing" => Some(office::paste_impress),
+            _ => None,
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if !image_only && let Some(read) = reader {
+            let candidate = crate::task::spawn_blocking(move || read(&data))
+                .await
+                .map_err(|e| e.to_string())?;
+            drawing = candidate.drawing;
+            return candidate.result;
+        }
+        if !image_only
+            && matches!(
+                item.kind.as_str(),
+                "com.adobe.pdf" | "public.svg-image" | "com.microsoft.image-svg-xml" | "image/emf"
+            )
+        {
+            let format = match item.kind.as_str() {
+                "com.adobe.pdf" => "PDF",
+                "image/emf" => "EMF",
+                _ => "SVG",
             };
             if let Some(result) = crate::task::spawn_blocking(move || payload::read(&data))
                 .await

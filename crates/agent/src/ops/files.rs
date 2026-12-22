@@ -364,7 +364,7 @@ struct Saved {
 /// The native file of `doc`, `Document::file_json` as the app saves it, at
 /// most `limit` ([`Budgets::max_output_bytes`]) bytes, as [`export_bytes`]
 /// bounds every other format.
-fn native_bytes(doc: &Document, limit: usize) -> Result<Vec<u8>, OpError> {
+pub fn native_bytes(doc: &Document, limit: usize) -> Result<Vec<u8>, OpError> {
     let bytes = doc.file_json().map_err(OpError::failed)?;
     if bytes.len() > limit {
         return Err(OpError::new(
@@ -417,7 +417,9 @@ pub(crate) async fn file_save(
         })
         .await?;
     let (bytes, receipt, mut messages) = match format.export() {
-        Some(export) => export_bytes(&ctx, &engine, doc, export, pages, svg_text, &budgets).await?,
+        Some(export) => {
+            export_bytes(&ctx, &engine, doc, export, pages, svg_text, false, &budgets).await?
+        }
         None => {
             let limit = budgets.max_output_bytes;
             let bytes = ctx.blocking(move || native_bytes(&doc, limit)).await?;

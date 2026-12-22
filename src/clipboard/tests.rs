@@ -168,6 +168,35 @@ async fn copied_pictures_restore_the_visible_snapshot_on_desktop_and_browser() {
 }
 
 #[tokio::test]
+async fn python_png_pastes_as_the_original_editable_molecule() {
+    // Molecule.from_smiles("CCO").with_style(font_size=15, bond_length=24).png(width=192)
+    let png = include_bytes!("../../tests/fixtures/editable-drawing/python-ethanol.png");
+    let pasted = paste_packet_with_warnings(
+        LocalEngine::in_process(),
+        Packet {
+            generation: Some("python".into()),
+            representations: vec![Representation::new("public.png", png)],
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pasted.source, PasteSource::Native);
+    let doc = pasted.document;
+    assert!(doc.graphics.is_empty());
+    assert_eq!(
+        doc.atoms
+            .iter()
+            .map(|a| a.element.as_str())
+            .collect::<Vec<_>>(),
+        ["C", "C", "O"]
+    );
+    assert_eq!(doc.bonds.len(), 2);
+    assert_eq!(doc.drawing_style.font_size_pt, 15.);
+    assert_eq!(doc.drawing_style.bond_length_pt, 24.);
+}
+
+#[tokio::test]
 async fn png_paste_restores_the_drawing_unless_paste_picture_was_requested() {
     let mut source = Document::default();
     source.add_atom("O", Default::default());
@@ -1673,7 +1702,15 @@ fn adaptive_raster_wrappers_keep_publication_size_from_actual_resolution() {
     }
 }
 
-fn paste_test_picture(kind: &str, format: image::ImageFormat) -> Representation {
+pub(super) fn one_megapixel_photo() -> Document {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_luma8(1_000, 1_000)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    crate::pictures::clipboard_document(bytes.get_ref()).unwrap()
+}
+
+pub(super) fn paste_test_picture(kind: &str, format: image::ImageFormat) -> Representation {
     let mut bytes = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(2, 2)
         .write_to(&mut bytes, format)
@@ -2107,7 +2144,7 @@ async fn lazy_paste_reads_only_until_success_and_explicit_picture_paste_ignores_
         let mut reads = Vec::new();
         let result = read_candidates(
             picture_only,
-            |formats, _, _, _| {
+            |formats: Vec<String>, _, _, _| {
                 let item = formats
                     .iter()
                     .find_map(|kind| offered.iter().find(|item| &item.kind == kind))
@@ -2157,7 +2194,7 @@ async fn failed_office_drawing_retries_standalone_native_without_repeating_offic
     let mut skips = Vec::new();
     let result = read_candidates(
         false,
-        |formats, _, skip_embedded, _| {
+        |formats: Vec<String>, _, skip_embedded: bool, _| {
             assert!(formats.contains(&NATIVE.to_owned()));
             skips.push(skip_embedded);
             std::future::ready(Ok(Packet {
@@ -2191,7 +2228,7 @@ async fn failed_transport_alias_is_consumed_once_before_the_next_alias() {
     let mut reads = Vec::new();
     let result = read_candidates(
         false,
-        |formats, skip_sources, _, _| {
+        |formats: Vec<String>, skip_sources: Vec<String>, _, _| {
             assert!(formats.contains(&primary.kind));
             let item = [&primary, &alternate]
                 .into_iter()
@@ -2330,7 +2367,7 @@ async fn changed_generation_aborts_before_importing_the_replacement_candidate() 
         let mut imports = 0;
         let result = read_candidates(
             false,
-            |_, sources, embedded, generation| {
+            |_, sources: Vec<String>, embedded: bool, generation: Option<String>| {
                 calls += 1;
                 if calls == 1 {
                     assert!(generation.is_none());

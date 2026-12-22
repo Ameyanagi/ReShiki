@@ -306,6 +306,7 @@ pub(crate) struct Export {
 /// `convert`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Convert {
+    pub(crate) editable: bool,
     pub(crate) input: Input,
     pub(crate) export: Export,
     pub(crate) labels: Option<Labels>,
@@ -326,6 +327,7 @@ pub(crate) const LABEL_FORMATS: &[&str] = &["svg", "png", "pdf", "cdxml", "cdx"]
 /// `render`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Render {
+    pub(crate) editable: bool,
     pub(crate) input: Input,
     pub(crate) preview: Preview,
 }
@@ -376,6 +378,7 @@ pub(crate) struct Preview {
 /// `compose`: the Proposal file, or `None` for standard input.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Compose {
+    pub(crate) editable: bool,
     pub(crate) proposal: Option<PathBuf>,
     pub(crate) export: Export,
 }
@@ -1616,6 +1619,7 @@ struct Options {
     svg: Option<OsString>,
     diagram: Option<OsString>,
     svg_text: SvgText,
+    no_editable_drawing: bool,
     pages: bool,
     dark: bool,
     force: bool,
@@ -1761,6 +1765,7 @@ fn parse_options(
             }
         } else {
             match name {
+                "--no-editable-drawing" => options.no_editable_drawing = true,
                 "--pages" => options.pages = true,
                 "--dark" => options.dark = true,
                 "--force" => options.force = true,
@@ -1960,6 +1965,7 @@ fn convert(options: &Options) -> Result<Command, String> {
         }
     };
     Ok(Command::Convert(Convert {
+        editable: !options.no_editable_drawing,
         input,
         export,
         labels,
@@ -2156,6 +2162,7 @@ fn optional_integer<T: std::str::FromStr>(
 /// `render`: the input, the image format and destination, then the size.
 fn render(options: &Options) -> Result<Command, String> {
     Ok(Command::Render(Render {
+        editable: !options.no_editable_drawing,
         input: input("render", options)?,
         preview: preview(options)?,
     }))
@@ -2183,7 +2190,11 @@ fn compose(options: &Options) -> Result<Command, String> {
         Some(path) => Some(PathBuf::from(path)),
     };
     let export = export(options)?;
-    Ok(Command::Compose(Compose { proposal, export }))
+    Ok(Command::Compose(Compose {
+        editable: !options.no_editable_drawing,
+        proposal,
+        export,
+    }))
 }
 
 /// A `--width` or `--height` value: a `u32`, which the render tool then
@@ -2204,7 +2215,7 @@ fn side(name: &str, value: Option<&OsStr>) -> Result<Option<u32>, String> {
 /// The file convert and compose write: the format and destination, then
 /// `--pages` for pdf only and `--receipt` only with `-o FILE`.
 fn export(options: &Options) -> Result<Export, String> {
-    let (format, output) = destination(options, output_formats())?;
+    let (format, output) = destination(options, &output_formats())?;
     if options.pages && format != "pdf" {
         return Err("--pages is valid only with pdf output".into());
     }

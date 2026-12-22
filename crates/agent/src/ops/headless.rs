@@ -33,6 +33,7 @@ pub struct HeadlessHost {
     store: Arc<dyn Documents>,
     attach: Option<Arc<CompositeStore>>,
     engine: LocalEngine,
+    editable_pictures: bool,
     budgets: Budgets,
     versions: Versions,
     grants: Arc<Grants>,
@@ -89,6 +90,7 @@ impl HeadlessHost {
             store,
             attach: None,
             engine: LocalEngine::default(),
+            editable_pictures: false,
             budgets,
             versions: Versions::current(app_version),
             grants: Arc::new(Grants::none()),
@@ -120,6 +122,15 @@ impl HeadlessHost {
     pub fn with_calculations(self, calculations: Arc<dyn Calculations>) -> Self {
         Self {
             calculations: Some(calculations),
+            ..self
+        }
+    }
+
+    /// Include editable drawings in export and render results for local CLI
+    /// picture output. MCP hosts keep the default and return plain pictures.
+    pub fn with_editable_pictures(self, editable_pictures: bool) -> Self {
+        Self {
+            editable_pictures,
             ..self
         }
     }
@@ -252,7 +263,7 @@ impl ToolHost for HeadlessHost {
             .map(str::to_owned)
             .collect();
         let id = request.clone();
-        let op = match catalog::decode(
+        let mut op = match catalog::decode(
             &tool,
             arguments,
             &self.budgets,
@@ -263,6 +274,11 @@ impl ToolHost for HeadlessHost {
             Some(Err(error)) => return Ok(ToolResult::error(&error, &self.versions)),
             Some(Ok(op)) => op,
         };
+        match &mut op {
+            Op::Export(args) => args.editable = self.editable_pictures,
+            Op::Render(args) => args.editable = self.editable_pictures,
+            _ => {}
+        }
         let listing = matches!(op, Op::DocumentList);
         let mut ask = false;
         if let Some(store) = &self.attach

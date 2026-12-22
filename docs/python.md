@@ -214,11 +214,10 @@ accepts native `.rsk`, MOL/SDF, RXN, SMILES/reaction SMILES, InChI, CDXML, binar
 CIF, PDB/ENT, POSCAR/CONTCAR/`.vasp` and XYZ/extXYZ. Crystal imports use the
 [existing crystal readers](crystal-structures.md).
 
-Both also read a PNG, SVG or PDF that the app exported with
-[the editable drawing inside](figure-export.md#keep-the-drawing-editable-inside-a-picture),
-and return that drawing. A picture without one raises `ValueError`: "This
-picture has no ReShiki drawing inside". The package does not put the drawing
-into the pictures it writes yet.
+Both also restore [the editable drawing inside a PNG, SVG or PDF](figure-export.md#keep-the-drawing-editable-inside-a-picture)
+from ReShiki. For example, `reshiki.parse(molecule.png())` recovers the
+molecule with its layout and style. A picture without a drawing raises
+`ValueError` with the message "This picture has no ReShiki drawing inside".
 
 Make figures with `png()`, `svg()` or `pdf()`, and chemistry files with
 `cdxml()`, `cdx()`, `mol()`, `sdf()`, `smiles()`, `inchi()` or `rsk()`. A
@@ -241,6 +240,14 @@ Arial then substitutes its own font, and labels can look narrower or wider
 than in the PNG. `svg()`, `export()`, `convert()`, `save()` and
 `render_many()` accept `svg_text=`, the name the MCP tools and the command
 line use; other formats ignore it. The older spelling `text=` still works.
+
+PNG, SVG and PDF include the editable ReShiki drawing by default, even when
+SVG text uses outlines. Anyone with the picture can recover the drawing.
+**For journal submissions or publication, pass `editable=False`**, for example
+`molecule.save("figure.pdf", editable=False)`. The same option works with
+`png()`, `svg()`, `pdf()`, `export()`, `render()`, `convert()` and `render_many()`.
+If the compressed drawing exceeds 2 MB, Python writes the picture without it.
+Keep an `.rsk` file when you need a guaranteed editable copy.
 
 ## Errors
 

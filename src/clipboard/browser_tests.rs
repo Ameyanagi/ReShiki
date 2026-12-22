@@ -179,7 +179,11 @@ async fn image_only_copy_has_no_chemical_text_and_retains_picture_formats() {
     assert!(outcome.image_only);
     let mut expected = vec!["com.adobe.pdf"];
     expected.extend(CDX_TYPES);
-    expected.extend(["public.png", "public.svg-image", NATIVE]);
+    expected.extend(["public.png", "public.svg-image"]);
+    if cfg!(windows) {
+        expected.push("image/emf");
+    }
+    expected.push(NATIVE);
     assert_eq!(
         representations
             .iter()
@@ -198,6 +202,17 @@ async fn image_only_copy_has_no_chemical_text_and_retains_picture_formats() {
     .unwrap();
     assert_eq!(drawing.all_ids(), rings(false).all_ids());
     assert!(drawing.graphics.is_empty());
+    if cfg!(windows) {
+        let emf = representations
+            .iter()
+            .find(|r| r.kind == "image/emf")
+            .unwrap()
+            .bytes()
+            .unwrap();
+        crate::pictures::emf_dimensions(&emf).unwrap();
+        let restored = payload::read(&emf).unwrap().unwrap();
+        assert_eq!(restored, drawing);
+    }
 }
 
 #[tokio::test]

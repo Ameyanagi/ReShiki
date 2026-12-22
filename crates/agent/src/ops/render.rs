@@ -23,6 +23,7 @@ use crate::{
     scene,
     tool_spec::{Hints, ToolSpec},
 };
+use reshiki_io::payload;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -95,6 +96,7 @@ struct Arguments {
 /// The decoded `render` arguments, with the default size filled in.
 #[derive(Debug)]
 pub(crate) struct Render {
+    pub(super) editable: bool,
     document: DocHandle,
     format: Format,
     width: u32,
@@ -126,6 +128,7 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Render, OpError> 
     }
     let (width, height) = size(max_width, max_height, budgets)?;
     Ok(Render {
+        editable: false,
         document,
         format,
         width,
@@ -211,9 +214,10 @@ pub(crate) fn preview(
     width: u32,
     height: u32,
     svg_text: SvgText,
+    editable: bool,
     budgets: &Budgets,
 ) -> Result<Preview, OpError> {
-    let (bytes, size, name) = match format {
+    let (mut bytes, size, name) = match format {
         Format::Png => {
             let png = canvas_tools::image_within(doc, width, height).map_err(OpError::failed)?;
             let size = png_size(&png).ok_or_else(|| OpError::failed("internal error"))?;
@@ -228,6 +232,11 @@ pub(crate) fn preview(
             (bytes, None, "svg")
         }
     };
+    if editable
+        && let Some(envelope) = payload::for_picture(&doc.current()).map_err(OpError::failed)?
+    {
+        bytes = payload::embed(name, bytes, &envelope).map_err(OpError::failed)?;
+    }
     if bytes.len() > budgets.max_output_bytes {
         return Err(OpError::new(
             ErrorKind::Budget,
@@ -257,6 +266,7 @@ pub(crate) async fn render(
     render: Render,
 ) -> Result<ToolResult, OpError> {
     let Render {
+        editable,
         document,
         format,
         width,
@@ -275,7 +285,8 @@ pub(crate) async fn render(
             )),
         };
         let doc = part.as_ref().unwrap_or(&snapshot.doc);
-        let Preview { bytes, size } = preview(doc, format, width, height, svg_text, &budgets)?;
+        let Preview { bytes, size } =
+            preview(doc, format, width, height, svg_text, editable, &budgets)?;
         let result = ToolResult::valid(
             Rendered {
                 width: size.map(|(width, _)| width),

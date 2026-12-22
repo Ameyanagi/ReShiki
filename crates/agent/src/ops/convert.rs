@@ -207,7 +207,15 @@ pub(crate) async fn convert(
             let render::Preview { bytes, size } = ctx
                 .blocking(move || {
                     let format = render::Format::Png;
-                    render::preview(&doc, format, width, height, SvgText::Outline, &limits)
+                    render::preview(
+                        &doc,
+                        format,
+                        width,
+                        height,
+                        SvgText::Outline,
+                        false,
+                        &limits,
+                    )
                 })
                 .await?;
             let receipt = ExportReceipt {
@@ -236,7 +244,7 @@ pub(crate) async fn convert(
             svg_text,
         } => {
             let (bytes, receipt, more) =
-                export_bytes(&ctx, &engine, doc, format, pages, svg_text, &budgets).await?;
+                export_bytes(&ctx, &engine, doc, format, pages, svg_text, false, &budgets).await?;
             warnings.extend(more);
             Ok(ToolResult::valid(
                 Converted {

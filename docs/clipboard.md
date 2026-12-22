@@ -22,10 +22,11 @@ Pictures use the canvas colors with a transparent background by default. Choose 
 1. ReShiki drawing data.
 2. ChemDraw CDX, then CDXML.
 3. MOL, then SMILES offered as chemical formats.
-4. A PDF, then an SVG, that carries a ReShiki drawing. Office hands back ReShiki's own SVG or PDF but a PNG it drew itself, so these come before pictures.
-5. Plain text that imports as chemistry: MOL, SMILES, reaction SMILES, InChI, RXN, CDXML or ReShiki clipboard JSON.
-6. PNG, TIFF, JPEG, then WebP pictures. A PNG that carries a ReShiki drawing pastes as that editable drawing.
-7. Other plain text, PDF or SVG use the usual error messages if nothing can be pasted.
+4. An Office selection containing the original figures, then an Office SVG or EMF with a drawing.
+5. A PDF or SVG that carries a ReShiki drawing. These come before a PNG that another app may have redrawn.
+6. On macOS, a local file copied from Finder.
+7. Plain text that imports as chemistry, including MOL, SMILES, reaction SMILES, InChI, RXN, CDXML or ReShiki clipboard JSON.
+8. PNG, TIFF, JPEG and WebP pictures. A PNG carrying a drawing restores its editable objects.
 
 On Windows, drawings embedded in Office objects are tried first. If a format fails,
 Paste tries the next one. After an editable drawing fails, it skips SMILES,
@@ -91,11 +92,36 @@ Clipboard PNG, PDF and SVG figures have transparent backgrounds unless you choos
 
 Dark editable ChemDraw copies use white bonds and labels without a background rectangle. Pasting between ReShiki drawings adds no page background; Ink and palette colors follow the receiving drawing's canvas and theme, and custom colors stay exact. **Settings → Appearance → Interface** affects only the app controls; it never changes clipboard output.
 
-macOS retains its existing native drawing/CDX and PDF/PNG/SVG clipboard representations. Mac Office does not provide this Windows OLE activation workflow. To update compound numbers in Windows objects, Word add-in drawings and editable ReShiki PNG or SVG pictures from any desktop, [select the saved Office file in ReShiki](typography.md#number-figures-in-office-files). For ordinary Mac pictures, keep the `.rsk` original so you can edit it and replace the Office figure. A plain pasted picture cannot restore native atoms and bonds, but a ReShiki PNG that an app hands back unchanged restores the drawing; see [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture).
+### Edit a figure from Word or PowerPoint on a Mac
+
+1. Leave **Put the editable drawing in pictures** on in **Settings → Copy & export**. Copy the drawing from ReShiki and paste it into the document or slide.
+2. To revise it, select the entire picture in Office and press **Cmd+C**. Switch to ReShiki and press **Cmd+V**. Select an atom to check that the drawing came back.
+3. Edit the drawing, copy it again and replace the picture in Office.
+
+This works when Office retains the drawing inside the picture. We verified one figure in both Word and PowerPoint, immediately and after saving and reopening the file. Keep the original `.rsk` too. Compressing or converting a picture can remove its drawing. **Paste picture** explicitly inserts the preview.
+
+ReShiki can restore several figures from one Office selection. On a Mac, the reader restored all three copies of a figure at their positions on a PowerPoint slide, even after the deck was saved and reopened. When Office supplies no positions, ReShiki lays the figures side by side. One Undo removes the batch. On macOS, Paste also reads multiple clipboard items. The status message reports any items it skipped.
+
+Mac Office uses picture replacement for this workflow. For compound numbers in Windows objects, Word add-in drawings or editable PNG and SVG pictures, [select the saved Office file in ReShiki](typography.md#number-figures-in-office-files). See also [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture).
 
 Editable external exchange uses the supported binary CDX/CDXML subset. It covers tested molecules, formal charges, isotopes, tetrahedral and double-bond stereo, bond/label colors, styled text, supported arrows, graphics, embedded raster pictures and nested groups. Some scientific symbols and orbitals become editable vector paths rather than retaining their original preset type. If the receiving editor asks which document settings to use, preserving the copied settings retains the source appearance.
 
 MOL text copied from a chat or web page imports even when the copy drops leading spaces from its lines. A structurally valid drawing can be pasted even if chemical validation fails; its atoms, bonds and supplied charges are preserved, with a review notice and no molecular properties.
+
+### Copy a figure back from LibreOffice Impress on Linux
+
+Select the pictures on the slide, press **Ctrl+C**, then press **Ctrl+V** in ReShiki.
+When Impress keeps the original figures in its drawing format, ReShiki restores
+each editable drawing once, at its position relative to the others. A plain
+picture in the same selection stays a picture. One Undo removes the batch.
+
+Impress can keep a complete original behind a cropped picture. ReShiki uses
+the selection's preview when a frame is cropped, mirrored or rotated, or
+when the selection includes a shape it can't restore. Choose **Import → Paste
+picture** to request the preview yourself.
+
+Copying a picture back from Keynote, Pages or Google Slides remains unverified.
+Keep the original `.rsk` for editing.
 
 ## Editable ligand copying
 

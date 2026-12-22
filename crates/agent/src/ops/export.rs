@@ -118,6 +118,8 @@ impl Format {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Export {
+    #[serde(skip)]
+    pub(super) editable: bool,
     document: DocHandle,
     format: Format,
     #[serde(default)]
@@ -162,6 +164,7 @@ struct Exported {
 ///
 /// Every error is [`ErrorKind::Failed`] with the app's message, except a file
 /// over [`Budgets::max_output_bytes`], which is [`ErrorKind::Budget`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn export_bytes(
     ctx: &Context,
     engine: &LocalEngine,
@@ -169,6 +172,7 @@ pub(crate) async fn export_bytes(
     format: Format,
     pages: bool,
     svg_text: SvgText,
+    editable: bool,
     budgets: &Budgets,
 ) -> Result<(Vec<u8>, ExportReceipt, Vec<Warning>), OpError> {
     let name = format.name();
@@ -185,7 +189,7 @@ pub(crate) async fn export_bytes(
             doc,
             figure_format,
             pages,
-            false,
+            editable,
             crate::export::Background::Canvas,
             crate::style::DEFAULT.png_dpi,
             budgets.export_png_pixels,
@@ -266,6 +270,7 @@ pub(crate) async fn export(
     export: Export,
 ) -> Result<ToolResult, OpError> {
     let Export {
+        editable,
         document,
         format,
         pages,
@@ -285,6 +290,7 @@ pub(crate) async fn export(
         format,
         pages.unwrap_or(false),
         svg_text.unwrap_or_default(),
+        editable,
         &budgets,
     )
     .await?;

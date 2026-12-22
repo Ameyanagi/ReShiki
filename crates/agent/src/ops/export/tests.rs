@@ -265,16 +265,15 @@ async fn svg_export_budget_counts_the_outlined_bytes() {
             .as_str()
         )
     );
-    let live = host
-        .call(call(
-            "export",
-            json!({
-                "document": handle.as_str(), "format": "svg", "pages": null, "svg_text": "live",
-            }),
-        ))
-        .await
-        .unwrap();
-    assert!(!live.is_error, "{:?}", live.value);
+    let args = json!({
+        "document": handle.as_str(), "format": "svg", "pages": null, "svg_text": "live",
+    });
+    let plain = host.call(call("export", args.clone())).await.unwrap();
+    assert!(!plain.is_error, "{:?}", plain.value);
+    // The file fits exactly until the editable drawing is added.
+    let host = host.with_editable_pictures(true);
+    let result = host.call(call("export", args)).await.unwrap();
+    assert_eq!(error(&result).0, "budget");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -425,6 +424,11 @@ async fn a_page_pdf_needs_publication_pages() {
     assert!(pdf.starts_with("%PDF-"));
     assert!(pdf.contains("/Count 2"), "two pages");
     assert_eq!(result.value["value"]["receipt"]["detail"], Value::Null);
+
+    let host = host.with_editable_pictures(true);
+    let result = export_call(&host, &handle, "pdf", json!(true)).await;
+    assert!(!result.is_error, "{:?}", result.value);
+    assert!(reshiki_io::payload::read(&result.files[0].bytes).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

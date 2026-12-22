@@ -188,8 +188,8 @@ folders the user granted when the server started; you cannot add folders. At mos
 documents are open at once, and one expires after {minutes} minutes without use, so close drafts \
 with `document_close`.\n\n\
 Otherwise run the command line with the executable above. Each command does one job and exits. \
-It reads and writes the paths you give it with the user's own permissions, needs no grants and \
-cannot write `.rsk` drawings. [{SETUP_REFERENCE}]({SETUP_REFERENCE}) shows how the user can \
+It reads and writes the paths you give it with the user's own permissions and needs no grants. \
+Use `convert` or `compose` to write a native `.rsk` drawing. [{SETUP_REFERENCE}]({SETUP_REFERENCE}) shows how the user can \
 connect the MCP server.\n\n\
 Tools of the `reshiki` MCP server:\n\n",
         documents = budgets.max_documents,

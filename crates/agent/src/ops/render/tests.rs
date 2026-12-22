@@ -338,7 +338,11 @@ async fn svg_preview_budget_counts_the_outlined_bytes() {
     );
     let mut args = args;
     args["svg_text"] = json!("live");
-    render_ok(&host, args).await;
+    render_ok(&host, args.clone()).await;
+    // The plain SVG fits exactly. The embedded drawing counts against the limit.
+    let host = host.with_editable_pictures(true);
+    let result = host.call(call("render", args)).await.unwrap();
+    assert_eq!(result.value["error"]["code"], "budget");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -366,6 +370,45 @@ async fn a_selection_renders_only_its_part() {
         png.images[0].bytes,
         canvas_tools::image_within(&part, 300, 200).unwrap()
     );
+
+    let host = host.with_editable_pictures(true);
+    let args = arguments(
+        &handle,
+        "svg",
+        [Value::Null, Value::Null],
+        strings(&[carbon, oxygen]),
+    );
+    let result = render_ok(&host, args).await;
+    let bytes = &result.files[0].bytes;
+    assert_eq!(result.value["value"]["byte_len"], bytes.len());
+    let restored = payload::read(bytes).unwrap().unwrap();
+    assert_eq!(restored, payload::visible(&part.current()));
+}
+
+#[test]
+fn editable_previews_update_the_file_version_before_embedding() {
+    use crate::{canvas_theme::CanvasTheme, palette::Color};
+
+    let (mut doc, _) = drawing();
+    doc.version = 15;
+    doc.canvas_theme = CanvasTheme::Dark;
+    let color = Color::Custom([49, 87, 123]);
+    doc.annotations[0].format.style.color = color;
+    for format in [Format::Png, Format::Svg] {
+        let image = preview(
+            &doc,
+            format,
+            300,
+            200,
+            SvgText::Live,
+            true,
+            &Budgets::default(),
+        )
+        .unwrap();
+        let restored = payload::read(&image.bytes).unwrap().unwrap();
+        assert_eq!(restored.annotations[0].format.style.color, color);
+        assert_eq!(restored, payload::visible(&doc.current()));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

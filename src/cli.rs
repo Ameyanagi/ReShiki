@@ -331,9 +331,9 @@ pub(crate) fn input_formats() -> &'static [&'static str] {
     IMPORT_FORMATS
 }
 
-/// The `--to` values: the export tool's `format` enum.
-pub(crate) fn output_formats() -> &'static [&'static str] {
-    EXPORT_FORMATS
+/// The CLI also writes the native drawing that MCP saves through file_save.
+pub(crate) fn output_formats() -> Vec<&'static str> {
+    [EXPORT_FORMATS, &["rsk"]].concat()
 }
 
 /// The render `--to` values: the render tool's `format` enum.

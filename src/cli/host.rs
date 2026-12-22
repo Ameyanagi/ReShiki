@@ -64,6 +64,11 @@ impl Session {
         }
     }
 
+    pub(crate) fn with_editable_pictures(mut self, editable: bool) -> Self {
+        self.host = self.host.with_editable_pictures(editable);
+        self
+    }
+
     /// Calls `tool` with `args`, which list every property of its strict
     /// schema (`null` for an absent optional one).
     ///
@@ -192,6 +197,17 @@ impl Session {
             .snapshot(&req, &handle)
             .map(|snapshot| snapshot.doc)
             .map_err(|error| CliError::Failed(error.message))
+    }
+
+    /// The same native snapshot and output limit as MCP file_save.
+    pub(crate) fn native_bytes(&self, handle: Value) -> Result<Vec<u8>, CliError> {
+        let doc = self.document(handle)?;
+        reshiki_agent::ops::files::native_bytes(&doc, self.budgets.max_output_bytes).map_err(
+            |error| CliError::Tool {
+                code: error.kind.code().into(),
+                message: error.message,
+            },
+        )
     }
 }
 

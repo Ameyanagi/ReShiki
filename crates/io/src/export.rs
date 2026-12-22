@@ -218,16 +218,8 @@ pub async fn publication(
     dpi: u32,
     max_pixels: u64,
 ) -> Result<Publication, String> {
-    publication_within(
-        engine,
-        doc,
-        format,
-        pages,
-        editable,
-        background,
-        dpi,
-        max_pixels,
-        usize::MAX,
+    publication_scoped(
+        engine, doc, None, format, pages, editable, background, dpi, max_pixels,
     )
     .await
 }
@@ -263,6 +255,7 @@ pub async fn publication_scoped(
         format,
         pages && selection.is_none(),
         editable,
+        true,
         background,
         dpi,
         max_pixels,
@@ -273,7 +266,8 @@ pub async fn publication_scoped(
 
 /// [`publication`] for a caller that accepts at most `max_bytes`: an
 /// `svg-office` figure certain to be larger fails early with [`OVER_BYTES`].
-/// The caller still checks the size of the figure it gets.
+/// The caller still checks the size of the figure it gets. Omit the app's
+/// editable-drawing status so it does not become a CLI warning.
 #[allow(clippy::too_many_arguments)]
 pub fn publication_within(
     engine: &crate::engine::LocalEngine,
@@ -287,7 +281,7 @@ pub fn publication_within(
     max_bytes: usize,
 ) -> impl std::future::Future<Output = Result<Publication, String>> {
     publication_snapshot(
-        engine, doc, None, format, pages, editable, background, dpi, max_pixels, max_bytes,
+        engine, doc, None, format, pages, editable, false, background, dpi, max_pixels, max_bytes,
     )
 }
 
@@ -299,6 +293,7 @@ async fn publication_snapshot(
     format: &'static str,
     pages: bool,
     editable: bool,
+    report_editable: bool,
     background: Background,
     dpi: u32,
     max_pixels: u64,
@@ -328,25 +323,21 @@ async fn publication_snapshot(
         .then(|| crate::arrow_anchors::export_notice(&doc))
         .flatten();
     let (figure, editable_detail) = crate::task::spawn_blocking(move || {
-        let (drawing, detail) = if editable
-            && !pages
-            && matches!(format, "png" | "svg" | "svg-office" | "pdf")
-        {
-            let envelope = crate::payload::encode(&doc)?;
-            if envelope.len() <= crate::payload::EMBED_LIMIT {
-                (
-                    Some(envelope),
-                    Some("Includes the editable drawing".to_owned()),
-                )
+        let (drawing, detail) =
+            if editable && !pages && matches!(format, "png" | "svg" | "svg-office" | "pdf" | "emf")
+            {
+                let drawing = crate::payload::for_picture(&doc)?;
+                let detail = report_editable.then(|| {
+                    if drawing.is_some() {
+                        "Includes the editable drawing".to_owned()
+                    } else {
+                        "Saved without the editable drawing: it is larger than 2 MB".to_owned()
+                    }
+                });
+                (drawing, detail)
             } else {
-                (
-                    None,
-                    Some("Saved without the editable drawing: it is larger than 2 MB".to_owned()),
-                )
-            }
-        } else {
-            (None, None)
-        };
+                (None, None)
+            };
         let figure = if pages {
             pages_pdf(&doc, background).map(|bytes| Figure {
                 bytes,
@@ -751,7 +742,7 @@ fn render_drawing(
         _ => Err("Unsupported drawing export".into()),
     }?;
     if let Some(drawing) = drawing
-        && format == "png"
+        && matches!(format, "png" | "emf")
     {
         figure.bytes = crate::payload::embed(format, figure.bytes, drawing)?;
     }
@@ -952,8 +943,9 @@ fn png_pixels(size: (f32, f32), dpi: u32) -> (u32, u32) {
     )
 }
 
-/// Embed the SVG as a unit-square XObject scaled to its physical point size.
-fn single_pdf(tree: &resvg::usvg::Tree, drawing: Option<&[u8]>) -> Result<Vec<u8>, String> {
+/// Write a single-page PDF at the SVG tree's physical size (96 CSS pixels per inch).
+/// An optional encoded drawing is stored in the catalog's XMP metadata.
+pub fn single_pdf(tree: &resvg::usvg::Tree, drawing: Option<&[u8]>) -> Result<Vec<u8>, String> {
     use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
     use std::collections::HashMap;
     let (chunk, root) = svg2pdf::to_chunk(tree, svg2pdf::ConversionOptions::default())
