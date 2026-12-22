@@ -416,6 +416,9 @@ impl App {
             Message::IrFigure(action) => return self.ir_figure_action(action),
             Message::LabelsReady(key, result) => self.labels_ready(key, result),
             Message::Mapping(action) => return self.mapping_action(action),
+            Message::Reaction(action @ super::reactions::Action::NotebookRead(..)) => {
+                return self.reaction_action(action);
+            }
             Message::FigureExported(result) => self.figure_exported(result),
             Message::FileFeedback(action) => return self.file_feedback_action(action),
             Message::ExportReady(export) => {

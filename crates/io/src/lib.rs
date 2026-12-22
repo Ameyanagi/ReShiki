@@ -41,6 +41,7 @@ pub mod model_export;
 #[doc(hidden)]
 pub mod native_windows;
 pub mod nmr;
+pub mod notebook;
 pub mod orbital_scene;
 pub mod payload;
 pub mod piece_library;

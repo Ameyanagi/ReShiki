@@ -219,6 +219,8 @@ explains how the crates and modules fit together.
 - `src/app/qc_export.rs`: Export input for Gaussian, ORCA and GAMESS
 - `src/app/reaction_mapping.rs`: The reaction inspector edits chemical map numbers and reviews detached fits.
 - `src/app/reactions.rs`
+- `src/app/reactions/notebook.rs`: The reaction notebook of the drawing in front (#1325)
+- `src/app/reactions/notebook/view.rs`: Compact accessible rows for a read reaction notebook (#1325).
 - `src/app/recovery_capture.rs`: Opt-in real-renderer recovery fixtures, also runnable on the unmodified base.
 - `src/app/recovery_manager.rs`: Review abandoned drawings before restoring or discarding them.
 - `src/app/recovery_manager/view.rs`
@@ -498,6 +500,7 @@ explains how the crates and modules fit together.
 - `src/cli/path_orbitals.rs`: `path-orbitals`
 - `src/cli/pieces.rs`: `reshiki --cli pieces`
 - `src/cli/predict_nmr.rs`: `reshiki --cli predict-nmr`
+- `src/cli/reactions.rs`: Read recorded reaction steps before normal editing can drop source IDs.
 - `src/cli/read_output.rs`: `reshiki --cli read-output`
 - `src/cli/reference.rs`: Deterministic agent documentation from the live CLI and operation contracts.
 - `src/cli/render.rs`: `reshiki --cli render`
@@ -962,6 +965,9 @@ explains how the crates and modules fit together.
 - `crates/io/src/nmr/dataset.rs`: Reproducible measured-only nmrshiftdb2 SDF transformation.
 - `crates/io/src/nmr/labels.rs`: Predicted shifts written onto a drawing as atom numbers, for scripts.
 - `crates/io/src/nmr/shifts.rs`: The NMR prediction that Python, the command line and MCP return.
+- `crates/io/src/notebook.rs`: Recorded reaction steps from editable drawings.
+- `crates/io/src/notebook/chemdraw.rs`: Resolve the original scheme records before the editor projects them onto single-arrow reactions.
+- `crates/io/src/notebook/native.rs`
 - `crates/io/src/orbital_scene.rs`: A calculation's molecule and orbitals, drawn at any rotation
 - `crates/io/src/payload.rs`: Editable drawing snapshots carried by ordinary PNG, SVG, PDF and EMF figures.
 - `crates/io/src/piece_library.rs`: Libraries of equipment pieces

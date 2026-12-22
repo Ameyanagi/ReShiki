@@ -46,6 +46,12 @@ pub(crate) enum Command {
     PathOrbitals(PathOrbitals),
     Calculate(Calculate),
     ReadOutput(ReadOutput),
+    Reactions {
+        file: PathBuf,
+        format: crate::notebook::Format,
+        output: Option<PathBuf>,
+        force: bool,
+    },
     Tools,
     Schema(Schema),
     Skill(Skill),
@@ -452,6 +458,32 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "path-orbitals" => path_orbitals(&options(spec, rest)?),
         "calculate" => calculate(&options(spec, rest)?),
         "read-output" => read_output(&options(spec, rest)?),
+        "reactions" => {
+            use crate::notebook::Format;
+            let options = options(spec, rest)?;
+            let file = PathBuf::from(options.input.ok_or("reactions needs a drawing file")?);
+            let format = match crate::compatibility::file_format(&file) {
+                Some("reshiki") => Format::Rsk,
+                Some("cdx") => Format::Cdx,
+                Some("cdxml") => Format::Cdxml,
+                _ => return Err("reactions reads .rsk, .cdx or .cdxml files".into()),
+            };
+            let output = options.output.filter(|path| path != "-").map(PathBuf::from);
+            if let Some(path) = &output
+                && !extension(path).eq_ignore_ascii_case("json")
+            {
+                return Err("Use -o FILE.json to keep the source drawing separate".into());
+            }
+            if options.force && output.is_none() {
+                return Err("--force needs -o FILE.json".into());
+            }
+            Ok(Command::Reactions {
+                file,
+                format,
+                output,
+                force: options.force,
+            })
+        }
         "convert" => convert(&options(spec, rest)?),
         "render" => render(&options(spec, rest)?),
         "render-orbital" => render_orbital(&options(spec, rest)?),
