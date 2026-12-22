@@ -518,6 +518,15 @@ fn validate_types(types: &[String]) -> io::Result<()> {
         return Err(io::Error::other("invalid clipboard MIME preference count"));
     }
     for mime in types {
+        // Office and Impress use spaces in these two names. Rejecting either
+        // preference aborts the read before we can even try text or images.
+        if matches!(
+            mime.as_str(),
+            "Art::GVML ClipFormat"
+                | r#"application/x-openoffice-drawing;windows_formatname="Drawing Format""#
+        ) {
+            continue;
+        }
         validate_type(mime)?;
     }
     Ok(())
@@ -689,6 +698,17 @@ mod tests {
         assert!(matches!(commands.try_recv(), Ok(Command::Wake)));
         assert!(commands.try_recv().is_err());
         client.stop(key);
+    }
+
+    #[test]
+    fn office_preferences_keep_other_formats_readable() {
+        let gvml = "Art::GVML ClipFormat";
+        let drawing = r#"application/x-openoffice-drawing;windows_formatname="Drawing Format""#;
+        assert!(validate_types(&[gvml.into(), drawing.into(), "image/png".into()]).is_ok());
+        assert!(validate_types(&[drawing.into(), "bad mime".into()]).is_err());
+        assert!(validate_types(&[format!("{drawing}\0")]).is_err());
+        assert!(validate_type(gvml).is_err());
+        assert!(validate_type(drawing).is_err());
     }
 
     #[test]
