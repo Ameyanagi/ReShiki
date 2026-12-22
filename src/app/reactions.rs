@@ -13,6 +13,7 @@ pub struct State {
     pub(super) preview: Option<(u64, Reaction)>,
     /// Color this arrow's reaction once its reviewed atom maps are applied.
     pub(super) color_after_maps: Option<u64>,
+    pub(super) notebook: notebook::State,
 }
 
 /// The title of the panel column around `arrow`, in the smallest titled
@@ -52,6 +53,7 @@ fn panel_title<'a>(
         .map(|(title, _)| title)
 }
 
+mod notebook;
 #[cfg(test)]
 mod tests;
 #[derive(Debug, Clone)]
@@ -70,6 +72,16 @@ pub enum Action {
     ColorByOrigin,
     ColorSetting(ColorSetting),
     ClearColors,
+    /// Read the drawing's recorded steps into the notebook preview.
+    ReadNotebook,
+    NotebookRead(
+        notebook::Snapshot,
+        Result<std::sync::Arc<reshiki::notebook::Notebook>, String>,
+    ),
+    /// Select the drawing objects of this zero-based notebook step.
+    SelectStep(usize),
+    /// Save the previewed notebook as JSON.
+    SaveNotebook,
 }
 
 /// One color by origin setting of the chosen reaction.
@@ -253,7 +265,19 @@ impl App {
             }
         }
     }
+    fn remember_reaction(&mut self, arrow: u64) {
+        let state = &mut self.tab.reactions;
+        state.arrow = Some(arrow);
+        state.epoch = self.tab.file_epoch;
+        state.preview = state.preview.take().filter(|(_, r)| r.arrow == arrow);
+        state.color_after_maps = state.color_after_maps.filter(|id| *id == arrow);
+    }
+
     pub(super) fn reaction_action(&mut self, action: Action) -> Task<Message> {
+        // A finished read changes no panel or tool.
+        if let Action::NotebookRead(..) = action {
+            return self.notebook_action(action);
+        }
         if let Action::Preview = action {
             return self.preview_reaction();
         }
@@ -268,23 +292,12 @@ impl App {
         self.inspector_open = true;
         self.inspector_tab = InspectorTab::Reactions;
         self.tool = Tool::Select;
+        if let Action::ReadNotebook | Action::SelectStep(_) | Action::SaveNotebook = action {
+            return self.notebook_action(action);
+        }
         if let Action::Choose(id) = action {
-            self.tab.reactions = State {
-                arrow: Some(id),
-                epoch: self.tab.file_epoch,
-                preview: self.tab.reactions.preview.take(),
-                // A pending Color by origin belongs to its own arrow.
-                color_after_maps: self
-                    .tab
-                    .reactions
-                    .color_after_maps
-                    .take()
-                    .filter(|a| *a == id),
-            };
-            self.tab.selected = vec![id];
-            self.tab
-                .key_object
-                .refresh(&self.tab.doc, &self.tab.selected);
+            self.remember_reaction(id);
+            self.set_selection(vec![id]);
             return Task::none();
         }
         let Some(arrow) = self.reaction_arrow() else {
@@ -300,6 +313,7 @@ impl App {
                 .color_after_maps
                 .take()
                 .filter(|a| *a == arrow),
+            notebook: std::mem::take(&mut self.tab.reactions.notebook),
         };
         if let Action::Export(format) = action {
             if self.tab.busy {
@@ -398,8 +412,15 @@ impl App {
             )
             .padding([12, 16]),
             scrollable(
-                container(column![self.reactions_panel(), self.mapping_section()].spacing(16))
-                    .padding([0, 16])
+                container(
+                    column![
+                        self.reactions_panel(),
+                        self.notebook_section(),
+                        self.mapping_section()
+                    ]
+                    .spacing(16)
+                )
+                .padding([0, 16])
             )
             .id("inspector-content")
             .height(Length::Fill),

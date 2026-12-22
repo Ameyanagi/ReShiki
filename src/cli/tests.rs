@@ -4137,6 +4137,10 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         include_str!("../../tests/fixtures/cli-help/analyze.txt"),
     ),
     (
+        "reactions",
+        include_str!("../../tests/fixtures/cli-help/reactions.txt"),
+    ),
+    (
         "predict-nmr",
         include_str!("../../tests/fixtures/cli-help/predict-nmr.txt"),
     ),
@@ -5743,3 +5747,4 @@ async fn path_orbitals_needs_the_ts_irc_path() {
 }
 
 mod pictures;
+mod reactions;

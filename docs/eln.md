@@ -40,6 +40,19 @@ text above and below it, and atom maps when the atoms are mapped. A scheme of
 several arrows keeps each intermediate as the product of one step and the
 reactant of the next.
 
+## Check the recorded steps
+
+Open the **Reactions** inspector and choose **Preview notebook**. Select a step
+to highlight its objects. Check partial steps and unassigned arrows before
+sending the file to a notebook. ReShiki reads the recorded roles and leaves
+the drawing unchanged.
+
+Choose **Save JSON…** to export the participants, coefficients, conditions,
+links between steps and any warnings. If you edit the drawing, choose
+**Refresh notebook** first. For a batch of files, run the
+[`reactions` command](agent-cli.md#reactions) on each original CDX or CDXML
+file to retain ChemDraw's page and object IDs.
+
 ## If the notebook refuses the file
 
 - **"The file does not contain a reaction".** Check that **Preview reaction**

@@ -51,6 +51,7 @@ mod name;
 mod path_orbitals;
 mod pieces;
 mod predict_nmr;
+mod reactions;
 mod read_output;
 mod reference;
 mod render;
@@ -279,6 +280,12 @@ async fn run_command(
             }
         }
         Command::ReadOutput(command) => read_output::run(command, out, err).await,
+        Command::Reactions {
+            file,
+            format,
+            output,
+            force,
+        } => reactions::run(&file, format, output.as_deref(), force, out),
         Command::Convert(convert) => convert::run(convert, out, err, terminal).await,
         Command::Render(render) => render::run(render, out, err, terminal).await,
         Command::RenderOrbital(command) => render_orbital::run(command, out, err),

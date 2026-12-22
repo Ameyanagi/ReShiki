@@ -52,6 +52,8 @@ enum Completion {
     Labels,
     /// Mapping(Ready).
     Mapping,
+    /// Reaction(NotebookRead) only reads a snapshot and updates the preview.
+    Notebook,
     /// InspectorAction(PropertiesCalculated | DrawnPropertiesCalculated).
     Properties,
     /// Imports(Loaded).
@@ -124,6 +126,7 @@ impl Completion {
             | Self::AssistantDocument
             | Self::Labels
             | Self::Mapping
+            | Self::Notebook
             | Self::Properties
             | Self::Imports
             | Self::Naming
@@ -199,6 +202,7 @@ fn admission(completion: Completion) -> Admission {
         | Completion::Export
         | Completion::CompoundBatch
         | Completion::FigureExport
+        | Completion::Notebook
         | Completion::Naming
         | Completion::Clipboard
         | Completion::Opened => Admission {
@@ -450,6 +454,27 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::OpenAboutLink(_)
                 | Action::OpenDataFolder
                 | Action::Poll => None,
+            }
+        }
+        Message::Reaction(action) => {
+            use super::reactions::Action;
+            match action {
+                Action::NotebookRead(..) => Some(Completion::Notebook),
+                Action::Open
+                | Action::Choose(..)
+                | Action::Assign(..)
+                | Action::ClearSelected
+                | Action::Unlink
+                | Action::SelectAll
+                | Action::SelectParticipant(..)
+                | Action::Export(..)
+                | Action::Preview
+                | Action::ColorByOrigin
+                | Action::ColorSetting(..)
+                | Action::ClearColors
+                | Action::ReadNotebook
+                | Action::SelectStep(..)
+                | Action::SaveNotebook => None,
             }
         }
         Message::Mapping(action) => {
@@ -1299,7 +1324,6 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::StyleMenu(..)
         | Message::ObjectToolbar(..)
         | Message::NumericTransform(..)
-        | Message::Reaction(..)
         | Message::DepthAppearance(..)
         | Message::InlineText(..)
         | Message::AtomText(..)

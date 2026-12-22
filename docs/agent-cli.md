@@ -29,6 +29,7 @@ has every help text as the program prints it.
 | [render-orbital](#render-orbital) | Render a molecular orbital surface to SVG or PNG                  |
 | [compose](#compose)               | Lay out a Proposal (JSON) and write it as a file                  |
 | [analyze](#analyze)               | Print molecular properties as one JSON line                       |
+| [reactions](#reactions)           | Export recorded steps from a native or ChemDraw drawing           |
 | [predict-nmr](#predict-nmr)       | Print predicted NMR shifts as one JSON line                       |
 | [calculate](#calculate)           | Print a compact xTB calculation summary as one JSON line          |
 | [conformers](#conformers)         | Search one molecule and write ranked conformers as XYZ            |
@@ -525,6 +526,31 @@ to 9 decimal places to remove floating-point noise. This is
 
 The result has the same fields as the MCP `analyze` tool's
 [result](agent-api.md#results), plus `experimental` and `api`.
+
+## reactions
+
+```text
+reshiki --cli reactions FILE [-o FILE.json] [--force]
+```
+
+Read the recorded reaction steps in a `.rsk`, `.cdx` or `.cdxml` file.
+Use the original ChemDraw file to keep its page, scheme, step and object IDs.
+The command uses the roles recorded in the file. It never guesses them from
+the positions of arrows or molecules.
+
+| Option      | Command   | Effect                                                                    |
+| ----------- | --------- | ------------------------------------------------------------------------- |
+| `-o OUTPUT` | reactions | Write a JSON file. Omit this option to print one line to standard output. |
+| `--force`   | reactions | Replace an existing JSON file.                                            |
+
+The version 1 notebook lists the participants, coefficients, conditions,
+source objects and links between steps. Check `summary.incomplete` even on
+exit 0. It is true if there are no recorded steps, at least one step is
+partial, or any reaction arrow has no assigned roles. Inspect the diagnostics
+for each partial step before using the record.
+
+To check a drawing visually, open the Reactions inspector, read the notebook
+and choose a step to select its objects. Refresh the notebook after editing.
 
 ## predict-nmr
 
@@ -1482,7 +1508,8 @@ reshiki --cli scheme INPUT.rsk -o OUT.rsk [--arrows IDS] [--force]
 Calculate consecutive reaction steps in a drawing with xTB. To start with
 the endpoint energies, run
 `reshiki --cli scheme chain.rsk -o profile.rsk --energies-only`.
-Open `profile.rsk` in ReShiki to inspect the linked profile.
+Open `profile.rsk` in ReShiki to inspect the linked profile. Use [reactions](#reactions)
+to look up the recorded arrow IDs before selecting part of a longer scheme.
 
 | Option              | Command | Effect                                                                                                                         |
 | ------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |

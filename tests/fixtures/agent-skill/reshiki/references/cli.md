@@ -12,6 +12,7 @@ Commands:
   render-orbital  Render a molecular orbital surface to SVG or PNG
   compose         Lay out an assistant Proposal (JSON) and write it as a file
   analyze         Print molecular properties as one JSON line
+  reactions       Export recorded reaction steps and source references as JSON
   predict-nmr     Print predicted NMR shifts as one JSON line
   read-output     Print quantum chemistry job summaries and calculated values as one JSON line
   export-input    Write a quantum-chemistry input from an XYZ structure
@@ -228,6 +229,21 @@ Prints the molecular properties of a structure or drawing as one JSON line:
 SMILES, formula, mass, exact mass, logP, TPSA, hydrogen-bond donors and
 acceptors, rings, unpaired electrons, InChI and InChIKey, under
 value.analysis. The input is read as for convert (reshiki --cli help convert).
+```
+
+## reshiki --cli reactions
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli reactions FILE [-o FILE.json] [--force]
+
+Export the reaction steps recorded in a drawing. The version 1 JSON includes
+participants, coefficients, conditions, source references and links between steps.
+Check summary.incomplete for partial records or arrows with no assigned roles.
+ReShiki never infers roles from positions here.
+
+Write one JSON line to standard output or use -o FILE.json. Add --force to
+replace an existing JSON file. The input drawing stays unchanged.
 ```
 
 ## reshiki --cli predict-nmr

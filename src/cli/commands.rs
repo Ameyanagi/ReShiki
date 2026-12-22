@@ -409,6 +409,20 @@ const ANALYZE: CommandSpec = CommandSpec {
     body: analyze_help,
 };
 
+const REACTIONS: CommandSpec = CommandSpec {
+    name: "reactions",
+    summary: "Export recorded reaction steps and source references as JSON",
+    usage: "reshiki --cli reactions FILE [-o FILE.json] [--force]",
+    options: &[IMAGE_OUTPUT, IMAGE_FORCE],
+    tools: &[],
+    operand: Some(Operand {
+        name: "FILE",
+        help: "Read an editable .rsk, .cdx or .cdxml drawing.",
+        sets: None,
+    }),
+    body: reactions_help,
+};
+
 const PREDICT_NMR: CommandSpec = CommandSpec {
     name: "predict-nmr",
     summary: "Print predicted NMR shifts as one JSON line",
@@ -1348,6 +1362,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     RENDER_ORBITAL,
     COMPOSE,
     ANALYZE,
+    REACTIONS,
     PREDICT_NMR,
     CALCULATE,
     CONFORMERS,
@@ -1375,6 +1390,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
     RENDER_ORBITAL,
     COMPOSE,
     ANALYZE,
+    REACTIONS,
     PREDICT_NMR,
     READ_OUTPUT,
     EXPORT_INPUT,
@@ -1717,6 +1733,13 @@ Use rsk for a native drawing with editable arrows, marks and brackets.
 
 fn analyze_help() -> String {
     format!("Usage: {}\n\n{ANALYZE_HELP}", ANALYZE.usage)
+}
+
+fn reactions_help() -> String {
+    format!(
+        "Usage: {}\n\nExport the reaction steps recorded in a drawing. The version 1 JSON includes\nparticipants, coefficients, conditions, source references and links between steps.\nCheck summary.incomplete for partial records or arrows with no assigned roles.\nReShiki never infers roles from positions here.\n\nWrite one JSON line to standard output or use -o FILE.json. Add --force to\nreplace an existing JSON file. The input drawing stays unchanged.\n",
+        REACTIONS.usage
+    )
 }
 
 fn calc_help() -> String {
