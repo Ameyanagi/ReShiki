@@ -51,13 +51,15 @@ CRATES = {
     "axtb-gxtb": "gxtb",
     "axtb-solvation": "solvation",
 }
-GEMM_VERSIONS = {"gemm-common": "0.18.2", "private-gemm-x86": "0.1.22"}
+REGISTRY_VERSIONS = {"gemm-common": "0.18.2", "private-gemm-x86": "0.1.22", "faer-traits": "0.22.1"}
+FORK_PATHS = {name: f"crates/{directory}" for name, directory in CRATES.items()}
+FORK_PATHS.update({name: f"third_party/{name}" for name in REGISTRY_VERSIONS})
+FORK_VERSIONS = dict.fromkeys(CRATES, "0.2.0") | REGISTRY_VERSIONS
 
 
 def fork_fixture(root):
-    crates = [(name, f"crates/{directory}", "0.2.0") for name, directory in CRATES.items()]
-    crates.extend((name, f"third_party/{name}", version) for name, version in GEMM_VERSIONS.items())
-    for name, directory, version in crates:
+    for name, directory in FORK_PATHS.items():
+        version = FORK_VERSIONS[name]
         path = root / directory / "Cargo.toml"
         path.parent.mkdir(parents=True)
         path.write_text(f'[package]\nname = "{name}"\nversion = "{version}"\n', encoding="utf-8")
@@ -146,12 +148,12 @@ class XtbSourceArchiveTests(unittest.TestCase):
         ]
         self.assertEqual(offenders, [], "release assets must only be deleted with their release")
 
-    def test_patch_arguments_cover_seven_engine_and_two_gemm_crate_paths(self):
+    def test_patch_arguments_cover_seven_engine_and_three_registry_crates(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "axtb-source"
             fork_fixture(source)
             arguments = patch_arguments(source)
-            self.assertEqual(arguments[::2], ["--config"] * 9)
+            self.assertEqual(arguments[::2], ["--config"] * 10)
             document = tomllib.loads("\n".join(arguments[1::2]))
             patches = document["patch"]["https://github.com/Ameyanagi/axtb"]
             self.assertEqual(set(patches), set(CRATES))
@@ -160,18 +162,14 @@ class XtbSourceArchiveTests(unittest.TestCase):
                 self.assertEqual(patches[name], {"path": expected})
                 self.assertTrue((source.parent / expected / "Cargo.toml").is_file())
             patches = document["patch"]["crates-io"]
-            self.assertEqual(set(patches), set(GEMM_VERSIONS))
-            for name in GEMM_VERSIONS:
+            self.assertEqual(set(patches), set(REGISTRY_VERSIONS))
+            for name in REGISTRY_VERSIONS:
                 expected = f"axtb-source/third_party/{name}"
                 self.assertEqual(patches[name], {"path": expected})
                 self.assertTrue((source.parent / expected / "Cargo.toml").is_file())
 
     def test_patch_arguments_reject_missing_or_wrong_crate(self):
-        for name, directory in (
-            ("axtb-base", "crates/base"),
-            ("gemm-common", "third_party/gemm-common"),
-            ("private-gemm-x86", "third_party/private-gemm-x86"),
-        ):
+        for name, directory in FORK_PATHS.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
                 source = Path(temporary)
                 fork_fixture(source)
@@ -183,40 +181,40 @@ class XtbSourceArchiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Missing axtb crate manifest"):
                     patch_arguments(source)
 
-    def test_offline_metadata_uses_modified_gemm_sources_instead_of_vendored_copies(self):
-        """Exercise Cargo's registry-patch precedence in an empty offline Cargo home."""
+    def test_offline_metadata_uses_all_modified_sources_instead_of_vendored_copies(self):
+        """Exercise both Git and registry patches in an empty offline Cargo home."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "axtb-source"
             fork_fixture(source)
             url = "https://github.com/Ameyanagi/axtb"
             revision = "a" * 40
+            git = f'{{ git = "{url}", rev = "{revision}" }}'
             (root / "src").mkdir()
             (root / "src/lib.rs").write_text("", encoding="utf-8")
             (root / "Cargo.toml").write_text(
                 '[package]\nname = "rebuild-probe"\nversion = "0.1.0"\n[dependencies]\n'
-                + "".join(f'{name} = "={version}"\n' for name, version in GEMM_VERSIONS.items())
+                + "".join(f"{name} = {git}\n" for name in CRATES)
+                + "".join(f'{name} = "={version}"\n' for name, version in REGISTRY_VERSIONS.items())
                 + "[patch.crates-io]\n"
-                + "".join(
-                    f'{name} = {{ git = "{url}", rev = "{revision}" }}\n' for name in GEMM_VERSIONS
-                ),
+                + "".join(f"{name} = {git}\n" for name in REGISTRY_VERSIONS),
                 encoding="utf-8",
             )
             (root / "Cargo.lock").write_text(
                 'version = 4\n[[package]]\nname = "rebuild-probe"\nversion = "0.1.0"\n'
-                'dependencies = ["gemm-common", "private-gemm-x86"]\n'
+                f"dependencies = {json.dumps(sorted(FORK_VERSIONS))}\n"
                 + "".join(
                     f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
                     f'source = "git+{url}?rev={revision}#{revision}"\n'
-                    for name, version in GEMM_VERSIONS.items()
+                    for name, version in FORK_VERSIONS.items()
                 ),
                 encoding="utf-8",
             )
-            for name in GEMM_VERSIONS:
+            for name, directory in FORK_PATHS.items():
                 vendored = root / "vendored-crates" / name
                 (vendored / "src").mkdir(parents=True)
                 (vendored / "Cargo.toml").write_bytes(
-                    (source / "third_party" / name / "Cargo.toml").read_bytes()
+                    (source / directory / "Cargo.toml").read_bytes()
                 )
                 (vendored / "src/lib.rs").write_text("", encoding="utf-8")
                 (vendored / ".cargo-checksum.json").write_text(
@@ -239,7 +237,7 @@ class XtbSourceArchiveTests(unittest.TestCase):
             }
             for extra, directory in (
                 (["--locked"], "vendored-crates"),
-                (patch_arguments(source), "axtb-source/third_party"),
+                (patch_arguments(source), "axtb-source"),
             ):
                 with self.subTest(directory=directory):
                     metadata = json.loads(
@@ -251,12 +249,13 @@ class XtbSourceArchiveTests(unittest.TestCase):
                         )
                     )
                     packages = {package["name"]: package for package in metadata["packages"]}
-                    for name in GEMM_VERSIONS:
+                    for name, path in FORK_PATHS.items():
+                        expected = path if directory == "axtb-source" else name
                         self.assertEqual(
                             Path(packages[name]["manifest_path"]).resolve(),
-                            (root / directory / name / "Cargo.toml").resolve(),
+                            (root / directory / expected / "Cargo.toml").resolve(),
                         )
-                        if directory == "axtb-source/third_party":
+                        if directory == "axtb-source":
                             self.assertIsNone(packages[name]["source"])
 
     def test_staged_workspace_excludes_the_entire_fork(self):

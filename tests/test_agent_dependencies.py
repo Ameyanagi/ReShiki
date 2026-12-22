@@ -130,6 +130,7 @@ class AgentDependencyTests(unittest.TestCase):
                     ("axtb-driver", "0.2.0"),
                     ("gemm-common", "0.18.2"),
                     ("private-gemm-x86", "0.1.22"),
+                    ("faer-traits", "0.22.1"),
                 )
                 if name not in stale_patches
             ]
@@ -245,10 +246,18 @@ class AgentDependencyTests(unittest.TestCase):
         self.assertIn("axtb-extra@0.2.0 has a license", str(raised.exception))
         self.assertNotIn("axtb-driver@0.2.0 has a license", str(raised.exception))
 
-    def test_pin_consistency_requires_the_gemm_patches_at_the_pin(self):
-        stale = {"name": "gemm-common", "version": "0.18.2", "source": "registry+x"}
-        with self.assertRaisesRegex(ValueError, "Cargo.lock gemm-common source must be the fork"):
-            self.audit(cargo(tree(SERVER)), locked_packages=[stale], stale_patches={"gemm-common"})
+    def test_pin_consistency_requires_all_registry_patches_at_the_pin(self):
+        for name, version in (
+            ("gemm-common", "0.18.2"),
+            ("private-gemm-x86", "0.1.22"),
+            ("faer-traits", "0.22.1"),
+        ):
+            stale = {"name": name, "version": version, "source": "registry+x"}
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValueError, f"Cargo.lock {name} source must be the fork"),
+            ):
+                self.audit(cargo(tree(SERVER)), locked_packages=[stale], stale_patches={name})
 
     def test_pin_consistency_rejects_a_different_source_revision(self):
         with self.assertRaisesRegex(
