@@ -2,11 +2,19 @@
 
 This branch (`reshiki` of https://github.com/Ameyanagi/axtb) is a modified version of axtb,
 https://github.com/atomsforhumanity/axtb, taken at upstream commit
-`65d0f64a9a8211f73b0738ff908b7a414975f50b` (axtb 0.2.0). axtb and these modifications are
+`5b1c75a0c42e1e076f137f3c875fdbf9a070bb74` (axtb 0.3.0). axtb and these modifications are
 licensed under the GNU Lesser General Public License, version 3 or (at your option) any later
 version (COPYING, COPYING.LESSER, NOTICE). This file is the notice of modification that
-section 5(a) of the GNU GPL v3, incorporated by the LGPL v3, asks for. Every change is a
-separate commit on this branch; `git log 65d0f64..reshiki` lists them.
+section 5(a) of the GNU GPL v3, incorporated by the LGPL v3, asks for. Run
+`git log v0.3.0..HEAD` to see the fork's commits.
+
+## 2026-12-22
+
+- Merged upstream v0.3.0. Kept the optional g-xTB feature, the workspace exclusion for
+  vendoring, the validation scripts and the x86 matrix packing limit described below.
+  The upstream faer-traits square-root patch is active alongside both GEMM patches.
+- Updated the validation helper for the new g-xTB 1.1 Hessian default. Cross-platform
+  comparisons now flag mismatched numerics identifiers before comparing values.
 
 ## 2026-11-28
 

@@ -387,8 +387,8 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "axtb"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "axtb-base",
  "axtb-d4",
@@ -399,8 +399,8 @@ dependencies = [
 
 [[package]]
 name = "axtb-base"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "faer",
  "rayon",
@@ -408,8 +408,8 @@ dependencies = [
 
 [[package]]
 name = "axtb-d4"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "axtb-base",
  "rayon",
@@ -417,8 +417,8 @@ dependencies = [
 
 [[package]]
 name = "axtb-driver"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "axtb",
  "axtb-gfnff",
@@ -429,8 +429,8 @@ dependencies = [
 
 [[package]]
 name = "axtb-gfnff"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "axtb-base",
  "axtb-d4",
@@ -439,8 +439,8 @@ dependencies = [
 
 [[package]]
 name = "axtb-gxtb"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "axtb",
  "axtb-base",
@@ -451,8 +451,8 @@ dependencies = [
 
 [[package]]
 name = "axtb-solvation"
-version = "0.2.0"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+version = "0.3.0"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "axtb-base",
 ]
@@ -1545,8 +1545,7 @@ dependencies = [
 [[package]]
 name = "faer-traits"
 version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54febfcbb90edaab562d85447a94d500f1601f11db0b30d27da87ed6542c8f91"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -1870,7 +1869,7 @@ dependencies = [
 [[package]]
 name = "gemm-common"
 version = "0.18.2"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "bytemuck",
  "dyn-stack",
@@ -4210,7 +4209,7 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 [[package]]
 name = "private-gemm-x86"
 version = "0.1.22"
-source = "git+https://github.com/Ameyanagi/axtb?rev=76dd66d8b1fa447b7306873c000167b96e2fc5bd#76dd66d8b1fa447b7306873c000167b96e2fc5bd"
+source = "git+https://github.com/Ameyanagi/axtb?rev=ffa88b667964563f594d531bed9cb5e2f69b3753#ffa88b667964563f594d531bed9cb5e2f69b3753"
 dependencies = [
  "crossbeam",
  "defer",
