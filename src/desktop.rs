@@ -23,7 +23,11 @@ const UI_REPLY: Duration = Duration::from_millis(750);
 // PREPARE_EXPIRY exceeds HANDOFF, so an uncommitted prepare outlives the
 // proxy's commit window. ACCEPT_POLL also bounds the quick probes (first open
 // attempt, abandon, ack), which do not wait for the UI.
+// A Prepare retry refreshes PREPARE_EXPIRY, so it bounds idle reservations
+// only. STARTUP is the wait for a GUI the Office proxy launched itself; a host
+// it did not launch gets HANDOFF.
 const PREPARE_EXPIRY: Duration = Duration::from_secs(5);
+const STARTUP: Duration = Duration::from_secs(30);
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
 const BUSY_BACKOFF: Duration = Duration::from_millis(10);
 const RETRY_INTERVAL: Duration = Duration::from_millis(40);

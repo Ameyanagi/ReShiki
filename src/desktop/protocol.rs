@@ -9,6 +9,7 @@ use std::{
 
 pub(super) const FRAME_LIMIT: usize = 256 * 1024;
 pub(super) const PATH_LIMIT: usize = 64;
+const ACTIVATION_LIMIT: usize = 256;
 const VERSION: u16 = 1;
 
 pub(super) fn token_hex(token: &[u8; 16]) -> String {
@@ -90,11 +91,40 @@ impl NativePath {
     }
 }
 
+/// A Wayland `xdg_activation_v1` token the launcher's compositor issued. Opaque
+/// and short-lived: never logged, persisted or printed by `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Activation(String);
+impl Activation {
+    #[cfg(target_os = "linux")]
+    pub(super) fn new(token: String) -> Option<Self> {
+        let token = Self(token);
+        token.valid().then_some(token)
+    }
+    fn valid(&self) -> bool {
+        (1..=ACTIVATION_LIMIT).contains(&self.0.len())
+            && self.0.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn into_string(self) -> String {
+        self.0
+    }
+}
+impl std::fmt::Debug for Activation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Activation(..)")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) enum Command {
     Open {
         paths: Vec<NativePath>,
+        /// Absent on tokenless and legacy requests, which keep their exact bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activation: Option<Activation>,
     },
     Prepare {
         token: [u8; 16],
@@ -144,8 +174,13 @@ impl Request {
             return false;
         }
         match &self.command {
-            Command::Open { paths } => {
-                paths.len() <= PATH_LIMIT && paths.iter().all(|path| path.decode().is_ok())
+            Command::Open { paths, activation } => {
+                paths.len() <= PATH_LIMIT
+                    && paths.iter().all(|path| path.decode().is_ok())
+                    // Only Linux launchers send a token, and only a valid one.
+                    && activation
+                        .as_ref()
+                        .is_none_or(|token| cfg!(target_os = "linux") && token.valid())
             }
             Command::Prepare { path, .. } => path.decode().is_ok(),
             _ => self.generation.is_some(),

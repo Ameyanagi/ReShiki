@@ -1,7 +1,7 @@
 use super::{
-    ACCEPT_POLL, Event, HANDOFF,
+    ACCEPT_POLL, Event, HANDOFF, PREPARE_EXPIRY, STARTUP,
     admission::Admission,
-    client::{Client, office_proxy},
+    client::{Client, give_up_at, office_proxy},
     launch::{forwardable, office_role, private_nonce},
     native,
     protocol::{self, Command, NativePath, Process, Request, Response, Status},
@@ -156,6 +156,7 @@ fn framed_protocol_rejects_oversized_truncated_and_unknown_fields() {
         Process::from(&peer),
         Command::Open {
             paths: vec![file("a.rsk"), file("b.rsk")],
+            activation: None,
         },
     );
     let mut bytes = vec![];
@@ -180,8 +181,162 @@ fn framed_protocol_rejects_oversized_truncated_and_unknown_fields() {
     let mut many = request;
     many.command = Command::Open {
         paths: (0..65).map(|_| file("a.rsk")).collect(),
+        activation: None,
     };
     assert!(!many.valid(&peer));
+}
+
+#[test]
+fn tokenless_open_keeps_legacy_bytes_and_accepts_legacy_requests() {
+    let endpoint = isolated();
+    let peer = endpoint.own_process().unwrap();
+    let request = Request::new(
+        [1; 16],
+        None,
+        Process::from(&peer),
+        Command::Open {
+            paths: vec![],
+            activation: None,
+        },
+    );
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        json["command"],
+        serde_json::json!({ "Open": { "paths": [] } })
+    );
+    let legacy: Request = serde_json::from_value(json).unwrap();
+    assert!(legacy.valid(&peer));
+    assert_eq!(legacy.command, request.command);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn open_activation_token_is_bounded_redacted_and_reaches_its_admission() {
+    use super::protocol::Activation;
+    let secret = "sway-activation-0123456789abcdef";
+    for bad in [
+        String::new(),
+        "a b".into(),
+        "a\nb".into(),
+        "é".into(),
+        "x".repeat(257),
+    ] {
+        assert!(Activation::new(bad).is_none());
+    }
+    assert!(Activation::new("x".repeat(256)).is_some());
+    let endpoint = isolated();
+    let (core, mut receiver, peer) = test_core(&endpoint);
+    let request = Request::new(
+        [2; 16],
+        None,
+        Process::from(&peer),
+        Command::Open {
+            paths: vec![],
+            activation: Activation::new(secret.into()),
+        },
+    );
+    assert!(!format!("{request:?}").contains(secret));
+    let mut bytes = vec![];
+    protocol::write(&mut bytes, &request).unwrap();
+    let decoded: Request = protocol::read(&mut bytes.as_slice()).unwrap();
+    assert!(decoded.valid(&peer));
+    assert_eq!(decoded.command, request.command);
+    // A token that bypassed the launcher's bound is rejected at the boundary.
+    let mut json = serde_json::to_value(&request).unwrap();
+    json["command"]["Open"]["activation"] = "a b".into();
+    let forged: Request = serde_json::from_value(json).unwrap();
+    assert!(!forged.valid(&peer));
+    assert_eq!(core.dispatch(forged, peer.clone()), Status::Rejected);
+
+    let ui = thread::spawn(move || {
+        match receiver.blocking_recv().unwrap() {
+            Event::Open(paths, reply) => {
+                assert!(paths.is_empty());
+                assert!(!format!("{reply:?}").contains(secret));
+                assert_eq!(reply.take_activation_token().as_deref(), Some(secret));
+                assert_eq!(reply.take_activation_token(), None);
+                reply.set(Status::Accepted);
+            }
+            _ => panic!("Ordinary request"),
+        }
+        receiver
+    });
+    assert_eq!(
+        core.dispatch(request.clone(), peer.clone()),
+        Status::Accepted
+    );
+    let mut receiver = ui.join().unwrap();
+    // A retry without the token is the same request and queues nothing new.
+    let mut retry = request;
+    retry.command = Command::Open {
+        paths: vec![],
+        activation: None,
+    };
+    assert_eq!(core.dispatch(retry, peer.clone()), Status::Accepted);
+    assert!(receiver.try_recv().is_err());
+
+    let tokenless = Request::new(
+        [3; 16],
+        None,
+        Process::from(&peer),
+        Command::Open {
+            paths: vec![file("a.rsk")],
+            activation: None,
+        },
+    );
+    let ui = thread::spawn(move || match receiver.blocking_recv().unwrap() {
+        Event::Open(_, reply) => {
+            assert_eq!(reply.take_activation_token(), None);
+            reply.set(Status::Accepted);
+        }
+        _ => panic!("Ordinary request"),
+    });
+    assert_eq!(core.dispatch(tokenless, peer), Status::Accepted);
+    ui.join().unwrap();
+
+    // A Busy (or Rejected) answer drops the unused token from the record.
+    let busy = Admission::open(Activation::new(secret.into()));
+    busy.set(Status::Busy);
+    assert_eq!(busy.get(Duration::ZERO), Status::Busy);
+    assert_eq!(busy.take_activation_token(), None);
+    assert!(!format!("{busy:?}").contains(secret));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn tokened_open_falls_back_to_the_legacy_shape_for_an_old_host() {
+    let endpoint = isolated();
+    let election = endpoint.elect().unwrap().unwrap();
+    let mut listener = endpoint.listen(&election).unwrap();
+    let host = Process::from(&endpoint.own_process().unwrap());
+    let server = thread::spawn(move || {
+        // An old host fails to parse the token field and closes unanswered.
+        let (mut stream, _) = listener.accept(Duration::from_secs(2), HANDOFF).unwrap();
+        let first: serde_json::Value = protocol::read(&mut stream).unwrap();
+        assert!(first["command"]["Open"].get("activation").is_some());
+        drop(stream);
+        let (mut stream, _) = listener.accept(Duration::from_secs(2), HANDOFF).unwrap();
+        let retry: serde_json::Value = protocol::read(&mut stream).unwrap();
+        assert_eq!(retry["id"], first["id"]);
+        assert_eq!(
+            retry["command"],
+            serde_json::json!({ "Open": { "paths": first["command"]["Open"]["paths"] } })
+        );
+        protocol::write(&mut stream, &Response::new([9; 16], host, Status::Accepted)).unwrap();
+    });
+    let client = Client::new(endpoint).unwrap();
+    let mut request = Request::new(
+        [4; 16],
+        None,
+        client.process,
+        Command::Open {
+            paths: vec![file("a.rsk")],
+            activation: super::protocol::Activation::new("token".into()),
+        },
+    );
+    assert!(client.open_request(&mut request, Instant::now() + HANDOFF));
+    assert_eq!(request.id, [4; 16]);
+    server.join().unwrap();
 }
 
 #[test]
@@ -297,6 +452,70 @@ fn abandoned_or_expired_prepare_cannot_be_revived_by_a_late_ui_reply() {
         );
         assert!(receiver.try_recv().is_err());
     }
+}
+
+#[test]
+fn owner_prepare_retries_keep_a_cold_gui_reservation_past_idle_expiry() {
+    let endpoint = isolated();
+    let (core, mut receiver, peer) = test_core(&endpoint);
+    let token = [10; 16];
+    let prepare = |id| {
+        Request::new(
+            id,
+            None,
+            Process::from(&peer),
+            Command::Prepare {
+                token,
+                path: file("cold.rsk"),
+                host: Host::LibreOffice,
+            },
+        )
+    };
+    let stale = || Instant::now() - PREPARE_EXPIRY - Duration::from_secs(1);
+    // The cold GUI has not drained its queue: the owner keeps retrying.
+    assert_eq!(core.dispatch(prepare(token), peer.clone()), Status::Pending);
+    let Event::Prepare(binding, reply) = receiver.try_recv().unwrap() else {
+        panic!("Prepare");
+    };
+    let lease = binding.lease.unwrap();
+    core.records.lock().unwrap().sessions[0].created = stale();
+    assert_eq!(core.dispatch(prepare(token), peer.clone()), Status::Pending);
+    core.reap();
+    assert_eq!(lease.phase(), Phase::Prepared);
+    // A mismatched request is rejected and does not refresh the reservation.
+    core.records.lock().unwrap().sessions[0].created = stale();
+    assert_eq!(
+        core.dispatch(prepare([11; 16]), peer.clone()),
+        Status::Rejected
+    );
+    core.reap();
+    assert_eq!(lease.phase(), Phase::Rejected);
+    // Once expired, neither a late UI answer nor the owner revives it.
+    reply.set(Status::Prepared);
+    assert_eq!(core.dispatch(prepare(token), peer), Status::Rejected);
+    assert!(receiver.try_recv().is_err());
+}
+
+#[test]
+fn only_a_live_gui_this_proxy_launched_gets_the_startup_wait() {
+    let now = Instant::now();
+    let deadline = now + HANDOFF;
+    let own = Some((42, now));
+    // Its own child answers, or nothing answers yet while it starts.
+    assert_eq!(give_up_at(deadline, own, Some(42)), now + STARTUP);
+    assert_eq!(give_up_at(deadline, own, None), now + STARTUP);
+    // An old busy or unresponsive host keeps HANDOFF, as does a child that
+    // exited (lost the election) or no launch at all.
+    assert_eq!(give_up_at(deadline, own, Some(7)), deadline);
+    assert_eq!(give_up_at(deadline, None, None), deadline);
+    assert_eq!(give_up_at(deadline, None, Some(42)), deadline);
+    // A private host launched after the shared HANDOFF is measured from its
+    // own launch.
+    let later = now + HANDOFF;
+    assert_eq!(
+        give_up_at(later + HANDOFF, Some((43, later)), None),
+        later + STARTUP
+    );
 }
 
 #[test]
@@ -600,6 +819,7 @@ fn ordinary_ack_waits_for_ui_and_retry_is_deduplicated() {
         Process::from(&peer),
         Command::Open {
             paths: vec![file("a.rsk")],
+            activation: None,
         },
     );
     let ui = thread::spawn(move || {

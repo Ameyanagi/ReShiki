@@ -59,6 +59,7 @@ fn worker_impl(
         fn drop(&mut self) {
             self.0.ready.store(false, Ordering::Release);
             self.0.stopped.store(true, Ordering::Release);
+            self.0.clear_activation();
         }
     }
     let _stop = StopOnExit(client.clone());
@@ -90,27 +91,27 @@ fn worker_impl(
                 match event {
                     Command::StorePrimary(contents) => {
                         state.store_selection(SelectionTarget::Primary, contents);
-                    }
+                    },
                     Command::Store(contents) => {
                         state.store_selection(SelectionTarget::Clipboard, contents);
-                    }
+                    },
                     Command::Load if state.data_device_manager_state.is_some() => {
                         if let Err(err) = state.load_selection(SelectionTarget::Clipboard) {
                             let _ = state.reply_tx.send(Err(err));
                         }
-                    }
+                    },
                     Command::LoadPrimary if state.data_device_manager_state.is_some() => {
                         if let Err(err) = state.load_selection(SelectionTarget::Primary) {
                             let _ = state.reply_tx.send(Err(err));
                         }
-                    }
+                    },
                     Command::Load | Command::LoadPrimary => {
                         let _ = state
                             .reply_tx
                             .send(Err(Error::other("requested selection is not supported")));
-                    }
+                    },
                     Command::Rich(operation) => state.request(&command_connection, operation),
-                    Command::Wake => {}
+                    Command::Wake => {},
                     Command::Exit => state.exit_requested = true,
                 }
             } else {
@@ -122,12 +123,10 @@ fn worker_impl(
         return;
     }
 
-    if WaylandSource::new(connection, event_queue)
-        .insert(loop_handle)
-        .is_err()
-    {
+    if WaylandSource::new(connection.clone(), event_queue).insert(loop_handle).is_err() {
         return;
     }
+    client.set_activation(state.activation_proxy());
     client.ready.store(true, Ordering::Release);
 
     loop {
@@ -145,4 +144,5 @@ fn worker_impl(
             state.begin_exit();
         }
     }
+    state.shutdown(&connection);
 }

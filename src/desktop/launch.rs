@@ -4,7 +4,7 @@ use super::{
     ACCEPT_POLL, GuiHost, HANDOFF,
     client::{Client, office_proxy},
     native,
-    protocol::{self, Command, NativePath, Request},
+    protocol::{self, Activation, Command, NativePath, Request},
 };
 use crate::session::{Arguments, Host};
 use std::{
@@ -158,7 +158,15 @@ pub(crate) fn launch(args: &[std::ffi::OsString], startup: &Arguments) -> Launch
     let Ok(id) = native::random_token() else {
         return LaunchOutcome::Continue(None);
     };
-    let mut request = Request::new(id, None, client.process, Command::Open { paths });
+    let mut request = Request::new(
+        id,
+        None,
+        client.process,
+        Command::Open {
+            paths,
+            activation: activation(),
+        },
+    );
     if client.open_request(&mut request, Instant::now() + ACCEPT_POLL) {
         return LaunchOutcome::Exit(0);
     }
@@ -180,7 +188,23 @@ pub(crate) fn launch(args: &[std::ffi::OsString], startup: &Arguments) -> Launch
     }
 }
 
-pub(super) fn bootstrap(private: Option<[u8; 16]>) -> io::Result<()> {
+/// The compositor's token for this launch, so the running window may take
+/// focus. Read, not removed: winit does not consume it on its own, so a
+/// process that becomes the GUI must opt in to use it.
+fn activation() -> Option<Activation> {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var("XDG_ACTIVATION_TOKEN")
+            .ok()
+            .and_then(Activation::new)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+pub(super) fn bootstrap(private: Option<[u8; 16]>) -> io::Result<std::process::Child> {
     let mut child = Child::new(std::env::current_exe()?);
     if let Some(token) = private {
         child
@@ -193,6 +217,13 @@ pub(super) fn bootstrap(private: Option<[u8; 16]>) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()?;
-    Ok(())
+        .spawn()
+}
+
+/// Waits for a launched child off-thread, so a GUI (or a child that lost the
+/// election) never lingers as a zombie of a long-lived proxy.
+pub(super) fn reap(mut child: std::process::Child) {
+    let _ = std::thread::Builder::new()
+        .name("reshiki-desktop-child".into())
+        .spawn(move || child.wait());
 }

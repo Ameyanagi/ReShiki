@@ -54,7 +54,8 @@ tests/fixtures/s2n/status-snapshot.tsv whitespace=-blank-at-eol
 tests/fixtures/retained-plus-lactic-acid/local-tests.log -text whitespace=-blank-at-eof
 tests/fixtures/retained-plus-lactic-acid/import-dock-tests.log -text whitespace=-blank-at-eof
 
-# Preserve exact review-only native trace patches, including blank context lines.
+# Keep the space that identifies a blank context line in generated patches.
+vendor/patches/*.diff -text whitespace=-blank-at-eol
 tests/fixtures/large-selection-copy-feedback/frame-trace-*.patch -text whitespace=-blank-at-eol
 
 # Keep third-party quantum chemistry fixtures byte for byte.

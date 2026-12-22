@@ -333,6 +333,21 @@ fn render<'a>(
                 &mut render_pass,
             );
         }
+
+        // GL resolves the MSAA attachment as the pass ends, still under the
+        // last mesh's scissor, so earlier clipped meshes would be lost. Widen
+        // it to the layer that the blend below reads. Each mesh scissor lies
+        // within it, and the blend already applies it to the same-size target.
+        if msaa.is_some()
+            && let Some(layer) = bounds.snap()
+        {
+            render_pass.set_scissor_rect(
+                layer.x,
+                layer.y,
+                layer.width,
+                layer.height,
+            );
+        }
     }
 
     if let Some((state, pipeline)) = msaa

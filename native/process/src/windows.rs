@@ -17,10 +17,9 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{
-            ERROR_BROKEN_PIPE, ERROR_NO_DATA, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0,
-            WAIT_TIMEOUT,
+            ERROR_BROKEN_PIPE, ERROR_NO_DATA, GENERIC_READ, GENERIC_WRITE, HANDLE,
+            HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
-        Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::{
             CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
             OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
@@ -121,8 +120,8 @@ fn environment(command: &Command) -> io::Result<Vec<u16>> {
 }
 
 /// Parent endpoint is PIPE_NOWAIT; child endpoint remains normal blocking
-/// byte mode, compatible with JVM/std Rust stdin/stdout. Only child handles
-/// are inheritable and are explicitly listed in STARTUPINFOEX.
+/// byte mode, compatible with JVM/std Rust stdin/stdout. Neither endpoint
+/// is inheritable during pipe setup.
 fn pipe() -> io::Result<(File, OwnedHandle)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = wide(OsStr::new(&format!(
@@ -144,20 +143,15 @@ fn pipe() -> io::Result<(File, OwnedHandle)> {
             None,
         )
     })?;
-    let security = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: std::ptr::null_mut(),
-        bInheritHandle: true.into(),
-    };
     // SAFETY: connects only to the newly owned server pipe; all pointers remain
-    // live through this call. The child handle is inherited only via HANDLE_LIST.
+    // live through this call.
     let child = owned(
         unsafe {
             CreateFileW(
                 PCWSTR(name.as_ptr()),
                 (GENERIC_READ | GENERIC_WRITE).0,
                 FILE_SHARE_MODE(0),
-                Some(&security),
+                None,
                 OPEN_EXISTING,
                 FILE_FLAGS_AND_ATTRIBUTES(0),
                 HANDLE::default(),
@@ -236,7 +230,16 @@ impl Drop for Attributes {
     }
 }
 
-pub(super) fn spawn(command: &mut Command, limits: Limits) -> io::Result<Child> {
+pub(super) fn spawn(command: &mut Command, limits: Limits, persistent: bool) -> io::Result<Child> {
+    spawn_with_pipes(command, limits, persistent, pipe)
+}
+
+fn spawn_with_pipes(
+    command: &mut Command,
+    limits: Limits,
+    persistent: bool,
+    mut pipe: impl FnMut() -> io::Result<(File, OwnedHandle)>,
+) -> io::Result<Child> {
     if !std::path::Path::new(command.get_program()).is_absolute() {
         return Err(io::Error::other(
             "Local worker executable must be an absolute path",
@@ -279,6 +282,13 @@ pub(super) fn spawn(command: &mut Command, limits: Limits) -> io::Result<Child> 
             None,
         )
         .map_err(io::Error::other)?;
+        // HANDLE_LIST limits our worker's inheritance only. Keep the window
+        // for other concurrent launches small by enabling inheritance on the
+        // owned child ends just before listing them for CreateProcessW.
+        for child_end in pipes {
+            SetHandleInformation(child_end, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                .map_err(io::Error::other)?;
+        }
         UpdateProcThreadAttribute(
             attributes.pointer(),
             0,
@@ -317,10 +327,10 @@ pub(super) fn spawn(command: &mut Command, limits: Limits) -> io::Result<Child> 
         )
     }
     .map_err(io::Error::other)?;
-    let process = owned(info.hProcess)?;
-    drop(owned(info.hThread)?);
     drop(attributes);
     drop((input_child, output_child, errors_child));
+    let process = owned(info.hProcess)?;
+    drop(owned(info.hThread)?);
     Ok(Child {
         process,
         job,
@@ -329,6 +339,7 @@ pub(super) fn spawn(command: &mut Command, limits: Limits) -> io::Result<Child> 
         output,
         errors,
         status: None,
+        persistent,
         terminated: false,
     })
 }
@@ -341,9 +352,10 @@ pub struct Child {
     output: File,
     errors: File,
     status: Option<ExitStatus>,
+    persistent: bool,
     terminated: bool,
 }
-fn read(pipe: &mut File, bytes: &mut [u8]) -> io::Result<usize> {
+fn read(pipe: &mut File, bytes: &mut [u8], one_shot_exited: bool) -> io::Result<usize> {
     if bytes.is_empty() {
         return Ok(0);
     }
@@ -366,12 +378,18 @@ fn read(pipe: &mut File, bytes: &mut [u8]) -> io::Result<usize> {
         )
     };
     match result {
-        // A peer zero-byte WriteFile can complete a read without supplying
-        // data. Only BROKEN_PIPE below proves EOF for a nonempty read buffer.
+        // A zero-byte WriteFile can precede buffered data, even after exit.
         Ok(()) if count == 0 => Err(io::ErrorKind::WouldBlock.into()),
         Ok(()) => Ok(count as usize),
         Err(e) if e.code() == HRESULT::from_win32(ERROR_NO_DATA.0) => {
-            Err(io::ErrorKind::WouldBlock.into())
+            // The job admits only our direct worker. Once its process is
+            // signaled, this empty pipe cannot receive another worker byte.
+            // A sibling's inherited handle can delay BROKEN_PIPE indefinitely.
+            if one_shot_exited {
+                Ok(0)
+            } else {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
         }
         Err(e) if e.code() == HRESULT::from_win32(ERROR_BROKEN_PIPE.0) => Ok(0),
         Err(e) => Err(io::Error::other(e)),
@@ -399,10 +417,18 @@ impl Child {
         self.input.take();
     }
     pub fn read_output(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        read(&mut self.output, bytes)
+        read(
+            &mut self.output,
+            bytes,
+            !self.persistent && self.status.is_some(),
+        )
     }
     pub fn read_errors(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        read(&mut self.errors, bytes)
+        read(
+            &mut self.errors,
+            bytes,
+            !self.persistent && self.status.is_some(),
+        )
     }
     /// Synchronous PIPE_NOWAIT handles have no output-readiness event. Retain
     /// the caller's bounded polling interval on this transport.

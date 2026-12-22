@@ -505,3 +505,55 @@ async fn manual_icon_glyphs_match_captured_baseline() {
         mismatches.join("\n")
     );
 }
+
+#[tokio::test]
+#[ignore = "Batched clipped-mesh MSAA resolve regression (#1120); requires a headless wgpu backend"]
+async fn batched_wgpu_glyphs_keep_earlier_clipped_icons() {
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some("wgpu"))
+            .await
+            .expect("wgpu headless renderer");
+    let (width, height, cell) = (128_u32, 48_u32, 24_u32);
+    // Single nonzero-origin layer (no with_layer) so every translated glyph
+    // shares one MSAA triangle batch and tests resolve scissor widening.
+    renderer.reset(Rectangle::new(Point::new(12., 8.), Size::new(104., 32.)));
+    let items = [
+        ("new", Icon::New, 16_u32, 12_u32),
+        ("save", Icon::Save, 52_u32, 12_u32),
+        ("copy", Icon::Copy, 88_u32, 12_u32),
+    ];
+    for (_, icon, x, y) in items {
+        let geometries = <Glyph as Program<()>>::draw(
+            &Glyph(icon, true),
+            &(),
+            &renderer,
+            &Theme::Light,
+            Rectangle::with_size(Size::new(cell as f32, cell as f32)),
+            mouse::Cursor::Unavailable,
+        );
+        renderer.with_translation(Vector::new(x as f32, y as f32), |renderer| {
+            for geometry in geometries {
+                renderer.draw_geometry(geometry);
+            }
+        });
+    }
+    let pixels = Headless::screenshot(&mut renderer, Size::new(width, height), 1., Color::WHITE);
+    let (rgba, _) = pixels.as_chunks::<4>();
+    for (name, _, x0, y0) in items {
+        let mut ink = 0_usize;
+        for y in y0..y0 + cell {
+            for x in x0..x0 + cell {
+                let idx = (y * width + x) as usize;
+                if let Some(&[r, g, b, _]) = rgba.get(idx)
+                    && (r < 220 || g < 220 || b < 220)
+                {
+                    ink += 1;
+                }
+            }
+        }
+        assert!(
+            ink >= 20,
+            "{name} cell at ({x0}, {y0}) lost ink in batched wgpu frame: only {ink} non-white pixels"
+        );
+    }
+}
