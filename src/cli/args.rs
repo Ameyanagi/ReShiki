@@ -42,6 +42,7 @@ pub(crate) enum Command {
     Conformers(Conformers),
     Ts(Ts),
     TsRsk(TsRsk),
+    Scheme(Scheme),
     PathOrbitals(PathOrbitals),
     Calculate(Calculate),
     ReadOutput(ReadOutput),
@@ -60,12 +61,15 @@ pub(crate) enum Command {
     PiecesRender(PieceRender),
 }
 
-/// `path-orbitals`: a `ts --out-dir` and what to write of its path's orbitals.
+/// `path-orbitals`: a saved search or a `ts --out-dir` and its outputs.
 #[derive(Debug, PartialEq)]
 pub(crate) struct PathOrbitals {
     pub(crate) from: PathBuf,
+    pub(crate) result: Option<usize>,
+    pub(crate) place_arrows: Option<PathBuf>,
     pub(crate) json: Option<PathBuf>,
     pub(crate) svg: Option<PathBuf>,
+    pub(crate) png: Option<PathBuf>,
     /// None picks the Path tab's: the correlation diagram when the path is labelled.
     pub(crate) view: Option<crate::path_orbitals::report::View>,
     pub(crate) light: bool,
@@ -148,6 +152,28 @@ pub(crate) struct Ts {
     pub(crate) keep_endpoints: bool,
     pub(crate) out_dir: Option<PathBuf>,
     pub(crate) json: Option<PathBuf>,
+}
+
+/// `scheme`: consecutive reaction arrows in an editable drawing.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Scheme {
+    pub(crate) input: PathBuf,
+    pub(crate) output: PathBuf,
+    pub(crate) force: bool,
+    pub(crate) arrows: Vec<u64>,
+    pub(crate) level: DrawingLevel,
+    pub(crate) accept_proposed: bool,
+    pub(crate) energies_only: bool,
+    pub(crate) free_energy: bool,
+    pub(crate) images: usize,
+    pub(crate) threads: u32,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct DrawingLevel {
+    pub(crate) method: Option<XtbMethod>,
+    pub(crate) solvent: Option<Option<&'static str>>,
+    pub(crate) unit: EnergyUnit,
 }
 
 /// `ts --rsk`: one native drawing and the choices for saving its search.
@@ -421,6 +447,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "calc" => calc(&options(spec, rest)?),
         "ts" if has_rsk_option(spec, rest) => ts_rsk(&options(&commands::TS_RSK, rest)?),
         "ts" => ts(&options(spec, rest)?),
+        "scheme" => scheme(&options(spec, rest)?),
         "conformers" => conformers(&options(spec, rest)?),
         "path-orbitals" => path_orbitals(&options(spec, rest)?),
         "calculate" => calculate(&options(spec, rest)?),
@@ -931,6 +958,27 @@ fn ts_rsk(options: &Options) -> Result<Command, String> {
                 })
         })
         .collect::<Result<_, _>>()?;
+    let DrawingLevel {
+        method,
+        solvent,
+        unit,
+    } = drawing_level(options)?;
+    Ok(Command::TsRsk(TsRsk {
+        input,
+        output,
+        force: options.force,
+        arrow,
+        method,
+        solvent,
+        unit,
+        accept_proposed: options.accept_proposed,
+        pins,
+        keep_stereo_change: options.keep_stereo_change,
+        keep_full: options.keep_full,
+    }))
+}
+
+fn drawing_level(options: &Options) -> Result<DrawingLevel, String> {
     let method = match option_text("--method", options.method.as_deref())? {
         None => None,
         Some("gfn2") => Some(XtbMethod::Gfn2Xtb),
@@ -964,18 +1012,68 @@ fn ts_rsk(options: &Options) -> Result<Command, String> {
         })
         .transpose()?
         .unwrap_or_default();
-    Ok(Command::TsRsk(TsRsk {
-        input,
-        output,
-        force: options.force,
-        arrow,
+    Ok(DrawingLevel {
         method,
         solvent,
         unit,
+    })
+}
+
+fn scheme(options: &Options) -> Result<Command, String> {
+    let native = |path: &OsStr| {
+        let path = Path::new(path);
+        path.extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(crate::compatibility::is_native_extension)
+            .then(|| path.to_owned())
+    };
+    let input = options
+        .input
+        .as_deref()
+        .and_then(native)
+        .ok_or("scheme needs a drawing file (.rsk)")?;
+    let output = options
+        .output
+        .as_deref()
+        .and_then(native)
+        .ok_or("scheme needs -o OUT.rsk")?;
+    let mut arrows = Vec::new();
+    if let Some(ids) = option_text("--arrows", options.arrows.as_deref())? {
+        for token in ids.split(',') {
+            let id = token
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|&id| id > 0)
+                .ok_or("--arrows needs positive drawing IDs separated by commas")?;
+            if arrows.contains(&id) {
+                return Err("--arrows must not repeat an arrow ID".into());
+            }
+            arrows.push(id);
+        }
+    }
+    let images = crate::reactions::review::path_images(
+        option_text("--images", options.images.as_deref())?
+            .unwrap_or(crate::reactions::review::DEFAULT_PATH_POINTS),
+    )?;
+    if options.energies_only && options.images.is_some() {
+        return Err("--images requires a barrier search".into());
+    }
+    let threads = optional_integer("--threads", options.threads.as_deref())?.unwrap_or(1);
+    if !(1..=64).contains(&threads) {
+        return Err("--threads must be a whole number from 1 to 64".into());
+    }
+    Ok(Command::Scheme(Scheme {
+        input,
+        output,
+        arrows,
+        level: drawing_level(options)?,
+        images,
+        threads,
+        force: options.force,
         accept_proposed: options.accept_proposed,
-        pins,
-        keep_stereo_change: options.keep_stereo_change,
-        keep_full: options.keep_full,
+        energies_only: options.energies_only,
+        free_energy: options.free_energy,
     }))
 }
 
@@ -1212,7 +1310,7 @@ fn ts(options: &Options) -> Result<Command, String> {
 fn path_orbitals(options: &Options) -> Result<Command, String> {
     use crate::path_orbitals::report::View;
     if options.input.is_some() {
-        return Err("path-orbitals takes no positional input; use --from DIR".into());
+        return Err("path-orbitals takes no positional input; use --from DIR or FILE.rsk".into());
     }
     let path = |flag: &str, value: Option<&OsStr>| match value {
         Some(value) if value.is_empty() || value == "-" => {
@@ -1229,9 +1327,12 @@ fn path_orbitals(options: &Options) -> Result<Command, String> {
     };
     Ok(Command::PathOrbitals(PathOrbitals {
         from: path("--from", options.from.as_deref())?
-            .ok_or("path-orbitals needs --from DIR, a ts --out-dir")?,
+            .ok_or("path-orbitals needs --from DIR or FILE.rsk")?,
+        result: optional_integer("--result", options.result.as_deref())?,
+        place_arrows: path("--place-arrows", options.place_arrows.as_deref())?,
         json: path("--json", options.json_file.as_deref())?,
         svg: path("--svg", options.svg.as_deref())?,
+        png: path("--png", options.png.as_deref())?,
         view,
         light: options.light,
         coefficients: options.coefficients,
@@ -1531,6 +1632,7 @@ struct Options {
     spin: Option<OsString>,
     iso: Option<OsString>,
     result: Option<OsString>,
+    place_arrows: Option<OsString>,
     rotation: Option<OsString>,
     theme: Option<OsString>,
     background: Option<OsString>,
@@ -1588,6 +1690,9 @@ struct Options {
     keep_endpoints: bool,
     rsk: Option<OsString>,
     arrow: Option<OsString>,
+    arrows: Option<OsString>,
+    energies_only: bool,
+    free_energy: bool,
     pins: Vec<OsString>,
     unit: Option<OsString>,
     accept_proposed: bool,
@@ -1603,6 +1708,7 @@ struct Options {
     convergence: Option<OsString>,
     fix: Option<OsString>,
     svg: Option<OsString>,
+    png: Option<OsString>,
     diagram: Option<OsString>,
     svg_text: SvgText,
     no_editable_drawing: bool,
@@ -1672,6 +1778,7 @@ fn parse_options(
                 "--spin" => options.spin = Some(value),
                 "--iso" => options.iso = Some(value),
                 "--result" => options.result = Some(value),
+                "--place-arrows" => options.place_arrows = Some(value),
                 "--rotation" => options.rotation = Some(value),
                 "--theme" => options.theme = Some(value),
                 "--background" => options.background = Some(value),
@@ -1720,6 +1827,7 @@ fn parse_options(
                 "--threads" => options.threads = Some(value),
                 "--rsk" => options.rsk = Some(value),
                 "--arrow" => options.arrow = Some(value),
+                "--arrows" => options.arrows = Some(value),
                 "--pin" => options.pins.push(value),
                 "--unit" => options.unit = Some(value),
                 "--reactant" => options.reactant = Some(value),
@@ -1739,6 +1847,7 @@ fn parse_options(
                 "--convergence" => options.convergence = Some(value),
                 "--fix" => options.fix = Some(value),
                 "--svg" => options.svg = Some(value),
+                "--png" => options.png = Some(value),
                 "--diagram" => options.diagram = Some(value),
                 "--svg-text" => {
                     options.svg_text = match value.to_str() {
@@ -1764,6 +1873,8 @@ fn parse_options(
                 "--remap-hydrogens" => options.remap_hydrogens = true,
                 "--keep-endpoints" => options.keep_endpoints = true,
                 "--accept-proposed" => options.accept_proposed = true,
+                "--energies-only" => options.energies_only = true,
+                "--free-energy" => options.free_energy = true,
                 "--keep-stereo-change" => options.keep_stereo_change = true,
                 "--keep-full" => options.keep_full = true,
                 "--light" => options.light = true,

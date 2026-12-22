@@ -25,6 +25,8 @@ mod geometry;
 pub mod path;
 #[doc(hidden)]
 pub mod plan;
+#[doc(hidden)]
+pub mod run;
 mod source;
 #[doc(hidden)]
 pub use geometry::{

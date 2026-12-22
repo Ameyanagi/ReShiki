@@ -390,9 +390,10 @@ fn saddle_geometry(
     Some((ts, view))
 }
 
-/// A single-arrow search uses its optimized endpoint complexes as the energy reference.
+/// A standalone search uses its optimized endpoint complexes as the energy
+/// reference. Even a one-step scheme has its own separated species.
 fn single_ends<'a>(plan: &Plan, report: &'a Report) -> Option<[&'a DiscoveredMinimum; 2]> {
-    if plan.steps.len() != 1 {
+    if plan.steps.len() != 1 || !report.species.is_empty() {
         return None;
     }
     let path = report.steps.first()?.as_ref()?.discovered.as_ref()?;

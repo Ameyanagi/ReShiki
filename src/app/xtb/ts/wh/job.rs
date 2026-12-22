@@ -5,6 +5,7 @@ use crate::app::{App, Message};
 use iced::futures::channel::mpsc;
 use iced::widget::{column, row, text};
 use iced::{Element, Task};
+use reshiki::document::Document;
 use reshiki::qcdata::walsh::MAX_SAMPLES;
 use reshiki::qcdata::{TransitionStateContext, TransitionStateMapping};
 use reshiki_xtb_jobs::wh::Scan;
@@ -66,7 +67,7 @@ impl App {
         self.xtb_reveal_results_dock();
         self.status = "Following the path…".into();
         self.error = false;
-        let doc = self.tab.doc.clone();
+        let (arrow, doc) = self.xtb_scan_input(arrow);
         // The scan runs GFN2-xTB; the review refuses other methods first.
         let solvent = self.xtb_level().solvent();
         // Start only when iced polls the task (headless updates can discard it).
@@ -105,6 +106,19 @@ impl App {
             rx
         }));
         Task::run(events, Message::from)
+    }
+
+    /// The engine's reaction: a drawn A → [TS]‡ → B runs on a detached copy with its
+    /// projected roles under the incoming arrow; any other reaction on the drawing as is.
+    pub(super) fn xtb_scan_input(&self, arrow: u64) -> (u64, Document) {
+        let doc = &self.tab.doc;
+        if let Ok(step) = reshiki::reactions::Previews::new(doc).resolve(arrow)
+            && step.transition_state.is_some()
+            && let Ok(source) = reshiki::reactions::review::with_roles(doc, arrow)
+        {
+            return (step.reaction.arrow, source.into_owned());
+        }
+        (arrow, doc.clone())
     }
 
     pub(in crate::app::xtb) fn xtb_scan_action(&mut self, action: Action) -> Task<Message> {

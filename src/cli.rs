@@ -12,7 +12,7 @@
 //! - stdout carries only the primary output: the converted, rendered or
 //!   composed file, a JSON result, or exactly one receipt
 //!   JSON line when `--receipt` is given with `-o FILE`. With `-o FILE` and
-//!   no `--receipt`, stdout stays empty except for `conformers`, `render-orbital` and `ts --rsk`. Every JSON line carries
+//!   no `--receipt`, stdout stays empty except for `conformers`, `render-orbital`, `scheme` and `ts --rsk`. Every JSON line carries
 //!   `"experimental": true` except `schema proposal`, which prints the raw
 //!   JSON Schema, `calc`, which prints the worker calculation result, and
 //!   `render-orbital`, which prints the rendered orbital's details.
@@ -55,6 +55,8 @@ mod read_output;
 mod reference;
 mod render;
 mod render_orbital;
+#[cfg(feature = "xtb")]
+mod scheme;
 mod skill;
 #[cfg(any(feature = "xtb", test))]
 mod ts;
@@ -227,6 +229,21 @@ async fn run_command(
             {
                 match ts_rsk::run(command, out, err).await {
                     Ok(verified) => return Ok(if verified { SUCCESS } else { FAILURE }),
+                    Err(error) => Err(error),
+                }
+            }
+            #[cfg(not(feature = "xtb"))]
+            {
+                let _ = command;
+                let _ = writeln!(err, "reshiki: xTB is not included in this build");
+                return Ok(FAILURE);
+            }
+        }
+        Command::Scheme(command) => {
+            #[cfg(feature = "xtb")]
+            {
+                match scheme::run(command, out, err).await {
+                    Ok(complete) => return Ok(if complete { SUCCESS } else { FAILURE }),
                     Err(error) => Err(error),
                 }
             }

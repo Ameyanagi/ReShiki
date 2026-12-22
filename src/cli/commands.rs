@@ -1084,16 +1084,90 @@ pub(crate) const TS_RSK: CommandSpec = CommandSpec {
     ..TS
 };
 
+const SCHEME: CommandSpec = CommandSpec {
+    name: "scheme",
+    summary: "Calculate a reaction scheme and place its energy profile in a drawing",
+    usage: "reshiki --cli scheme INPUT.rsk -o OUT.rsk [--arrows IDS] [--force]
+    [--energies-only] [--accept-proposed] [--free-energy] [--images N] [--threads N]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]",
+    options: &[
+        ts_option(
+            "-o",
+            Some("OUT.rsk"),
+            "Write the drawing with the calculated results and profile.",
+        ),
+        ts_option("--force", None, "Replace an existing destination."),
+        ts_option(
+            "--arrows",
+            Some("IDS"),
+            "Use comma-separated arrow IDs. Defaults to every reaction arrow.",
+        ),
+        ts_option(
+            "--energies-only",
+            None,
+            "Compute endpoint energies without searching for barriers.",
+        ),
+        ts_option(
+            "--accept-proposed",
+            None,
+            "Accept proposed atom maps and endpoints marked as transition states.",
+        ),
+        ts_option(
+            "--free-energy",
+            None,
+            "Include thermal corrections and Gibbs free energies.",
+        ),
+        ts_option(
+            "--images",
+            Some("N"),
+            "Set the number of points for each barrier search.",
+        ),
+        ts_option(
+            "--threads",
+            Some("N"),
+            "Use 1 to 64 worker threads. Defaults to one.",
+        ),
+        ts_option("--method", Some("METHOD"), "Override the drawing's method."),
+        ts_option(
+            "--solvent",
+            Some("NAME"),
+            "Use an ALPB solvent or the gas phase.",
+        ),
+        ts_option(
+            "--unit",
+            Some("UNIT"),
+            "Choose the energy unit for the profile and JSON.",
+        ),
+    ],
+    tools: &["calculate_scheme"],
+    operand: Some(Operand {
+        name: "INPUT.rsk",
+        help: "An editable drawing with consecutive reaction arrows.",
+        sets: None,
+    }),
+    body: scheme_help,
+};
+
 const PATH_ORBITALS: CommandSpec = CommandSpec {
     name: "path-orbitals",
     summary: "Compute the orbitals along a ts path, as the app's Path tab shows them",
-    usage: "reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
-    [--diagram energy|symmetry|wh] [--light] [--coefficients]",
+    usage: "reshiki --cli path-orbitals --from DIR|FILE.rsk [--result N] [--place-arrows OUT.rsk]
+    [--json FILE] [--svg FILE] [--png FILE] [--diagram energy|symmetry|wh] [--light] [--coefficients]",
     options: &[
         ts_option(
             "--from",
-            Some("DIR"),
-            "Read irc-path.json from a ts --out-dir and use its method, solvent and charge.",
+            Some("PATH"),
+            "Read a saved path from a drawing or irc-path.json from a ts --out-dir.",
+        ),
+        ts_option(
+            "--result",
+            Some("N"),
+            "Select a zero-based calculation index in a drawing with several paths.",
+        ),
+        ts_option(
+            "--place-arrows",
+            Some("OUT.rsk"),
+            "Save a new drawing with editable electron-flow arrows on the reactants. Requires .rsk input.",
         ),
         ts_option(
             "--json",
@@ -1104,6 +1178,11 @@ const PATH_ORBITALS: CommandSpec = CommandSpec {
             "--svg",
             Some("FILE"),
             "Write the figure the Path tab exports for the view, as Place in drawing adds it.",
+        ),
+        ts_option(
+            "--png",
+            Some("FILE"),
+            "Write a PNG of the same orbital diagram as --svg.",
         ),
         ts_option(
             "--diagram",
@@ -1121,7 +1200,7 @@ const PATH_ORBITALS: CommandSpec = CommandSpec {
             "Add each frame's basis and the phase-aligned MO and IBO coefficients to --json.",
         ),
     ],
-    tools: &[],
+    tools: &["path_orbitals"],
     operand: None,
     body: path_orbitals_help,
 };
@@ -1277,6 +1356,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     NAME,
     CALC,
     TS,
+    SCHEME,
     PATH_ORBITALS,
     PIECES,
     INFO,
@@ -1316,7 +1396,7 @@ stdout carries only the result: a file, a text report, one JSON line, or one rec
 const XTB_STDOUT_CONTRACT: &str = "\
 stdout carries only the result: a file, a text report, one JSON line, or one receipt
   line with --receipt. With -o FILE and no --receipt it usually stays empty.
-  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.";
+  conformers and ts --rsk print text summaries. render-orbital and scheme print one JSON line.";
 const SUCCESS_MEANING: &str = "success";
 const FAILURE_MEANING: &str =
     "the operation failed, or reading the input or writing the output failed";
@@ -1700,10 +1780,20 @@ review errors. The drawing is saved only when there is a result to store.\n",
     text
 }
 
+fn scheme_help() -> String {
+    format!(
+        "Usage: {}\n\nCalculate consecutive reaction steps with xTB. Each shared species is computed once.
+Write the updated drawing to -o and one JSON summary to stdout. Progress goes to stderr.
+A missing barrier leaves a gap with a reason. A partial result exits 1 and keeps the
+available energies. Use --energies-only to skip all barrier searches.\n\n{}\nExample:\n  reshiki --cli scheme chain.rsk -o profile.rsk --energies-only\n",
+        SCHEME.usage, option_help(&SCHEME, 28)
+    )
+}
+
 fn path_orbitals_help() -> String {
     format!(
         "Usage: {}\n\n\
-Compute the canonical and localized orbitals along the IRC of a ts --out-dir,\n\
+Compute canonical and localized orbitals along a saved reaction path,\n\
 as the app's Path tab does, at the path's own level: its method, solvent and\n\
 charge. Rerun ts for another level. The bonds that form and break are the ts\n\
 --form and --break pairs, or the endpoints' bond changes.\n\
@@ -1713,8 +1803,9 @@ A summary goes to stdout and progress to stderr. Output files must be new.\n\n\
 {}\n\
 Examples:\n  \
 reshiki --cli ts --reactant diene.xyz --form 1-6 --form 4-5 --out-dir da\n  \
-reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg\n  \
-reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg\n",
+reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg --png wh.png\n  \
+reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg\n  \
+reshiki --cli path-orbitals --from search.rsk --place-arrows mechanism.rsk\n",
         PATH_ORBITALS.usage,
         option_help(&PATH_ORBITALS, 28),
     )

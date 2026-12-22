@@ -138,11 +138,11 @@ The calculation must include orbital data, and the model must show the correspon
 
 ## Orbitals from other programs
 
-Opening a Molden or Gaussian fchk file attaches its results to the molecule and opens the Results panel. The panel identifies the file and the program. The **Orbitals** tab uses the file's coefficients to draw surfaces. When a file's basis uses conventions ReShiki does not support yet (for example Cartesian d shells in fchk), it brings the levels without shapes and the import warnings say why. A Gaussian log or ORCA output can supply orbital energies on its own. To see shapes, open a matching orbital file or keep the matching companion alongside the output.
+When opening a Molden or Gaussian fchk file, check **Include calculation results** to attach its results to the molecule and open the Results panel. The panel identifies the file and the program. The **Orbitals** tab uses the file's coefficients to draw surfaces. When a file's basis uses conventions ReShiki does not support yet (for example Cartesian d shells in fchk), it brings the levels without shapes and the import warnings say why. A Gaussian log or ORCA output can supply orbital energies on its own. To see shapes, open a matching orbital file or keep the matching companion alongside the output.
 
 ### ORCA HOMO and LUMO as a transparent PNG
 
-If [ORCA is installed](/guide/calculation-files/), open the `.gbw` file directly in the desktop app and skip to step 3. To prepare a Molden file on the computer where the calculation ran, follow steps 1 and 2.
+If [ORCA is installed](/guide/calculation-files/), open the `.gbw` file in the desktop app, check **Include calculation results** and skip to step 3. To prepare a Molden file on the computer where the calculation ran, follow steps 1 and 2.
 
 1. From the directory containing the completed ORCA job's `job.gbw`, run ORCA's conversion utility. Use the basename without the `.gbw` extension. [ORCA manual](https://www.faccts.de/docs/orca/6.1/manual/contents/utilitiesvisualization/utilities.html#orca-2mkl-old-molekel-as-well-as-molden-inputs)
 
@@ -150,7 +150,7 @@ If [ORCA is installed](/guide/calculation-files/), open the `.gbw` file directly
    orca_2mkl job -molden
    ```
 
-2. In desktop ReShiki, **Open** the generated `job.molden.input`. Keep its original ORCA header. The file supplies the geometry, basis, and coefficients for the surfaces.
+2. In desktop ReShiki, **Open** the generated `job.molden.input` and check **Include calculation results**. Keep its original ORCA header. The file supplies the geometry, basis, and coefficients for the surfaces.
 3. In the Results panel, open **Orbitals** and click **HOMO** or **LUMO** to preview it. Use **Appearance** to adjust isovalue, mesh lines, and opacity.
 4. Click **Place HOMO + LUMO** to save a pair in the drawing, or **Pin to model** to place the current level. Export uses the figures placed in the drawing.
 5. In the **Export** tab, set **Picture** to **PNG**. Under **Background**, select the checkerboard swatch labeled **Transparent**. Choose a **Resolution**. Click **Export…** for the full drawing, or select the figure and click **Export selection…**. Save an `.rsk` copy to keep the orbitals editable. [Picture export controls](/guide/sharing/#choose-an-export)

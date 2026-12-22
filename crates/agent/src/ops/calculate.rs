@@ -21,13 +21,43 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 
+pub mod orbitals;
+pub mod scheme;
+
+/// Calculations that operate on saved or live drawings, in addition to XYZ input.
+#[derive(Clone)]
+pub struct DrawingTools {
+    pub scheme: scheme::Hook,
+    pub path_orbitals: orbitals::Hook,
+}
+
 /// The timeout message for the default calculation budget.
 pub const DEADLINE_EXCEEDED: &str = "the calculation exceeded its 30-minute deadline";
+
+/// Expiry can be reported either by the executor or by the worker's own timer.
+fn worker_reply<T>(
+    reply: Result<Result<T, String>, OpError>,
+) -> Result<Result<T, String>, OpError> {
+    match reply {
+        Err(error) if error.kind == ErrorKind::Timeout => {
+            Err(OpError::new(ErrorKind::Timeout, DEADLINE_EXCEEDED))
+        }
+        Ok(Err(reason)) if reason == DEADLINE_EXCEEDED => {
+            Err(OpError::new(ErrorKind::Timeout, reason))
+        }
+        reply => reply,
+    }
+}
 
 /// One calculation in flight. Dropping it cancels the work.
 pub type CalcFuture = Pin<Box<dyn Future<Output = Result<Calculated, String>> + Send>>;
 
 pub trait Calculations: Send + Sync + 'static {
+    /// Optional document calculation capability, captured when the host is configured.
+    fn drawing_tools(&self) -> Option<DrawingTools> {
+        None
+    }
+
     /// The engine, as the worker's hello reports it.
     fn engine(&self) -> Engine;
 
@@ -301,17 +331,11 @@ pub(crate) async fn calculate(
     ctx.checkpoint()?;
     request.deadline = ctx.deadline();
     request.hold = ctx.hold();
-    let calculated = ctx
-        .cancellable(hook.calculate(request, ctx.progress()))
-        .await
-        .map_err(|error| {
-            if error.kind == ErrorKind::Timeout {
-                OpError::new(ErrorKind::Timeout, DEADLINE_EXCEEDED)
-            } else {
-                error
-            }
-        })?
-        .map_err(OpError::failed)?;
+    let calculated = worker_reply(
+        ctx.cancellable(hook.calculate(request, ctx.progress()))
+            .await,
+    )?
+    .map_err(OpError::failed)?;
     Ok(ToolResult::valid(
         calculated.value,
         warnings(calculated.warnings),

@@ -1848,3 +1848,72 @@ fn two_to_two_scan() -> (App, Vec<Option<u64>>) {
     assert!(!app.error, "{}", app.status);
     (app, atoms)
 }
+
+#[test]
+fn a_drawn_transition_state_scans_its_projected_reaction() {
+    let bytes = include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+    );
+    for assigned in [true, false] {
+        let mut doc = Document::from_json(bytes).unwrap();
+        let [incoming, outgoing] = [doc.arrows[0].id, doc.arrows[1].id];
+        doc.reactions.clear();
+        for atom in &mut doc.atoms {
+            atom.map_num = 0;
+            atom.map_origin = Default::default();
+        }
+        if assigned {
+            let previews = reshiki::reactions::Previews::new(&doc);
+            doc.reactions = [incoming, outgoing]
+                .map(|id| previews.raw(id).unwrap())
+                .to_vec();
+        }
+        let raw_reactions = doc.reactions.clone();
+        let source = reshiki::reactions::review::with_roles(&doc, incoming).unwrap();
+        let proposal =
+            reshiki::reaction_mapping::propose(&source, incoming, Default::default()).unwrap();
+        let mut mapped = proposal.apply(&source, true).unwrap();
+        mapped.reactions = raw_reactions.clone();
+        let ts = reshiki::reactions::Previews::new(&mapped)
+            .resolve(incoming)
+            .unwrap()
+            .transition_state
+            .unwrap();
+
+        let (mut app, _) = App::new();
+        app.tab.doc = mapped.clone();
+        for alias in [incoming, outgoing] {
+            let (arrow, doc) = app.xtb_scan_input(alias);
+            let what = format!("assigned {assigned}, arrow {alias}");
+            assert_eq!(arrow, incoming, "{what}");
+            // The engine reads two reactants and the drawn product B, never the TS.
+            let rxn = reshiki::reaction_mapping::reaction(&doc, arrow).expect(&what);
+            let reactants: Vec<u64> = rxn.reactants.iter().flat_map(|p| p.atoms.clone()).collect();
+            assert_eq!(
+                reshiki::reactions::molecules(&doc, &reactants).len(),
+                2,
+                "{what}"
+            );
+            assert!(
+                rxn.products
+                    .iter()
+                    .flat_map(|p| &p.atoms)
+                    .all(|id| !ts.atoms.contains(id)),
+                "{what}"
+            );
+            reshiki::reactions::ts_plan::plan_for_review(&doc, arrow).expect(&what);
+        }
+        // The drawing keeps its own roles.
+        assert_eq!(app.tab.doc.reactions, raw_reactions, "assigned {assigned}");
+        assert_eq!(app.tab.doc, mapped);
+    }
+}
+
+#[test]
+fn an_ordinary_reaction_scans_the_drawing_as_is() {
+    let app = opened(ScanExample::DielsAlder);
+    let arrow = app.tab.doc.reactions[0].arrow;
+    let (input, doc) = app.xtb_scan_input(arrow);
+    assert_eq!(input, arrow);
+    assert_eq!(doc, app.tab.doc);
+}

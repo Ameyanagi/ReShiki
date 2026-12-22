@@ -502,6 +502,7 @@ explains how the crates and modules fit together.
 - `src/cli/reference.rs`: Deterministic agent documentation from the live CLI and operation contracts.
 - `src/cli/render.rs`: `reshiki --cli render`
 - `src/cli/render_orbital.rs`: Render one stored or freshly calculated orbital to SVG or PNG.
+- `src/cli/scheme.rs`: Calculate the selected scheme on a copy, preserving the drawing's saved view.
 - `src/cli/skill.rs`: The Agent Skill folder `reshiki --cli skill` writes
 - `src/cli/skill/references.rs`: Skill references rendered from live command help, operation contracts and MCP setup options.
 - `src/cli/skill/template.rs`: SKILL.md, the only hand-written part of a generated skill
@@ -579,11 +580,13 @@ explains how the crates and modules fit together.
 - `src/native_process.rs`: Mechanical pipe operations; native worker policies remain in their callers.
 - `src/office_addin.rs`: The optional Microsoft 365 task pane acknowledges the exact native save only after Office reads back the intended embedded object.
 - `src/path_orbitals.rs`: What the Path tab shows for a transition-state path's orbitals, without the window
+- `src/path_orbitals/arrows.rs`: Editable electron-flow arrows from the localized tracks of a saved path.
 - `src/path_orbitals/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
 - `src/path_orbitals/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/path_orbitals/irc.rs`: A transition-state report's IRC as the path the Path tab and `ts --out-dir` keep.
 - `src/path_orbitals/localized.rs`: IBO track names in the calculation's format, with the path's atom names.
 - `src/path_orbitals/report.rs`: What `reshiki --cli path-orbitals` reports for a path whose orbitals are computed
+- `src/path_orbitals/saved.rs`: Select a saved search for a path report, movie or editable electron-flow arrows.
 - `src/path_orbitals/scale.rs`: Round axis intervals shared by the Path plot and GIF export.
 - `src/path_orbitals/symmetry.rs`: Mirror labels, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/platform.rs`: The keyboard conventions of the system the editor runs on.
@@ -595,6 +598,9 @@ explains how the crates and modules fit together.
 - `src/reaction_profile/path.rs`: Build energy profiles for discovered paths and multistep reaction schemes.
 - `src/reaction_profile/plan.rs`: Read the selected, drawn reaction path without changing the drawing.
 - `src/reaction_profile/plan/chemistry.rs`: Exact atom/isotope/charge accounting and single-molecule inputs.
+- `src/reaction_profile/run.rs`: Shared preparation, result storage and figure placement for calculation of a reaction scheme.
+- `src/reaction_profile/run/native.rs`: Blocking entry point for CLI and agent hosts.
+- `src/reaction_profile/run/output.rs`: Place a linked figure and describe the same calculation in host-neutral JSON.
 - `src/reaction_profile/source.rs`: Resolve the current drawing sources of saved energy profiles.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.
 - `src/session.rs`: GUI-free startup arguments and host edit-session ownership.
@@ -648,6 +654,8 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/apply.rs`: The `apply` tool
 - `crates/agent/src/ops/budget.rs`: Resource budgets for the operation API and the document cost helpers they are measured with.
 - `crates/agent/src/ops/calculate.rs`: The `calculate` tool
+- `crates/agent/src/ops/calculate/orbitals.rs`: Read the localized and canonical orbitals of a saved IRC without editing the drawing.
+- `crates/agent/src/ops/calculate/scheme.rs`: Calculate a reaction scheme on a snapshot, then commit the profile as one edit.
 - `crates/agent/src/ops/catalog.rs`: The operation tool catalog and the argument decoder for each tool.
 - `crates/agent/src/ops/compose.rs`: The `compose` tool
 - `crates/agent/src/ops/convert.rs`: The `convert` tool

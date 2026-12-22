@@ -34,7 +34,7 @@ fn documented_and_compiled_commands_match_the_build() {
             cfg!(feature = "xtb")
                 || !matches!(
                     spec.name,
-                    "calc" | "calculate" | "conformers" | "ts" | "path-orbitals"
+                    "calc" | "calculate" | "conformers" | "ts" | "scheme" | "path-orbitals"
                 )
         })
         .map(|spec| spec.name)

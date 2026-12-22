@@ -142,11 +142,11 @@ roots, sampling or input. A call with a
 ## Tools
 
 The [generated tool reference](agent-reference.md#tools) lists the 20 base tools
-and the optional `calculate` tool in catalog order, with their annotation hints,
+and the optional `calculate`, `calculate_scheme` and `path_orbitals` tools in catalog order, with their annotation hints,
 parameters and result shapes.
 `reshiki --cli tools` prints the full catalog as JSON. Every tool sets all
 four annotation hints explicitly, with `openWorldHint: false`. `file_save`,
-`apply`, `label_atoms` and `document_close` are marked destructive, so a client
+`apply`, `label_atoms`, `calculate_scheme` and `document_close` are marked destructive, so a client
 can ask you before it runs them.
 
 `apply` with `edit: "set"` edits an atom, bond or text annotation. Use the
@@ -275,12 +275,29 @@ followed by frequencies on the first XYZ frame. The limits are 10,000 atoms
 and 682 for frequencies, with a 30-minute cooperative deadline, checked at each accepted optimizer step (a run can end up to one worker request, at most 10 minutes, after it). Include an
 MCP progress token to receive progress notifications. A host lists
 `calculate` only when it has the calculation hook on a build with xTB
-(macOS and Linux desktop). `info` reports the engine and method
+(macOS, Windows and Linux desktop). `info` reports the engine and method
 capabilities when the hook is available.
 For GFN-FF, the whole molecular charge goes to the first fragment, and the tool
 offers no fragment charge input. As in the app, `uhf + 1` must match the
 total-electron multiplicity, which rules out GFN2-xTB lanthanides whose valence
 model requires a different parity.
+
+`calculate_scheme` adds a linked energy profile to the requested document in
+one edit. Supply the current `base_revision`, a list of `arrows` as decimal
+strings or null for all, and a fresh `idempotency_key` for a live tab.
+Only set `accept_proposed` after checking the mapping and endpoints.
+Use `barriers: false` to calculate endpoint energies alone. Inspect the
+summary for missing barriers. If the drawing changes while the calculation
+runs, refresh the revision and review the new drawing before trying again.
+The [scheme command](agent-cli.md#scheme) writes the result to a separate file.
+
+`path_orbitals` reads a snapshot of a document with a saved reaction path.
+Pass `document` and a zero-based `result` index among all calculations, or
+`null` if only one search has a path. The response includes the document
+revision, selected index and the [path report](agent-cli.md#path-orbitals)
+without coefficients. Read `report.ibos.tracks` for localized orbitals and
+candidate electron-flow arrows. On a live tab this needs read access.
+Use the CLI’s `--place-arrows` option to save editable arrows to a new drawing.
 
 ## Sessions and documents
 

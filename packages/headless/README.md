@@ -282,6 +282,61 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
 
+## Local xTB calculations in Node
+
+The optional `@ameyanagi/reshiki-headless/xtb` entry runs `reshiki --cli`
+asynchronously on local files. Install a matching native ReShiki build with
+xTB support. Put `reshiki` on `PATH` or pass `executable` with its path to
+any call. The browser entry and WebAssembly module stay independent of xTB.
+
+```js
+import { ts, pathOrbitals, calculateScheme } from "@ameyanagi/reshiki-headless/xtb";
+
+const search = await ts({ rsk: "reaction.rsk", output: "path.rsk" });
+if (search.complete) {
+  const orbitals = await pathOrbitals({
+    from: "path.rsk",
+    svg: "orbitals.svg",
+    png: "orbitals.png",
+    placeArrows: "arrows.rsk",
+  });
+  console.log(orbitals.report);
+} else {
+  console.warn(search.stdout, search.stderr);
+}
+
+const profile = await calculateScheme({
+  input: "chain.rsk",
+  output: "profile.rsk",
+  energiesOnly: true,
+});
+console.log(profile.complete, profile.report);
+```
+
+- `ts` returns the saved drawing as `report`. Choose an `arrow` by drawing ID
+  when needed. Full results are saved by default so the path can be analysed
+  later. Set `keepFull: false` for a light save.
+- For XYZ, use `ts({ reactant: "r.xyz", product: "p.xyz", outDir: "run" })`
+  with matching atom order, or supply one endpoint and one-based bond changes
+  such as `ts({ reactant: "diene.xyz", form: [[1, 6], [4, 5]], outDir: "run" })`.
+  Both `form` and `break` describe the change from reactant to product.
+  The report comes from `run/report.json`.
+- `pathOrbitals` reads a full drawing or a search directory with
+  `irc-path.json`. For a drawing, `result` selects a zero-based calculation
+  index and `placeArrows` names a new drawing. Use `json` to keep the orbital
+  report on disk, `coefficients: true` to include coefficients and `diagram`
+  to select `"energy"`, `"symmetry"` or `"wh"`.
+- `calculateScheme` writes a drawing with its energy profile and returns the
+  JSON summary printed to stdout. Omit `energiesOnly` to search for barriers.
+  For drawing searches and schemes, `acceptProposed: true` accepts proposed
+  atom mappings and endpoints marked as transition states.
+
+Use fresh output paths. Each call returns `{ complete, report, stdout, stderr }`.
+Check `complete` before using the results. A TS search or scheme that exits
+with status 1 and produces a JSON report returns `complete: false`, including
+when an XYZ search saves a failure report. A missing executable, invalid
+arguments or a run without a usable report rejects the promise.
+
 ## Viewer element
 
 `@ameyanagi/reshiki-headless/viewer` defines `<reshiki-viewer>`: a scene a

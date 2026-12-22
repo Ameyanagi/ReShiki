@@ -5,8 +5,10 @@ use super::*;
 use crate::app::xtb::Action as XtbAction;
 use crate::app::xtb::ts::{Action as TsAction, irc};
 use reshiki::arrow_anchors::Target;
-use reshiki::qcdata::walsh::OrbitalFrame;
-use reshiki::qcdata::{BasisSet, IrcPath};
+use reshiki::arrows::Preset;
+use reshiki::path_orbitals::arrows::reactant_atoms;
+use reshiki::qcdata::walsh::{IboKind, OrbitalFrame};
+use reshiki::qcdata::{BasisSet, IrcPath, Spin};
 use std::sync::LazyLock;
 
 /// The 30 replayed worker spectra of the Claisen IRC, localized as the job does.
@@ -784,10 +786,7 @@ fn an_attachment_outside_the_reaction_is_not_mapped_by_number() {
     // agent, say): matching map numbers alone must not pick the reactant.
     let mut reaction = app.tab.doc.reactions[0].clone();
     reaction.products.clear();
-    assert_eq!(
-        super::reactant_atoms(&app.tab.doc, &reaction, &linked),
-        None
-    );
+    assert_eq!(reactant_atoms(&app.tab.doc, &reaction, &linked), None);
 }
 
 #[test]
@@ -796,7 +795,7 @@ fn a_map_number_repeated_on_the_reactant_maps_nothing_from_the_product() {
     let product = product_start(&mut app);
     let linked: Vec<_> = product.iter().map(|&id| Some(id)).collect();
     let reaction = app.tab.doc.reactions[0].clone();
-    assert!(super::reactant_atoms(&app.tab.doc, &reaction, &linked).is_some());
+    assert!(reactant_atoms(&app.tab.doc, &reaction, &linked).is_some());
     // Two reactant atoms carry map 1: the product's atom 1 names neither.
     let doc = &app.tab.doc;
     let c2 = reaction.reactants[0]
@@ -806,10 +805,7 @@ fn a_map_number_repeated_on_the_reactant_maps_nothing_from_the_product() {
         .find(|&id| doc.atom(id).unwrap().map_num == 2)
         .unwrap();
     app.tab.doc.atom_mut(c2).unwrap().map_num = 1;
-    assert_eq!(
-        super::reactant_atoms(&app.tab.doc, &reaction, &linked),
-        None
-    );
+    assert_eq!(reactant_atoms(&app.tab.doc, &reaction, &linked), None);
 }
 
 #[test]

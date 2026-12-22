@@ -46,6 +46,256 @@ fn continuing_a_scheme_warning_starts_the_energy_jobs() {
     );
 }
 
+/// SN2 drawn as Cl⁻ + CH₃Br → [TS]‡ → CH₃Cl + Br⁻, with saved roles on
+/// both arrows or with roles inferred from the drawing.
+fn sn2_through_transition_state(explicit: bool) -> (reshiki::document::Document, [u64; 2]) {
+    use reshiki::arrows::{ArrowStyle, Preset};
+    use reshiki::document::Arrow;
+    let mut doc = reshiki::document::Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    ))
+    .unwrap();
+    let arrows = [doc.arrows[0].id, doc.arrows[1].id];
+    doc.reactions.clear();
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+        atom.map_origin = Default::default();
+    }
+    // Electron flow crosses the gap between the two starting materials.
+    doc.arrows.push(Arrow::new(
+        doc.next_id(),
+        Point::new(10., 0.),
+        Point::new(50., -10.),
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    ));
+    if explicit {
+        let previews = reshiki::reactions::Previews::new(&doc);
+        doc.reactions = arrows.map(|arrow| previews.raw(arrow).unwrap()).to_vec();
+    }
+    (doc, arrows)
+}
+
+/// Add unrelated non-reaction overlays (dipole and illustration arrow) to test select-all filtering.
+fn add_unrelated_overlays(doc: &mut reshiki::document::Document) -> [u64; 2] {
+    use reshiki::arrows::{ArrowStyle, Preset};
+    use reshiki::document::Arrow;
+    let dipole = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        dipole,
+        Point::new(-40., -40.),
+        Point::new(0., -40.),
+        Preset::Dipole,
+        ArrowStyle::preset(Preset::Dipole),
+    ));
+    let illustration = doc.next_id();
+    let mut overlay = Arrow::new(
+        illustration,
+        Point::new(-40., -80.),
+        Point::new(40., -80.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    );
+    overlay.purpose = reshiki::purpose::Purpose::Illustration;
+    doc.arrows.push(overlay);
+    [dipole, illustration]
+}
+
+#[test]
+fn both_arrows_through_a_transition_state_review_as_one_mapped_step() {
+    for explicit in [true, false] {
+        let (mut doc, arrows) = sn2_through_transition_state(explicit);
+        let [dipole, illustration] = add_unrelated_overlays(&mut doc);
+        let curved = doc.arrows[2].id;
+        let step = reshiki::reactions::Previews::new(&doc)
+            .resolve(arrows[1])
+            .unwrap();
+        assert_eq!(step.reaction.arrow, arrows[0]);
+        assert!(step.transition_state.is_some());
+        assert_eq!(
+            reshiki::reactions::review::species::shape(&doc, &step.reaction),
+            Ok((2, 2))
+        );
+        assert!(!review::two_to_two(&doc, arrows[0]));
+        for selected in [
+            Some(arrows.to_vec()),
+            Some(vec![arrows[1], arrows[0]]),
+            Some(vec![arrows[0], arrows[1], curved, dipole, illustration]),
+            None,
+        ] {
+            let (mut app, _) = App::new();
+            app.tab.busy = false;
+            app.tab.doc = doc.clone();
+            match selected {
+                Some(ids) => app.tab.selected = ids,
+                None => {
+                    let _ = app.update(Message::SelectAll);
+                    assert!(app.tab.selected.contains(&curved));
+                    assert!(app.tab.selected.contains(&dipole));
+                    assert!(app.tab.selected.contains(&illustration));
+                }
+            }
+            assert!(app.xtb_scheme_selection(), "explicit {explicit}");
+            assert_eq!(logical_arrows(&app.tab.doc, &app.tab.selected), [arrows[0]]);
+            // The scheme command must open a review even when all the
+            // single-arrow card's quantities have been switched off.
+            app.tab.xtb.ts_card.reaction_energy = false;
+            app.tab.xtb.ts_card.free_energy = false;
+            app.tab.xtb.ts_card.barrier = false;
+            let _ = app.update(Action::Open.into());
+            assert!(!app.scheme_sheet_visible(), "explicit {explicit}");
+            assert!(app.tab.xtb.scheme.is_none(), "explicit {explicit}");
+            assert!(app.tab.xtb.ts_endpoint_warning.is_none());
+            assert!(app.ts_review_open(), "explicit {explicit}: {}", app.status);
+            assert!(
+                app.ts_review_visible() || app.xtb_automatic_mapping_pending(arrows[0]),
+                "explicit {explicit}"
+            );
+            assert_eq!(app.tab.doc, doc);
+        }
+    }
+}
+
+#[test]
+fn a_transition_state_step_is_one_step_of_a_longer_scheme() {
+    let (mut doc, arrows) = sn2_through_transition_state(false);
+    let curved = doc.arrows[2].id;
+    let [dipole, illustration] = add_unrelated_overlays(&mut doc);
+    // Continue from the products back to the starting materials.
+    let mut back = doc.arrows[0].clone();
+    (back.start, back.end) = (
+        Point::new(back.end.x, back.end.y + 120.),
+        Point::new(back.start.x, back.start.y + 120.),
+    );
+    back.id = doc.next_id();
+    let back_id = back.id;
+    doc.arrows.push(back);
+    let step = reshiki::reactions::Previews::new(&doc)
+        .resolve(arrows[0])
+        .unwrap();
+    let mut reverse = step.reaction.clone();
+    reverse.arrow = back_id;
+    std::mem::swap(&mut reverse.reactants, &mut reverse.products);
+    doc.reactions = vec![reverse];
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    let _ = app.update(Message::SelectAll);
+    assert!(app.tab.selected.contains(&curved));
+    assert!(app.tab.selected.contains(&dipole));
+    assert!(app.tab.selected.contains(&illustration));
+    assert!(app.xtb_scheme_selection());
+    assert_eq!(
+        logical_arrows(&app.tab.doc, &app.tab.selected),
+        [arrows[0], back_id]
+    );
+    let _ = app.update(Action::Open.into());
+    assert!(app.scheme_sheet_visible(), "{}", app.status);
+    let state = app.tab.xtb.scheme.as_ref().unwrap();
+    assert_eq!(state.plan.steps.len(), 2);
+    assert!(!state.endpoint_warning);
+    let _ = app.update(Action::Close.into());
+    assert!(app.xtb_scheme_selected());
+    app.tab.selected = vec![arrows[0], arrows[1], back_id];
+    assert!(app.xtb_scheme_selected());
+    app.tab.selected = vec![arrows[1], back_id, curved];
+    assert!(app.xtb_scheme_selected());
+    app.tab.selected = vec![arrows[0], back_id, illustration];
+    assert!(app.xtb_scheme_selected());
+}
+
+#[test]
+fn select_all_with_overlays_runs_and_recognizes_an_ordinary_scheme() {
+    use reshiki::arrows::{ArrowStyle, Preset};
+    use reshiki::document::Arrow;
+    let (mut doc, plan) = plan::example();
+    let curved = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        curved,
+        Point::new(10., -30.),
+        Point::new(40., -30.),
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    ));
+    let [dipole, illustration] = add_unrelated_overlays(&mut doc);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    let _ = app.update(Message::SelectAll);
+    assert!(app.tab.selected.contains(&curved));
+    assert!(app.tab.selected.contains(&dipole));
+    assert!(app.tab.selected.contains(&illustration));
+    assert!(app.xtb_scheme_selection());
+    let _ = app.update(Action::Open.into());
+    assert!(app.scheme_sheet_visible(), "{}", app.status);
+    assert_eq!(
+        app.tab.xtb.scheme.as_ref().unwrap().plan.arrows,
+        plan.arrows
+    );
+    let _ = app.update(Action::Close.into());
+    assert!(app.xtb_scheme_selected());
+}
+
+#[test]
+fn invalid_arrow_scheme_selections_keep_their_diagnostics() {
+    use reshiki::arrows::{ArrowStyle, Preset};
+    use reshiki::document::Arrow;
+    let (mut doc, first) = hydrogen_transfer();
+    let resonance_a = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        resonance_a,
+        Point::new(10., -60.),
+        Point::new(90., -60.),
+        Preset::Resonance,
+        ArrowStyle::preset(Preset::Resonance),
+    ));
+    let resonance_b = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        resonance_b,
+        Point::new(110., -60.),
+        Point::new(190., -60.),
+        Preset::Resonance,
+        ArrowStyle::preset(Preset::Resonance),
+    ));
+    let curved = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        curved,
+        Point::new(10., -90.),
+        Point::new(50., -90.),
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    ));
+    for (selected, expected) in [
+        (
+            vec![resonance_a, resonance_b],
+            "Select forward reaction arrows to calculate a scheme",
+        ),
+        (
+            vec![first, resonance_a],
+            "Select forward reaction arrows to calculate a scheme",
+        ),
+        (
+            vec![first, curved],
+            "Select forward reaction arrows to calculate a scheme",
+        ),
+        (
+            vec![first],
+            "Select two or more consecutive reaction arrows",
+        ),
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        app.tab.doc = doc.clone();
+        app.tab.selected = selected;
+        assert!(!app.xtb_scheme_selection());
+        let _ = app.update(Action::Open.into());
+        assert!(!app.scheme_sheet_visible());
+        assert!(!app.ts_review_open());
+        assert!(app.error);
+        assert_eq!(app.status, expected);
+    }
+}
+
 #[test]
 fn the_selected_scheme_reviews_only_the_step_requesting_a_barrier() {
     let (mut doc, first) = hydrogen_transfer();
@@ -683,4 +933,111 @@ async fn cycle_setup_notice_appears_in_the_calculate_card() {
         ui.activate(app.predict_inspector(), "xtb-scheme-setup")
             .is_some()
     );
+}
+
+#[test]
+fn two_to_two_step_through_drawn_ts_reviews_into_an_encounter_input() {
+    use reshiki::reactions::ts_plan::Side;
+
+    let (mut doc, arrows) = sn2_through_transition_state(false);
+    let step = reshiki::reactions::Previews::new(&doc)
+        .resolve(arrows[0])
+        .unwrap();
+    // Map the drawn 2→2 SN2 step explicitly so review opens synchronously.
+    let reactant_atoms: Vec<_> = step
+        .reaction
+        .reactants
+        .iter()
+        .flat_map(|part| part.atoms.iter().copied())
+        .collect();
+    let product_atoms: Vec<_> = step
+        .reaction
+        .products
+        .iter()
+        .flat_map(|part| part.atoms.iter().copied())
+        .collect();
+    for (number, element) in [(1, "Cl"), (2, "C"), (3, "Br")] {
+        let r = reactant_atoms
+            .iter()
+            .copied()
+            .find(|&id| doc.atom(id).is_some_and(|a| a.element == element))
+            .unwrap();
+        let p = product_atoms
+            .iter()
+            .copied()
+            .find(|&id| doc.atom(id).is_some_and(|a| a.element == element))
+            .unwrap();
+        doc.atom_mut(r).unwrap().map_num = number;
+        doc.atom_mut(p).unwrap().map_num = number;
+    }
+    // Add a second arrow from the products back to the starting materials so
+    // the drawn A + B → [TS]‡ → C + D step participates in a multistep scheme.
+    let mut back = doc.arrows[0].clone();
+    (back.start, back.end) = (
+        Point::new(back.end.x, back.end.y + 120.),
+        Point::new(back.start.x, back.start.y + 120.),
+    );
+    back.id = doc.next_id();
+    let back_id = back.id;
+    doc.arrows.push(back);
+    let mut reverse = step.reaction.clone();
+    reverse.arrow = back_id;
+    std::mem::swap(&mut reverse.reactants, &mut reverse.products);
+    doc.reactions = vec![reverse];
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc.clone();
+    app.tab.selected = vec![arrows[0], arrows[1], back_id];
+    assert_eq!(
+        logical_arrows(&app.tab.doc, &app.tab.selected),
+        [arrows[0], back_id]
+    );
+    let _ = app.update(Action::Open.into());
+    assert!(app.scheme_sheet_visible(), "{}", app.status);
+    let state = app.tab.xtb.scheme.as_ref().unwrap();
+    // The drawn TS pairs both of its arrows into the incoming arrow's step.
+    assert_eq!(state.plan.arrows, [arrows[0], back_id]);
+    let _ = app.update(Action::Toggle(1, Quantity::Barrier).into());
+    let _ = app.update(Action::Run.into());
+    // A complete, confident map without hydrogen transfer needs no sheet in a
+    // scheme: the review records the step's input at once.
+    assert!(!app.ts_review_visible(), "{}", app.status);
+    let reviews = app
+        .tab
+        .xtb
+        .scheme
+        .as_ref()
+        .unwrap()
+        .reviews
+        .as_ref()
+        .unwrap();
+    assert_eq!(reviews.active, None);
+    assert!(reviews.skipped.is_empty(), "{:?}", reviews.skipped);
+    assert!(matches!(reviews.inputs[1], Ok(None)));
+    let input = reviews.inputs[0].as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(input.plan.shape, (2, 2));
+    assert_eq!(input.plan.start, Side::Reactant);
+    assert!(
+        reactant_atoms
+            .iter()
+            .all(|id| input.plan.start_atoms.contains(id))
+    );
+    assert_eq!(app.tab.doc, doc);
+}
+
+#[test]
+fn shape_refusal_keeps_its_specific_note_even_with_added_hydrogen() {
+    let app = finish_scheme_with_skips([review::SHAPE_NOTE, review::SHAPE_NOTE]);
+    assert_eq!(
+        app.status,
+        format!(
+            "Scheme complete · 0 of 2 barriers · 2 skipped ({})",
+            review::SHAPE_NOTE
+        )
+    );
+    let state = app.tab.xtb.scheme.as_ref().unwrap();
+    for step in &state.plan.steps {
+        assert_eq!(plan::skipped_barrier(step), Some(review::SHAPE_NOTE));
+    }
 }

@@ -34,6 +34,7 @@ from typing import (
 
 from . import _native
 from ._errors import ReShikiError
+from .paths import PathResult, calculate_scheme, path_orbitals, ts
 
 if TYPE_CHECKING:
     from . import excel as excel
@@ -52,6 +53,10 @@ __all__ = [
     "NmrShift",
     "NmrPrediction",
     "RenderResults",
+    "PathResult",
+    "ts",
+    "path_orbitals",
+    "calculate_scheme",
     "ReShikiError",
     "StructureWarning",
     "parse",

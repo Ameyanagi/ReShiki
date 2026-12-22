@@ -39,6 +39,7 @@ pub struct HeadlessHost {
     grants: Arc<Grants>,
     naming: Hook,
     calculations: Option<Arc<dyn Calculations>>,
+    drawing_tools: Option<calculate::DrawingTools>,
     /// The live handles of attached results not yet written, by request.
     unsent: Mutex<HashMap<RequestId, Unsent>>,
 }
@@ -96,6 +97,7 @@ impl HeadlessHost {
             grants: Arc::new(Grants::none()),
             naming: None,
             calculations: None,
+            drawing_tools: None,
             unsent: Mutex::default(),
         }
     }
@@ -118,9 +120,10 @@ impl HeadlessHost {
         }
     }
 
-    /// Installs the worker hook and makes `calculate` available.
+    /// Installs the worker hook and its available calculation tools.
     pub fn with_calculations(self, calculations: Arc<dyn Calculations>) -> Self {
         Self {
+            drawing_tools: calculations.drawing_tools(),
             calculations: Some(calculations),
             ..self
         }
@@ -166,6 +169,7 @@ async fn run(
     grants: Arc<Grants>,
     naming: Hook,
     calculations: Option<Arc<dyn Calculations>>,
+    drawing_tools: Option<calculate::DrawingTools>,
     attached: bool,
 ) -> Result<ToolResult, OpError> {
     match op {
@@ -205,6 +209,18 @@ async fn run(
         Op::ReadOutput(args) => {
             read_output::read_output(ctx, grants, versions, budgets, args).await
         }
+        Op::CalculateScheme(args) => {
+            let hook = drawing_tools
+                .ok_or_else(|| unknown_tool("calculate_scheme"))?
+                .scheme;
+            calculate::scheme::run(ctx, store, who, versions, budgets, hook, args).await
+        }
+        Op::PathOrbitals(args) => {
+            let hook = drawing_tools
+                .ok_or_else(|| unknown_tool("path_orbitals"))?
+                .path_orbitals;
+            calculate::orbitals::run(ctx, store, who, versions, budgets, hook, args).await
+        }
         Op::Calculate(args) => {
             let hook = calculations.ok_or_else(|| unknown_tool("calculate"))?;
             calculate::calculate(ctx, hook, versions, args).await
@@ -218,7 +234,11 @@ fn unknown_tool(tool: &str) -> OpError {
 
 impl ToolHost for HeadlessHost {
     fn catalog(&self) -> &'static [ToolSpec] {
-        catalog::specs(self.attach.is_some(), self.calculations.is_some())
+        catalog::specs(
+            self.attach.is_some(),
+            self.calculations.is_some(),
+            self.drawing_tools.is_some(),
+        )
     }
 
     fn attached_principal(&self) -> Option<&Principal> {
@@ -263,17 +283,12 @@ impl ToolHost for HeadlessHost {
             .map(str::to_owned)
             .collect();
         let id = request.clone();
-        let mut op = match catalog::decode(
-            &tool,
-            arguments,
-            &self.budgets,
-            self.calculations.is_some(),
-            attached,
-        ) {
-            None => return Err(unknown_tool(&tool)),
-            Some(Err(error)) => return Ok(ToolResult::error(&error, &self.versions)),
-            Some(Ok(op)) => op,
-        };
+        let mut op =
+            match catalog::decode(&tool, arguments, &self.budgets, self.catalog(), attached) {
+                None => return Err(unknown_tool(&tool)),
+                Some(Err(error)) => return Ok(ToolResult::error(&error, &self.versions)),
+                Some(Ok(op)) => op,
+            };
         match &mut op {
             Op::Export(args) => args.editable = self.editable_pictures,
             Op::Render(args) => args.editable = self.editable_pictures,
@@ -300,7 +315,11 @@ impl ToolHost for HeadlessHost {
         let grants = Arc::clone(&self.grants);
         let naming = self.naming.clone();
         let calculations = self.calculations.clone();
-        let deadline = if matches!(op, Op::Calculate(_)) {
+        let drawing_tools = self.drawing_tools.clone();
+        let deadline = if matches!(
+            op,
+            Op::Calculate(_) | Op::CalculateScheme(_) | Op::PathOrbitals(_)
+        ) {
             budgets.calc_deadline
         } else {
             budgets.op_deadline
@@ -330,6 +349,7 @@ impl ToolHost for HeadlessHost {
                         grants,
                         naming,
                         calculations,
+                        drawing_tools,
                         attached,
                     )
                     .await

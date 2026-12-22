@@ -6,6 +6,9 @@ use iced::futures::{StreamExt, channel::mpsc};
 use reshiki::{
     geometry::{Client, ForceField, Mode, Prepared},
     qcdata,
+    reaction_energy::ReactantFrame,
+    reaction_profile::run::encounter_start,
+    reactions::{self, ts_plan::Side},
     science::{self, Launch},
     ts_search::{finish_scheme_report, launch::drawn_bonds},
     xtb_data::arrow as arrow_data,
@@ -110,10 +113,20 @@ struct SpeciesJob<'a> {
     cached: Option<SpeciesValue>,
 }
 
+enum TransitionStart {
+    /// Single-molecule start (1→1, 1→2, 2→1): exact optimized geometry when
+    /// available, otherwise launched from `input.document`.
+    Single(Option<Launch>),
+    /// 2→2 bimolecular start: exact optimized frames with drawing atom IDs for
+    /// both reactants, or the diagnostic explaining why they are unavailable
+    /// (a fitting existing encounter complex in `input.document` still reuses).
+    Encounter(Result<Vec<ReactantFrame>, String>),
+}
+
 struct TransitionJob<'a> {
     drawings: Drawings,
     input: &'a TsInput,
-    optimized: Option<Launch>,
+    start: TransitionStart,
     arrow: u64,
     level: Level,
     free: bool,
@@ -151,20 +164,27 @@ fn has_thermo(value: &SpeciesValue) -> bool {
 
 /// Identity-based reuse only: chemically equal drawings with different IDs do
 /// not establish a correspondence for implicit H atoms or stereochemistry.
-fn optimized_start<'a>(
-    input: &TsInput,
+fn optimized_molecule<'a>(
+    document: &Document,
+    atoms: &[u64],
+    state: Option<(i32, u32)>,
     values: impl IntoIterator<Item = &'a SpeciesValue>,
 ) -> Option<Launch> {
+    let unique: BTreeSet<_> = atoms.iter().copied().collect();
+    if unique.is_empty() || unique.len() != atoms.len() {
+        return None;
+    }
     let mut candidates = values.into_iter().filter_map(|value| {
         let source = value.launch.as_ref()?;
         let ids: Vec<_> = source.atoms.iter().flatten().copied().collect();
-        if ids.len() != input.plan.start_atoms.len()
-            || !input.plan.start_atoms.iter().all(|id| ids.contains(id))
+        if ids.len() != atoms.len()
+            || !atoms.iter().all(|id| ids.contains(id))
             || source.atoms.len() != value.frame.numbers.len()
-            || value.frame.charge != input.charge
-            || value.frame.multiplicity != input.multiplicity
+            || state.is_some_and(|(charge, multiplicity)| {
+                value.frame.charge != charge || value.frame.multiplicity != multiplicity
+            })
             || value.frame.validate().is_err()
-            || science::baseline(&input.document, &ids) != source.baseline
+            || science::baseline(document, &ids) != source.baseline
         {
             return None;
         }
@@ -172,7 +192,7 @@ fn optimized_start<'a>(
             let Some(id) = id else {
                 continue;
             };
-            let atom = input.document.atom(*id)?;
+            let atom = document.atom(*id)?;
             let element =
                 reshiki::chemistry::ELEMENTS.get(usize::from(*value.frame.numbers.get(index)?))?;
             if atom.element != element.symbol
@@ -189,6 +209,70 @@ fn optimized_start<'a>(
     });
     let launch = candidates.next()?;
     candidates.next().is_none().then_some(launch)
+}
+
+fn optimized_start<'a>(
+    input: &TsInput,
+    values: impl IntoIterator<Item = &'a SpeciesValue>,
+) -> Option<Launch> {
+    optimized_molecule(
+        &input.document,
+        &input.plan.start_atoms,
+        Some((input.charge, input.multiplicity)),
+        values,
+    )
+}
+
+/// Exact optimized reactant frames with drawing atom IDs for a 2→2 step.
+/// Synthetic balancing copies and other drawn copies are never remapped by
+/// inferred atom order.
+fn encounter_reactants(
+    input: &TsInput,
+    step: &Step,
+    minima: &Minima,
+) -> Result<Vec<ReactantFrame>, String> {
+    if input.plan.start != Side::Reactant {
+        return Err("A 2→2 transition-state search must start from the reactants".into());
+    }
+    let reaction = reshiki::reaction_mapping::reaction(&input.document, step.arrow)
+        .map_err(|error| error.to_string())?;
+    let molecules: Vec<Vec<u64>> = reaction
+        .reactants
+        .iter()
+        .flat_map(|participant| reactions::molecules(&input.document, &participant.atoms))
+        .collect();
+    if molecules.len() != 2 {
+        return Err("A 2→2 transition-state search requires two reactant molecules".into());
+    }
+    let drawn_reactants: Vec<BTreeSet<u64>> = step
+        .drawn_side(false)
+        .iter()
+        .map(|term| term.atoms.iter().copied().collect())
+        .collect();
+    let reactant_failed = step
+        .reactants
+        .iter()
+        .any(|term| minima.failures.contains_key(&term.species));
+    molecules
+        .iter()
+        .map(|atoms| {
+            let launch = optimized_molecule(&input.document, atoms, None, minima.values.values())
+                .ok_or_else(|| {
+                    let molecule: BTreeSet<_> = atoms.iter().copied().collect();
+                    if !drawn_reactants.contains(&molecule) {
+                        "Can't build the encounter complex: both reactants must be drawn separately in this step"
+                            .to_owned()
+                    } else if reactant_failed {
+                        "Can't build the encounter complex: a reactant optimization did not complete"
+                            .to_owned()
+                    } else {
+                        "Can't build the encounter complex: no optimized geometry for this drawing of a reactant"
+                            .to_owned()
+                    }
+                })?;
+            Ok((launch.frame, launch.atoms))
+        })
+        .collect()
 }
 
 #[derive(Default)]
@@ -496,15 +580,25 @@ fn calculate(
                 reasons.push("Review the atom map before searching for a transition state".into())
             }
             Ok(Some(input)) => {
+                let encounter = input.plan.shape == (2, 2);
                 progress.species = None;
-                progress.label = "Finding a transition state".into();
+                progress.label = if encounter {
+                    "Building encounter complex".into()
+                } else {
+                    "Finding a transition state".into()
+                };
                 progress.stage = Some(Stage::Endpoints);
                 emit(EventKind::Progress(progress.clone()));
+                let start = if encounter {
+                    TransitionStart::Encounter(encounter_reactants(input, step, &minima))
+                } else {
+                    TransitionStart::Single(optimized_start(input, minima.values.values()))
+                };
                 let result = backend.transition(
                     TransitionJob {
                         drawings: request.drawings.clone(),
                         input,
-                        optimized: optimized_start(input, minima.values.values()),
+                        start,
                         arrow: step.arrow,
                         level: request.level,
                         free: options.free_barrier,
@@ -569,7 +663,11 @@ fn calculate(
                             if options.barrier {
                                 value.barrier = reactant
                                     .zip(ts.result.energy_hartree)
-                                    .map(|(r, t)| (t - r) * kcal);
+                                    .map(|(r, t)| (t - r) * kcal)
+                                    .filter(|b| b.is_finite());
+                                if value.barrier.is_none() && reasons.is_empty() {
+                                    reasons.push("Transition-state barrier is unavailable".into());
+                                }
                             }
                             if options.free_barrier {
                                 value.free_barrier = reactant_g
@@ -823,6 +921,55 @@ impl Native {
         }
         Ok(SpeciesComputed { value, warning })
     }
+
+    fn transition_start(
+        &self,
+        input: &TsInput,
+        start: TransitionStart,
+        level: Level,
+        free: bool,
+        cancel: &Cancel,
+    ) -> Result<(Launch, Vec<[usize; 3]>), String> {
+        checked(cancel)?;
+        match start {
+            TransitionStart::Single(optimized) => {
+                let launch = match optimized {
+                    Some(launch) => launch,
+                    None => self.launch(
+                        &input.document,
+                        &input.plan.start_atoms,
+                        input.charge,
+                        input.multiplicity,
+                        cancel,
+                    )?,
+                };
+                Ok((launch, Vec::new()))
+            }
+            TransitionStart::Encounter(reactants) => {
+                let unpaired = input
+                    .multiplicity
+                    .checked_sub(1)
+                    .ok_or("Multiplicity must be positive")?;
+                let state = (input.charge, unpaired);
+                let level = level.effective();
+                let (start, placed_hydrogens) = match reactants {
+                    Ok(reactants) => encounter_start(
+                        &input.document,
+                        &input.plan,
+                        level,
+                        free,
+                        state,
+                        &reactants,
+                    )?,
+                    Err(reason) => {
+                        encounter_start(&input.document, &input.plan, level, free, state, &[])
+                            .map_err(|_| reason)?
+                    }
+                };
+                Ok((start.launch, placed_hydrogens))
+            }
+        }
+    }
 }
 
 fn with_masses(frame: &Frame) -> Frame {
@@ -855,21 +1002,13 @@ impl Backend for Native {
         let TransitionJob {
             drawings,
             input,
-            optimized,
+            start,
             arrow,
             level,
             free,
         } = job;
-        let launch = match optimized {
-            Some(launch) => launch,
-            None => self.launch(
-                &input.document,
-                &input.plan.start_atoms,
-                input.charge,
-                input.multiplicity,
-                cancel,
-            )?,
-        };
+        let (launch, placed_hydrogens) =
+            self.transition_start(input, start, level, free, cancel)?;
         let mut bonds = transition::card::BondChanges::from_plan(&input.document, &input.plan);
         bonds.0.automatic = input.automatic;
         let reaction = reshiki::reaction_mapping::reaction(&input.document, arrow)
@@ -896,7 +1035,7 @@ impl Backend for Native {
             mlip: (level.method == qcdata::XtbMethod::Mlip)
                 .then(|| self.mlip.clone())
                 .flatten(),
-            placed_hydrogens: Vec::new(),
+            placed_hydrogens,
             retry: None,
         };
         let drawn = drawn_bonds(&input.document, &input.plan);
