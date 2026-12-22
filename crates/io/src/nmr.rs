@@ -263,16 +263,31 @@ pub fn fingerprint(document: &Document, ids: &[u64]) -> Result<String, String> {
     Ok(core::identity_digest(&bytes))
 }
 
-/// `data/nmr/index.tsv`, deflated by `build.rs`.
-const BUNDLED_TSV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.tsv.deflate"));
+const BUNDLED_ROWS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.rows.deflate"));
+const BUNDLED_KEYS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.keys"));
+
+/// Restore the original TSV, including its provenance, for the same parser
+/// used by external indexes. Each NUL marks one 32-byte environment code.
+fn bundled_tsv() -> Option<String> {
+    use std::fmt::Write;
+    let rows = miniz_oxide::inflate::decompress_to_vec(BUNDLED_ROWS).ok()?;
+    let mut parts = std::str::from_utf8(&rows).ok()?.split('\0');
+    let mut text = String::with_capacity(rows.len() + 2 * BUNDLED_KEYS.len());
+    text.push_str(parts.next()?);
+    for key in BUNDLED_KEYS.as_chunks::<32>().0 {
+        for byte in key {
+            write!(text, "{byte:02x}").ok()?;
+        }
+        text.push_str(parts.next()?);
+    }
+    Some(text)
+}
+
 static BUNDLED: OnceLock<Result<Index, String>> = OnceLock::new();
 pub fn bundled_index() -> Result<&'static Index, String> {
     BUNDLED
         .get_or_init(|| {
-            let text = miniz_oxide::inflate::decompress_to_vec(BUNDLED_TSV)
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .ok_or("The bundled NMR index could not be read")?;
+            let text = bundled_tsv().ok_or("The bundled NMR index could not be read")?;
             parse_index(&text)
         })
         .as_ref()

@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- The reshiki.com/demo/ page: the editor with a loading screen, a note that
      it is a preview of the desktop app, and a notice on phones.
-     scripts/package_web_demo.sh publishes it as demo/index.html. -->
+     scripts/package_web_demo.sh publishes it as demo/index.html, with
+     demo.webmanifest and demo-sw.js beside it for installing and offline use. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -27,6 +28,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="/favicon.png" type="image/png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="./demo.webmanifest" />
     <!-- Fetch the modules and the WebAssembly at once instead of one after the
          other. Phones wait for "Continue anyway" before downloading WebAssembly. -->
     <link rel="modulepreload" href="../src/editor.js" />
@@ -165,7 +167,8 @@
             <p class="demo-small">Loading the editor…</p>
           </div>
           <p id="demo-estimate" class="demo-small">
-            The editor's JavaScript and WebAssembly load first. Naming and CJK fonts load on demand.
+            The editor's JavaScript and WebAssembly load first. Once it starts, the rest downloads
+            in the background so the demo also opens offline. CJK fonts load on demand.
           </p>
           <div id="demo-failed" hidden>
             <p class="demo-error"></p>
@@ -206,7 +209,7 @@
       const estimatedBytes = Number(wasm.dataset.gzipBytes);
       if (estimatedBytes > 0) {
         document.getElementById("demo-estimate").textContent =
-          `Estimated first download: ${Math.round(estimatedBytes / 1e6)} MB compressed for the editor's JavaScript and WebAssembly. Naming and CJK fonts load on demand.`;
+          `Estimated first download: ${Math.round(estimatedBytes / 1e6)} MB compressed for the editor's JavaScript and WebAssembly. Once it starts, the rest downloads in the background so the demo also opens offline. CJK fonts load on demand.`;
       }
 
       // The WebAssembly as a Response that reports its progress as it streams.
@@ -245,13 +248,24 @@
               "This browser has neither WebGPU nor WebGL 2, which the editor draws with. Try a current Chrome, Edge, Firefox or Safari.",
             );
           }
-          const [{ mount }, module] = await Promise.all([
+          const [{ mount }, { default: load }, module] = await Promise.all([
             import("../src/editor.js"),
+            // The same module editor.js imports, so it holds the instance this
+            // starts. mount() without a module then finds it already loaded and
+            // uses the bundled worker, which matches it.
+            import("../dist/editor/reshiki.js"),
             download(wasm.href),
           ]);
+          await load({ module_or_path: module });
           // The page's title follows the drawing's, as the desktop window's does.
-          window.editor = await mount(document.getElementById("editor"), { module, title: true });
+          window.editor = await mount(document.getElementById("editor"), { title: true });
           loading.remove();
+          // Keep the packaged demo for offline visits. Registering after the
+          // editor starts keeps the worker's downloads from competing with it;
+          // the unpackaged example has no file list, so it registers nothing.
+          if ("serviceWorker" in navigator && /\/demo\/(index\.html)?$/.test(location.pathname)) {
+            navigator.serviceWorker.register("./demo-sw.js", { scope: "./" }).catch(console.error);
+          }
         } catch (error) {
           console.error(error);
           progress.hidden = true;
