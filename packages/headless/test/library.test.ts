@@ -165,9 +165,18 @@ describe.skipIf(!cli)("matches the desktop CLI", () => {
     }
 
     test(`SVG preview of ${input}`, async () => {
-      // Live text on both sides: outlines are the glyphs of each side's font.
+      // Compare live text without the CLI's embedded drawing.
       const expected = new TextDecoder().decode(
-        desktop(["render", "--smiles", input, "--to", "svg", "--svg-text", "live"]),
+        desktop([
+          "render",
+          "--smiles",
+          input,
+          "--to",
+          "svg",
+          "--svg-text",
+          "live",
+          "--no-editable-drawing",
+        ]),
       );
       const actual = await renderSvg(input, "smiles", { svgText: "live" });
       // Liberation Sans has Arial's advances but not its outlines, so label

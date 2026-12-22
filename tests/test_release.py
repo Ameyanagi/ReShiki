@@ -544,6 +544,7 @@ class ReleaseTests(unittest.TestCase):
             exports["headless"],
             {
                 ".": {"types": "./src/index.d.ts", "default": "./src/index.js"},
+                "./view": {"types": "./src/view.d.ts", "default": "./src/view.js"},
                 "./viewer": {"types": "./src/viewer.d.ts", "default": "./src/viewer.js"},
                 "./xtb": {"types": "./src/xtb.d.ts", "node": "./src/xtb.js"},
                 "./reshiki_web_bg.wasm": "./dist/wasm/reshiki_web_bg.wasm",

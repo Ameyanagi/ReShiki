@@ -1,13 +1,13 @@
-import { createScenes, sceneOperations } from "./scenes.js";
+import { createBackend } from "./scenes.js";
 
 // Independent of generated glue so this protocol can be tested without Wasm.
 export function createWorkerHandler(load, wasm, post) {
-  const scenes = createScenes(wasm);
+  const backend = createBackend(wasm);
   let loading;
   let fonts = 0;
   const error = (value) => ({
     message: String(value?.message ?? value),
-    ...(value?.code ? { code: value.code } : {}),
+    code: value?.code ?? "failed",
   });
   return async ({ data }) => {
     if (data?.type === "init") {
@@ -29,11 +29,10 @@ export function createWorkerHandler(load, wasm, post) {
         wasm.addFont(font);
         fonts += 1;
       }
-      const scene = sceneOperations.includes(data.operation);
-      if (!scene && !["convert", "renderSvg", "renderPng", "renderEsp"].includes(data.operation)) {
+      if (!Object.hasOwn(backend, data.operation)) {
         throw new Error(`Unknown rendering operation ${data.operation}`);
       }
-      const output = await (scene ? scenes : wasm)[data.operation](...data.args);
+      const output = await backend[data.operation](...data.args);
       // Transfer an owned buffer, never a Wasm memory view.
       const value = output instanceof Uint8Array ? new Uint8Array(output) : output;
       post(
@@ -41,7 +40,9 @@ export function createWorkerHandler(load, wasm, post) {
         value instanceof Uint8Array ? [value.buffer] : [],
       );
     } catch (failure) {
-      post({ type: "error", id: data.id, error: error(failure), fonts });
+      // A Wasm trap can leave the module unable to process further requests.
+      const fatal = failure instanceof WebAssembly.RuntimeError;
+      post({ type: "error", id: data.id, error: error(failure), fonts, fatal });
     }
   };
 }

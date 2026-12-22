@@ -19,6 +19,7 @@
     "node": ">=20"
   },
   "sideEffects": [
+    "./src/view.js",
     "./src/viewer.js"
   ],
   "types": "./src/index.d.ts",
@@ -26,6 +27,10 @@
     ".": {
       "types": "./src/index.d.ts",
       "default": "./src/index.js"
+    },
+    "./view": {
+      "types": "./src/view.d.ts",
+      "default": "./src/view.js"
     },
     "./viewer": {
       "types": "./src/viewer.d.ts",

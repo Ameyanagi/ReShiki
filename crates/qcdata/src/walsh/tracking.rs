@@ -213,19 +213,31 @@ impl WalshDiagram {
         geometry: impl Fn(usize) -> Option<Vec<[f64; 3]>>,
         canceled: impl Fn() -> bool,
     ) -> Result<(), Error> {
+        self.follow_from(0, geometry, canceled)
+    }
+
+    /// Keep the signs and degenerate eigenvectors at the given sample and
+    /// follow outwards in both directions. Track IDs start in its energy order.
+    pub fn follow_from(
+        &mut self,
+        reference: usize,
+        geometry: impl Fn(usize) -> Option<Vec<[f64; 3]>>,
+        canceled: impl Fn() -> bool,
+    ) -> Result<(), Error> {
         let invalid = || {
             Error::Invalid(
                 "Path tracking needs complete orbital rows and sampled geometries".into(),
             )
         };
-        let first = self.frames.first().ok_or_else(invalid)?;
-        let n = first
+        let samples = self.frames.len();
+        let anchor = self.frames.get(reference).ok_or_else(invalid)?;
+        let n = anchor
             .channels
             .first()
             .ok_or_else(invalid)?
             .energies_hartree
             .len();
-        let spins = first.channels.len();
+        let spins = anchor.channels.len();
         let square = n
             .checked_mul(n)
             .filter(|&v| v > 0 && v <= crate::MAX_COEFFICIENTS)
@@ -251,8 +263,8 @@ impl WalshDiagram {
             .flat_map(|channel| {
                 (0..n).map(move |i| CharacterTrack {
                     channel,
-                    levels: vec![i as u32],
-                    steps: vec![1.],
+                    levels: vec![i as u32; samples],
+                    steps: vec![1.; samples],
                     character: None,
                     start_character: None,
                     end_character: None,
@@ -261,11 +273,19 @@ impl WalshDiagram {
             .collect();
         let mut encounters = vec![];
         let mut contacts = std::collections::BTreeMap::<[usize; 2], Vec<(usize, f64)>>::new();
-        let mut xyz = geometry(first.path_index).ok_or_else(invalid)?;
-        for k in 1..self.frames.len() {
+        let mut xyz = geometry(anchor.path_index).ok_or_else(invalid)?;
+        // Step k always belongs to the gap between k-1 and k, even when
+        // following backwards. Only the destination's rows are reoriented.
+        for k in (1..=reference).rev().chain(reference + 1..samples) {
             let (before, after) = self.frames.split_at_mut(k);
-            let old = &before[k - 1];
-            let new = &mut after[0];
+            let (old, new, source, destination) = if k <= reference {
+                (&after[0], &mut before[k - 1], k, k - 1)
+            } else {
+                (&before[k - 1], &mut after[0], k - 1, k)
+            };
+            if k == reference + 1 && reference != 0 {
+                xyz = geometry(old.path_index).ok_or_else(invalid)?;
+            }
             let next = geometry(new.path_index).ok_or_else(invalid)?;
             let s = overlap::matrix(
                 old.basis.as_ref().ok_or_else(invalid)?,
@@ -280,7 +300,7 @@ impl WalshDiagram {
                 align_blocks(a, b, &mut overlaps, &mut assigned, &canceled)?;
                 let mut ids = vec![0; n];
                 for (offset, track) in tracks[channel * n..(channel + 1) * n].iter().enumerate() {
-                    ids[track.levels[k - 1] as usize] = channel * n + offset;
+                    ids[track.levels[source] as usize] = channel * n + offset;
                 }
                 for i in 0..n {
                     for j in i + 1..n {
@@ -315,15 +335,15 @@ impl WalshDiagram {
                     }
                 }
                 for track in &mut tracks[channel * n..(channel + 1) * n] {
-                    let i = track.levels[k - 1] as usize;
+                    let i = track.levels[source] as usize;
                     let j = assigned[i];
                     if overlaps[i * n + j] < 0. {
                         for c in &mut b.coefficients[j * n..(j + 1) * n] {
                             *c = -*c;
                         }
                     }
-                    track.levels.push(j as u32);
-                    track.steps.push(overlaps[i * n + j].abs() as f32);
+                    track.levels[destination] = j as u32;
+                    track.steps[k] = overlaps[i * n + j].abs() as f32;
                 }
             }
             xyz = next;

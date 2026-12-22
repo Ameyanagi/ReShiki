@@ -50,6 +50,20 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
       convert: (...args: unknown[]) => invoke("convert", ...args),
       renderSvg: (...args: unknown[]) => invoke("renderSvg", ...args),
       renderPng: (...args: unknown[]) => invoke("renderPng", ...args),
+      read: async (data: Uint8Array) => ({
+        drawing: decoder.decode(data),
+        warnings: ["import"],
+        free: () => freed.push("read"),
+      }),
+      smiles: (data: Uint8Array) => decoder.decode(data),
+      inchi: (data: Uint8Array) => "InChI=" + decoder.decode(data),
+      predictNmr: (_: Uint8Array, format: string, nucleus: string) =>
+        JSON.stringify({ format, nucleus }),
+      openOrbitals(xyz: Uint8Array, data: Uint8Array, reference?: number) {
+        return this.openScene(
+          encoder.encode(`${decoder.decode(xyz)}:${decoder.decode(data)}:${reference ?? 0}`),
+        );
+      },
       renderEsp: (density: Uint8Array, potential: Uint8Array, options: string) => {
         const { iso, rangeEhPerE, mesh } = JSON.parse(options);
         if (main) direct.push(["renderEsp", [density, potential, options]]);
@@ -64,6 +78,10 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
         const kind = text.startsWith("path") ? "path" : "single";
         return {
           info: () => JSON.stringify({ text, kind }),
+          png: (view: string, size: number) => {
+            views.push(view);
+            return encoder.encode(text + ":" + size);
+          },
           show: (shown: string) => {
             if (shown.includes("bad")) throw coded("No such orbital");
             calls.push(`show ${text}`);
@@ -318,6 +336,24 @@ test("a timed-out dispatched job rejects once, restarts, and replays fonts witho
   run.setOperation(undefined);
   const result = JSON.parse(await run.api.renderSvg("CC", "smiles"));
   expect(result.fonts).toEqual([4]);
+  expect(run.workers).toHaveLength(2);
+  expect(run.direct).toHaveLength(0);
+});
+
+test("a Wasm trap retires the worker and its scenes without replaying the failed call", async () => {
+  const run = setup();
+  const scene = await run.api.openScene("A", "rsk");
+  run.setOperation(() => {
+    throw new WebAssembly.RuntimeError("unreachable");
+  });
+  await expect(run.api.renderPng("CC", "smiles")).rejects.toMatchObject({
+    code: "failed",
+    message: "unreachable",
+  });
+  expect(run.workers[0].terminated).toBeTrue();
+  await expect(scene.render()).rejects.toThrow("restarted");
+  run.setOperation(undefined);
+  expect(await run.api.smiles("CO", "smiles")).toBe("CO");
   expect(run.workers).toHaveLength(2);
   expect(run.direct).toHaveLength(0);
 });
@@ -857,4 +893,100 @@ test("a frame that is not an index or a named frame is refused before it is sent
     }
   }
   expect(run.views).toEqual([]);
+});
+
+test("raw orbital scenes use their original backend for both image formats and disposal", async () => {
+  for (const available of [true, false]) {
+    const run = setup({ available: () => available });
+    const xyz = encoder.encode("XYZ");
+    const results = [{ energy: -1 }, { energy: -2 }];
+    const scene = await run.api.openOrbitals(xyz, results, { reference: 1 });
+    const label = 'XYZ:[{"energy":-1},{"energy":-2}]:1';
+    expect(xyz.byteLength).toBe(3);
+    await scene.showOrbital("HOMO");
+    expect(await scene.render()).toBe(label);
+    const png = await scene.renderPng({ size: 1200, theme: "dark", frame: 1 });
+    expect(png).toBeInstanceOf(Uint8Array);
+    expect(decoder.decode(png)).toBe(label + ":1200");
+    expect(JSON.parse(run.views[1])).toMatchObject({ theme: "dark", frame: 1 });
+    expect(decoder.decode(await scene.renderPng())).toBe(label + ":1024");
+    for (const size of [0, -1, 1.1, NaN, Infinity, 4001]) {
+      await expect(scene.renderPng({ size })).rejects.toMatchObject({ code: "invalid_arguments" });
+      await expect(scene.render({ size })).rejects.toMatchObject({ code: "invalid_arguments" });
+    }
+    await scene.close();
+    expect(run.freed).toEqual([label]);
+    await expect(scene.renderPng()).rejects.toMatchObject({ code: "invalid_arguments" });
+    for (const reference of [-1, 1.25, 2 ** 32]) {
+      await expect(run.api.openOrbitals(xyz, "{}", { reference })).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
+    }
+    const second = await run.api.openOrbitals("X", encoder.encode("{}"));
+    expect(await second.render()).toBe("X:{}:0");
+    await second.close();
+    expect(run.workers.length).toBe(Number(available));
+  }
+});
+
+test("invalid raw orbital inputs fail before dispatch", async () => {
+  const run = setup();
+  const loop: any = {};
+  loop.self = loop;
+  for (const data of [undefined, { a: 1n }, loop, () => {}]) {
+    await expect(run.api.openOrbitals("XYZ", data)).rejects.toMatchObject({
+      code: "invalid_arguments",
+    });
+  }
+  await expect(run.api.openOrbitals("XYZ", {}, null)).rejects.toMatchObject({
+    code: "invalid_arguments",
+  });
+  await expect(run.api.openOrbitals(undefined, {})).rejects.toMatchObject({
+    code: "invalid_arguments",
+  });
+  expect(run.workers).toHaveLength(0);
+});
+
+test("raw paths retain scrubbed frames and avoid idle direct builds", async () => {
+  for (const available of [true, false]) {
+    const run = setup({ available: () => available, idleDelay: 0 });
+    const scene = await run.api.openOrbitals("path", [{}, {}]);
+    await scene.render({ frame: 1 });
+    await pause(15);
+    expect(run.keeps).toEqual(available ? [8] : []);
+    expect(run.aheads).toEqual(available ? [2] : []);
+    await scene.close();
+  }
+});
+
+test("chemistry batches observe the same pending limit on either backend", async () => {
+  for (const available of [true, false]) {
+    const run = setup({ available: () => available });
+    const results = await Promise.allSettled(
+      Array.from({ length: 9 }, () => run.api.smiles("CO", "smiles")),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(8);
+    expect(results[8]).toMatchObject({ status: "rejected", reason: { code: "failed" } });
+    expect(await run.api.smiles("CO", "smiles")).toBe("CO");
+  }
+});
+
+test("structure reads, text conversion and chemistry share the worker queue", async () => {
+  for (const available of [true, false]) {
+    const run = setup({ available: () => available });
+    expect(await run.api.read("CO", "smiles")).toEqual({ drawing: "CO", warnings: ["import"] });
+    expect(run.freed).toEqual(["read"]);
+    expect(await run.api.smiles("CO", "smiles")).toBe("CO");
+    expect(await run.api.inchi("CO", "smiles")).toBe("InChI=CO");
+    expect(await run.api.predictNmr("CO", "smiles", "1H")).toEqual({
+      format: "smiles",
+      nucleus: "1H",
+    });
+    expect(typeof (await run.api.convert("CO", "smiles", "rsk"))).toBe("string");
+    if (available) {
+      expect(
+        run.workers[0].messages.filter((m: any) => m.type === "run").map((m: any) => m.operation),
+      ).toEqual(["read", "smiles", "inchi", "predictNmr", "convert"]);
+    } else expect(run.workers.length).toBe(0);
+  }
 });

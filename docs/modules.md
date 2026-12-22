@@ -969,6 +969,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/notebook/chemdraw.rs`: Resolve the original scheme records before the editor projects them onto single-arrow reactions.
 - `crates/io/src/notebook/native.rs`
 - `crates/io/src/orbital_scene.rs`: A calculation's molecule and orbitals, drawn at any rotation
+- `crates/io/src/orbital_scene/raw.rs`: Pair XYZ geometries with the CLI's worker metadata and separate MO arrays.
 - `crates/io/src/payload.rs`: Editable drawing snapshots carried by ordinary PNG, SVG, PDF and EMF figures.
 - `crates/io/src/piece_library.rs`: Libraries of equipment pieces
 - `crates/io/src/preview.rs`: The editor's PNG preview of a drawing, shared by the assistant's canvas tools, the MCP `render` and `convert` tools, the CLI and the browser library, so every surface draws the same pixels.

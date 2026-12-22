@@ -95,6 +95,37 @@ test.skipIf(typeof Worker !== "function")(
       expect(workers).toHaveLength(2);
       // Startup fallback would otherwise hide a broken real worker in this test.
       expect(replies).toBe(10);
+      for (const method of ["read", "smiles", "inchi"] as const) {
+        expect(await offThread[method]("CO", "smiles")).toEqual(
+          await direct[method]("CO", "smiles"),
+        );
+      }
+      expect(await offThread.predictNmr("CO", "smiles", "13C")).toEqual(
+        await direct.predictNmr("CO", "smiles", "13C"),
+      );
+      expect(await offThread.convert("CO", "smiles", "rsk")).toEqual(
+        await direct.convert("CO", "smiles", "rsk"),
+      );
+      expect(replies).toBe(15);
+
+      const xyz = "2\nhydrogen\nH 0 0 -0.37\nH 0 0 0.37\n";
+      const calculation = readFileSync(
+        new URL("../../../crates/io/tests/fixtures/orbital-scene/h2-gxtb.json", import.meta.url),
+      );
+      const remote = await offThread.openOrbitals(xyz, calculation);
+      const local = await direct.openOrbitals(xyz, calculation);
+      try {
+        await Promise.all([remote.showOrbital("HOMO"), local.showOrbital("HOMO")]);
+        const view = { size: 384, background: "#123456", idPrefix: "h2" };
+        expect(await remote.render(view)).toBe(await local.render(view));
+        const png = await remote.renderPng(view);
+        expect(png).toEqual(await local.renderPng(view));
+        const header = new DataView(png.buffer, png.byteOffset, png.byteLength);
+        expect([header.getUint32(16), header.getUint32(20)]).toEqual([384, 384]);
+      } finally {
+        await Promise.all([remote.close(), local.close()]);
+      }
+      expect(replies).toBe(20);
     } finally {
       workers.forEach((worker) => worker.terminate());
     }

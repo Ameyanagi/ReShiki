@@ -1,4 +1,8 @@
 use super::*;
+use reshiki_model::graphics::{
+    OrbitalPathLink,
+    path_animation::{PathFrames, StillFrame},
+};
 
 fn fixture(name: &str) -> Document {
     let path = format!(
@@ -49,6 +53,220 @@ fn families(svg: &str) -> [bool; 4] {
 
 fn root(svg: &str) -> &str {
     svg.split('>').next().unwrap()
+}
+
+const HYDROGEN: &str = "2\nhydrogen\nH -0.4 0 0\nH 0.4 0 0\n";
+
+// The CLI serializes worker metadata with empty coefficient strings.
+// The actual row-major values travel alongside it in named matrices.
+fn raw_calculation() -> serde_json::Value {
+    serde_json::json!({
+        "method": "gxtb", "settings": {"charge": 0, "uhf": 0, "threads": 1},
+        "orbitals": {
+            "alpha": {"energies_hartree": [-0.5, 0.2], "occupations": [2, 0], "rows": [0, 1], "coefficients": ""},
+            "beta": "restricted", "core_electrons": [0, 0],
+            "basis": {"shells": [
+                {"atom": 0, "l": 0, "pure": false, "exponents_per_bohr2": [1.2, 0.4], "coefficients": [0.6, 0.5]},
+                {"atom": 1, "l": 0, "pure": false, "exponents_per_bohr2": [1.2, 0.4], "coefficients": [0.6, 0.5]}
+            ]}
+        },
+        "arrays": [{"name":"coefficients_alpha","shape":[2,2],"chunks":1}],
+        "coefficients_alpha": {"shape": [2, 2], "values": [0.6, 0.6, 0.9, -0.9]}
+    })
+}
+
+#[test]
+fn raw_cli_orbitals_mesh_and_turn_in_the_existing_scene() {
+    for method in ["gfn2", "gxtb"] {
+        let mut calc = raw_calculation();
+        calc["method"] = method.into();
+        let mut scene =
+            Scene::open_orbitals(HYDROGEN.as_bytes(), calc.to_string().as_bytes(), None).unwrap();
+        let info = scene.info();
+        assert_eq!(
+            (info.kind, info.atoms, info.orbitals.len()),
+            ("single", 2, 2)
+        );
+        assert_eq!(info.orbitals[1].orbital, name("LUMO"));
+        assert!(info.orbitals.iter().all(|o| o.available));
+        scene.show(&[shown(name("LUMO"))]).unwrap();
+        let still = scene.render(&View::default()).unwrap();
+        assert_eq!(families(&still), [true, true, false, false]);
+        let rotated = scene
+            .render(&View {
+                rotation: Some([0.9, 0.3, -0.2, 0.1]),
+                ..View::default()
+            })
+            .unwrap();
+        assert_ne!(rotated, still);
+    }
+}
+
+#[test]
+fn raw_path_follows_phase_and_builds_the_requested_frames_own_contractions() {
+    let first = raw_calculation();
+    let mut next = first.clone();
+    for shell in next["orbitals"]["basis"]["shells"].as_array_mut().unwrap() {
+        shell["coefficients"][0] = 0.3.into();
+    }
+    next["coefficients_alpha"]["values"] = serde_json::json!([-0.6, -0.6, -0.9, 0.9]);
+    let xyz = format!("{HYDROGEN}{}", HYDROGEN.replace("0.4", "0.5"));
+    let bytes = serde_json::to_vec(&[first, next]).unwrap();
+    let mut scene = Scene::open_orbitals(xyz.as_bytes(), &bytes, Some(1)).unwrap();
+    let info = scene.info().path.unwrap();
+    assert_eq!((info.frames, info.samples, info.ts), (2, 2, 1));
+    assert_eq!((info.reactant, info.product), (None, None));
+    let level = Level::Canonical(Spin::Alpha, 1);
+    let (a, row_a) = scene.row(level, 0).unwrap();
+    let (b, row_b) = scene.row(level, 1).unwrap();
+    assert_eq!(row_a, row_b);
+    assert_eq!(row_b, [-0.9_f32 as f64, 0.9_f32 as f64]);
+    assert_ne!(a.shells[0].coefficients, b.shells[0].coefficients);
+    scene.show(&[shown(Pick::Index(1))]).unwrap();
+    let last = scene.render(&View::default()).unwrap();
+    assert_eq!(scene.drawn(), Some(1));
+    let first = scene
+        .render(&View {
+            frame: Some(FrameRef::Index(0)),
+            ..View::default()
+        })
+        .unwrap();
+    assert_eq!(scene.drawn(), Some(0));
+    assert_ne!(first, last);
+}
+
+#[test]
+fn raw_frame_requests_keep_playback_meshes_and_fail_without_moving_the_cursor() {
+    let bytes = serde_json::to_vec(&vec![raw_calculation(); 15]).unwrap();
+    let mut scene = Scene::open_orbitals(HYDROGEN.repeat(15).as_bytes(), &bytes, Some(0)).unwrap();
+    scene.show(&[shown(Pick::Index(0))]).unwrap();
+    for _ in 0..10 {
+        scene.build_next(30, 30);
+    }
+    let key = scene.shown[0].0;
+    let missing: Vec<_> = (0..15).filter(|&i| scene.mesh(key, i).is_none()).collect();
+    let cached = scene.built.clone();
+    assert_eq!(cached.len(), 11);
+    let current = missing[0];
+    scene.render(&at(FrameRef::Index(current))).unwrap();
+    assert_eq!(scene.drawn(), Some(current));
+    for (k, frame, meshes) in cached {
+        assert!(Arc::ptr_eq(scene.mesh(k, frame).unwrap(), &meshes));
+    }
+    // Simulate a sample without coefficients after an unsuccessful background build.
+    let bad = missing[1];
+    let Source::Path(path) = &mut scene.source else {
+        unreachable!()
+    };
+    Arc::make_mut(&mut path.diagram).frames[bad].basis = None;
+    scene.failed.push((key, bad));
+    let error = scene.render(&at(FrameRef::Index(bad))).unwrap_err();
+    assert!(matches!(error, Problem::Failed(message) if message == scene.missing));
+    let Source::Path(path) = &scene.source else {
+        unreachable!()
+    };
+    assert_eq!(path.current, current);
+    assert_eq!(scene.drawn(), Some(current));
+}
+
+#[test]
+fn raw_path_preserves_standalone_reference_rows_across_swaps_and_sign_changes() {
+    let mut reference = raw_calculation();
+    reference["coefficients_alpha"]["values"] = serde_json::json!([-0.5, -0.5, -0.75, 0.75]);
+    let mut swapped = reference.clone();
+    swapped["coefficients_alpha"]["values"] = serde_json::json!([0.75, -0.75, 0.5, 0.5]);
+    let single =
+        Scene::open_orbitals(HYDROGEN.as_bytes(), reference.to_string().as_bytes(), None).unwrap();
+    let path = serde_json::json!([reference, swapped, reference, swapped, reference]);
+    let path = Scene::open_orbitals(
+        HYDROGEN.repeat(5).as_bytes(),
+        path.to_string().as_bytes(),
+        Some(2),
+    )
+    .unwrap();
+    for rank in 0..2 {
+        let level = Level::Canonical(Spin::Alpha, rank);
+        let expected = single.row(level, 0).unwrap();
+        for sample in 0..5 {
+            assert_eq!(path.row(level, sample).unwrap(), expected, "{sample}");
+        }
+    }
+}
+
+#[test]
+fn raw_open_shell_reads_gxtb_beta_matrix_or_shared_gfn2_spatial_rows() {
+    let mut calc = raw_calculation();
+    calc["settings"] = serde_json::json!({"charge": 1, "uhf": 1});
+    calc["orbitals"]["alpha"]["occupations"] = serde_json::json!([1, 0]);
+    let mut beta = calc["orbitals"]["alpha"].clone();
+    beta["occupations"] = serde_json::json!([0, 0]);
+    calc["orbitals"]["beta"] = serde_json::json!({"unrestricted": beta});
+    let open = |c: &serde_json::Value| {
+        Scene::open_orbitals(HYDROGEN.as_bytes(), c.to_string().as_bytes(), None)
+    };
+    assert!(open(&calc).is_err());
+    calc["coefficients_beta"] = serde_json::json!({"shape":[2,2],"values":[0.5,0.5,0.8,-0.8]});
+    let level = Level::Canonical(Spin::Beta, 0);
+    assert_eq!(open(&calc).unwrap().row(level, 0).unwrap().1, [0.5, 0.5]);
+    // The total is still one electron, but the requested spin is wrong.
+    let mut wrong = calc.clone();
+    wrong["orbitals"]["alpha"]["occupations"] = serde_json::json!([0.75, 0]);
+    wrong["orbitals"]["beta"]["unrestricted"]["occupations"] = serde_json::json!([0.25, 0]);
+    assert!(open(&wrong).is_err());
+    calc["method"] = "gfn2".into();
+    calc["orbitals"]["beta"] = serde_json::json!({"same_orbitals":{"occupations":[0,0]}});
+    calc.as_object_mut().unwrap().remove("coefficients_beta");
+    assert_eq!(open(&calc).unwrap().row(level, 0).unwrap().1, [0.6, 0.6]);
+    calc["orbitals"]["beta"]["same_orbitals"]["occupations"] = serde_json::json!([0.25, 0]);
+    assert!(open(&calc).is_err());
+}
+
+#[test]
+fn raw_occupations_count_valence_electrons_including_fractional_levels() {
+    let open = |xyz: &str, calc: &serde_json::Value| {
+        Scene::open_orbitals(xyz.as_bytes(), calc.to_string().as_bytes(), None)
+    };
+    let mut calc: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/orbital-scene/h2-gxtb.json"
+    ))
+    .unwrap();
+    assert!(open(HYDROGEN, &calc).is_ok());
+    let oxygen = "2\noxygen\nO -0.6 0 0\nO 0.6 0 0\n";
+    assert!(open(oxygen, &calc).is_err());
+    let both = serde_json::json!([calc, calc]);
+    assert!(open(&oxygen.repeat(2), &both).is_err());
+    // Simulate two fractional levels and two electrons frozen in a Li core.
+    calc["orbitals"]["alpha"]["occupations"] = serde_json::json!([1.875, 0.12500001]);
+    calc["orbitals"]["core_electrons"] = serde_json::json!([2, 0]);
+    assert!(open("2\nLiH\nLi 0 0 0\nH 1.6 0 0\n", &calc).is_ok());
+}
+
+#[test]
+fn raw_orbitals_reject_malformed_matrices_geometry_and_path_pairings() {
+    let calc = raw_calculation();
+    let open = |xyz: &str, c: &serde_json::Value| {
+        Scene::open_orbitals(xyz.as_bytes(), c.to_string().as_bytes(), None)
+    };
+    for (path, value) in [
+        ("/coefficients_alpha/shape", serde_json::json!([1, 4])),
+        ("/coefficients_alpha/values", serde_json::json!([1, 0])),
+        ("/orbitals/basis/shells/1/atom", 0.into()),
+        ("/orbitals/basis/shells/1/atom", 2.into()),
+        ("/orbitals/alpha/rows", serde_json::json!([0, 0])),
+        ("/orbitals/basis", serde_json::Value::Null),
+        ("/settings/uhf", 1.into()),
+    ] {
+        let mut broken = calc.clone();
+        *broken.pointer_mut(path).unwrap() = value;
+        assert!(open(HYDROGEN, &broken).is_err(), "{path}");
+    }
+    let both = serde_json::json!([calc, calc]);
+    assert!(open(HYDROGEN, &both).is_err());
+    assert!(open(&HYDROGEN.repeat(2), &calc).is_err());
+    assert!(open(&format!("{HYDROGEN}2\nnext\nLi 0 0 0\nH 1 0 0\n"), &both).is_err());
+    assert!(
+        Scene::open_orbitals(HYDROGEN.as_bytes(), calc.to_string().as_bytes(), Some(1)).is_err()
+    );
 }
 
 #[test]

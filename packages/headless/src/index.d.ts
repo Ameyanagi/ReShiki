@@ -207,6 +207,9 @@ export interface SceneOrbital {
 }
 
 export interface SceneView {
+  /** Square side in pixels, 1 to 4000. SVG uses the model's natural size
+   * by default. PNG defaults to 1024. */
+  size?: number;
   /** Unit quaternion `[w, x, y, z]` (normalized here); identity by default. */
   rotation?: [number, number, number, number];
   theme?: Theme;
@@ -286,6 +289,8 @@ export interface Scene extends EventTarget {
   /** SVG of the model and its orbitals over a fixed square frame, so the
    * picture keeps its place and size while it turns. */
   render(view?: SceneView): Promise<string>;
+  /** PNG of the same view. Keeps transparency unless given a background. */
+  renderPng(view?: SceneView): Promise<Uint8Array>;
   /** Free the scene and its meshes. */
   close(): Promise<void>;
 }
@@ -312,10 +317,20 @@ export function openScene(
   options?: SceneOptions,
 ): Promise<Scene>;
 
+/** Pair XYZ coordinates with the full JSON result of `calc --task orbitals`.
+ * For a path, supply concatenated XYZ frames and an array of results in
+ * the same order, as JSON text, UTF-8 bytes or parsed objects. The optional
+ * zero-based reference frame sets the orbital names and initial view. */
+export function openOrbitals(
+  xyz: Input,
+  calculations: Input | Record<string, unknown> | readonly Record<string, unknown>[],
+  options?: { reference?: number },
+): Promise<Scene>;
+
 /** The canonical SMILES. */
 export function smiles(data: Input, format: InputFormat): Promise<string>;
 
-/** The standard InChI. */
+/** Standard InChI, or nonstandard InChI for a representable single AND or OR stereo group. */
 export function inchi(data: Input, format: InputFormat): Promise<string>;
 
 /** Predict offline 1H or 13C chemical shifts for exactly one whole molecule.
