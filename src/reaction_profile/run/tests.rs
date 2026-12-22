@@ -154,14 +154,9 @@ fn sn2_aliases_select_one_search_and_both_drawn_reactants() {
         (2..=6).map(Some).collect(),
     );
     let state = (search.charge, search.unpaired);
-    let (start, _) = encounter_start(
-        &source,
-        &search.plan,
-        options.level,
-        false,
-        state,
-        &[chloride, methyl_bromide],
-    )
+    let (start, _) = encounter_start(&source, &search.plan, options.level, false, state, || {
+        Ok(vec![chloride, methyl_bromide])
+    })
     .unwrap();
     assert!(same_drawn_atoms(
         &start.launch.atoms,
@@ -169,8 +164,10 @@ fn sn2_aliases_select_one_search_and_both_drawn_reactants() {
     ));
     let mut saved = source;
     assert!(start.staged.unwrap().apply(&mut saved));
-    let (reuse, _) =
-        encounter_start(&saved, &search.plan, options.level, false, state, &[]).unwrap();
+    let (reuse, _) = encounter_start(&saved, &search.plan, options.level, false, state, || {
+        panic!("reused complex")
+    })
+    .unwrap();
     assert!(reuse.staged.is_none());
     assert_eq!(start.launch.frame, reuse.launch.frame);
 

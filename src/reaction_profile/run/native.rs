@@ -470,7 +470,7 @@ fn search_start(
     };
     if plan.shape == (2, 2) {
         let (start, hydrogens) =
-            encounter_with(doc, plan, request.level, request.free_energy, state, || {
+            encounter_start(doc, plan, request.level, request.free_energy, state, || {
                 species
                     .iter()
                     .filter(|s| !s.product)
@@ -519,19 +519,6 @@ fn search_start(
 /// Place two optimized reactants for a 2→2 search or use the saved complex
 /// when its chemistry, level and bond changes still fit. State is (charge, unpaired).
 pub fn encounter_start(
-    doc: &Document,
-    plan: &TsPlan,
-    level: Level,
-    free_energy: bool,
-    state: (i32, u32),
-    reactants: &[ReactantFrame],
-) -> Result<(Start, Vec<[usize; 3]>), String> {
-    encounter_with(doc, plan, level, free_energy, state, || {
-        Ok(reactants.to_vec())
-    })
-}
-
-fn encounter_with(
     doc: &Document,
     plan: &TsPlan,
     level: Level,

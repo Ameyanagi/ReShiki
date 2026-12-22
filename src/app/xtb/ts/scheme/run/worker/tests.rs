@@ -203,6 +203,7 @@ struct Fake {
     cancel_hessian: Option<usize>,
     optimized_starts: usize,
     encounter_starts: Vec<Result<Vec<Vec<Option<u64>>>, String>>,
+    instance: Option<ReactantFrame>,
     order: Vec<Job>,
     thermo: bool,
     mock_optimization: Option<(usize, MockOptimization)>,
@@ -306,6 +307,30 @@ impl Backend for Fake {
                 None
             }
             TransitionStart::Encounter(reactants) => {
+                let reactants = reactants.map(|items| {
+                    items
+                        .into_iter()
+                        .map(|item| match item {
+                            Reactant::Optimized(frame) => frame,
+                            Reactant::Instance {
+                                atoms,
+                                charge,
+                                multiplicity,
+                            } => {
+                                let (frame, order) =
+                                    self.instance.take().expect("unexpected instance");
+                                assert!(reshiki::calculation_result::same_drawn_atoms(
+                                    &order, &atoms
+                                ));
+                                assert_eq!(
+                                    (charge, multiplicity),
+                                    (frame.charge, frame.multiplicity)
+                                );
+                                (frame, order)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                });
                 match &reactants {
                     Ok(frames) => self
                         .encounter_starts
@@ -323,7 +348,7 @@ impl Backend for Fake {
                     level.effective(),
                     free,
                     (input.charge, unpaired),
-                    &reactants,
+                    || Ok(reactants),
                 )?;
                 Some(built.launch)
             }
@@ -2030,7 +2055,10 @@ fn native_two_to_two_transition_start_builds_and_reuses_encounter_complex() {
     let (launch, placed_hydrogens) = native
         .transition_start(
             &ts_input,
-            TransitionStart::Encounter(Ok(vec![water.clone(), ammonia.clone()])),
+            TransitionStart::Encounter(Ok(vec![
+                Reactant::Optimized(water.clone()),
+                Reactant::Optimized(ammonia.clone()),
+            ])),
             level,
             false,
             &Cancel::default(),
@@ -2080,9 +2108,28 @@ fn native_two_to_two_transition_start_builds_and_reuses_encounter_complex() {
 
 #[test]
 fn multistep_two_to_two_step_uses_separated_reactants_and_retains_after_save() {
+    sn2_encounter(false);
+}
+
+#[test]
+fn a_shared_minimum_uses_the_current_reactant_drawing_for_the_barrier() {
+    sn2_encounter(true);
+}
+
+fn sn2_encounter(repeated: bool) {
     use crate::app::xtb::ts::scheme::Action;
 
-    let (doc, plan, [first, _], [cl_r, c_r, br_r, c_m, cl_m, br_m, _]) = sn2_multistep_scheme();
+    let (mut doc, plan, [first, _], [cl_r, c_r, br_r, c_m, cl_m, br_m, _]) = sn2_multistep_scheme();
+    // A different drawing supplied the cached methyl bromide energy. Its
+    // bromine comes first and one hydrogen is explicit.
+    let copy = repeated.then(|| {
+        let br = doc.add_atom("Br", Point::new(700., 80.));
+        let c = doc.add_atom("C", Point::new(732., 80.));
+        let h = doc.add_atom("H", Point::new(764., 80.));
+        doc.add_bond(br, c, 1, "plain");
+        doc.add_bond(c, h, 1, "plain");
+        (br, c, h)
+    });
     let review_doc = plan::review_document(&plan, 0, &doc).unwrap();
     let ts_plan = reshiki::reactions::ts_plan::plan(&review_doc, first).unwrap();
     assert_eq!(ts_plan.shape, (2, 2));
@@ -2112,7 +2159,7 @@ fn multistep_two_to_two_step_uses_separated_reactants_and_retains_after_save() {
     let ch3cl_energy = -2.40;
     let br_energy = -1.15;
     let ts_energy = -3.40;
-    let cache = vec![
+    let mut cache = vec![
         cached_species(
             &doc,
             plan.species[s_cl].key.clone(),
@@ -2167,6 +2214,22 @@ fn multistep_two_to_two_step_uses_separated_reactants_and_retains_after_save() {
         ),
     ];
 
+    let instance = copy.map(|(br, c, h)| {
+        let frame = Arc::clone(&cache[1].frame);
+        let atoms = cache[1].launch.as_ref().unwrap().atoms.clone();
+        let mut other = (*frame).clone();
+        other.numbers.swap(0, 1);
+        other.positions_angstrom.swap(0, 1);
+        cache[1] = cached_species(
+            &doc,
+            plan.species[s_ch3br].key.clone(),
+            level,
+            Arc::new(other),
+            vec![Some(br), Some(c), Some(h), None, None],
+            ch3br_energy,
+        );
+        (frame, atoms)
+    });
     let mut options = vec![StepOptions::default(); 2];
     options[1].barrier = false;
     let req = Request {
@@ -2182,6 +2245,7 @@ fn multistep_two_to_two_step_uses_separated_reactants_and_retains_after_save() {
         mlip: None,
     };
     let mut fake = Fake {
+        instance,
         ts_energy: Some(ts_energy),
         ..Default::default()
     };
@@ -2191,6 +2255,7 @@ fn multistep_two_to_two_step_uses_separated_reactants_and_retains_after_save() {
     })
     .unwrap();
 
+    assert!(fake.instance.is_none());
     assert!(fake.species.is_empty());
     assert_eq!(fake.transitions, [first]);
     assert_eq!(

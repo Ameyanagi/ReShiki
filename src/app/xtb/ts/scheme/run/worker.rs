@@ -113,14 +113,23 @@ struct SpeciesJob<'a> {
     cached: Option<SpeciesValue>,
 }
 
+enum Reactant {
+    Optimized(ReactantFrame),
+    /// The shared minimum uses another drawing's atom order. Prepare this
+    /// instance only if the search needs a new encounter complex.
+    Instance {
+        atoms: Vec<u64>,
+        charge: i32,
+        multiplicity: u32,
+    },
+}
+
 enum TransitionStart {
     /// Single-molecule start (1→1, 1→2, 2→1): exact optimized geometry when
     /// available, otherwise launched from `input.document`.
     Single(Option<Launch>),
-    /// 2→2 bimolecular start: exact optimized frames with drawing atom IDs for
-    /// both reactants, or the diagnostic explaining why they are unavailable
-    /// (a fitting existing encounter complex in `input.document` still reuses).
-    Encounter(Result<Vec<ReactantFrame>, String>),
+    /// A fitting saved complex takes precedence over preparing the two reactants.
+    Encounter(Result<Vec<Reactant>, String>),
 }
 
 struct TransitionJob<'a> {
@@ -223,14 +232,12 @@ fn optimized_start<'a>(
     )
 }
 
-/// Exact optimized reactant frames with drawing atom IDs for a 2→2 step.
-/// Synthetic balancing copies and other drawn copies are never remapped by
-/// inferred atom order.
+/// Only explicitly drawn reactants supply the atom IDs for a 2→2 step.
 fn encounter_reactants(
     input: &TsInput,
     step: &Step,
     minima: &Minima,
-) -> Result<Vec<ReactantFrame>, String> {
+) -> Result<Vec<Reactant>, String> {
     if input.plan.start != Side::Reactant {
         return Err("A 2→2 transition-state search must start from the reactants".into());
     }
@@ -244,33 +251,27 @@ fn encounter_reactants(
     if molecules.len() != 2 {
         return Err("A 2→2 transition-state search requires two reactant molecules".into());
     }
-    let drawn_reactants: Vec<BTreeSet<u64>> = step
-        .drawn_side(false)
-        .iter()
-        .map(|term| term.atoms.iter().copied().collect())
-        .collect();
-    let reactant_failed = step
-        .reactants
-        .iter()
-        .any(|term| minima.failures.contains_key(&term.species));
     molecules
-        .iter()
-        .map(|atoms| {
-            let launch = optimized_molecule(&input.document, atoms, None, minima.values.values())
-                .ok_or_else(|| {
-                    let molecule: BTreeSet<_> = atoms.iter().copied().collect();
-                    if !drawn_reactants.contains(&molecule) {
-                        "Can't build the encounter complex: both reactants must be drawn separately in this step"
-                            .to_owned()
-                    } else if reactant_failed {
-                        "Can't build the encounter complex: a reactant optimization did not complete"
-                            .to_owned()
-                    } else {
-                        "Can't build the encounter complex: no optimized geometry for this drawing of a reactant"
-                            .to_owned()
-                    }
-                })?;
-            Ok((launch.frame, launch.atoms))
+        .into_iter()
+        .map(|mut atoms| {
+            atoms.sort_unstable();
+            let term = step.drawn_side(false).iter().find(|term| term.atoms == atoms)
+                .ok_or("Can't build the encounter complex: both reactants must be drawn separately in this step")?;
+            let value = minima.values.get(&term.species)
+                .ok_or("Can't build the encounter complex: a reactant optimization did not complete")?;
+            if let Some(launch) = optimized_molecule(&input.document, &atoms, None, [value]) {
+                return Ok(Reactant::Optimized((launch.frame, launch.atoms)));
+            }
+            if let Some(launch) = &value.launch
+                && !reshiki::calculation_result::same_drawn_atoms(&launch.atoms, &atoms)
+            {
+                return Ok(Reactant::Instance {
+                    atoms,
+                    charge: value.frame.charge,
+                    multiplicity: value.frame.multiplicity,
+                });
+            }
+            Err("Can't build the encounter complex: no optimized geometry for this drawing of a reactant".into())
         })
         .collect()
 }
@@ -951,21 +952,42 @@ impl Native {
                     .checked_sub(1)
                     .ok_or("Multiplicity must be positive")?;
                 let state = (input.charge, unpaired);
-                let level = level.effective();
-                let (start, placed_hydrogens) = match reactants {
-                    Ok(reactants) => encounter_start(
-                        &input.document,
-                        &input.plan,
-                        level,
-                        free,
-                        state,
-                        &reactants,
-                    )?,
-                    Err(reason) => {
-                        encounter_start(&input.document, &input.plan, level, free, state, &[])
-                            .map_err(|_| reason)?
-                    }
-                };
+                let (start, placed_hydrogens) = encounter_start(
+                    &input.document,
+                    &input.plan,
+                    level.effective(),
+                    free,
+                    state,
+                    || {
+                        reactants?
+                            .into_iter()
+                            .map(|reactant| match reactant {
+                                Reactant::Optimized(frame) => Ok(frame),
+                                Reactant::Instance {
+                                    atoms,
+                                    charge,
+                                    multiplicity,
+                                } => {
+                                    let drawing = reshiki::xtb_data::species::calculation(
+                                        &input.document,
+                                        &atoms,
+                                    );
+                                    let launch = self.launch(
+                                        &drawing,
+                                        &atoms,
+                                        charge,
+                                        multiplicity,
+                                        cancel,
+                                    )?;
+                                    let (frame, _) =
+                                        self.ordinary(&launch.frame, level, true, false, cancel)?;
+                                    check_species_stereo(&drawing, &launch.atoms, &frame)?;
+                                    Ok((frame, launch.atoms))
+                                }
+                            })
+                            .collect()
+                    },
+                )?;
                 Ok((start.launch, placed_hydrogens))
             }
         }
