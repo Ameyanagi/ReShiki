@@ -104,6 +104,14 @@ const RENDER_SVG_TEXT: OptionSpec = OptionSpec {
     sets: Some("render.svg_text"),
     ..SVG_TEXT
 };
+const NO_EDITABLE_DRAWING: OptionSpec = OptionSpec {
+    flag: "--no-editable-drawing",
+    value: None,
+    help: "Leave the editable ReShiki drawing out of the picture.",
+    default: None,
+    sets: None,
+    equivalent: None,
+};
 const OUTPUT: OptionSpec = OptionSpec {
     flag: "-o",
     value: Some("OUTPUT"),
@@ -234,7 +242,7 @@ const CONVERT: CommandSpec = CommandSpec {
     summary: "Convert a structure or drawing to another file format",
     usage: "reshiki --cli convert (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                              [-o OUTPUT|-] [--svg-text MODE] [--pages]
-                             [--force] [--receipt]
+                             [--no-editable-drawing] [--force] [--receipt]
                              [--nucleus NUCLEUS --labels FORMAT [--decimals N]]",
     options: &[
         SMILES,
@@ -242,6 +250,7 @@ const CONVERT: CommandSpec = CommandSpec {
         TO,
         OUTPUT,
         SVG_TEXT,
+        NO_EDITABLE_DRAWING,
         PAGES,
         FORCE,
         RECEIPT,
@@ -259,13 +268,14 @@ const RENDER: CommandSpec = CommandSpec {
     summary: "Render a preview image of a structure or drawing",
     usage: "reshiki --cli render (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                             [-o OUTPUT|-] [--svg-text MODE] [--width N]
-                            [--height N] [--force]",
+                            [--height N] [--no-editable-drawing] [--force]",
     options: &[
         SMILES,
         FROM,
         IMAGE_TO,
         IMAGE_OUTPUT,
         RENDER_SVG_TEXT,
+        NO_EDITABLE_DRAWING,
         WIDTH,
         HEIGHT,
         IMAGE_FORCE,
@@ -370,8 +380,16 @@ const COMPOSE: CommandSpec = CommandSpec {
     name: "compose",
     summary: "Lay out an assistant Proposal (JSON) and write it as a file",
     usage: "reshiki --cli compose (PROPOSAL | -) [--to FORMAT] [-o OUTPUT|-] [--pages]
-                             [--svg-text MODE] [--force] [--receipt]",
-    options: &[TO, OUTPUT, SVG_TEXT, PAGES, FORCE, RECEIPT],
+                             [--svg-text MODE] [--no-editable-drawing] [--force] [--receipt]",
+    options: &[
+        TO,
+        OUTPUT,
+        SVG_TEXT,
+        PAGES,
+        NO_EDITABLE_DRAWING,
+        FORCE,
+        RECEIPT,
+    ],
     tools: &["compose", "export"],
     operand: Some(Operand {
         name: "PROPOSAL",
@@ -1475,6 +1493,7 @@ Input, exactly one of:
                  (.cif, .pdb, .ent, .vasp, .poscar, .contcar, .xyz, .extxyz,
                  or POSCAR/CONTCAR names without a molecular extension)
                  are not supported by the CLI, including with --from auto.
+                 PNG, SVG and PDF pictures open the ReShiki drawing inside.
                  Other names are read as SMILES.
   -              Standard input; needs --from.
   --smiles TEXT  SMILES text; cannot be combined with --from.
@@ -1494,6 +1513,9 @@ Options:
   --svg-text MODE
                  Draw svg text as outlines (outline, the default), the same
                  in every viewer, or keep it as text (live).
+  --no-editable-drawing
+                 Omit the editable drawing from PNG, SVG and single-figure PDF.
+                 Use this for journal submissions. --pages always omits it.
   --force        Replace OUTPUT if it exists; otherwise that is an error.
   --receipt      With -o OUTPUT, print one JSON line to stdout:
                  {{\"receipt\": {{\"format\", \"byte_len\", \"detail\"}}, \"api\": {{…}}}}.
@@ -1507,8 +1529,8 @@ Options:
                  2 for 1H (7.26 ppm) and 1 for 13C (128.4 ppm).
 
 Inputs are at most {text} bytes ({cdx} for cdx), so a ReShiki drawing with
-large embedded pictures that the app opens can be too large here. rsk and
-emf files cannot be written.
+large embedded pictures that the app opens can be too large here. Use rsk
+to keep an editable native drawing. EMF output is unavailable.
 
 {EXPORT_DETAIL_HELP}",
         usage = CONVERT.usage,
@@ -1539,6 +1561,8 @@ Options:
   --svg-text MODE
                Draw svg text as outlines (outline, the default), the same
                in every viewer, or keep it as text (live).
+  --no-editable-drawing
+               Omit the editable drawing from PNG and SVG previews.
   --width N    The widest a png may be, in pixels (default {width}).
   --height N   The tallest a png may be, in pixels (default {height}).
                Each is {min} to {max}, and a png has at most {pixels} pixels.
@@ -1591,11 +1615,13 @@ Options:
   --svg-text MODE
                Draw svg text as outlines (outline, the default), the same
                in every viewer, or keep it as text (live).
+  --no-editable-drawing
+               Omit the drawing from PNG, SVG and single-figure PDF.
   --force      Replace OUTPUT if it exists; otherwise that is an error.
   --receipt    With -o OUTPUT, print one receipt JSON line to stdout, as
                convert does.
 
-A ReShiki drawing (.rsk) cannot be written.
+Use rsk for a native drawing with editable arrows, marks and brackets.
 
 {EXPORT_DETAIL_HELP}",
         usage = COMPOSE.usage,

@@ -811,7 +811,7 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
         .and_then(|e| e.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if matches!(extension.as_str(), "png" | "svg" | "pdf")
+    if matches!(extension.as_str(), "png" | "svg" | "pdf" | "emf")
         && let Some(payload) = reshiki::payload::read(&contents)
     {
         Ok(match payload {
@@ -820,7 +820,7 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
                 Box::new(reshiki::pictures::clipboard_document(&contents)?),
                 Some(format!("its editable drawing could not be read ({error})")),
             ),
-            // ReShiki has no SVG or PDF picture to fall back to.
+            // Vector previews cannot substitute for a damaged drawing.
             Err(error) => {
                 return Err(format!(
                     "This {} carries a ReShiki drawing that could not be read: {error}",

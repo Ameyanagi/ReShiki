@@ -517,8 +517,11 @@ explains how the crates and modules fit together.
 - `src/clipboard/copy_as/chemdoodle.rs`: Bounded reaction handoff using the published ChemDoodle JSON format
 - `src/clipboard/libreoffice.rs`: The optional LibreOffice extension exchanges only ReShiki's native data.
 - `src/clipboard/linux.rs`: Wayland uses the focused GUI owner; X11 retains its persistent worker.
+- `src/clipboard/macos.rs`: A pasteboard can hold several independent items.
 - `src/clipboard/model_files.rs`: Put one model file on the native clipboard by referencing a staged file.
 - `src/clipboard/name.rs`: Chemical names retain their source text alongside rich text typography.
+- `src/clipboard/office.rs`: Recover pictures in a GVML clipboard selection without opening Office or following links.
+- `src/clipboard/office/impress.rs`: LibreOffice's Drawing Format
 - `src/clipboard/priority.rs`: Shared paste order.
 - `src/clipboard/worker.rs`: Browser clipboard preparation uses the existing pipeline and ordered flavors.
 - `src/clipboard/worker/host.rs`: Clipboard writes on WebKit must stay within the original user gesture.

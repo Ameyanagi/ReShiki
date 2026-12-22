@@ -173,6 +173,23 @@ Windows 11 x64; dumps and scripts are in the
 | Any      | Apps that re-encode or compress pictures (web mail, chat, **Compress Pictures** in Office) | **No**                                                 | **No**                                                                                                                                                  | Docs/code                                                                    |
 | Any      | ReShiki itself (**Copy Image** → **Paste**)                                                | **Yes**                                                | Exported PNG, SVG and PDF with **Include editable drawing**: **Yes**                                                                                    | Tested                                                                       |
 
+A later Mac test with one porphine drawing verified the saved-file case in
+Word and PowerPoint. After saving, closing and reopening each file, copying
+the picture back restored all 24 atoms and 28 bonds with the same bond orders.
+Both Office files stored an EMF containing the original PDF.
+
+A separate PowerPoint slide used three copies of that picture, all referring
+to one EMF. The Office reader recovered three editable drawings at the slide
+positions from the Mac clipboard, both immediately and after reopening the
+deck. The combined result had 72 atoms and 84 bonds. Excel and compressed
+pictures were outside these tests.
+
+A separate test used a private Mac pasteboard with four items. The editor
+read the drawings from a PNG, a PDF and a CDXML item, and kept a plain JPEG
+as one picture. The receipt showed **3 editable · 1 picture-only**.
+The [Office clipboard fixtures](../tests/fixtures/office-clipboard/README.md)
+cover the single pictures and the three placements from PowerPoint.
+
 Measured payload sizes: 628 bytes for caffeine, 902 bytes for an
 esterification scheme and 4.5 KB for five atorvastatin molecules (205 atoms).
 Each picture grows by about 4/3 of that. A drawing over 2 MB compressed, such
@@ -239,11 +256,12 @@ Copy goes through OLE: `OleSetClipboard`, then `OleFlushClipboard`. This is the
 apps receive a bitmap while Office still takes `Embed Source`. Copy has no
 `HTML Format`, `CF_UNICODETEXT` or `PNG`.
 
-Copy Image uses plain `SetClipboardData`, in format-ID order: `CF_DIB` (24-bit, on
-white), `PDF`, `PNG`, `image/svg+xml` (text outlined), `ChemDraw Interchange
-Format` (picture only) and `dev.reshiki.drawing` (the drawing, when it fits the
-2 MB limit). Windows synthesizes `CF_BITMAP` and `CF_DIBV5`. The `PDF`, `PNG` and
-`image/svg+xml` pictures carry the drawing; `CF_DIB` cannot.
+Copy Image uses `SetClipboardData` to offer `CF_DIB` (24-bit, on white),
+`CF_ENHMETAFILE`, `PDF`, `PNG`, `image/svg+xml` (text outlined),
+`ChemDraw Interchange Format` (picture only) and `dev.reshiki.drawing`
+(when the drawing fits the 2 MB limit). Windows synthesizes `CF_BITMAP`
+and `CF_DIBV5`. The EMF, PDF, PNG and SVG pictures can carry the drawing.
+The DIB cannot.
 
 Observed picks:
 
@@ -359,8 +377,8 @@ molecule instead of the picture that was asked for.
 
 ### What ReShiki reads on Paste
 
-Paste tries these portable formats in order and stops at the first one that
-imports (`src/clipboard/priority.rs`):
+For each item, Paste uses the first representation it can import. The order
+comes from `src/clipboard/priority.rs`.
 
 1. `dev.reshiki.drawing` and the legacy `dev.moruno.drawing`.
 2. CDX: `com.revvity.chemdraw.cdx-clipboard`,
@@ -371,25 +389,36 @@ imports (`src/clipboard/priority.rs`):
    `com.cambridgesoft.cdxml`, `com.perkinelmer.chemdraw.cdxml`,
    `chemical/x-cdxml` and `public.cdxml`.
 4. `com.mdli.molfile`, then `org.opensmiles.smiles`.
-5. `com.adobe.pdf`, then `public.svg-image`, read only for a ReShiki drawing
-   inside them. Office hands back ReShiki's own PDF or SVG next to a PNG it drew
-   itself, so these come before pictures. Without a drawing, Paste moves on.
-6. Plain text.
-7. Pictures: `public.png` (its drawing, if it has one, else the picture),
-   `public.tiff`, `public.jpeg`, then WebP.
+5. On desktop, `com.microsoft.Art--GVML-ClipFormat` for an Office selection.
+   On Linux, ReShiki also reads `application/x-openoffice-drawing` from
+   LibreOffice Impress. Each frame counts once even when it contains both
+   the original figure and a preview. A plain picture in a mixed selection
+   can use its raster preview.
+6. `com.microsoft.image-svg-xml`, `image/emf`, `com.adobe.pdf` and
+   `public.svg-image`, checked for an embedded ReShiki drawing. Office may
+   also offer a flat PNG it generated from the same drawing.
+7. On macOS, `public.file-url`. Finder file references resolve to local paths.
+   An unreadable file's icon and name are skipped.
+8. Plain text.
+9. `public.png` (its drawing if present, otherwise the picture), `public.tiff`,
+   `public.jpeg`, then WebP.
 
-Native names for these:
+The desktop adapters also recognize platform names.
 
-- **Windows:** `ChemDraw Interchange Format`, `ChemDraw XML`, `MDLCT`,
-  `chemical/x-mdl-molfile`, `SMILES`, `PDF`/`Portable Document Format`/`application/pdf`,
+- **Windows** first reads `Embed Source` or `Embedded Object` storage.
+  A ReShiki object supplies its drawing. A foreign object can supply ChemDraw
+  CDX from its `CONTENTS` stream. Other names include `ChemDraw Interchange Format`,
+  `ChemDraw XML`, `MDLCT`, `chemical/x-mdl-molfile`, `SMILES`, `Art::GVML ClipFormat`,
+  `CF_ENHMETAFILE`/`image/x-emf`, `PDF`/`Portable Document Format`/`application/pdf`,
   `image/svg+xml`, `PNG`/`image/png`, `CF_DIBV5`/`CF_DIB`, `JFIF`/`JPEG`, `TIFF`
-  and `CF_UNICODETEXT`. Windows first reads `Embed Source`
-  or `Embedded Object` storage. A ReShiki object gives back its drawing; a
-  foreign object can give ChemDraw CDX from its `CONTENTS` stream.
-- **Linux:** `application/x-reshiki-drawing+json`, `chemical/x-mdl-molfile`,
-  `chemical/x-daylight-smiles`, `text/plain;charset=utf-8`, `text/plain`,
-  `UTF8_STRING` and `image/*`.
-- **macOS:** the UTIs above, read from the first pasteboard item only.
+  and `CF_UNICODETEXT`.
+- **Linux** accepts `application/x-reshiki-drawing+json`, `chemical/x-mdl-molfile`,
+  `chemical/x-daylight-smiles`, both GVML names, `application/x-openoffice-drawing`
+  with or without `;windows_formatname="Drawing Format"`, `com.microsoft.image-svg-xml`,
+  `image/emf`/`image/x-emf`, `text/plain;charset=utf-8`, `text/plain`,
+  `UTF8_STRING` and supported image types.
+- **macOS** reads the UTIs above from each pasteboard item. The supported items
+  arrive as one selection. If an item fails, the paste summary counts it as skipped.
 - **Browser:** `data-reshiki` in `text/html`, then `text/plain`, `image/png` and
   `image/svg+xml`.
 

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import base64
+import io
 import json
 import math
 import os
+import random
+import re
 import struct
 import subprocess
 import warnings
@@ -15,6 +19,7 @@ from threading import Event, Thread
 
 import pytest
 import reshiki
+from PIL import Image
 
 ASPIRIN = "CC(=O)Oc1ccccc1C(=O)O"
 ETHANOL_INCHI = "InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3"
@@ -112,9 +117,84 @@ def test_open_picture_with_the_editable_drawing_inside(fixtures: Path, extension
 
 
 @pytest.mark.parametrize("extension", ["png", "svg", "pdf"])
+def test_picture_restores_the_rendered_drawing(tmp_path: Path, extension: str) -> None:
+    molecule = reshiki.Molecule.from_smiles("CCO")
+    styled = molecule.with_style(font_size=15, bond_length=24)
+    path = molecule.save(tmp_path / f"figure.{extension}", width=192, font_size=15, bond_length=24)
+    assert reshiki.Drawing.open(path).rsk() == styled.rsk()
+
+    converted = reshiki.convert(styled, to=extension)
+    assert reshiki.parse(converted).rsk() == styled.rsk()
+    batch = reshiki.render_many([molecule, styled], extension, width=192, errors="raise")
+    assert [reshiki.parse(item).rsk() for item in batch] == [molecule.rsk(), styled.rsk()]
+
+    for plain in (
+        reshiki.convert(styled, to=extension, editable=False),
+        reshiki.render_many([styled], extension, editable=False, errors="raise")[0],
+    ):
+        with pytest.raises(reshiki.ReShikiError, match="no ReShiki drawing"):
+            reshiki.parse(plain)
+
+
+def test_editable_picture_preserves_output_dimensions_and_svg_text() -> None:
+    molecule = reshiki.Molecule.from_smiles("CCO")
+    png = molecule.png(width=192)
+    plain = molecule.png(width=192, editable=False)
+    assert png_size(png) == png_size(plain)
+    with pytest.raises(reshiki.ReShikiError, match="no ReShiki drawing"):
+        reshiki.parse(plain)
+    assert reshiki.parse(png).rsk() == molecule.rsk()
+    with pytest.raises(reshiki.ReShikiError, match="16 million pixel budget"):
+        molecule.png(width=100_000)
+    live = molecule.svg(width=192, svg_text="live")
+    assert ET.fromstring(live).find("{http://www.w3.org/2000/svg}metadata") is not None
+    assert reshiki.parse(live).rsk() == molecule.rsk()
+    with pytest.raises(reshiki.ReShikiError, match="no ReShiki drawing"):
+        reshiki.parse(molecule.svg(width=192, svg_text="live", editable=False))
+    for editable in (True, False):
+        pdf = molecule.pdf(width=192, editable=editable)
+        assert (b"/Metadata" in pdf) == editable
+        # A width of 192 CSS pixels is 144 PDF points.
+        assert re.search(rb"/MediaBox\s*\[0 0 144 ", pdf)
+
+
+def test_detailed_picture_too_large_to_embed_still_renders() -> None:
+    # A small illustration with over 2 MB of incompressible pixels.
+    source = io.BytesIO()
+    image = Image.frombytes("RGB", (900, 900), random.Random(42).randbytes(900 * 900 * 3))
+    image.save(source, "PNG")
+    data = json.loads(reshiki.parse("CCO").rsk())
+    data["graphics"] = [
+        {
+            "id": 100,
+            "kind": "picture",
+            "picture": base64.b64encode(source.getvalue()).decode("ascii"),
+            "origin": {"x": 100, "y": 0},
+            "axis_x": {"x": 30, "y": 0},
+            "axis_y": {"x": 0, "y": 30},
+        }
+    ]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        drawing = reshiki.parse(json.dumps(data))
+        png = drawing.png(width=192)
+        svg = drawing.svg(width=192)
+        pdf = drawing.pdf(width=192)
+    with Image.open(io.BytesIO(png)) as output:
+        output.load()
+        assert output.width == 192
+    assert ET.fromstring(svg).tag == "{http://www.w3.org/2000/svg}svg"
+    assert pdf.startswith(b"%PDF-")
+    for picture in (png, svg, pdf):
+        with pytest.raises(reshiki.ReShikiError, match="no ReShiki drawing"):
+            reshiki.parse(picture)
+
+
+@pytest.mark.parametrize("extension", ["png", "svg", "pdf"])
 def test_picture_without_a_drawing_says_so(tmp_path: Path, extension: str) -> None:
-    # The package does not put the drawing into its own pictures yet (#1183).
-    picture = reshiki.Molecule.from_smiles("CCO").save(tmp_path / f"plain.{extension}")
+    picture = reshiki.Molecule.from_smiles("CCO").save(
+        tmp_path / f"plain.{extension}", editable=False
+    )
     readers: list[Callable[[], object]] = [
         lambda: reshiki.Drawing.open(picture),
         lambda: reshiki.parse(picture.read_bytes()),

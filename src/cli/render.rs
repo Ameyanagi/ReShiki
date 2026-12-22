@@ -18,9 +18,13 @@ pub(crate) async fn run(
     err: &mut dyn Write,
     terminal: bool,
 ) -> Result<(), CliError> {
-    let Render { input, preview } = render;
+    let Render {
+        editable,
+        input,
+        preview,
+    } = render;
     refuse_binary(&preview.format, &preview.output, terminal)?;
-    let mut session = Session::new();
+    let mut session = Session::new().with_editable_pictures(editable);
     let document = session.import(input, err).await?;
     write(&mut session, document, preview, out, err).await
 }

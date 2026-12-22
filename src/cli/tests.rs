@@ -50,6 +50,7 @@ fn export(to: &str, output: Output) -> Export {
 
 fn convert(source: Source, from: &str, to: &str, output: Output) -> Command {
     Command::Convert(Convert {
+        editable: true,
         input: Input {
             source,
             format: from.into(),
@@ -169,7 +170,7 @@ async fn info_prints_one_json_object_line() {
     );
     assert_eq!(info["value"]["formats"]["import"], json!(IMPORT_FORMATS));
     assert_eq!(info["cli"]["input_formats"], json!(IMPORT_FORMATS));
-    assert_eq!(info["cli"]["output_formats"], json!(EXPORT_FORMATS));
+    assert_eq!(info["cli"]["output_formats"], json!(output_formats()));
     assert_eq!(info["api"]["stability"], "experimental");
     assert_eq!(
         info["api"]["operation_api"],
@@ -2271,9 +2272,9 @@ async fn read_output_accepts_a_gaussian_log_with_a_non_utf8_byte() {
 }
 
 #[test]
-fn the_format_sets_are_the_ops_enums() {
+fn the_cli_adds_native_output_to_the_ops_export_formats() {
     assert_eq!(input_formats(), IMPORT_FORMATS);
-    assert_eq!(output_formats(), EXPORT_FORMATS);
+    assert_eq!(output_formats(), [EXPORT_FORMATS, &["rsk"]].concat());
     assert_eq!(render_formats(), ["png", "svg"]);
 }
 
@@ -3081,6 +3082,7 @@ async fn name_boughton_option_controls_the_generated_name_and_status() {
 #[test]
 fn render_command_lines_parse() {
     let render = |source: Source, from: &str, to: &str, output: Output| Render {
+        editable: true,
         input: Input {
             source,
             format: from.into(),
@@ -3360,6 +3362,7 @@ fn compose_command_lines_parse() {
     assert_eq!(
         parsed(&["compose", "p.json", "-o", "s.svg"]),
         Ok(Command::Compose(Compose {
+            editable: true,
             proposal: Some("p.json".into()),
             export: export("svg", Output::File("s.svg".into())),
         }))
@@ -3375,6 +3378,7 @@ fn compose_command_lines_parse() {
             "--receipt"
         ]),
         Ok(Command::Compose(Compose {
+            editable: true,
             proposal: None,
             export: Export {
                 pages: true,
@@ -3385,10 +3389,11 @@ fn compose_command_lines_parse() {
         }))
     );
     assert_eq!(
-        parsed(&["compose", "p.json", "--to", "smiles"]),
+        parsed(&["compose", "p.json", "--to", "svg", "--no-editable-drawing"]),
         Ok(Command::Compose(Compose {
+            editable: false,
             proposal: Some("p.json".into()),
-            export: export("smiles", Output::Stdout),
+            export: export("svg", Output::Stdout),
         }))
     );
 }
@@ -3398,7 +3403,7 @@ async fn usage_errors_exit_2_before_any_work() {
     let unsupported = |format: &str| {
         format!(
             "unsupported output format `{format}`; supported: {}",
-            EXPORT_FORMATS.join(", ")
+            output_formats().join(", ")
         )
     };
     let unsupported_render =
@@ -3514,7 +3519,7 @@ async fn usage_errors_exit_2_before_any_work() {
             "-o needs a file name".into(),
         ),
         (&["convert", "a.mol", "--to", "xyz"], unsupported("xyz")),
-        (&["convert", "a.mol", "-o", "b.rsk"], unsupported("rsk")),
+        (&["convert", "a.mol", "-o", "b.zip"], unsupported("zip")),
         (&["convert", "a.mol", "-o", "b.emf"], unsupported("emf")),
         (&["convert", "a.mol", "--to", "name"], unsupported("name")),
         (
@@ -3777,7 +3782,7 @@ async fn usage_errors_exit_2_before_any_work() {
             &["compose", "p.json"],
             "writing to standard output needs --to FORMAT".into(),
         ),
-        (&["compose", "p.json", "-o", "s.rsk"], unsupported("rsk")),
+        (&["compose", "p.json", "-o", "s.zip"], unsupported("zip")),
         (
             &["compose", "p.json", "--pages", "--to", "svg"],
             "--pages is valid only with pdf output".into(),

@@ -1392,6 +1392,42 @@ fn foreign_paste_follows_the_drawings_label_settings_in_one_undo_step() {
 }
 
 #[test]
+fn one_office_selection_keeps_three_placements_through_undo_and_redo() {
+    // PowerPoint can place the same image several times in one selection.
+    // The reader hands the editor one drawing in slide coordinates.
+    let mut drawing = Document::default();
+    for (x, y) in [(24., 24.), (640.75, 59.), (1257.5, -192.625)] {
+        let a = drawing.add_atom("C", Point::new(x, y));
+        let b = drawing.add_atom("C", Point::new(x + 24., y));
+        drawing.add_bond(a, b, 1, "plain");
+    }
+    let original = drawing_points(&drawing);
+    let notice = "Restored 3 editable drawings from Office";
+    let mut outcome = PasteOutcome::native(drawing);
+    outcome.warnings.push(notice.into());
+    let (mut app, _) = App::new();
+    app.tab.doc.add_atom("Cl", Point::default());
+    let before = app.tab.doc.clone();
+    app.clipboard_read(app.tab.file_epoch, app.tab.revision, Ok(outcome));
+
+    assert!(app.status.contains(notice));
+    assert_eq!(app.tab.selected.len(), 6);
+    let pasted = app.tab.doc.clone();
+    assert_eq!(pasted.atoms.len(), 7);
+    assert_eq!(pasted.bonds.len(), 3);
+    let first = pasted.atoms[1].position;
+    for (atom, point) in pasted.atoms[1..].iter().zip(&original) {
+        let expected = first.offset(point.x - original[0].x, point.y - original[0].y);
+        assert!((atom.position.x - expected.x).abs() < 0.001);
+        assert!((atom.position.y - expected.y).abs() < 0.001);
+    }
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, pasted);
+}
+
+#[test]
 fn a_wide_paste_lands_beside_the_drawing_and_a_small_one_near_the_view_centre() {
     let scheme = || {
         let mut part = Document::default();

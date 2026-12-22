@@ -4920,7 +4920,6 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
- "svg2pdf",
  "tokio",
 ]
 

@@ -32,7 +32,7 @@ This page explains the concepts both modes share. The other pages:
 | Runs          | Until the client closes standard input                         | One command, then exits                       |
 | Drawings      | Session documents in memory, edited by handle, with undo       | One input in, one output out                  |
 | Files         | `file_open`, `file_save` and `read_output` use granted folders | The paths you name, with your own permissions |
-| `.rsk` output | `file_save` writes `.rsk` drawings                             | Cannot write `.rsk` drawings                  |
+| `.rsk` output | `file_save` writes `.rsk` drawings                             | `convert` and `compose` write `.rsk` drawings |
 | Results       | MCP tool results                                               | The file on standard output, or one JSON line |
 
 Both modes call the same operations, so a `convert` on the command line makes

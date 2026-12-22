@@ -151,11 +151,11 @@ be too large here. Files are read with your own permissions: the
 | `.smi`, `.smiles` | `smiles` |
 | `.rsmi`           | `rsmi`   |
 | `.inchi`          | `inchi`  |
+| `.rsk`            | `rsk`    |
 
 `rxn` and `rsmi` (reaction SMILES) need a drawing with a reaction. `render`
-and `pieces render` write only `png` or `svg`. The command line cannot write
-`.rsk` drawings or EMF. To save an `.rsk` file, use the MCP server's
-`file_save` or the app.
+and `pieces render` write only `png` or `svg`. Use `convert` or `compose` with
+`-o drawing.rsk` to keep the editable native drawing. EMF output is unavailable.
 
 ## Options
 
@@ -171,6 +171,7 @@ and `pieces render` write only `png` or `svg`. The command line cannot write
 | `--dark`                | pieces                                      | Use dark canvas colors with `pieces render`                                                |
 | `--pages`               | convert, compose                            | Export every publication page as one PDF; PDF output only                                  |
 | `--svg-text MODE`       | convert, render, compose                    | SVG text as `outline` (default) or `live` `<text>` elements; other formats ignore it       |
+| `--no-editable-drawing` | convert, compose, render                    | Leave the editable ReShiki drawing out of the picture                                      |
 | `--width N`             | render                                      | The widest the PNG may be, in pixels: 1 to 8192, default 1600                              |
 | `--height N`            | render                                      | The tallest the PNG may be, in pixels: 1 to 8192, default 1000                             |
 | `--force`               | convert, render, compose, pieces            | Replace OUTPUT if it exists                                                                |
@@ -194,7 +195,7 @@ in `reshiki: error[invalid_arguments]: max_width must be from 1 to 8192 pixels`.
 ```text
 reshiki --cli convert (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                       [-o OUTPUT|-] [--svg-text MODE] [--pages]
-                      [--force] [--receipt]
+                      [--no-editable-drawing] [--force] [--receipt]
                       [--nucleus NUCLEUS --labels FORMAT [--decimals N]]
 ```
 
@@ -214,6 +215,22 @@ elements, which stay editable and searchable, but a viewer without the
 drawing's font (usually Arial) substitutes its own and labels can shift.
 The CLI passes the mode to the `export` and `render` tools as their `svg_text`
 argument. MCP clients set it the same way, and also for `file_save`.
+
+By default, `convert` includes the editable drawing in PNG, SVG and
+single-figure PDF files. You can open the picture in ReShiki or convert it
+back to a structure, even when the SVG text is outlined.
+
+```sh
+reshiki --cli convert --smiles 'CCO' -o ethanol.png
+reshiki --cli convert ethanol.png -o restored.mol
+reshiki --cli convert scheme.rsk -o journal.pdf --no-editable-drawing
+```
+
+Anyone with the picture can recover the drawing. Use
+`--no-editable-drawing` before publishing a figure or sending it to a
+journal. If the compressed drawing exceeds 2 MB, the CLI silently omits it
+and still writes the picture. Page PDFs (`--pages`) always omit the drawing.
+See [Keep the drawing editable inside a picture](figure-export.md#keep-the-drawing-editable-inside-a-picture).
 
 For PNG, the size is printed to stderr as a warning, such as
 `reshiki: warning: PNG: 737 × 352 pixels at 1200 dpi`. A warning does not mean
@@ -285,14 +302,16 @@ When you publish a labelled figure, cite the prediction's `credit`, which
 ```text
 reshiki --cli render (INPUT | - | --smiles TEXT) [--from FORMAT] [--to FORMAT]
                      [-o OUTPUT|-] [--svg-text MODE] [--width N]
-                     [--height N] [--force]
+                     [--height N] [--no-editable-drawing] [--force]
 ```
 
 `reshiki --cli help render` prints the [full help](agent-reference.md#reshiki---cli-render).
 
 Renders the preview an agent looks at: PNG on white, scaled to fit
 `--width` × `--height`, or SVG with a transparent surround. Use `convert` for
-figures to publish.
+figures to publish. PNG and SVG previews include the editable drawing by
+default, with the same 2 MB limit as [convert](#convert). Pass
+`--no-editable-drawing` to omit it.
 
 ```sh
 reshiki --cli render scheme.rsk -o preview.png
@@ -357,7 +376,7 @@ reshiki --cli render-orbital water.xyz --method gfn2 --size 800 -o homo.png
 
 ```text
 reshiki --cli compose (PROPOSAL | -) [--to FORMAT] [-o OUTPUT|-] [--pages]
-                      [--svg-text MODE] [--force] [--receipt]
+                      [--svg-text MODE] [--no-editable-drawing] [--force] [--receipt]
 ```
 
 `reshiki --cli help compose` prints the [full help](agent-reference.md#reshiki---cli-compose).
@@ -901,7 +920,19 @@ for the builds that include it.
       "rsk",
       "name"
     ],
-    "output_formats": ["svg", "pdf", "png", "cdxml", "cdx", "mol", "rxn", "smiles", "rsmi", "inchi"]
+    "output_formats": [
+      "svg",
+      "pdf",
+      "png",
+      "cdxml",
+      "cdx",
+      "mol",
+      "rxn",
+      "smiles",
+      "rsmi",
+      "inchi",
+      "rsk"
+    ]
   },
   "experimental": true,
   "validation": {

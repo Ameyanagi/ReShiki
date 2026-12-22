@@ -1,6 +1,6 @@
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli compose (PROPOSAL | -) [--to FORMAT] [-o OUTPUT|-] [--pages]
-                             [--svg-text MODE] [--force] [--receipt]
+                             [--svg-text MODE] [--no-editable-drawing] [--force] [--receipt]
 
 Lays out a Proposal as ReShiki's assistant composes its drafts, in the
 default style, then writes the drawing as convert does.
@@ -11,7 +11,7 @@ https://reshiki.com/developer/agent-reference/#proposal
 Run `reshiki --cli schema proposal` for the schema.
 
 Options:
-  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi.
+  --to FORMAT  The output format: svg, pdf, png, cdxml, cdx, mol, rxn, smiles, rsmi, inchi, rsk.
                Without --to, the extension of OUTPUT picks it (.smi is smiles).
   -o OUTPUT    Write the file to OUTPUT. Without -o, or with -o -, the file
                goes to stdout and needs --to; pdf, png and cdx are never
@@ -20,11 +20,13 @@ Options:
   --svg-text MODE
                Draw svg text as outlines (outline, the default), the same
                in every viewer, or keep it as text (live).
+  --no-editable-drawing
+               Omit the drawing from PNG, SVG and single-figure PDF.
   --force      Replace OUTPUT if it exists; otherwise that is an error.
   --receipt    With -o OUTPUT, print one receipt JSON line to stdout, as
                convert does.
 
-A ReShiki drawing (.rsk) cannot be written.
+Use rsk for a native drawing with editable arrows, marks and brackets.
 
 Export details, such as PNG size and dpi, are printed to stderr as a
 `reshiki: warning:` line; this does not mean the command failed.

@@ -1873,6 +1873,24 @@ async fn importing_skips_failed_reads_in_place_while_open_still_fails() {
 }
 
 #[test]
+fn emf_open_recovers_the_drawing_even_without_a_metafile_renderer() -> Result<(), String> {
+    let original = include_bytes!("../../../tests/fixtures/emf-import/controlled-spectrum.emf");
+    let mut drawing = Document::default();
+    drawing.add_atom("O", Point::default());
+    let drawing = drawing.current();
+    let bytes = reshiki::payload::embed(
+        "emf",
+        original.to_vec(),
+        &reshiki::payload::encode(&drawing)?,
+    )?;
+    let Prepared::Picture(doc, None) = prepare(std::path::Path::new("test.EMF"), bytes)? else {
+        panic!("expected the embedded drawing")
+    };
+    assert_eq!(*doc, drawing);
+    Ok(())
+}
+
+#[test]
 fn periodic_and_qchem_names_open_as_calculations_only_when_the_text_is_one() {
     use std::path::Path;
     for name in [
