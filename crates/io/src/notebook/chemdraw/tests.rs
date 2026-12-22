@@ -477,6 +477,35 @@ fn malformed_files_are_refused() {
 }
 
 #[test]
+fn a_singlet_reactant_is_not_reported_as_the_triplet() {
+    let xml = CHAIN
+        .replace(
+            "<scheme ",
+            r#"<fragment id="50"><n id="51" p="20 90" Element="6" Radical="Singlet" NumHydrogens="2"/></fragment><scheme "#,
+        )
+        .replace(r#"ReactionStepReactants="2""#, r#"ReactionStepReactants="2 50""#);
+    let singlet = read_chem_draw(xml.as_bytes(), Format::Cdxml).unwrap();
+    let triplet =
+        read_chem_draw(xml.replace("Singlet", "Triplet").as_bytes(), Format::Cdxml).unwrap();
+    assert_eq!(triplet.summary.ready, 2);
+    assert_eq!(
+        triplet.steps[0].reactants[1].smiles.as_deref(),
+        Some("[CH2]")
+    );
+
+    let row = &singlet.steps[0];
+    assert_eq!(row.status, Status::Partial);
+    assert_eq!(row.reactants[1].source.object_id, Some(50));
+    assert_eq!(row.reactants[1].smiles, None);
+    assert!(matches!(row.diagnostics.as_slice(), [d] if
+        d.field == "reactants[1].smiles" && d.message.contains("singlet")));
+    assert_eq!(row.reactants[0].smiles.as_deref(), Some("CCO"));
+    assert_eq!(row.products, triplet.steps[0].products);
+    assert_eq!(singlet.steps[1], triplet.steps[1]);
+    assert_eq!(singlet.links, triplet.links);
+}
+
+#[test]
 fn a_variable_label_is_not_a_molecular_identifier() {
     for atom in [
         r#"<n id="51" p="90 90" NodeType="GenericNickname" GenericNickname="A"/>"#,

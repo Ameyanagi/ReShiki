@@ -294,6 +294,11 @@ fn smiles(doc: &Document, ids: &[u64]) -> Result<String, String> {
     if part.atoms.iter().any(|a| a.element == "*") {
         return Err("A wildcard atom does not identify a specific molecule.".into());
     }
+    if part.atoms.iter().any(|a| a.singlet) {
+        return Err(
+            "SMILES cannot preserve an atom's singlet spin state. See the original drawing.".into(),
+        );
+    }
     for bond in &doc.bonds {
         if members.contains(&bond.a) && members.contains(&bond.b) {
             if matches!(bond.order, 0 | 6 | 7) {
