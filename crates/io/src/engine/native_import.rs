@@ -123,6 +123,8 @@ pub fn is_partial_import_warning(warning: &str) -> bool {
         || (warning.starts_with("The allene stereo tag (@AL) at ")
             && warning.ends_with(ALLENE_NOTICE_END))
         || warning == QUERY_NOTICE
+        || (warning.starts_with("Ignored CXSMILES w")
+            && warning.ends_with(". The bond was imported without a stereo mark."))
         || (warning.starts_with("Bond ")
             && (warning.ends_with(ANY_BOND_NOTICE_END) || warning.ends_with(ZERO_BOND_NOTICE_END)))
 }
@@ -456,7 +458,7 @@ fn prepare(request: Request) -> Result<Preparation, Error> {
                 file_xyz: false,
             }
         }
-        "rxn" => finish_reaction(reaction::read_rxn(&text)?.drawing()?)?,
+        "rxn" => finish_reaction(reaction::read_rxn(&text)?.drawing_for_import()?)?,
         "rsmi" => prepare_reaction_smiles(&text, false)
             .or_else(|error| prepare_reaction_smiles(&text, true).map_err(|_| error))?,
         _ => return Err(Error::Format),
@@ -821,9 +823,11 @@ fn prepare_reaction_smiles(text: &str, partial: bool) -> Result<Prepared, Error>
     } else {
         reaction::read_smiles(text)?
     };
-    if partial {
-        reaction.drop_undrawable_wedges();
-    }
+    let wedge_notices = if partial {
+        reaction.drop_undrawable_wedges()
+    } else {
+        Vec::new()
+    };
     let dropped = dropped_notices(
         reaction
             .reactants
@@ -846,6 +850,7 @@ fn prepare_reaction_smiles(text: &str, partial: bool) -> Result<Prepared, Error>
         .unzip();
     let mut prepared = finish_reaction(layout.finish(positions)?)?;
     prepared.warnings.extend(warnings.into_iter().flatten());
+    prepared.warnings.extend(wedge_notices);
     prepared.warnings.extend(dropped);
     Ok(prepared)
 }
@@ -1036,9 +1041,6 @@ fn finish_molecule(
             }
             // Labels and the first analysis must describe the same wedges as
             // later preparation/export. Preserve the finished drawing's paint.
-            // A drawing that shows exactly the source elements stays as
-            // finished. An axis wedge at a ring amide N reads back as a centre
-            // the source lacks, so its label must come from the readback too.
             if changed || !warnings.is_empty() || read_centres != source_centres {
                 let drawing = molecular::for_drawing(&read, &visible)?;
                 let labels = drawing.labels()?;

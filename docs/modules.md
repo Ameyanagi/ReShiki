@@ -719,6 +719,7 @@ explains how the crates and modules fit together.
 - `crates/chemistry/src/inchi.rs`: InChI strings and checked molecular input preparation.
 - `crates/chemistry/src/inchi/generator.rs`: InChI generation and import through an isolated, versioned Rust helper.
 - `crates/chemistry/src/inchi/generator/transport.rs`
+- `crates/chemistry/src/inchi/groups.rs`: InChI's relative/racemic flag applies to the whole stereo layer.
 - `crates/chemistry/src/inchi/helper.rs`: Relaunch the current application in worker mode.
 - `crates/chemistry/src/inchi/input.rs`: Owned input for the InChI 1.07.3 generator; no kernel or FFI is called here.
 - `crates/chemistry/src/inchi/kernel.rs`: Toolkit adapter for the pure Rust `cosmolkit-inchi` dependency.
@@ -1201,6 +1202,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential sampled on a lattice for a density surface.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
 - `crates/model/src/molecule_names/axis_markers.rs`: Private naming identity for CIP-labelled biaryl axes.
+- `crates/model/src/molecule_names/grouped.rs`: Named enantiomeric pairs.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
 - `crates/model/src/molecule_names/identity_parity.rs`: Keep the app's chemistry copy and the standalone kernel identity in agreement.
 - `crates/model/src/molecule_names/ir.rs`: Direct preparation of naming IR, preserving its atom and bond identities.

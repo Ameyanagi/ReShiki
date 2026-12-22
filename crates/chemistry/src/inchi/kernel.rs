@@ -3,13 +3,13 @@
 //! The dependency owns InChI and its RDKit adapter. ReShiki supplies the same
 //! property cache, Kekulé assignment, hydrogen removal and stereo perception
 //! used by the rest of the application. No C library or foreign calls are used.
-use super::{input, output, validation};
+use super::{groups, input, output, validation};
 use crate::{
     ELEMENTS,
     electronic::Hybridization,
     graph::{self, Graph, Valence},
     kekulize::{self, Direction},
-    ranking::Metadata,
+    ranking::{Metadata, StereoGroup},
     rings,
     stereo::{
         self, Point3,
@@ -556,6 +556,14 @@ fn text(bytes: Vec<u8>) -> Result<String, String> {
 /// Run only in the isolated helper: the caller enforces time and heap limits.
 pub fn generate(input: &Molecule) -> Result<Generated, String> {
     input.validate().map_err(|e| e.to_string())?;
+    let group = groups::for_state(&input.state)?;
+    let options = group.map(|g| {
+        if g.kind == 1 {
+            b"-SRel".as_slice()
+        } else {
+            b"-SRac".as_slice()
+        }
+    });
     let allene = allene::prepare(input)?;
     let state = allene.as_ref().unwrap_or(&input.state);
     let conformers = input
@@ -568,16 +576,26 @@ pub fn generate(input: &Molecule) -> Result<Generated, String> {
         state: Some(state.clone()),
         unspecified: vec![],
     };
-    let result =
-        cosmolkit_inchi::mol_to_inchi(&mut toolkit, &molecule, None).map_err(|e| e.to_string())?;
-    Ok(Generated {
+    let result = cosmolkit_inchi::mol_to_inchi(&mut toolkit, &molecule, options)
+        .map_err(|e| e.to_string())?;
+    let mut generated = Generated {
         status: result.return_values.return_code,
         inchi: text(result.inchi)?,
         message: text(result.return_values.message)?,
         log: text(result.return_values.log)?,
         auxiliary: text(result.return_values.aux_info)?,
         diagnostics: result.diagnostics.into_iter().map(|d| d.message).collect(),
-    })
+    };
+    // Meso systems may have no /s layer. Normalization may also remove an
+    // individual centre. Neither result is an identifier for the group.
+    if let Some(group) = group
+        && groups::layer(&generated.inchi) != Ok(Some((group.kind, group.atoms.len())))
+    {
+        generated.inchi.clear();
+        generated.auxiliary.clear();
+        generated.diagnostics.push(groups::LOST.into());
+    }
+    Ok(generated)
 }
 /// Return the dependency's molecular result; raw C records are intentionally
 /// not fabricated because the dependency does not expose that API.
@@ -587,6 +605,14 @@ pub fn generate(input: &Molecule) -> Result<Generated, String> {
 /// reconstruct their configurations, but this scalar API does not expose
 /// those records, so native allene import needs an upstream API extension.
 pub fn read(inchi: &str, options: output::Options) -> Result<Imported, String> {
+    let group = groups::input_layer(inchi)?;
+    // CheckINCHI validates the entire string before ReadInchiLine runs.
+    // A trailing label or AuxInfo record is outside the grouped identifier.
+    let inchi = if group.is_some() {
+        groups::record(inchi)
+    } else {
+        inchi
+    };
     let mut toolkit = Toolkit::default();
     let result = cosmolkit_inchi::mol_from_inchi(
         &mut toolkit,
@@ -595,11 +621,33 @@ pub fn read(inchi: &str, options: output::Options) -> Result<Imported, String> {
         options.remove_hydrogens,
     )
     .map_err(|e| e.to_string())?;
-    let state = if result.molecule.is_some() {
+    let mut state = if result.molecule.is_some() {
         toolkit.state
     } else {
         None
     };
+    // The scalar reader only returns a representative enantiomer. The /s
+    // layer applies to all its tetrahedral centres and carries no group ID.
+    if let (Some((kind, count)), Some(state)) = (group, &mut state) {
+        let atoms: Vec<_> = state
+            .metadata
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| matches!(a.chiral_tag, 1 | 2).then_some(i))
+            .collect();
+        if atoms.len() != count {
+            return Err(groups::LOST.into());
+        }
+        state.metadata.groups.push(StereoGroup {
+            kind,
+            atoms,
+            read_id: 1,
+            write_id: 1,
+            ..Default::default()
+        });
+        groups::for_state(state)?;
+    }
     Ok(Imported {
         status: result.return_values.return_code,
         message: text(result.return_values.message)?,

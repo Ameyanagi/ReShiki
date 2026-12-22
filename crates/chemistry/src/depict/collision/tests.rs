@@ -341,6 +341,209 @@ fn spiro_refinement_replaces_ring_shortening_and_preserves_fixed_atoms() -> anyh
 }
 
 #[test]
+fn exocyclic_bonds_recover_full_length_without_clashes() -> anyhow::Result<()> {
+    use crate::{depict::expansion, smiles};
+    for (text, shortened) in [
+        ("O=C1CCc2ccccc2C12CCC(=O)c1ccccc12", &[(0, 1)][..]),
+        (
+            "COC1=CC(=O)CC(C)C12Oc1c(Cl)c(OC)cc(OC)c1C2=O",
+            &[(8, 7), (23, 22)][..],
+        ),
+    ] {
+        let state = smiles::prepare(text)?.state;
+        let initial = expansion::compute_initial(
+            &state,
+            &vec![None; state.graph.atoms.len()],
+            None,
+            expansion::Options::default(),
+        )?;
+        let input = Input::new(
+            &initial.state.graph,
+            &initial.state.metadata,
+            &initial.state.rings,
+        )?;
+        let original = &initial.fragments[0];
+        let mut native = original.clone();
+        for stage in [
+            Stage::BondAndSpiroFlip,
+            Stage::OpenAngles,
+            Stage::ShortenBonds,
+            Stage::PathAngleExpansion,
+        ] {
+            native = input.apply(&native, stage)?;
+        }
+        let mut remaining = MAX_WORK;
+        let repaired =
+            input.preserve_spiro_rings_with_work(original, &native, 1.5, &mut remaining)?;
+        let mut insufficient = MAX_WORK - remaining - 1;
+        assert!(matches!(
+            input.preserve_spiro_rings_with_work(original, &native, 1.5, &mut insufficient),
+            Err(Error::Limit)
+        ));
+        assert!(input.find(&repaired, true)?.pairs.is_empty());
+        for &(end, parent) in shortened {
+            assert!(distance(&native, end, parent) < 1.36);
+            assert!((distance(&repaired, end, parent) - 1.5).abs() < 1e-9);
+            for &other in repaired.atoms.keys() {
+                if other != end && other != parent {
+                    assert!(
+                        distance(&repaired, end, other) > 1.,
+                        "{text}: {end} to {other}"
+                    );
+                }
+            }
+        }
+        // Each ring should move as a rigid body, including its diagonals.
+        for ring in &initial.state.rings.atoms {
+            for &a in ring {
+                for &b in ring {
+                    assert!((distance(&native, a, b) - distance(&repaired, a, b)).abs() < 1e-9);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_retry_keeps_alkene_geometry_and_chiral_ligand_order() -> anyhow::Result<()> {
+    use crate::{depict, smiles};
+    // Griseofulvin's crowded spiro centre, with a vinyl ether on the ring
+    // that rotates. Both the methyl and carbonyl bonds start shortened.
+    for (alkene, trans) in [("F/C=C/", true), (r"F/C=C\", false)] {
+        let text = format!("{alkene}OC1=CC(=O)C[C@@H](C)[C@]12Oc1c(Cl)c(OC)cc(OC)c1C2=O");
+        let state = smiles::prepare(&text)?.state;
+        let mut native = Vec::new();
+        for preserve_spiro_rings in [false, true] {
+            let positions = depict::compute(
+                &state,
+                &vec![None; state.graph.atoms.len()],
+                None,
+                depict::Options {
+                    preserve_spiro_rings,
+                    ..Default::default()
+                },
+            )?
+            .positions;
+            let point = |id: usize| Point {
+                x: positions[id].x,
+                y: positions[id].y,
+            };
+            let side = |id| orientation(point(1), point(2), point(id));
+            let product = side(0)? * side(3)?;
+            assert!(if trans { product < 0. } else { product > 0. });
+            for (i, j) in [(9, 10), (24, 25)] {
+                let length = squared(sub(point(i), point(j))?)?.sqrt();
+                let expected = if preserve_spiro_rings { 1.5 } else { 1.35 };
+                assert!((length - expected).abs() < 1e-9);
+            }
+            let mut winding = Vec::new();
+            for (center, mut ligands) in [(9, vec![8, 10, 11]), (11, vec![4, 9, 12, 24])] {
+                assert_ne!(state.metadata.atoms[center].chiral_tag, 0);
+                let angle = |i| (point(i).y - point(center).y).atan2(point(i).x - point(center).x);
+                let first = ligands[0];
+                ligands.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
+                let start = ligands.iter().position(|&id| id == first).unwrap();
+                ligands.rotate_left(start);
+                winding.push(ligands);
+            }
+            if preserve_spiro_rings {
+                assert_eq!(winding, native);
+            } else {
+                native = winding;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_two_atom_component_recovers_the_bond_length_only_once() -> anyhow::Result<()> {
+    for pin in [None, Some(0), Some(1)] {
+        let (graph, mut original) = fixture(&[(0., 0.), (1.5, 0.)], &[(0, 1)]);
+        if let Some(id) = pin {
+            original.atoms.get_mut(&id).unwrap().fixed = true;
+        }
+        let metadata = Metadata::unspecified(&graph);
+        let rings = RingCache::default();
+        let input = Input::new(&graph, &metadata, &rings)?;
+        let mut shortened = original.clone();
+        shortened.atoms.get_mut(&1).unwrap().location.x = 1.;
+        let restored =
+            input.preserve_spiro_rings_with_work(&original, &shortened, 1.5, &mut { MAX_WORK })?;
+        assert!((distance(&restored, 0, 1) - 1.5).abs() < 1e-9);
+        if let Some(id) = pin {
+            assert_eq!(restored.atoms[&id].location, shortened.atoms[&id].location);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_retry_respects_clearance_on_each_side_of_a_pinned_parent() -> anyhow::Result<()> {
+    // A pin at 2.1 permits a 1.35 bond, one at 2.0 blocks both trials.
+    for (right, left, expected) in [
+        (2.1, -4., [1.35, 1.5]),
+        (2., -4., [1.215, 1.5]),
+        (2., -2.1, [1.215, 1.35]),
+    ] {
+        let (graph, mut original) = fixture(
+            &[(0., 0.), (1.5, 0.), (-1.5, 0.), (right, 0.), (left, 0.)],
+            &[(0, 1), (0, 2)],
+        );
+        for id in [0, 3, 4] {
+            original.atoms.get_mut(&id).unwrap().fixed = true;
+        }
+        let metadata = Metadata::unspecified(&graph);
+        let rings = RingCache::default();
+        let input = Input::new(&graph, &metadata, &rings)?;
+        let mut shortened = original.clone();
+        shortened.atoms.get_mut(&1).unwrap().location.x = 1.215;
+        shortened.atoms.get_mut(&2).unwrap().location.x = -1.215;
+        let repaired =
+            input.preserve_spiro_rings_with_work(&original, &shortened, 1.5, &mut { MAX_WORK })?;
+        assert!((distance(&repaired, 0, 1) - expected[0]).abs() < 1e-9);
+        assert!((distance(&repaired, 0, 2) - expected[1]).abs() < 1e-9);
+        for id in [0, 3, 4] {
+            assert_eq!(repaired.atoms[&id].location, original.atoms[&id].location);
+        }
+        assert!(input.find(&repaired, true)?.pairs.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_retry_leaves_pinned_ends_and_failed_trials_untouched() -> anyhow::Result<()> {
+    let (graph, mut original) = fixture(
+        &[(0., 0.), (1.5, 0.), (-1.5, 0.), (2., 0.)],
+        &[(0, 1), (0, 2)],
+    );
+    original.atoms.get_mut(&3).unwrap().fixed = true;
+    let metadata = Metadata::unspecified(&graph);
+    let rings = RingCache::default();
+    let input = Input::new(&graph, &metadata, &rings)?;
+    // Both attempted lengths would collide with the fixed atom.
+    let mut shortened = original.clone();
+    shortened.atoms.get_mut(&1).unwrap().location.x = 1.215;
+    assert_eq!(
+        input.preserve_spiro_rings_with_work(&original, &shortened, 1.5, &mut { MAX_WORK })?,
+        shortened
+    );
+
+    // Moving the parent shortened a pinned terminal's bond. Even without
+    // the obstacle, that terminal must retain its exact coordinates.
+    original.atoms.get_mut(&3).unwrap().location.x = 4.;
+    original.atoms.get_mut(&1).unwrap().fixed = true;
+    let mut pinned = original.clone();
+    pinned.atoms.get_mut(&0).unwrap().location.x = 0.15;
+    assert_eq!(
+        input.preserve_spiro_rings_with_work(&original, &pinned, 1.5, &mut { MAX_WORK })?,
+        pinned
+    );
+    Ok(())
+}
+
+#[test]
 fn spiro_refinement_keeps_unaffected_layout_bits_and_budget_fallback() -> anyhow::Result<()> {
     use crate::{depict, smiles};
     let mut shortened_fallback = false;

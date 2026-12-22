@@ -58,6 +58,89 @@ fn reversed_and_ineffective_bonds_use_chemical_centres() {
 }
 
 #[test]
+fn amide_wedge_only_specifies_the_carbon_when_narrow_at_carbon() -> anyhow::Result<()> {
+    // BrClCH–N(Me)–C(=O)H. Reverse only the narrow end of the C–N wedge.
+    for display in ["wedge", "hash"] {
+        let mut doc = Document::default();
+        let (carbon, [n, _, _]) = tetra(&mut doc, 0., display);
+        doc.atom_mut(n).unwrap().element = "N".into();
+        let methyl = doc.add_atom("C", Point::new(42., -24.));
+        let formyl = doc.add_atom("C", Point::new(42., 24.));
+        let oxygen = doc.add_atom("O", Point::new(70., 24.));
+        doc.add_bond(n, methyl, 1, "plain");
+        doc.add_bond(n, formyl, 1, "plain");
+        doc.add_bond(formyl, oxygen, 2, "plain");
+        let molecule = document::prepare(&doc)?;
+        assert!(matches!(molecule.state.metadata.atoms[0].chiral_tag, 1 | 2));
+        assert_eq!(molecule.state.metadata.atoms[1].chiral_tag, 0);
+        assert!(!has(&doc, false, Kind::Reversed));
+
+        let bond = &mut doc.bonds[0];
+        std::mem::swap(&mut bond.a, &mut bond.b);
+        let molecule = document::prepare(&doc)?;
+        assert_eq!(molecule.state.metadata.atoms[0].chiral_tag, 0);
+        assert_eq!(molecule.state.metadata.atoms[1].chiral_tag, 0);
+        assert!(
+            check(&doc, false)
+                .iter()
+                .any(|note| note.kind == Kind::Reversed && note.bonds == [(n, carbon)])
+        );
+
+        doc.bonds[0].display = "plain".into();
+        let n_methyl = doc.bond_position(n, methyl).unwrap();
+        doc.bonds[n_methyl].display = display.into();
+        let molecule = document::prepare(&doc)?;
+        assert_eq!(molecule.state.metadata.atoms[1].chiral_tag, 0);
+        assert!(
+            check(&doc, false)
+                .iter()
+                .any(|note| note.kind == Kind::NoEffect && note.bonds == [(n, methyl)])
+        );
+        let drawing = document::for_drawing(&molecule, &doc)?;
+        let labels = drawing.labels()?;
+        let refreshed = drawing.finish_preserving(labels, &doc)?;
+        assert_eq!(refreshed.bonds[n_methyl].display, display);
+        assert!(refreshed.atoms[1].cip_label.is_none());
+        let smiles = crate::chemistry::smiles::write::write(&molecule.state, Default::default())?;
+        assert!(!smiles.text.contains("[N@"), "{}", smiles.text);
+
+        // A drawn N–H bond on a secondary amide gives the same result.
+        doc.atom_mut(methyl).unwrap().element = "H".into();
+        let secondary = document::prepare(&doc)?;
+        assert_eq!(secondary.state.metadata.atoms[1].chiral_tag, 0);
+        let smiles = crate::chemistry::smiles::write::write(&secondary.state, Default::default())?;
+        assert!(!smiles.text.contains("[N@"), "{}", smiles.text);
+    }
+    Ok(())
+}
+
+#[test]
+fn wedges_still_specify_quaternary_and_constrained_nitrogen() -> anyhow::Result<()> {
+    for quaternary in [false, true] {
+        let mut doc = Document::default();
+        let (n, [methyl, a, b]) = tetra(&mut doc, 0., "wedge");
+        doc.atom_mut(n).unwrap().element = "N".into();
+        if quaternary {
+            doc.atom_mut(n).unwrap().charge = 1;
+            let iodine = doc.add_atom("I", Point::new(-28., 0.));
+            doc.add_bond(n, iodine, 1, "plain");
+        } else {
+            // N-methyl-2-fluoroaziridine
+            for id in [methyl, a, b] {
+                doc.atom_mut(id).unwrap().element = "C".into();
+            }
+            let fluorine = doc.add_atom("F", Point::new(-42., -24.));
+            doc.add_bond(a, b, 1, "plain");
+            doc.add_bond(a, fluorine, 1, "plain");
+        }
+        let molecule = document::prepare(&doc)?;
+        assert!(matches!(molecule.state.metadata.atoms[0].chiral_tag, 1 | 2));
+        assert!(!has(&doc, false, Kind::NoEffect));
+    }
+    Ok(())
+}
+
+#[test]
 fn overlapping_and_conflicting_wedges_are_distinguished() {
     let mut document = Document::default();
     let (center, neighbors) = tetra(&mut document, 0., "wedge");

@@ -52,6 +52,16 @@ error. Generation retains status, identifier, message, log, auxiliary data and
 adapter diagnostics. Import retains status, message, log, diagnostics, the
 reconstructed state and unspecified-bond identities.
 
+Ordinary molecules use standard InChI. For one AND or OR group covering
+all specified tetrahedral centres in a connected molecule, the worker uses
+`-SRac` or `-SRel` and returns nonstandard `InChI=1/` with `/s3` or `/s2`.
+The existing molecular state carries the group. If normalization loses its
+stereo type or a centre, the worker withholds the identifier and AuxInfo.
+On import, the worker restores the group on the representative configuration
+returned by the scalar reader. InChI carries no group number, so it becomes 1.
+The client checks group type and coverage in both directions, including when
+an older developer override reports the same kernel and protocol versions.
+
 The dependency exposes molecules, not the old C arrays or warning bitmasks.
 Protocol 2 is deliberately rejected; those unavailable records are never
 fabricated. The old detached input/output adapters and their independent

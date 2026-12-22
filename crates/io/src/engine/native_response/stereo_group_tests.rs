@@ -64,7 +64,7 @@ async fn disconnected_roundtrips(
     for format in ["smiles", "mol", "cdxml", "cdx"] {
         let mut request = Request::molecule("export", doc.clone());
         request.format = Some(format.into());
-        let response = execute(request).await?;
+        let response = execute_with_config(request, Some(Config::in_process())).await?;
         assert!(response.warnings.is_empty(), "{format}");
         let output = response.output.unwrap();
         let restored = match format {
@@ -297,17 +297,49 @@ fn rxn_participant_groups_remain_independent_and_keep_disconnected_members() -> 
 }
 
 #[tokio::test]
-async fn stereo_groups_analysis_and_inchi_export_need_no_helper() -> anyhow::Result<()> {
-    for text in ["C[C@H](N)C(=O)O |&1:1|", "C[C@H](O)[C@H](F)Cl |o1:1,3|"] {
+async fn inchi_roundtrips_one_whole_molecule_stereo_group() -> anyhow::Result<()> {
+    // Independent RDKit MolToInchi(-SRac / -SRel) and InchiToInchiKey values.
+    let engine = crate::engine::LocalEngine::in_process();
+    for (text, expected, key, kind, count) in [
+        (
+            "C[C@H](N)C(=O)O |&1:1|",
+            "InChI=1/C3H7NO2/c1-2(4)3(5)6/h2H,4H2,1H3,(H,5,6)/t2-/s3",
+            "QNAYBMKLOCPYGJ-NVFNTWQMNA-N",
+            Kind::And,
+            1,
+        ),
+        (
+            "C[C@H](O)[C@H](F)Cl |o1:1,3|",
+            "InChI=1/C3H6ClFO/c1-2(6)3(4)5/h2-3,6H,1H3/t2-,3-/s2",
+            "FAVUBRDADNUXAN-MZTXYVAJNA-N",
+            Kind::Or,
+            2,
+        ),
+        (
+            "C[C@@H](O)[C@@H](F)Cl |o2:1,3|",
+            "InChI=1/C3H6ClFO/c1-2(6)3(4)5/h2-3,6H,1H3/t2-,3-/s2",
+            "FAVUBRDADNUXAN-MZTXYVAJNA-N",
+            Kind::Or,
+            2,
+        ),
+        (
+            "C[C@H](O)[C@@H](F)Cl |o1:1,3|",
+            "InChI=1/C3H6ClFO/c1-2(6)3(4)5/h2-3,6H,1H3/t2-,3+/s2",
+            "FAVUBRDADNUXAN-FGNFWGHYNA-N",
+            Kind::Or,
+            2,
+        ),
+    ] {
         let doc = drawing(text)?;
-        let response = execute(Request::molecule("analyze", doc.clone())).await?;
+        let response = engine
+            .request(Request::molecule("analyze", doc.clone()))
+            .await
+            .map_err(anyhow::Error::msg)?;
         assert!(response.warnings.is_empty());
         assert_eq!(groups(response.document.as_ref().unwrap()), groups(&doc));
         let analysis = response.analysis.unwrap();
-        assert!(analysis.inchi.is_empty());
-        assert!(analysis.inchikey.is_empty());
-        assert!(!analysis.formula.is_empty());
-        assert!(analysis.mass > 0.);
+        assert_eq!(analysis.inchi, expected, "{text}");
+        assert_eq!(analysis.inchikey, key);
         assert!(analysis.smiles.contains(" |"));
         assert!(
             response
@@ -317,13 +349,62 @@ async fn stereo_groups_analysis_and_inchi_export_need_no_helper() -> anyhow::Res
                 .iter()
                 .any(|atom| atom.cip_label.is_some())
         );
+
+        let restored = engine
+            .request(Request::import("inchi", expected))
+            .await
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(restored.analysis.unwrap().inchi, expected);
+        let restored = restored.document.unwrap();
+        assert_eq!(
+            groups(&restored).into_iter().flatten().collect::<Vec<_>>(),
+            vec![StereoGroup { kind, number: 1 }; count]
+        );
+        for drawing in [doc, restored] {
+            let mut request = Request::molecule("export", drawing);
+            request.format = Some("inchi".into());
+            let response = engine.request(request).await.map_err(anyhow::Error::msg)?;
+            assert_eq!(response.output.as_deref(), Some(expected), "{text}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn inchi_refuses_mixed_independent_and_disconnected_groups_without_a_helper()
+-> anyhow::Result<()> {
+    for (text, reason) in [
+        (
+            "C[C@H](O)[C@H](F)Cl |a:1,&1:3|",
+            "every specified tetrahedral",
+        ),
+        ("C[C@H](O)[C@H](F)Cl |o1:1,o2:3|", "one AND or OR"),
+        ("C[C@H](O)F.C[C@H](O)Cl |&1:1,5|", "connected"),
+    ] {
+        let doc = drawing(text)?;
+        let response = execute(Request::molecule("analyze", doc.clone())).await?;
+        let analysis = response.analysis.unwrap();
+        assert!(analysis.inchi.is_empty());
+        assert!(analysis.inchikey.is_empty());
+        assert!(!analysis.formula.is_empty());
+        assert!(analysis.mass > 0.);
+        assert!(analysis.smiles.contains(" |"));
         let mut request = Request::molecule("export", doc);
         request.format = Some("inchi".into());
-        assert_eq!(
-            execute(request).await.unwrap_err().to_string(),
-            STEREO_GROUP_INCHI_NOTICE
-        );
+        let error = execute(request).await.unwrap_err().to_string();
+        assert!(error.contains(reason), "{text}: {error}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn inchi_refuses_a_meso_group_when_the_kernel_omits_the_stereo_type() -> anyhow::Result<()> {
+    let mut request = Request::molecule("export", drawing("C[C@H](O)[C@H](O)C |&1:1,3|")?);
+    request.format = Some("inchi".into());
+    let error = execute_with_config(request, Some(Config::in_process()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), inchi_groups::LOST);
     Ok(())
 }
 
@@ -340,7 +421,7 @@ async fn stereo_groups_molecular_exports_roundtrip() -> anyhow::Result<()> {
         for format in ["mol", "smiles", "cdxml", "cdx"] {
             let mut request = Request::molecule("export", doc.clone());
             request.format = Some(format.into());
-            let response = execute(request).await?;
+            let response = execute_with_config(request, Some(Config::in_process())).await?;
             assert!(
                 response.warnings.is_empty(),
                 "{text}/{format}: {:?}",

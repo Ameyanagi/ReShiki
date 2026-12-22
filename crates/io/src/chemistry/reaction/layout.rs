@@ -36,22 +36,39 @@ impl SmilesReaction {
     /// Match molecular import's fresh drawing when CX paint cannot describe
     /// this bond order. Keep this opt-in so strict reaction reading and its
     /// existing layout callers retain the original directions.
-    pub(crate) fn drop_undrawable_wedges(&mut self) {
-        for part in self
-            .reactants
-            .iter_mut()
-            .chain(&mut self.agents)
-            .chain(&mut self.products)
-        {
-            let state = &mut part.prepared.state;
-            for (bond, direction) in state.graph.bonds.iter().zip(&mut state.directions) {
-                if !matches!(bond.order, 1 | 4)
-                    && matches!(direction, Direction::Wedge | Direction::Hash)
-                {
+    pub(crate) fn drop_undrawable_wedges(&mut self) -> Vec<String> {
+        let mut notices = Vec::new();
+        for (role, row) in [
+            (Role::Reactant, &mut self.reactants),
+            (Role::Agent, &mut self.agents),
+            (Role::Product, &mut self.products),
+        ] {
+            for (index, part) in row.iter_mut().enumerate() {
+                let state = &mut part.prepared.state;
+                for (bond, direction) in state.graph.bonds.iter().zip(&mut state.directions) {
+                    if matches!(bond.order, 1 | 4) {
+                        continue;
+                    }
+                    let flag = match direction {
+                        Direction::Wedge => "wU",
+                        Direction::Hash => "wD",
+                        _ => continue,
+                    };
                     *direction = Direction::None;
+                    let kind = match bond.order {
+                        2 => "double",
+                        3 => "triple",
+                        5 => "dative",
+                        _ => "non-single",
+                    };
+                    notices.push(format!(
+                        "Ignored CXSMILES {flag} on the {kind} bond between atoms {} and {} in {role:?} {}. The bond was imported without a stereo mark.",
+                        bond.a.min(bond.b) + 1, bond.a.max(bond.b) + 1, index + 1
+                    ));
                 }
             }
         }
+        notices
     }
 
     pub(crate) fn layout(self) -> Result<Layout, Error> {

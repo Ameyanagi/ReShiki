@@ -2,6 +2,7 @@
 //! Display labels and cached hydrogen/CIP labels are not chemical input.
 use super::{
     ELEMENTS, RDKIT_VERSION,
+    electronic::Hybridization,
     graph::{Atom, Bond, Graph},
     kekulize::Direction,
     ranking::Metadata,
@@ -315,8 +316,8 @@ pub fn prepare(document: &Document) -> Result<Molecule, Error> {
     prepare_input(document, input)
 }
 
-/// Structurally checked input for drawing interchange. It has no chemical
-/// validation or inferred bond assignment and must never supply properties.
+/// Structurally checked input for drawing interchange and explicit atom counts.
+/// Without chemical validation it cannot supply inferred H or descriptors.
 pub fn drawing_graph(document: &Document) -> Result<Graph, Error> {
     Ok(build(document)?.graph)
 }
@@ -373,6 +374,22 @@ fn prepare_input(document: &Document, input: Input) -> Result<Molecule, Error> {
         false,
     )
     .map_err(Error::Stereo)?;
+    // Wedge geometry runs after sanitization and can put a tetrahedral tag
+    // back on a planar nitrogen. Keep the wedge and any axis it defines.
+    for ((atom, &hybrid), meta) in drawn
+        .graph
+        .atoms
+        .iter()
+        .zip(&sanitized.hybridizations)
+        .zip(&mut drawn.metadata.atoms)
+    {
+        if atom.atomic_number == 7
+            && hybrid == Hybridization::Sp2
+            && matches!(meta.chiral_tag, 1 | 2)
+        {
+            meta.chiral_tag = 0;
+        }
+    }
     let edges: HashSet<_> = drawn
         .graph
         .bonds
