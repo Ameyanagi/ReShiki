@@ -9,15 +9,10 @@ use crate::app::{App, Message};
 use iced::widget::canvas::{self, Path, Stroke};
 use iced::widget::{column, text};
 use iced::{Element, Length, Point, Rectangle, Renderer, Theme, mouse};
-use reshiki::arrow_anchors::{self, Pick};
-use reshiki::arrows::{ArrowStyle, Preset};
-use reshiki::document::Document;
+use reshiki::path_orbitals::arrows::{self, Placement};
 pub(super) use reshiki::path_orbitals::localized::*;
 use reshiki::qcdata::CalcResult;
-use reshiki::qcdata::walsh::{IboCharacter, IboKind, IboStatus, IboTrack, WalshDiagram};
-// The tests name it through `use super::*`.
-#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
-use reshiki::qcdata::Spin;
+use reshiki::qcdata::walsh::{IboStatus, IboTrack, WalshDiagram};
 use std::sync::Arc;
 
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
@@ -169,52 +164,15 @@ impl App {
         {
             return names.clone();
         }
-        let numbers = super::irc::saved(result).map_or(&[][..], |p| &p.trajectory.numbers[..]);
-        let drawn = self
+        let attachment = self
             .tab
             .doc
             .science
             .results
             .iter()
             .find(|s| Arc::ptr_eq(&s.result, result))
-            .and_then(|s| {
-                self.xtb_reactant_atoms(result, s.attachment, numbers.len())
-                    .ok()
-            });
-        let mapped: Vec<Option<u32>> = (0..numbers.len())
-            .map(|i| {
-                drawn
-                    .as_ref()
-                    .and_then(|drawn| drawn.get(i).copied().flatten())
-                    .and_then(|id| self.tab.doc.atom(id))
-                    .map(|atom| atom.map_num)
-                    .filter(|&number| number != 0)
-            })
-            .collect();
-        let distinct = {
-            let mut seen = std::collections::HashSet::new();
-            mapped.iter().flatten().all(|&number| seen.insert(number))
-        };
-        let names: Names = numbers
-            .iter()
-            .zip(&mapped)
-            .enumerate()
-            .map(|(i, (&z, &number))| {
-                let symbol = reshiki::editing::ELEMENTS
-                    .get(usize::from(z).wrapping_sub(1))
-                    .copied()
-                    .unwrap_or("?");
-                let (number, drawn) = match number {
-                    Some(number) if distinct => (number, true),
-                    _ => (i as u32 + 1, false),
-                };
-                Name {
-                    symbol,
-                    number,
-                    drawn,
-                }
-            })
-            .collect();
+            .map(|s| s.attachment);
+        let names = arrows::names(&self.tab.doc, result, attachment);
         *cache.borrow_mut() = Some((Arc::downgrade(result), revision, names.clone()));
         names
     }
@@ -427,119 +385,6 @@ impl App {
         }
         section.into()
     }
-}
-
-/// The drawn source and destination of one candidate arrow. A bond that does not
-/// exist yet is met at the midpoint of the two atoms it will join.
-fn picks(
-    doc: &Document,
-    drawn: &[Option<u64>],
-    names: &[Name],
-    from: &IboCharacter,
-    to: &IboCharacter,
-) -> Result<(Pick, Pick), String> {
-    let (from_name, to_name) = (named(from, names), named(to, names));
-    let atoms = |c: &IboCharacter| -> Result<Vec<u64>, String> {
-        c.atoms
-            .iter()
-            .map(|&i| {
-                drawn
-                    .get(i)
-                    .copied()
-                    .flatten()
-                    .filter(|&id| doc.atom(id).is_some())
-                    .ok_or_else(|| match names.get(i) {
-                        Some(name) => format!("{name} is not drawn"),
-                        None => format!("atom {} is not drawn", i + 1),
-                    })
-            })
-            .collect()
-    };
-    let bond = |a: u64, b: u64| {
-        doc.bond_between(a, b).map(|_| Pick::Bond {
-            a: a.min(b),
-            b: a.max(b),
-            fraction: 0.5,
-        })
-    };
-    let start = atoms(from)?;
-    let source = match (from.kind, start.as_slice()) {
-        (IboKind::LonePair, &[a]) => Pick::Atom(a),
-        (IboKind::Sigma | IboKind::Pi, &[a, b]) => {
-            bond(a, b).ok_or_else(|| format!("{from_name} is not a drawn bond"))?
-        }
-        _ => return Err(format!("{from_name} is spread over several atoms")),
-    };
-    let target = match (to.kind, atoms(to)?.as_slice()) {
-        (IboKind::LonePair, &[a]) => Pick::Atom(a),
-        // A bond that forms is met between its two atoms.
-        (IboKind::Sigma | IboKind::Pi, &[a, b]) => bond(a, b).unwrap_or(Pick::Pair { a, b }),
-        _ => return Err(format!("{to_name} is spread over several atoms")),
-    };
-    Ok((source, target))
-}
-
-/// Path atoms as drawn atoms of the reactant of the result's own reaction. The
-/// IRC starts at that reactant, while the attachment links the drawing the
-/// search started from: a product start reaches the reactant through the drawn
-/// atom map, or not at all.
-fn reactant_atoms(
-    doc: &Document,
-    reaction: &reshiki::reactions::Reaction,
-    linked: &[Option<u64>],
-) -> Option<Vec<Option<u64>>> {
-    let ids: Vec<u64> = linked.iter().flatten().copied().collect();
-    let holds = |side: &[reshiki::reactions::Participant]| {
-        ids.iter()
-            .all(|id| side.iter().any(|p| p.atoms.contains(id)))
-    };
-    if holds(&reaction.reactants) {
-        return Some(linked.to_vec());
-    }
-    if !holds(&reaction.products) {
-        return None;
-    }
-    // A map number used twice on the reactant side names no single atom.
-    let mut numbered = std::collections::HashMap::new();
-    for (number, id) in reaction
-        .reactants
-        .iter()
-        .flat_map(|p| &p.atoms)
-        .filter_map(|&id| Some((doc.atom(id)?.map_num, id)))
-        .filter(|&(number, _)| number != 0)
-    {
-        if numbered.insert(number, id).is_some() {
-            return None;
-        }
-    }
-    let mapped: Vec<_> = linked
-        .iter()
-        .map(|id| numbered.get(&doc.atom((*id)?)?.map_num).copied())
-        .collect();
-    mapped.iter().any(Option::is_some).then_some(mapped)
-}
-
-impl App {
-    /// The drawn reactant atom of each of the path's `atoms`, or why there is none.
-    fn xtb_reactant_atoms(
-        &self,
-        result: &CalcResult,
-        attachment: u64,
-        atoms: usize,
-    ) -> Result<Vec<Option<u64>>, &'static str> {
-        let doc = &self.tab.doc;
-        let linked = doc
-            .science
-            .attachment(attachment)
-            .map(|link| &link.atoms)
-            .filter(|linked| linked.len() == atoms)
-            .ok_or("No arrows placed: the path atoms no longer match the drawing")?;
-        super::super::saved_search(result)
-            .and_then(|search| search.arrow)
-            .and_then(|arrow| reshiki::reaction_mapping::reaction(doc, arrow).ok())
-            .and_then(|reaction| reactant_atoms(doc, reaction, linked))
-            .ok_or("Arrows go on the reactant · draw it or map the reaction")
-    }
 
     /// Draws every candidate arrow that maps to drawn atoms of the reactant as
     /// editable curly arrows, in one undo step.
@@ -549,63 +394,20 @@ impl App {
         attachment: u64,
         plot: &Plot,
     ) {
-        let d = &plot.diagram;
-        if super::irc::saved(result)
-            .is_none_or(|path| path.reached[0] != reshiki::qcdata::IrcEndpoint::Reactant)
-        {
-            self.xtb_set_palette_status(
-                crate::app::xtb::palette::StatusKind::Palette,
-                "Arrows need a path that starts at the reactant",
-                true,
-            );
-            return;
-        }
-        let atoms = d
-            .ibos
-            .first()
-            .and_then(|t| t.charges.len().checked_div(d.frames.len()))
-            .unwrap_or(0);
-        let drawn = match self.xtb_reactant_atoms(result, attachment, atoms) {
-            Ok(drawn) => drawn,
-            Err(why) => {
-                self.xtb_set_palette_status(
-                    crate::app::xtb::palette::StatusKind::Palette,
-                    why,
-                    true,
-                );
-                return;
-            }
-        };
         let names = self.xtb_ibo_names(result);
         let mut doc = self.tab.doc.clone();
-        let (mut placed, mut skipped) = (vec![], vec![]);
-        for (rank, track) in d.ibos.iter().enumerate() {
-            let Some((from, to)) = d.curly_arrow(rank) else {
-                continue;
+        let Placement { placed, skipped } =
+            match arrows::place(&mut doc, result, attachment, &plot.diagram, &names) {
+                Ok(placement) => placement,
+                Err(why) => {
+                    self.xtb_set_palette_status(
+                        crate::app::xtb::palette::StatusKind::Palette,
+                        why,
+                        true,
+                    );
+                    return;
+                }
             };
-            // One α or β electron moves along a fishhook; a closed-shell pair along a curved arrow.
-            let preset = if track.spin.is_some() {
-                Preset::Fishhook
-            } else {
-                Preset::Curved
-            };
-            match picks(&doc, &drawn, &names, from, to).and_then(|(source, target)| {
-                arrow_anchors::create(
-                    &mut doc,
-                    &source,
-                    &target,
-                    preset,
-                    ArrowStyle::preset(preset),
-                )
-            }) {
-                Ok(id) => placed.push(id),
-                Err(why) => skipped.push(format!(
-                    "{} → {}: {why}",
-                    named(from, &names),
-                    named(to, &names)
-                )),
-            }
-        }
         let details = skipped.join("\n");
         if placed.is_empty() {
             self.xtb_set_palette_status(

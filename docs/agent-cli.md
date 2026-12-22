@@ -37,6 +37,7 @@ has every help text as the program prints it.
 | [name](#name)                     | Print the systematic name of a structure                          |
 | [calc](#calc)                     | Print an xTB calculation as one JSON line                         |
 | [ts](#ts)                         | Search for a transition state with GFN2-xTB                       |
+| [scheme](#scheme)                 | Calculate a scheme and add its energy profile to a drawing        |
 | [path-orbitals](#path-orbitals)   | Compute the orbitals along a `ts` path, as the Path tab does      |
 | [pieces](#pieces)                 | Check or render equipment piece files                             |
 | [info](#info)                     | Print versions, limits and formats as one JSON line               |
@@ -1470,17 +1471,62 @@ An unverified search can still be saved along with independently optimized
 endpoints. Exit 2 means a usage, arrow selection or review error. If nothing
 was stored, the destination is left untouched.
 
+## scheme
+
+```text
+reshiki --cli scheme INPUT.rsk -o OUT.rsk [--arrows IDS] [--force]
+    [--energies-only] [--accept-proposed] [--free-energy] [--images N] [--threads N]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+```
+
+Calculate consecutive reaction steps in a drawing with xTB. To start with
+the endpoint energies, run
+`reshiki --cli scheme chain.rsk -o profile.rsk --energies-only`.
+Open `profile.rsk` in ReShiki to inspect the linked profile.
+
+| Option              | Command | Effect                                                                                                                         |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `-o OUT.rsk`        | scheme  | Save an editable drawing with the results and energy profile.                                                                  |
+| `--force`           | scheme  | Allow an existing output file to be replaced.                                                                                  |
+| `--arrows IDS`      | scheme  | Comma-separated positive drawing IDs, each used once. The default includes all reaction arrows.                                |
+| `--energies-only`   | scheme  | Calculate the endpoints and skip the barrier searches.                                                                         |
+| `--accept-proposed` | scheme  | Accept proposed atom maps and allow a species marked as a transition state to be used as an endpoint. Check the drawing first. |
+| `--free-energy`     | scheme  | Request thermal corrections and Gibbs free energies.                                                                           |
+| `--images N`        | scheme  | Set the number of points in each barrier search. The default is 15. Omit this with `--energies-only`.                          |
+| `--threads N`       | scheme  | Use 1 to 64 worker threads. The default is 1.                                                                                  |
+| `--method METHOD`   | scheme  | Override the drawing's method with `gfn2`, `gxtb` or `gfnff`.                                                                  |
+| `--solvent NAME`    | scheme  | Choose an ALPB solvent by name, or use `gas` for the gas phase.                                                                |
+| `--unit UNIT`       | scheme  | Use `kcal/mol`, `kJ/mol` or `eV` in the profile and summary.                                                                   |
+
+The command prints progress to standard error and one JSON summary to standard
+output. If a barrier search fails, the profile keeps the available energies,
+the summary says why the step is incomplete and the command exits 1. Check
+`complete` and the step records before using a result. A reaction with two
+reactants and two products uses an encounter complex for the search and
+measures the barrier from the separated reactants.
+
 ## path-orbitals
 
 ```text
-reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
-    [--diagram energy|symmetry|wh] [--light] [--coefficients]
+reshiki --cli path-orbitals --from DIR|FILE.rsk [--result N] [--place-arrows OUT.rsk]
+    [--json FILE] [--svg FILE] [--png FILE] [--diagram energy|symmetry|wh] [--light] [--coefficients]
 ```
 
-Computes the canonical and localized orbitals along the IRC of a `ts --out-dir`,
-as the app's Path tab "Orbitals along the path" does, and reports what the tab
-shows. The command requires the `xtb` feature and the directory's
-[`irc-path.json`](#irc-path-json); an older directory without it needs a new `ts` run.
+Compute the canonical and localized orbitals shown in the app’s Path tab.
+Use an xTB build with either a drawing containing a saved search or a
+`ts --out-dir` containing [`irc-path.json`](#irc-path-json). Save the full
+results when running `ts --rsk` to keep the path geometries.
+
+```sh
+reshiki --cli path-orbitals --from search.rsk --json tracks.json --place-arrows mechanism.rsk
+```
+
+The new drawing keeps its saved view and gains editable curved arrows for
+electron pairs and fishhooks for single electrons. The command maps the
+localized tracks back to the drawn reactants, reports any skipped arrows
+and fails if none can be placed. It never replaces an existing output.
+The read-only [`path_orbitals` tool](agent-api.md#tools) returns
+the same report for a session document or shared live tab.
 
 It runs at the path's own level: the method, solvent, charge and unpaired electrons
 of the `ts` run. An `irc-path.json` from an earlier version has no
@@ -1489,14 +1535,17 @@ solvent; rerun `ts` to fix it. There is no `--method` or `--alpb`, because the a
 path's orbitals at another level. Rerun `ts` for another level, for example
 `ts --refine gxtb --from DIR`.
 
-| Option           | Command       | Meaning                                                                                                                                                                                            |
-| ---------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--from DIR`     | path-orbitals | A `ts --out-dir`. Its `irc-path.json` gives the path, the level and the bonds that form and break.                                                                                                 |
-| `--json FILE`    | path-orbitals | Write the report below to a new file.                                                                                                                                                              |
-| `--svg FILE`     | path-orbitals | Write the figure the Path tab exports for the view, the one "Place in drawing" adds, to a new file.                                                                                                |
-| `--diagram VIEW` | path-orbitals | `energy` (lines by energy and filling), `symmetry` (S/A mirror labels) or `wh` (Woodward–Hoffmann correlation diagram).                                                                            |
-| `--light`        | path-orbitals | Promote one electron from HOMO to LUMO in the `wh` view, as the tab's light switch does: the verdict, figure, correlation levels and track summaries. Other views ignore it with a note on stderr. |
-| `--coefficients` | path-orbitals | Add each frame's AO basis and the phase-aligned MO and IBO coefficients to `--json`.                                                                                                               |
+| Option                   | Command       | Meaning                                                                                                                                                                                            |
+| ------------------------ | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--from PATH`            | path-orbitals | A saved drawing or the directory produced by `ts --out-dir`.                                                                                                                                       |
+| `--result N`             | path-orbitals | Zero-based index among all saved calculations. Required for a drawing with more than one saved path.                                                                                               |
+| `--place-arrows OUT.rsk` | path-orbitals | Save editable electron-flow arrows in a new drawing. Requires a drawing as input.                                                                                                                  |
+| `--json FILE`            | path-orbitals | Write the report below to a new file.                                                                                                                                                              |
+| `--svg FILE`             | path-orbitals | Write the figure the Path tab exports for the view, the one "Place in drawing" adds, to a new file.                                                                                                |
+| `--png FILE`             | path-orbitals | Write the same orbital diagram as a PNG. You can request JSON, SVG and PNG together.                                                                                                               |
+| `--diagram VIEW`         | path-orbitals | `energy` (lines by energy and filling), `symmetry` (S/A mirror labels) or `wh` (Woodward–Hoffmann correlation diagram).                                                                            |
+| `--light`                | path-orbitals | Promote one electron from HOMO to LUMO in the `wh` view, as the tab's light switch does: the verdict, figure, correlation levels and track summaries. Other views ignore it with a note on stderr. |
+| `--coefficients`         | path-orbitals | Add each frame's AO basis and the phase-aligned MO and IBO coefficients to `--json`.                                                                                                               |
 
 Without `--diagram`, a path with mirror planes through its forming bonds at the
 saddle opens on `wh`, and any other path on `energy`; `symmetry.reason` says why
@@ -1549,7 +1598,7 @@ its AO row), and each localized track its rows per frame.
 
 ```sh
 reshiki --cli ts --reactant butadiene-ethylene.xyz --form 1-6 --form 4-5 --out-dir da
-reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg
+reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg --png wh.png
 reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg
 ```
 

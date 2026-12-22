@@ -456,6 +456,53 @@ Calculate energy, optimize or compute frequencies from the first XYZ frame (Å).
 
 Result `value`: `{task, method, engine, atoms, charge, multiplicity, energy_hartree, homo_lumo_gap_ev, dipole_debye, charges, optimization, frequencies, seconds}`. engine is {name, version, rev}. Gap, dipole and charges are null when absent. optimization is {converged, steps, rmsd_angstrom, xyz} or null. frequencies is {frequencies_cm1, ir_intensities_km_mol, imaginary, temperature_k, zero_point_energy_hartree, enthalpy_hartree, gibbs_hartree} or null. zero_point_energy_hartree is the zero-point correction. enthalpy_hartree and gibbs_hartree are absolute energies (electronic energy plus correction). Charges are rounded to four decimal places and frequencies to two. The hook's messages become warnings.
 
+## calculate_scheme
+
+**Calculate scheme**
+
+Add an xTB profile at the drawing's level. No arrow IDs means all. Proposed maps require accept_proposed. Live edits need idempotency_key.
+
+| Hint | Value |
+| --- | --- |
+| `destructiveHint` | true |
+| `idempotentHint` | true |
+| `openWorldHint` | false |
+| `readOnlyHint` | false |
+
+| Parameter | Type | Required | Nullable | Constraints |
+| --- | --- | --- | --- | --- |
+| `accept_proposed` | `boolean or null` | true | true |  |
+| `arrows` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` |
+| `barriers` | `boolean or null` | true | true |  |
+| `base_revision` | `string` | true | false | pattern: `"^(0\|[1-9][0-9]{0,19})$"` |
+| `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |
+| `free_energy` | `boolean or null` | true | true |  |
+| `idempotency_key` | `string or null` | true | true | maxLength: `128` |
+| `images` | `integer or null` | true | true | minimum: `10`; maximum: `24` |
+| `threads` | `integer or null` | true | true | minimum: `1`; maximum: `64` |
+
+Result `value`: `{effect, document, revision, recorded, complete, summary}`. One undoable edit. summary includes the profile ID, level, unit, species, steps and notes. Inspect step errors when complete is false. Save separately.
+
+## path_orbitals
+
+**Path orbitals**
+
+Read orbital and IBO tracks from a saved IRC. Result indices start at zero.
+
+| Hint | Value |
+| --- | --- |
+| `destructiveHint` | false |
+| `idempotentHint` | true |
+| `openWorldHint` | false |
+| `readOnlyHint` | true |
+
+| Parameter | Type | Required | Nullable | Constraints |
+| --- | --- | --- | --- | --- |
+| `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |
+| `result` | `integer or null` | true | true | minimum: `0` |
+
+Result `value`: `{document, revision, result, report}`. result is the zero-based calculation index. report matches path-orbitals --json without coefficients, including canonical tracks, symmetry and localized ibos.tracks. Use null for result when only one saved search has an IRC.
+
 ## Proposal
 
 `compose` lays out a Proposal. Its JSON Schema is assets/proposal-schema.json in this skill's folder, which `reshiki --cli schema proposal` also prints, and assets/examples/esterification.json is a complete example.

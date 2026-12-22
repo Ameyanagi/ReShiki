@@ -142,6 +142,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// False after the worker has been closed or terminated, including on a resource limit.
+    pub fn is_open(&self) -> bool {
+        self.child.is_some()
+    }
+
     /// Start the worker and complete its cancellable hello handshake.
     /// An already cancelled token prevents the worker from being spawned.
     pub fn start(executable: &Path, limits: Limits, cancel: &Cancel) -> Result<(Self, Hello)> {

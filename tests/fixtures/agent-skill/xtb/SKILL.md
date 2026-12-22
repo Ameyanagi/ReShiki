@@ -28,27 +28,29 @@ Otherwise run the command line with the executable above. Each command does one 
 Tools of the `reshiki` MCP server:
 
 ```text
-info            Server info
-document_new    New document
-document_list   List documents
-document_close  Close document
-import          Import structure
-inspect         Inspect document
-analyze         Analyze chemistry
-predict_nmr     Predict NMR shifts
-render          Render preview
-export          Export file
-file_open       Open file
-file_save       Save file
-compose         Compose scheme
-apply           Edit document
-label_atoms     Label atoms
-convert         Convert structure
-name            Name structure
-schema          Input schema
-export_input    Export calculation input
-read_output     Read calculation output
-calculate       Run xTB calculation
+info              Server info
+document_new      New document
+document_list     List documents
+document_close    Close document
+import            Import structure
+inspect           Inspect document
+analyze           Analyze chemistry
+predict_nmr       Predict NMR shifts
+render            Render preview
+export            Export file
+file_open         Open file
+file_save         Save file
+compose           Compose scheme
+apply             Edit document
+label_atoms       Label atoms
+convert           Convert structure
+name              Name structure
+schema            Input schema
+export_input      Export calculation input
+read_output       Read calculation output
+calculate         Run xTB calculation
+calculate_scheme  Calculate scheme
+path_orbitals     Path orbitals
 ```
 
 Commands after `--cli`:
@@ -67,6 +69,7 @@ export-input    Write a quantum-chemistry input from an XYZ structure
 name            Print the systematic name of a structure
 calc            Print an xTB calculation as one JSON line
 ts              Search for or refine a transition state with xTB
+scheme          Calculate a reaction scheme and place its energy profile in a drawing
 path-orbitals   Compute the orbitals along a ts path, as the app's Path tab shows them
 pieces          Check or render equipment piece files
 info            Print versions, limits and formats as one JSON line
@@ -146,7 +149,7 @@ A Proposal is the JSON that `compose` lays out. [assets/proposal-schema.json](as
 | 2 | usage error |
 | 75 | the memory ceiling was reached (see RESHIKI_AGENT_HEAP_MB) |
 
-- stdout carries only the result: a file, a text report, one JSON line, or one receipt line with --receipt. With -o FILE and no --receipt it usually stays empty. conformers and ts --rsk print text summaries. render-orbital prints one JSON line. Every JSON line except the raw schema, the `calc` worker result and the `render-orbital` result carries `"experimental": true`.
+- stdout carries only the result: a file, a text report, one JSON line, or one receipt line with --receipt. With -o FILE and no --receipt it usually stays empty. conformers and ts --rsk print text summaries. render-orbital and scheme print one JSON line. Every JSON line except the raw schema, the `calc` worker result and the `render-orbital` result carries `"experimental": true`.
 - Errors go to stderr as `reshiki: error: MESSAGE`, or `reshiki: error[CODE]: MESSAGE` when an operation failed, with its error code; usage errors as `reshiki: MESSAGE` and warnings as `reshiki: warning: MESSAGE`. A warning, such as an export's PNG size, does not mean the command failed.
 - After exit 2, fix the command line: `'/opt/reshiki/reshiki' --cli help COMMAND` shows each command's options. After exit 1, read the error line before you change the input or retry.
 - After exit 75, try a smaller input. `RESHIKI_AGENT_HEAP_MB` sets the ceiling in MiB, 256 to 16384 (default 2048); raise it only when the user agrees.

@@ -86,7 +86,7 @@ impl WarmWorker {
         self.cpu_seconds += started.elapsed().as_secs_f64() * threads;
         // Leave headroom so the CPU limit never ends a later job part way.
         let budget = self.limits.cpu_seconds as f64 / 2.0;
-        if outcome.is_ok() && !cancel.is_cancelled() {
+        if outcome.is_ok() && session.is_open() && !cancel.is_cancelled() {
             if self.cpu_seconds < budget {
                 self.session = Some((session, hello));
             } else {

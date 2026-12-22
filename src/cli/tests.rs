@@ -300,7 +300,14 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
     let (_, catalog, _) = call(&["help", "--json"]).await;
     let catalog: Value = serde_json::from_str(&catalog).unwrap();
     let reference = agent_reference();
-    for name in ["calc", "calculate", "conformers", "ts", "path-orbitals"] {
+    for name in [
+        "calc",
+        "calculate",
+        "conformers",
+        "ts",
+        "scheme",
+        "path-orbitals",
+    ] {
         assert!(
             !overview
                 .lines()
@@ -2026,6 +2033,77 @@ fn ts_is_cli_only() {
 async fn ts_without_xtb_reports_unavailability() {
     let (code, out, err) =
         call(&["ts", "--reactant", "unread.xyz", "--product", "unread.xyz"]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert_eq!(err, "reshiki: xTB is not included in this build\n");
+}
+
+#[test]
+fn scheme_uses_the_drawing_level_and_requires_explicit_map_consent() {
+    let base = ["scheme", "a.rsk", "-o", "profile.rsk"];
+    let Command::Scheme(defaults) = parsed(&base).unwrap() else {
+        panic!()
+    };
+    assert!(defaults.arrows.is_empty());
+    assert!(!defaults.accept_proposed && !defaults.force && !defaults.energies_only);
+    assert_eq!(
+        (defaults.level.method, defaults.level.solvent),
+        (None, None)
+    );
+    assert_eq!((defaults.threads, defaults.images), (1, 15));
+    let Command::Scheme(selected) = parsed(&[
+        "scheme",
+        "--arrows",
+        "19, 20",
+        "a.rsk",
+        "-o",
+        "profile.rsk",
+        "--force",
+        "--method",
+        "gxtb",
+        "--solvent",
+        "gas",
+        "--unit",
+        "kJ/mol",
+        "--free-energy",
+        "--images",
+        "17",
+        "--threads",
+        "3",
+        "--accept-proposed",
+    ])
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!(selected.arrows, [19, 20]);
+    assert!(selected.accept_proposed && selected.force && selected.free_energy);
+    assert_eq!(selected.level.method, Some(crate::qcdata::XtbMethod::GXtb));
+    assert_eq!(selected.level.solvent, Some(None));
+    assert_eq!(selected.level.unit.label(), "kJ/mol");
+    assert_eq!((selected.threads, selected.images), (3, 17));
+    for extra in [
+        &["--arrows", "19,0"][..],
+        &["--arrows", "1,"],
+        &["--arrows", "a"],
+        &["--arrows", "1", "--arrows", "2"],
+        &["--images", "9"],
+        &["--threads", "0"],
+        &["--threads", "65"],
+        &["--unit", "J"],
+        &["--energies-only", "--images", "17"],
+        &["--arrows", "19,19"],
+    ] {
+        assert!(parsed(&[&base[..], extra].concat()).is_err(), "{extra:?}");
+    }
+    assert!(parsed(&["scheme", "a.rsk", "--force"]).is_err());
+    assert!(parsed(&["scheme", "a.sdf", "-o", "b.rsk"]).is_err());
+    assert!(parsed(&["scheme", "a.rsk", "-o", "b.json"]).is_err());
+}
+
+#[cfg(not(feature = "xtb"))]
+#[tokio::test]
+async fn scheme_without_xtb_reports_unavailability() {
+    let (code, out, err) = call(&["scheme", "unread.rsk", "-o", "result.rsk"]).await;
     assert_eq!(code, FAILURE);
     assert!(out.is_empty());
     assert_eq!(err, "reshiki: xTB is not included in this build\n");
@@ -4084,6 +4162,11 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),
     #[cfg(feature = "xtb")]
     (
+        "scheme",
+        include_str!("../../tests/fixtures/cli-help/scheme.txt"),
+    ),
+    #[cfg(feature = "xtb")]
+    (
         "path-orbitals",
         include_str!("../../tests/fixtures/cli-help/path-orbitals.txt"),
     ),
@@ -5519,8 +5602,11 @@ fn path_orbitals_parses_its_outputs_and_views() {
         parsed(&["path-orbitals", "--from", "da"]),
         Ok(Command::PathOrbitals(PathOrbitals {
             from: "da".into(),
+            result: None,
+            place_arrows: None,
             json: None,
             svg: None,
+            png: None,
             view: None,
             light: false,
             coefficients: false,
@@ -5530,20 +5616,29 @@ fn path_orbitals_parses_its_outputs_and_views() {
         parsed(&[
             "path-orbitals",
             "--from",
-            "da",
+            "da.rsk",
+            "--result",
+            "0",
+            "--place-arrows",
+            "arrows.rsk",
             "--json",
             "o.json",
             "--svg",
             "o.svg",
+            "--png",
+            "o.png",
             "--diagram",
             "symmetry",
             "--light",
             "--coefficients",
         ]),
         Ok(Command::PathOrbitals(PathOrbitals {
-            from: "da".into(),
+            from: "da.rsk".into(),
+            result: Some(0),
+            place_arrows: Some("arrows.rsk".into()),
             json: Some("o.json".into()),
             svg: Some("o.svg".into()),
+            png: Some("o.png".into()),
             view: Some(View::Symmetry),
             light: true,
             coefficients: true,
@@ -5552,7 +5647,11 @@ fn path_orbitals_parses_its_outputs_and_views() {
     for (tokens, error) in [
         (
             &["path-orbitals"][..],
-            "path-orbitals needs --from DIR, a ts --out-dir",
+            "path-orbitals needs --from DIR or FILE.rsk",
+        ),
+        (
+            &["path-orbitals", "--from", "da", "--png", "-"],
+            "--png needs a file or directory path",
         ),
         (
             &["path-orbitals", "--from", "da", "--diagram", "mo"],
@@ -5564,7 +5663,7 @@ fn path_orbitals_parses_its_outputs_and_views() {
         ),
         (
             &["path-orbitals", "da"],
-            "path-orbitals takes no positional input; use --from DIR",
+            "path-orbitals takes no positional input; use --from DIR or FILE.rsk",
         ),
     ] {
         assert_eq!(parsed(tokens), Err(error.into()), "{tokens:?}");

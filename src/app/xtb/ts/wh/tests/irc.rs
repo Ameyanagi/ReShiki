@@ -1745,6 +1745,24 @@ fn the_export_command_writes_the_wh_view() {
     );
 }
 
+#[test]
+fn a_canceled_agent_stops_labeling_a_saved_path_without_reporting_an_energy_fallback() {
+    use reshiki::path_orbitals::report;
+    let (_, result) = path_of(ScanExample::DielsAlder, |_, _| {});
+    let search = super::super::super::saved_search(&result).unwrap();
+    let path = search.irc.as_ref().unwrap();
+    let calls = std::cell::Cell::new(0);
+    let view = report::resolve_with_cancel(path, &search.forming_bonds, None, || {
+        calls.set(calls.get() + 1);
+        true
+    });
+    assert!(view.is_none());
+    assert!(
+        calls.get() >= 2,
+        "the label computation must check cancellation too"
+    );
+}
+
 /// `reshiki --cli path-orbitals` reports and exports what the Path tab shows: on the
 /// real GFN2-xTB Diels–Alder path, its plot, labels, verdict, JSON and SVG file are
 /// the app's.

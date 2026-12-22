@@ -15,6 +15,7 @@ Commands:
   name            Print the systematic name of a structure
   calc            Print an xTB calculation as one JSON line
   ts              Search for or refine a transition state with xTB
+  scheme          Calculate a reaction scheme and place its energy profile in a drawing
   path-orbitals   Compute the orbitals along a ts path, as the app's Path tab shows them
   pieces          Check or render equipment piece files
   info            Print versions, limits and formats as one JSON line
@@ -37,7 +38,7 @@ Examples:
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
   line with --receipt. With -o FILE and no --receipt it usually stays empty.
-  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.
+  conformers and ts --rsk print text summaries. render-orbital and scheme print one JSON line.
   Warnings and errors go to stderr.
 
 Exit status:

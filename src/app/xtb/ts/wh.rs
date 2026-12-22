@@ -23,6 +23,7 @@ pub(in crate::app) fn is_scan(result: &CalcResult) -> bool {
 impl App {
     /// The arrow's scan: its newest current one, else its newest.
     pub(in crate::app::xtb) fn xtb_scan_for(&self, arrow: u64) -> Option<Arc<CalcResult>> {
+        let arrow = self.xtb_canonical_arrow(&self.tab.doc, arrow);
         self.xtb_arrow_pick(arrow, crate::app::xtb::palette::PathKind::Scan)
     }
 

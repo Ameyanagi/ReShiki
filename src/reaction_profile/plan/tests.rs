@@ -184,3 +184,25 @@ fn every_supported_builtin_is_a_single_ready_molecule() {
         assert_eq!(reactions::molecules(&species.calculation, &ids).len(), 1);
     }
 }
+
+#[test]
+fn lone_scheme_arrow_adds_hydrogen_without_changing_saved_search_endpoints() {
+    let input = include_str!("../../reaction_energy/tests/desktop-energy-capture.txt")
+        .lines()
+        .find_map(|line| line.strip_prefix("hydrogen.drawing\t"))
+        .unwrap();
+    let doc: Document = serde_json::from_str(input).unwrap();
+    let arrow = doc.arrows[0].id;
+    let scheme = Plan::balanced_single(&doc, arrow).unwrap();
+    assert_eq!(scheme.steps[0].reactants.len(), 2);
+    let addition = scheme.steps[0]
+        .reactants
+        .iter()
+        .find(|term| scheme.species[term.species].atoms.is_empty())
+        .unwrap();
+    assert_eq!(scheme.species[addition.species].formula, "H2");
+    assert_eq!(
+        Plan::single(&doc, arrow).unwrap().steps[0].reactants.len(),
+        1
+    );
+}

@@ -187,18 +187,31 @@ pub enum RestingState {
     },
 }
 
+#[derive(PartialEq)]
+enum PathKind {
+    Scheme,
+    Single,
+    BalancedSingle,
+}
+
 impl Plan {
     pub fn read(doc: &Document, selected: &[u64]) -> Result<Self, String> {
-        Self::read_path(doc, selected, false, None)
+        Self::read_path(doc, selected, PathKind::Scheme, None)
     }
 
     pub fn single(doc: &Document, arrow: u64) -> Result<Self, String> {
-        Self::read_path(doc, &[arrow], true, None)
+        Self::read_path(doc, &[arrow], PathKind::Single, None)
+    }
+
+    /// A scheme containing one step still accounts for any balancing molecule.
+    /// Single-arrow saved paths use the endpoints that the search optimized.
+    pub fn balanced_single(doc: &Document, arrow: u64) -> Result<Self, String> {
+        Self::read_path(doc, &[arrow], PathKind::BalancedSingle, None)
     }
 
     pub fn cycle(doc: &Document, id: u64) -> Result<Self, String> {
         let (drawing, arrows) = crate::cycles::steps::calculation_reactions(doc, id)?;
-        Self::read_path(&drawing, &arrows, false, Some(id))
+        Self::read_path(&drawing, &arrows, PathKind::Scheme, Some(id))
     }
 
     pub(super) fn resting_fingerprint(
@@ -211,7 +224,12 @@ impl Plan {
         }
         let mut arrows: Vec<_> = reactions.iter().map(|reaction| reaction.arrow).collect();
         arrows.dedup();
-        Self::read_path(doc, &arrows, arrows.len() == 1, cycle)
+        let kind = if arrows.len() == 1 {
+            PathKind::Single
+        } else {
+            PathKind::Scheme
+        };
+        Self::read_path(doc, &arrows, kind, cycle)
             .ok()?
             .resting_source_key()
     }
@@ -241,7 +259,7 @@ impl Plan {
     fn read_path(
         doc: &Document,
         selected: &[u64],
-        single: bool,
+        kind: PathKind,
         cycle: Option<u64>,
     ) -> Result<Self, String> {
         let selected: HashSet<_> = selected.iter().copied().collect();
@@ -301,7 +319,7 @@ impl Plan {
             });
             reactions.push(reaction);
         }
-        if plan.steps.is_empty() || (!single && plan.steps.len() < 2) {
+        if plan.steps.is_empty() || (kind == PathKind::Scheme && plan.steps.len() < 2) {
             return Err("Select two or more consecutive reaction arrows".into());
         }
         let (order, cyclic) = if cycle.is_some() {
@@ -331,7 +349,7 @@ impl Plan {
         // Discover every drawn candidate before balancing any step. A second
         // reactant elsewhere in the scheme can therefore balance an early step.
         let resting = path_resting_states(doc, &reactions, marked);
-        if !single || !resting.is_empty() {
+        if kind != PathKind::Single || !resting.is_empty() {
             let drawn_candidates = plan.species.len();
             let candidates = chemistry::candidates()?;
             for index in 0..plan.steps.len() {

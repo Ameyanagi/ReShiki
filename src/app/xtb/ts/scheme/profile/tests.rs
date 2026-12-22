@@ -1203,6 +1203,31 @@ fn detached_resting_state_uses_its_own_energy_without_entering_the_steps() {
     let figure = build(&doc, &plan, &answer, false, EnergyUnit::KcalPerMol).unwrap();
     assert_eq!(energies(&figure), [4., 14., 4.]);
     assert_eq!(figure.reference.unwrap().label, "Resting state");
+
+    // The detached molecule still defines the zero for a free-energy profile.
+    assert_eq!(path::default_gibbs(&plan, &answer, true), Some(true));
+    Arc::make_mut(&mut answer.species[reference].result).thermo = None;
+    assert_eq!(path::default_gibbs(&plan, &answer, true), Some(false));
+    Arc::make_mut(&mut answer.species[reference].result).energy_hartree = None;
+    assert_eq!(path::default_gibbs(&plan, &answer, true), Some(true));
+
+    // A standalone path has endpoint complexes and no separate species results.
+    use super::super::run::{DiscoveredMinimum, DiscoveredPath};
+    let endpoint = DiscoveredMinimum {
+        drawn: None,
+        frame: answer.species[0].frame.clone(),
+        energy_hartree: -1.,
+        gibbs_correction_hartree: Some(0.1),
+    };
+    answer.species.clear();
+    answer.steps[0].as_mut().unwrap().discovered = Some(DiscoveredPath {
+        minima: vec![endpoint.clone(), endpoint],
+        order: vec![0, 1],
+        segments: vec![],
+        gaps: vec![],
+        diagnostics: vec![],
+    });
+    assert_eq!(path::default_gibbs(&plan, &answer, true), Some(true));
 }
 
 #[test]

@@ -67,6 +67,49 @@ modes = xtb.frequencies(relaxed.geometry)
 print(initial.energy, relaxed.energy, modes.frequencies)
 ```
 
+## Reaction paths and energy profiles
+
+These three functions run a native ReShiki CLI built with xTB. Put `reshiki`
+on `PATH` or pass `executable="/path/to/reshiki"` to each call. The optional
+`reshiki-xtb` wheel provides the calculation worker only. Choose new output
+filenames to protect existing results.
+
+```python
+import reshiki
+
+search = reshiki.ts("reaction.rsk", output="path.rsk", arrow=19)
+if search.complete:
+    orbitals = reshiki.path_orbitals("path.rsk", svg="levels.svg", png="levels.png")
+    print(orbitals.report["ibos"]["tracks"])
+
+profile = reshiki.calculate_scheme("scheme.rsk", "profile.rsk", energies_only=True)
+print(profile.report)
+```
+
+Drawing searches save full results by default. For a drawing with multiple
+paths, pass a zero-based calculation index as `result=` to `path_orbitals`.
+Use `place_arrows="arrows.rsk"` to save orbital arrows in a new drawing.
+
+For XYZ input, supply `reactant=` and `product=` in the same atom order, or
+one endpoint and one-based bond changes. An XYZ search writes its report
+and geometries to `out_dir`.
+
+```python
+search = reshiki.ts(
+    reactant="hcn.xyz", form=[(2, 3)], break_=[(1, 3)], out_dir="hcn-path",
+    solvent="water", solvent_model="alpb",
+)
+if search.complete:
+    orbitals = reshiki.path_orbitals("hcn-path", diagram="energy")
+```
+
+Each call returns a `PathResult`. Its `report` is the saved drawing JSON for a
+drawing search, `report.json` for XYZ, or the orbital or scheme JSON. Check
+`complete` before relying on a result. Exit 1 with a JSON result returns
+`complete=False` so available energies and failure details remain accessible.
+`stdout` and `stderr` retain the CLI summary and diagnostics. A failed run
+without a usable report raises `ReShikiError`.
+
 ## Reuse a style
 
 Create a style context once and reuse its constructors and export functions:

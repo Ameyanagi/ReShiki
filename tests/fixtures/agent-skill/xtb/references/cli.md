@@ -20,6 +20,7 @@ Commands:
   name            Print the systematic name of a structure
   calc            Print an xTB calculation as one JSON line
   ts              Search for or refine a transition state with xTB
+  scheme          Calculate a reaction scheme and place its energy profile in a drawing
   path-orbitals   Compute the orbitals along a ts path, as the app's Path tab shows them
   pieces          Check or render equipment piece files
   info            Print versions, limits and formats as one JSON line
@@ -42,7 +43,7 @@ Examples:
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
   line with --receipt. With -o FILE and no --receipt it usually stays empty.
-  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.
+  conformers and ts --rsk print text summaries. render-orbital and scheme print one JSON line.
   Warnings and errors go to stderr.
 
 Exit status:
@@ -560,14 +561,44 @@ failure, unverified candidate or endpoint-only result, and 2 for usage or
 review errors. The drawing is saved only when there is a result to store.
 ```
 
+## reshiki --cli scheme
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli scheme INPUT.rsk -o OUT.rsk [--arrows IDS] [--force]
+    [--energies-only] [--accept-proposed] [--free-energy] [--images N] [--threads N]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+
+Calculate consecutive reaction steps with xTB. Each shared species is computed once.
+Write the updated drawing to -o and one JSON summary to stdout. Progress goes to stderr.
+A missing barrier leaves a gap with a reason. A partial result exits 1 and keeps the
+available energies. Use --energies-only to skip all barrier searches.
+
+Options:
+  -o OUT.rsk                   Write the drawing with the calculated results and profile.
+  --force                      Replace an existing destination.
+  --arrows IDS                 Use comma-separated arrow IDs. Defaults to every reaction arrow.
+  --energies-only              Compute endpoint energies without searching for barriers.
+  --accept-proposed            Accept proposed atom maps and endpoints marked as transition states.
+  --free-energy                Include thermal corrections and Gibbs free energies.
+  --images N                   Set the number of points for each barrier search.
+  --threads N                  Use 1 to 64 worker threads. Defaults to one.
+  --method METHOD              Override the drawing's method.
+  --solvent NAME               Use an ALPB solvent or the gas phase.
+  --unit UNIT                  Choose the energy unit for the profile and JSON.
+
+Example:
+  reshiki --cli scheme chain.rsk -o profile.rsk --energies-only
+```
+
 ## reshiki --cli path-orbitals
 
 ```text
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
-Usage: reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
-    [--diagram energy|symmetry|wh] [--light] [--coefficients]
+Usage: reshiki --cli path-orbitals --from DIR|FILE.rsk [--result N] [--place-arrows OUT.rsk]
+    [--json FILE] [--svg FILE] [--png FILE] [--diagram energy|symmetry|wh] [--light] [--coefficients]
 
-Compute the canonical and localized orbitals along the IRC of a ts --out-dir,
+Compute canonical and localized orbitals along a saved reaction path,
 as the app's Path tab does, at the path's own level: its method, solvent and
 charge. Rerun ts for another level. The bonds that form and break are the ts
 --form and --break pairs, or the endpoints' bond changes.
@@ -576,17 +607,21 @@ the wh correlation diagram, and any other path the energy view.
 A summary goes to stdout and progress to stderr. Output files must be new.
 
 Options:
-  --from DIR                   Read irc-path.json from a ts --out-dir and use its method, solvent and charge.
+  --from PATH                  Read a saved path from a drawing or irc-path.json from a ts --out-dir.
+  --result N                   Select a zero-based calculation index in a drawing with several paths.
+  --place-arrows OUT.rsk       Save a new drawing with editable electron-flow arrows on the reactants. Requires .rsk input.
   --json FILE                  Write frames, tracks, crossings, labels, verdict and localized orbitals.
   --svg FILE                   Write the figure the Path tab exports for the view, as Place in drawing adds it.
+  --png FILE                   Write a PNG of the same orbital diagram as --svg.
   --diagram VIEW               Show energy, symmetry (S/A labels) or wh (the correlation diagram).
   --light                      Promote one electron from HOMO to LUMO in the wh verdict and figure.
   --coefficients               Add each frame's basis and the phase-aligned MO and IBO coefficients to --json.
 
 Examples:
   reshiki --cli ts --reactant diene.xyz --form 1-6 --form 4-5 --out-dir da
-  reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg
+  reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg --png wh.png
   reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg
+  reshiki --cli path-orbitals --from search.rsk --place-arrows mechanism.rsk
 ```
 
 ## reshiki --cli pieces

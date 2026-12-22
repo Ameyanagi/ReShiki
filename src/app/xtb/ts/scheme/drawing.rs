@@ -393,7 +393,7 @@ pub(super) fn build(doc: &Document, report: &Report) -> Result<Placed, String> {
         .ok_or("The discovered path has no drawable structures")?;
     let size = Point::new(hi.x - lo.x, hi.y - lo.y);
     let origin = if doc.object_ids().next().is_some() {
-        crate::app::selection_edits::figure_below(doc, &doc.all_ids(), size)
+        reshiki::reaction_profile::run::figure_below(doc, &doc.all_ids(), size)
             .ok_or("There is no room to place the expanded scheme")?
     } else {
         Point::default()

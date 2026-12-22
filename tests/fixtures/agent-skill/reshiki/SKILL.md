@@ -28,27 +28,29 @@ Otherwise run the command line with the executable above. Each command does one 
 Tools of the `reshiki` MCP server:
 
 ```text
-info            Server info
-document_new    New document
-document_list   List documents
-document_close  Close document
-import          Import structure
-inspect         Inspect document
-analyze         Analyze chemistry
-predict_nmr     Predict NMR shifts
-render          Render preview
-export          Export file
-file_open       Open file
-file_save       Save file
-compose         Compose scheme
-apply           Edit document
-label_atoms     Label atoms
-convert         Convert structure
-name            Name structure
-schema          Input schema
-export_input    Export calculation input
-read_output     Read calculation output
-calculate       Run xTB calculation
+info              Server info
+document_new      New document
+document_list     List documents
+document_close    Close document
+import            Import structure
+inspect           Inspect document
+analyze           Analyze chemistry
+predict_nmr       Predict NMR shifts
+render            Render preview
+export            Export file
+file_open         Open file
+file_save         Save file
+compose           Compose scheme
+apply             Edit document
+label_atoms       Label atoms
+convert           Convert structure
+name              Name structure
+schema            Input schema
+export_input      Export calculation input
+read_output       Read calculation output
+calculate         Run xTB calculation
+calculate_scheme  Calculate scheme
+path_orbitals     Path orbitals
 ```
 
 Commands after `--cli`:
