@@ -27,6 +27,12 @@ fn outcar_pairs_the_last_complete_positions_with_their_own_cell() {
     assert_eq!(step.cell.unwrap()[1], [1., 5., 0.]);
     assert!(file.warnings.iter().any(|w| w.contains("last of 2")));
     assert!(file.warnings.iter().any(|w| w.contains("ended")));
+    let (prefix, _) = text.rsplit_once("0 0 6").unwrap();
+    let partial = read("OUTCAR", format!("{prefix}0 0").as_bytes()).unwrap();
+    assert_eq!(partial, file);
+    for tail in ["bad", "0 bad", "0 0 bad", "0 0\nPOSITION TOTAL-FORCE"] {
+        assert!(read("OUTCAR", format!("{prefix}{tail}").as_bytes()).is_err());
+    }
     let conflicting = text.replace(
         "ions per type",
         "VRHFIN = Fe:\nVRHFIN = O:\nTITEL = PAW_PBE Si\nTITEL = PAW_PBE O\nions per type",
@@ -170,6 +176,17 @@ fn pwscf_output_pairs_updated_alat_and_positions_before_a_partial_step() {
         site n. atom positions (alat units)\n1 C tau(1) = (0 0 0)\n2 C tau(2) = (0.5 0 0)\n";
     let file = read("pw.out", initial.as_bytes()).unwrap();
     assert_eq!(file.format, Format::EspressoOutput);
+    let axes = format!("{initial}crystal axes: (cart. coord. in units of alat)\n");
+    let partial = read("pw.out", format!("{axes}a(1) = ( 1 0").as_bytes()).unwrap();
+    assert_eq!(only(&partial), only(&file));
+    assert!(read("pw.out", format!("{axes}corrupt axis row").as_bytes()).is_err());
+    let prefix = format!("{initial}CELL_PARAMETERS (angstrom)\n4 0 0\n0 4 0\n");
+    let partial = read("pw.out", format!("{prefix}0 0").as_bytes()).unwrap();
+    assert_eq!(only(&partial), only(&file));
+    assert!(partial.warnings.iter().any(|w| w.contains("ended")));
+    for tail in ["bad", "0 bad", "0 0 bad", "0 0\nATOMIC_POSITIONS (crystal)"] {
+        assert!(read("pw.out", format!("{prefix}{tail}").as_bytes()).is_err());
+    }
     assert_eq!(
         only(&file).frame.positions_angstrom[1][0],
         4. * ANGSTROM_PER_BOHR

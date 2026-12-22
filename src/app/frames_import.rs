@@ -20,6 +20,12 @@ use std::path::PathBuf;
 use reshiki::calculation_stereo;
 pub(super) use reshiki::calculation_stereo::drawing;
 
+/// Whether a program output opens through the sheet's jobs and steps. Q-Chem
+/// outputs are read for their geometries only.
+pub(super) fn offers_geometries(format: Format) -> bool {
+    format.has_results() || format == Format::QchemOutput
+}
+
 /// Geometry used when opening a whole job with its results.
 pub(super) fn job_step(job: &qcread::Job) -> Option<&qcread::Step> {
     job.result_step()
@@ -253,7 +259,7 @@ impl File {
     }
 
     fn calculation_output(&self) -> bool {
-        self.file.format.has_results()
+        offers_geometries(self.file.format)
     }
 
     fn job_rows(&self) -> bool {
@@ -440,7 +446,8 @@ impl Dialog {
         } else {
             Choice::Last
         };
-        let add_2d = file.calculation_output();
+        // A geometry-only output opens as its single geometry does, in 3D.
+        let add_2d = file.file.format.has_results();
         let mut dialog = Self {
             path,
             file,
@@ -1313,19 +1320,19 @@ impl App {
                 dialog.add_2d,
                 Some(send(Action::Add2d(!dialog.add_2d))),
             );
-            let include_results = accessible_checkbox(
-                "frames-include-results",
-                "Include calculation results",
-                dialog.include_results,
-                can_include_results.then(|| send(Action::IncludeResults(!dialog.include_results))),
-            );
-            column![
-                add_2d,
-                include_results,
-                text(dialog.results_note()).size(11).style(muted_text),
-            ]
-            .spacing(4)
-            .into()
+            let mut options = column![add_2d].spacing(4);
+            if file.file.format.has_results() {
+                options = options
+                    .push(accessible_checkbox(
+                        "frames-include-results",
+                        "Include calculation results",
+                        dialog.include_results,
+                        can_include_results
+                            .then(|| send(Action::IncludeResults(!dialog.include_results))),
+                    ))
+                    .push(text(dialog.results_note()).size(11).style(muted_text));
+            }
+            options.into()
         } else {
             column![keep, text(keep_note).size(11).style(muted_text)]
                 .spacing(4)
