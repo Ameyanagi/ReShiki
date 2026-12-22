@@ -137,7 +137,9 @@ async fn read_limited(
     name: &'static str,
 ) -> Result<Vec<u8>, Error> {
     let mut result = Vec::new();
-    let mut buffer = [0_u8; 8192];
+    // Both pipe reads run together. Inline buffers would add 16 KiB to
+    // every enclosing import future on the worker's limited stack.
+    let mut buffer = vec![0_u8; 8192];
     loop {
         let count = stream.read(&mut buffer).await?;
         if count == 0 {
