@@ -577,6 +577,7 @@ impl App {
     }
 
     pub(super) fn xtb_ts_arrow_result<'a>(&self, doc: &'a Document, arrow: u64) -> ArrowResult<'a> {
+        let previews = reshiki::reactions::Previews::new(doc);
         let mut ambiguous = false;
         for stored in doc.science.results.iter().rev() {
             let result = &stored.result;
@@ -586,16 +587,15 @@ impl App {
             let Some(link) = doc.science.attachment(stored.attachment) else {
                 continue;
             };
-            if let Some(search) = super::saved_search(result) {
-                if search.arrow == Some(arrow)
+            let session = || self.tab.xtb.ts_sessions.get(result).map(|s| Some(s.arrow));
+            if let Some(source) = super::saved_search(result)
+                .map(|search| search.arrow)
+                .or_else(session)
+            {
+                // An older search may name the outgoing arrow of a drawn TS.
+                if source.is_some_and(|id| previews.same_step(id, arrow))
                     && super::bound_arrow(doc, arrow, &link.atoms).is_some()
                 {
-                    return ArrowResult::Found(result);
-                }
-                continue;
-            }
-            if let Some(session) = self.tab.xtb.ts_sessions.get(result) {
-                if session.arrow == arrow && super::bound_arrow(doc, arrow, &link.atoms).is_some() {
                     return ArrowResult::Found(result);
                 }
                 continue;

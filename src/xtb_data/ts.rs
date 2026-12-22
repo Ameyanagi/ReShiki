@@ -1,6 +1,7 @@
 //! Search data used by both the saved-result views and native TS calculations.
 use crate::document::Document;
-use crate::qcdata::{CalcResult, Frame, TransitionStateId, XtbMethod};
+use crate::qcdata::{CalcResult, Frame, TransitionStateId, TransitionStateRun, XtbMethod};
+use crate::reactions::Previews;
 use crate::science::Stored;
 use std::sync::Arc;
 
@@ -10,7 +11,18 @@ pub use assessment::{
     optimized_reactant_energy, path_energies, relative_energies, reported_reason, saved_search,
 };
 
-/// A saved search and its g-xTB refinement on the arrow both name, the
+/// Drawings saved before bracketed steps were joined can name either arrow.
+/// Compare through the current pairing without changing the saved result.
+pub(crate) fn saved_search_on<'a>(
+    previews: &Previews<'_>,
+    arrow: u64,
+    result: &'a CalcResult,
+) -> Option<&'a TransitionStateRun> {
+    let run = saved_search(result)?;
+    previews.same_step(run.arrow?, arrow).then_some(run)
+}
+
+/// A saved search and its g-xTB refinement on the step both name, the
 /// parent first: `result`'s parent when it is a refinement, else its newest
 /// refinement.
 pub fn linked_pair<'a>(
@@ -25,9 +37,9 @@ pub fn linked_pair<'a>(
         return Some([&refinement_source(doc, arrow, id)?.result, shown]);
     }
     let id = result.transition_state_id()?;
+    let previews = Previews::new(doc);
     let child = runs.iter().rfind(|s| {
-        saved_search(&s.result)
-            .is_some_and(|run| run.arrow == Some(arrow) && run.refined_from == Some(id))
+        saved_search_on(&previews, arrow, &s.result).is_some_and(|run| run.refined_from == Some(id))
     })?;
     Some([shown, &child.result])
 }
@@ -35,10 +47,11 @@ pub fn linked_pair<'a>(
 /// The GFN2-xTB search on `arrow` that a refinement named `id` started from.
 pub fn refinement_source(doc: &Document, arrow: u64, id: TransitionStateId) -> Option<&Stored> {
     // A forming-bond scan also records a path but is never a refinement source.
+    let previews = Previews::new(doc);
     doc.science.results.iter().rev().find(|stored| {
         is_ts(&stored.result)
-            && saved_search(&stored.result)
-                .is_some_and(|s| s.arrow == Some(arrow) && s.method == XtbMethod::Gfn2Xtb)
+            && saved_search_on(&previews, arrow, &stored.result)
+                .is_some_and(|s| s.method == XtbMethod::Gfn2Xtb)
             && stored.result.transition_state_id() == Some(id)
     })
 }

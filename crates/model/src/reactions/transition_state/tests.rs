@@ -213,6 +213,7 @@ fn both_arrows_can_record_the_same_outer_species() {
     let resolved = previews.resolve(20).unwrap();
     assert_eq!(resolved.reaction, incoming);
     assert_eq!(resolved, previews.resolve(19).unwrap());
+    assert!(previews.same_step(19, 20));
     let ts = resolved.transition_state.unwrap();
     assert_eq!((ts.bracket, ts.incoming, ts.outgoing), (25, 19, 20));
     assert_eq!(ts.charge, -1);
@@ -397,6 +398,7 @@ fn ambiguous_brackets_and_conflicting_composition_are_refused() {
     bracket.id = doc.next_id();
     doc.graphics.push(bracket);
     assert_eq!(preview(&doc, 19).unwrap_err(), AMBIGUOUS);
+    assert!(!Previews::new(&doc).same_step(19, 20));
     doc.graphics.pop();
     doc.atom_mut(7).unwrap().explicit_h += 1;
     assert_eq!(preview(&doc, 20).unwrap_err(), COMPOSITION);

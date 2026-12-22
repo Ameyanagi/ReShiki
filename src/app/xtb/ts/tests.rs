@@ -5621,3 +5621,81 @@ fn outgoing_alias_of_drawn_transition_state_finds_live_saved_failed_and_legacy_t
     let app = reaction_app(doc, arrow);
     assert_eq!(app.xtb_selected_reaction(), Some(arrow));
 }
+
+#[test]
+fn outgoing_saved_gfn2_search_on_duplicate_outer_ts_arrows_resolves_and_refines() {
+    use reshiki::xtb_data::ts::refinement_source;
+    use reshiki::{reaction_profile::saved_arrow_search, reactions::review as rr};
+
+    let mut doc = Document::from_native_file(include_bytes!(
+        "../../../../tests/fixtures/transition-state-endpoints/diels-alder-butadiene-ethylene.rsk"
+    ))
+    .unwrap();
+    let [incoming, outgoing] = [doc.arrows[0].id, doc.arrows[1].id];
+    let mut duplicate = doc.reactions[0].clone();
+    duplicate.arrow = outgoing;
+    doc.reactions.push(duplicate);
+    let (mut doc, _) = rr::accept(rr::review(&doc, incoming, Default::default())).unwrap();
+    let other = append_reaction(&mut doc, "other");
+
+    let mut app = reaction_app(doc, outgoing);
+    app.tab.xtb.ts_card.reaction_energy = false;
+    calculate(&mut app, outgoing);
+    finish_prepared_model(&mut app);
+    complete(&mut app);
+
+    let saved = Arc::make_mut(&mut app.tab.doc.science.results[0].result);
+    let run = saved.run.as_mut().unwrap();
+    run.transition_state.as_mut().unwrap().arrow = Some(outgoing);
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let mut app = reaction_app(reopened, outgoing);
+    let source = app.tab.doc.science.results[0].result.clone();
+    let id = source.transition_state_id().unwrap();
+    let meta = saved_search(&source).unwrap();
+    assert_eq!(meta.arrow, Some(outgoing));
+    assert_eq!(meta.method, XtbMethod::Gfn2Xtb);
+    let same = |r: &Arc<CalcResult>| Arc::ptr_eq(r, &source);
+    let doc = &app.tab.doc;
+    for arrow in [incoming, outgoing] {
+        assert!(same(app.xtb_ts_card_result(arrow).found().unwrap()));
+        assert!(same(app.xtb_ts_card_display_result(arrow).found().unwrap()));
+        assert!(same(&app.xtb_ts_source(arrow, id).unwrap().result));
+        assert!(same(&refinement_source(doc, arrow, id).unwrap().result));
+        assert!(matches!(saved_arrow_search(doc, arrow), Some((r, false)) if same(r)));
+    }
+    assert!(matches!(
+        app.xtb_ts_card_result(other),
+        card::ArrowResult::Missing
+    ));
+    assert!(app.xtb_ts_source(other, id).is_none());
+    assert!(saved_arrow_search(doc, other).is_none());
+
+    let refine = XtbAction::Ts(Action::RefineGxtb(outgoing, source.clone()));
+    send(&mut app, refine);
+    let run = app.tab.xtb.run.as_ref().expect("g-xTB refinement starts");
+    assert_eq!(run.ts.as_ref().unwrap().request.arrow, incoming);
+    let serial = run.serial;
+    let mut report = Arc::unwrap_or_clone(example_report(run.launch.as_ref().unwrap()));
+    let reshiki::qcdata::Settings::Xtb(s) = &mut report.result.settings else {
+        unreachable!()
+    };
+    s.method = XtbMethod::GXtb;
+    report.result.provenance.method = Some(XtbMethod::GXtb.label().into());
+    report.result.trajectory = None;
+    report.extras.image_positions.clear();
+    (report.extras.saddle_converged, report.extras.connects) = (false, false);
+    report.result.status = Status::NotConverged {
+        reason: "saddle refinement did not converge".into(),
+    };
+    let done = XtbAction::TsEvent(serial, Event::Done(Ok(Arc::new(report))));
+    send(&mut app, done);
+
+    let failed = saved_search(&app.tab.doc.science.results.last().unwrap().result).unwrap();
+    assert_eq!(failed.arrow, Some(incoming));
+    assert_eq!(failed.refined_from, Some(id));
+    for arrow in [incoming, outgoing] {
+        assert!(same(app.xtb_ts_card_display_result(arrow).found().unwrap()));
+        assert!(matches!(saved_arrow_search(&app.tab.doc, arrow), Some((r, false)) if same(r)));
+    }
+    assert!(saved_arrow_search(&app.tab.doc, other).is_none());
+}

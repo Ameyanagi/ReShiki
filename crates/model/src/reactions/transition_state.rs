@@ -87,6 +87,15 @@ impl Previews<'_> {
         })
     }
 
+    /// Different arrow IDs share a search only when both resolve to the same step.
+    pub fn same_step(&self, a: u64, b: u64) -> bool {
+        a == b
+            || matches!(
+                (self.transitions().get(&a), self.transitions().get(&b)),
+                (Some(Ok(left)), Some(Ok(right))) if left.reaction.arrow == right.reaction.arrow
+            )
+    }
+
     /// Keep ownership of either half when looking up a projected scheme step.
     pub(super) fn canonical_arrow(&self, arrow: u64) -> u64 {
         match self.transitions().get(&arrow) {
